@@ -100,6 +100,7 @@ Rules:
 - Service `environment` normalizes list↔map forms before merging, so a child map overrides matching keys without dropping base list entries (and vice versa). (In `extends`, switching `depends_on` between list and map replaces the base value; in multi-file `-f` overlays, `depends_on` normalizes list↔map and merges by service name.)
 - Service `volumes` merge by container target, so a child mount for `/data` replaces the base mount for `/data` while unrelated base mounts are kept.
 - Relative host paths in the final plan resolve against the **first** `-f` compose file (the leaf file in an `extends` chain, or the base file in a multi-file `-f base.yaml -f overlay.yaml` stack).
+- A command reads each Compose document once for secret declarations, interpolation, variable diagnostics and planning. After writing a fix, `lint --fix` reads the updated file to verify it.
 - Use the YAML tags `!reset` (delete/unset an inherited field) and `!override` (replace a mapping or sequence wholesale instead of merging/appending) in both `extends` and multi-file `-f` overlays (for example `command: !override ["python", "eval.py"]` or `readiness: !reset`).
 
 **`extends` vs. multi-file `-f` overlays:** Both support `!reset` and `!override`, normalize `environment`, and deduplicate `volumes` by container target. Multi-file `-f` overlays also normalize list↔map `depends_on` and **replace** `command`, `entrypoint`, `x-slurm.complete_on`, `x-slurm.metrics.collectors`, and `healthcheck.test` lists, whereas `extends` appends sequences unless `!override` or a string-form command is used. Review the effective merged spec with `hpc-compose config -f child.yaml` before running it.
@@ -274,6 +275,17 @@ x-slurm:
 ```
 
 The profile fills only omitted resource fields. In the example above, `partition`, `time`, `gpus`, and `cpus_per_task` come from the profile, while the explicit `mem: 64G` wins. Profiles intentionally exclude behavior such as `job_name`, `cache_dir`, arrays, dependencies, requeue, signal, `submit_args`, setup hooks, scratch/staging, artifacts, resume, notify, and metrics.
+
+The planner checks parallelism after applying profile defaults. A profile that
+supplies `nodes = 2` has the same effect on this check as writing `nodes: 2` in
+the spec.
+
+The tracked configuration includes per-run choices such as `test --submit --time`,
+`up --metrics-interval` and `up --no-metrics`. History, job comparisons and
+resume checks use those effective settings. The files on disk stay unchanged.
+Use `diff --against-spec` to see how a tracked run differs from the current
+files and profile. Repeating the same overrides avoids reporting those
+settings as changes during resume.
 
 Allowed profile fields are: `partition`, `account`, `qos`, `time`, `nodes`, `ntasks`, `ntasks_per_node`, `cpus_per_task`, `mem`, `gres`, `gpus`, `gpus_per_node`, `gpus_per_task`, `cpus_per_gpu`, `mem_per_gpu`, `gpu_bind`, `cpu_bind`, `mem_bind`, `distribution`, `hint`, and `constraint`.
 
@@ -508,13 +520,15 @@ x-slurm:
       - "#BB create_persistent name=data capacity=100G"
 ```
 
-- `scratch.base` is a host path (`HPC_COMPOSE_SCRATCH_HOST_PATH` exposes the host path; `HPC_COMPOSE_SCRATCH_DIR` exposes the container mount point). `scratch.mount` is the container-visible mount point.
+- `scratch.base` is a host path. `HPC_COMPOSE_SCRATCH_HOST_PATH` exposes the per-job directory there. `HPC_COMPOSE_SCRATCH_DIR` points at `scratch.mount` inside a container and at the per-job host directory for host services.
+- For staging, `stage_in.to` and `stage_out.from` under `scratch.mount` map to that job's scratch directory. The mapping uses the same normalized destination as the service mount.
 - `scratch.scope` is `node_local` or `shared`; cluster profiles can warn when a shared scratch path does not look shared.
 - `scratch.cleanup` is `always`, `on_success`, or `never` (default `always`).
 - `stage_in` runs before services launch; `stage_out` runs during teardown.
 - `mode` is `rsync` or `copy` (default `rsync`; `rsync` falls back to `cp -R` when `rsync` is unavailable).
 - `stage_out.when` is `always`, `on_success`, or `on_failure` (default `always`).
-- `${SLURM_JOB_ID}` is preserved in scratch and staging paths for runtime expansion.
+- Stage-out attempts every destination that matches the original job outcome. If directory creation or a copy fails, the supervisor records `job.stage_out_failed`, retains scratch even with `cleanup: always`, and returns the first stage-out error if the job had succeeded. An earlier job failure keeps its exit code.
+- At runtime only `${SLURM_JOB_ID}` expands in scratch and staging paths. Other path text left after Compose interpolation stays literal.
 - `burst_buffer.directives` entries are emitted as raw batch-script directives and must start with `#BB` or `#DW` followed by a trailing space.
 
 #### Staging HuggingFace models and datasets (`hf://`)
@@ -536,7 +550,7 @@ x-slurm:
 - `hf.revision` must be an **immutable pin** — a full/short git commit SHA or an explicit non-floating tag (for example `v1.0.0`, `refs/tags/v1.0.0`). Floating refs such as `main`, `master`, or `HEAD` are rejected so the rendered job is reproducible.
 - `hf.kind` is `model` (default) or `dataset`; datasets are fetched with `huggingface-cli download --repo-type dataset`.
 - The download runs **inside the Slurm allocation** on the compute node, never on your laptop or over SSH — this preserves the OTP-per-SSH and laptop-driven contract. The rendered batch script contains a guarded `huggingface-cli download <repo> --revision <sha> --local-dir <cache-path>` step; it never mounts or passes an `hf://` URI to the container runtime.
-- Artifacts land in a content-addressed directory under `x-slurm.cache_dir` (`<cache_dir>/{models,datasets}/<key>`) and are guarded by a completion marker, so a repeated job reuses the staged copy instead of re-downloading. The staged copy is then materialized into the entry's `to` path for the service.
+- Artifacts land in a content-addressed directory under `x-slurm.cache_dir` (`<cache_dir>/{models,datasets}/<key>`) and are guarded by a completion marker, so a repeated job reuses the staged copy instead of re-downloading. For node-local scratch the job copies the staged data from shared storage to the destination on each participating node. Shared destinations need only one copy.
 - For gated repos, export `HF_TOKEN` in the **job** environment; it is imported at runtime by `huggingface-cli` and is never written into the rendered script, the submission record, or the cache manifest. `HF_HOME`/`HF_HUB_CACHE` are honored only via `${VAR:-default}` guards.
 - Override the CLI invoked inside the job with `--huggingface-cli-bin <PATH>` (default `huggingface-cli`).
 
@@ -959,7 +973,10 @@ Rules:
 - Runtime mounts accept `host_path:container_path` and `host_path:container_path:ro|rw`.
 - Pyxis mounts are passed through `srun --container-mounts=...`; Apptainer/Singularity mounts are passed as `--bind`.
 - Every containerized service also gets an automatic shared mount at `/hpc-compose/job`, backed by the active job workspace on the host. For ordinary runs that is `<runtime-root>/<job-id>`; for resume-aware attempts it is `<runtime-root>/<job-id>/attempts/<attempt>`.
-- `/hpc-compose/job` is reserved and cannot be used as an explicit volume destination.
+- The planner compares destinations after resolving repeated slashes, `.`, `..` and trailing slashes. For example, `/hpc-compose/./job/` and `/hpc-compose/job` name the same destination.
+- `/hpc-compose/job` is reserved. With resume enabled, `/hpc-compose/resume` is also reserved. Services using configured scratch reserve its mount point. To use the scratch destination for an explicit volume instead, disable scratch on that service.
+- The same destination can appear only once across `volumes` and `x-slurm.mpi.host_mpi.bind_paths`. Identical mappings coalesce. Different sources or access modes at one destination fail planning. An explicit volume or configured scratch takes precedence over an optional site mount such as `/scratch`.
+- `shell --service` checks the same destinations against the tracked job's workspace, resume path and scratch mount.
 
 <div class="callout warning">
   <p><strong>Warning</strong></p>
@@ -1441,6 +1458,7 @@ Rules:
 - A service may not set both spellings.
 - `x-enroot.prepare` is rejected when `runtime.backend` is not `pyxis`.
 - Local files and bounded directories in `prepare.mounts` are content-hashed into the prepared image cache key so unchanged mounts reuse cached images; if any mount source is missing, unreadable, or exceeds the fingerprint limit at plan time, the service rebuilds on `prepare` or `up`.
+- Prepare mounts use the same normalized destination checks within the prepare step. Runtime reservations apply only when launching services.
 - Remote base images are imported under `cache_dir/base`.
 - Prepared images are exported under `cache_dir/prepared`.
 - Unknown keys under `x-runtime`, `x-enroot`, or `prepare` cause hard errors.

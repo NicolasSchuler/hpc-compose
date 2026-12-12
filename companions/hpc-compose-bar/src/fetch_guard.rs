@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -17,19 +17,32 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 use crate::config::{BarConfig, KeepalivePolicy, ProjectsRegistry, TrackedProject};
+use crate::launcher::resolved_fix_command;
 use crate::sanitize::{
-    middle_ellipsis, sanitize_remote_text, validate_remote_host, validate_safe_ident,
+    middle_ellipsis, sanitize_remote_text, validate_job_id, validate_remote_host,
+    validate_safe_ident,
 };
 use crate::snapshot::{
     AlertTransition, BarSnapshot, ClusterSessionSnapshot, Freshness, GPU_UTIL_HISTORY_MAX,
     JobCardSnapshot, PATTERN_FINDINGS_MAX, PatternFindingBrief, PostMortemEventRow,
-    PostMortemSnapshot, SNAPSHOT_SCHEMA_VERSION, SeenState, ServiceBrief, SessionTransition,
-    StateLock, TelemetryBrief, VisualAttention, detect_session_transitions, detect_transitions,
-    ensure_private_dir, format_exit_status, load_seen_state, map_wire_attention,
-    map_wire_freshness, open_private_append, read_snapshot, reduce_fleet, retain_banner_alerts,
-    retain_session_transitions, retain_transitions, save_seen_state, write_private_atomic,
-    write_snapshot_atomic,
+    PostMortemSnapshot, ProjectPollState, ProjectStatusSnapshot, SNAPSHOT_SCHEMA_VERSION,
+    SeenState, ServiceBrief, SessionTransition, StateLock, TELEMETRY_STALE_AFTER_SECONDS,
+    TelemetryBrief, VisualAttention, detect_session_transitions, detect_transitions,
+    discard_snapshot_set_aside_for_demo, ensure_private_dir, format_exit_status, job_actions,
+    load_seen_state, map_wire_attention, map_wire_freshness, open_private_append,
+    read_previous_real_snapshot, reduce_fleet, reduce_monitoring_state, retain_banner_alerts,
+    retain_session_transitions, retain_transitions, save_seen_state, summarize_arrays,
+    write_private_atomic, write_snapshot_atomic,
 };
+
+/// [`project_match`] ranks: the job's Compose file is the project's.
+pub const PROJECT_MATCH_FILE: u8 = 3;
+/// The job's Compose file is in the directory of the project's.
+pub const PROJECT_MATCH_DIRECTORY: u8 = 2;
+/// The job's Compose file is elsewhere under the project root.
+pub const PROJECT_MATCH_ROOT: u8 = 1;
+/// The entry carries no paths to compare.
+pub const PROJECT_MATCH_UNVERIFIED: u8 = 0;
 
 pub const FAIL_CLOSED_MUX_SSH_OPTS: &str = "-o BatchMode=yes -o ControlMaster=no -o ProxyCommand=false -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2";
 
@@ -524,8 +537,61 @@ enum ProjectPoll {
     Polled,
     /// No remote command ran (SSH master absent, or the keepalive policy
     /// paused polling); previously known jobs are carried forward marked with
-    /// this freshness instead of vanishing.
-    Skipped(Freshness),
+    /// `freshness` instead of vanishing.
+    Skipped {
+        freshness: Freshness,
+        state: ProjectPollState,
+        note: String,
+    },
+}
+
+/// Checks the parts of a `projects.toml` entry that end up on a command line.
+fn validate_project(project: &TrackedProject) -> Result<()> {
+    if let Some(profile) = project.profile.as_deref() {
+        validate_safe_ident("profile", profile)?;
+    }
+    if let Some(remote_host) = project.remote.as_deref() {
+        validate_remote_host(remote_host)?;
+    }
+    Ok(())
+}
+
+/// Messages of the errors [`run_hpc_compose_json_with_timeout`] and
+/// [`parse_jobs_list_payload`] raise when `hpc-compose` answered, but with
+/// output this version cannot read.
+const UNREADABLE_OUTPUT_ERRORS: [&str; 3] = [
+    "failed to parse hpc-compose JSON output",
+    "unsupported hpc-compose schema_version",
+    "invalid jobs list response",
+];
+
+/// Unreadable output (see [`UNREADABLE_OUTPUT_ERRORS`]) or, for any other
+/// failure, an unreachable `hpc-compose`.
+fn classify_poll_failure(err: &anyhow::Error) -> ProjectPollState {
+    let unreadable = err.chain().any(|cause| {
+        let text = cause.to_string();
+        UNREADABLE_OUTPUT_ERRORS
+            .iter()
+            .any(|prefix| text.starts_with(prefix))
+    });
+    if unreadable {
+        ProjectPollState::Unreadable
+    } else {
+        ProjectPollState::Unreachable
+    }
+}
+
+/// Whether `job`, a card of an earlier snapshot, was produced by `project`.
+/// Cards written before they carried `project_compose_file` match on root,
+/// profile, and remote host.
+fn card_belongs_to(job: &JobCardSnapshot, project: &TrackedProject) -> bool {
+    if job.project_key() == project.identity_key() {
+        return true;
+    }
+    job.project_compose_file.is_none()
+        && Path::new(&job.project_root) == project.project_root
+        && job.profile == project.profile
+        && job.remote == project.remote
 }
 
 /// Polls all registered projects strictly through the fail-closed fetch guard,
@@ -545,6 +611,12 @@ pub fn poll_all_projects(
 /// Same as [`poll_all_projects`], reusing an already-held [`StateLock`] so a
 /// caller (such as `hpc-compose-bar poll`) can hold the lock continuously
 /// across both polling and alert recording.
+///
+/// Projects are told apart by identity (root, Compose file, profile, remote
+/// host), never by alias: a project that cannot be polled carries forward
+/// only the cards it produced itself, and the cards of all projects are
+/// merged into one per job (see [`deduplicate_job_cards`]) before anything
+/// is counted, compared, or written.
 pub fn poll_all_projects_with_lock(
     config: &BarConfig,
     registry: &ProjectsRegistry,
@@ -553,47 +625,85 @@ pub fn poll_all_projects_with_lock(
     _lock: &StateLock,
 ) -> Result<PollOutcome> {
     let now = now_unix();
-    let previous = read_snapshot(state_dir).ok();
+    // Compare against real monitoring state, never against `poll --demo`.
+    let previous = read_previous_real_snapshot(state_dir);
     let mut seen = load_seen_state(state_dir);
     seen.prune_expired_snoozes(now);
     let wake_jump = seen.last_poll_unix.is_some_and(|prev| {
         now.saturating_sub(prev) > config.poll_interval_seconds.saturating_mul(4).max(120)
     });
+    let duplicate_aliases = registry.duplicate_aliases();
+    // State written before projects had identity keys lists aliases; such an
+    // entry still counts for a project whose alias is unique.
+    let mut baselined: BTreeSet<String> = registry
+        .projects
+        .iter()
+        .filter(|p| {
+            seen.baselined_projects.contains(&p.identity_key())
+                || (!duplicate_aliases.contains(&p.alias)
+                    && seen.baselined_projects.contains(&p.alias))
+        })
+        .map(TrackedProject::identity_key)
+        .collect();
 
     let mut jobs = Vec::new();
     let mut sessions = Vec::new();
     let mut mux_checks = MuxChecks::new();
     let mut polled_projects = BTreeSet::new();
-    let mut any_project_failed = false;
+    let mut project_statuses = Vec::with_capacity(registry.projects.len());
     let existing_ssh_opts = std::env::var("HPC_COMPOSE_REMOTE_SSH_OPTS").ok();
 
     for project in &registry.projects {
-        match poll_one_project(
-            config,
-            project,
-            previous.as_ref(),
-            state_dir,
-            existing_ssh_opts.as_deref(),
-            manual_trigger,
-            now,
-            &mut seen,
-            &mut mux_checks,
-            &mut jobs,
-            &mut sessions,
-        ) {
+        let identity = project.identity_key();
+        let mut status = ProjectStatusSnapshot {
+            alias: project.alias.clone(),
+            project_root: project.project_root.display().to_string(),
+            compose_file: project.configured_compose_file().map(str::to_string),
+            profile: project.profile.clone(),
+            remote: project.remote.clone(),
+            state: ProjectPollState::Live,
+            last_success_unix: previous
+                .as_ref()
+                .and_then(|p| p.projects.iter().find(|s| s.identity_key() == identity))
+                .and_then(|s| s.last_success_unix),
+            automatic_polling: false,
+            duplicate_alias: duplicate_aliases.contains(&project.alias),
+            note: None,
+        };
+        let outcome = validate_project(project)
+            .map_err(|err| (ProjectPollState::Misconfigured, err))
+            .and_then(|()| {
+                poll_one_project(
+                    config,
+                    project,
+                    previous.as_ref(),
+                    &baselined,
+                    state_dir,
+                    existing_ssh_opts.as_deref(),
+                    manual_trigger,
+                    now,
+                    &mut seen,
+                    &mut mux_checks,
+                    &mut jobs,
+                    &mut sessions,
+                )
+                .map_err(|err| (classify_poll_failure(&err), err))
+            });
+        match outcome {
             Ok(ProjectPoll::Polled) => {
-                polled_projects.insert(project.alias.clone());
+                status.last_success_unix = Some(now);
+                polled_projects.insert(identity);
             }
-            Ok(ProjectPoll::Skipped(freshness)) => carry_forward_jobs(
-                previous.as_ref(),
-                &project.alias,
+            Ok(ProjectPoll::Skipped {
                 freshness,
-                &seen,
-                now,
-                &mut jobs,
-            ),
-            Err(err) => {
-                any_project_failed = true;
+                state,
+                note,
+            }) => {
+                status.state = state;
+                status.note = Some(note);
+                carry_forward_jobs(previous.as_ref(), project, freshness, &seen, now, &mut jobs);
+            }
+            Err((state, err)) => {
                 let clean_note =
                     middle_ellipsis(&sanitize_remote_text(&format!("{err:#}")), 160, false);
                 eprintln!(
@@ -602,45 +712,69 @@ pub fn poll_all_projects_with_lock(
                 );
                 let has_prev_jobs = previous
                     .as_ref()
-                    .is_some_and(|p| p.jobs.iter().any(|j| j.project_alias == project.alias));
+                    .is_some_and(|p| p.jobs.iter().any(|j| card_belongs_to(j, project)));
                 let carried_freshness = if has_prev_jobs {
                     Freshness::Stale
                 } else {
                     Freshness::Offline
                 };
-                if let Some(remote_host) = project.remote.as_deref() {
-                    let display_profile = project
-                        .profile
-                        .clone()
-                        .unwrap_or_else(|| remote_host.to_string());
+                if state != ProjectPollState::Misconfigured
+                    && let Some(remote_host) = project.remote.as_deref()
+                {
                     push_session_row(
                         &mut sessions,
                         ClusterSessionSnapshot {
-                            profile: display_profile,
+                            profile: project
+                                .profile
+                                .clone()
+                                .unwrap_or_else(|| remote_host.to_string()),
                             settings_profile: project.profile.clone(),
                             login_host: remote_host.to_string(),
                             freshness: carried_freshness,
                             deadline_unix: None,
                             deadline_basis: None,
                             notify_email_configured: project.notify_email_configured,
-                            note: Some(clean_note),
+                            note: Some(clean_note.clone()),
+                            project_root: Some(project.project_root.display().to_string()),
+                            deadline_is_estimate: false,
                         },
                     );
                 }
                 carry_forward_jobs(
                     previous.as_ref(),
-                    &project.alias,
+                    project,
                     carried_freshness,
                     &seen,
                     now,
                     &mut jobs,
                 );
+                status.state = state;
+                status.note = Some(clean_note);
             }
         }
+        project_statuses.push(status);
     }
 
-    let new_transitions =
-        detect_transitions(previous.as_ref(), &jobs, &seen.baselined_projects, now);
+    // An acknowledgment is for the attempt that ended. A job observed
+    // running again (requeued or restarted) is a new attempt whose outcome
+    // nobody has seen yet.
+    for job in jobs
+        .iter_mut()
+        .filter(|j| !j.terminal && !j.carried_forward)
+    {
+        seen.forget_job_seen(job.profile.as_deref(), job.remote.as_deref(), &job.job_id);
+        job.seen = false;
+    }
+    let mut jobs = deduplicate_job_cards(jobs);
+    for job in &mut jobs {
+        job.actions = job_actions(job);
+        // Working fields of this poll, not part of the written snapshot.
+        job.project_match = 0;
+        job.carried_forward = false;
+    }
+    summarize_arrays(&mut jobs);
+
+    let new_transitions = detect_transitions(previous.as_ref(), &jobs, &baselined, now);
     let transitions = retain_transitions(&new_transitions, previous.as_ref(), &jobs, now);
     let new_session_transitions =
         detect_session_transitions(previous.as_ref(), &sessions, &jobs, now);
@@ -648,19 +782,60 @@ pub fn poll_all_projects_with_lock(
         retain_session_transitions(&new_session_transitions, previous.as_ref(), &sessions, now);
 
     seen.last_poll_unix = Some(now);
-    seen.baselined_projects
-        .extend(polled_projects.iter().cloned());
+    baselined.extend(polled_projects.iter().cloned());
+    // Compute whether the next automatic poll will query each project against
+    // the updated job cards and baselined set.
+    for (project, status) in registry.projects.iter().zip(&mut project_statuses) {
+        if status.state == ProjectPollState::Misconfigured {
+            status.automatic_polling = false;
+            continue;
+        }
+        let Some(remote_host) = project.remote.as_deref() else {
+            status.automatic_polling = true;
+            continue;
+        };
+        let session_label = project
+            .profile
+            .clone()
+            .unwrap_or_else(|| remote_host.to_string());
+        let session_key_id = crate::snapshot::session_key(&session_label, remote_host);
+        let first_seen = seen.session_opened_seen_unix.get(&session_key_id).copied();
+        let has_active_job_now = !baselined.contains(&project.identity_key())
+            || jobs
+                .iter()
+                .any(|j| !j.terminal && card_belongs_to(j, project));
+        status.automatic_polling = keepalive_allows_poll(
+            &config.keepalive_policy,
+            false,
+            has_active_job_now,
+            first_seen,
+            now,
+        )
+        .0;
+    }
+    // Keep the entries of projects not tracked right now: re-adding one must
+    // not replay its job history as alerts.
+    seen.baselined_projects.extend(baselined);
     let _ = save_seen_state(state_dir, &seen);
 
     let (worst_attention, mut fleet_freshness, counts) = reduce_fleet(&jobs, &sessions);
-    if !registry.projects.is_empty()
-        && any_project_failed
-        && polled_projects.is_empty()
-        && sessions.is_empty()
-        && jobs.is_empty()
-    {
-        fleet_freshness = Freshness::Offline;
+    let any_failed = project_statuses.iter().any(|p| p.state.is_failure());
+    if any_failed && fleet_freshness != Freshness::AuthRequired {
+        // A project that could not be read makes the fleet's picture old even
+        // when its cluster has no running job; with nothing read at all,
+        // there is no picture.
+        fleet_freshness = if polled_projects.is_empty() && jobs.is_empty() {
+            Freshness::Offline
+        } else {
+            fleet_freshness.worst(Freshness::Stale)
+        };
     }
+    let monitoring_state = reduce_monitoring_state(&project_statuses, &jobs);
+    let last_success_unix = project_statuses
+        .iter()
+        .filter_map(|p| p.last_success_unix)
+        .max()
+        .or_else(|| previous.as_ref().and_then(|p| p.last_success_unix));
     let snapshot = BarSnapshot {
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         generated_at_unix: now,
@@ -688,13 +863,67 @@ pub fn poll_all_projects_with_lock(
                 .unwrap_or_default(),
             now,
         ),
+        monitoring_state: Some(monitoring_state),
+        projects: project_statuses,
+        last_success_unix,
+        demo: false,
+        telemetry_stale_after_seconds: Some(TELEMETRY_STALE_AFTER_SECONDS),
     };
     write_snapshot_atomic(state_dir, &snapshot)?;
+    discard_snapshot_set_aside_for_demo(state_dir);
     Ok(PollOutcome {
         snapshot,
         new_transitions,
         new_session_transitions,
     })
+}
+
+/// Compares two cards for the same job: fresh observations outrank carried-forward
+/// ones; among fresh cards the more specific [`project_match`] wins; among
+/// carried-forward cards the newer observation wins.
+fn compare_card_rank(candidate: &JobCardSnapshot, kept: &JobCardSnapshot) -> std::cmp::Ordering {
+    match (!candidate.carried_forward, !kept.carried_forward) {
+        (true, false) => std::cmp::Ordering::Greater,
+        (false, true) => std::cmp::Ordering::Less,
+        (true, true) => candidate.project_match.cmp(&kept.project_match),
+        (false, false) => candidate.observed_at_unix.cmp(&kept.observed_at_unix),
+    }
+}
+
+/// Merges the cards of all projects into one per job (`profile`, `remote`,
+/// job ID; array tasks have IDs of their own), so nothing is counted,
+/// compared, or alerted twice. Fresh evidence (observed by this poll) wins
+/// over a card carried forward from an earlier one; among fresh cards the
+/// project that matches the job most specifically (see [`project_match`])
+/// wins; otherwise the first (in `projects.toml` order) stays. A job two
+/// projects of equal rank claim is marked `target_ambiguous`: its project root
+/// may not be the directory it was submitted from.
+fn deduplicate_job_cards(jobs: Vec<JobCardSnapshot>) -> Vec<JobCardSnapshot> {
+    let mut out: Vec<JobCardSnapshot> = Vec::with_capacity(jobs.len());
+    let mut index_by_key: BTreeMap<String, usize> = BTreeMap::new();
+    for job in jobs {
+        let key = job.card_key();
+        let Some(&index) = index_by_key.get(&key) else {
+            index_by_key.insert(key, out.len());
+            out.push(job);
+            continue;
+        };
+        let kept = &mut out[index];
+        match compare_card_rank(&job, kept) {
+            std::cmp::Ordering::Greater => {
+                *kept = job;
+            }
+            std::cmp::Ordering::Less => {}
+            std::cmp::Ordering::Equal => {
+                if kept.project_key() != job.project_key() {
+                    kept.target_ambiguous = true;
+                } else {
+                    kept.target_ambiguous |= job.target_ambiguous;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Adds one project's session row, or merges it into the row of another
@@ -703,8 +932,8 @@ pub fn poll_all_projects_with_lock(
 /// - otherwise deduplicates by `(profile, login_host)`.
 ///
 /// The worse freshness wins (with its note, falling back to the other note),
-/// the earliest deadline is kept with its basis, and Slurm mail counts if
-/// either project configured it.
+/// the earliest deadline is kept with its basis, Slurm mail counts if
+/// either project configured it, and the first project's root is kept.
 fn push_session_row(sessions: &mut Vec<ClusterSessionSnapshot>, row: ClusterSessionSnapshot) {
     let Some(existing) = sessions.iter_mut().find(|s| {
         if row.settings_profile.is_none() && s.settings_profile.is_none() {
@@ -728,18 +957,26 @@ fn push_session_row(sessions: &mut Vec<ClusterSessionSnapshot>, row: ClusterSess
     {
         existing.deadline_unix = Some(deadline);
         existing.deadline_basis = row.deadline_basis;
+        existing.deadline_is_estimate = row.deadline_is_estimate;
     }
     existing.notify_email_configured |= row.notify_email_configured;
+    // The first project's root stays the sign-in directory.
+    if existing.project_root.is_none() {
+        existing.project_root = row.project_root;
+    }
 }
 
-/// Re-emits the previous snapshot's jobs for a project that could not be
+/// Re-emits the previous snapshot's jobs of a project that could not be
 /// polled, marked with `freshness` (hollow in every renderer). This keeps the
 /// last known state visible during a 2FA gap and stops those jobs from
 /// reappearing as "new" (and re-alerting) once the session is back. Each job
 /// keeps its `observed_at_unix`, the last time it was actually observed.
+/// Only cards `project` produced itself are carried (see
+/// [`card_belongs_to`]), so a repeated alias or a failed neighbour never
+/// copies another project's jobs.
 fn carry_forward_jobs(
     previous: Option<&BarSnapshot>,
-    alias: &str,
+    project: &TrackedProject,
     freshness: Freshness,
     seen: &SeenState,
     now: u64,
@@ -748,13 +985,13 @@ fn carry_forward_jobs(
     let Some(previous) = previous else {
         return;
     };
-    for job in previous.jobs.iter().filter(|j| j.project_alias == alias) {
+    for job in previous.jobs.iter().filter(|j| card_belongs_to(j, project)) {
         let mut job = job.clone();
         job.freshness = freshness;
-        if job.terminal
-            && seen.is_job_seen(job.profile.as_deref(), job.remote.as_deref(), &job.job_id)
-        {
-            job.seen = true;
+        job.carried_forward = true;
+        job.seen = job.terminal
+            && seen.is_job_seen(job.profile.as_deref(), job.remote.as_deref(), &job.job_id);
+        if job.seen {
             job.attention = VisualAttention::None;
         }
         job.snoozed_until_unix = seen.snooze_until(
@@ -767,11 +1004,40 @@ fn carry_forward_jobs(
     }
 }
 
+/// Session row of `project` on `remote_host`.
+fn session_row(
+    project: &TrackedProject,
+    remote_host: &str,
+    freshness: Freshness,
+    note: Option<String>,
+) -> ClusterSessionSnapshot {
+    ClusterSessionSnapshot {
+        profile: project
+            .profile
+            .clone()
+            .unwrap_or_else(|| remote_host.to_string()),
+        settings_profile: project.profile.clone(),
+        login_host: remote_host.to_string(),
+        freshness,
+        deadline_unix: None,
+        deadline_basis: None,
+        notify_email_configured: project.notify_email_configured,
+        note,
+        project_root: Some(project.project_root.display().to_string()),
+        deadline_is_estimate: false,
+    }
+}
+
+/// Seconds an SSH master is assumed to stay open after the last command
+/// (`ControlPersist`); the bar cannot read the real value.
+const ASSUMED_CONTROL_PERSIST_SECONDS: u64 = 600;
+
 #[allow(clippy::too_many_arguments)]
 fn poll_one_project(
     config: &BarConfig,
     project: &TrackedProject,
     previous: Option<&BarSnapshot>,
+    baselined: &BTreeSet<String>,
     state_dir: &Path,
     existing_ssh_opts: Option<&str>,
     manual_trigger: bool,
@@ -781,18 +1047,14 @@ fn poll_one_project(
     jobs_out: &mut Vec<JobCardSnapshot>,
     sessions_out: &mut Vec<ClusterSessionSnapshot>,
 ) -> Result<ProjectPoll> {
-    if let Some(profile) = project.profile.as_deref() {
-        validate_safe_ident("profile", profile)?;
-    }
-
     if let Some(remote_host) = project.remote.as_deref() {
-        validate_remote_host(remote_host)?;
         // Distinct from `project.alias`: profile-less projects sharing one
         // `login_host` share one session row and one keepalive cap clock.
-        let session_key_id = project
+        let session_label = project
             .profile
             .clone()
             .unwrap_or_else(|| remote_host.to_string());
+        let session_key_id = crate::snapshot::session_key(&session_label, remote_host);
         let mux_live = *mux_checks
             .entry((config.ssh_bin.clone(), remote_host.to_string()))
             .or_insert_with(|| {
@@ -801,31 +1063,32 @@ fn poll_one_project(
         if !mux_live {
             // Clear the session start timestamp so signing back in begins a fresh CapHours window.
             seen.session_opened_seen_unix.remove(&session_key_id);
+            let note = "SSH ControlMaster absent; 0 packets sent".to_string();
             push_session_row(
                 sessions_out,
-                ClusterSessionSnapshot {
-                    profile: session_key_id,
-                    settings_profile: project.profile.clone(),
-                    login_host: remote_host.to_string(),
-                    freshness: Freshness::AuthRequired,
-                    deadline_unix: None,
-                    deadline_basis: None,
-                    notify_email_configured: project.notify_email_configured,
-                    note: Some("SSH ControlMaster absent; 0 packets sent".to_string()),
-                },
+                session_row(
+                    project,
+                    remote_host,
+                    Freshness::AuthRequired,
+                    Some(note.clone()),
+                ),
             );
-            return Ok(ProjectPoll::Skipped(Freshness::AuthRequired));
+            return Ok(ProjectPoll::Skipped {
+                freshness: Freshness::AuthRequired,
+                state: ProjectPollState::AuthRequired,
+                note: format!("sign in to {remote_host}: {note}"),
+            });
         }
 
         let first_seen = *seen
             .session_opened_seen_unix
             .entry(session_key_id.clone())
             .or_insert(now);
-        let has_active_job = !seen.baselined_projects.contains(&project.alias)
+        let has_active_job = !baselined.contains(&project.identity_key())
             || previous.is_some_and(|prev| {
                 prev.jobs
                     .iter()
-                    .any(|j| j.project_alias == project.alias && !j.terminal)
+                    .any(|j| !j.terminal && card_belongs_to(j, project))
             });
         let (allowed, cap_deadline, basis) = keepalive_allows_poll(
             &config.keepalive_policy,
@@ -835,22 +1098,20 @@ fn poll_one_project(
             now,
         );
         if !allowed {
+            let note = format!("keepalive policy '{basis}' paused automatic polling");
             push_session_row(
                 sessions_out,
                 ClusterSessionSnapshot {
-                    profile: session_key_id,
-                    settings_profile: project.profile.clone(),
-                    login_host: remote_host.to_string(),
-                    freshness: Freshness::Stale,
                     deadline_unix: cap_deadline,
                     deadline_basis: Some(basis.to_string()),
-                    notify_email_configured: project.notify_email_configured,
-                    note: Some(format!(
-                        "keepalive policy '{basis}' paused automatic polling"
-                    )),
+                    ..session_row(project, remote_host, Freshness::Stale, Some(note.clone()))
                 },
             );
-            return Ok(ProjectPoll::Skipped(Freshness::Stale));
+            return Ok(ProjectPoll::Skipped {
+                freshness: Freshness::Stale,
+                state: ProjectPollState::Paused,
+                note: format!("{note}; refresh manually to see new jobs"),
+            });
         }
 
         let mut args = vec![
@@ -862,11 +1123,7 @@ fn poll_one_project(
             "--format".to_string(),
             "json".to_string(),
         ];
-        if let Some(file) = project
-            .compose_file
-            .as_deref()
-            .filter(|f| !f.trim().is_empty())
-        {
+        if let Some(file) = project.configured_compose_file() {
             args.push("-f".to_string());
             args.push(file.to_string());
         }
@@ -884,21 +1141,18 @@ fn poll_one_project(
         )?;
         seen.last_mux_activity_unix
             .insert(session_key_id.clone(), now);
-        let persist_deadline = now.saturating_add(600);
-        let deadline = cap_deadline
-            .map(|c| c.min(persist_deadline))
-            .unwrap_or(persist_deadline);
+        let persist_deadline = now.saturating_add(ASSUMED_CONTROL_PERSIST_SECONDS);
+        let (deadline, deadline_is_estimate) = match cap_deadline {
+            Some(cap) if cap <= persist_deadline => (cap, false),
+            _ => (persist_deadline, true),
+        };
         push_session_row(
             sessions_out,
             ClusterSessionSnapshot {
-                profile: session_key_id,
-                settings_profile: project.profile.clone(),
-                login_host: remote_host.to_string(),
-                freshness: Freshness::Live,
                 deadline_unix: Some(deadline),
                 deadline_basis: Some(basis.to_string()),
-                notify_email_configured: project.notify_email_configured,
-                note: None,
+                deadline_is_estimate,
+                ..session_row(project, remote_host, Freshness::Live, None)
             },
         );
         parse_jobs_list_payload(&val, project, seen, now, jobs_out)?;
@@ -910,11 +1164,7 @@ fn poll_one_project(
             "--format".to_string(),
             "json".to_string(),
         ];
-        if let Some(file) = project
-            .compose_file
-            .as_deref()
-            .filter(|f| !f.trim().is_empty())
-        {
+        if let Some(file) = project.configured_compose_file() {
             args.push("-f".to_string());
             args.push(file.to_string());
         }
@@ -951,7 +1201,7 @@ fn run_hpc_compose_json(
     )
 }
 
-fn run_hpc_compose_json_with_timeout(
+pub(crate) fn run_hpc_compose_json_with_timeout(
     bin: &str,
     cwd: &Path,
     args: &[String],
@@ -1215,6 +1465,8 @@ fn parse_telemetry(item: &JsonValue) -> Option<TelemetryBrief> {
         cpu_util_history: util_history(t, "cpu_util_history"),
         pattern_findings: parse_pattern_findings(t),
         pattern_window_seconds: json_positive_u64(t, "pattern_window_seconds"),
+        gpu_sampled_at_unix: json_positive_u64(t, "gpu_sampled_at_unix"),
+        cpu_sampled_at_unix: json_positive_u64(t, "cpu_sampled_at_unix"),
     })
 }
 
@@ -1267,18 +1519,78 @@ fn first_failure_row(item: &JsonValue, failure: Option<&JsonValue>) -> Option<Po
     })
 }
 
-/// Read-only `hpc-compose` subcommands allowed in an untrusted `next_command`
-/// suggestion copied by the user into a shell.
-const SAFE_NEXT_SUBCOMMANDS: [&str; 7] = [
-    "status", "logs", "stats", "debug", "events", "diff", "watch",
-];
+/// Per-subcommand allowlist of safe, strictly read-only long flags for an
+/// untrusted `next_command` suggestion: `(value_flags, bool_flags, max_positionals)`.
+/// Explicitly excludes file writers (`--html`, `--svg`), target/config
+/// overrides (`--remote`, `--profile`, `--archive-root`, `--file`/`-f`,
+/// `--settings-file`), session spawners (`--tmux`), confirmation flags
+/// (`--yes`/`-y`), and tool overrides (`--*-bin`, `--*-ssh-opts`).
+fn safe_next_subcommand_spec(
+    subcmd: &str,
+) -> Option<(&'static [&'static str], &'static [&'static str], usize)> {
+    match subcmd {
+        "status" => Some((&["job-id", "format"], &["array", "verify"], 0)),
+        "logs" => Some((
+            &["job-id", "service", "grep", "since", "lines"],
+            &["follow"],
+            1,
+        )),
+        "stats" => Some((
+            &["job-id", "format", "window"],
+            &["accounting", "summary", "by-phase"],
+            0,
+        )),
+        "debug" => Some((&["job-id", "service", "lines", "format"], &["preflight"], 0)),
+        "events" => Some((
+            &[
+                "job-id", "since", "service", "kind", "attempt", "limit", "format",
+            ],
+            &[],
+            0,
+        )),
+        "diff" => Some((
+            &["jobs", "factor", "job-id", "format"],
+            &["by-phase", "against-spec", "fail-on-change"],
+            2,
+        )),
+        "watch" => Some((
+            &[
+                "job-id",
+                "service",
+                "lines",
+                "watch-mode",
+                "hold-on-exit",
+                "glyphs",
+            ],
+            &["readonly"],
+            0,
+        )),
+        _ => None,
+    }
+}
 
-/// Keeps only a sanitized read-only `hpc-compose …` command that never carries
-/// `--yes`, short-flag clusters containing `y` or `f`, `-f`/`--file`,
-/// `--settings-file`, or `--*-bin` tool overrides; free-form advice prose and
-/// mutating subcommands are dropped. The command is offered for copying into a
-/// shell, so it must consist of plain arguments only: any shell metacharacter
-/// (`|`, `&`, `;`, `<`, `>`, `$`, quotes, ...) drops it.
+fn safe_next_flag_value(flag: &str, val: &str) -> bool {
+    if val.is_empty() || val.starts_with('-') {
+        return false;
+    }
+    match flag {
+        "job-id" => validate_job_id(val).is_ok(),
+        "jobs" => val.split(',').all(|id| validate_job_id(id).is_ok()),
+        "service" => validate_safe_ident("service", val).is_ok(),
+        "lines" | "limit" | "attempt" => val.bytes().all(|b| b.is_ascii_digit()),
+        "format" => matches!(val, "text" | "json" | "csv" | "jsonl"),
+        "watch-mode" => matches!(val, "auto" | "tui" | "line"),
+        "hold-on-exit" => matches!(val, "never" | "failure" | "always"),
+        "glyphs" => matches!(val, "auto" | "utf8" | "ascii"),
+        _ => true,
+    }
+}
+
+/// Keeps only a sanitized read-only `hpc-compose …` command whose subcommand
+/// and flags belong to the strict per-subcommand allowlist; free-form advice
+/// prose, mutating subcommands, short flags, file-writing/target-override/tool
+/// flags, and shell metacharacters (`|`, `&`, `;`, `<`, `>`, `$`, quotes, ...)
+/// are dropped.
 fn safe_next_command(raw: &str) -> Option<String> {
     let cmd = sanitize_remote_text(raw);
     if !cmd
@@ -1292,24 +1604,43 @@ fn safe_next_command(raw: &str) -> Option<String> {
         return None;
     }
     let subcmd = *tokens.get(1)?;
-    if !SAFE_NEXT_SUBCOMMANDS.contains(&subcmd) {
-        return None;
-    }
-    for &tok in &tokens[2..] {
+    let (value_flags, bool_flags, max_positionals) = safe_next_subcommand_spec(subcmd)?;
+    let mut positionals = 0usize;
+    let mut iter = tokens[2..].iter().copied();
+    while let Some(tok) = iter.next() {
         if let Some(long) = tok.strip_prefix("--") {
-            let name = long.split_once('=').map_or(long, |(n, _)| n);
-            if matches!(name, "yes" | "file" | "settings-file")
-                || name.ends_with("-bin")
-                || name.ends_with("-ssh-opts")
-            {
+            if long.is_empty() {
+                return None;
+            }
+            if let Some((name, val)) = long.split_once('=') {
+                if !value_flags.contains(&name) || !safe_next_flag_value(name, val) {
+                    return None;
+                }
+            } else if bool_flags.contains(&long) {
+                continue;
+            } else if value_flags.contains(&long) {
+                let val = iter.next()?;
+                if !safe_next_flag_value(long, val) {
+                    return None;
+                }
+            } else {
                 return None;
             }
             continue;
         }
-        if let Some(short) = tok.strip_prefix('-')
-            && !short.is_empty()
-            && (short.contains('y') || short.contains('f'))
-        {
+        if tok.starts_with('-') {
+            return None;
+        }
+        positionals += 1;
+        if positionals > max_positionals {
+            return None;
+        }
+        let valid_pos = match subcmd {
+            "logs" => validate_safe_ident("service", tok).is_ok(),
+            "diff" => validate_job_id(tok).is_ok(),
+            _ => false,
+        };
+        if !valid_pos {
             return None;
         }
     }
@@ -1401,6 +1732,8 @@ fn parse_failure(
             verify_verdict: json_text(failure, "verify_verdict"),
             timeline,
             event_chain,
+            // Resolved against the card's target by the caller.
+            fix_command: None,
         });
     }
     if !matches!(wire_attention, "failed" | "action_required") {
@@ -1424,6 +1757,8 @@ fn parse_failure(
         verify_verdict: None,
         timeline: vec![first],
         event_chain: Vec::new(),
+        // Resolved against the card's target by the caller.
+        fix_command: None,
     })
 }
 
@@ -1438,8 +1773,164 @@ fn reason_kind(reason: &JsonValue) -> String {
         .map_or_else(String::new, str::to_string)
 }
 
+/// Remote submissions name paths in the staged checkout. Map only paths
+/// below its submission directory into this project's local checkout.
+pub(crate) fn mapped_compose_file(
+    file: &Path,
+    submit_dir: &Path,
+    project_root: &Path,
+    remote: bool,
+) -> Option<String> {
+    if !file.is_absolute() || !submit_dir.is_absolute() || !project_root.is_absolute() {
+        return None;
+    }
+    let relative = file.strip_prefix(submit_dir).ok()?;
+    if relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    if !remote
+        && submit_dir != project_root
+        && submit_dir.canonicalize().ok()? != project_root.canonicalize().ok()?
+    {
+        return None;
+    }
+    let local = project_root.join(relative);
+    let text = local.to_str()?;
+    (sanitize_remote_text(text) == text).then(|| text.to_string())
+}
+
+/// Lexical form of `path`: `.` components dropped and `..` applied without
+/// dropping leading parent traversal on relative paths.
+fn lexically_normal(path: &Path) -> PathBuf {
+    let mut parts: Vec<Component<'_>> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match parts.last() {
+                Some(Component::Normal(_)) => {
+                    parts.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                None | Some(Component::ParentDir) => parts.push(Component::ParentDir),
+                Some(Component::CurDir) => unreachable!(),
+            },
+            other => parts.push(other),
+        }
+    }
+    parts.into_iter().collect()
+}
+
+/// `path` with symlinks resolved as far as it exists (its parent directory
+/// when the file itself is gone), else its lexical form.
+fn resolved_path(path: &Path) -> PathBuf {
+    if let Ok(canonical) = path.canonicalize() {
+        return canonical;
+    }
+    let normal = lexically_normal(path);
+    match (normal.parent(), normal.file_name()) {
+        (Some(parent), Some(name)) => parent
+            .canonicalize()
+            .map_or_else(|_| normal.clone(), |dir| dir.join(name)),
+        _ => normal,
+    }
+}
+
+/// How specifically a `jobs list` entry matches the project that listed it:
+/// `jobs list` reports every job recorded under the repository, whatever
+/// `-f` names, so two projects in one repository both list each other's
+/// jobs. `None` drops the entry: it was submitted from outside the project.
+///
+/// - Local project: the entry's Compose file (or submission directory) must
+///   lie under `project_root`. It matches the configured Compose file
+///   ([`PROJECT_MATCH_FILE`]), lies in that file's directory, the one
+///   `hpc-compose` keeps the project's job records in
+///   ([`PROJECT_MATCH_DIRECTORY`]), or elsewhere under the root
+///   ([`PROJECT_MATCH_ROOT`]). Without a configured file, the root is that
+///   directory.
+/// - Remote project: paths name the staged checkout, so the entry's file is
+///   compared relative to its submission directory. With a configured
+///   Compose file, a file in another directory of the checkout is dropped.
+///
+/// An entry without the paths to compare is kept as
+/// [`PROJECT_MATCH_UNVERIFIED`]. When several projects list one job, the
+/// most specific match owns its card (see [`deduplicate_job_cards`]).
+fn project_match(item: &JsonValue, project: &TrackedProject) -> Option<u8> {
+    let Some(file) = item.get("compose_file").and_then(JsonValue::as_str) else {
+        return Some(PROJECT_MATCH_UNVERIFIED);
+    };
+    let file = Path::new(file);
+    let submit_dir = item
+        .get("submit_dir")
+        .and_then(JsonValue::as_str)
+        .map(Path::new);
+    let root = &project.project_root;
+    let configured = project.configured_compose_file().map(Path::new);
+    if project.remote.is_some() {
+        let Some(relative) = submit_dir.and_then(|dir| file.strip_prefix(dir).ok()) else {
+            return Some(PROJECT_MATCH_UNVERIFIED);
+        };
+        let relative = lexically_normal(relative);
+        let Some(configured) = configured else {
+            return Some(match relative.parent() {
+                Some(dir) if dir.as_os_str().is_empty() => PROJECT_MATCH_DIRECTORY,
+                _ => PROJECT_MATCH_ROOT,
+            });
+        };
+        let configured_relative = if configured.is_absolute() {
+            match configured.strip_prefix(root) {
+                Ok(rel) => lexically_normal(rel),
+                Err(_) => return Some(PROJECT_MATCH_UNVERIFIED),
+            }
+        } else {
+            lexically_normal(configured)
+        };
+        return if configured_relative == relative {
+            Some(PROJECT_MATCH_FILE)
+        } else if configured_relative.parent() == relative.parent() {
+            Some(PROJECT_MATCH_DIRECTORY)
+        } else {
+            None
+        };
+    }
+    if !file.is_absolute() {
+        return Some(PROJECT_MATCH_UNVERIFIED);
+    }
+    let root_resolved = resolved_path(root);
+    let under = |path: &Path| {
+        lexically_normal(path).starts_with(lexically_normal(root))
+            || resolved_path(path).starts_with(&root_resolved)
+    };
+    if !under(file) && !submit_dir.is_some_and(under) {
+        return None;
+    }
+    let same = |a: &Path, b: &Path| {
+        lexically_normal(a) == lexically_normal(b) || resolved_path(a) == resolved_path(b)
+    };
+    let expected = configured.map(|c| root.join(c));
+    if expected
+        .as_deref()
+        .is_some_and(|expected| same(expected, file))
+    {
+        return Some(PROJECT_MATCH_FILE);
+    }
+    let records_dir = expected
+        .as_deref()
+        .and_then(Path::parent)
+        .unwrap_or(root.as_path());
+    Some(match lexically_normal(file).parent() {
+        Some(dir) if same(dir, records_dir) => PROJECT_MATCH_DIRECTORY,
+        _ => PROJECT_MATCH_ROOT,
+    })
+}
+
 /// Parses a `jobs list --with-status --format json` payload into
 /// [`JobCardSnapshot`]s observed at `observed_at_unix` (the poll time).
+/// Entries submitted from outside the project are left out (see
+/// [`project_match`]).
 /// Additive fields (`display_name`, walltime, `active_phase`, `services`,
 /// `telemetry`, `failure`, node coverage) are read when present; older
 /// binaries that omit them yield empty services, no telemetry, and `0/0`
@@ -1452,15 +1943,28 @@ pub fn parse_jobs_list_payload(
     observed_at_unix: u64,
     jobs_out: &mut Vec<JobCardSnapshot>,
 ) -> Result<()> {
-    let Some(entries) = payload.get("jobs").and_then(JsonValue::as_array) else {
-        return Ok(());
-    };
+    let entries = payload
+        .get("jobs")
+        .and_then(JsonValue::as_array)
+        .context("invalid jobs list response: expected an array of jobs")?;
+    // Validate the entire batch before updating a project. A damaged item
+    // must not turn a failed poll into a successful empty or partial result.
     for item in entries {
-        // Identical to the raw ID for every valid Slurm job ID; the renderers
-        // that show it unvalidated (Waybar, the Linux tray) get neutral text.
-        let Some(job_id) = json_text(item, "job_id") else {
-            continue;
-        };
+        if !item["job_id"]
+            .as_str()
+            .is_some_and(|id| validate_job_id(id).is_ok())
+        {
+            bail!("invalid jobs list response: missing or invalid job ID");
+        }
+    }
+    for (item, project_match) in entries
+        .iter()
+        .filter_map(|item| Some((item, project_match(item, project)?)))
+    {
+        let job_id = item["job_id"]
+            .as_str()
+            .expect("validated job ID")
+            .to_owned();
         let display_name = json_text(item, "display_name").unwrap_or_else(|| {
             let compose_file = item
                 .get("compose_file")
@@ -1530,14 +2034,47 @@ pub fn parse_jobs_list_payload(
             .and_then(JsonValue::as_bool)
             .unwrap_or(false);
 
-        jobs_out.push(JobCardSnapshot {
+        let rerun_file = if terminal && item["kind"] == "main" {
+            item["compose_file"]
+                .as_str()
+                .zip(item["submit_dir"].as_str())
+                .and_then(|(file, dir)| {
+                    mapped_compose_file(
+                        Path::new(file),
+                        Path::new(dir),
+                        &project.project_root,
+                        project.remote.is_some(),
+                    )
+                })
+        } else {
+            None
+        };
+        let project_root = project.project_root.display().to_string();
+        let post_mortem =
+            parse_failure(item, &scheduler_state, terminal, wire_attn).map(|mut post_mortem| {
+                post_mortem.fix_command = post_mortem.fix.as_deref().and_then(|fix| {
+                    resolved_fix_command(
+                        fix,
+                        &project_root,
+                        project.profile.as_deref(),
+                        project.remote.as_deref(),
+                    )
+                });
+                post_mortem
+            });
+        let mut card = JobCardSnapshot {
             job_id,
             display_name,
             project_alias: project.alias.clone(),
-            project_root: project.project_root.display().to_string(),
+            project_root,
+            project_compose_file: project.configured_compose_file().map(str::to_string),
+            target_ambiguous: false,
+            notify_email_configured: project.notify_email_configured,
+            actions: Vec::new(),
+            rerun_file,
             profile: project.profile.clone(),
             remote: project.remote.clone(),
-            post_mortem: parse_failure(item, &scheduler_state, terminal, wire_attn),
+            post_mortem,
             scheduler_state,
             terminal,
             attention: map_wire_attention(wire_attn, terminal, is_seen),
@@ -1558,7 +2095,11 @@ pub fn parse_jobs_list_payload(
             snoozed_until_unix,
             services: parse_services(item),
             telemetry,
-        });
+            project_match,
+            carried_forward: false,
+        };
+        card.actions = job_actions(&card);
+        jobs_out.push(card);
     }
     Ok(())
 }
@@ -1566,6 +2107,24 @@ pub fn parse_jobs_list_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::snapshot::read_snapshot;
+
+    /// The tracked project that produced the `alias` card of `snapshot`.
+    fn project_of(snapshot: &BarSnapshot, alias: &str) -> TrackedProject {
+        let card = snapshot
+            .jobs
+            .iter()
+            .find(|j| j.project_alias == alias)
+            .unwrap();
+        TrackedProject {
+            alias: alias.to_string(),
+            project_root: card.project_root.clone().into(),
+            compose_file: card.project_compose_file.clone(),
+            profile: card.profile.clone(),
+            remote: card.remote.clone(),
+            notify_email_configured: card.notify_email_configured,
+        }
+    }
 
     #[test]
     fn fail_closed_ssh_opts_prepend_proxy_command_false_and_keepalives() {
@@ -1655,6 +2214,15 @@ mod tests {
         };
         let seen = crate::snapshot::SeenState::default();
         let mut out = Vec::new();
+        for invalid in [
+            serde_json::json!({}),
+            serde_json::json!({"jobs": {}}),
+            serde_json::json!({"jobs": [{"job_id": "222"}, {}]}),
+            serde_json::json!({"jobs": [{"job_id": "222\n"}]}),
+        ] {
+            assert!(parse_jobs_list_payload(&invalid, &project, &seen, 4242, &mut out).is_err());
+            assert!(out.is_empty());
+        }
         parse_jobs_list_payload(&fixture, &project, &seen, 4_242, &mut out).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].job_id, "4242137");
@@ -1827,7 +2395,6 @@ mod tests {
 
     #[test]
     fn additive_jobs_list_fields_map_services_telemetry_and_factual_failure() {
-        let tmp = tempfile::tempdir().unwrap();
         let mut history: Vec<JsonValue> = (0..34).map(|i| serde_json::json!(50 + i)).collect();
         history[32] = JsonValue::Null;
         let fixture = serde_json::json!({
@@ -1893,7 +2460,7 @@ mod tests {
         let mut out = Vec::new();
         parse_jobs_list_payload(
             &fixture,
-            &local_project(tmp.path()),
+            &local_project(Path::new("/work")),
             &SeenState::default(),
             1_000,
             &mut out,
@@ -1972,17 +2539,42 @@ mod tests {
             "hpc-compose status --settings-file=/tmp/evil.toml",
             "hpc-compose status -qy",
             "hpc-compose -f evil.yaml status",
+            "hpc-compose stats --job-id 1 --html /tmp/out.html",
+            "hpc-compose stats --job-id 1 --html=/tmp/out.html",
+            "hpc-compose stats --job-id 1 --svg /tmp/out.svg",
+            "hpc-compose diff --jobs 1,2 --html /tmp/out.html",
+            "hpc-compose diff --jobs 1,2 --svg=/tmp/out.svg",
+            "hpc-compose status --job-id 1 --remote=evil@host",
+            "hpc-compose status --job-id 1 --remote evil@host",
+            "hpc-compose status --job-id 1 --remote",
+            "hpc-compose status --job-id 1 --profile evil",
+            "hpc-compose status --job-id 1 --profile=evil",
+            "hpc-compose status --job-id 1 --archive-root /tmp/arch",
+            "hpc-compose logs --job-id 1 --tmux",
+            "hpc-compose logs --job-id 1 --tmux --tmux-bin /tmp/evil",
+            "hpc-compose status --job-id 1 --yes",
+            "hpc-compose status --job-id 1 -y",
+            "hpc-compose watch --job-id 1 --hint-remote evil",
+            "hpc-compose status --job-id 1 --unknown-flag",
+            "hpc-compose status --job-id --verify",
+            "hpc-compose status --job-id 1 extra-positional",
         ] {
             assert_eq!(safe_next_command(unsafe_fix), None, "{unsafe_fix}");
         }
         for allowed_fix in [
             "hpc-compose status --job-id 1",
+            "hpc-compose status --job-id 1 --verify",
             "hpc-compose logs --job-id 1 --service web",
+            "hpc-compose logs --job-id 1 --service web --lines 200",
             "hpc-compose stats --job-id 1 --accounting",
+            "hpc-compose stats --job-id 1 --summary --by-phase",
             "hpc-compose debug --job-id 1",
+            "hpc-compose debug --job-id 1 --preflight",
             "hpc-compose events --job-id 1",
             "hpc-compose diff --jobs 1,2",
+            "hpc-compose diff 1 2",
             "hpc-compose watch --job-id 1",
+            "hpc-compose watch --job-id 1 --readonly",
         ] {
             assert_eq!(
                 safe_next_command(allowed_fix).as_deref(),
@@ -1994,7 +2586,6 @@ mod tests {
 
     #[test]
     fn older_payload_falls_back_to_zero_nodes_and_first_failure_evidence() {
-        let tmp = tempfile::tempdir().unwrap();
         let fixture = serde_json::json!({
             "schema_version": 1,
             "jobs": [{
@@ -2039,7 +2630,7 @@ mod tests {
         let mut out = Vec::new();
         parse_jobs_list_payload(
             &fixture,
-            &local_project(tmp.path()),
+            &local_project(Path::new("/work")),
             &SeenState::default(),
             1_000,
             &mut out,
@@ -2080,7 +2671,6 @@ mod tests {
     fn hpc_compose_inventory_briefs_map_mib_vram_signal_and_event_chain() {
         // Field names as serialized by hpc-compose's `InventoryServiceBrief`,
         // `InventoryTelemetryBrief`, and `InventoryFailureBrief`.
-        let tmp = tempfile::tempdir().unwrap();
         let fixture = serde_json::json!({
             "schema_version": 1,
             "jobs": [{
@@ -2136,7 +2726,7 @@ mod tests {
         let mut out = Vec::new();
         parse_jobs_list_payload(
             &fixture,
-            &local_project(tmp.path()),
+            &local_project(Path::new("/work")),
             &SeenState::default(),
             1_000,
             &mut out,
@@ -2243,11 +2833,10 @@ mod tests {
     const NEWER_SERVICE_KEYS: [&str; 3] = ["gpu_util_pct", "gpu_count", "waiting_on"];
 
     fn parse_single_job(payload: &JsonValue) -> JobCardSnapshot {
-        let tmp = tempfile::tempdir().unwrap();
         let mut out = Vec::new();
         parse_jobs_list_payload(
             payload,
-            &local_project(tmp.path()),
+            &local_project(Path::new("/work")),
             &SeenState::default(),
             1_000,
             &mut out,
@@ -2311,6 +2900,7 @@ mod tests {
                     ),
                 ],
                 pattern_window_seconds: Some(900),
+                ..Default::default()
             })
         );
 
@@ -2327,6 +2917,59 @@ mod tests {
         assert_eq!(worker.waiting_on, vec!["trainer-head".to_string()]);
         assert_eq!((worker.gpu_util_pct, worker.gpu_count), (None, None));
         assert_eq!(worker.depends_on, ["trainer-head", "weight-stage"]);
+    }
+
+    #[test]
+    fn telemetry_sample_times_and_a_target_resolved_fix_command_are_mapped() {
+        let payload = serde_json::json!({
+            "schema_version": 1,
+            "jobs": [{
+                "job_id": "501",
+                "scheduler_state": "OUT_OF_MEMORY",
+                "scheduler_terminal": true,
+                "attention": { "level": "failed", "headline": "trainer ran out of memory" },
+                "freshness": { "state": "live" },
+                "telemetry": {
+                    "gpu_util_pct": 91.0,
+                    "cpu_util_pct": 40.0,
+                    "history_end_unix": 990,
+                    "gpu_sampled_at_unix": 600,
+                    "cpu_sampled_at_unix": 990
+                },
+                "failure": {
+                    "outcome": "OUT_OF_MEMORY",
+                    "next_command": "hpc-compose debug --job-id 501"
+                }
+            }]
+        });
+        let project = TrackedProject {
+            alias: "train".to_string(),
+            project_root: PathBuf::from("/work/train"),
+            compose_file: None,
+            profile: Some("gpu".to_string()),
+            remote: Some("u@login.example".to_string()),
+            notify_email_configured: true,
+        };
+        let mut out = Vec::new();
+        parse_jobs_list_payload(&payload, &project, &SeenState::default(), 1_000, &mut out)
+            .unwrap();
+        let job = &out[0];
+        let telemetry = job.telemetry.as_ref().unwrap();
+        assert_eq!(telemetry.gpu_sampled_at_unix, Some(600));
+        assert_eq!(telemetry.cpu_sampled_at_unix, Some(990));
+        assert!(job.notify_email_configured);
+        let post_mortem = job.post_mortem.as_ref().unwrap();
+        assert_eq!(
+            post_mortem.fix.as_deref(),
+            Some("hpc-compose debug --job-id 501")
+        );
+        assert_eq!(
+            post_mortem.fix_command.as_deref(),
+            Some(
+                "cd /work/train && hpc-compose debug --job-id 501 --profile gpu --remote=u@login.example"
+            )
+        );
+        assert_eq!(job.actions, ["debug", "logs", "status"]);
     }
 
     #[test]
@@ -2587,7 +3230,7 @@ mod tests {
         let mut out = Vec::new();
         carry_forward_jobs(
             Some(&previous),
-            "finetune",
+            &project_of(&previous, "finetune"),
             Freshness::AuthRequired,
             &SeenState::default(),
             1_030,
@@ -2618,7 +3261,7 @@ mod tests {
         let mut out = Vec::new();
         carry_forward_jobs(
             Some(&previous),
-            "vllm-eval",
+            &project_of(&previous, "vllm-eval"),
             Freshness::AuthRequired,
             &seen,
             1_030,
@@ -2638,7 +3281,7 @@ mod tests {
         out.clear();
         carry_forward_jobs(
             Some(&previous),
-            "vllm-eval",
+            &project_of(&previous, "vllm-eval"),
             Freshness::AuthRequired,
             &seen,
             1_030,
@@ -2653,7 +3296,8 @@ mod tests {
             Some(1_000),
             "a carried-forward job keeps the time it was last observed"
         );
-        carry_forward_jobs(None, "vllm-eval", Freshness::Stale, &seen, 1_030, &mut out);
+        let vllm_eval = project_of(&previous, "vllm-eval");
+        carry_forward_jobs(None, &vllm_eval, Freshness::Stale, &seen, 1_030, &mut out);
         assert_eq!(out.len(), 1);
     }
 
@@ -2673,6 +3317,7 @@ mod tests {
             deadline_basis: deadline_unix.map(|d| format!("basis-{d}")),
             notify_email_configured,
             note: note.map(str::to_string),
+            ..Default::default()
         }
     }
 
@@ -2839,10 +3484,9 @@ mod tests {
             (sign_in.profile.as_str(), sign_in.login_host.as_str()),
             ("haicore", "login.haicore.example")
         );
-        assert_eq!(
-            sign_in.summary,
-            "sign-in needed · 1 job not updating · Slurm mail still active"
-        );
+        // The running job is the trainer's, whose project has no Slurm mail;
+        // the evaluator's mail does not cover it.
+        assert_eq!(sign_in.summary, "sign-in needed · 1 job not updating");
         assert_eq!(sign_in.affected_jobs, 1, "only the running job is stuck");
         assert_eq!(
             expired.snapshot.session_transitions,
@@ -3169,6 +3813,388 @@ mod tests {
         );
     }
 
+    /// One repository tracked on two clusters under the same alias: each
+    /// cluster's job stays one card through failed fetches, a sign-in gap,
+    /// and a keepalive pause, and a failure on one cluster is still alerted.
+    #[test]
+    fn same_alias_on_two_hosts_keeps_one_card_per_job_through_failed_fetches_sign_in_gaps_and_pauses()
+     {
+        use crate::snapshot::{MonitoringState, TransitionKind};
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let root = tmp.path().join("train");
+        fs::create_dir_all(&root).unwrap();
+        let signed_out_b = tmp.path().join("signed-out-b");
+        let fail = tmp.path().join("fail");
+        let fake_ssh = tmp.path().join("ssh");
+        fs::write(
+            &fake_ssh,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *b.example*) [ -f '{}' ] && exit 255;; esac; done\nexit 0\n",
+                signed_out_b.display()
+            ),
+        )
+        .unwrap();
+        let fake_bin = tmp.path().join("hpc-compose");
+        fs::write(
+            &fake_bin,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --remote=*) host=\"${{a#--remote=}}\";; esac; done\nif [ -f '{}' ]; then echo 'connection reset' >&2; exit 2; fi\ncat \"payload-$host.json\"\n",
+                fail.display()
+            ),
+        )
+        .unwrap();
+        for script in [&fake_ssh, &fake_bin] {
+            fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // The same job ID on both clusters: two different jobs.
+        let write_payload = |host: &str, state: &str, terminal: bool, level: &str| {
+            let payload = serde_json::json!({
+                "schema_version": 1,
+                "jobs": [{
+                    "job_id": "501",
+                    "scheduler_state": state,
+                    "scheduler_terminal": terminal,
+                    "attention": { "level": level, "headline": format!("trainer {level}") },
+                    "freshness": { "state": "live" }
+                }]
+            });
+            fs::write(
+                root.join(format!("payload-{host}.json")),
+                payload.to_string(),
+            )
+            .unwrap();
+        };
+        write_payload("u@a.example", "RUNNING", false, "running");
+        write_payload("u@b.example", "RUNNING", false, "running");
+        let tracked = |remote: &str| TrackedProject {
+            alias: "train".to_string(),
+            project_root: root.clone(),
+            compose_file: None,
+            profile: Some("gpu".to_string()),
+            remote: Some(remote.to_string()),
+            notify_email_configured: false,
+        };
+        let registry = ProjectsRegistry {
+            projects: vec![tracked("u@a.example"), tracked("u@b.example")],
+        };
+        assert_eq!(
+            registry.duplicate_aliases(),
+            BTreeSet::from(["train".to_string()])
+        );
+        let config = BarConfig {
+            hpc_compose_bin: fake_bin.display().to_string(),
+            ssh_bin: fake_ssh.display().to_string(),
+            ..BarConfig::default()
+        };
+        let paused = BarConfig {
+            keepalive_policy: KeepalivePolicy::Manual,
+            ..config.clone()
+        };
+        let cards = |snap: &BarSnapshot| -> Vec<(String, Freshness)> {
+            snap.jobs
+                .iter()
+                .map(|j| {
+                    (
+                        format!("{}/{}", j.remote.as_deref().unwrap(), j.job_id),
+                        j.freshness,
+                    )
+                })
+                .collect()
+        };
+
+        let live = poll_all_projects(&config, &registry, &state_dir, false).unwrap();
+        assert_eq!(live.snapshot.jobs.len(), 2, "{:?}", cards(&live.snapshot));
+        let running = |snap: &BarSnapshot| snap.jobs.iter().filter(|j| !j.terminal).count();
+        assert_eq!(running(&live.snapshot), 2);
+        assert!(live.snapshot.projects.iter().all(|p| p.duplicate_alias));
+
+        // Three failed fetches in a row: both projects carry their own card.
+        fs::write(&fail, "1").unwrap();
+        for _ in 0..3 {
+            let failed = poll_all_projects(&config, &registry, &state_dir, false).unwrap();
+            assert_eq!(
+                cards(&failed.snapshot),
+                [
+                    ("u@a.example/501".to_string(), Freshness::Stale),
+                    ("u@b.example/501".to_string(), Freshness::Stale),
+                ]
+            );
+            assert_eq!(running(&failed.snapshot), 2);
+            assert_eq!(
+                failed.snapshot.monitoring_state,
+                Some(MonitoringState::Unreachable)
+            );
+        }
+
+        // Cluster B needs a new sign-in while A still fails.
+        fs::write(&signed_out_b, "1").unwrap();
+        let gap = poll_all_projects(&config, &registry, &state_dir, false).unwrap();
+        assert_eq!(
+            cards(&gap.snapshot),
+            [
+                ("u@a.example/501".to_string(), Freshness::Stale),
+                ("u@b.example/501".to_string(), Freshness::AuthRequired),
+            ]
+        );
+
+        // A keepalive pause on A (B still signed out) keeps both.
+        fs::remove_file(&fail).unwrap();
+        let pause = poll_all_projects(&paused, &registry, &state_dir, false).unwrap();
+        assert_eq!(pause.snapshot.jobs.len(), 2, "{:?}", cards(&pause.snapshot));
+        let a_status = &pause.snapshot.projects[0];
+        assert_eq!(a_status.state, ProjectPollState::Paused);
+        assert!(!a_status.automatic_polling);
+        assert_eq!(
+            pause.snapshot.projects[1].state,
+            ProjectPollState::AuthRequired
+        );
+
+        // A answers again: its job ran out of memory. B stays as it was.
+        write_payload("u@a.example", "OUT_OF_MEMORY", true, "failed");
+        let back = poll_all_projects(&config, &registry, &state_dir, false).unwrap();
+        assert_eq!(
+            cards(&back.snapshot),
+            [
+                ("u@a.example/501".to_string(), Freshness::Live),
+                ("u@b.example/501".to_string(), Freshness::AuthRequired),
+            ]
+        );
+        assert_eq!(running(&back.snapshot), 1);
+        assert_eq!(back.new_transitions.len(), 1, "{:?}", back.new_transitions);
+        assert_eq!(back.new_transitions[0].kind, TransitionKind::Failed);
+        assert_eq!(
+            back.new_transitions[0].remote.as_deref(),
+            Some("u@a.example")
+        );
+        assert_eq!(
+            back.snapshot.monitoring_state,
+            Some(MonitoringState::Partial)
+        );
+        assert_eq!(
+            back.snapshot.projects[1].state,
+            ProjectPollState::AuthRequired
+        );
+        assert_eq!(read_snapshot(&state_dir).unwrap(), back.snapshot);
+    }
+
+    /// Two benchmark Compose files in one repository: `jobs list` reports
+    /// every job of the repository to both projects. Each job is listed once,
+    /// under the project of its own Compose file; a job neither file owns is
+    /// marked ambiguous and offers no job-changing action; a job submitted
+    /// from outside the repository is not listed.
+    #[test]
+    fn two_compose_files_in_one_repository_list_each_job_once_under_its_own_project() {
+        use crate::snapshot::JOB_CHANGING_ACTIONS;
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(repo.join("sub")).unwrap();
+        let elsewhere = tmp.path().join("elsewhere");
+        let entry = |id: &str, file: &Path, submit_dir: &Path| {
+            serde_json::json!({
+                "job_id": id,
+                "scheduler_state": "RUNNING",
+                "scheduler_terminal": false,
+                "attention": { "level": "running", "headline": "running" },
+                "freshness": { "state": "live" },
+                "compose_file": file.display().to_string(),
+                "submit_dir": submit_dir.display().to_string(),
+            })
+        };
+        let payload = serde_json::json!({
+            "schema_version": 1,
+            "jobs": [
+                entry("601", &repo.join("benchmark-a.yaml"), &repo),
+                entry("602", &repo.join("benchmark-b.yaml"), &repo),
+                entry("603", &repo.join("sub/other.yaml"), &repo.join("sub")),
+                entry("604", &elsewhere.join("compose.yaml"), &elsewhere),
+            ]
+        });
+        let payload_path = tmp.path().join("payload.json");
+        fs::write(&payload_path, payload.to_string()).unwrap();
+        let fake_bin = tmp.path().join("hpc-compose");
+        fs::write(
+            &fake_bin,
+            format!("#!/bin/sh\ncat '{}'\n", payload_path.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let project = |alias: &str, file: &str| TrackedProject {
+            alias: alias.to_string(),
+            project_root: repo.clone(),
+            compose_file: Some(file.to_string()),
+            profile: None,
+            remote: None,
+            notify_email_configured: false,
+        };
+        let registry = ProjectsRegistry {
+            projects: vec![
+                project("bench-a", "benchmark-a.yaml"),
+                project("bench-b", "benchmark-b.yaml"),
+            ],
+        };
+        let config = BarConfig {
+            hpc_compose_bin: fake_bin.display().to_string(),
+            ..BarConfig::default()
+        };
+
+        for _ in 0..2 {
+            let res = poll_all_projects(&config, &registry, &state_dir, false).unwrap();
+            let listed: Vec<(&str, &str, bool)> = res
+                .snapshot
+                .jobs
+                .iter()
+                .map(|j| {
+                    (
+                        j.job_id.as_str(),
+                        j.project_alias.as_str(),
+                        j.target_ambiguous,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                listed,
+                [
+                    ("601", "bench-a", false),
+                    ("602", "bench-b", false),
+                    ("603", "bench-a", true),
+                ]
+            );
+            let actions = |id: &str| {
+                res.snapshot
+                    .jobs
+                    .iter()
+                    .find(|j| j.job_id == id)
+                    .unwrap()
+                    .actions
+                    .clone()
+            };
+            assert!(actions("601").contains(&"restart".to_string()));
+            assert!(actions("602").contains(&"cancel-graceful".to_string()));
+            let ambiguous = actions("603");
+            assert!(ambiguous.contains(&"watch".to_string()), "{ambiguous:?}");
+            assert!(
+                !ambiguous
+                    .iter()
+                    .any(|a| JOB_CHANGING_ACTIONS.contains(&a.as_str())),
+                "{ambiguous:?}"
+            );
+            assert_eq!(
+                res.snapshot.jobs[1].project_compose_file.as_deref(),
+                Some("benchmark-b.yaml")
+            );
+        }
+    }
+
+    /// The bar tells apart: no project tracked, a first poll that failed,
+    /// output it cannot read, a configuration it refuses, a connected fleet
+    /// with nothing running, and one with a running job.
+    #[test]
+    fn monitoring_states_tell_no_projects_first_failure_idle_and_unreadable_apart() {
+        use crate::snapshot::MonitoringState;
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let root = tmp.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        let mode = tmp.path().join("mode");
+        let fake_bin = tmp.path().join("hpc-compose");
+        fs::write(
+            &fake_bin,
+            format!(
+                "#!/bin/sh\ncase \"$(cat '{}')\" in\nfail) echo 'no such file' >&2; exit 2;;\ngarbage) echo 'not json';;\n*) cat payload.json;;\nesac\n",
+                mode.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let config = BarConfig {
+            hpc_compose_bin: fake_bin.display().to_string(),
+            ..BarConfig::default()
+        };
+        let write_payload = |state: &str, terminal: bool| {
+            let payload = serde_json::json!({
+                "schema_version": 1,
+                "jobs": [{
+                    "job_id": "701",
+                    "scheduler_state": state,
+                    "scheduler_terminal": terminal,
+                    "attention": { "level": "running", "headline": "job" },
+                    "freshness": { "state": "live" }
+                }]
+            });
+            fs::write(root.join("payload.json"), payload.to_string()).unwrap();
+        };
+        let registry = ProjectsRegistry {
+            projects: vec![local_project(&root)],
+        };
+        let poll = |registry: &ProjectsRegistry, mode_text: &str| {
+            fs::write(&mode, mode_text).unwrap();
+            poll_all_projects(&config, registry, &state_dir, false)
+                .unwrap()
+                .snapshot
+        };
+
+        let none = poll(&ProjectsRegistry::default(), "ok");
+        assert_eq!(none.monitoring_state, Some(MonitoringState::NoProjects));
+
+        let first = poll(&registry, "fail");
+        assert_eq!(first.monitoring_state, Some(MonitoringState::Unreachable));
+        assert_eq!(first.fleet_freshness, Freshness::Offline);
+        assert_eq!(first.last_success_unix, None);
+        assert_eq!(first.projects[0].state, ProjectPollState::Unreachable);
+        assert!(
+            first.projects[0]
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("no such file")
+        );
+
+        let unreadable = poll(&registry, "garbage");
+        assert_eq!(
+            unreadable.monitoring_state,
+            Some(MonitoringState::Unreadable)
+        );
+
+        write_payload("COMPLETED", true);
+        let idle = poll(&registry, "ok");
+        assert_eq!(idle.monitoring_state, Some(MonitoringState::ConnectedIdle));
+        assert_eq!(idle.fleet_freshness, Freshness::Live);
+        let polled_at = idle.last_success_unix.expect("a poll succeeded");
+        assert_eq!(idle.projects[0].last_success_unix, Some(polled_at));
+
+        write_payload("RUNNING", false);
+        let active = poll(&registry, "ok");
+        assert_eq!(active.monitoring_state, Some(MonitoringState::Active));
+
+        // A later failure keeps the time of the last success.
+        let failed = poll(&registry, "fail");
+        assert_eq!(failed.monitoring_state, Some(MonitoringState::Unreachable));
+        assert_eq!(failed.fleet_freshness, Freshness::Stale);
+        assert!(failed.projects[0].last_success_unix.is_some());
+
+        let misconfigured = ProjectsRegistry {
+            projects: vec![TrackedProject {
+                profile: Some("gpu;rm".to_string()),
+                remote: Some("u@login.example".to_string()),
+                ..local_project(&root)
+            }],
+        };
+        let refused = poll(&misconfigured, "ok");
+        assert_eq!(
+            refused.monitoring_state,
+            Some(MonitoringState::Misconfigured)
+        );
+        assert!(refused.sessions.is_empty(), "nothing was contacted");
+    }
+
     #[test]
     fn while_jobs_active_pauses_when_idle_and_cap_hours_resets_after_mux_expiry() {
         use std::os::unix::fs::PermissionsExt;
@@ -3211,7 +4237,7 @@ mod tests {
         let registry = ProjectsRegistry {
             projects: vec![TrackedProject {
                 alias: "proj".to_string(),
-                project_root: root,
+                project_root: root.clone(),
                 compose_file: None,
                 profile: Some("haicore".to_string()),
                 remote: Some("u@haicore.example".to_string()),
@@ -3226,9 +4252,15 @@ mod tests {
         };
 
         // Poll 1: project not yet baselined -> runs once to establish baseline.
+        // Because the job is terminal and the project is now baselined, the
+        // next automatic poll will pause under WhileJobsActive.
         fs::write(&ssh_exit, "0").unwrap();
         let first = poll_all_projects(&config, &registry, &state_dir, false).unwrap();
         assert_eq!(first.snapshot.sessions[0].freshness, Freshness::Live);
+        assert!(
+            !first.snapshot.projects[0].automatic_polling,
+            "WhileJobsActive with only terminal jobs stops automatic polling immediately after baseline"
+        );
         assert_eq!(
             fs::read_to_string(&compose_calls).unwrap().lines().count(),
             1
@@ -3237,6 +4269,7 @@ mod tests {
         // Poll 2: project is now baselined with ONLY terminal jobs -> paused!
         let second = poll_all_projects(&config, &registry, &state_dir, false).unwrap();
         assert_eq!(second.snapshot.sessions[0].freshness, Freshness::Stale);
+        assert!(!second.snapshot.projects[0].automatic_polling);
         assert_eq!(
             fs::read_to_string(&compose_calls).unwrap().lines().count(),
             1,
@@ -3250,8 +4283,10 @@ mod tests {
             ..config
         };
         let mut seen = load_seen_state(&state_dir);
-        seen.session_opened_seen_unix
-            .insert("haicore".to_string(), 1_000);
+        seen.session_opened_seen_unix.insert(
+            crate::snapshot::session_key("haicore", "u@haicore.example"),
+            1_000,
+        );
         save_seen_state(&state_dir, &seen).unwrap();
         fs::write(&ssh_exit, "255").unwrap();
         let expired = poll_all_projects(&cap_config, &registry, &state_dir, false).unwrap();
@@ -3262,7 +4297,10 @@ mod tests {
         assert!(
             !load_seen_state(&state_dir)
                 .session_opened_seen_unix
-                .contains_key("haicore"),
+                .contains_key(&crate::snapshot::session_key(
+                    "haicore",
+                    "u@haicore.example"
+                )),
             "!mux_live must clear session_opened_seen_unix"
         );
 
@@ -3319,5 +4357,216 @@ mod tests {
             let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn deduplicate_job_cards_is_order_independent_and_never_poisons_higher_rank_owner() {
+        let mk_card = |root: &str,
+                       compose: Option<&str>,
+                       project_match: u8,
+                       carried_forward: bool,
+                       observed_at: u64,
+                       target_ambiguous: bool| {
+            JobCardSnapshot {
+                job_id: "501".to_string(),
+                project_alias: root.to_string(),
+                project_root: format!("/work/{root}"),
+                project_compose_file: compose.map(str::to_string),
+                project_match,
+                carried_forward,
+                observed_at_unix: Some(observed_at),
+                target_ambiguous,
+                ..JobCardSnapshot::default()
+            }
+        };
+
+        // [ROOT, ROOT, FILE] in every permutation must pick FILE with target_ambiguous == false.
+        let root_a = mk_card("a", None, PROJECT_MATCH_ROOT, false, 1_000, false);
+        let root_b = mk_card("b", None, PROJECT_MATCH_ROOT, false, 1_000, false);
+        let file_c = mk_card("c", Some("c.yaml"), PROJECT_MATCH_FILE, false, 1_000, false);
+        for order in [
+            vec![root_a.clone(), root_b.clone(), file_c.clone()],
+            vec![root_a.clone(), file_c.clone(), root_b.clone()],
+            vec![file_c.clone(), root_a.clone(), root_b.clone()],
+            vec![root_b.clone(), root_a.clone(), file_c.clone()],
+        ] {
+            let deduped = deduplicate_job_cards(order);
+            assert_eq!(deduped.len(), 1);
+            assert_eq!(deduped[0].project_alias, "c");
+            assert!(
+                !deduped[0].target_ambiguous,
+                "lower-ranked tie must not poison exact file owner"
+            );
+        }
+
+        // Equal-rank distinct projects mark the job ambiguous.
+        let tied = deduplicate_job_cards(vec![root_a.clone(), root_b.clone()]);
+        assert_eq!(tied.len(), 1);
+        assert!(tied[0].target_ambiguous);
+
+        // Carried-forward ambiguous + fresh exact owner in both orders: fresh wins cleanly.
+        let carried_ambig = mk_card("old", None, 0, true, 900, true);
+        for order in [
+            vec![carried_ambig.clone(), file_c.clone()],
+            vec![file_c.clone(), carried_ambig.clone()],
+        ] {
+            let deduped = deduplicate_job_cards(order);
+            assert_eq!(deduped.len(), 1);
+            assert_eq!(deduped[0].project_alias, "c");
+            assert!(
+                !deduped[0].target_ambiguous,
+                "carried-forward ambiguity must not poison fresh exact owner"
+            );
+        }
+
+        // Among carried-forward cards, strictly newer observation beats older ambiguous one.
+        let carried_newer = mk_card("new", None, 0, true, 950, false);
+        for order in [
+            vec![carried_ambig.clone(), carried_newer.clone()],
+            vec![carried_newer.clone(), carried_ambig.clone()],
+        ] {
+            let deduped = deduplicate_job_cards(order);
+            assert_eq!(deduped.len(), 1);
+            assert_eq!(deduped[0].project_alias, "new");
+            assert!(!deduped[0].target_ambiguous);
+        }
+    }
+
+    #[test]
+    fn lexically_normal_preserves_leading_parent_traversal_and_rejects_escaping_compose_file() {
+        assert_eq!(
+            lexically_normal(Path::new("../train.yaml")),
+            PathBuf::from("../train.yaml")
+        );
+        assert_ne!(
+            lexically_normal(Path::new("../train.yaml")),
+            lexically_normal(Path::new("train.yaml"))
+        );
+        assert_eq!(
+            lexically_normal(Path::new("../../train.yaml")),
+            PathBuf::from("../../train.yaml")
+        );
+        assert_eq!(
+            lexically_normal(Path::new("sub/../../train.yaml")),
+            PathBuf::from("../train.yaml")
+        );
+        assert_eq!(
+            lexically_normal(Path::new("sub/../train.yaml")),
+            PathBuf::from("train.yaml")
+        );
+        assert_eq!(
+            lexically_normal(Path::new("/../train.yaml")),
+            PathBuf::from("/train.yaml")
+        );
+        assert_eq!(
+            lexically_normal(Path::new("/a/../../train.yaml")),
+            PathBuf::from("/train.yaml")
+        );
+
+        let project = TrackedProject {
+            alias: "escape".to_string(),
+            project_root: PathBuf::from("/work/repo"),
+            compose_file: Some("../train.yaml".to_string()),
+            profile: Some("gpu".to_string()),
+            remote: Some("u@login.example".to_string()),
+            notify_email_configured: false,
+        };
+        let item = serde_json::json!({
+            "compose_file": "/staged/repo/train.yaml",
+            "submit_dir": "/staged/repo",
+        });
+        assert_eq!(
+            project_match(&item, &project),
+            None,
+            "../train.yaml must never normalize to train.yaml"
+        );
+    }
+
+    #[test]
+    fn automatic_polling_reflects_keepalive_policy_after_polling_and_on_failures() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let fake_ssh = tmp.path().join("ssh");
+        fs::write(&fake_ssh, "#!/bin/sh\nexit 0\n").unwrap();
+        let fail_flag = tmp.path().join("fail");
+        let fake_bin = tmp.path().join("hpc-compose");
+        fs::write(
+            &fake_bin,
+            format!(
+                "#!/bin/sh\nif [ -f '{}' ]; then echo 'err' >&2; exit 2; fi\ncat payload.json\n",
+                fail_flag.display()
+            ),
+        )
+        .unwrap();
+        for script in [&fake_ssh, &fake_bin] {
+            fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let root = tmp.path().join("proj");
+        fs::create_dir_all(&root).unwrap();
+        let write_job = |terminal: bool| {
+            let payload = serde_json::json!({
+                "schema_version": 1,
+                "jobs": [{
+                    "job_id": "901",
+                    "scheduler_state": if terminal { "COMPLETED" } else { "RUNNING" },
+                    "scheduler_terminal": terminal,
+                    "attention": { "level": if terminal { "completed" } else { "running" }, "headline": "job" },
+                    "freshness": { "state": "live" }
+                }]
+            });
+            fs::write(root.join("payload.json"), payload.to_string()).unwrap();
+        };
+        let registry = ProjectsRegistry {
+            projects: vec![TrackedProject {
+                alias: "proj".to_string(),
+                project_root: root.clone(),
+                compose_file: None,
+                profile: Some("haicore".to_string()),
+                remote: Some("u@haicore.example".to_string()),
+                notify_email_configured: false,
+            }],
+        };
+
+        // Under Manual policy, even a manual poll (state == Live) or a failure
+        // must report automatic_polling == false.
+        write_job(false);
+        let manual_cfg = BarConfig {
+            hpc_compose_bin: fake_bin.display().to_string(),
+            ssh_bin: fake_ssh.display().to_string(),
+            keepalive_policy: KeepalivePolicy::Manual,
+            ..BarConfig::default()
+        };
+        let manual_live = poll_all_projects(&manual_cfg, &registry, &state_dir, true).unwrap();
+        assert_eq!(
+            manual_live.snapshot.projects[0].state,
+            ProjectPollState::Live
+        );
+        assert!(!manual_live.snapshot.projects[0].automatic_polling);
+
+        fs::write(&fail_flag, "1").unwrap();
+        let manual_fail = poll_all_projects(&manual_cfg, &registry, &state_dir, true).unwrap();
+        assert_eq!(
+            manual_fail.snapshot.projects[0].state,
+            ProjectPollState::Unreachable
+        );
+        assert!(!manual_fail.snapshot.projects[0].automatic_polling);
+        fs::remove_file(&fail_flag).unwrap();
+
+        // Under WhileJobsActive: active job -> automatic_polling == true; once
+        // the job turns terminal, automatic_polling immediately flips to false.
+        let active_cfg = BarConfig {
+            keepalive_policy: KeepalivePolicy::WhileJobsActive,
+            ..manual_cfg
+        };
+        write_job(false);
+        let running = poll_all_projects(&active_cfg, &registry, &state_dir, false).unwrap();
+        assert!(running.snapshot.projects[0].automatic_polling);
+
+        write_job(true);
+        let ended = poll_all_projects(&active_cfg, &registry, &state_dir, false).unwrap();
+        assert_eq!(ended.snapshot.projects[0].state, ProjectPollState::Live);
+        assert!(!ended.snapshot.projects[0].automatic_polling);
     }
 }

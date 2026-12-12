@@ -2,23 +2,26 @@ import AppKit
 import HpcComposeBarCore
 import SwiftUI
 
-/// One job. Finished failures collapse to a factual summary; running jobs
-/// show walltime, telemetry, at most one insight line, and a services
-/// drawer, plus one alert line when they need action; other finished jobs
-/// stay compact.
+/// One job. Finished failures collapse to a factual summary (also once
+/// acknowledged, then without the alert colour); running jobs show walltime,
+/// telemetry, at most one insight line, and a services drawer, plus one
+/// alert line when they need action; queued jobs say what they wait for;
+/// other finished jobs stay compact.
 struct JobCardView: View {
     let job: JobCardSnapshot
     @ObservedObject var vm: BarViewModel
     let pal: DesignPalette
 
     private var expanded: Bool { vm.expandedJobIds.contains(job.id) }
-    private var isFailure: Bool { job.usesFailureLayout }
+    /// A finished failure, whether or not it still counts as an alert.
+    private var isFailure: Bool { job.usesFailureLayout || job.isAcknowledgedFailure }
     private var freshness: Freshness { vm.effectiveFreshness(for: job) }
     private var snapshotGeneratedAt: UInt64? { vm.snapshot?.generatedAtUnix }
-    /// The drawer explains what happened whenever failure evidence exists,
-    /// also for a job that is still running.
+    /// The drawer explains what happened whenever failure evidence exists:
+    /// for a job that is still running and needs action, and for a finished
+    /// failure, also after it was acknowledged.
     private var failureDetails: PostMortemSnapshot? {
-        job.attention == .actionRequired ? job.postMortem : nil
+        job.attention == .actionRequired || job.hasFailedOutcome ? job.postMortem : nil
     }
 
     var body: some View {
@@ -26,12 +29,15 @@ struct JobCardView: View {
         let generatedAt = snapshotGeneratedAt
         VStack(alignment: .leading, spacing: 10) {
             CardTitleRow(job: job, freshness: effectiveFreshness, pal: pal)
-            if !job.terminal, let elapsed = job.wallElapsedSeconds {
+            if job.isTargetAmbiguous {
+                AmbiguityNote(pal: pal)
+            }
+            if job.lifecycle == .running, let elapsed = job.wallElapsedSeconds {
                 WalltimeRow(job: job, freshness: effectiveFreshness, elapsed: elapsed, pal: pal)
             }
             if isFailure {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    alertLine(job.failureHeadline)
+                    alertLine(job.failureHeadline, acknowledged: job.isAcknowledgedFailure)
                     Spacer(minLength: 0)
                     if let elapsed = job.wallElapsedSeconds {
                         Text("ran \(formatDuration(elapsed))")
@@ -42,13 +48,27 @@ struct JobCardView: View {
                             .accessibilityLabel("Ran for \(formatDuration(elapsed))")
                     }
                 }
+                if job.isAcknowledgedFailure {
+                    Text("Acknowledged · no longer counted as an alert")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(pal.textSecondary)
+                }
+            } else if job.lifecycle == .queued {
+                QueueLine(job: job, freshness: effectiveFreshness, pal: pal)
             } else if !job.terminal {
                 if let line = job.liveActionLine {
                     alertLine(line)
                 } else if job.attention == .degraded {
                     DegradedNote(job: job, pal: pal)
                 }
-                TelemetryStrip(job: job, freshness: effectiveFreshness, snapshotGeneratedAt: generatedAt, pal: pal)
+                let readings = vm.readingsAge(for: job)
+                TelemetryStrip(
+                    job: job,
+                    freshness: effectiveFreshness,
+                    snapshotGeneratedAt: generatedAt,
+                    readings: readings,
+                    pal: pal
+                )
                 if !job.insights.isEmpty {
                     InsightRow(job: job, freshness: effectiveFreshness, snapshotGeneratedAt: generatedAt, pal: pal)
                 }
@@ -95,12 +115,13 @@ struct JobCardView: View {
     }
 
     /// The one line of prose that takes the action colour: what failed, or
-    /// why a running job needs action.
-    private func alertLine(_ text: String) -> some View {
+    /// why a running job needs action. An acknowledged failure keeps the
+    /// words and loses the colour.
+    private func alertLine(_ text: String, acknowledged: Bool = false) -> some View {
         Text(breakingBetweenClauses(text))
             .font(.system(size: 12, weight: .medium))
             .monospacedDigit()
-            .foregroundStyle(pal.actionLabel)
+            .foregroundStyle(acknowledged ? pal.textPrimary : pal.actionLabel)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
     }
@@ -158,33 +179,58 @@ struct JobCardView: View {
     }
 }
 
+/// Row one: the state glyph, the workload name (cut in the middle when it
+/// must be), and the full job or task id, which is never cut. Row two: where
+/// the job runs (profile and login host, or this machine), which may wrap.
 struct CardTitleRow: View {
     let job: JobCardSnapshot
     let freshness: Freshness
     let pal: DesignPalette
 
     var body: some View {
-        HStack(spacing: 8) {
-            JobStatusGlyph(job: job, freshness: freshness, pal: pal)
-                .frame(width: 16)
-            Text(job.displayName)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(pal.textPrimary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(job.displayName)
-            Spacer(minLength: 6)
-            Text("\(job.clusterLabel) · \(job.jobId)")
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(pal.textSecondary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(pal.surfaceInset))
-                .fixedSize()
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .center, spacing: 8) {
+                JobStatusGlyph(job: job, freshness: freshness, pal: pal)
+                    .frame(width: 16)
+                Text(job.displayName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(pal.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(job.displayName)
+                    .layoutPriority(0)
+                Spacer(minLength: 6)
+                Text(job.jobId)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(pal.textPrimary)
+                    .fixedSize()
+                    .layoutPriority(1)
+                    .textSelection(.enabled)
+                    .accessibilityLabel("job \(job.jobId)")
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(job.locationLine)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(pal.textSecondary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(job.projectRoot.isEmpty ? job.locationLine : "\(job.locationLine)\n\(job.projectRoot)")
+                if let array = job.arraySummary, !array.isEmpty {
+                    Text("· \(array)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(pal.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.leading, 24)
         }
     }
 }
 
+/// The job's state as one glyph, the same everywhere: filled while live,
+/// an outline once last known; a failure keeps its octagon after it was
+/// acknowledged (muted), and a queued job shows a clock.
 struct JobStatusGlyph: View {
     let job: JobCardSnapshot
     let freshness: Freshness
@@ -192,27 +238,83 @@ struct JobStatusGlyph: View {
 
     var body: some View {
         let hollow = freshness.isHollow
-        let (symbol, size, color): (String, CGFloat, Color) = {
+        let (symbol, size, color, words): (String, CGFloat, Color, String) = {
+            if job.isAcknowledgedFailure {
+                return ("xmark.octagon", 13, pal.textSecondary, "failed, acknowledged")
+            }
             switch job.attention {
             case .actionRequired:
-                return (hollow ? "xmark.octagon" : "xmark.octagon.fill", 13, hollow ? pal.textMuted : pal.actionFill)
+                return (hollow ? "xmark.octagon" : "xmark.octagon.fill", 13, hollow ? pal.textMuted : pal.actionFill,
+                        job.terminal ? "failed" : "needs action")
             case .degraded:
                 return (hollow ? "exclamationmark.triangle" : "exclamationmark.triangle.fill", 12,
-                        hollow ? pal.textMuted : pal.degradedLabel)
+                        hollow ? pal.textMuted : pal.degradedLabel, "degraded")
+            case _ where job.lifecycle == .queued:
+                return (hollow ? "clock" : "clock.fill", 11.5, hollow ? pal.textMuted : pal.textSecondary, "queued")
             case .healthy:
-                return (hollow ? "circle" : "circle.fill", 9, hollow ? pal.textMuted : pal.healthyFill)
+                return (hollow ? "circle" : "circle.fill", 9, hollow ? pal.textMuted : pal.healthyFill, "running")
             case .progressing:
-                return (hollow ? "circle" : "circle.lefthalf.filled", 10, hollow ? pal.textMuted : pal.textPrimary)
+                return (hollow ? "circle" : "circle.lefthalf.filled", 10, hollow ? pal.textMuted : pal.textPrimary,
+                        "starting")
             case .completed:
-                return ("checkmark.circle.fill", 12.5, pal.textSecondary)
+                return ("checkmark.circle.fill", 12.5, pal.textSecondary, "completed")
             case .none:
-                return ("circle.fill", 5, pal.textMuted)
+                return ("circle.fill", 5, pal.textMuted, job.terminal ? "finished" : "no state")
             }
         }()
         Image(systemName: symbol)
             .font(.system(size: size, weight: .semibold))
             .foregroundStyle(color)
-            .accessibilityLabel(job.attention.rawValue.replacingOccurrences(of: "_", with: " "))
+            .accessibilityLabel(hollow && !job.terminal ? "\(words), last known" : words)
+    }
+}
+
+/// A job more than one tracked project lists (`target_ambiguous`): which
+/// project submitted it is not known, so nothing that changes or enters the
+/// job is offered.
+struct AmbiguityNote: View {
+    let pal: DesignPalette
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "questionmark.diamond")
+                .font(.system(size: 10.5))
+                .foregroundStyle(pal.degradedLabel)
+                .accessibilityHidden(true)
+            Text("More than one tracked project lists this job, and which one submitted it is not known. Stop, Withdraw, Rerun, and Shell are off.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(pal.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A queued job: what it waits for, in place of the telemetry it does not
+/// have yet.
+struct QueueLine: View {
+    let job: JobCardSnapshot
+    let freshness: Freshness
+    let pal: DesignPalette
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(job.queueLine ?? "Queued")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(freshness == .live ? pal.textPrimary : pal.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Spacer(minLength: 4)
+            if let limit = job.wallLimitSeconds, limit > 0 {
+                Text("limit \(formatDuration(limit))")
+                    .font(.system(size: 11, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(pal.textMuted)
+                    .fixedSize()
+            }
+        }
+        .help(job.schedulerState)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -338,11 +440,15 @@ struct DegradedNote: View {
 /// columns and two fixed rows (captions, then values), so the numbers line up
 /// from card to card. An unknown value is `—`, never 0. For a job that is
 /// not observed live every value is muted, the history loses its colour, and
-/// a caption says when the numbers were read.
+/// a caption says when the numbers were read. A collector whose readings are
+/// out of date at poll time (`readings`) is treated the same way on its own:
+/// a GPU reading from two hours ago is muted and says so even while the job
+/// and its CPU readings are live.
 struct TelemetryStrip: View {
     let job: JobCardSnapshot
     let freshness: Freshness
     let snapshotGeneratedAt: UInt64?
+    var readings: ReadingsAge?
     let pal: DesignPalette
 
     /// Widths of the widest realistic values: `100%`, `623.4/640` or
@@ -378,28 +484,30 @@ struct TelemetryStrip: View {
         let usesGpu = job.reportsGpuTelemetry
         let showsCpu = job.showsCpuTelemetry
         let load = showsCpu ? telemetry?.cpuUtilPct : gpu
+        // Readings out of date at poll time are shown like last-known ones.
+        let gpuCurrent = live && !(readings?.gpuExpired ?? false)
+        let loadCurrent = live && !(showsCpu ? readings?.cpuExpired ?? false : readings?.gpuExpired ?? false)
+        let memory = telemetry?.vramUsedGib.map { memoryCell(usedGib: $0, totalGib: telemetry?.vramTotalGib) }
         VStack(alignment: .trailing, spacing: 5) {
             HStack(alignment: .top, spacing: Column.spacing) {
                 MetricCell(
                     caption: showsCpu ? "CPU" : "GPU",
                     value: load.map { String(format: "%.0f%%", $0) },
-                    live: live,
+                    live: loadCurrent,
                     pal: pal
                 )
                 .contentTransition(.numericText(value: load ?? 0))
                 .frame(width: Column.gpu, alignment: .leading)
                 ZStack(alignment: .leading) {
-                    history(metric: showsCpu ? "CPU" : "GPU", live: live)
+                    history(metric: showsCpu ? "CPU" : "GPU", live: loadCurrent)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 ZStack(alignment: .leading) {
                     if usesGpu {
                         MetricCell(
-                            caption: "VRAM GiB",
-                            value: telemetry?.vramUsedGib.map {
-                                formatGiBValue(used: $0, total: telemetry?.vramTotalGib)
-                            },
-                            live: live,
+                            caption: memory?.caption ?? "VRAM GiB",
+                            value: memory?.value,
+                            live: gpuCurrent,
                             pal: pal
                         )
                     }
@@ -410,7 +518,7 @@ struct TelemetryStrip: View {
                         MetricCell(
                             caption: "POWER",
                             value: telemetry?.powerW.map { formatPower(watts: $0) },
-                            live: live,
+                            live: gpuCurrent,
                             pal: pal
                         )
                     }
@@ -420,6 +528,21 @@ struct TelemetryStrip: View {
                     .frame(width: Column.nodes, alignment: .leading)
             }
             .frame(height: Row.both)
+            .help(readings?.summary.map { "Latest readings: \($0)" } ?? "")
+            if live, let note = readingsNote {
+                HStack(spacing: 4) {
+                    Circle()
+                        .strokeBorder(pal.textMuted, lineWidth: 1.1)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                    Text(note)
+                        .font(.system(size: 10, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(pal.textSecondary)
+                }
+                .help("The job was polled live, but this collector has not reported since. "
+                    + (readings?.summary.map { "Readings: \($0)." } ?? ""))
+            }
             if !live, let observedAt = job.observedAtUnix ?? snapshotGeneratedAt {
                 Text(formatObservedAt(observedAt))
                     .font(.system(size: 10, weight: .medium))
@@ -433,6 +556,20 @@ struct TelemetryStrip: View {
                     .accessibilityLabel("Last observed at \(formatObservedAtTime(observedAt))")
             }
         }
+    }
+
+    /// `GPU last seen 14m ago` or `no GPU reading in the last 15m` while the
+    /// reading of the collector the strip shows (the CPU for a CPU-only
+    /// job) is older than its threshold; `nil` while it is current. Each
+    /// collector is aged by its own sample time.
+    private var readingsNote: String? {
+        guard let readings else { return nil }
+        if job.showsCpuTelemetry {
+            guard readings.cpuExpired, let cpu = readings.cpu else { return nil }
+            return readingAgeLine("CPU", cpu, nowUnix: readings.nowUnix)
+        }
+        guard readings.gpuExpired, let gpu = readings.gpu else { return nil }
+        return readingAgeLine("GPU", gpu, nowUnix: readings.nowUnix)
     }
 
     /// The history column. With a known slot spacing the sparkline sits in
@@ -504,12 +641,13 @@ struct MetricCell: View {
     var body: some View {
         VStack(alignment: .leading, spacing: TelemetryStrip.Row.spacing) {
             MetricCaption(text: caption, pal: pal)
+            // Shrinks a little rather than spill into the next column.
             Text(value ?? "—")
                 .font(.system(size: 11.5, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(value != nil && live ? pal.textPrimary : pal.textMuted)
                 .lineLimit(1)
-                .fixedSize()
+                .minimumScaleFactor(0.75)
                 .frame(height: TelemetryStrip.Row.value, alignment: .bottomLeading)
         }
         .accessibilityElement(children: .ignore)
@@ -848,18 +986,22 @@ struct WhatHappenedGrid: View {
                         Text(verdict)
                     }
                 }
-                if let next = postMortem.fix {
+                if let fix = postMortem.fix {
+                    // Shown and copied as it must run for this job: in its
+                    // project folder, against its profile and login host,
+                    // as the poller resolved it when it did.
+                    let next = postMortem.fixCommand ?? qualifiedNextCommand(fix, for: job)
                     row("Next") {
                         // The copy button drops below the command rather than
                         // forcing a line break inside a flag (`--job-` / `id`).
                         ViewThatFits(in: .horizontal) {
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
                                 nextCommandText(next)
-                                copyNextButton(next)
+                                copyNextButton()
                             }
                             VStack(alignment: .leading, spacing: 4) {
                                 nextCommandText(next)
-                                copyNextButton(next)
+                                copyNextButton()
                             }
                         }
                     }
@@ -890,21 +1032,29 @@ struct WhatHappenedGrid: View {
 
     /// Sized so `hpc-compose debug --job-id 12345678` stays on one line in the
     /// value column of the 380 pt popover.
+    ///
+    /// A long command wraps between words only: its hyphens are drawn as
+    /// non-breaking ones, so `hpc-compose` and `--accounting` never split.
+    /// What is drawn is therefore not selectable; the copy button copies the
+    /// command itself.
     private func nextCommandText(_ next: String) -> some View {
-        Text(next)
+        Text(next.replacingOccurrences(of: "-", with: "\u{2011}"))
             .font(.system(size: 10.5, design: .monospaced))
             .foregroundStyle(pal.textPrimary)
+            .textSelection(.disabled)
+            .accessibilityLabel(next)
     }
 
-    private func copyNextButton(_ next: String) -> some View {
+    private func copyNextButton() -> some View {
         Button {
-            vm.copyText(next)
+            vm.copyNextCommand(postMortem, job: job)
         } label: {
             Image(systemName: "doc.on.doc")
                 .font(.system(size: 10))
         }
         .buttonStyle(.borderless)
-        .help("Copy command")
+        .disabled(vm.isShowingExample)
+        .help(vm.isShowingExample ? "Example data: actions are off" : "Copy the command for this job")
         .accessibilityLabel("Copy next command")
     }
 
@@ -1011,13 +1161,16 @@ struct ServicesList: View {
     }
 }
 
+/// One service: its state, name, readiness, and facts, which stay in place
+/// whatever the pointer does; the service's actions sit behind one `⋯` menu
+/// at the end of the row (also in the context menu and as accessibility
+/// actions).
 struct ServiceRow: View {
     let job: JobCardSnapshot
     let freshness: Freshness
     let entry: ServiceTreeEntry
     @ObservedObject var vm: BarViewModel
     let pal: DesignPalette
-    @ViewState private var hovering = false
 
     /// Which trailing facts a row shows. They give way in this order before
     /// the service name is cut below `nameFloor` characters.
@@ -1044,71 +1197,108 @@ struct ServiceRow: View {
     static let nameFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .medium)
     static let nameCharacterWidth = ("0" as NSString).size(withAttributes: [.font: nameFont]).width
 
-    private func canShell(_ service: ServiceBrief) -> Bool {
-        !job.terminal && ["running", "ready", "starting"].contains(service.status)
-    }
-
     var body: some View {
         let service = entry.service
-        let shellAllowed = canShell(service)
-        attachServiceActions(service, canShell: shellAllowed) {
-            Group {
-                if hovering {
-                    row(service) { quickActions(service, canShell: shellAllowed) }
-                } else {
-                    // The first row that fits: every fact beside the whole name
-                    // (the GPU count never costs the name a character), then
-                    // fewer facts beside `nameFloor` characters of it, the name
-                    // taking what is left. When not even the last one fits, the
-                    // name is cut further, or, for a waiting service, the
-                    // `waiting for …` text is.
-                    ViewThatFits(in: .horizontal) {
-                        row(service, name: .whole) { facts(service, showing: .all) }
-                        row(service) { facts(service, showing: .withoutGpuCount) }
-                        row(service, name: service.isWaitingOnDependencies ? .pinnedToFloor : .floor) {
-                            facts(service, showing: .withoutGpuCountAndNode)
-                        }
+        let actions = vm.actions(for: job)
+        let shellAllowed = actions.canShell(service)
+        let logsAllowed = actions.logsUnavailable == nil
+        attachServiceActions(service, canShell: shellAllowed, logs: logsAllowed, handoffs: actions.handoffsAllowed) {
+            HStack(spacing: 4) {
+                // The first row that fits: every fact beside the whole name
+                // (the GPU count never costs the name a character), then
+                // fewer facts beside `nameFloor` characters of it, the name
+                // taking what is left. When not even the last one fits, the
+                // name is cut further, or, for a waiting service, the
+                // `waiting for …` text is.
+                ViewThatFits(in: .horizontal) {
+                    row(service, name: .whole) { facts(service, showing: .all) }
+                    row(service) { facts(service, showing: .withoutGpuCount) }
+                    row(service, name: service.isWaitingOnDependencies ? .pinnedToFloor : .floor) {
+                        facts(service, showing: .withoutGpuCountAndNode)
                     }
                 }
+                actionsMenu(service, canShell: shellAllowed, logs: logsAllowed, handoffs: actions.handoffsAllowed)
             }
-            .padding(.horizontal, 10)
+            .padding(.leading, 10)
+            .padding(.trailing, 4)
             .frame(height: 26)
             .contentShape(Rectangle())
-            .onHover { hovering = $0 }
         }
+    }
+
+    /// The `⋯` menu with the service's actions: always in the same place,
+    /// reachable with Tab and opened with Space.
+    private func actionsMenu(_ service: ServiceBrief, canShell: Bool, logs: Bool, handoffs: Bool) -> some View {
+        Menu {
+            menuItems(service, canShell: canShell, logs: logs, handoffs: handoffs)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(pal.textSecondary)
+                .frame(width: 18, height: 20)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(!handoffs)
+        .help(handoffs ? "Actions for \(service.name)" : "Example data: actions are off")
+        .accessibilityLabel("Actions for \(service.name)")
+    }
+
+    @ViewBuilder
+    private func menuItems(_ service: ServiceBrief, canShell: Bool, logs: Bool, handoffs: Bool) -> some View {
+        Button("Logs for \(service.name)") {
+            vm.open("logs", job: job, service: service.name)
+        }
+        .disabled(!logs || !handoffs)
+        if canShell {
+            Button("Shell next to \(service.name)") {
+                vm.open("shell", job: job, service: service.name)
+            }
+        }
+        Button("Copy logs command") {
+            vm.copyCommand("logs", job: job, service: service.name)
+        }
+        .disabled(!logs || !handoffs)
     }
 
     @ViewBuilder
     private func attachServiceActions<Content: View>(
         _ service: ServiceBrief,
         canShell: Bool,
+        logs: Bool,
+        handoffs: Bool,
         @ViewBuilder content: () -> Content
     ) -> some View {
         let base = content()
-            .contextMenu {
-                Button("Logs for \(service.name)") {
+            .contextMenu { menuItems(service, canShell: canShell, logs: logs, handoffs: handoffs) }
+            .accessibilityElement(children: .contain)
+        if !handoffs {
+            base
+        } else if logs && canShell {
+            base
+                .accessibilityAction(named: Text("Logs for \(service.name)")) {
                     vm.open("logs", job: job, service: service.name)
                 }
-                if canShell {
-                    Button("Shell next to \(service.name)") {
-                        vm.open("shell", job: job, service: service.name)
-                    }
-                }
-                Button("Copy logs command") {
+                .accessibilityAction(named: Text("Copy logs command for \(service.name)")) {
                     vm.copyCommand("logs", job: job, service: service.name)
                 }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityAction(named: Text("Logs for \(service.name)")) {
-                vm.open("logs", job: job, service: service.name)
-            }
-            .accessibilityAction(named: Text("Copy logs command for \(service.name)")) {
-                vm.copyCommand("logs", job: job, service: service.name)
-            }
-        if canShell {
-            base.accessibilityAction(named: Text("Shell next to \(service.name)")) {
-                vm.open("shell", job: job, service: service.name)
-            }
+                .accessibilityAction(named: Text("Shell next to \(service.name)")) {
+                    vm.open("shell", job: job, service: service.name)
+                }
+        } else if logs {
+            base
+                .accessibilityAction(named: Text("Logs for \(service.name)")) {
+                    vm.open("logs", job: job, service: service.name)
+                }
+                .accessibilityAction(named: Text("Copy logs command for \(service.name)")) {
+                    vm.copyCommand("logs", job: job, service: service.name)
+                }
+        } else if canShell {
+            base
+                .accessibilityAction(named: Text("Shell next to \(service.name)")) {
+                    vm.open("shell", job: job, service: service.name)
+                }
         } else {
             base
         }
@@ -1196,6 +1386,12 @@ struct ServiceRow: View {
                     .foregroundStyle(code == 0 || service.status == "stopped" ? pal.textSecondary : pal.actionLabel)
                     .help(formatExitStatus(code))
                     .fixedSize()
+            } else if service.exitedWithUnknownCode {
+                Text("exit ?")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(pal.textSecondary)
+                    .help("Exited; the exit code was not recorded")
+                    .fixedSize()
             }
             if let share = service.gpuUtilPct {
                 ServiceGpuShare(
@@ -1231,35 +1427,6 @@ struct ServiceRow: View {
                     .fixedSize()
             }
         }
-    }
-
-    private func quickActions(_ service: ServiceBrief, canShell: Bool) -> some View {
-        HStack(spacing: 2) {
-            iconButton("doc.text", help: "Logs for \(service.name)") {
-                vm.open("logs", job: job, service: service.name)
-            }
-            if canShell {
-                iconButton("terminal", help: "Shell next to \(service.name)") {
-                    vm.open("shell", job: job, service: service.name)
-                }
-            }
-            iconButton("doc.on.doc", help: "Copy the logs command for \(service.name)") {
-                vm.copyCommand("logs", job: job, service: service.name)
-            }
-        }
-    }
-
-    private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(pal.textSecondary)
-                .frame(width: 22, height: 20)
-                .background(RoundedRectangle(cornerRadius: 5).fill(pal.surfaceCard))
-        }
-        .buttonStyle(.plain)
-        .help(help)
-        .accessibilityLabel(help)
     }
 }
 
@@ -1333,38 +1500,63 @@ struct ServiceStatusDot: View {
             case "starting": return ("◐", pal.degradedLabel)
             case "restarting": return ("↻", pal.degradedLabel)
             case "exited":
-                return (service.exitCode ?? 0) == 0 ? ("✓", pal.textSecondary) : ("✗", pal.actionLabel)
+                // An exit without a recorded code is neither a success nor
+                // a failure.
+                guard let code = service.exitCode else { return ("?", pal.textSecondary) }
+                return code == 0 ? ("✓", pal.textSecondary) : ("✗", pal.actionLabel)
             case "failed": return ("✗", pal.actionLabel)
             case "stopped": return ("■", pal.textMuted)
             // Unknown, like every value that was not observed.
             default: return ("—", pal.textMuted)
             }
         }()
+        let words = service.exitedWithUnknownCode ? "exited, exit code unknown" : service.status
         Text(glyph)
             .font(.system(size: 10.5, weight: .bold))
             .foregroundStyle(hollow ? pal.textMuted : stateColor)
             .frame(width: 12)
-            .accessibilityLabel(hollow ? "\(service.status), last known" : service.status)
+            .accessibilityLabel(hollow ? "\(words), last known" : words)
     }
 }
 
+/// The job's actions, all derived from `JobActions`: the primary terminal
+/// hand-off, Logs, Copy (the same command the primary button opens), and at
+/// the trailing edge the one action that changes the job (Request graceful
+/// stop…, Withdraw queued job…, or Rerun…), disabled with the reason when it
+/// cannot run. Where the row is too narrow, the change moves to a line of
+/// its own under the hand-offs.
 struct JobActionsRow: View {
     let job: JobCardSnapshot
     @ObservedObject var vm: BarViewModel
     let pal: DesignPalette
-    @ViewState private var confirmingCancel = false
 
     var body: some View {
-        let failure = job.attention == .actionRequired
-        let primary = failure && job.terminal ? "debug" : (job.terminal ? "status" : "watch")
-        let primaryTitle = ["debug": "Open Debug", "status": "Status", "watch": "Watch"][primary] ?? primary
+        let actions = vm.actions(for: job)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                handoffs(actions)
+                Spacer(minLength: 6)
+                changeButton(actions)
+            }
+            VStack(alignment: .trailing, spacing: 4) {
+                HStack(spacing: 6) {
+                    handoffs(actions)
+                    Spacer(minLength: 0)
+                }
+                changeButton(actions)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func handoffs(_ actions: JobActions) -> some View {
+        let failure = job.hasFailedOutcome || job.attention == .actionRequired
         let primaryForeground = failure ? pal.actionLabel : pal.textPrimary
         let primaryBorder = failure ? pal.actionLabel.opacity(0.55) : pal.borderControl.opacity(0.75)
-        HStack(spacing: 6) {
-            Button(action: { vm.open(primary, job: job) }) {
-                Text(primaryTitle)
+            Button(action: { vm.open(actions.primary, job: job) }) {
+                Text(actions.primaryTitle)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(primaryForeground)
+                    .foregroundStyle(actions.handoffsAllowed ? primaryForeground : pal.textMuted)
                     .padding(.horizontal, 10)
                     .frame(height: 22)
                     .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(pal.surfaceCard))
@@ -1375,36 +1567,131 @@ struct JobActionsRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(!actions.handoffsAllowed)
+            .help(actions.primaryHelp)
             Button("Logs") { vm.open("logs", job: job) }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-            Button("Copy") { vm.copyCommand(primary, job: job) }
+                .disabled(actions.logsUnavailable != nil)
+                .help(actions.logsUnavailable ?? "Open the job's logs in Terminal")
+            Button("Copy") { vm.copyCommand(actions.primary, job: job) }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help("Copy the \(primary) command")
-            Spacer()
-            Button(job.terminal ? "Rerun…" : "Cancel…") {
-                if job.terminal {
-                    vm.open("rerun", job: job)
-                } else {
-                    confirmingCancel = true
+                .disabled(!actions.handoffsAllowed)
+                .help(actions.handoffsAllowed ? "Copy the \(actions.primary) command for this job" : actions.primaryHelp)
+    }
+
+    @ViewBuilder
+    private func changeButton(_ actions: JobActions) -> some View {
+        if let title = actions.changeTitle {
+            let rerunning = actions.change == .rerun && vm.rerunningJobIds.contains(job.id)
+            let disabled = actions.changeUnavailable != nil || rerunning
+            Button(title) {
+                switch actions.change {
+                case .rerun: vm.rerun(job)
+                case .requestStop, .withdraw: vm.requestStop(job)
+                case nil: break
                 }
             }
             .buttonStyle(.borderless)
+            .disabled(disabled)
+            .help(rerunning ? "Preparing rerun confirmation for job \(job.jobId)…" : actions.changeHelp)
             .font(.system(size: 11))
-            .foregroundStyle(pal.textSecondary)
-            .confirmationDialog(
-                "Cancel job \(job.jobId) on \(job.clusterLabel)?",
-                isPresented: $confirmingCancel,
-                titleVisibility: .visible
-            ) {
-                Button("Cancel Job", role: .destructive) {
-                    vm.open("cancel-graceful", job: job)
+            // Unavailable reads as such, not only as a quieter label.
+            .foregroundStyle(!disabled ? pal.textSecondary : pal.textMuted.opacity(0.75))
+            .fixedSize()
+        }
+    }
+}
+
+/// The tasks of one Slurm array as one entry: the array's name, id, and
+/// location, what its tasks did, the tasks that need attention as cards,
+/// and the others behind a disclosure.
+struct ArrayGroupView: View {
+    let group: ArrayGroup
+    /// The tasks the current filter shows, in list order.
+    let shown: [JobCardSnapshot]
+    @ObservedObject var vm: BarViewModel
+    let pal: DesignPalette
+
+    var body: some View {
+        let expanded = vm.expandedArrayIds.contains(group.id)
+        let flagged = shown.filter { $0.hasFailedOutcome || $0.attention == .actionRequired || $0.attention == .degraded }
+        let others = shown.filter { task in !flagged.contains { $0.id == task.id } }
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .center, spacing: 8) {
+                    Image(systemName: group.failed.isEmpty ? "square.stack.3d.up" : "square.stack.3d.up.trianglebadge.exclamationmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(group.failed.isEmpty ? pal.textSecondary : pal.actionLabel)
+                        .frame(width: 16)
+                        .accessibilityHidden(true)
+                    Text(group.displayName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(pal.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 6)
+                    Text("array \(group.parentId)")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(pal.textPrimary)
+                        .fixedSize()
+                        .textSelection(.enabled)
                 }
-                Button("Keep Running", role: .cancel) {}
-            } message: {
-                Text("Opens a terminal to run graceful cancel for job \(job.jobId) on \(job.clusterLabel) without --yes.")
+                Text("\(group.locationLine) · \(group.tasks.count) tasks")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(pal.textSecondary)
+                    .lineLimit(2)
+                    .padding(.leading, 24)
+                Text(group.summary)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(group.failed.isEmpty ? pal.textSecondary : pal.actionLabel)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 24)
+                    .textSelection(.enabled)
+            }
+            .accessibilityElement(children: .combine)
+            ForEach(flagged) { task in
+                JobCardView(job: task, vm: vm, pal: pal)
+                    .id(task.id)
+            }
+            if !others.isEmpty {
+                Button {
+                    withAnimation(vm.motionAllowed ? .spring(response: 0.3, dampingFraction: 0.86) : nil) {
+                        if expanded {
+                            vm.expandedArrayIds.remove(group.id)
+                        } else {
+                            vm.expandedArrayIds.insert(group.id)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .bold))
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                        Text(flagged.isEmpty ? "\(others.count) tasks" : "\(others.count) other tasks")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(pal.textSecondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(expanded ? "expanded" : "collapsed")
+                if expanded {
+                    ForEach(others) { task in
+                        JobCardView(job: task, vm: vm, pal: pal)
+                            .id(task.id)
+                    }
+                }
             }
         }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(pal.surfaceInset))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(group.failed.isEmpty ? pal.borderHairline : pal.actionFill.opacity(0.45), lineWidth: 1)
+        )
     }
 }

@@ -22,7 +22,9 @@ use crate::design_tokens::{design_tokens, render_css_variables};
 
 use super::comparison::ComparisonReportModel;
 use super::series::SingleRunReportModel;
-use super::svg::{render_comparison_svg, render_single_run_svg, xml_escape};
+use super::svg::{
+    render_comparison_column_svg, render_comparison_svg, render_single_run_svg, xml_escape,
+};
 
 const UPLOT_JS: &str = include_str!("vendor/uplot/uPlot.iife.min.js");
 const UPLOT_CSS: &str = include_str!("vendor/uplot/uPlot.min.css");
@@ -41,7 +43,10 @@ struct ComparisonHtmlPayload<'a> {
     mode: &'static str,
     cli_command: &'a str,
     model: &'a ComparisonReportModel,
+    /// The full-width figure, which `--svg` writes as well.
     paper_svg: &'a str,
+    /// The one-column figure that Print Preview and Export offer next to it.
+    paper_svg_column: &'a str,
 }
 
 /// Heading text of one report page.
@@ -88,13 +93,19 @@ pub(crate) fn render_single_run_html(model: &SingleRunReportModel, cli_command: 
 #[must_use]
 pub(crate) fn render_comparison_html(model: &ComparisonReportModel, cli_command: &str) -> String {
     let paper_svg = render_comparison_svg(model, cli_command);
+    let column_svg = render_comparison_column_svg(model, cli_command);
     let payload = ComparisonHtmlPayload {
         mode: "comparison",
         cli_command,
         model,
         paper_svg: &paper_svg,
+        paper_svg_column: &column_svg,
     };
-    render_html_shell(&comparison_heading(model), &payload, &paper_svg, APP_JS)
+    // Both figures are in the page, so either prints; the page shows one.
+    let figures = format!(
+        r#"<div class="paper-fig paper-fig-full">{paper_svg}</div><div class="paper-fig paper-fig-column">{column_svg}</div>"#
+    );
+    render_html_shell(&comparison_heading(model), &payload, &figures, APP_JS)
 }
 
 /// Heading of a comparison page: the workload the runs share, with how many
@@ -181,11 +192,18 @@ fn render_html_shell<T: Serialize>(
         <option value="dark">Theme: Dark</option>
       </select>
       <button id="hpc-toggle-table" class="btn" type="button" aria-pressed="false">Table View</button>
-      <button id="hpc-toggle-preview" class="btn" type="button" aria-pressed="false">Print Preview</button>
-      <button id="hpc-export-svg" class="btn btn-primary" type="button">Export Paper Figure (SVG)</button>
+      <details id="hpc-output-menu" class="out-menu">
+        <summary class="btn">Print &amp; export</summary>
+        <div class="out-menu-pop" role="group" aria-label="Print and export">
+          <button id="hpc-toggle-preview" class="btn" type="button" aria-pressed="false">Print Preview</button>
+          <button id="hpc-print" class="btn" type="button">Print…</button>
+          <button id="hpc-export-svg" class="btn btn-primary" type="button">Export Paper Figure (SVG)</button>
+        </div>
+      </details>
     </div>
   </header>
 
+  <noscript><p class="noscript-note no-print">This report draws its summary, charts and tables with JavaScript, which is turned off here. The static figure below states the same result. Open the file with scripts enabled for the interactive views, the tables and the self-check.</p></noscript>
   <section id="hpc-verdict" class="verdict hidden no-print" aria-label="Verdict"></section>
   <section id="hpc-trust-strip" class="trust-strip no-print" aria-label="Evidence and telemetry summary"></section>
   <section id="hpc-kpi-strip" class="kpi-strip no-print" aria-label="Key metrics"></section>
@@ -202,8 +220,8 @@ fn render_html_shell<T: Serialize>(
   </section>
 
   <section id="hpc-adaptive" class="adaptive hidden no-print" aria-labelledby="hpc-adaptive-title">
-    <h2 id="hpc-adaptive-title" class="adaptive-rule">ADAPTIVE · generated · not verified</h2>
-    <p class="adaptive-note">Non-authoritative annotations from <code>annotations.jsonl</code>. Every verified number cites a deterministic fact above; unbound numbers are quarantined. Excluded from print and sealed paper figures.</p>
+    <h2 id="hpc-adaptive-title" class="adaptive-rule">Annotations · not measurements</h2>
+    <p class="adaptive-note">Notes and interpretations from <code>annotations.jsonl</code>, kept apart from the recorded measurements above. A number in them links to the measurement it cites; a number without a verifiable source is hidden. Left out of print and of the paper figure.</p>
     <div id="hpc-adaptive-entries"></div>
     <div id="hpc-adaptive-live" class="sr-only" aria-live="polite"></div>
   </section>
@@ -237,11 +255,14 @@ fn render_html_shell<T: Serialize>(
 /// embedded paper figure's block needs its own hash or the figure renders
 /// unstyled (with only a console CSP violation to show for it).
 fn content_security_policy(style_text: &str, paper_svg: &str, app_js: &str) -> String {
-    let style_sources = std::iter::once(style_text)
-        .chain(style_block_texts(paper_svg))
-        .map(|text| format!("'sha256-{}'", sha256_base64(text.as_bytes())))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let mut style_sources = Vec::new();
+    for text in std::iter::once(style_text).chain(style_block_texts(paper_svg)) {
+        let source = format!("'sha256-{}'", sha256_base64(text.as_bytes()));
+        if !style_sources.contains(&source) {
+            style_sources.push(source);
+        }
+    }
+    let style_sources = style_sources.join(" ");
     format!(
         "default-src 'none'; style-src {style_sources}; script-src 'sha256-{}' 'sha256-{}'; img-src data:; base-uri 'none'; form-action 'none'",
         sha256_base64(UPLOT_JS.as_bytes()),
@@ -326,7 +347,7 @@ code{font-family:var(--font-mono);font-size:.95em}
 .topbar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:16px;padding:0 0 16px;margin-bottom:14px;border-bottom:1px solid var(--border-hairline)}
 .brand-col{display:flex;flex-direction:column;gap:6px;min-width:0}
 .topbar-run .brand-col{flex:1 1 600px}
-.topbar-run .controls{flex:none}
+.topbar-run .controls{flex:0 1 auto;max-width:100%}
 .title-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .title-row h1{margin:0;font-size:20px;line-height:26px;font-weight:600;letter-spacing:-0.015em;text-wrap:balance}
 .job-tag{font:500 13px/26px var(--font-mono);color:var(--text-secondary);font-variant-numeric:tabular-nums}
@@ -348,6 +369,14 @@ code{font-family:var(--font-mono);font-size:.95em}
 .btn-primary{background:var(--text-primary);color:var(--surface-card);border-color:var(--text-primary);font-weight:600}
 .btn-primary:hover{opacity:.88;background:var(--text-primary);border-color:var(--text-primary)}
 .btn-sm{height:26px;padding:0 9px;font-size:11.5px;border-radius:6px}
+.out-menu{position:relative}
+.out-menu>summary{list-style:none}
+.out-menu>summary::-webkit-details-marker{display:none}
+.out-menu>summary::after{content:"▾";font-size:10px;color:var(--text-secondary)}
+.out-menu[open]>summary{background:var(--surface-inset);border-color:var(--text-secondary)}
+.out-menu-pop{position:absolute;left:0;top:calc(100% + 6px);z-index:30;display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:8px;min-width:200px;max-width:calc(100vw - 32px);background:var(--surface-card);border:1px solid var(--border-hairline);border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.14)}
+.out-menu-end .out-menu-pop{left:auto;right:0}
+.out-menu-pop .btn{justify-content:flex-start;white-space:nowrap}
 .verdict{display:flex;gap:12px;align-items:flex-start;margin-bottom:14px;padding:14px 18px;background:var(--surface-card);border:1px solid var(--border-hairline);border-left:4px solid var(--border-control);border-radius:12px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
 .verdict-ok{border-left-color:var(--attn-healthy-fill)}
 .verdict-warn{border-left-color:var(--attn-degraded-fill)}
@@ -377,7 +406,7 @@ code{font-family:var(--font-mono);font-size:.95em}
 .delta-strip{grid-template-columns:repeat(4,minmax(0,1fr))}
 @media (max-width:1000px){.delta-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:520px){.delta-strip{grid-template-columns:minmax(0,1fr)}}
-.delta-strip .kpi{display:grid;grid-template-rows:subgrid;grid-row:span 5;row-gap:6px;align-content:start}
+.delta-strip .kpi{display:grid;grid-template-rows:subgrid;grid-row:span 6;row-gap:6px;align-content:start}
 .delta-strip .kpi-val{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;white-space:normal}
 .delta-strip .kpi-second{margin-left:0}
 .delta-strip .kpi-sub{display:block;line-height:16px}
@@ -421,8 +450,13 @@ code{font-family:var(--font-mono);font-size:.95em}
 .key-line.completed{border-top-style:dotted}
 .key-swatch{display:inline-block;width:14px;height:9px;border-radius:2px}
 .gantt{display:flex;flex-direction:column;gap:8px;font-size:11.5px}
-.gantt-lane-head{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;margin-bottom:3px}
-.gantt-name{display:flex;align-items:center;gap:6px;min-width:0;font:600 11.5px var(--font-mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gantt-lane-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:0 12px;margin-bottom:3px}
+.gantt-name{display:flex;align-items:baseline;gap:6px;min-width:0;font:600 11.5px var(--font-mono);overflow-wrap:anywhere}
+.gantt-track.gantt-track-empty{background:transparent;box-shadow:inset 0 0 0 1px var(--border-control)}
+.swatch-empty{box-shadow:inset 0 0 0 1px var(--border-control)}
+.dep-text{margin-top:8px;font-size:11.5px;color:var(--text-secondary)}
+.dep-text summary{cursor:pointer}
+.dep-text ul{margin:6px 0 0;padding-left:18px;font-family:var(--font-mono);overflow-wrap:anywhere}
 .gantt-track{position:relative;height:12px;border-radius:4px;background:var(--surface-inset)}
 .gs{position:absolute;top:1px;bottom:1px;border-radius:3px}
 .gs-boot{background:var(--border-hairline);box-shadow:inset 0 0 0 1px var(--border-control)}
@@ -430,7 +464,7 @@ code{font-family:var(--font-mono);font-size:.95em}
 .gs-run.gs-failed{background:var(--text-secondary)}
 .gs-boot.gs-failed{box-shadow:inset 0 0 0 1.5px var(--attn-action-fill)}
 .gs-mark{position:absolute;top:-1px;transform:translateX(-50%);font-size:12px;line-height:16px;font-weight:700;color:var(--attn-action-label)}
-.gantt-note{font:500 11px var(--font-mono);color:var(--text-secondary);white-space:nowrap}
+.gantt-note{font:500 11px var(--font-mono);color:var(--text-secondary);overflow-wrap:anywhere}
 .gantt-note.failed{color:var(--attn-action-label)}
 .gantt-axis{display:flex;justify-content:space-between;font:500 10.5px var(--font-mono);color:var(--text-muted)}
 .swatch-boot{background:var(--border-hairline);box-shadow:inset 0 0 0 1px var(--border-control)}
@@ -449,6 +483,7 @@ code{font-family:var(--font-mono);font-size:.95em}
 .diag-more{display:contents}
 .card-tools{display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px}
 .diag-empty{display:flex;gap:8px;align-items:center;padding:10px 12px;border-radius:10px;background:var(--attn-healthy-tint);color:var(--attn-healthy-label);font-weight:600;font-size:12.5px}
+.diag-empty-neutral{background:var(--surface-inset);color:var(--text-secondary)}
 .tl-tools{display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px}
 .zoom-chip{display:inline-flex;align-items:center;height:24px;border-radius:6px;border:1px solid var(--border-control);background:var(--surface-card);font-size:11.5px;color:var(--text-primary);overflow:hidden}
 .zoom-chip-label{padding:0 9px;font-family:var(--font-mono);font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -471,15 +506,20 @@ kbd{display:inline-block;padding:1px 5px;border-radius:4px;border:1px solid var(
 .phase-seg:hover{background:var(--fresh-auth-tint)}
 .phase-seg.overrun{box-shadow:inset 0 -2px 0 var(--attn-degraded-fill)}
 .phase-seg .p-meta{color:var(--text-secondary);font-family:var(--font-sans);font-size:11px;overflow:hidden;text-overflow:ellipsis}
+.phase-seg.tight > span{visibility:hidden}
 .event-track{position:relative;height:16px;margin:0 36px 8px 60px}
 .ev-mark{position:absolute;top:2px;transform:translateX(-50%);font-size:11px;line-height:12px;color:var(--text-secondary);cursor:default}
 .ev-mark.overrun{color:var(--attn-degraded-label)}
 .ev-mark.fail{color:var(--attn-action-label)}
+.ev-mark.ev-group{top:1px;font:600 9px/14px var(--font-mono);padding:0 2px;border-radius:3px;background:var(--surface-inset)}
+.ev-tools{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+tr.ev-row-fail td{background:var(--attn-action-tint)}
 .lane{margin-bottom:4px}
 .lane-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 12px;padding:0 36px 2px 60px}
 .lane-title{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--text-primary)}
 .lane-pip{width:8px;height:8px;border-radius:2px;flex:none}
 .lane-unit{font-size:11px;font-weight:400;color:var(--text-secondary)}
+@media (max-width:480px){.lane-head{padding-left:0;padding-right:0}.lane-title{display:flex;flex-wrap:wrap;gap:0 6px}}
 .lane-right{display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:12px}
 .lane-val{font:600 11.5px/16px var(--font-mono);font-variant-numeric:tabular-nums;color:var(--text-primary)}
 .lane-stats{font:500 11px/16px var(--font-mono);font-variant-numeric:tabular-nums;color:var(--text-secondary)}
@@ -499,6 +539,7 @@ kbd{display:inline-block;padding:1px 5px;border-radius:4px;border:1px solid var(
 .swatch-hatch{background:var(--tel-unobserved-bg) repeating-linear-gradient(135deg,var(--tel-unobserved-hatch) 0 1px,transparent 1px 4px)}
 .sw-useful{background:var(--tel-useful)}
 .sw-cpu-observed{background:var(--text-secondary)}
+.sw-observed{background:var(--border-control)}
 .sw-declared{background:var(--tel-declared-idle)}
 .sw-undeclared{background:var(--tel-undeclared-idle)}
 .sw-partial{background:var(--surface-card) repeating-linear-gradient(135deg,var(--tel-unobserved-hatch) 0 2px,transparent 2px 7px)}
@@ -511,12 +552,13 @@ kbd{display:inline-block;padding:1px 5px;border-radius:4px;border:1px solid var(
 .heat-row{position:relative;height:14px;border-radius:3px;overflow:hidden;border:1px solid var(--border-hairline);background:var(--surface-inset)}
 .heat-strip{position:absolute;top:0;bottom:0;display:flex}
 .has-tip{text-decoration:underline dotted;text-underline-offset:3px;cursor:help}
-.heat-cell{display:block;flex:1 1 0;min-width:1px}
+.heat-cell{display:block;flex:1 1 0;min-width:0}
+@media (max-width:640px){.heat-grid{grid-template-columns:minmax(0,1fr) max-content;grid-auto-flow:row dense;row-gap:3px}.heat-grid > .heat-colhead,.heat-grid > .heat-label{grid-column:1}.heat-grid > .heat-stat,.heat-grid > .heat-stathead{grid-column:2}.heat-grid > .heat-row,.heat-grid > .gantt-axis{grid-column:1 / -1}.heat-grid > .heat-spacer{display:none}.heat-label{overflow-wrap:anywhere;white-space:normal}.heat-row{margin-bottom:6px}}
 .heat-null{background:var(--tel-unobserved-bg) repeating-linear-gradient(135deg,var(--tel-unobserved-hatch) 0 1px,transparent 1px 4px)}
 .heat-stat{display:inline-flex;align-items:center;gap:6px;font:500 11px var(--font-mono);font-variant-numeric:tabular-nums;color:var(--text-secondary);white-space:nowrap}
 .heat-stat .pill{padding:0 6px;font-size:10.5px;line-height:14px}
 .pill-tip{cursor:help}
-.ramp-key{display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--text-secondary)}
+.ramp-key{display:inline-flex;flex-wrap:wrap;align-items:center;gap:3px;font-size:11px;color:var(--text-secondary)}
 .ramp-key .heat-cell{flex:none;width:14px;height:10px}
 .ramp-key .key-gap{margin-left:10px;border:1px solid var(--border-hairline)}
 .ramp-0{background:var(--ramp-0);fill:var(--ramp-0)}
@@ -652,6 +694,8 @@ tr.more-row td{font-size:11.5px;color:var(--text-secondary)}
 .dstat-v .unit{font-weight:500;color:var(--text-secondary)}
 .drawer-note{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:baseline;font-size:11px;color:var(--text-secondary)}
 .drawer-note code{color:var(--text-primary);overflow-wrap:anywhere}
+.drawer-lead{margin:0 0 8px;font-size:12.5px;line-height:18px;font-weight:600;color:var(--text-primary)}
+@media (max-width:640px){.drawer{padding:8px 10px;bottom:8px;max-height:46vh;overflow:auto}.drawer-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px}.dstat-v{white-space:normal}.drawer-note{display:none}.drawer-head{margin-bottom:4px}}
 .track-divider{border:0;border-top:1px solid var(--border-hairline);margin:12px 0 10px}
 table{width:100%;border-collapse:collapse;font-size:12px}
 th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border-hairline);vertical-align:middle}
@@ -672,11 +716,42 @@ tr.row-factor td{background:var(--fresh-auth-tint);color:var(--fresh-auth-label)
 .role-glyph{margin-right:5px;font-weight:700}
 .level-swatch{margin-right:7px;vertical-align:middle}
 .runs-table input{width:15px;height:15px;margin:0;vertical-align:middle;accent-color:var(--text-primary)}
+.runs-table .run-hit{display:flex;align-items:center;justify-content:center;min-width:24px;min-height:24px;margin:-8px -10px;padding:8px 10px;cursor:pointer}
+.runs-table .run-hit-id{cursor:pointer}
 .runs-table .cov-meter{margin-right:2px}
 .runs-table td.note-cell{min-width:190px;color:var(--text-secondary)}
 @media (max-width:900px){.runs-table .cov-meter{display:none}.runs-table td.note-cell{min-width:108px}}
 .runs-table td.num{white-space:nowrap}
 .cmp-table td:first-child,.cmp-table td.num,.cmp-table td.mono{white-space:nowrap}
+.pair-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:0 0 10px;font-size:12.5px;color:var(--text-secondary)}
+.pair-bar .mono{font-family:var(--font-mono);font-weight:600;color:var(--text-primary)}
+.kpi-bound{margin-top:4px;color:var(--text-primary)}
+.sel-ref{font-weight:600;color:var(--text-primary)}
+.verdict-more{margin-top:6px;font-size:12px;line-height:18px;color:var(--text-secondary)}
+.verdict-more summary{cursor:pointer;font-weight:500;color:var(--text-primary)}
+.verdict-kind{margin:8px 0 0;font-weight:600;color:var(--text-primary)}
+.matrix-scroll{overflow:auto;max-height:72vh}
+.matrix-scroll thead{position:sticky;top:0;z-index:2}
+.matrix-scroll thead th{background:var(--surface-card)}
+.matrix-scroll td.set-cell,.matrix-scroll thead tr:first-child th:first-child{position:sticky;left:0;z-index:1;background:var(--surface-card)}
+.matrix-scroll thead tr:first-child th:first-child{z-index:3}
+.matrix-scroll tr.row-confounder td.set-cell{background:linear-gradient(var(--attn-degraded-tint),var(--attn-degraded-tint)),var(--surface-card)}
+.matrix-scroll tr.row-factor td.set-cell{background:linear-gradient(var(--fresh-auth-tint),var(--fresh-auth-tint)),var(--surface-card)}
+.table-scroll{overflow-x:auto}
+.table-scope{margin:0 0 8px;font-size:12px;line-height:18px;color:var(--text-primary)}
+.cmd-actions{display:flex;flex-wrap:wrap;gap:8px}
+.print-chunk,.print-chunk-title,.scope-print-note{display:none}
+.paper-fig-column,.fig-one-column .paper-fig-full{display:none}
+.fig-one-column .paper-fig-column{display:block}
+.svg-host .paper-fig svg{max-width:100%;margin:0 auto}
+.svg-host .paper-fig-full svg{width:178mm}
+.svg-host .paper-fig-column svg{width:85mm}
+.fig-pick{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+.fig-pick .btn{background:#fff;color:#1D1D1F;border-color:#C7C7CC}
+.fig-pick .btn:not([aria-pressed="true"]):hover{background:#F2F2F7;border-color:#8E8E93}
+.fig-pick .btn[aria-pressed="true"]{background:#1D1D1F;color:#fff;border-color:#1D1D1F;font-weight:600}
+.fig-line{margin:2px 0 0;font-weight:500;line-height:16px}
+.fig-warn{color:#7A4A00}
 .cov-meter{display:inline-flex;width:54px;height:6px;border-radius:999px;overflow:hidden;border:1px solid var(--border-hairline);vertical-align:middle;background:var(--tel-unobserved-bg) repeating-linear-gradient(135deg,var(--tel-unobserved-hatch) 0 1px,transparent 1px 4px)}
 .cov-meter-fill{height:100%;background:var(--tel-useful)}
 .print-figure.screen-collapsed{display:none}
@@ -693,6 +768,8 @@ tr.row-factor td{background:var(--fresh-auth-tint);color:var(--fresh-auth-label)
 .adaptive-rule{color:var(--text-primary)}
 .adaptive-rule::before,.adaptive-rule::after{content:"";flex:1;border-top:2px dashed var(--border-control)}
 .adaptive-note{margin:0 0 12px;font-size:12px;line-height:18px;color:var(--text-secondary);max-width:72ch}
+.adaptive-group{margin:16px 0 8px;font-size:12.5px;line-height:18px;font-weight:600;color:var(--text-primary)}
+.noscript-note{margin:0 0 14px;padding:10px 14px;border:1px solid var(--border-control);border-radius:10px;background:var(--surface-card);font-size:12.5px;line-height:19px;max-width:84ch}
 .adaptive-card{background:var(--surface-card);border:1px dashed var(--border-control);border-radius:12px;padding:16px 18px;margin-bottom:14px}
 .adaptive-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:10px;font:11px/16px var(--font-mono);color:var(--text-secondary)}
 .adaptive-body{margin:0 0 10px;font-size:13px;line-height:20px;color:var(--text-primary);max-width:74ch}
@@ -717,6 +794,14 @@ tr.row-factor td{background:var(--fresh-auth-tint);color:var(--fresh-auth-label)
 .adaptive-card.quarantined{padding:10px;border:2px dashed var(--text-primary);background:var(--tel-unobserved-bg) repeating-linear-gradient(135deg,var(--tel-unobserved-hatch) 0 1px,transparent 1px 4px)}
 .q-plate{padding:12px 14px;border:1px solid var(--border-control);border-radius:8px;background:var(--surface-card);color:var(--text-primary)}
 .hidden{display:none !important}
+@media (scripting:none){.controls{display:none}.print-figure.screen-collapsed{display:block}}
+@media (forced-colors:active){
+  .heat-row,.heat-strip,.heat-cell,.ramp-key .heat-cell,.state-track,.state-seg,.swatch,.key-swatch,.gs,.cov-meter,.cov-meter-fill{forced-color-adjust:none}
+  .heat-row,.state-track,.swatch,.key-swatch,.ramp-key .heat-cell,.gantt-track{border:1px solid CanvasText}
+  .heat-null,.swatch-hatch,.state-track{background:Canvas repeating-linear-gradient(135deg,CanvasText 0 1px,Canvas 1px 4px)}
+  .sw-partial{background:Canvas repeating-linear-gradient(135deg,CanvasText 0 1px,Canvas 1px 8px)}
+  .phase-seg,.btn,.qcmd{border:1px solid ButtonText}
+}
 @media print{
   body{background:#fff;color:#1D1D1F}
   .shell{max-width:none;padding:0}
@@ -725,6 +810,20 @@ tr.row-factor td{background:var(--fresh-auth-tint);color:var(--fresh-auth-label)
   .print-only{display:block;font-size:14px;margin:0 0 8px}
   .print-figure,.print-figure.screen-collapsed{display:block !important;margin:0;break-inside:avoid}
   .paper-mat{max-width:none;margin:0;padding:0;border:none;box-shadow:none;background:#fff}
+  @page{margin:12mm}
+  .matrix-scroll,.table-scroll{overflow:visible;max-height:none}
+  #hpc-table-view table{font-size:8pt}
+  #hpc-table-view th,#hpc-table-view td{padding:2px 4px;white-space:normal !important;overflow-wrap:break-word}
+  #hpc-table-view td.set-cell,#hpc-table-view td.note,#hpc-table-view td.note-cell{overflow-wrap:anywhere}
+  #hpc-table-view th{font-size:7pt;letter-spacing:0}
+  #hpc-table-view .matrix td.set-cell{min-width:0;max-width:none}
+  #hpc-table-view .matrix td.role-cell{white-space:normal}
+  #hpc-table-view .screen-chunk{display:none}
+  #hpc-table-view table.print-chunk{display:table;margin-bottom:8px}
+  #hpc-table-view .print-chunk-title{display:block;margin:8px 0 2px;font-size:8pt;font-weight:600}
+  #hpc-table-view .section-title,#hpc-table-view .print-chunk-title{break-after:avoid}
+  #hpc-print-figure.scope-mismatch .svg-host{display:none}
+  #hpc-print-figure.scope-mismatch .scope-print-note{display:block;margin:0;font-size:10pt}
   thead{display:table-header-group}
   tr{break-inside:avoid}
   *{print-color-adjust:exact}
@@ -1011,6 +1110,9 @@ function summarizeSeries(series, samplerIntervalSeconds, win) {
     }
   }
   if (!inWindowValues.length && !weighted.length) return null;
+  // A window that no sampling interval reaches into observed nothing: no
+  // utilization, not the value of a lone reading on its boundary.
+  if (win && !(total > 0)) return null;
   let min = Infinity, max = -Infinity;
   for (const v of inWindowValues) {
     if (v < min) min = v;
@@ -1290,6 +1392,9 @@ function integrateRun(samples, coverageEvents, options) {
       if (effectiveWall != null && effectiveWall > observed + uncovered) {
         uncovered += effectiveWall - (observed + uncovered);
       }
+    } else if (effectiveWall != null && effectiveWall > 0) {
+      observed = 0;
+      uncovered = effectiveWall;
     }
   } else {
     const legacySeries = fleetUtil.length ? fleetUtil.map(p => p[0]) : (opt.cpuSampleRelS || []);
@@ -1317,14 +1422,13 @@ function integrateRun(samples, coverageEvents, options) {
       if (effectiveWall != null && effectiveWall > observed + uncovered) {
         uncovered += effectiveWall - (observed + uncovered);
       }
+    } else if (effectiveWall != null && effectiveWall > 0) {
+      observed = 0;
+      uncovered = effectiveWall;
     }
   }
   const accounted = observed == null ? 0 : observed + uncovered;
-  let covRatio = null;
-  if (accounted > 0) {
-    const rounded = round2(Math.min(1, Math.max(0, observed / accounted)));
-    covRatio = (uncovered > 1e-9 && rounded >= 1) ? 0.99 : rounded;
-  }
+  const covRatio = accounted > 0 ? Math.min(1, Math.max(0, observed / accounted)) : null;
 
   // Window-level allocation evidence matching
   // `telemetry_summary::classify_allocation_evidence_with_gaps`.
@@ -1412,11 +1516,11 @@ function integrateRun(samples, coverageEvents, options) {
         }
       }
       const anyIncomplete = decidingEvents.some(e => e.degraded
-        || e.observed < Math.max(e.expected || 0, 1)
-        || (e.expected > 1 && e.scope !== "allocation")
-        || e.scope === "unknown");
+        || e.observed <= 0
+        || e.observed < (e.expected || 0)
+        || (e.expected > 1 && (e.scope === "unknown" || e.scope === "batch_node")));
       const hasRunGap = (uncovered != null && uncovered > jitter + 1e-9)
-        || (!win && opt.unobservedTailSeconds != null && opt.unobservedTailSeconds > jitter);
+        || (opt.unobservedTailSeconds != null && opt.unobservedTailSeconds > jitter);
       if (partialNodeScope) allocationEvidence = "partial_node_scope";
       else if (eventsStalled || idleStalled || powerStalled || legacyStalled || hasRunGap || anyIncomplete) allocationEvidence = "lower_bound";
       else allocationEvidence = "complete";
@@ -1440,8 +1544,8 @@ function integrateRun(samples, coverageEvents, options) {
     gpu_power_mean_w: powered ? round2(joules / poweredSeconds) : null,
     idle_gpu_seconds: utilIntervals > 0 ? round2(idleSeconds) : null,
     gpu_util_pct: summarizeSeries(fleetUtil, interval, win),
-    observed_seconds: observed == null ? null : round2(observed),
-    uncovered_seconds: uncovered == null ? null : round2(uncovered),
+    observed_seconds: observed,
+    uncovered_seconds: uncovered,
     coverage_ratio: covRatio,
     allocation_evidence: allocationEvidence
   };
@@ -1493,7 +1597,10 @@ function verifySingleRun(model) {
   if (uptimeChecked) {
     check("observed s", summary.observed_seconds, js.observed_seconds, 2);
     check("not observed s", summary.uncovered_seconds, js.uncovered_seconds, 2);
-    check("telemetry uptime", summary.coverage_ratio, js.coverage_ratio, 2);
+    check("telemetry uptime", summary.coverage_ratio, js.coverage_ratio, 9);
+  }
+  if (summary.allocation_evidence != null && summary.allocation_evidence !== js.allocation_evidence) {
+    diffs.push("allocation evidence: Rust=" + summary.allocation_evidence + " JS=" + (js.allocation_evidence || "none"));
   }
   return {
     verified: diffs.length === 0,
@@ -1651,15 +1758,40 @@ function summarizeIncludedValues(values, runs, selection) {
   return parts.join(" · ");
 }
 
-// Counted runs grouped by primary-factor level. Levels keep the order in
-// which they first appear over all runs; the baseline is the level with the
-// most counted runs (on a tie the one whose first counted run comes first),
-// and the other levels follow in the order of their first counted run.
-function factorGroups(runs, selection) {
-  const levels = [];
-  for (const r of runs) {
-    if (r.factor_value != null && levels.indexOf(r.factor_value) < 0) levels.push(r.factor_value);
+// Two texts in Unicode code-point order, the order Rust gives strings.
+function compareCodePoints(a, b) {
+  const x = Array.from(a), y = Array.from(b);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const d = x[i].codePointAt(0) - y[i].codePointAt(0);
+    if (d) return d < 0 ? -1 : 1;
   }
+  return x.length === y.length ? 0 : (x.length < y.length ? -1 : 1);
+}
+
+// Levels in reading order, as `sort_factor_levels` puts them: by value when
+// every level is a plain decimal number, otherwise by text.
+function sortFactorLevels(levels) {
+  const plain = /^-?(?:\d+\.?\d*|\.\d+)$/;
+  const numeric = levels.every(l => plain.test(l));
+  return levels.slice().sort((a, b) => {
+    if (numeric) {
+      const d = Number(a) - Number(b);
+      if (d) return d < 0 ? -1 : 1;
+    }
+    return compareCodePoints(a, b);
+  });
+}
+
+// Counted runs grouped by primary-factor level, levels in reading order.
+// The reference (baseline) is the first level with a counted run and the
+// other levels with counted runs follow in that order, so neither the order
+// of the job list nor run counts decide it.
+function factorGroups(runs, selection) {
+  const seen = [];
+  for (const r of runs) {
+    if (r.factor_value != null && seen.indexOf(r.factor_value) < 0) seen.push(r.factor_value);
+  }
+  const levels = sortFactorLevels(seen);
   const included = levels.map(() => []);
   const includedIdx = levels.map(() => []);
   runs.forEach((r, idx) => {
@@ -1669,17 +1801,11 @@ function factorGroups(runs, selection) {
     includedIdx[pos].push(idx);
   });
   let baseline = null;
-  for (let pos = 0; pos < levels.length; pos++) {
-    const n = included[pos].length;
-    if (!n) continue;
-    if (baseline == null || n > included[baseline].length
-      || (n === included[baseline].length && includedIdx[pos][0] < includedIdx[baseline][0])) baseline = pos;
-  }
   const treatments = [];
   for (let pos = 0; pos < levels.length; pos++) {
-    if (pos !== baseline && included[pos].length) treatments.push(pos);
+    if (!included[pos].length) continue;
+    if (baseline == null) baseline = pos; else treatments.push(pos);
   }
-  treatments.sort((a, b) => includedIdx[a][0] - includedIdx[b][0]);
   return { levels, included, includedIdx, baseline, treatments };
 }
 
@@ -1744,15 +1870,14 @@ function uptimeComparableReason(contributors, tol) {
   }
   const range = minMax(ratios);
   if (!uptimeSpreadWithinTolerance(range[0], range[1], tol)) {
-    return "not comparable (telemetry uptime differs: " + fixedText(range[0] * 100, 1) + " … " + fixedText(range[1] * 100, 1) + " %)";
+    return "not comparable (telemetry uptime differs: " + fixedText(formatUptimePctFloor(range[0] * 100, 0), 1) + " … " + fixedText(formatUptimePctFloor(range[1] * 100, 0), 1) + " %)";
   }
   return null;
 }
 
-// Whether two telemetry uptime ratios lie within the tolerated spread,
-// compared at 0.01 percentage points.
+// Match Rust's allowance for floating-point subtraction at the boundary.
 function uptimeSpreadWithinTolerance(low, high, tol) {
-  return roundAway((high - low) * 10000) <= roundAway(tol.telemetry_uptime_spread * 10000);
+  return high - low <= tol.telemetry_uptime_spread + Number.EPSILON;
 }
 
 // Whether the time a collector missed part of the allocation is at most the
@@ -1965,15 +2090,17 @@ function runsPhrase(c) {
 function intervalPhrase(c) {
   const lead = c.interval_kind === "welch_ci95" ? "95 % CI" : (c.interval_kind === "pairwise_range" ? "range" : null);
   if (lead == null || c.interval_low == null || c.interval_high == null) return null;
-  let bounds;
+  let b;
   if (c.unit === "%") {
-    bounds = signedText(c.interval_low, 1) + " … " + signedText(c.interval_high, 1) + " pp";
+    b = [signedText(c.interval_low, 1), signedText(c.interval_high, 1), "pp"];
   } else if (c.interval_low_pct != null && c.interval_high_pct != null) {
-    bounds = signedText(c.interval_low_pct, 1) + " … " + signedText(c.interval_high_pct, 1) + " %";
+    b = [signedText(c.interval_low_pct, 1), signedText(c.interval_high_pct, 1), "%"];
   } else {
-    bounds = signedText(c.interval_low, 2) + " … " + signedText(c.interval_high, 2) + " " + c.unit;
+    b = [signedText(c.interval_low, 2), signedText(c.interval_high, 2), c.unit];
   }
-  return lead + " " + bounds;
+  // Bounds that read the same say that the runs did not vary.
+  if (b[0] === b[1]) return lead + " " + b[0] + " " + b[2] + " with no spread between runs";
+  return lead + " " + b[0] + " … " + b[1] + " " + b[2];
 }
 
 // The runs a contrast lacks for a Welch 95 % interval, such as
@@ -2039,6 +2166,23 @@ function describeContrast(c) {
   return c.label + ": " + baseBound + fixedText(c.mean_base, 2) + " → " + treatBound + fixedText(c.mean_treat, 2) + " " + c.unit + delta + interval;
 }
 
+// How many confounders the verdict sentence names; its reasons list all.
+const NAMED_CONFOUNDERS = 2;
+
+// Reading order of confounder sections, as `confounder_rank` gives it.
+function confounderRank(section) {
+  const order = ["host", "resources", "config", "provenance", "evidence", "outcome"];
+  const at = order.indexOf(section);
+  return at < 0 ? order.length : at;
+}
+
+// Confounders in reading order; equal sections keep their order.
+function sortConfounders(list) {
+  return list.map((c, i) => [c, i])
+    .sort((a, b) => (confounderRank(a[0].section) - confounderRank(b[0].section)) || (a[1] - b[1]))
+    .map(p => p[0]);
+}
+
 // The verdict of one selection. A difference is called significant only when
 // the Welch 95 % interval of a verdict metric excludes zero and no other
 // setting differs between the two levels; with too few runs in a level the
@@ -2059,13 +2203,20 @@ function buildVerdict(model, runs, selection, groups, contrasts, confounders, co
       "", exclusionReasons);
   }
   if (model.selected_factor == null) {
-    const candidates = (model.candidate_factors || []).length;
+    const candidates = model.candidate_factors || [];
+    const rejected = model.rejected_factor || null;
+    const listed = candidates.length <= 3 ? joinAnd(candidates)
+      : candidates.slice(0, 3).join(", ") + " and " + (candidates.length - 3) + " more";
+    let detail;
+    if (candidates.length === 0) detail = "No config or resource setting differs across the runs.";
+    else if (candidates.length === 1) detail = "The one setting that differs is " + candidates[0] + ".";
+    else if (rejected) detail = "The " + candidates.length + " settings that differ are " + listed + ".";
+    else detail = candidates.length + " config/resource settings differ (" + listed + "); choose one with --factor to compare its levels.";
     return verdict("no_factor", "inconclusive",
-      "No primary factor is selected, so the runs are described but not compared.",
-      candidates === 0
-        ? "No config or resource setting differs across the runs."
-        : candidates + " config/resource settings differ; pass --factor <path> to compare their levels.",
-      []);
+      rejected
+        ? "The runs are described but not compared: --factor " + rejected.path + " " + rejected.reason + "."
+        : "No primary factor is selected, so the runs are described but not compared.",
+      detail, []);
   }
   const factor = factorShortName(model.selected_factor);
   if (groups.included.filter(level => level.length).length < 2) {
@@ -2097,15 +2248,21 @@ function buildVerdict(model, runs, selection, groups, contrasts, confounders, co
         if (rowConfoundsPair(row, baseIdx, treatIdx, runs, tol)) pairPaths.add(row.path);
       }
     }
-    const between = confounders.filter(c => pairPaths.has(c.path));
+    const between = sortConfounders(confounders.filter(c => pairPaths.has(c.path)));
     // A plain label reads with an article; a raw path does not.
-    const named = between.map(c => c.plain_label === c.path ? c.plain_label : "the " + c.plain_label);
+    const shown = between.slice(0, NAMED_CONFOUNDERS);
+    const named = shown.map(c => c.plain_label === c.path ? c.plain_label : "the " + c.plain_label);
+    const plain = shown.map(c => c.plain_label);
+    const unnamed = between.length - shown.length;
+    const others = unnamed + " other recorded field" + (unnamed === 1 ? "" : "s");
+    const namedText = unnamed === 0 ? joinAnd(named) : named.join(", ") + " and " + others;
+    const plainText = unnamed === 0 ? joinAnd(plain) : plain.join(", ") + " and the " + others + " listed";
     const scope = first.interval_kind === "single_pair" ? "in this one pair of runs" : "in these runs";
-    let detail = "To attribute it, compare runs that share the same " + joinAnd(between.map(c => c.plain_label)) + ".";
+    let detail = "To attribute it, compare runs that share the same " + plainText + ".";
     if (needed != null) detail += " For a 95 % CI, also add " + needed + ".";
     return verdict("confounded", "confounded",
-      observedDifference(first, factor) + " " + scope + certaintyParenthesis(first) + ", but " + joinAnd(named)
-        + " also differ" + (named.length === 1 ? "s" : "") + " between the two groups, so the "
+      observedDifference(first, factor) + " " + scope + certaintyParenthesis(first) + ", but " + namedText
+        + " also differ" + (between.length === 1 ? "s" : "") + " between the two groups, so the "
         + (differenceSize(first)[1] === 0 ? "result" : "difference") + " cannot be attributed to " + factor + " alone.",
       detail,
       between.map(c => c.plain_label + ": " + c.values_summary));
@@ -2253,8 +2410,10 @@ function buildAggregates(specs, runs, selection, tol) {
 }
 
 // Everything the report states that depends on which runs are counted:
-// `selection` holds one flag per entry of `model.run_inclusions`.
-function analyzeComparison(model, selection) {
+// `selection` holds one flag per entry of `model.run_inclusions`. With
+// `treatment`, the verdict is about that level against the reference instead
+// of the first level after it; every contrast is returned either way.
+function analyzeComparison(model, selection, treatment) {
   const runs = model.run_inclusions || [];
   const tol = model.tolerances || {};
   const specs = model.metric_specs || [];
@@ -2283,6 +2442,7 @@ function analyzeComparison(model, selection) {
   const confounderRows = factorRows.filter(r => r.role === "uncontrolled_confounder" && r.differs_among_included);
   const groups = factorGroups(runs, selected);
   const confounders = confounderRows.map(row => ({
+    section: row.section,
     path: row.path,
     plain_label: row.label,
     values_summary: summarizeIncludedValues(row.values, runs, selected),
@@ -2294,7 +2454,9 @@ function analyzeComparison(model, selection) {
     confounders: confounders,
     contrasts: contrasts,
     aggregates: buildAggregates(specs, runs, selected, tol),
-    verdict: buildVerdict(model, runs, selected, groups, contrasts, confounders, confounderRows, tol),
+    verdict: buildVerdict(model, runs, selected, groups,
+      treatment == null ? contrasts : contrasts.filter(c => c.treatment_level === treatment),
+      confounders, confounderRows, tol),
     confounder_count: confounderRows.length,
     identical_field_count: factorRows.filter(r => !r.differs_among_included && !r.differs_only_via_excluded).length,
     excluded_only_field_count: factorRows.filter(r => r.differs_only_via_excluded).length,
@@ -2343,8 +2505,11 @@ function resolveAnchorUnix(run, anchor) {
     return band ? band.start_unix : null;
   }
   if (anchor === "all_services_ready") {
+    // A run in which a service with a readiness probe never reported ready
+    // has no such moment.
     let ready = null;
     for (const lane of (run.service_lanes || [])) {
+      if (lane.readiness_probe === true && lane.ready_rel_s == null) return null;
       if (lane.ready_rel_s != null) ready = ready == null ? lane.ready_rel_s : Math.max(ready, lane.ready_rel_s);
     }
     return ready != null ? (run.t0_unix + Math.max(0, Math.trunc(ready))) : null;
@@ -2352,13 +2517,16 @@ function resolveAnchorUnix(run, anchor) {
   return null;
 }
 
+// Element-wise mean of several traces, only where every trace has a value,
+// as `mean_trace` computes it: "mean of 3 runs" is three runs wherever drawn.
 function meanTrace(traces, len) {
   const out = [];
   for (let i = 0; i < len; i++) {
     let sum = 0, n = 0;
     for (const trace of traces) {
       const v = trace[i];
-      if (v != null) { sum += v; n++; }
+      if (v == null) { n = 0; break; }
+      sum += v; n++;
     }
     out.push(n ? round2(sum / n) : null);
   }
@@ -2397,7 +2565,7 @@ function alignOverlay(model, anchor, selection) {
   const runs = model.runs || [];
   const inclusions = model.run_inclusions || [];
   const base = model.overlay || {};
-  const cadence = Math.max(1, base.resample_interval_seconds || 5);
+  const cadence = Math.max(1, base.sampler_interval_seconds || base.resample_interval_seconds || 5);
   const anchors = runs.map(r => resolveAnchorUnix(r, anchor));
   const missingAnchorJobIds = [];
   let maxSpan = 0;
@@ -2410,33 +2578,64 @@ function alignOverlay(model, anchor, selection) {
   });
   const gridStep = maxSpan > 4000 * cadence ? Math.ceil(maxSpan / 4000) : cadence;
   const steps = Math.floor(maxSpan / gridStep);
-  const grid = [];
-  for (let i = 0; i <= steps; i++) grid.push(i * gridStep);
-  if (grid.length && grid[grid.length - 1] < maxSpan) grid.push(maxSpan);
+  const points = new Set([maxSpan]);
+  for (let i = 0; i <= steps; i++) points.add(i * gridStep);
+  // Keep breaks that a long run's regular grid would otherwise skip.
+  runs.forEach((run, idx) => {
+    if (anchors[idx] == null) return;
+    const windows = run.coverage_windows || [];
+    const windowStarts = windows.map(w => w.start_unix);
+    let bestCov = 0;
+    for (const w of windows) {
+      if (w.observed_fraction > bestCov) bestCov = w.observed_fraction;
+    }
+    let inPartial = false;
+    for (const t of run.ticks || []) {
+      const gap = t.gpu_util_mean_pct == null && t.gpu_util_min_pct == null && t.gpu_util_max_pct == null
+        && t.vram_used_mib == null && t.gpu_power_total_w == null && t.cpu_util_mean_pct == null;
+      let partial;
+      if (t.bucket) {
+        partial = !!t.bucket.partial_coverage;
+      } else {
+        const w = windows[firstGreater(windowStarts, t.ts_unix) - 1];
+        partial = !!(w && t.ts_unix <= w.end_unix && w.observed_fraction > 0 && w.observed_fraction < bestCov);
+      }
+      const rel = t.ts_unix - anchors[idx];
+      if ((gap || (partial && !inPartial)) && rel >= 0 && rel <= maxSpan) points.add(rel);
+      inPartial = partial;
+    }
+    let inOutage = false;
+    for (const w of windows) {
+      const missing = w.collector === "gpu" && w.observed_fraction <= 0;
+      const rel = w.start_unix - anchors[idx];
+      if (missing && !inOutage && rel >= 0 && rel <= maxSpan) points.add(rel);
+      inOutage = missing;
+    }
+  });
+  const grid = Array.from(points).sort((a, b) => a - b);
   const alignedEntries = [];
   runs.forEach((run, idx) => {
     const anchorUnix = anchors[idx];
     if (anchorUnix == null) return;
+    // Rust supplies disjoint, ordered intervals. Measure distance from the
+    // closest interval boundary, not the midpoint chosen for display.
     const ticks = run.ticks || [];
-    const stamps = ticks.map(t => t.ts_unix);
-    const ascending = stamps.every((ts, i) => i === 0 || stamps[i - 1] <= ts);
-    // The nearest sample within measurement cadence; of two equally near, the earlier.
+    const starts = ticks.map(t => t.bucket ? t.bucket.start_unix : t.ts_unix);
+    const tolerance = run.interval_seconds || cadence;
+    const windows = run.coverage_windows || [];
+    const windowStarts = windows.map(w => w.start_unix);
     const nearest = target => {
-      if (!ascending) {
-        let found = null, best = Infinity;
-        for (const t of ticks) {
-          const d = Math.abs(t.ts_unix - target);
-          if (d <= cadence && d < best) { best = d; found = t; }
-        }
-        return found;
-      }
-      const after = firstGreater(stamps, target);
-      let before = after - 1;
-      while (before > 0 && stamps[before - 1] === stamps[before]) before--;
-      const dBefore = before >= 0 ? target - stamps[before] : Infinity;
-      const dAfter = after < stamps.length ? stamps[after] - target : Infinity;
-      const pick = dBefore <= dAfter ? before : after;
-      return Math.min(dBefore, dAfter) <= cadence ? ticks[pick] : null;
+      // Nothing is carried past the end of the run.
+      if (target > run.t_end_unix) return null;
+      const w = windows[firstGreater(windowStarts, target) - 1];
+      if (w && w.collector === "gpu" && w.observed_fraction <= 0 && target < w.end_unix) return null;
+      const after = firstGreater(starts, target);
+      const before = ticks[after - 1];
+      const end = before && (before.bucket ? before.bucket.end_unix : before.ts_unix);
+      const dBefore = before ? Math.max(0, target - end) : Infinity;
+      const dAfter = after < starts.length ? starts[after] - target : Infinity;
+      if (Math.min(dBefore, dAfter) > tolerance) return null;
+      return dBefore <= dAfter ? before : ticks[after];
     };
     const util = [], power = [], vram = [];
     for (const rel of grid) {
@@ -2478,7 +2677,8 @@ function alignOverlay(model, anchor, selection) {
   const result = {
     anchor_label: anchor,
     available_anchors: base.available_anchors || [],
-    resample_interval_seconds: cadence,
+    sampler_interval_seconds: cadence,
+    resample_interval_seconds: gridStep,
     grid_rel_s: grid,
     factor_levels: levels,
     runs: aligned,
@@ -2487,6 +2687,49 @@ function alignOverlay(model, anchor, selection) {
   };
   if (missingAnchorJobIds.length) result.missing_anchor_job_ids = missingAnchorJobIds;
   return result;
+}
+
+function shellQuote(s) {
+  return "'" + String(s).replace(/'/g, "'\\''") + "'";
+}
+
+// `cmd` with the job list of its `--jobs` option replaced by `ids`; null
+// when it has none.
+function withJobs(cmd, ids) {
+  const at = cmd.indexOf(" --jobs ");
+  if (at < 0) return null;
+  const start = at + 8;
+  let end;
+  if (cmd[start] === "'") {
+    let i = start + 1;
+    while (i < cmd.length) {
+      if (cmd.startsWith("'\\''", i)) {
+        i += 4;
+      } else if (cmd.startsWith("'\"'\"'", i)) {
+        i += 5;
+      } else if (cmd[i] === "'") {
+        end = i + 1;
+        break;
+      } else {
+        i += 1;
+      }
+    }
+    if (end == null) return null;
+  } else {
+    end = cmd.indexOf(" ", start);
+    if (end < 0) end = cmd.length;
+  }
+  const list = ids.join(",");
+  return cmd.slice(0, start) + (/^[A-Za-z0-9\/._:,-]+$/.test(list) ? list : shellQuote(list)) + cmd.slice(end);
+}
+
+// An annotation written by a tool or a model rather than by a person.
+function isGeneratedAnnotation(rec) {
+  return rec.provenance === "inferred"
+    || rec.kind === "triage"
+    || rec.kind === "draft_spec"
+    || !!rec.model_id
+    || (rec.tool_calls || []).length > 0;
 }
 
 if (typeof globalThis !== "undefined") {
@@ -2502,6 +2745,9 @@ if (typeof globalThis !== "undefined") {
   globalThis.__hpcFormatDuration = fmtDur;
   globalThis.__hpcSummaryText = summaryText;
   globalThis.__hpcAxisScale = axisScale;
+  globalThis.__hpcAnchorMissingReason = anchorMissingReason;
+  globalThis.__hpcWithJobs = withJobs;
+  globalThis.__hpcIsGeneratedAnnotation = isGeneratedAnnotation;
 }
 if (typeof document === "undefined") return;
 
@@ -2555,7 +2801,11 @@ function dprOf() {
 // Tick positions on whole clock steps (5 s, 30 s, 5 min, ...) instead of decimal steps.
 function timeSplits(u, axisIdx, min, max) {
   const cssWidth = (u.bbox && u.bbox.width) ? u.bbox.width / dprOf() : 600;
-  const step = niceTimeStep(max - min, Math.max(2, Math.floor(cssWidth / 110)));
+  let step = niceTimeStep(max - min, Math.max(2, Math.floor(cssWidth / 110)));
+  // A narrow plot still gets two labels: a smaller step when the nice one
+  // leaves only one.
+  const count = s => Math.floor(max / s + 1e-9) - Math.ceil(min / s - 1e-9) + 1;
+  for (let i = TIME_STEPS.indexOf(step) - 1; i >= 0 && count(step) < 2; i--) step = TIME_STEPS[i];
   const out = [];
   for (let t = Math.ceil(min / step) * step; t <= max + 1e-6; t += step) out.push(t);
   return out;
@@ -2604,7 +2854,8 @@ function cardPlotWidth(card) {
     const pad = cs ? ((parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0)) : 40;
     inner = card.clientWidth - pad;
   }
-  return Math.max(320, Math.min(1160, Math.floor(inner)));
+  // Narrow enough for a 320 px screen, so no chart scrolls inside its card.
+  return Math.max(200, Math.min(1160, Math.floor(inner)));
 }
 function resizeCharts() {
   for (const item of activeCharts) {
@@ -2660,21 +2911,75 @@ function focusAfterPointer(node) {
   node.addEventListener("blur", () => node.classList.remove("pointer-focus"), { once: true });
   node.focus({ preventScroll: true });
 }
+// Arrow keys, Home and End move between the tabs of any tablist on the
+// page and select the tab they reach, as the tab role promises; only the
+// selected tab stays in the Tab order.
+document.addEventListener("keydown", e => {
+  const tab = e.target && e.target.closest ? e.target.closest('[role="tab"]') : null;
+  const list = tab ? tab.closest('[role="tablist"]') : null;
+  if (!list || e.ctrlKey || e.metaKey || e.altKey) return;
+  const tabs = Array.from(list.querySelectorAll('[role="tab"]'));
+  const i = tabs.indexOf(tab);
+  let next = null;
+  if (e.key === "ArrowRight" || e.key === "ArrowDown") next = tabs[(i + 1) % tabs.length];
+  else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = tabs[(i - 1 + tabs.length) % tabs.length];
+  else if (e.key === "Home") next = tabs[0];
+  else if (e.key === "End") next = tabs[tabs.length - 1];
+  if (!next) return;
+  e.preventDefault();
+  next.click();
+  focusFromAction(next, e);
+  for (const t of tabs) t.tabIndex = t.getAttribute("aria-selected") === "true" ? 0 : -1;
+});
 bindPanelToggle(document.getElementById("hpc-toggle-table"), document.getElementById("hpc-table-view"), "hidden", "Table View", "Hide table view");
 bindPanelToggle(document.getElementById("hpc-toggle-preview"), document.getElementById("hpc-print-figure"), "screen-collapsed", "Print Preview", "Hide print preview");
+// The figure the export button saves and its file name; the comparison page
+// names its scope and width.
+let exportFigure = () => ({
+  svg: payload.paper_svg || "",
+  name: payload.mode === "comparison" ? "hpc-compose-comparison.svg" : ("hpc-compose-job-" + payload.model.job_id + ".svg")
+});
 const exportBtn = document.getElementById("hpc-export-svg");
 if (exportBtn) {
   exportBtn.addEventListener("click", () => {
-    const blob = new Blob([payload.paper_svg || ""], { type: "image/svg+xml;charset=utf-8" });
+    const chosen = exportFigure();
+    const blob = new Blob([chosen.svg], { type: "image/svg+xml;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = (payload.mode === "comparison" ? "hpc-compose-comparison.svg" : ("hpc-compose-job-" + payload.model.job_id + ".svg"));
+    a.download = chosen.name;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
+}
+// The print and export menu closes after a choice, on Escape (focus goes
+// back to its button) and on a click outside it.
+const outMenu = document.getElementById("hpc-output-menu");
+if (outMenu) {
+  // The menu opens rightwards, or leftwards when it would leave the page.
+  outMenu.addEventListener("toggle", () => {
+    if (!outMenu.open) return;
+    outMenu.classList.remove("out-menu-end");
+    const pop = outMenu.querySelector(".out-menu-pop");
+    if (pop && pop.getBoundingClientRect().right > document.documentElement.clientWidth - 8) outMenu.classList.add("out-menu-end");
+  });
+  outMenu.addEventListener("click", e => {
+    if (e.target && e.target.closest && e.target.closest(".out-menu-pop button")) outMenu.open = false;
+  });
+  outMenu.addEventListener("keydown", e => {
+    if (e.key !== "Escape" || !outMenu.open) return;
+    outMenu.open = false;
+    focusFromAction(outMenu.querySelector("summary"), e);
+  });
+  document.addEventListener("click", e => {
+    if (outMenu.open && !outMenu.contains(e.target)) outMenu.open = false;
+  });
+}
+const printBtn = document.getElementById("hpc-print");
+if (printBtn && typeof window !== "undefined" && window.print) {
+  printBtn.addEventListener("click", () => window.print());
 }
 
 // 45-degree hatch for a stretch nobody observed; `sparse` is the wider,
@@ -2697,10 +3002,6 @@ function makeHatchPattern(ctx, sparse) {
     pat.setTransform(new DOMMatrix().rotate(45));
   }
   return pat;
-}
-
-function shellQuote(s) {
-  return "'" + String(s).replace(/'/g, "'\\''") + "'";
 }
 
 function niceMax(val) {
@@ -2746,16 +3047,36 @@ function appendSeparated(host, items) {
   });
 }
 
-// Lifecycle state of one service: [glyph, glyph class, plain label].
-function serviceState(status) {
+// Lifecycle state of one service: [glyph, glyph class, plain label]. A
+// service without a recorded start "never started" once the job has ended,
+// and is "not started yet" while it runs.
+function serviceState(status, jobEnded) {
   switch (status) {
     case "exited": return ["✓", "glyph-ok", "completed"];
     case "failed": return ["✗", "glyph-err", "failed"];
     case "ready": return ["●", "glyph-ok", "ready"];
     case "running": return ["◐", "glyph-info", "running, not reported ready"];
     case "stopped": return ["○", "glyph-muted", "stopped"];
+    case "not_started": return ["○", "glyph-muted", jobEnded === false ? "not started yet" : "never started"];
     default: return ["○", "glyph-muted", "no runtime state"];
   }
+}
+
+// The upstream services a service that never started was waiting on and
+// that themselves failed, never reported ready or never started:
+// "inference (failed)". Empty when nothing upstream explains the wait.
+function blockingUpstreams(service, graph, lanesByName) {
+  const out = [];
+  for (const e of ((graph && graph.edges) || [])) {
+    if (e.to !== service) continue;
+    const up = lanesByName.get(e.from);
+    if (!up) continue;
+    const probed = up.readiness_probe === true && up.ready_rel_s == null;
+    if (up.status === "failed") out.push(e.from + " (failed" + (up.exit_code != null ? ", exit " + up.exit_code : "") + ")");
+    else if (up.status === "not_started") out.push(e.from + " (never started)");
+    else if (e.condition === "healthy" && probed) out.push(e.from + " (never ready)");
+  }
+  return out;
 }
 
 function conditionLabel(condition) {
@@ -2765,7 +3086,7 @@ function conditionLabel(condition) {
 }
 
 // Layered left-to-right service dependency graph as inline SVG.
-function renderServiceDag(graph, lanesByName) {
+function renderServiceDag(graph, lanesByName, jobEnded) {
   const nodes = graph.nodes || [];
   const edges = graph.edges || [];
   const wrap = el("div", "dag-wrap");
@@ -2830,7 +3151,7 @@ function renderServiceDag(graph, lanesByName) {
   for (const n of nodes) {
     const p = pos.get(n.name);
     const lane = lanesByName.get(n.name);
-    const st = serviceState(lane ? lane.status : null);
+    const st = serviceState(lane ? lane.status : null, jobEnded);
     const g = svgEl("g", { transform: "translate(" + p.x + "," + p.y + ")" });
     g.appendChild(svgEl("rect", { x: 0.5, y: 0.5, width: CW - 1, height: CH - 1, rx: 8 }, "dag-card" + (lane && lane.status === "failed" ? " failed" : "")));
     g.appendChild(svgText(10, 19, st[0], "dag-glyph " + st[1]));
@@ -2857,7 +3178,26 @@ function renderServiceDag(graph, lanesByName) {
     svg.appendChild(g);
   }
   wrap.appendChild(svg);
+  // A graph wider than its card scrolls: name the region and say so.
+  wrap.setAttribute("role", "region");
+  wrap.setAttribute("aria-label", "Service dependency graph, scrolls sideways when wider than the page");
+  wrap.tabIndex = 0;
   return wrap;
+}
+
+// The dependencies as text: one line per service with what it waits for.
+function dependencyList(graph, lanesByName, jobEnded) {
+  const det = el("details", "dep-text");
+  det.appendChild(el("summary", null, "Dependencies as a list"));
+  const ul = el("ul");
+  for (const n of (graph.nodes || [])) {
+    const lane = lanesByName.get(n.name);
+    const ups = (graph.edges || []).filter(e => e.to === n.name).map(e => e.from + " (" + conditionLabel(e.condition).replace("waits until ", "") + ")");
+    const st = serviceState(lane ? lane.status : null, jobEnded);
+    ul.appendChild(el("li", null, n.name + ": " + st[2] + (ups.length ? " · waits for " + ups.join(", ") : " · no dependencies")));
+  }
+  det.appendChild(ul);
+  return det;
 }
 
 function dependencyKey() {
@@ -2885,7 +3225,8 @@ function plural(n, one, many) {
 // the charts. `layout` places all of it for one visible window, so a zoom
 // moves the phase ribbon, the lifecycle lanes, the state track, the event
 // markers and the heatmap together with the chart axis.
-function makeTimeLayout(spanS) {
+function makeTimeLayout(spanS, fmtAt) {
+  const label = fmtAt || (v => fmtRel(v, spanS));
   const items = [];
   const axes = [];
   return {
@@ -2933,25 +3274,34 @@ function makeTimeLayout(spanS) {
         }
       }
       for (const node of axes) {
-        [0, 0.5, 1].forEach((f, i) => { node.children[i].textContent = fmtRel(lo + width * f, spanS); });
+        [0, 0.5, 1].forEach((f, i) => { node.children[i].textContent = label(lo + width * f); });
       }
     }
   };
 }
 
-// Service lifecycle swimlanes: starting (boot to ready), ready or running, and failures.
-function renderGantt(lanes, spanS, time) {
+// Service lifecycle swimlanes: starting (boot to ready), ready or running,
+// failures, and services that never started (an empty lane). `ctx.fmtAt`
+// states a time in the run's own clock; a readiness outside the visible
+// window is said to be before or after it.
+function renderGantt(lanes, spanS, time, ctx) {
+  const c = ctx || {};
+  const at = c.fmtAt || (v => fmtRel(v, spanS));
   const wrap = el("div", "gantt");
-  const range = (a, b) => fmtRel(a, spanS) + "–" + fmtRel(b, spanS);
-  const shown = { boot: false, ready: false, noProbe: false, failed: false, restarts: false };
+  const range = (a, b) => at(a) + "–" + at(b);
+  const shown = { boot: false, ready: false, noProbe: false, failed: false, restarts: false, notStarted: false };
+  const whereInWindow = v => v < 0 ? " (before window)" : (v > spanS ? " (after window)" : "");
   for (const ln of lanes) {
-    const st = serviceState(ln.status);
+    const st = serviceState(ln.status, c.jobEnded);
     const failed = ln.status === "failed";
+    const notStarted = ln.status === "not_started";
     const ready = ln.ready_rel_s;
     // A service without a readiness probe never reports ready: it runs from its start.
     const noProbe = ln.readiness_probe === false && ready == null;
     const name = el("div", "gantt-name");
-    name.appendChild(el("span", st[1], st[0]));
+    const glyph = el("span", st[1], st[0]);
+    glyph.setAttribute("aria-hidden", "true");
+    name.appendChild(glyph);
     name.appendChild(document.createTextNode(ln.service));
     name.title = ln.service + ": " + st[2];
     const track = el("div", "gantt-track");
@@ -2961,7 +3311,10 @@ function renderGantt(lanes, spanS, time) {
       seg.title = title;
       track.appendChild(time.span(seg, a, b, { minWidth: 0.5 }));
     };
-    if (ready != null && ready >= ln.start_rel_s) {
+    if (notStarted) {
+      // Nothing ran: the lane stays empty instead of reading as work.
+      shown.notStarted = true;
+    } else if (ready != null && ready >= ln.start_rel_s) {
       addSeg(ln.start_rel_s, ready, "gs-boot", ln.service + " starting " + range(ln.start_rel_s, ready));
       addSeg(ready, ln.end_rel_s, failed ? "gs-run gs-failed" : "gs-run", ln.service + " ready " + range(ready, ln.end_rel_s));
       shown.boot = true;
@@ -2977,12 +3330,17 @@ function renderGantt(lanes, spanS, time) {
     shown.restarts = shown.restarts || ln.restart_count > 0;
     if (failed) {
       const mark = el("span", "gs-mark", "✗");
-      mark.title = ln.service + " failed at " + fmtRel(ln.end_rel_s, spanS);
+      mark.title = ln.service + " failed at " + at(ln.end_rel_s);
       track.appendChild(time.point(mark, ln.end_rel_s));
     }
     const notes = [];
-    if (ready != null) notes.push("ready " + fmtRel(ready, spanS));
+    if (notStarted) {
+      notes.push(st[2]);
+      const blockers = blockingUpstreams(ln.service, c.graph, c.lanesByName || new Map());
+      if (blockers.length) notes.push("waited on " + blockers.join(", "));
+    } else if (ready != null) notes.push("ready " + at(ready) + whereInWindow(ready));
     else if (noProbe) notes.push("running · no readiness probe");
+    else if (ln.readiness_probe === true) notes.push("never reported ready");
     if (ln.exit_code != null) notes.push(ln.exit_code === 0 ? "exit 0" : ("✗ exit " + ln.exit_code));
     if (ln.restart_count > 0) notes.push("↻" + ln.restart_count + (ln.restart_count === 1 ? " restart" : " restarts"));
     const note = el("div", "gantt-note" + (failed ? " failed" : ""), notes.join(" · ") || ND);
@@ -2993,6 +3351,7 @@ function renderGantt(lanes, spanS, time) {
     const laneRow = el("div");
     laneRow.appendChild(laneHead);
     laneRow.appendChild(track);
+    if (notStarted) track.classList.add("gantt-track-empty");
     wrap.appendChild(laneRow);
   }
   wrap.appendChild(time.axis());
@@ -3002,6 +3361,7 @@ function renderGantt(lanes, spanS, time) {
   if (shown.boot) keys.push(["key-swatch swatch-boot", "starting (boot → ready)"]);
   if (shown.ready || shown.noProbe) keys.push(["key-swatch swatch-run", runLabel]);
   if (shown.failed) keys.push(["", "✗ failed (exit code)"]);
+  if (shown.notStarted) keys.push(["key-swatch swatch-empty", c.jobEnded === false ? "not started yet" : "never started"]);
   if (shown.restarts) keys.push(["", "↻ restarts"]);
   const legend = el("div", "key-row");
   for (const [cls, label] of keys) {
@@ -3016,15 +3376,64 @@ function renderGantt(lanes, spanS, time) {
   return holder;
 }
 
+// Display name of a phase. The built-in phases are derived from service
+// readiness and telemetry, so they read as plain stages; the exact field
+// name stays in the details. A startup that never completed says so.
+function phaseDisplayName(name, startupIncomplete) {
+  switch (name) {
+    case "queue": return "Queue";
+    case "boot_to_ready": return startupIncomplete ? "Startup (never all ready)" : "Startup";
+    case "active_run": return "Workload";
+    case "teardown": return "Teardown";
+    case "unobserved_tail": return "Unobserved tail";
+    default: return name;
+  }
+}
+
+// How the timeline marks one lifecycle event: failures and watchdog events
+// and phase overruns always keep their own marker.
+function eventKind(ev) {
+  const k = String(ev.kind || "");
+  if (k === "phase.overrun") return "overrun";
+  if (k.indexOf("fail") >= 0 || k.indexOf("watchdog") >= 0 || k.indexOf("error") >= 0) return "failure";
+  return "ordinary";
+}
+
 // Findings shown before the rest is folded behind "Show N more".
 const DIAGNOSTICS_SHOWN = 3;
 
-function renderDiagnostics(findings, onHighlight, spanS, tools) {
+// Telemetry findings, after the services that failed or never started: a
+// clean telemetry check says nothing about them. `ctx.empty` says what an
+// empty list means: green only where the whole run was observed.
+function renderDiagnostics(findings, onHighlight, spanS, tools, ctx) {
+  const c = ctx || {};
+  const at = c.fmtAt || (v => fmtRel(v, spanS));
   const host = el("div", "diag-list");
+  for (const issue of (c.serviceIssues || [])) {
+    const card = el("article", "diag diag-critical");
+    const head = el("div", "diag-head");
+    const g = el("span", issue.failed ? "glyph-err" : "glyph-muted", issue.failed ? "✗" : "○");
+    g.setAttribute("aria-hidden", "true");
+    head.appendChild(g);
+    head.appendChild(el("span", "diag-title", issue.title));
+    if (issue.log && c.openLog) {
+      const b = el("button", "btn btn-sm", "Log lines");
+      b.type = "button";
+      b.setAttribute("aria-label", "Show the warning and error lines of the " + issue.service + " log");
+      b.addEventListener("click", e => c.openLog(issue.service, e));
+      head.appendChild(b);
+    }
+    card.appendChild(head);
+    card.appendChild(el("p", "diag-sum", issue.summary));
+    host.appendChild(card);
+  }
   if (!findings.length) {
-    const ok = el("div", "diag-empty");
-    ok.appendChild(el("span", "glyph-ok", "●"));
-    ok.appendChild(document.createTextNode("No telemetry anomalies detected"));
+    const empty = c.empty || { tone: "ok", text: "No telemetry anomalies detected" };
+    const ok = el("div", "diag-empty diag-empty-" + empty.tone);
+    const g = el("span", empty.tone === "ok" ? "glyph-ok" : "glyph-muted", empty.tone === "ok" ? "●" : "○");
+    g.setAttribute("aria-hidden", "true");
+    ok.appendChild(g);
+    ok.appendChild(document.createTextNode(empty.text));
     host.appendChild(ok);
     return host;
   }
@@ -3039,7 +3448,7 @@ function renderDiagnostics(findings, onHighlight, spanS, tools) {
     head.appendChild(el("span", "sr-only", sev + ": "));
     head.appendChild(el("span", "diag-title", f.title));
     const w = f.window_rel_s;
-    const windowText = w ? (fmtRel(w[0], spanS) + " – " + fmtRel(w[1], spanS)) : null;
+    const windowText = w ? (at(w[0]) + " – " + at(w[1])) : null;
     if (w) {
       const b = el("button", "btn btn-sm", "Highlight");
       b.type = "button";
@@ -3087,7 +3496,8 @@ function renderDiagnostics(findings, onHighlight, spanS, tools) {
 }
 
 // Node x GPU utilization heatmap on the sequential ramp; hatched where unobserved.
-function renderHeatmap(rows, spanS, time) {
+function renderHeatmap(rows, spanS, time, fmtAt) {
+  const at = fmtAt || (v => fmtRel(v, spanS));
   const wrap = el("div", "heat");
   const head = el("div", "heat-head");
   head.appendChild(el("h3", "section-title", "GPU Utilization by Device"));
@@ -3101,8 +3511,8 @@ function renderHeatmap(rows, spanS, time) {
   wrap.appendChild(head);
   const grid = el("div", "heat-grid");
   grid.appendChild(el("div", "heat-colhead", "Node · GPU"));
-  grid.appendChild(el("div"));
-  const statHead = el("div", "heat-colhead");
+  grid.appendChild(el("div", "heat-spacer"));
+  const statHead = el("div", "heat-colhead heat-stathead");
   const meanHead = el("span", "has-tip", "mean (active)");
   meanHead.title = "from first sustained activity to last activity, declared-idle phases excluded";
   statHead.appendChild(meanHead);
@@ -3119,13 +3529,25 @@ function renderHeatmap(rows, spanS, time) {
         + (row.mig_slices ? " · " + row.mig_slices : ""));
     const track = el("div", "heat-row");
     track.setAttribute("role", "img");
-    track.setAttribute("aria-label", row.label + " utilization over time, " + (migSilent ? "not reported for a MIG-enabled board" : "mean while active " + pct0(row.mean_pct)));
-    const strip = el("div", "heat-strip");
     const n = row.buckets.length || 1;
+    // The stretches without a reading, in words: what the hatching shows,
+    // for readers who cannot see it (and in forced colors).
+    const missing = [];
+    row.buckets.forEach((v, i) => {
+      if (v != null) return;
+      const a = (spanS * i) / n, b = (spanS * (i + 1)) / n;
+      const last = missing[missing.length - 1];
+      if (last && Math.abs(last[1] - a) < 1e-6) last[1] = b; else missing.push([a, b]);
+    });
+    const missingText = migSilent ? "not reported for a MIG-enabled board"
+      : (missing.length ? "not observed " + missing.map(m => at(m[0]) + "–" + at(m[1])).join(", ") : "observed throughout");
+    track.setAttribute("aria-label", row.label + " utilization over time: mean while active " + pct0(row.mean_pct) + ", " + missingText);
+    track.title = row.label + " · " + missingText;
+    const strip = el("div", "heat-strip");
     row.buckets.forEach((v, i) => {
       const step = v == null ? -1 : Math.min(6, Math.max(0, Math.floor((v / 100) * 7)));
       const cell = el("span", step < 0 ? "heat-cell heat-null" : ("heat-cell ramp-" + step));
-      cell.title = row.label + " · " + fmtRel((spanS * i) / n, spanS) + "–" + fmtRel((spanS * (i + 1)) / n, spanS) + " · " + (v == null ? (migSilent ? "not observed (MIG-enabled board)" : "not observed") : v.toFixed(0) + "%");
+      cell.title = row.label + " · " + at((spanS * i) / n) + "–" + at((spanS * (i + 1)) / n) + " · " + (v == null ? (migSilent ? "not observed (MIG-enabled board)" : "not observed") : v.toFixed(0) + "%");
       strip.appendChild(cell);
     });
     track.appendChild(time.strip(strip));
@@ -3139,9 +3561,9 @@ function renderHeatmap(rows, spanS, time) {
     }
     grid.appendChild(stat);
   }
-  grid.appendChild(el("div"));
+  grid.appendChild(el("div", "heat-spacer"));
   grid.appendChild(time.axis());
-  grid.appendChild(el("div"));
+  grid.appendChild(el("div", "heat-spacer"));
   wrap.appendChild(grid);
   return wrap;
 }
@@ -3246,14 +3668,37 @@ function renderFiles(model) {
       bar.appendChild(b);
     }
     card.appendChild(bar);
-    // An archive reached by an absolute directory is named by a placeholder
-    // in every command of the report; say so where the commands are copied.
-    if (model.live !== true && model.archive_label === ARCHIVE_ROOT_PLACEHOLDER) {
-      const note = el("p", "quick-note");
+    // Where the commands work: they name the run through the project or the
+    // archive directory they were made for, so say which.
+    const note = el("p", "quick-note");
+    if (model.live === true) {
+      note.appendChild(document.createTextNode("Run these from the project directory the job was submitted from"));
+      if (model.compose_file_name) {
+        note.appendChild(document.createTextNode(" (compose file "));
+        note.appendChild(el("code", null, model.compose_file_name));
+        note.appendChild(document.createTextNode(")"));
+      }
+      note.appendChild(document.createTextNode(": they find the job through its project."));
+    } else if (model.archive_label === ARCHIVE_ROOT_PLACEHOLDER) {
+      // An archive reached by an absolute directory is named by a placeholder
+      // in every command of the report.
       note.appendChild(el("code", null, ARCHIVE_ROOT_PLACEHOLDER));
       note.appendChild(document.createTextNode(" in these commands stands for the directory of this archive."));
-      card.appendChild(note);
+    } else {
+      note.appendChild(document.createTextNode("Run these from the directory that contains "));
+      note.appendChild(el("code", null, model.archive_label));
+      note.appendChild(document.createTextNode(" (the extracted bundle root)."));
     }
+    card.appendChild(note);
+  }
+  // A sealed archive without logs never gains any: say so instead of
+  // offering a command that would print nothing.
+  if (model.live !== true && !entries.some(e => e.kind === "log")) {
+    const note = el("p", "quick-note");
+    note.appendChild(document.createTextNode("Logs were left out of this archive, so no log command is offered. Whoever exported it can include them after review with "));
+    note.appendChild(el("code", null, "jobs export --include-logs"));
+    note.appendChild(document.createTextNode("."));
+    card.appendChild(note);
   }
 
   // Warning and error lines per log; opened from the pill of a log row.
@@ -3437,11 +3882,14 @@ function renderFiles(model) {
       : "No log text is embedded in this report: warning and error lines are listed only for logs exported with the bundle (jobs export --include-logs)."));
   }
   findingsDet.appendChild(el("h4", "excerpt-group", "At lifecycle events"));
+  const excerptBlocks = new Map();
   if (excerpts.length) {
     for (const ex of excerpts) {
       const block = el("div", "logf-block");
       block.appendChild(el("div", "excerpt-head", ex.service + " · byte offset " + ex.log_offset));
       block.appendChild(el("pre", "excerpt-pre", (ex.lines || []).join("\n")));
+      block.tabIndex = -1;
+      excerptBlocks.set(ex.service + "@" + ex.log_offset, block);
       findingsDet.appendChild(block);
     }
   } else {
@@ -3450,6 +3898,24 @@ function renderFiles(model) {
       : "No log text is embedded in this report. Export the bundle with jobs export --include-logs to include excerpts."));
   }
   card.appendChild(findingsDet);
+  // Other cards open the lines of one log, or the excerpt at one event,
+  // after the click `e` on their control; focus follows to the lines.
+  card.openFindings = (label, e) => {
+    const block = findingBlocks.get(label);
+    if (!block) return false;
+    openFindings(label);
+    if (!block.hasAttribute("tabindex")) block.tabIndex = -1;
+    focusFromAction(block, e);
+    return true;
+  };
+  card.hasExcerpt = (service, offset) => excerptBlocks.has(service + "@" + offset);
+  card.openExcerpt = (service, offset, e) => {
+    const block = excerptBlocks.get(service + "@" + offset);
+    if (!block) return;
+    findingsDet.open = true;
+    block.scrollIntoView({ behavior: "auto", block: "center" });
+    focusFromAction(block, e);
+  };
   return card;
 }
 
@@ -3473,16 +3939,53 @@ function renderSingleRun(model) {
   const pcts = model.percentiles || {};
   const diagnostics = model.diagnostics || [];
   const covKnown = summary.coverage_ratio != null;
-  const partial = (covKnown && summary.coverage_ratio < 0.999) || model.supports_allocation_conclusions === false;
+  const partial = (covKnown && summary.coverage_ratio < 1) || model.supports_allocation_conclusions === false;
   const spanS = Math.max(1, (model.t_end_unix || 0) - (model.t0_unix || 0));
   const isLive = model.live === true;
-  const relLabel = v => fmtRel(v, spanS);
+  // Under an analysis window every time stays in the run's own clock: the
+  // window's first second is `+00:50` of the run, as without `--window`.
+  const runSpan = model.run_span_unix || null;
+  const relOffset = runSpan ? Math.max(0, (model.t0_unix || 0) - runSpan[0]) : 0;
+  const clockSpan = runSpan ? Math.max(1, runSpan[1] - runSpan[0]) : spanS;
+  const relLabel = v => fmtRel(v + relOffset, clockSpan);
   const relRange = (a, b) => relLabel(a) + " – " + relLabel(b);
   const utcStamp = unix => fmtDate(unix) + " " + fmtClock(unix) + " UTC";
   const dt = sampling.nominal_dt_s || model.interval_seconds;
   const nyquist = sampling.nyquist_period_s || (2 * dt);
-  const time = makeTimeLayout(spanS);
+  const time = makeTimeLayout(spanS, relLabel);
   const idleThresh = model.idle_threshold_pct == null ? 5.0 : model.idle_threshold_pct;
+  const jobEnded = sched.terminal === true || failed;
+  const lanesAll = model.service_lanes || [];
+  const failedLanes = lanesAll.filter(l => l.status === "failed");
+  const notStartedLanes = lanesAll.filter(l => l.status === "not_started");
+  const ticksAll = model.ticks || [];
+  // Which device families the run recorded at all.
+  const hasGpuUtil = ticksAll.some(t => t.gpu_util_mean_pct != null);
+  const hasGpuAny = hasGpuUtil || ticksAll.some(t => t.gpu_power_total_w != null || t.vram_used_mib != null)
+    || (model.coverage_windows || []).some(cw => cw.collector === "gpu" && cw.observed_fraction > 0);
+  const hasCpu = ticksAll.some(t => t.cpu_util_mean_pct != null);
+  const sampled = (sampling.sample_count || 0) > 0;
+  // Scope of the GPU numbers when the allocation was only partly observed:
+  // they describe the GPUs that reported, not the allocation.
+  const gpuNodesObserved = sampling.observed_nodes || 0;
+  // A run with gaps but every node reporting is a lower bound, not a part.
+  const partialScope = ((model.totals_evidence || {}).gpu_energy === "partial_node_scope")
+    || (model.supports_allocation_conclusions === false && gpuNodesObserved > 0 && gpuNodesObserved < (model.expected_nodes || 0));
+  const scopeText = partialScope
+    ? ("observed GPUs only · " + gpuNodesObserved + " of " + (model.expected_nodes || ND) + " nodes")
+    : null;
+  // A phase total carries the bound of its own coverage: observed GPUs only
+  // when the allocation never reported as a whole, at least this much where
+  // the phase has gaps.
+  const phaseRowsAll = (stats.phases && stats.phases.phases) || [];
+  const phaseRowFor = (track, name) => phaseRowsAll.find(r => r.track === track && r.name === name) || null;
+  const phaseBounded = row => !!row && ((row.uncovered_seconds || 0) > 0 || row.degraded_coverage === true);
+  const phaseEnergyText = (wh, row) => {
+    if (wh == null) return null;
+    if (partialScope) return fmtEnergy(wh) + " observed GPUs";
+    return (phaseBounded(row) ? GE : "") + fmtEnergy(wh);
+  };
+  const startupIncomplete = lanesAll.some(l => l.readiness_probe === true && l.ready_rel_s == null);
 
   // Header: attention glyph, report mode, scheduler state, and self-check.
   const glyphEl = document.getElementById("hpc-attn-glyph");
@@ -3528,9 +4031,11 @@ function renderSingleRun(model) {
     const items = [];
     if (model.run_time_label) {
       const when = el("span", "mono", model.run_time_label);
-      when.title = model.run_time_basis === "job"
-        ? "First service start to the end of the job, in UTC, as the supervisor recorded them: the stretch Wall Time measures."
-        : "First to last recorded fact of the run, in UTC: the start or the end of the job itself was not recorded.";
+      when.title = model.analysis_window_unix
+        ? ("The whole job in UTC, then the analysis window (--window " + model.analysis_window_unix[0] + ".." + model.analysis_window_unix[1] + ") in the job's own clock. Every number below covers the window only.")
+        : (model.run_time_basis === "job"
+          ? "First service start to the end of the job, in UTC, as the supervisor recorded them: the stretch Wall Time measures."
+          : "First to last recorded fact of the run, in UTC: the start or the end of the job itself was not recorded.");
       items.push(when);
     }
     const sha = el("span", "mono", "sha256 " + String(model.dataset_sha256 || "").slice(0, 12));
@@ -3549,10 +4054,12 @@ function renderSingleRun(model) {
   // Verdict banner: one sentence on outcome, efficiency, and the top issue.
   const verdictHost = document.getElementById("hpc-verdict");
   if (verdictHost && model.verdict_sentence) {
-    const critical = diagnostics.some(d => d.severity === "critical");
-    const warn = diagnostics.some(d => d.severity === "warn");
-    const tone = (failed || critical) ? "err" : ((warn || partial) ? "warn" : "ok");
-    const glyph = tone === "err" ? "✗" : (tone === "warn" ? "▲" : "●");
+    const critical = diagnostics.some(d => d.severity === "critical") || failedLanes.length > 0;
+    const warn = diagnostics.some(d => d.severity === "warn") || notStartedLanes.length > 0;
+    // Green only for what was positively established: a finished run that
+    // was sampled and whose services all ran.
+    const tone = (failed || critical) ? "err" : ((warn || partial) ? "warn" : (sampled ? "ok" : "neutral"));
+    const glyph = tone === "err" ? "✗" : (tone === "warn" ? "▲" : (tone === "ok" ? "●" : "○"));
     fillVerdict(verdictHost, tone, glyph, model.verdict_sentence, null, []);
   }
 
@@ -3580,27 +4087,60 @@ function renderSingleRun(model) {
   }
   const wallSub = [];
   if (summary.queue_wait_seconds != null) wallSub.push("queued " + fmtDur(summary.queue_wait_seconds));
-  if (summary.time_to_ready_seconds != null) wallSub.push("ready after " + fmtDur(summary.time_to_ready_seconds));
-  addKpi({ label: "Wall Time", value: fmtDur(model.wall_seconds), sub: wallSub.join(" · ") || "start to finish", ptr: "/summary/wall_seconds" });
+  if (summary.time_to_ready_seconds != null) wallSub.push((runSpan ? "job ready after " : "ready after ") + fmtDur(summary.time_to_ready_seconds));
+  else if (lanesAll.some(l => l.readiness_probe === true && l.ready_rel_s == null)) wallSub.push("never all ready");
+  if (model.analysis_window_unix) {
+    // The window is not the job: its length, where it sits, and the job's own wall time.
+    addKpi({
+      label: "Window (of the job)",
+      value: fmtDur(model.wall_seconds),
+      sub: [relLabel(0) + "–" + relLabel(spanS) + (model.job_wall_seconds != null ? " of " + fmtDur(model.job_wall_seconds) + " job" : "")].concat(wallSub).join(" · "),
+      title: "Wall time of the job inside the analysis window. Every number on this page covers the window only.",
+      ptr: "/summary/wall_seconds"
+    });
+  } else {
+    addKpi({ label: "Wall Time", value: fmtDur(model.wall_seconds), sub: wallSub.join(" · ") || "start to finish", ptr: "/summary/wall_seconds" });
+  }
+
+  // A run without GPU telemetry leads with what it measured: CPU.
+  const cpuOnlyRun = !hasGpuAny && hasCpu;
+  if (cpuOnlyRun) {
+    kpiHost.classList.remove("kpi-run");
+    const cu = summary.cpu_util_pct || {};
+    addKpi({
+      label: "CPU Utilization (time-weighted mean · busiest node)",
+      value: cu.mean == null ? ND : cu.mean.toFixed(1),
+      unit: cu.mean == null ? "" : "%",
+      // The peak of any one node; the chart plots the mean of all nodes.
+      second: cu.max != null ? ("· node peak " + cu.max.toFixed(0) + "%") : "",
+      sub: plural(sampling.observed_nodes || 0, "node", "nodes") + " · every " + fmtSecs(dt),
+      ptr: "/summary/cpu_util_pct/mean"
+    });
+    addKpi({ label: "GPU telemetry", value: ND, sub: "none recorded: no compute, memory or power readings" });
+  }
 
   const gu = summary.gpu_util_pct || {};
   const gMean = gu.mean;
-  addKpi({
-    label: "GPU Compute (mean · p95)",
+  if (!cpuOnlyRun) addKpi({
+    label: "GPU Compute (time-weighted mean · p95)",
     value: gMean == null ? ND : gMean.toFixed(1),
     unit: gMean == null ? "" : "%",
     second: gu.p95 != null ? ("· p95 " + gu.p95.toFixed(0) + "%") : "",
-    sub: gMean == null ? "no GPU telemetry" : ("peak " + (gu.max != null ? gu.max.toFixed(0) + "%" : ND) + " · idle ≤ " + model.idle_threshold_pct + "%"),
+    sub: gMean == null ? "no GPU utilization telemetry" : (["peak " + (gu.max != null ? gu.max.toFixed(0) + "%" : ND), "idle ≤ " + model.idle_threshold_pct + "%"].concat(scopeText ? [scopeText] : []).join(" · ")),
+    title: gMean == null ? null : "Each reading weighted by how long it held. The charts below state percentiles of the samples themselves.",
     ptr: "/summary/gpu_util_pct/mean"
   });
 
   const vUsed = pcts.vram_used_peak_gib, vTotal = pcts.vram_total_gib;
-  if (vUsed != null) {
+  if (cpuOnlyRun) {
+    // No GPU memory tile without GPU telemetry.
+  } else if (vUsed != null) {
+    const fleet = partialScope ? scopeText : "all GPUs";
     addKpi({
       label: "Peak VRAM (used / total)",
       value: vUsed.toFixed(1) + (vTotal != null ? " / " + vTotal.toFixed(0) : ""),
       unit: "GiB",
-      sub: vTotal ? ((vUsed / vTotal * 100).toFixed(0) + "% of capacity · all GPUs") : "all GPUs",
+      sub: vTotal ? ((vUsed / vTotal * 100).toFixed(0) + "% of " + (partialScope ? "their capacity · " : "capacity · ") + fleet) : fleet,
       ptr: "/summary/peak_gpu_memory_mib"
     });
   } else {
@@ -3631,12 +4171,12 @@ function renderSingleRun(model) {
   const basis = String(summary.gpu_energy_basis || "");
   const basisText = basis.indexOf("trapezoidal") === 0 ? "trapezoidal integral" : (basis || "integrated power");
   const meanPower = summary.gpu_power_mean_w != null ? ("mean " + summary.gpu_power_mean_w.toFixed(0) + " W per GPU") : null;
-  addKpi({
+  if (!cpuOnlyRun) addKpi({
     label: "GPU Energy",
     prefix: energyShown ? energyTotal.prefix : "",
     value: energyParts[0],
     unit: energyParts[1],
-    sub: energyRaw == null ? "no GPU power telemetry" : (energyTotal.sub || (basisText + (summary.gpu_power_mean_w != null ? " · mean " + summary.gpu_power_mean_w.toFixed(0) + " W" : ""))),
+    sub: energyRaw == null ? "no GPU power telemetry" : (energyTotal.sub || (basisText + (summary.gpu_power_mean_w != null ? " · mean " + summary.gpu_power_mean_w.toFixed(0) + " W per GPU" : ""))),
     warn: energyRaw != null && energyTotal.sub != null,
     title: energyRaw == null ? null : (energyTotal.stated
       ? [basisText, meanPower, energyTotal.sub ? "Stretches without telemetry are left out, so the true total is at least this." : null].filter(Boolean).join(" · ")
@@ -3656,7 +4196,7 @@ function renderSingleRun(model) {
   const idleRule = "util ≤ " + model.idle_threshold_pct + "%";
   const idleDetail = (undeclared != null ? fmtGpuTime(undeclared) + " undeclared · " : "") + idleRule;
   const idlePrecise = fmtHms(idleS) + " of GPU-time" + (undeclared != null ? " · " + fmtHms(undeclared) + " undeclared" : "") + " · " + idleRule;
-  addKpi({
+  if (!cpuOnlyRun) addKpi({
     label: "Idle GPU Tax",
     prefix: idleShown ? idleTotal.prefix : "",
     value: idleParts[0],
@@ -3702,14 +4242,15 @@ function renderSingleRun(model) {
   // The graph beside the lifecycle lanes where both fit, else above them.
   const topoSplit = el("div", "topo-split");
   const topoDag = el("div", "topo-dag");
-  topoDag.appendChild(renderServiceDag(graph, lanesByName));
+  topoDag.appendChild(renderServiceDag(graph, lanesByName, jobEnded));
   if ((graph.edges || []).length) topoDag.appendChild(dependencyKey());
+  if ((graph.nodes || []).length) topoDag.appendChild(dependencyList(graph, lanesByName, jobEnded));
   topoSplit.appendChild(topoDag);
   if ((model.service_lanes || []).length) {
     const topoLife = el("div", "topo-life");
     topoLife.setAttribute("role", "group");
     topoLife.setAttribute("aria-label", "Service lifecycle");
-    topoLife.appendChild(renderGantt(model.service_lanes, spanS, time));
+    topoLife.appendChild(renderGantt(model.service_lanes, spanS, time, { fmtAt: relLabel, jobEnded, graph, lanesByName }));
     topoSplit.appendChild(topoLife);
   }
   topo.appendChild(topoSplit);
@@ -3723,7 +4264,40 @@ function renderSingleRun(model) {
   if (diagnostics.length) diagTools.appendChild(el("span", "pill pill-neutral", diagnostics.length + (diagnostics.length === 1 ? " finding" : " findings")));
   diagHead.appendChild(diagTools);
   diagCard.appendChild(diagHead);
-  diagCard.appendChild(renderDiagnostics(diagnostics, (a, b) => highlightWindow(a, b), spanS, diagTools));
+  // Services that failed or never started come first. An exit code is
+  // stated as recorded: on its own it does not establish a cause.
+  const logLabels = new Set((model.log_findings || []).map(f => f.label));
+  const serviceIssues = failedLanes.map(l => ({
+    service: l.service,
+    failed: true,
+    log: logLabels.has(l.service),
+    title: l.service + " failed" + (l.exit_code != null ? " · exit " + l.exit_code : ""),
+    summary: "Ended at " + relLabel(l.end_rel_s) + (l.readiness_probe === true && l.ready_rel_s == null ? " without reporting ready" : "")
+      + (l.exit_code != null ? "; exit code " + l.exit_code + " as recorded, which alone does not establish a cause." : ".")
+  })).concat(notStartedLanes.map(l => {
+    const blockers = blockingUpstreams(l.service, graph, lanesByName);
+    return {
+      service: l.service,
+      failed: false,
+      log: false,
+      title: l.service + " " + serviceState(l.status, jobEnded)[2],
+      summary: (blockers.length ? "It waited on " + blockers.join(", ") + "." : "No start was recorded for it.") + " Its lane is empty: nothing of it ran."
+    };
+  }));
+  // An empty finding list is good news only where the whole run was sampled.
+  const uptimeRatio = summary.coverage_ratio;
+  const emptyState = !sampled
+    ? { tone: "neutral", text: "No telemetry samples to assess" }
+    : ((uptimeRatio != null && uptimeRatio >= 1 && !partial)
+      ? { tone: "ok", text: "No telemetry anomalies detected" }
+      : { tone: "neutral", text: "No telemetry anomaly in the observed time" + (uptimeRatio != null ? " (" + formatUptimePctFloor(uptimeRatio * 100, summary.uncovered_seconds || 0).toFixed(1) + "% of node-time observed)" : " (coverage not recorded)") });
+  let openLog = null;
+  diagCard.appendChild(renderDiagnostics(diagnostics, (a, b) => highlightWindow(a, b), spanS, diagTools, {
+    fmtAt: relLabel,
+    serviceIssues,
+    empty: emptyState,
+    openLog: (label, e) => { if (openLog) openLog(label, e); }
+  }));
   main.appendChild(diagCard);
 
   // Main synchronized timeline card.
@@ -3836,6 +4410,7 @@ function renderSingleRun(model) {
     if (!(view.hi - view.lo >= 1)) { view.lo = 0; view.hi = spanS; }
     charts.forEach(c => c.setScale("x", { min: view.lo, max: view.hi }));
     time.layout(view.lo, view.hi);
+    fitPhaseLabels();
     zoomChip.classList.toggle("hidden", !isZoomed());
     zoomLabel.textContent = "Zoomed " + relRange(view.lo, view.hi);
   }
@@ -3856,18 +4431,28 @@ function renderSingleRun(model) {
     showBrushWindow(target[0], target[1]);
   }
   zoomReset.addEventListener("click", resetZoom);
+  // A phase too short for its name shows no cut-off text: its name, times
+  // and energy stay in its tooltip and accessible name, and in the table.
+  function fitPhaseLabels() {
+    for (const { seg, nameSpan } of phaseSegs) {
+      seg.classList.remove("tight");
+      if (seg.classList.contains("off-window")) continue;
+      if (nameSpan.scrollWidth > seg.clientWidth - 10) seg.classList.add("tight");
+    }
+  }
+  if (typeof window !== "undefined") window.addEventListener("resize", () => fitPhaseLabels());
 
   // Statistics of the selected window, from the same integration as the
   // self-check: they equal `hpc-compose stats --window` for that window.
   const integratorInput = decodeIntegratorInput(model);
   let shownWindowKey = null;
-  function showBrushWindow(minRel, maxRel) {
+  function showBrushWindow(minRel, maxRel, laneKey) {
     const t0 = Math.round(model.t0_unix + minRel);
     const t1 = Math.max(t0 + 1, Math.round(model.t0_unix + maxRel));
     const from = t0 - model.t0_unix, to = t1 - model.t0_unix;
     selection = [from, to];
     const zoomedHere = isZoomed() && Math.abs(view.lo - from) < 1 && Math.abs(view.hi - to) < 1;
-    const key = from + ".." + to + (zoomedHere ? "z" : "");
+    const key = from + ".." + to + (zoomedHere ? "z" : "") + (laneKey || "");
     if (key === shownWindowKey && !drawer.classList.contains("hidden")) return;
     shownWindowKey = key;
     drawer.classList.remove("hidden");
@@ -3928,28 +4513,69 @@ function renderSingleRun(model) {
     const winEvidence = win.allocation_evidence || "complete";
     const suppressTotals = winEvidence === "partial_node_scope";
     const lbPrefix = winEvidence === "lower_bound" ? (GE + " ") : "";
-    const whParts = (win.gpu_energy_wh == null || suppressTotals) ? [ND, ""] : fmtEnergy(win.gpu_energy_wh).split(" ");
-    stat("GPU mean · p95", util.mean == null ? ND : (util.mean.toFixed(1) + "% · " + util.p95.toFixed(0) + "%"));
-    stat(
-      "GPU energy",
-      whParts[0] === ND ? ND : (lbPrefix + whParts[0]),
-      whParts[1],
-      suppressTotals
-        ? "Not stated: allocation only partly observed in this window"
-        : (winEvidence === "lower_bound" ? "Lower bound: telemetry has gaps in this window" : null)
+    // CPU readings of the window, from the chart's per-tick means; like the
+    // GPU statistics, a reading at the selection's end belongs to what follows.
+    const cpuIn = ticks.filter(t => {
+      if (t.cpu_util_mean_pct == null) return false;
+      if (t.bucket) {
+        const bucketStart = t.bucket.start_unix - model.t0_unix;
+        const bucketEnd = t.bucket.end_unix - model.t0_unix;
+        return bucketStart < to && bucketEnd >= from;
+      }
+      return t.rel_s >= from && t.rel_s < to;
+    }).map(t => t.cpu_util_mean_pct);
+    const cpuMean = cpuIn.length ? cpuIn.reduce((a, b) => a + b, 0) / cpuIn.length : null;
+    const cpuPeak = cpuIn.length ? maxOf(cpuIn, -Infinity) : null;
+    const cpuStat = () => stat(
+      model.prebucketed ? "CPU mean · bucket peak (buckets)" : "CPU mean · peak (samples)",
+      cpuMean == null ? ND : (cpuMean.toFixed(1) + "% · " + cpuPeak.toFixed(0) + "%"),
+      null,
+      model.prebucketed
+        ? (plural(cpuIn.length, "bucket", "buckets") + " in this window, mean of bucket averages (peaks smoothed)")
+        : (plural(cpuIn.length, "CPU sample", "CPU samples") + " in this window, mean of all nodes per sample")
     );
-    stat("Mean power per GPU", win.gpu_power_mean_w == null ? ND : win.gpu_power_mean_w.toFixed(0), "W");
-    const idleParts = (win.idle_gpu_seconds == null || suppressTotals) ? [ND, ""] : fmtGpuTime(win.idle_gpu_seconds).split(" ");
-    stat(
-      "Idle GPU time",
-      idleParts[0] === ND ? ND : (lbPrefix + idleParts[0]),
-      idleParts[1],
-      suppressTotals
-        ? "Not stated: allocation only partly observed in this window"
-        : (win.idle_gpu_seconds != null ? (fmtHms(win.idle_gpu_seconds) + " of GPU-time" + (winEvidence === "lower_bound" ? " (lower bound)" : "")) : null)
-    );
-    stat("Telemetry observed", win.observed_seconds == null ? ND : (fmtDur(win.observed_seconds) + " of " + fmtDur(to - from)));
-    stat("Ticks", String(util.sample_count || 0));
+    // A window nobody observed has no statistics, only the readings around it.
+    const noGpu = cpuOnlyRun || (util.mean == null && !(win.observed_seconds > 0));
+    const nothingObserved = noGpu && cpuIn.length === 0;
+    if (noGpu && !cpuOnlyRun || nothingObserved) {
+      const lead = el("p", "drawer-lead", (nothingObserved ? "No telemetry during these " : "No GPU telemetry during these ") + fmtDur(to - from) + (nothingObserved ? "." : "; the CPU was sampled."));
+      const next = ticks.find(t => t.rel_s >= to && (cpuOnlyRun ? t.cpu_util_mean_pct != null : t.gpu_util_mean_pct != null));
+      if (next) {
+        const reading = cpuOnlyRun ? ("CPU " + next.cpu_util_mean_pct.toFixed(1) + "%") : ("GPU " + next.gpu_util_mean_pct.toFixed(1) + "%");
+        lead.appendChild(document.createTextNode(" The first reading after it: " + reading + " at " + relLabel(next.rel_s) + "."));
+      }
+      drawer.appendChild(lead);
+    }
+    if (cpuOnlyRun || laneKey === "cpu") cpuStat();
+    if (!noGpu) {
+      const whParts = (win.gpu_energy_wh == null || suppressTotals) ? [ND, ""] : fmtEnergy(win.gpu_energy_wh).split(" ");
+      stat("GPU mean · p95 (time-weighted)", util.mean == null ? ND : (util.mean.toFixed(1) + "% · " + util.p95.toFixed(0) + "%"), null,
+        util.mean == null ? "No GPU utilization was observed in this window" : null);
+      stat(
+        "GPU energy",
+        whParts[0] === ND ? ND : (lbPrefix + whParts[0]),
+        whParts[1],
+        suppressTotals
+          ? "Not stated: allocation only partly observed in this window"
+          : (winEvidence === "lower_bound" ? "Lower bound: telemetry has gaps in this window" : null)
+      );
+      stat("Mean power per GPU", win.gpu_power_mean_w == null ? ND : win.gpu_power_mean_w.toFixed(0), "W");
+      const idleParts = (win.idle_gpu_seconds == null || suppressTotals) ? [ND, ""] : fmtGpuTime(win.idle_gpu_seconds).split(" ");
+      stat(
+        "Idle GPU time",
+        idleParts[0] === ND ? ND : (lbPrefix + idleParts[0]),
+        idleParts[1],
+        suppressTotals
+          ? "Not stated: allocation only partly observed in this window"
+          : (win.idle_gpu_seconds != null ? (fmtHms(win.idle_gpu_seconds) + " of GPU-time" + (winEvidence === "lower_bound" ? " (lower bound)" : "")) : null)
+      );
+    }
+    // Observed seconds are node-time: a stretch half the nodes reported
+    // counts half.
+    stat("Node-time covered", win.observed_seconds == null ? ND : (fmtDur(win.observed_seconds) + " of " + fmtDur(to - from)), null,
+      "Seconds of the selection weighted by the share of nodes that reported");
+    if (!noGpu) stat("GPU ticks", String(util.sample_count || 0), null, "GPU utilization readings the statistics above use");
+    if (!cpuOnlyRun && hasCpu && laneKey !== "cpu" && cpuIn.length) cpuStat();
     drawer.appendChild(statsRow);
     const note = el("div", "drawer-note");
     const evidenceNote = suppressTotals
@@ -3994,30 +4620,53 @@ function renderSingleRun(model) {
 
   // Aligned interactive Phase Ribbon & Event Marker Strip.
   const mainPhases = (model.phase_bands || []).filter(b => b.track === "main");
+  const phaseSegs = [];
   if (mainPhases.length > 0) {
     const pTrack = el("div", "phase-track");
     mainPhases.forEach((b, idx) => {
       const seg = el("button", "phase-seg" + (idx % 2 === 1 ? " odd" : "") + (b.overrun ? " overrun" : ""));
       seg.type = "button";
-      seg.title = b.name + " · " + relRange(b.start_rel_s, b.end_rel_s) + " (" + fmtDur(b.duration_seconds) + (b.gpu_energy_wh != null ? ", " + fmtEnergy(b.gpu_energy_wh) : "") + (b.expect_idle_gpu ? ", declared idle" : "") + (b.overrun ? ", overrun" : "") + ")";
-      seg.appendChild(el("span", null, (b.overrun ? "▲ " : "") + b.name));
+      const label = phaseDisplayName(b.name, startupIncomplete);
+      const energy = phaseEnergyText(b.gpu_energy_wh, phaseRowFor(b.track, b.name));
+      seg.title = label + (label !== b.name ? " (" + b.name + ")" : "") + " · " + relRange(b.start_rel_s, b.end_rel_s) + " (" + fmtDur(b.duration_seconds) + (energy ? ", " + energy : "") + (b.expect_idle_gpu ? ", declared idle" : "") + (b.overrun ? ", overrun" : "") + ")";
+      seg.setAttribute("aria-label", seg.title);
+      const nameSpan = el("span", "p-name", (b.overrun ? "▲ " : "") + label);
+      seg.appendChild(nameSpan);
       const metaParts = [fmtDur(b.duration_seconds)];
-      if (b.gpu_energy_wh != null) metaParts.push(fmtEnergy(b.gpu_energy_wh));
+      if (energy) metaParts.push(energy);
       seg.appendChild(el("span", "p-meta", metaParts.join(" · ")));
       seg.addEventListener("click", () => selectChartWindow(b.start_rel_s, b.end_rel_s));
       pTrack.appendChild(time.span(seg, b.start_rel_s, b.end_rel_s));
+      phaseSegs.push({ seg, nameSpan });
     });
     tlInner.appendChild(pTrack);
   }
   if ((model.events || []).length > 0) {
+    // Every failure, watchdog and overrun keeps its own marker, and so does
+    // the last event; ordinary events that would crowd one spot share a
+    // marker that counts them.
     const evTrack = el("div", "event-track");
-    for (const ev of model.events.slice(0, 60)) {
-      const rel = Math.max(0, Math.min(spanS, ev.ts_unix - model.t0_unix));
-      const isOverrun = ev.kind === "phase.overrun";
-      const isFail = ev.kind.indexOf("fail") >= 0 || ev.kind.indexOf("watchdog") >= 0;
-      const m = el("span", "ev-mark" + (isOverrun ? " overrun" : (isFail ? " fail" : "")), isOverrun ? "▲" : (isFail ? "●" : "◆"));
-      m.title = relLabel(rel) + " · " + utcStamp(ev.ts_unix) + " · " + ev.kind + (ev.phase ? (" (" + ev.phase + ")") : "");
-      evTrack.appendChild(time.point(m, rel));
+    const SLOTS = Math.max(8, Math.min(40, Math.floor(cardPlotWidth(tlCard) / 28)));
+    const slotOf = rel => Math.min(SLOTS - 1, Math.max(0, Math.floor((rel / spanS) * SLOTS)));
+    const groups = new Map();
+    model.events.forEach((ev, idx) => {
+      const rel = ev.ts_unix - model.t0_unix;
+      if (rel < 0 || rel > spanS) return;
+      const kind = eventKind(ev);
+      const key = (kind === "ordinary" && idx !== model.events.length - 1) ? ("o" + slotOf(rel)) : ("e" + idx);
+      let g = groups.get(key);
+      if (!g) { g = { kind, events: [], rel }; groups.set(key, g); }
+      g.events.push(ev);
+    });
+    for (const g of groups.values()) {
+      const first = g.events[0], last = g.events[g.events.length - 1];
+      const m = el("span", "ev-mark" + (g.kind === "overrun" ? " overrun" : (g.kind === "failure" ? " fail" : "")) + (g.events.length > 1 ? " ev-group" : ""),
+        g.kind === "overrun" ? "▲" : (g.kind === "failure" ? "●" : (g.events.length > 1 ? String(g.events.length) : "◆")));
+      const rel0 = first.ts_unix - model.t0_unix, rel1 = last.ts_unix - model.t0_unix;
+      m.title = g.events.length > 1
+        ? (g.events.length + " events · " + relRange(rel0, rel1) + " · " + Array.from(new Set(g.events.map(e => e.kind))).join(", "))
+        : (relLabel(rel0) + " · " + utcStamp(first.ts_unix) + " · " + first.kind + (first.service ? " · " + first.service : "") + (first.phase ? (" (" + first.phase + ")") : ""));
+      evTrack.appendChild(time.point(m, (rel0 + rel1) / 2));
     }
     tlInner.appendChild(evTrack);
   }
@@ -4060,7 +4709,9 @@ function renderSingleRun(model) {
   if (typeof uPlot !== "undefined" && xs.length >= 2) {
     const sync = uPlot.sync("hpc-sync");
     const withUnit = (v, unit, digits) => v == null ? ND : (v.toFixed(digits) + (unit === "%" ? "%" : " " + unit));
-    const triple = (p50, p95, peak, unit) => "p50 " + withUnit(p50, unit, 0) + " · p95 " + withUnit(p95, unit, 0) + " · peak " + withUnit(peak, unit, 0);
+    // Percentiles of the plotted samples, not time-weighted like the tiles
+    // above, and labelled so.
+    const triple = (p50, p95, peak, unit) => "samples: p50 " + withUnit(p50, unit, 0) + " · p95 " + withUnit(p95, unit, 0) + " · peak " + withUnit(peak, unit, 0);
     const vramCap = pcts.vram_total_gib;
     const pwrCap = pcts.power_limit_w;
     const maxPwr = niceMax(Math.max(maxOf(pwrY, 10), pwrCap || 0) * 1.12);
@@ -4068,21 +4719,25 @@ function renderSingleRun(model) {
     const pctSplits = [0, 25, 50, 75, 100];
     const lanes = [
       { key: "gpu", title: "GPU Compute Utilization", unit: "%", y: gpuY, colorVar: "--tel-useful", fill: hasSpread ? null : [0.20, 0.16], range: [0, 100], splits: pctSplits, stats: triple(pcts.gpu_p50, pcts.gpu_p95, pcts.gpu_peak, "%"), height: 112, isGpu: true, envelope: hasSpread },
-      { key: "pwr", title: "GPU Power Draw", unit: "W", y: pwrY, colorVar: "--tel-power", fill: [0.16, 0.14], range: [0, maxPwr], splits: [0, maxPwr / 2, maxPwr], stats: triple(pcts.power_p50, pcts.power_p95, pcts.power_peak, "W"), cap: pwrCap, capLabel: pwrCap != null ? ("power cap " + pwrCap.toFixed(0) + " W") : null, height: 90, fleetSum: true },
+      { key: "pwr", title: "GPU Power Draw", unit: "W", unitNote: partialScope ? "sum of the observed GPUs" : "sum of all GPUs", y: pwrY, colorVar: "--tel-power", fill: [0.16, 0.14], range: [0, maxPwr], splits: [0, maxPwr / 2, maxPwr], stats: triple(pcts.power_p50, pcts.power_p95, pcts.power_peak, "W"), cap: pwrCap, capLabel: pwrCap != null ? ("power cap " + pwrCap.toFixed(0) + " W") : null, height: 90, fleetSum: true },
       { key: "cpu", title: "CPU Utilization", unit: "%", y: cpuY, colorVar: "--text-secondary", fill: null, range: [0, 100], splits: [0, 50, 100], stats: triple(pcts.cpu_p50, pcts.cpu_p95, pcts.cpu_peak, "%"), height: 90 }
     ];
     if (vramGibY.some(v => v != null)) {
       lanes.splice(1, 0, {
-        key: "vram", title: "GPU Memory Used", unit: "GiB", y: vramGibY, colorVar: "--series-0", fill: [0.14, 0.12], range: [0, maxVram], splits: [0, maxVram / 2, maxVram],
+        key: "vram", title: "GPU Memory Used", unit: "GiB", unitNote: partialScope ? "sum of the observed GPUs" : "sum of all GPUs", y: vramGibY, colorVar: "--series-0", fill: [0.14, 0.12], range: [0, maxVram], splits: [0, maxVram / 2, maxVram],
         stats: "peak " + withUnit(pcts.vram_used_peak_gib, "GiB", 1) + (vramCap != null ? " of " + withUnit(vramCap, "GiB", 0) : ""),
         cap: vramCap, capLabel: vramCap != null ? ("capacity " + vramCap.toFixed(0) + " GiB") : null, height: 90, fleetSum: true
       });
     }
+    // A run without GPU telemetry shows its CPU chart alone, not empty GPU charts.
+    if (cpuOnlyRun) lanes.splice(0, lanes.length, ...lanes.filter(l => l.key === "cpu"));
     // The gaps each chart hatches, and which of them it labels: the GPU chart
     // labels the gaps of its collector, the CPU chart those of the CPU
     // collector that no label above it already explains.
     for (const lane of lanes) {
-      if (lane.key === "cpu") {
+      if (lane.key === "cpu" && cpuOnlyRun) {
+        lane.gaps = { outage: cpuOutageSpans, partial: cpuPartialSpans, tagOutage: () => true, tagPartial: () => true };
+      } else if (lane.key === "cpu") {
         lane.gaps = { outage: cpuOutageSpans, partial: cpuPartialSpans, tagOutage: g => !overlapsAny(g, outageSpans), tagPartial: g => !overlapsAny(g, partialSpans) };
       } else {
         lane.gaps = { outage: outageSpans, partial: partialSpans, tagOutage: () => !!lane.isGpu, tagPartial: () => !!lane.isGpu };
@@ -4107,7 +4762,7 @@ function renderSingleRun(model) {
       pip.style.background = "var(" + lane.colorVar + ")";
       lTitle.appendChild(pip);
       lTitle.appendChild(document.createTextNode(lane.title));
-      lTitle.appendChild(el("span", "lane-unit", "(" + lane.unit + (lane.envelope ? ", band = min–max across GPUs" : "") + ")"));
+      lTitle.appendChild(el("span", "lane-unit", "(" + lane.unit + (lane.unitNote ? ", " + lane.unitNote : "") + (lane.envelope ? ", band = min–max across GPUs" : "") + ")"));
       const right = el("span", "lane-right");
       const lVal = el("span", "lane-val");
       right.appendChild(lVal);
@@ -4311,7 +4966,7 @@ function renderSingleRun(model) {
         hooks: {
           setSelect: [u => {
             if (u.select.width > 4) {
-              showBrushWindow(u.posToVal(u.select.left, "x"), u.posToVal(u.select.left + u.select.width, "x"));
+              showBrushWindow(u.posToVal(u.select.left, "x"), u.posToVal(u.select.left + u.select.width, "x"), lane.key);
             }
           }],
           setCursor: [u => {
@@ -4374,11 +5029,23 @@ function renderSingleRun(model) {
       if (title) d.title = title;
       stTrack.appendChild(time.span(d, s0, s1, { overlap: 0.1 }));
     };
-    const obsCls = cpuOnly ? "sw-cpu-observed" : "sw-useful";
+    // Observed stretches start neutral. Only where GPU utilization was read
+    // and stayed above the idle threshold does a stretch turn to the
+    // "above idle" colour: power or memory readings alone say nothing about
+    // compute, and utilization alone does not prove useful work.
+    const obsCls = cpuOnly ? "sw-cpu-observed" : "sw-observed";
     for (const cw of (model.coverage_windows || [])) {
-      if (cw.observed_fraction > 0) addSeg(cw.start_rel_s, cw.end_rel_s, obsCls);
+      if (cw.observed_fraction > 0) addSeg(cw.start_rel_s, cw.end_rel_s, obsCls, cpuOnly ? null : ("Observed · " + relRange(cw.start_rel_s, cw.end_rel_s)));
     }
+    const busySpans = [];
     if (!cpuOnly) {
+      for (let i = 0; i + 1 < ticks.length; i++) {
+        const a = ticks[i], b = ticks[i + 1];
+        if (!(a.gpu_util_mean_pct != null && a.gpu_util_mean_pct > idleThresh) || inPartialSpan(a.rel_s)) continue;
+        const last = busySpans[busySpans.length - 1];
+        if (last && Math.abs(last[1] - a.rel_s) < 1e-6) last[1] = b.rel_s; else busySpans.push([a.rel_s, b.rel_s]);
+      }
+      for (const sp of busySpans) addSeg(sp[0], sp[1], "sw-useful", "Above idle threshold · " + relRange(sp[0], sp[1]));
       for (const sp of declaredIdleSpans) addSeg(sp[0], sp[1], "sw-declared", "Declared idle · " + relRange(sp[0], sp[1]));
       for (const sp of idleSpans) addSeg(sp[0], sp[1], "sw-undeclared", "Undeclared idle · " + relRange(sp[0], sp[1]));
     }
@@ -4390,7 +5057,11 @@ function renderSingleRun(model) {
     const stLeg = el("div", "state-legend");
     const legendItems = cpuOnly
       ? [["sw-cpu-observed", "CPU observed (no GPU)"]]
-      : [["sw-useful", "Useful GPU"], ["sw-declared", "Declared idle"], ["sw-undeclared", "Undeclared idle"]];
+      : [["sw-useful", "GPU above idle (> " + idleThresh + "%)"], ["sw-declared", "Declared idle"], ["sw-undeclared", "Undeclared idle"]];
+    const inObserved = rel => (model.coverage_windows || []).some(cw => cw.observed_fraction > 0 && rel >= cw.start_rel_s && rel < cw.end_rel_s);
+    const someNoUtil = ticks.some((t, i) => i + 1 < ticks.length && t.gpu_util_mean_pct == null && inObserved(t.rel_s) && !inPartialSpan(t.rel_s));
+    if (!cpuOnly && !hasGpuUtil) legendItems.splice(0, 3, ["sw-observed", "GPU observed, utilization not reported"]);
+    else if (!cpuOnly && someNoUtil) legendItems.splice(3, 0, ["sw-observed", "Observed, no utilization reading"]);
     if (partialSpans.length) legendItems.push(["sw-partial", "Partial telemetry (" + partialNodesLabel + ")"]);
     legendItems.push(["swatch-hatch", "Not observed"]);
     for (const [cls, lbl] of legendItems) {
@@ -4412,18 +5083,45 @@ function renderSingleRun(model) {
   }
   if ((model.device_heatmap || []).length) {
     tlCard.appendChild(el("hr", "track-divider"));
-    tlCard.appendChild(renderHeatmap(model.device_heatmap, spanS, time));
+    tlCard.appendChild(renderHeatmap(model.device_heatmap, spanS, time, relLabel));
   }
   // Charts and tracks start on the same window: the whole run.
   applyTimeWindow(0, spanS);
 
-  // Lifecycle & phase events, collapsed by default (hover syncs the chart cursor).
+  const filesCard = renderFiles(model);
+  openLog = (label, e) => filesCard.openFindings(label, e);
+
+  // Lifecycle & phase events, collapsed by default (hover syncs the chart
+  // cursor). A long list shows its first and its last page, so the end of
+  // a retry-heavy run, often its failure, is never cut off; the filter
+  // narrows it to failures, one service or one phase.
   if ((model.events || []).length > 0) {
+    const all = model.events;
+    const PAGE = 100;
     const det = el("details", "tl-events");
-    det.appendChild(el("summary", null, "Lifecycle & phase events (" + model.events.length + ")"));
-    const evSlice = model.events.slice(0, 200);
-    if (model.events.length > evSlice.length) det.appendChild(el("p", "empty-note", "Showing the first " + evSlice.length + " events."));
-    const showOffset = evSlice.some(e => e.log_offset != null);
+    const failures = all.filter(ev => eventKind(ev) !== "ordinary");
+    det.appendChild(el("summary", null, "Lifecycle & phase events (" + all.length + (failures.length ? " · " + plural(failures.length, "failure or warning", "failures and warnings") : "") + ")"));
+    const tools = el("div", "ev-tools");
+    const filterLbl = el("label", "field", "Show ");
+    const filter = el("select", "btn btn-sm");
+    const options = [["all", "all events (" + all.length + ")", () => true]];
+    if (failures.length) options.push(["fail", "failures and warnings (" + failures.length + ")", ev => eventKind(ev) !== "ordinary"]);
+    const countBy = key => {
+      const m = new Map();
+      for (const ev of all) if (ev[key]) m.set(ev[key], (m.get(ev[key]) || 0) + 1);
+      return m;
+    };
+    for (const [svc, n] of countBy("service")) options.push(["s:" + svc, "service " + svc + " (" + n + ")", ev => ev.service === svc]);
+    for (const [ph, n] of countBy("phase")) options.push(["p:" + ph, "phase " + ph + " (" + n + ")", ev => ev.phase === ph]);
+    for (const [v, label] of options) {
+      const o = el("option", null, label);
+      o.value = v;
+      filter.appendChild(o);
+    }
+    filterLbl.appendChild(filter);
+    tools.appendChild(filterLbl);
+    det.appendChild(tools);
+    const showOffset = all.some(e => e.log_offset != null);
     const tbl = el("table");
     const thead = el("thead");
     const hr = el("tr");
@@ -4432,32 +5130,71 @@ function renderSingleRun(model) {
     thead.appendChild(hr);
     tbl.appendChild(thead);
     const tbody = el("tbody");
-    for (const ev of evSlice) {
-      const tr = el("tr");
-      const rel = Math.max(0, ev.ts_unix - model.t0_unix);
+    tbl.appendChild(tbody);
+    const eventRow = ev => {
+      const tr = el("tr", eventKind(ev) === "failure" ? "ev-row-fail" : null);
+      const rel = ev.ts_unix - model.t0_unix;
       tr.appendChild(el("td", "num", ev.seq));
-      tr.appendChild(el("td", "num", relLabel(rel)));
+      tr.appendChild(el("td", "num", relLabel(rel) + (rel < 0 ? " (before window)" : (rel > spanS ? " (after window)" : ""))));
       tr.appendChild(el("td", "num", fmtDate(ev.ts_unix) + " " + fmtClock(ev.ts_unix)));
       const tdKind = el("td", "mono");
-      if (ev.kind === "phase.overrun") tdKind.appendChild(el("span", "pill pill-warn", "▲ " + ev.kind));
+      const kind = eventKind(ev);
+      if (kind === "overrun") tdKind.appendChild(el("span", "pill pill-warn", "▲ " + ev.kind));
+      else if (kind === "failure") tdKind.appendChild(el("span", "pill pill-err", "● " + ev.kind));
       else tdKind.textContent = ev.kind;
       tr.appendChild(tdKind);
       tr.appendChild(el("td", "mono", ev.phase || ev.service || ND));
-      if (showOffset) tr.appendChild(el("td", "num", ev.log_offset != null ? ev.log_offset : ND));
+      if (showOffset) {
+        const td = el("td", "num");
+        if (ev.log_offset != null && ev.service && filesCard.hasExcerpt(ev.service, ev.log_offset)) {
+          const b = el("button", "btn btn-sm", String(ev.log_offset));
+          b.type = "button";
+          b.setAttribute("aria-label", "Show the " + ev.service + " log at byte " + ev.log_offset);
+          b.addEventListener("click", e => filesCard.openExcerpt(ev.service, ev.log_offset, e));
+          td.appendChild(b);
+        } else {
+          td.textContent = ev.log_offset != null ? ev.log_offset : ND;
+        }
+        tr.appendChild(td);
+      }
       tr.addEventListener("mouseenter", () => {
-        if (charts.length && xs.length >= 2) {
+        if (charts.length && xs.length >= 2 && rel >= 0 && rel <= spanS) {
           charts.forEach(c => c.setCursor({ left: c.valToPos(rel, "x"), top: 10 }));
         }
       });
-      tbody.appendChild(tr);
-    }
-    tbl.appendChild(tbody);
+      return tr;
+    };
+    let listAll = false;
+    const renderRows = () => {
+      tbody.textContent = "";
+      const pick = (options.find(o => o[0] === filter.value) || options[0])[2];
+      const list = all.filter(pick);
+      if (listAll || list.length <= 2 * PAGE) {
+        for (const ev of list) tbody.appendChild(eventRow(ev));
+        return;
+      }
+      for (const ev of list.slice(0, PAGE)) tbody.appendChild(eventRow(ev));
+      const hidden = list.slice(PAGE, list.length - PAGE);
+      const gapRow = el("tr", "more-row");
+      const td = el("td");
+      td.colSpan = cols.length;
+      td.appendChild(document.createTextNode(plural(hidden.length, "event", "events") + " from " + relLabel(hidden[0].ts_unix - model.t0_unix) + " to " + relLabel(hidden[hidden.length - 1].ts_unix - model.t0_unix) + " not listed · "));
+      const more = el("button", "btn btn-sm", "List all " + list.length);
+      more.type = "button";
+      more.addEventListener("click", () => { listAll = true; renderRows(); });
+      td.appendChild(more);
+      gapRow.appendChild(td);
+      tbody.appendChild(gapRow);
+      for (const ev of list.slice(list.length - PAGE)) tbody.appendChild(eventRow(ev));
+    };
+    filter.addEventListener("change", () => { listAll = false; renderRows(); });
+    renderRows();
     det.appendChild(tbl);
     tlCard.appendChild(el("hr", "track-divider"));
     tlCard.appendChild(det);
   }
 
-  main.appendChild(renderFiles(model));
+  main.appendChild(filesCard);
 
   // Accessible Table View for phases and telemetry uptime.
   const tHost = document.getElementById("hpc-table-view");
@@ -4465,7 +5202,10 @@ function renderSingleRun(model) {
   const pTbl = el("table");
   const pThead = el("thead");
   const phr = el("tr");
-  for (const h of ["Phase", "Track", "Duration (s)", "Telemetry uptime", "GPU Util Mean %", "GPU Energy (Wh)", "Declared Idle (GPU-s)", "Undeclared Idle (GPU-s)"]) {
+  // Totals carry their scope: observed GPUs only when the allocation never
+  // reported as a whole, a lower bound where the phase has gaps.
+  const totalsScope = partialScope ? " · observed GPUs only" : "";
+  for (const h of ["Phase", "Track", "Duration (s)", "Telemetry uptime", "GPU Util Mean % (time-weighted)", "GPU Energy (Wh" + totalsScope + ")", "Declared Idle (GPU-s" + totalsScope + ")", "Undeclared Idle (GPU-s" + totalsScope + ")"]) {
     phr.appendChild(el("th", null, h));
   }
   pThead.appendChild(phr);
@@ -4476,7 +5216,8 @@ function renderSingleRun(model) {
     const r = phaseRows[i];
     const tr = el("tr");
     tr.setAttribute("data-fact-ptr", "/phases/phases/" + i);
-    tr.appendChild(el("td", "mono", r.name));
+    const shownName = phaseDisplayName(r.name, startupIncomplete);
+    tr.appendChild(el("td", "mono", shownName === r.name ? r.name : (shownName + " (" + r.name + ")")));
     tr.appendChild(el("td", "mono", r.track));
     tr.appendChild(el("td", "num", fmtNum(r.duration_seconds, "", 1)));
     // The sampler starts with the job: while it is queued there is nothing
@@ -4486,9 +5227,15 @@ function renderSingleRun(model) {
     if (queued) uptime.title = "Nothing is sampled while the job is queued";
     tr.appendChild(uptime);
     tr.appendChild(el("td", "num", fmtNum(r.gpu_util_pct && r.gpu_util_pct.mean, "", 1)));
-    tr.appendChild(el("td", "num", fmtNum(r.gpu_energy_wh, "", 3)));
-    tr.appendChild(el("td", "num", fmtNum(r.declared_idle_gpu_seconds, "", 1)));
-    tr.appendChild(el("td", "num", fmtNum(r.undeclared_idle_gpu_seconds, "", 1)));
+    const bound = !partialScope && !queued && phaseBounded(r) ? GE : "";
+    const boundCell = (v, digits) => {
+      const td = el("td", "num", v == null ? ND : (bound + fmtNum(v, "", digits)));
+      if (v != null && bound) td.title = "At least this much: the phase has stretches without telemetry";
+      return td;
+    };
+    tr.appendChild(boundCell(r.gpu_energy_wh, 3));
+    tr.appendChild(boundCell(r.declared_idle_gpu_seconds, 1));
+    tr.appendChild(boundCell(r.undeclared_idle_gpu_seconds, 1));
     pTbody.appendChild(tr);
   }
   pTbl.appendChild(pTbody);
@@ -4575,11 +5322,26 @@ function findFactTargets(ptr) {
   return best;
 }
 
+// Who wrote an annotation and when: "human · 2025-12-07 09:34:00 UTC".
+function annotationByline(rec) {
+  const parts = [rec.author || "unknown author"];
+  if (rec.created_at_unix) parts.push(fmtDate(rec.created_at_unix) + " " + fmtClock(rec.created_at_unix) + " UTC");
+  parts.push(rec.kind || "note");
+  if (rec.trigger) parts.push("trigger " + rec.trigger);
+  return parts.join(" · ");
+}
+
 function renderAdaptivePanel(entries) {
   const kpi = document.getElementById("hpc-kpi-strip");
   if (kpi && kpi.parentNode) {
-    const factsRule = el("div", "facts-rule no-print", "FACTS · deterministic · locked");
-    kpi.parentNode.insertBefore(factsRule, kpi);
+    // The divider and the measurements it heads share one landmark.
+    const facts = el("section", "facts-block");
+    facts.setAttribute("aria-labelledby", "hpc-facts-rule");
+    const factsRule = el("h2", "facts-rule no-print", "Recorded measurements");
+    factsRule.id = "hpc-facts-rule";
+    kpi.parentNode.insertBefore(facts, kpi);
+    facts.appendChild(factsRule);
+    facts.appendChild(kpi);
   }
   const sec = document.getElementById("hpc-adaptive");
   const host = document.getElementById("hpc-adaptive-entries");
@@ -4589,20 +5351,32 @@ function renderAdaptivePanel(entries) {
   if (!sec || !host) return;
   sec.classList.remove("hidden");
 
-  for (const item of entries) {
+  // Lab notes first, then what a tool or a model generated, each under its
+  // own heading.
+  const notes = entries.filter(item => !isGeneratedAnnotation(item.record || {}));
+  const generated = entries.filter(item => isGeneratedAnnotation(item.record || {}));
+  const ordered = [];
+  if (notes.length) ordered.push({ heading: "Lab notes" }, ...notes);
+  if (generated.length) ordered.push({ heading: "Generated interpretation" }, ...generated);
+  for (const item of ordered) {
+    if (item.heading) {
+      host.appendChild(el("h3", "adaptive-group", item.heading));
+      continue;
+    }
     const rec = item.record || {};
     const ver = item.verification || { valid: false, unbound_numbers: [], dangling_refs: [] };
     if (!ver.valid) {
       const card = el("article", "adaptive-card quarantined");
       const plate = el("div", "q-plate");
       const head = el("div", "adaptive-head");
-      head.appendChild(el("span", "pill pill-neutral", "QUARANTINED · failed Numbers-by-Reference"));
-      head.appendChild(el("span", null, "unbound numbers: " + (ver.unbound_numbers || []).length + " · dangling refs: " + (ver.dangling_refs || []).length));
+      const hiddenCount = (ver.unbound_numbers || []).length + (ver.dangling_refs || []).length;
+      head.appendChild(el("span", null, annotationByline(rec)));
       plate.appendChild(head);
+      plate.appendChild(el("p", "adaptive-body", (hiddenCount === 1 ? "One value is" : (hiddenCount > 1 ? hiddenCount + " values are" : "Its values are")) + " hidden because " + (hiddenCount === 1 ? "its source" : "their sources") + " could not be verified against the recorded measurements above."));
       const det = el("details");
-      det.appendChild(el("summary", null, "Inspect quarantined prose (draft YAML withheld)"));
+      det.appendChild(el("summary", null, "Read the note with the values hidden (draft YAML withheld)"));
       const p = el("p", "adaptive-body");
-      p.textContent = String(rec.summary || "").replace(/[0-9]+(?:[.,][0-9]+)?%?/g, "[masked]");
+      p.textContent = String(rec.summary || "").replace(/[0-9]+(?:[.,][0-9]+)?%?/g, "[hidden]");
       det.appendChild(p);
       plate.appendChild(det);
       card.appendChild(plate);
@@ -4613,7 +5387,7 @@ function renderAdaptivePanel(entries) {
     const card = el("article", "adaptive-card");
     const head = el("div", "adaptive-head");
     head.appendChild(makeProvenancePill(rec.provenance));
-    head.appendChild(el("span", null, (rec.kind || "note") + (rec.trigger ? (" · trigger " + rec.trigger) : "") + " · " + (rec.author || "unknown")));
+    head.appendChild(el("span", null, annotationByline(rec)));
     if (rec.model_id) head.appendChild(el("span", "mono", "model: " + rec.model_id));
     card.appendChild(head);
 
@@ -4735,11 +5509,44 @@ const ROLE_READING = {
   uncontrolled_confounder: "uncontrolled difference",
   metric_outcome: "outcome"
 };
+// Headings of the kinds of recorded differences, in reading order (the
+// order of `confounder_rank`).
+const CONFOUNDER_KINDS = [
+  ["host", "Hardware and software"],
+  ["resources", "Resources"],
+  ["config", "Workload settings"],
+  ["provenance", "Provenance"],
+  ["evidence", "Telemetry collection"],
+  ["outcome", "Outcomes"]
+];
+
+// Saves `text` as a file named `name`.
+function saveFile(text, type, name) {
+  const url = URL.createObjectURL(new Blob([text], { type: type }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 function anchorPhrase(label) {
   const l = String(label || "");
   if (l.indexOf("phase:") === 0) return l.slice(6) + " start";
   return l.replace(/_/g, " ");
+}
+
+// Why `run` has no moment for `anchor` (see `resolveAnchorUnix`).
+function anchorMissingReason(run, anchor) {
+  if (anchor.indexOf("phase:") === 0) return "no " + anchor.slice(6) + " phase";
+  if (anchor === "all_services_ready") {
+    const never = (run.service_lanes || []).filter(l => l.readiness_probe === true && l.ready_rel_s == null);
+    if (never.length) return joinAnd(Array.from(new Set(never.map(l => l.service)))) + " never reported ready";
+    return "no service reported ready";
+  }
+  return "no " + anchorPhrase(anchor);
 }
 
 // What a summary of one group of runs holds: the mean with a 95 % interval
@@ -4810,7 +5617,32 @@ function renderComparison(model) {
   let analysis = defaultAnalysis;
   const isDefaultSelection = () => selection.every((v, i) => v === defaultSelection[i]);
   const countedNow = () => selection.filter(Boolean).length;
+  const countedDefault = defaultSelection.filter(Boolean).length;
   const levelLabel = lv => factorName + "=" + lv;
+  const defaultGroups = factorGroups(runs, defaultSelection);
+  const defaultReference = defaultGroups.baseline == null ? null : defaultGroups.levels[defaultGroups.baseline];
+  // The level compared with the reference in the verdict and the tiles;
+  // null is the first level after the reference, the one hpc-compose states.
+  let pairChoice = null;
+  // The reference level, the levels compared with it (in reading order) and
+  // the one shown.
+  function shownPair() {
+    const primary = (analysis.contrasts || []).filter(c => verdictMetrics.indexOf(c.metric) >= 0);
+    const treatments = [];
+    for (const c of primary) if (treatments.indexOf(c.treatment_level) < 0) treatments.push(c.treatment_level);
+    const treatment = pairChoice != null && treatments.indexOf(pairChoice) >= 0 ? pairChoice : (treatments.length ? treatments[0] : null);
+    return {
+      reference: primary.length ? primary[0].baseline_level : null,
+      treatments: treatments,
+      treatment: treatment,
+      isDefault: treatment == null || treatment === treatments[0]
+    };
+  }
+  // The verdict about the pair shown.
+  function shownVerdict() {
+    const pair = shownPair();
+    return pair.isDefault ? analysis.verdict : analyzeComparison(model, selection, pair.treatment).verdict;
+  }
   const seriesIdx = r => {
     const li = r.factor_value != null ? levels.indexOf(r.factor_value) : -1;
     return li < 0 ? null : li % 6;
@@ -4853,8 +5685,8 @@ function renderComparison(model) {
     if (diffs.length) {
       verBadge.appendChild(el("span", "pill pill-err", "✗ browser ≠ Rust analysis: " + diffs.join(", ")));
     } else {
-      const ok = el("span", "pill pill-ok", "✓ Cross-checked");
-      ok.title = "This page recomputed the verdict, every interval and effect size, the confounders and the role of every matrix row from the per-run values; all of it equals what hpc-compose computed.";
+      const ok = el("span", "pill pill-ok", "✓ Default set cross-checked");
+      ok.title = "For the default set of " + countedDefault + " runs, this page recomputed the verdict, every interval and effect size, the confounders and the role of every matrix row from the per-run values, and all of it equals what hpc-compose computed. Another selection or level pair is computed by this page alone.";
       verBadge.appendChild(ok);
     }
   }
@@ -4870,8 +5702,10 @@ function renderComparison(model) {
     jobs.appendChild(el("span", null, total === 1 ? "Job" : "Jobs"));
     for (const id of (model.job_ids || [])) jobs.appendChild(el("span", "mono", id));
     items.push(jobs);
-    const sha = el("span", "mono", "sha256 " + String(model.dataset_sha256 || "").slice(0, 12));
-    sha.title = "SHA-256 of the compared datasets: " + (model.dataset_sha256 || ND);
+    const sha = el("span", "mono", "archive sha256 " + String(model.dataset_sha256 || "").slice(0, 12));
+    sha.title = "SHA-256 over every file of the source archive, runs outside this comparison included: "
+      + (model.dataset_sha256 || ND) + ". It names the data read, not the runs counted, which the bar below lists. Rendered by hpc-compose "
+      + (model.tool_version || ND) + (model.selected_factor ? ", factor " + model.selected_factor : "") + ".";
     items.push(sha);
     appendSeparated(sub, items);
   }
@@ -4879,7 +5713,7 @@ function renderComparison(model) {
   // Verdict: the one sentence, and what it rests on when that is not a tile below.
   const verdictHost = document.getElementById("hpc-verdict");
   function renderVerdict() {
-    const v = analysis.verdict;
+    const v = shownVerdict();
     const tone = VERDICT_TONES[v.status] || VERDICT_TONES.inconclusive;
     if (glyphEl) {
       glyphEl.textContent = tone[1];
@@ -4887,12 +5721,32 @@ function renderComparison(model) {
     }
     if (!verdictHost) return;
     verdictHost.textContent = "";
-    verdictHost.className = "verdict no-print" + (isDefaultSelection() ? "" : " exploratory") + (v.headline ? "" : " hidden");
+    verdictHost.className = "verdict no-print" + (isDefaultSelection() && shownPair().isDefault ? "" : " exploratory") + (v.headline ? "" : " hidden");
     if (!v.headline) return;
     // The tiles state the measured differences; the verdict lists only what
     // they do not: the other settings that differ, or the runs left out.
+    const reasons = v.reasons || [];
     const lists = v.id === "confounded" || v.id === "too_few_runs" || v.id === "single_level";
-    fillVerdict(verdictHost, tone[0], tone[1], v.headline, v.detail, lists ? (v.reasons || []) : []);
+    const folded = v.id === "confounded" && reasons.length > 3;
+    fillVerdict(verdictHost, tone[0], tone[1], v.headline, v.detail, lists && !folded ? reasons : []);
+    if (folded) verdictHost.querySelector(".verdict-body").appendChild(confounderList(reasons));
+  }
+  // Every recorded difference behind a confounded verdict, by kind, folded.
+  function confounderList(reasons) {
+    const kindOf = new Map();
+    for (const c of (analysis.confounders || [])) kindOf.set(c.plain_label + ": " + c.values_summary, c.section);
+    const known = CONFOUNDER_KINDS.map(k => k[0]);
+    const more = el("details", "verdict-more");
+    more.appendChild(el("summary", null, "All " + reasons.length + " recorded differences, by kind"));
+    for (const kind of CONFOUNDER_KINDS.concat([["", "Other"]])) {
+      const items = reasons.filter(r => kind[0] ? kindOf.get(r) === kind[0] : known.indexOf(kindOf.get(r)) < 0);
+      if (!items.length) continue;
+      more.appendChild(el("p", "verdict-kind", kind[1] + " · " + items.length));
+      const ul = el("ul", "verdict-reasons");
+      for (const r of items) ul.appendChild(el("li", null, r));
+      more.appendChild(ul);
+    }
+    return more;
   }
 
   // Selection bar: how many runs count, and the way back from an exploratory selection.
@@ -4916,6 +5770,20 @@ function renderComparison(model) {
       });
       bar.appendChild(note);
     }
+    // Leaving out every run of the reference level makes the next level the
+    // reference; that changes the direction of every difference.
+    const now = factorGroups(runs, selection);
+    const referenceNow = now.baseline == null ? null : now.levels[now.baseline];
+    if (factor && defaultReference != null && referenceNow != null && referenceNow !== defaultReference) {
+      bar.appendChild(el("span", "sel-ref", "Reference is now " + levelLabel(referenceNow) + ": no " + levelLabel(defaultReference) + " run is counted."));
+    }
+    const jump = el("button", "btn btn-sm", "Choose runs ↓");
+    jump.type = "button";
+    jump.addEventListener("click", e => {
+      runCard.scrollIntoView({ block: "start" });
+      focusFromAction(runCard, e);
+    });
+    bar.appendChild(jump);
     const compared = ["significant", "no_difference", "range_only", "single_pair"].indexOf(analysis.verdict.id) >= 0;
     if (compared && analysis.confounder_count === 0) {
       const clean = el("span", "pill pill-ok", "✓ no uncontrolled differences");
@@ -4927,7 +5795,7 @@ function renderComparison(model) {
     if (exploring) {
       const explore = el("span", "sel-explore");
       const mark = el("span", "pill pill-explore", "◐ exploratory selection");
-      mark.title = "The runs counted differ from the default set. Every number on this page is recomputed for this selection.";
+      mark.title = "The runs counted differ from the default set. This page recomputed the verdict, tiles, per-run panels, run notes, matrix and table view for them; the paper figure, Print Preview and Export keep the default set.";
       explore.appendChild(mark);
       const reset = el("button", "btn btn-sm", "Reset to default set");
       reset.type = "button";
@@ -4942,20 +5810,75 @@ function renderComparison(model) {
     }
   }
 
-  // Tiles: the first treatment level against the baseline, one metric each.
+  // Tiles: one level against the reference, one metric each. The bar above
+  // them names the pair, and with three levels or more chooses it.
   const kpiHost = document.getElementById("hpc-kpi-strip");
   kpiHost.classList.add("delta-strip");
+  const pairBar = el("div", "pair-bar no-print");
+  pairBar.setAttribute("aria-label", "Levels compared");
+  kpiHost.parentNode.insertBefore(pairBar, kpiHost);
+  function renderPairBar() {
+    pairBar.textContent = "";
+    const pair = shownPair();
+    pairBar.classList.toggle("hidden", !factor || pair.treatment == null);
+    if (pair.treatment == null) return;
+    pairBar.appendChild(el("span", null, "Showing"));
+    if (pair.treatments.length > 1) {
+      const pick = el("select", "btn btn-sm");
+      pick.setAttribute("aria-label", "Level compared with the reference");
+      for (const t of pair.treatments) {
+        const opt = el("option", null, levelLabel(t));
+        opt.value = t;
+        pick.appendChild(opt);
+      }
+      pick.value = pair.treatment;
+      pick.addEventListener("change", e => {
+        pairChoice = pick.value === pair.treatments[0] ? null : pick.value;
+        refreshPair();
+        // The bar was rebuilt: focus stays on the level chooser.
+        focusFromAction(pairBar.querySelector("select"), e);
+      });
+      pairBar.appendChild(pick);
+    } else {
+      pairBar.appendChild(el("span", "mono", levelLabel(pair.treatment)));
+    }
+    pairBar.appendChild(el("span", null, "vs"));
+    pairBar.appendChild(el("span", "mono", levelLabel(pair.reference)));
+    pairBar.appendChild(el("span", "pair-note", "(reference, the lowest " + factorName + " counted)"));
+    if (pair.treatments.length > 1) pairBar.appendChild(el("span", "pair-note", "· " + (pair.treatments.length + 1) + " levels; every level against the reference is listed below"));
+  }
+  // Where a total is a lower bound: the levels with such runs and the most
+  // telemetry one of their counted runs lacks.
+  function lowerBoundNote(c, id) {
+    const evidenceField = id === "idle_gpu_seconds" ? "idle_gpu_evidence" : "gpu_energy_evidence";
+    const levelsHit = [];
+    let missing = 0;
+    for (const lv of [c.baseline_level, c.treatment_level]) {
+      let hit = false;
+      runs.forEach((r, idx) => {
+        if (!selection[idx] || r.factor_value !== lv || r[evidenceField] !== "lower_bound") return;
+        hit = true;
+        if (r.wall_seconds != null && r.coverage_ratio != null) missing = Math.max(missing, r.wall_seconds * (1 - r.coverage_ratio));
+      });
+      if (hit) levelsHit.push(levelLabel(lv));
+    }
+    return joinAnd(levelsHit) + " runs lack " + (missing >= 0.5 ? "up to " + fmtDur(Math.round(missing)) + " of " : "some ")
+      + "telemetry, so their totals are lower bounds: the difference holds for the observed time only and states no saving over the whole run.";
+  }
   function renderTiles() {
     kpiHost.textContent = "";
     const contrasts = analysis.contrasts || [];
-    const lead = contrasts.find(c => verdictMetrics.indexOf(c.metric) >= 0) || contrasts[0] || null;
+    const pair = shownPair();
+    const lead = contrasts.find(c => verdictMetrics.indexOf(c.metric) >= 0 && c.treatment_level === pair.treatment)
+      || contrasts.find(c => verdictMetrics.indexOf(c.metric) >= 0) || contrasts[0] || null;
     for (const id of TILE_METRICS) {
       const spec = specs.find(s => s.metric === id);
       if (!spec) continue;
       const c = lead ? contrasts.find(x => x.metric === id && x.treatment_level === lead.treatment_level) : null;
+      const observed = c != null && c.lower_bound === true;
       const card = el("div", "kpi");
       card.setAttribute("data-metric", id);
-      card.appendChild(el("div", "kpi-label", spec.label));
+      card.appendChild(el("div", "kpi-label", observed ? spec.label + " · observed only" : spec.label));
       const big = el("div", "kpi-val");
       const means = el("div", "delta-means");
       const interval = el("div", "kpi-sub");
@@ -4969,7 +5892,7 @@ function renderComparison(model) {
         const num = el("span", null, change[0]);
         num.appendChild(el("span", "unit", change[1]));
         big.appendChild(num);
-        big.title = levelLabel(c.treatment_level) + " compared with " + levelLabel(c.baseline_level);
+        big.title = (observed ? "Observed totals: " : "") + levelLabel(c.treatment_level) + " compared with " + levelLabel(c.baseline_level) + " (reference)";
         if (spec.duration && c.speedup_x != null && c.speedup_x > 0) {
           const x = c.speedup_x;
           const speed = Math.abs(x - 1) < 0.005 ? null : (x > 1 ? (x.toFixed(2) + "× faster") : ((1 / x).toFixed(2) + "× slower"));
@@ -4987,20 +5910,56 @@ function renderComparison(model) {
           means.appendChild(el("span", "n", "n = " + row[2]));
         }
         const needed = runsToAdd(c, factorName);
-        interval.textContent = (intervalPhrase(c) || "one pair of runs, no interval") + (needed ? " · add " + needed + " for a 95 % CI" : "");
+        interval.textContent = (observed ? "of the observed totals: " : "") + (intervalPhrase(c) || "one pair of runs, no interval") + (needed ? " · add " + needed + " for a 95 % CI" : "");
         effect.textContent = (c.n_base >= 2 && c.n_treat >= 2)
-          ? "Hedges' g " + (c.hedges_g != null ? signedText(c.hedges_g, 2) : ND)
+          ? (c.hedges_g != null ? "Hedges' g " + signedText(c.hedges_g, 2) : "Hedges' g undefined: the runs within each level do not vary")
           : "Hedges' g needs 2 runs per level";
       }
       card.appendChild(big);
       card.appendChild(means);
       card.appendChild(interval);
       card.appendChild(effect);
+      if (observed) card.appendChild(el("div", "kpi-sub kpi-bound", lowerBoundNote(c, id)));
       kpiHost.appendChild(card);
     }
   }
 
   const main = document.getElementById("hpc-main");
+
+  // Every level against the reference, when there are more than two levels:
+  // the differences side by side, in the order of the levels, not ranked.
+  const levelsCard = el("section", "card hidden");
+  levelsCard.setAttribute("aria-label", "Every level against the reference");
+  main.appendChild(levelsCard);
+  function contrastCell(c) {
+    if (!c) return [ND];
+    const change = c.unit === "%" ? signedText(c.mean_treat - c.mean_base, 1) + " pp"
+      : (c.delta_pct != null ? signedText(c.delta_pct, 1) + " %" : signedText(c.mean_treat - c.mean_base, 2) + " " + c.unit);
+    const parts = [(c.lower_bound ? "observed " : "") + change, intervalPhrase(c) || "one pair of runs"];
+    if (c.confounded) parts.push("▲ another setting differs");
+    return [parts.join(" · "), "num"];
+  }
+  function rebuildLevels() {
+    const pair = shownPair();
+    levelsCard.textContent = "";
+    levelsCard.classList.toggle("hidden", pair.treatments.length < 2);
+    if (pair.treatments.length < 2) return;
+    const head = el("div", "card-head");
+    head.appendChild(el("h2", null, "Every level against " + levelLabel(pair.reference)));
+    head.appendChild(el("span", "card-hint", "Differences of the level means from the reference, in level order; none is ranked or called best."));
+    levelsCard.appendChild(head);
+    const contrasts = analysis.contrasts || [];
+    const metricsShown = verdictMetrics.filter(id => specs.some(s => s.metric === id));
+    const headers = [factorName, "Runs"].concat(metricsShown.map(id => (specs.find(s => s.metric === id) || {}).label || id));
+    const rowsOut = pair.treatments.map(t => {
+      const any = contrasts.find(c => c.treatment_level === t) || {};
+      return [[levelLabel(t) + (t === pair.treatment ? " (shown above)" : ""), "mono"], [any.n_treat != null ? any.n_treat + " vs " + any.n_base : ND, "num"]]
+        .concat(metricsShown.map(id => contrastCell(contrasts.find(c => c.metric === id && c.treatment_level === t))));
+    });
+    const scroller = el("div", "table-scroll");
+    scroller.appendChild(plainTable(headers, rowsOut));
+    levelsCard.appendChild(scroller);
+  }
 
   // Per-run results by factor level: every run as a dot, the level mean with
   // its interval.
@@ -5021,7 +5980,8 @@ function renderComparison(model) {
     const indexes = keep => runs.map((r, idx) => idx).filter(idx => keep(runs[idx]));
     const rows = [];
     if (levels.length) {
-      levels.forEach((lv, i) => rows.push({ label: levelLabel(lv), colorIdx: i % 6, idxs: indexes(r => r.factor_value === lv), summary: summaryOf("factor=" + lv) }));
+      const reference = shownPair().reference;
+      levels.forEach((lv, i) => rows.push({ label: levelLabel(lv), colorIdx: i % 6, idxs: indexes(r => r.factor_value === lv), summary: summaryOf("factor=" + lv), reference: lv === reference }));
       const other = indexes(r => r.factor_value == null || levels.indexOf(r.factor_value) < 0);
       if (other.length) rows.push({ label: "no " + factorName, colorIdx: null, idxs: other, summary: null });
     } else {
@@ -5066,7 +6026,10 @@ function renderComparison(model) {
     let lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
     if (axisMax != null) hi = Math.min(axisMax, hi);
     if (lo > hi) lo = hi;
-    if (hi - lo < 1e-9) {
+    // Values equal up to rounding noise are one value: the axis around it is
+    // widened instead of spread over the noise. The level means come rounded
+    // to two decimals, so a spread below 0.01 is that rounding, not the runs.
+    if (hi - lo < Math.max(Math.max(Math.abs(hi), Math.abs(lo), 1) * 1e-6, 0.01)) {
       const pad = Math.abs(hi) > 0 ? Math.abs(hi) * 0.1 : 1;
       lo = allNonNegative ? Math.max(0, lo - pad) : lo - pad;
       hi = axisMax != null ? Math.min(axisMax, hi + pad) : hi + pad;
@@ -5088,7 +6051,9 @@ function renderComparison(model) {
     const tk = niceTicks(lo / scale.div, hi / scale.div, 4);
     // As many decimals as the step has: a step of 2.5 writes 22.5, not 23.
     const whole = v => Math.abs(v - Math.round(v)) < 1e-9;
-    const tickDigits = whole(tk.step) ? 0 : (whole(tk.step * 10) ? 1 : 2);
+    let tickDigits = whole(tk.step) ? 0 : (whole(tk.step * 10) ? 1 : 2);
+    // Two ticks never read the same.
+    while (tickDigits < 6 && new Set(tk.ticks.map(t => t.toFixed(tickDigits))).size < tk.ticks.length) tickDigits++;
     const LBL = 140, RCOL = 118, TOP = 6, RH = 30, AX = 20;
     const plotR = W - RCOL - 8;
     const H = TOP + rows.length * RH + AX;
@@ -5112,7 +6077,7 @@ function renderComparison(model) {
       const here = row.all ? runs.map((r, idx) => idx) : row.idxs;
       const s = row.summary;
       const countedHere = s && s.n != null ? s.n : here.filter(idx => selection[idx] && runs[idx][spec.metric] != null && isFinite(runs[idx][spec.metric])).length;
-      svg.appendChild(svgText(4, cy + 11, countedHere + " of " + here.length + (here.length === 1 ? " run" : " runs"), "cdp-n"));
+      svg.appendChild(svgText(4, cy + 11, (row.reference ? "ref. · " : "") + countedHere + " of " + here.length + (here.length === 1 ? " run" : " runs"), "cdp-n"));
       if (s && s.lo != null && !s.notComparable) {
         const iy = cy + 5;
         if (s.hi > s.lo) {
@@ -5167,6 +6132,8 @@ function renderComparison(model) {
 
   // Runs: what each run measured, and whether it counts.
   const runCard = el("section", "card");
+  runCard.id = "hpc-runs";
+  runCard.tabIndex = -1;
   runCard.setAttribute("aria-label", "Runs");
   const runHead = el("div", "card-head");
   runHead.appendChild(el("h2", null, "Runs"));
@@ -5192,6 +6159,7 @@ function renderComparison(model) {
     const tdCb = el("td");
     const cb = document.createElement("input");
     cb.type = "checkbox";
+    cb.id = "hpc-run-count-" + idx;
     cb.checked = selection[idx];
     cb.setAttribute("aria-label", "Count job " + r.job_id);
     cb.addEventListener("change", () => {
@@ -5199,9 +6167,16 @@ function renderComparison(model) {
       refresh();
     });
     checkboxes.push(cb);
-    tdCb.appendChild(cb);
+    // The whole cell and the job ID toggle the run, not only the box.
+    const hit = el("label", "run-hit");
+    hit.appendChild(cb);
+    tdCb.appendChild(hit);
     tr.appendChild(tdCb);
-    tr.appendChild(el("td", "mono", r.job_id));
+    const tdJob = el("td", "mono");
+    const jobLabel = el("label", "run-hit-id", r.job_id);
+    jobLabel.htmlFor = cb.id;
+    tdJob.appendChild(jobLabel);
+    tr.appendChild(tdJob);
     const tdLevel = el("td", "mono");
     const si = seriesIdx(r);
     if (si != null) {
@@ -5220,7 +6195,7 @@ function renderComparison(model) {
       fill.style.width = (Math.max(0, Math.min(1, r.coverage_ratio)) * 100).toFixed(1) + "%";
       meter.appendChild(fill);
       tdUp.appendChild(meter);
-      tdUp.appendChild(document.createTextNode(" " + fixedText(r.coverage_ratio * 100, 1) + " %"));
+      tdUp.appendChild(document.createTextNode(" " + fixedText(formatUptimePctFloor(r.coverage_ratio * 100, 0), 1) + " %"));
     } else {
       tdUp.textContent = ND;
     }
@@ -5260,7 +6235,10 @@ function renderComparison(model) {
   anchorField.appendChild(el("span", null, "t = 0 at"));
   const anchorSel = el("select", "btn btn-sm");
   for (const a of (ov.available_anchors || [])) {
-    const opt = el("option", null, anchorPhrase(a) + (a === ov.anchor_label ? " (default)" : ""));
+    // An alignment some runs lack says so before it is chosen.
+    const lacking = (model.runs || []).filter(r => resolveAnchorUnix(r, a) == null).length;
+    const opt = el("option", null, anchorPhrase(a) + (a === ov.anchor_label ? " (default)" : "")
+      + (lacking ? " · " + lacking + " of " + runs.length + " runs lack it" : ""));
     opt.value = a;
     anchorSel.appendChild(opt);
   }
@@ -5276,6 +6254,8 @@ function renderComparison(model) {
   const seriesBar = el("div", "series-bar");
   ovCard.appendChild(seriesBar);
   const ovBox = el("div", "chart-box");
+  ovBox.id = "hpc-overlay-panel";
+  ovBox.setAttribute("role", "tabpanel");
   ovCard.appendChild(ovBox);
   const ovMeta = el("div", "overlay-meta");
   ovCard.appendChild(ovMeta);
@@ -5285,22 +6265,33 @@ function renderComparison(model) {
   let overlay = ov;
   let overlayMetric = OVERLAY_METRICS[0];
   const tabButtons = [];
-  for (const m of OVERLAY_METRICS) {
+  // The metric tabs control one panel, the chart; only the selected tab is
+  // in the Tab order, and the arrow keys move between the tabs.
+  const selectTab = b => {
+    for (const t of tabButtons) {
+      t.setAttribute("aria-selected", String(t === b));
+      t.tabIndex = t === b ? 0 : -1;
+    }
+    ovBox.setAttribute("aria-labelledby", b.id);
+  };
+  OVERLAY_METRICS.forEach((m, i) => {
     const b = el("button", "tab", m.label);
     b.type = "button";
+    b.id = "hpc-overlay-tab-" + i;
     b.setAttribute("role", "tab");
-    b.setAttribute("aria-selected", String(m === overlayMetric));
+    b.setAttribute("aria-controls", ovBox.id);
     b.addEventListener("click", () => {
       overlayMetric = m;
-      tabButtons.forEach(t => t.setAttribute("aria-selected", String(t === b)));
-      rebuildOverlay();
+      selectTab(b);
+      overlayChanged();
     });
     tabButtons.push(b);
     tabs.appendChild(b);
-  }
+  });
+  selectTab(tabButtons[0]);
   anchorSel.addEventListener("change", () => {
     anchor = anchorSel.value;
-    rebuildOverlay();
+    overlayChanged();
   });
 
   let ovChartEntry = null;
@@ -5309,10 +6300,15 @@ function renderComparison(model) {
     overlay = (defaultAnchor && isDefaultSelection()) ? ov : alignOverlay(model, anchor, selection);
     ovMark.classList.toggle("off", defaultAnchor);
     ovMeta.textContent = "";
-    ovMeta.appendChild(el("span", "overlay-note", "Each run is resampled every " + fmtSecs(overlay.resample_interval_seconds) + " from t = 0 at " + anchorPhrase(anchor) + "; a gap in a line is time without telemetry."));
+    ovMeta.appendChild(el("span", "overlay-note", "Each run is resampled every " + fmtSecs(overlay.resample_interval_seconds) + " from t = 0 at " + anchorPhrase(anchor) + " and ends where it ended; a gap in a line is time without telemetry."
+      + (levels.length ? " A level mean is drawn only where every counted run of the level has a sample, so it ends with the shortest run." : "")));
     const missingAnchor = overlay.missing_anchor_job_ids || [];
     if (missingAnchor.length) {
-      ovMeta.appendChild(el("span", "overlay-note", "Omitted (missing " + anchorPhrase(anchor) + "): " + missingAnchor.join(", ") + "."));
+      const why = missingAnchor.map(id => {
+        const r = (model.runs || []).find(x => x.job_id === id);
+        return id + " (" + (r ? anchorMissingReason(r, anchor) : "no " + anchorPhrase(anchor)) + ")";
+      });
+      ovMeta.appendChild(el("span", "overlay-note", "Not drawn at this alignment, and not in a level mean: " + joinAnd(why) + "."));
     }
     for (const n of (overlay.overlap_notes || [])) ovMeta.appendChild(el("span", "overlay-note", n));
     if (ovChartEntry) {
@@ -5364,7 +6360,9 @@ function renderComparison(model) {
       const values = g[key] || [];
       yMax = maxOf(values, yMax);
       const idx = g.series_index % 6;
-      const n = runs.filter((r, runIdx) => selection[runIdx] && r.factor_value === g.factor_level).length;
+      // A run without the chosen anchor is not drawn and not in the mean.
+      const n = runs.filter((r, runIdx) => selection[runIdx] && r.factor_value === g.factor_level
+        && missingAnchor.indexOf(r.job_id) < 0).length;
       series.push({
         label: levelLabel(g.factor_level) + " mean",
         stroke: () => css("--series-" + idx) || "#0072B2",
@@ -5406,6 +6404,13 @@ function renderComparison(model) {
     ovChartEntry = { chart, host: ovCard, height: 240 };
     activeCharts.push(ovChartEntry);
   }
+  // The alignment and the metric shown change what the figure and the
+  // commands must say about them.
+  function overlayChanged() {
+    rebuildOverlay();
+    rebuildRecreate();
+    updateFigureScope();
+  }
 
   // What differs between the runs: settings first; outcomes, and what is
   // identical or within measurement tolerance, one step away.
@@ -5439,7 +6444,8 @@ function renderComparison(model) {
     if (row.role === "uncontrolled_confounder") return { text: ROLE_READING[row.role], glyph: "▲" };
     return { text: ROLE_READING[row.role] || row.role.replace(/_/g, " ") };
   }
-  function matrixHead(tbl, flat) {
+  function matrixHead(tbl, flat, cols) {
+    const shown = cols || columns;
     const thead = el("thead");
     const top = el("tr");
     const setting = el("th", null, "Setting");
@@ -5460,7 +6466,7 @@ function renderComparison(model) {
         top.appendChild(th);
       }
     }
-    columns.forEach((idx, at) => {
+    shown.forEach((idx, at) => {
       const th = el("th", "run-col" + (grouped && groupStarts.has(at) ? " lvl-start" : ""), runs[idx].job_id);
       th.scope = "col";
       if (!selection[idx]) th.appendChild(el("span", "cell-sub", "○ not counted"));
@@ -5470,7 +6476,8 @@ function renderComparison(model) {
     if (grouped) thead.appendChild(jobRow);
     tbl.appendChild(thead);
   }
-  function matrixRow(row, flat) {
+  function matrixRow(row, flat, cols) {
+    const shown = cols || columns;
     const confounder = row.role === "uncontrolled_confounder" && row.differs_among_included;
     const tr = el("tr", confounder ? "row-confounder" : (row.role === "primary_factor" ? "row-factor" : ""));
     const tdSetting = el("td", "set-cell");
@@ -5496,7 +6503,7 @@ function renderComparison(model) {
     }
     tdRole.appendChild(document.createTextNode(reading.text));
     tr.appendChild(tdRole);
-    columns.forEach((idx, at) => {
+    shown.forEach((idx, at) => {
       const v = row.values[idx];
       const cls = "mono" + (!flat && columnGroups.length && groupStarts.has(at) ? " lvl-start" : "");
       const td = (v != null && String(v).indexOf("/") >= 0) ? el("td", cls) : el("td", cls, v == null ? ND : v);
@@ -5569,38 +6576,128 @@ function renderComparison(model) {
     if (leftOutOnly.length) restParts.push(leftOutOnly.length + (leftOutOnly.length === 1 ? " differs" : " differ") + " only in runs not counted");
     group("rest", restParts.join(" · "), tolerated.concat(leftOutOnly, identical));
     tbl.appendChild(tbody);
-    mxBody.appendChild(tbl);
+    // The setting names and the job header stay in view while the matrix
+    // scrolls.
+    const scroller = el("div", "matrix-scroll");
+    scroller.tabIndex = 0;
+    scroller.setAttribute("role", "region");
+    scroller.setAttribute("aria-label", "Differences between the runs, scrollable");
+    scroller.appendChild(tbl);
+    mxBody.appendChild(scroller);
   }
 
-  // Reproduce: the commands that write this report again.
+  // Reproduce: the commands that write this report again, the command for
+  // the runs counted now, and the analysis shown as a file.
   const command = String(payload.cli_command || "");
+  const cuts = [" --html ", " --svg "].map(flag => command.indexOf(flag)).filter(at => at >= 0);
+  const commandBase = cuts.length ? command.slice(0, Math.min.apply(null, cuts)) : command;
+  // A command that copies itself when clicked; it is written out in full,
+  // job IDs included, and wraps.
+  function commandButton(label, text) {
+    const b = el("button", "qcmd");
+    b.type = "button";
+    b.setAttribute("aria-label", "Copy command: " + label);
+    const h = el("span", "qcmd-head");
+    h.appendChild(el("span", null, label));
+    const copyLbl = el("span", "qcmd-copy", "Copy");
+    h.appendChild(copyLbl);
+    b.appendChild(h);
+    b.appendChild(el("code", null, text));
+    b.addEventListener("click", () => copyText(text, copyLbl));
+    return b;
+  }
+  // What the page shows, as one file: the runs counted, the reference, the
+  // contrasts, summaries and verdict, and the values they were computed from.
+  function analysisDocument() {
+    const pair = shownPair();
+    const counted = [], notCounted = [];
+    runs.forEach((r, idx) => (selection[idx] ? counted : notCounted).push(r.job_id));
+    return {
+      tool: "hpc-compose",
+      tool_version: model.tool_version || null,
+      computed_by: isDefaultSelection() && pair.isDefault ? "hpc-compose, checked by the report page" : "the report page, from the per-run values hpc-compose recorded",
+      source_archive_sha256: model.dataset_sha256 || null,
+      factor: model.selected_factor || null,
+      selection: { default_set: isDefaultSelection(), counted_job_ids: counted, not_counted_job_ids: notCounted },
+      reference_level: pair.reference,
+      shown_level: pair.treatment,
+      overlay: { anchor: anchor, metric: overlayMetric.key },
+      verdict: shownVerdict(),
+      contrasts: analysis.contrasts || [],
+      aggregates: analysis.aggregates || [],
+      confounders: analysis.confounders || [],
+      runs: runs.map((r, idx) => ({
+        job_id: r.job_id,
+        factor_value: r.factor_value == null ? null : r.factor_value,
+        counted: selection[idx],
+        wall_seconds: r.wall_seconds == null ? null : r.wall_seconds,
+        gpu_energy_wh: r.gpu_energy_wh == null ? null : r.gpu_energy_wh,
+        gpu_energy_evidence: r.gpu_energy_evidence || null,
+        gpu_util_mean_pct: r.gpu_util_mean_pct == null ? null : r.gpu_util_mean_pct,
+        idle_gpu_seconds: r.idle_gpu_seconds == null ? null : r.idle_gpu_seconds,
+        time_to_ready_s: r.time_to_ready_s == null ? null : r.time_to_ready_s,
+        coverage_ratio: r.coverage_ratio == null ? null : r.coverage_ratio
+      }))
+    };
+  }
+  let recreateHost = null;
+  function rebuildRecreate() {
+    if (!recreateHost) return;
+    recreateHost.textContent = "";
+    const pair = shownPair();
+    const viewChanged = anchor !== ov.anchor_label || overlayMetric !== OVERLAY_METRICS[0] || !pair.isDefault;
+    if (isDefaultSelection() && !viewChanged) return;
+    recreateHost.appendChild(el("h3", "section-title", "Recreate what this page shows"));
+    const counted = runs.filter((_, idx) => selection[idx]);
+    const notes = [];
+    if (counted.length < 2) {
+      notes.push("Count at least two runs to compare them.");
+    } else if (!isDefaultSelection()) {
+      const cmd = withJobs(commandBase, counted.map(r => r.job_id));
+      if (cmd) {
+        const list = el("div", "cmd-list");
+        list.appendChild(commandButton("Report of the " + counted.length + " runs counted now", cmd + " --html selection.html"));
+        recreateHost.appendChild(list);
+      }
+      else notes.push("Runs counted now: " + counted.map(r => r.job_id).join(", ") + ".");
+      const forced = counted.filter(r => !r.included_by_default);
+      if (forced.length) {
+        notes.push("hpc-compose leaves " + joinAnd(forced.map(r => r.job_id)) + " out by its own rule ("
+          + joinAnd(forced.map(r => (r.exclusion_reasons || []).join("; ") || "left out by default"))
+          + ") and has no option to count " + (forced.length === 1 ? "it" : "them") + "; tick " + (forced.length === 1 ? "it" : "them") + " again on the new page.");
+      }
+    }
+    if (!pair.isDefault) notes.push("The command's verdict compares the first level after the reference; choose " + levelLabel(pair.treatment) + " on its page.");
+    if (anchor !== ov.anchor_label || overlayMetric !== OVERLAY_METRICS[0]) {
+      const steps = [];
+      if (anchor !== ov.anchor_label) steps.push("set t = 0 at " + anchorPhrase(anchor));
+      if (overlayMetric !== OVERLAY_METRICS[0]) steps.push("choose " + overlayMetric.label);
+      notes.push("hpc-compose has no option for the telemetry view: its figure keeps the default alignment and GPU %, so on its page " + joinAnd(steps) + ".");
+    }
+    for (const n of notes) recreateHost.appendChild(el("p", "quick-note", n));
+  }
   if (command) {
     const cmdCard = el("section", "card");
     cmdCard.setAttribute("aria-label", "Reproduce");
     const cmdHead = el("div", "card-head");
     cmdHead.appendChild(el("h2", null, "Reproduce"));
     cmdCard.appendChild(cmdHead);
-    const cuts = [" --html ", " --svg "].map(flag => command.indexOf(flag)).filter(at => at >= 0);
-    const base = cuts.length ? command.slice(0, Math.min.apply(null, cuts)) : command;
     const quick = cuts.length
-      ? [["This report", base + " --html comparison.html"], ["Paper figure", base + " --svg comparison.svg"], ["The comparison as JSON", base + " --format json"]]
+      ? [["This report (default set)", commandBase + " --html comparison.html"], ["Paper figure (default set, two columns)", commandBase + " --svg comparison.svg"],
+        ["Run matrix as JSON: runs, differing fields and phases, without the analysis", commandBase + " --format json"]]
       : [["This report", command]];
-    // Each command is written out in full, job IDs included, and wraps.
     const quickBar = el("div", "cmd-list");
-    for (const pair of quick) {
-      const b = el("button", "qcmd");
-      b.type = "button";
-      b.setAttribute("aria-label", "Copy command: " + pair[0]);
-      const h = el("span", "qcmd-head");
-      h.appendChild(el("span", null, pair[0]));
-      const copyLbl = el("span", "qcmd-copy", "Copy");
-      h.appendChild(copyLbl);
-      b.appendChild(h);
-      b.appendChild(el("code", null, pair[1]));
-      b.addEventListener("click", () => copyText(pair[1], copyLbl));
-      quickBar.appendChild(b);
-    }
+    for (const pair of quick) quickBar.appendChild(commandButton(pair[0], pair[1]));
     cmdCard.appendChild(quickBar);
+    recreateHost = el("div", "recreate");
+    cmdCard.appendChild(recreateHost);
+    const download = el("button", "btn btn-sm", "Download the analysis shown (JSON)");
+    download.type = "button";
+    download.title = "The runs counted, the reference, every contrast, summary and the verdict as this page shows them, with the per-run values they come from.";
+    download.addEventListener("click", () => saveFile(JSON.stringify(analysisDocument(), null, 2) + "\n", "application/json;charset=utf-8", "hpc-compose-comparison-analysis.json"));
+    const downloadRow = el("div", "cmd-actions");
+    downloadRow.appendChild(download);
+    cmdCard.appendChild(downloadRow);
     // An archive reached by an absolute directory is named by a placeholder
     // in every command of the report; say so where the commands are copied.
     if (model.live !== true && model.archive_label === ARCHIVE_ROOT_PLACEHOLDER) {
@@ -5633,17 +6730,23 @@ function renderComparison(model) {
   function rebuildTableView() {
     tHost.textContent = "";
     tHost.appendChild(el("h2", null, "Comparison as tables"));
-    tHost.appendChild(el("p", "empty-note", (isDefaultSelection() ? "Default set: " : "Exploratory selection: ") + countedNow() + " of " + total + " runs counted."));
+    const countedIds = runs.filter((_, idx) => selection[idx]).map(r => r.job_id);
+    const leftOut = runs.filter((_, idx) => !selection[idx]).map(r => r.job_id);
+    const pair = shownPair();
+    tHost.appendChild(el("p", "table-scope", (isDefaultSelection() ? "Default set: " : "Exploratory selection, computed by the report page: ")
+      + countedNow() + " of " + total + " runs counted (" + (countedIds.join(", ") || "none") + ")"
+      + (leftOut.length ? "; not counted: " + leftOut.join(", ") : "")
+      + (pair.reference != null ? ". Reference: " + levelLabel(pair.reference) : "") + "."));
     const num = v => [rawNumber(v), "num"];
     tHost.appendChild(el("h3", "section-title", "Runs"));
     tHost.appendChild(plainTable(
       ["Job", factorName, "Counted", "State", "Telemetry uptime (%)", "Wall time (s)", "GPU energy (Wh)", "GPU utilization (%)", "Idle GPU time (GPU-s)", "Time to ready (s)", "Peak VRAM (GiB)", "Note"],
       runs.map((r, idx) => [
         [r.job_id, "mono"], [r.factor_value == null ? ND : r.factor_value, "mono"], [selection[idx] ? "yes" : "no"], [r.scheduler_state || ND, "mono"],
-        [r.coverage_ratio == null ? ND : fixedText(r.coverage_ratio * 100, 1), "num"], num(r.wall_seconds),
+        [r.coverage_ratio == null ? ND : fixedText(formatUptimePctFloor(r.coverage_ratio * 100, 0), 1), "num"], num(r.wall_seconds),
         [(r.gpu_energy_wh != null && r.gpu_energy_evidence === "lower_bound" ? GE + " " : "") + rawNumber(r.gpu_energy_wh), "num"], num(r.gpu_util_mean_pct),
         [(r.idle_gpu_seconds != null && r.idle_gpu_evidence === "lower_bound" ? GE + " " : "") + rawNumber(r.idle_gpu_seconds), "num"], num(r.time_to_ready_s), num(r.peak_vram_gib),
-        [runNote(r, idx)]
+        [runNote(r, idx), "note"]
       ])));
     const contrasts = analysis.contrasts || [];
     if (contrasts.length) {
@@ -5657,12 +6760,13 @@ function renderComparison(model) {
           const hasPerLevel = c.base_lower_bound || c.treat_lower_bound;
           const baseBound = (hasPerLevel ? c.base_lower_bound : c.lower_bound) ? GE + " " : "";
           const treatBound = (hasPerLevel ? c.treat_lower_bound : c.lower_bound) ? GE + " " : "";
+          const observed = c.lower_bound ? "observed " : "";
           return [
-            [c.label + " (" + c.unit + ")"], [levelLabel(c.treatment_level) + " vs " + levelLabel(c.baseline_level), "mono"], [c.n_treat + " vs " + c.n_base, "num"],
+            [c.label + (c.lower_bound ? " (" + c.unit + ", observed only: lower bounds)" : " (" + c.unit + ")")], [levelLabel(c.treatment_level) + " vs " + levelLabel(c.baseline_level), "mono"], [c.n_treat + " vs " + c.n_base, "num"],
             [treatBound + fixedText(c.mean_treat, 2) + " vs " + baseBound + fixedText(c.mean_base, 2), "num"],
-            [pp ? signedText(c.mean_treat - c.mean_base, 1) + " pp" : (c.delta_pct == null ? ND : signedText(c.delta_pct, 1) + " %"), "num"],
-            [c.interval_kind === "welch_ci95" && bounds ? "95 % CI " + bounds : (c.interval_kind === "pairwise_range" && bounds ? "range " + bounds : "single pair"), "num"],
-            [c.hedges_g == null ? ND : signedText(c.hedges_g, 2), "num"], [c.confounded ? "yes" : "no"]
+            [observed + (pp ? signedText(c.mean_treat - c.mean_base, 1) + " pp" : (c.delta_pct == null ? ND : signedText(c.delta_pct, 1) + " %")), "num"],
+            [observed + (c.interval_kind === "welch_ci95" && bounds ? "95 % CI " + bounds : (c.interval_kind === "pairwise_range" && bounds ? "range " + bounds : "single pair")), "num"],
+            [c.hedges_g != null ? signedText(c.hedges_g, 2) : (c.n_base >= 2 && c.n_treat >= 2 ? "undefined (no spread)" : ND), "num"], [c.confounded ? "yes" : "no"]
           ];
         })));
     }
@@ -5680,12 +6784,104 @@ function renderComparison(model) {
         ];
       })));
     tHost.appendChild(el("h3", "section-title", "Every recorded field"));
-    const all = el("table", "matrix");
-    matrixHead(all, true);
-    const allBody = el("tbody");
-    for (const row of (analysis.factor_rows || [])) allBody.appendChild(matrixRow(row, true));
-    all.appendChild(allBody);
-    tHost.appendChild(all);
+    // On screen one table scrolls; on paper the jobs are split into tables
+    // of a few columns each, every one with the setting names, so no column
+    // runs off the page.
+    const fieldTable = (cls, cols) => {
+      const tbl = el("table", "matrix " + cls);
+      matrixHead(tbl, true, cols);
+      const body = el("tbody");
+      for (const row of (analysis.factor_rows || [])) body.appendChild(matrixRow(row, true, cols));
+      tbl.appendChild(body);
+      return tbl;
+    };
+    tHost.appendChild(fieldTable("screen-chunk", columns));
+    const PRINT_JOBS = 5;
+    const chunks = Math.ceil(columns.length / PRINT_JOBS);
+    for (let k = 0; k < chunks; k++) {
+      const cols = columns.slice(k * PRINT_JOBS, (k + 1) * PRINT_JOBS);
+      if (chunks > 1) {
+        tHost.appendChild(el("p", "print-chunk-title", "Jobs " + runs[cols[0]].job_id + (cols.length > 1 ? " to " + runs[cols[cols.length - 1]].job_id : "") + " (" + (k + 1) + " of " + chunks + ")"));
+      }
+      tHost.appendChild(fieldTable("print-chunk", cols));
+    }
+  }
+
+  // The paper figure: the deterministic figure of the default set that print,
+  // Print Preview and Export use, two columns or one column wide. It does not
+  // follow the selection, the alignment, the metric or the level pair chosen
+  // here, and says so wherever it is offered.
+  const printFigure = document.getElementById("hpc-print-figure");
+  const paperCaption = printFigure ? printFigure.querySelector(".paper-caption") : null;
+  const figureSize = svgText => {
+    const units = /viewBox="0 0 ([0-9.]+) /.exec(svgText || "");
+    const mm = /width="([0-9.]+)mm"/.exec(svgText || "");
+    return { units: units ? Number(units[1]) : 720, mm: mm ? Number(mm[1]) : 178 };
+  };
+  const FIGURES = [
+    { id: "full", label: "Two columns", svg: payload.paper_svg || "" },
+    { id: "column", label: "One column", svg: payload.paper_svg_column || "" }
+  ].filter(f => f.svg).map(f => Object.assign(f, figureSize(f.svg)));
+  let figure = FIGURES[0];
+  // Points at which `units` of figure text print at the figure's own width.
+  const printedPt = units => fixedText(units * figure.mm / figure.units * 72 / 25.4, 1);
+  let scopeNote = null;
+  if (printFigure) {
+    scopeNote = el("p", "scope-print-note");
+    printFigure.querySelector(".paper-mat").appendChild(scopeNote);
+  }
+  exportFigure = () => ({
+    svg: figure.svg,
+    name: "hpc-compose-comparison-default-" + countedDefault + "-runs-" + figure.mm + "mm.svg"
+  });
+  function updateFigureScope() {
+    if (!printFigure) return;
+    const pair = shownPair();
+    const changes = [];
+    if (!isDefaultSelection()) changes.push("counts " + countedNow() + " of " + total + " runs");
+    if (!pair.isDefault) changes.push("compares " + levelLabel(pair.treatment) + " with the reference");
+    if (anchor !== ov.anchor_label) changes.push("aligns traces at " + anchorPhrase(anchor));
+    if (overlayMetric !== OVERLAY_METRICS[0]) changes.push("shows " + overlayMetric.label + " over time");
+    printFigure.classList.toggle("scope-mismatch", !isDefaultSelection());
+    printFigure.classList.toggle("fig-one-column", figure.id === "column");
+    const exportButton = document.getElementById("hpc-export-svg");
+    if (exportButton) {
+      exportButton.textContent = "Export default figure · " + countedDefault + " runs";
+      exportButton.title = "Saves the paper figure of the default set (" + countedDefault + " of " + total + " runs counted, traces at "
+        + anchorPhrase(ov.anchor_label) + ", GPU %), " + figure.mm + " mm wide. It does not follow a selection, alignment, metric or level pair chosen on this page.";
+    }
+    if (paperCaption) {
+      paperCaption.textContent = "";
+      const pick = el("div", "fig-pick");
+      pick.setAttribute("role", "group");
+      pick.setAttribute("aria-label", "Figure width");
+      for (const f of FIGURES) {
+        const b = el("button", "btn btn-sm", f.label + " · " + f.mm + " mm");
+        b.type = "button";
+        b.setAttribute("aria-pressed", String(f === figure));
+        b.addEventListener("click", e => {
+          figure = f;
+          updateFigureScope();
+          // The chooser was rebuilt: focus stays on the chosen width.
+          focusFromAction(paperCaption.querySelector('[aria-pressed="true"]'), e);
+        });
+        pick.appendChild(b);
+      }
+      paperCaption.appendChild(pick);
+      paperCaption.appendChild(el("p", "fig-line", "Paper figure of the default set: " + countedDefault + " of " + total + " runs counted"
+        + (pair.reference != null && defaultReference != null ? ", reference " + levelLabel(defaultReference) : "")
+        + (figure.id === "column" ? "; the one-column figure leaves out the telemetry over time" : ", traces aligned at " + anchorPhrase(ov.anchor_label) + ", GPU %")
+        + ". Print and Export use this figure."));
+      paperCaption.appendChild(el("p", "fig-line", "Placed " + figure.mm + " mm wide, its axis labels print at " + printedPt(11) + " pt, the smallest text at "
+        + printedPt(10) + " pt and the title at " + printedPt(14) + " pt."));
+      if (changes.length) {
+        paperCaption.appendChild(el("p", "fig-line fig-warn", "▲ This page now " + joinAnd(changes) + "; the figure does not. Reproduce lists the command for the runs counted now."));
+      }
+    }
+    if (scopeNote) {
+      scopeNote.textContent = "Figure left out of this printout: it shows the default set of " + countedDefault + " counted runs, while the tables above count "
+        + countedNow() + " (" + runs.filter((_, idx) => selection[idx]).map(r => r.job_id).join(", ") + "). Reset to the default set to print both, or export the default figure.";
+    }
   }
 
   // Everything that depends on the counted runs.
@@ -5693,12 +6889,27 @@ function renderComparison(model) {
     analysis = isDefaultSelection() ? defaultAnalysis : analyzeComparison(model, selection);
     renderVerdict();
     renderSelectionBar();
+    renderPairBar();
     renderTiles();
+    rebuildLevels();
     rebuildDots();
     renderRunNotes();
     rebuildOverlay();
     rebuildMatrix();
     rebuildTableView();
+    rebuildRecreate();
+    updateFigureScope();
+  }
+  // Everything that depends on the level pair shown.
+  function refreshPair() {
+    renderVerdict();
+    renderPairBar();
+    renderTiles();
+    rebuildLevels();
+    rebuildDots();
+    rebuildTableView();
+    rebuildRecreate();
+    updateFigureScope();
   }
   refresh();
 }
@@ -5796,10 +7007,14 @@ mod tests {
             "{csp}"
         );
         let styles = style_block_texts(html);
+        let figures = html
+            .matches(r#"<svg xmlns="http://www.w3.org/2000/svg" width="#)
+            .count();
+        assert!(figures >= 1, "no embedded figure");
         assert_eq!(
             styles.len(),
-            2,
-            "page stylesheet plus the embedded figure's stylesheet"
+            1 + figures,
+            "page stylesheet plus one stylesheet per embedded figure"
         );
         for text in styles {
             let digest = format!("'sha256-{}'", sha256_base64(text.as_bytes()));
@@ -5845,11 +7060,42 @@ mod tests {
         );
         assert!(html.contains(r#"<h1 id="hpc-title">fixture-bench</h1>"#));
         assert!(html.contains(r#"<span class="job-tag">2 runs compared by TP_SIZE</span>"#));
+        // Print carries the two-column figure and the one-column figure at
+        // their printed widths; the page shows the one chosen.
+        assert!(html.contains(
+            r#"<div class="paper-fig paper-fig-full"><svg xmlns="http://www.w3.org/2000/svg" width="178mm""#
+        ));
+        assert!(html.contains(
+            r#"<div class="paper-fig paper-fig-column"><svg xmlns="http://www.w3.org/2000/svg" width="85mm""#
+        ));
         assert_eq!(
             html,
             comparison_page(archive.path()),
             "output must be byte-for-byte stable"
         );
+    }
+
+    #[test]
+    fn toolbar_groups_print_and_export_in_one_menu_and_comparison_controls_reach_by_keyboard() {
+        let archive = comparison_archive();
+        let html = comparison_page(archive.path());
+        // Table View stays a button of its own; print and export share one
+        // named menu, so the toolbar fits a phone's width.
+        let menu_start = html
+            .find(r#"<details id="hpc-output-menu" class="out-menu">"#)
+            .expect("print and export menu");
+        let menu = &html[menu_start..menu_start + html[menu_start..].find("</details>").unwrap()];
+        assert!(menu.contains(r#"<summary class="btn">Print &amp; export</summary>"#));
+        for id in ["hpc-toggle-preview", "hpc-print", "hpc-export-svg"] {
+            assert!(menu.contains(&format!(r#"id="{id}""#)), "{id} in the menu");
+        }
+        assert!(!menu.contains("hpc-toggle-table"));
+        // The whole cell and the job ID toggle a run; the metric tabs keep
+        // only the selected tab in the Tab order and control the chart.
+        assert!(APP_JS.contains("const hit = el(\"label\", \"run-hit\");"));
+        assert!(APP_JS.contains("jobLabel.htmlFor = cb.id;"));
+        assert!(APP_JS.contains("t.tabIndex = t === b ? 0 : -1;"));
+        assert!(APP_JS.contains("b.setAttribute(\"aria-controls\", ovBox.id);"));
     }
 
     #[test]
@@ -5896,7 +7142,9 @@ mod tests {
         assert!(!APP_JS.contains("Sawtooth") && !REPORT_CSS.contains(".diag-tag"));
         assert!(APP_JS.contains("el(\"span\", \"diag-title\", f.title)"));
         // Table view: idle time is GPU-seconds, a queued job has no uptime.
-        assert!(APP_JS.contains("\"Declared Idle (GPU-s)\", \"Undeclared Idle (GPU-s)\""));
+        assert!(APP_JS.contains(
+            "\"Declared Idle (GPU-s\" + totalsScope + \")\", \"Undeclared Idle (GPU-s\" + totalsScope + \")\""
+        ));
         assert!(!APP_JS.contains("Idle (s)"));
         assert!(APP_JS.contains("const queued = r.kind === \"builtin_queue\";"));
         // `?` is a shortcut, lists itself, and Esc closes the list first.
@@ -5989,5 +7237,96 @@ mod tests {
             "19c8d4c6ad88929a79f4ae49d6f7161566dfd0ba3d15cc495e974f787eb78f1f"
         );
         assert!(!UPLOT_CSS.is_empty());
+    }
+
+    #[test]
+    fn comparison_page_has_unique_dom_ids_and_deduplicated_csp_style_hashes() {
+        let archive = comparison_archive();
+        let html = comparison_page(archive.path());
+        // Single-run SVG defs must not be emitted into comparison figures, and
+        // every DOM/SVG `id="..."` before the script payloads must be unique.
+        for single_run_def in [
+            "id=\"hpc-hatch-unobserved\"",
+            "id=\"hpc-grad-gpu\"",
+            "id=\"hpc-grad-pwr\"",
+        ] {
+            assert!(
+                !html.contains(single_run_def),
+                "comparison HTML must not carry single-run def {single_run_def}"
+            );
+        }
+        let markup = html
+            .split(r#"<script id="hpc-report-data""#)
+            .next()
+            .expect("script payload start");
+        let mut seen = std::collections::BTreeSet::new();
+        for piece in markup.split(" id=\"").skip(1) {
+            let id = piece.split('"').next().expect("closing quote");
+            assert!(
+                seen.insert(id),
+                "duplicate DOM/SVG id `{id}` in comparison HTML"
+            );
+        }
+        // The two embedded comparison SVGs share an identical `<style>` block;
+        // `style-src` must deduplicate identical hashes in deterministic order.
+        let csp = content_security_policy_of(&html);
+        let style_src = csp
+            .split("style-src ")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .expect("style-src directive");
+        let hashes: Vec<&str> = style_src.split_whitespace().collect();
+        let unique: std::collections::BTreeSet<&str> = hashes.iter().copied().collect();
+        assert_eq!(
+            hashes.len(),
+            unique.len(),
+            "duplicate style-src hashes in CSP: {style_src}"
+        );
+        assert_eq!(
+            hashes.len(),
+            2,
+            "expected page style hash + one deduplicated SVG style hash: {style_src}"
+        );
+
+        // Single-run HTML still includes all single-run defs inside its SVG.
+        let single_archive = single_run_archive();
+        let single_html = single_run_page(single_archive.path());
+        for def in [
+            "id=\"hpc-hatch-unobserved\"",
+            "id=\"hpc-grad-gpu\"",
+            "id=\"hpc-grad-pwr\"",
+            "id=\"hpc-hatch-partial\"",
+            "id=\"hpc-grad-vram\"",
+        ] {
+            assert!(
+                single_html.contains(def),
+                "single-run HTML missing def {def}"
+            );
+        }
+    }
+
+    #[test]
+    fn report_script_fixes_cpu_brush_integrator_annotations_and_with_jobs_quoting() {
+        // REPORT-02: safe maxOf, bucket overlap, and honest prebucketed label.
+        assert!(!APP_JS.contains("Math.max.apply(null, cpuIn)"));
+        assert!(APP_JS.contains("maxOf(cpuIn, -Infinity)"));
+        assert!(APP_JS.contains("bucketStart < to && bucketEnd >= from"));
+        assert!(APP_JS.contains("CPU mean · bucket peak (buckets)"));
+        // REPORT-06: verifySingleRun cross-checks allocation_evidence, and
+        // integrateRun matches Rust's scope/empty/tail rules.
+        assert!(APP_JS.contains("summary.allocation_evidence !== js.allocation_evidence"));
+        assert!(
+            APP_JS.contains(
+                "e.expected > 1 && (e.scope === \"unknown\" || e.scope === \"batch_node\")"
+            )
+        );
+        assert!(!APP_JS.contains("!win && opt.unobservedTailSeconds != null"));
+        // REPORT-07: structured annotation classification without author regex.
+        assert!(!APP_JS.contains("/mcp|agent|llm|model|bot/i"));
+        assert!(APP_JS.contains("rec.provenance === \"inferred\""));
+        assert!(APP_JS.contains("rec.kind === \"triage\""));
+        assert!(APP_JS.contains("rec.kind === \"draft_spec\""));
+        // REPORT-11: withJobs scans past POSIX single-quote escapes.
+        assert!(APP_JS.contains("cmd.startsWith(\"'\\\\''\", i)"));
     }
 }

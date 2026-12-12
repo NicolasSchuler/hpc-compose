@@ -1,32 +1,37 @@
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::memory::parse_memory_bytes;
 use crate::spec::{
-    ComposeSpec, EffectiveComposeConfig, EffectiveWatchdogConfig, EffectiveWatchdogResourceConfig,
+    EffectiveComposeConfig, EffectiveWatchdogConfig, EffectiveWatchdogResourceConfig,
     WatchdogAction, WatchdogResourceConfig,
 };
 use crate::time_util::parse_rfc3339_utc_unix;
 
 use super::analytics::{estimated_step_memory_bytes, find_tres_value, parse_f64, parse_u64};
-use super::metadata_io::read_json;
+use super::events::JobEvent;
 use super::model::SubmissionRecord;
-use super::phases::{PhaseWatchdogContext, build_phase_watchdog_context_bounded};
-use super::record::{is_regular_file_within_boundary, path_within_boundary};
+use super::observation::JobObservation;
+use super::phases::{
+    PhaseWatchdogContext, build_phase_watchdog_context_bounded,
+    build_phase_watchdog_context_from_events,
+};
+use super::polling::{metrics_latest_tick_window_seconds, read_metrics_tail};
+use super::record::load_recorded_spec;
 use super::runtime_state::ServiceRuntimeStateFile;
 use super::sampler_protocol::{
-    GpuDeviceSampleRow, SamplerMetaFile, SlurmSampleRow, step_from_slurm_sample_row,
+    CpuSampleRow, GpuDeviceSampleRow, RecordedSlurm, RecordedTelemetry, SlurmSampleRow,
+    step_from_slurm_sample_row,
 };
 use super::scheduler::{JobState, QueueDiagnostics, SchedulerStatus, parse_scheduler_timestamp};
 use super::telemetry::{
     CollectorCoverage, CollectorCoverageSummary, CollectorStatus, CoverageEvent, StepStats,
     collector_coverage_summaries, coverage_complete_since, effective_collector_coverage,
-    expected_nodes_for_record_with_mode, load_coverage_events_bounded,
-    metrics_dir_for_record_bounded, reconcile_coverage_with_events,
+    expected_nodes_for_record_with_mode, metrics_dir_for_record_bounded,
 };
 
 /// Status of the advisory idle-resource watchdog.
@@ -209,18 +214,6 @@ pub(super) fn resolve_watchdog_started_at(
         })
 }
 
-/// Builds an advisory idle-resource watchdog snapshot for a tracked job.
-#[allow(dead_code)]
-pub(crate) fn build_watchdog_snapshot(
-    spec_path: &Path,
-    record: &SubmissionRecord,
-    scheduler: &SchedulerStatus,
-    started_at: Option<u64>,
-    now: u64,
-) -> WatchdogBuildOutcome {
-    build_watchdog_snapshot_bounded(spec_path, record, scheduler, started_at, now, None, false)
-}
-
 /// Builds an advisory idle-resource watchdog snapshot for a tracked job,
 /// bounded by an optional canonical archive root and honoring `archive_mode`
 /// (skipping external `ComposeSpec::load(spec_path)`).
@@ -233,6 +226,98 @@ pub(crate) fn build_watchdog_snapshot_bounded(
     archive_boundary: Option<&Path>,
     archive_mode: bool,
 ) -> WatchdogBuildOutcome {
+    build_watchdog(
+        spec_path,
+        record,
+        scheduler,
+        started_at,
+        WatchdogInputs {
+            now,
+            archive_boundary,
+            archive_mode,
+            events: None,
+            history: HistorySource::Files,
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum HistorySource<'a> {
+    Files,
+    Recorded(&'a RecordedTelemetry),
+    Fleet(&'a RecordedTelemetry),
+}
+
+struct WatchdogInputs<'a> {
+    now: u64,
+    archive_boundary: Option<&'a Path>,
+    archive_mode: bool,
+    events: Option<&'a [JobEvent]>,
+    history: HistorySource<'a>,
+}
+
+pub(super) fn build_observed_watchdog(
+    spec_path: &Path,
+    record: &SubmissionRecord,
+    scheduler: &SchedulerStatus,
+    started_at: Option<u64>,
+    observation: &JobObservation,
+    history: HistorySource<'_>,
+) -> WatchdogBuildOutcome {
+    build_watchdog(
+        spec_path,
+        record,
+        scheduler,
+        started_at,
+        WatchdogInputs {
+            now: observation.observed_at,
+            archive_boundary: observation.boundary.as_deref(),
+            archive_mode: observation.archive_mode,
+            events: Some(observation.event_rows()),
+            history,
+        },
+    )
+}
+
+/// Request enough history for either active policy while staying within
+/// the fleet reader's hard per-file cap.
+pub(super) fn polling_window_seconds(
+    record: &SubmissionRecord,
+    observation: &JobObservation,
+) -> u64 {
+    let path = &record.compose_file;
+    let Some(config) =
+        watchdog_config_for_record(path, record, false, &mut Vec::new()).filter(|c| c.enabled)
+    else {
+        return 0;
+    };
+    let phases = build_phase_watchdog_context_from_events(
+        path,
+        record,
+        observation.observed_at,
+        false,
+        observation.event_rows(),
+    );
+    let active = phases.active_watchdog_override.as_ref();
+    let gpu = merge_phase_watchdog_override(&config.gpu, active.and_then(|o| o.gpu.as_ref()));
+    let cpu = merge_phase_watchdog_override(&config.cpu, active.and_then(|o| o.cpu.as_ref()));
+    gpu.window_seconds.max(cpu.window_seconds)
+}
+
+fn build_watchdog(
+    spec_path: &Path,
+    record: &SubmissionRecord,
+    scheduler: &SchedulerStatus,
+    started_at: Option<u64>,
+    input: WatchdogInputs<'_>,
+) -> WatchdogBuildOutcome {
+    let WatchdogInputs {
+        now,
+        archive_boundary,
+        archive_mode,
+        events,
+        history,
+    } = input;
     let mut notes = Vec::new();
     let Some(config) = watchdog_config_for_record(spec_path, record, archive_mode, &mut notes)
     else {
@@ -249,13 +334,18 @@ pub(crate) fn build_watchdog_snapshot_bounded(
     }
 
     let expected_nodes = expected_nodes_for_record_with_mode(spec_path, record, archive_mode);
-    let phase_ctx = build_phase_watchdog_context_bounded(
-        spec_path,
-        record,
-        now,
-        archive_boundary,
-        archive_mode,
-    );
+    let phase_ctx = match events {
+        Some(events) => {
+            build_phase_watchdog_context_from_events(spec_path, record, now, archive_mode, events)
+        }
+        None => build_phase_watchdog_context_bounded(
+            spec_path,
+            record,
+            now,
+            archive_boundary,
+            archive_mode,
+        ),
+    };
     let snapshot = classify_watchdog_for_record(
         record,
         scheduler,
@@ -265,6 +355,7 @@ pub(crate) fn build_watchdog_snapshot_bounded(
         expected_nodes,
         &phase_ctx,
         archive_boundary,
+        history,
     );
     WatchdogBuildOutcome {
         snapshot: Some(snapshot),
@@ -296,7 +387,7 @@ fn watchdog_config_for_record(
         return None;
     }
 
-    match ComposeSpec::load(spec_path) {
+    match load_recorded_spec(spec_path, record) {
         Ok(spec) => spec.slurm.effective_watchdog_config(),
         Err(err) => {
             notes.push(format!("watchdog config unavailable: {err}"));
@@ -315,6 +406,7 @@ fn classify_watchdog_for_record(
     expected_nodes: u32,
     phase_ctx: &PhaseWatchdogContext,
     archive_boundary: Option<&Path>,
+    source: HistorySource<'_>,
 ) -> WatchdogSnapshot {
     if JobState::parse(&scheduler.state) != JobState::Running {
         return WatchdogSnapshot {
@@ -361,12 +453,6 @@ fn classify_watchdog_for_record(
         };
     }
 
-    let metrics_dir = metrics_dir_for_record_bounded(record, archive_boundary);
-    let coverage_events = load_coverage_events_bounded(record, archive_boundary);
-    let history = load_watchdog_history(&metrics_dir, &coverage_events, archive_boundary);
-    let gpu_coverage = effective_collector_coverage(&history.collectors, "gpu", expected_nodes);
-    let cpu_coverage = effective_collector_coverage(&history.collectors, "cpu", expected_nodes);
-    let telemetry_coverage = collector_coverage_summaries(&history.collectors, expected_nodes);
     let gpu_policy = merge_phase_watchdog_override(
         &config.gpu,
         phase_ctx
@@ -381,6 +467,22 @@ fn classify_watchdog_for_record(
             .as_ref()
             .and_then(|ov| ov.cpu.as_ref()),
     );
+    let metrics_dir = metrics_dir_for_record_bounded(record, archive_boundary);
+    let loaded;
+    let telemetry = match source {
+        HistorySource::Files => {
+            loaded = RecordedTelemetry::load(&metrics_dir, archive_boundary);
+            &loaded
+        }
+        HistorySource::Recorded(data) | HistorySource::Fleet(data) => data,
+    };
+    let coverage_events = &telemetry.coverage_events;
+    let slurm_window =
+        matches!(source, HistorySource::Fleet(_)).then_some(cpu_policy.window_seconds);
+    let history = watchdog_history(&metrics_dir, telemetry, slurm_window);
+    let gpu_coverage = effective_collector_coverage(&history.collectors, "gpu", expected_nodes);
+    let cpu_coverage = effective_collector_coverage(&history.collectors, "cpu", expected_nodes);
+    let telemetry_coverage = collector_coverage_summaries(&history.collectors, expected_nodes);
     let gpu_samples = filter_samples_for_phase(
         &history.gpu_samples,
         phase_ctx.active_main_phase_entered_at,
@@ -419,7 +521,7 @@ fn classify_watchdog_for_record(
             &gpu_coverage,
             expected_nodes,
             coverage_complete_in_evaluation_window(
-                &coverage_events,
+                coverage_events,
                 WatchdogResource::Gpu,
                 &gpu_samples,
                 &gpu_policy,
@@ -456,7 +558,7 @@ fn classify_watchdog_for_record(
             &cpu_coverage,
             expected_nodes,
             coverage_complete_in_evaluation_window(
-                &coverage_events,
+                coverage_events,
                 WatchdogResource::Cpu,
                 &cpu_samples,
                 &cpu_policy,
@@ -530,81 +632,50 @@ fn filter_samples_for_phase(
         .collect()
 }
 
-fn load_watchdog_history(
+fn watchdog_history(
     metrics_dir: &Path,
-    coverage_events: &[CoverageEvent],
-    archive_boundary: Option<&Path>,
+    data: &RecordedTelemetry,
+    slurm_window: Option<u64>,
 ) -> WatchdogHistory {
-    let mut history = WatchdogHistory::default();
-    if !metrics_dir.is_dir() || !path_within_boundary(metrics_dir, archive_boundary) {
-        history.notes.push(format!(
-            "metrics directory not found: {}",
-            metrics_dir.display()
-        ));
-        return history;
+    let interval_seconds = data.meta.as_ref().map(|m| m.interval_seconds);
+    let collectors = data.reconciled_collectors();
+    let mut notes = data.meta_error.iter().cloned().collect::<Vec<_>>();
+    if data.skipped() > 0 {
+        notes.push(format!("skipped {} malformed sampler rows", data.skipped()));
     }
-
-    let meta_path = metrics_dir.join("meta.json");
-    if is_regular_file_within_boundary(&meta_path, archive_boundary) {
-        match read_json::<SamplerMetaFile>(&meta_path) {
-            Ok(mut meta) => {
-                history.interval_seconds = Some(meta.interval_seconds);
-                reconcile_coverage_with_events(&mut meta.collectors, coverage_events);
-                history.collectors = meta.collectors;
-            }
-            Err(err) => history.notes.push(format!(
-                "failed to parse metrics sampler metadata at {}: {err}",
-                meta_path.display()
-            )),
+    let mut cpu_samples = cpu_sample_history(&data.cpu_rows);
+    // Only the fleet poll can defer Slurm memory evidence. Full observations
+    // and watch refreshes already include the rows used to project stats.
+    let deferred = slurm_window.filter(|_| data.slurm.is_none()).map(|window| {
+        let tail = read_metrics_tail(
+            &metrics_dir.join("slurm.jsonl"),
+            window.saturating_add(metrics_latest_tick_window_seconds(interval_seconds)),
+        );
+        RecordedSlurm::from_lines(&tail.lines)
+    });
+    if let Some(slurm) = data.slurm.as_ref().or(deferred.as_ref()) {
+        if slurm.skipped > 0 {
+            notes.push(format!(
+                "skipped {} malformed Slurm memory sampler rows",
+                slurm.skipped
+            ));
         }
+        merge_cpu_memory_samples(
+            &mut cpu_samples,
+            slurm_memory_history(&slurm.rows, &mut notes),
+        );
     }
-
-    match load_gpu_sample_history(metrics_dir, archive_boundary) {
-        Ok(samples) => history.gpu_samples = samples,
-        Err(err) => history
-            .notes
-            .push(format!("failed to parse GPU sampler history: {err}")),
+    WatchdogHistory {
+        interval_seconds,
+        collectors,
+        gpu_samples: gpu_sample_history(&data.gpu_rows),
+        cpu_samples,
+        notes,
     }
-    match load_cpu_sample_history(metrics_dir, archive_boundary) {
-        Ok(samples) => history.cpu_samples = samples,
-        Err(err) => history
-            .notes
-            .push(format!("failed to parse CPU sampler history: {err}")),
-    }
-    match load_slurm_memory_history(&metrics_dir.join("slurm.jsonl"), archive_boundary) {
-        Ok(samples) => merge_cpu_memory_samples(&mut history.cpu_samples, samples),
-        Err(err) => history.notes.push(format!(
-            "failed to parse Slurm memory sampler history: {err}"
-        )),
-    }
-    history
 }
 
-fn load_gpu_sample_history(
-    metrics_dir: &Path,
-    archive_boundary: Option<&Path>,
-) -> Result<BTreeMap<String, ResourceWindowSample>> {
-    let path = metrics_dir.join("gpu.jsonl");
+fn gpu_sample_history(rows: &[GpuDeviceSampleRow]) -> BTreeMap<String, ResourceWindowSample> {
     let mut samples: BTreeMap<String, GpuAccumulator> = BTreeMap::new();
-    if !is_regular_file_within_boundary(&path, archive_boundary) {
-        return Ok(BTreeMap::new());
-    }
-
-    let raw = fs::read_to_string(&path).context(format!("failed to read {}", path.display()))?;
-    let mut rows = Vec::new();
-    for (index, raw_line) in raw.lines().enumerate() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let row = serde_json::from_str::<GpuDeviceSampleRow>(line).context(format!(
-            "failed to parse {} line {}",
-            path.display(),
-            index + 1
-        ))?;
-        rows.push(row);
-    }
-
     let mig_util_parents: std::collections::BTreeSet<(u64, String, String)> = rows
         .iter()
         .filter(|row| row.device_kind.as_deref() == Some("mig"))
@@ -651,7 +722,7 @@ fn load_gpu_sample_history(
         let skip_mem = parent_key
             .as_ref()
             .is_some_and(|key| mig_mem_parents.contains(key));
-        let sample = samples.entry(row.sampled_at).or_default();
+        let sample = samples.entry(row.sampled_at.clone()).or_default();
         if !skip_util && let Some(value) = parse_f64(row.utilization_gpu.as_deref()) {
             sample.compute_values_pct.push(value);
         }
@@ -667,7 +738,7 @@ fn load_gpu_sample_history(
         }
     }
 
-    Ok(samples
+    samples
         .into_iter()
         .map(|(timestamp, sample)| {
             let memory_resident_pct = (sample.saw_memory && sample.memory_total_mib > 0)
@@ -681,49 +752,27 @@ fn load_gpu_sample_history(
                 },
             )
         })
-        .collect())
+        .collect()
 }
 
-#[derive(Debug, Deserialize)]
-struct CpuSampleHistoryRow {
-    sampled_at: String,
-    #[serde(default)]
-    cpu_util_pct: Option<f64>,
-}
-
-fn load_cpu_sample_history(
-    metrics_dir: &Path,
-    archive_boundary: Option<&Path>,
-) -> Result<BTreeMap<String, ResourceWindowSample>> {
-    let path = metrics_dir.join("cpu.jsonl");
+fn cpu_sample_history(rows: &[CpuSampleRow]) -> BTreeMap<String, ResourceWindowSample> {
     let mut samples: BTreeMap<String, CpuAccumulator> = BTreeMap::new();
-    if !is_regular_file_within_boundary(&path, archive_boundary) {
-        return Ok(BTreeMap::new());
-    }
-
-    let raw = fs::read_to_string(&path).context(format!("failed to read {}", path.display()))?;
-    for (index, raw_line) in raw.lines().enumerate() {
-        let line = raw_line.trim();
-        if line.is_empty() {
+    for row in rows {
+        let Some(ts) = row.sampled_at.as_ref() else {
             continue;
-        }
-        let row = serde_json::from_str::<CpuSampleHistoryRow>(line).context(format!(
-            "failed to parse {} line {}",
-            path.display(),
-            index + 1
-        ))?;
+        };
         if let Some(value) = row.cpu_util_pct {
             samples
-                .entry(row.sampled_at)
+                .entry(ts.clone())
                 .or_default()
                 .compute_values_pct
                 .push(value);
         } else {
-            samples.entry(row.sampled_at).or_default();
+            samples.entry(ts.clone()).or_default();
         }
     }
 
-    Ok(samples
+    samples
         .into_iter()
         .map(|(timestamp, sample)| {
             (
@@ -735,47 +784,29 @@ fn load_cpu_sample_history(
                 },
             )
         })
-        .collect())
+        .collect()
 }
 
-fn load_slurm_memory_history(
-    path: &Path,
-    archive_boundary: Option<&Path>,
-) -> Result<BTreeMap<String, f64>> {
-    let mut samples: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-    if !is_regular_file_within_boundary(path, archive_boundary) {
-        return Ok(BTreeMap::new());
-    }
-
-    let raw = fs::read_to_string(path).context(format!("failed to read {}", path.display()))?;
-    for (index, raw_line) in raw.lines().enumerate() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let row = serde_json::from_str::<SlurmSampleRow>(line).context(format!(
-            "failed to parse {} line {}",
-            path.display(),
-            index + 1
-        ))?;
-        let sampled_at = row.sampled_at.clone();
-        let step = step_from_slurm_sample_row(row).context(format!(
-            "failed to parse {} line {}",
-            path.display(),
-            index + 1
-        ))?;
+fn slurm_memory_history(rows: &[SlurmSampleRow], notes: &mut Vec<String>) -> BTreeMap<String, f64> {
+    let mut samples: BTreeMap<String, f64> = BTreeMap::new();
+    let mut noted = false;
+    for row in rows {
+        let step = match step_from_slurm_sample_row(row.clone()) {
+            Ok(step) => step,
+            Err(error) => {
+                if !noted {
+                    notes.push(format!("failed to parse Slurm memory sampler row: {error}"));
+                    noted = true;
+                }
+                continue;
+            }
+        };
         if let Some(percent) = step_memory_resident_pct(&step) {
-            samples.entry(sampled_at).or_default().push(percent);
+            let max = samples.entry(row.sampled_at.clone()).or_default();
+            *max = max.max(percent);
         }
     }
-
-    Ok(samples
-        .into_iter()
-        .map(|(timestamp, values)| {
-            let max = values.into_iter().fold(0.0_f64, f64::max);
-            (timestamp, max)
-        })
-        .collect())
+    samples
 }
 
 fn merge_cpu_memory_samples(
@@ -1484,6 +1515,7 @@ mod tests {
             2,
             &PhaseWatchdogContext::default(),
             None,
+            HistorySource::Files,
         );
         snapshot
             .observations
@@ -1631,6 +1663,40 @@ mod tests {
     }
 
     #[test]
+    fn legacy_watchdog_uses_ordered_live_overlays_and_skips_them_in_replay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut record = two_node_record(tmp.path());
+        fs::write(
+            &record.compose_file,
+            "services:\n  app:\n    image: alpine:3.20\n",
+        )
+        .unwrap();
+        let first = tmp.path().join("first.yaml");
+        let second = tmp.path().join("second.yaml");
+        fs::write(
+            &first,
+            "x-slurm:\n  watchdog:\n    enabled: true\n    grace_period_seconds: 30\n",
+        )
+        .unwrap();
+        fs::write(
+            &second,
+            "x-slurm:\n  watchdog:\n    grace_period_seconds: 90\n",
+        )
+        .unwrap();
+        record.overlay_files = vec![first, second];
+        let mut notes = Vec::new();
+        let policy = watchdog_config_for_record(&record.compose_file, &record, false, &mut notes);
+        assert_eq!(
+            policy.map(|p| p.grace_period_seconds),
+            Some(90),
+            "{notes:?}"
+        );
+        assert!(
+            watchdog_config_for_record(&record.compose_file, &record, true, &mut notes).is_none()
+        );
+    }
+
+    #[test]
     fn running_job_without_start_timestamp_stays_pending_and_archive_mode_skips_external_spec() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let record = two_node_record(tmpdir.path());
@@ -1659,6 +1725,7 @@ mod tests {
             2,
             &PhaseWatchdogContext::default(),
             None,
+            HistorySource::Files,
         );
         assert_eq!(pending.status, WatchdogStatus::Pending);
         assert!(pending.message.contains("waiting for job start timestamp"));
@@ -1680,5 +1747,46 @@ mod tests {
             true,
         );
         assert!(outcome.snapshot.is_none());
+    }
+
+    #[test]
+    fn slurm_memory_history_records_parse_error_once_even_when_notes_is_non_empty() {
+        let bad_row_1: SlurmSampleRow = serde_json::from_value(serde_json::json!({
+            "sampled_at": "2026-04-10T10:00:00Z"
+        }))
+        .expect("bad row 1");
+        let bad_row_2: SlurmSampleRow = serde_json::from_value(serde_json::json!({
+            "sampled_at": "2026-04-10T10:00:05Z",
+            "step_id": "123.0",
+            "alloc_tres": "malformed-without-equals"
+        }))
+        .expect("bad row 2");
+        let good_row: SlurmSampleRow = serde_json::from_value(serde_json::json!({
+            "sampled_at": "2026-04-10T10:00:10Z",
+            "step_id": "123.0",
+            "ntasks": "1",
+            "max_rss": "512M",
+            "alloc_tres": "mem=1G"
+        }))
+        .expect("good row");
+
+        let mut notes = vec!["skipped 1 malformed Slurm memory sampler rows".to_string()];
+        let samples = slurm_memory_history(&[bad_row_1, bad_row_2, good_row], &mut notes);
+
+        assert_eq!(
+            notes.len(),
+            2,
+            "expected existing note plus one parse error note: {notes:?}"
+        );
+        assert!(
+            notes[1].contains("failed to parse Slurm memory sampler row"),
+            "unexpected parse error note: {:?}",
+            notes[1]
+        );
+        let pct = samples
+            .get("2026-04-10T10:00:10Z")
+            .copied()
+            .expect("valid sample retained");
+        assert!((pct - 50.0).abs() < 1e-6, "expected 50% RSS, got {pct}");
     }
 }

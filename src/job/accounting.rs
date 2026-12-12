@@ -206,11 +206,13 @@ fn summarize_accounting_rows(job_id: &str, rows: &[AccountingRow]) -> Accounting
             _ => row.cpu_time_raw_seconds.map(|seconds| seconds as f64),
         }
     }));
-    let total_cpu_seconds = sum_optional_f64(primary_rows.iter().filter_map(|row| {
-        row.cpu_time_raw_seconds
-            .or(row.total_cpu_seconds)
-            .map(|seconds| seconds as f64)
-    }));
+    // CPUTimeRAW measures allocated capacity. Only TotalCPU measures
+    // consumption. A partial sum would understate usage across array tasks.
+    let total_cpu_seconds = primary_rows
+        .iter()
+        .map(|row| row.total_cpu_seconds.map(|seconds| seconds as f64))
+        .reduce(|total, next| Some(total? + next?))
+        .flatten();
     let allocated_gpu_seconds = sum_optional_f64(primary_rows.iter().filter_map(|row| {
         let elapsed = row.elapsed_raw_seconds?;
         let gpus =
@@ -328,7 +330,7 @@ mod tests {
     fn parse_sacct_accounting_output_and_rollup() {
         let rows = parse_sacct_accounting_output(
             "\
-12345|demo|COMPLETED|0:0|120|4|240|00:04:00|cpu=4,mem=8G,gres/gpu=2|cpu=4,mem=8G|512M|cpu=00:04:00,mem=512M|1|acct|normal|gpu|2026-01-01T00:00:00|2026-01-01T00:02:00
+12345|demo|COMPLETED|0:0|120|4|480|00:01:00|cpu=4,mem=8G,gres/gpu=2|cpu=4,mem=8G|512M|cpu=00:04:00,mem=512M|1|acct|normal|gpu|2026-01-01T00:00:00|2026-01-01T00:02:00
 12345.0|app|COMPLETED|0:0|100|4|200|00:03:20|cpu=4,mem=8G,gres/gpu=2|cpu=4,mem=8G|1G|cpu=00:03:20,mem=1G|1|acct|normal|gpu|2026-01-01T00:00:10|2026-01-01T00:01:50
 ",
         )
@@ -339,6 +341,13 @@ mod tests {
 
         let summary = summarize_accounting_rows("12345", &rows);
         assert_eq!(summary.allocated_cpu_hours, Some(480.0 / 3_600.0));
+        assert_eq!(summary.total_cpu_hours, Some(60.0 / 3_600.0));
+        let mut missing = rows.clone();
+        missing[0].total_cpu_seconds = None;
+        assert_eq!(
+            summarize_accounting_rows("12345", &missing).total_cpu_hours,
+            None
+        );
         assert_eq!(summary.allocated_gpu_hours, Some(240.0 / 3_600.0));
         assert_eq!(
             summary.allocated_memory_byte_seconds,

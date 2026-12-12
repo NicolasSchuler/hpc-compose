@@ -44,7 +44,9 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.contentViewController = host
         self.popover = popover
 
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        // Variable length: the icon alone while live, the icon and a short
+        // age (`12m`) or `off` while the data about active jobs is not.
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
             button.target = self
             button.action = #selector(togglePopover(_:))
@@ -69,7 +71,10 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshStatusItem() }
+            MainActor.assumeIsolated {
+                self?.vm?.syncSettingsFromDefaults()
+                self?.refreshStatusItem()
+            }
         }
         vm.start()
         refreshStatusItem()
@@ -99,17 +104,42 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         vm?.isPopoverShown = false
     }
 
+    /// The menu bar always shows the user's own jobs, also while the popover
+    /// shows example data.
     private func refreshStatusItem() {
         guard let vm, let button = statusItem?.button else { return }
-        let freshness = vm.effectiveFreshness
+        let snapshot = vm.monitoredSnapshot
+        let freshness = vm.monitoredFreshness
+        let age = vm.monitoredAge
         button.image = MenuBarIconRenderer.render(
-            attention: vm.snapshot?.worstAttention ?? .none,
+            attention: snapshot?.worstAttention ?? .none,
             freshness: freshness,
             pet: vm.menuBarIconStyle == .pet,
             blink: vm.blinkFrame,
             pose: vm.isHoveringStatusIcon ? .hoverPerk : .rest
         )
-        button.toolTip = FleetGlance(snapshot: vm.snapshot).tooltip(freshness: freshness)
+        let suffix = menuBarSuffix(
+            freshness: freshness,
+            ageSeconds: age,
+            hasActiveJobs: snapshot?.jobs.contains { !$0.terminal } ?? false
+        )
+        if let suffix {
+            button.attributedTitle = NSAttributedString(
+                string: suffix,
+                attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)]
+            )
+            button.imagePosition = .imageLeading
+        } else {
+            button.title = ""
+            button.imagePosition = .imageOnly
+        }
+        // Example data written by `poll --demo` is never presented as the
+        // user's jobs.
+        let tooltip = snapshot?.demo == true
+            ? "hpc-compose · showing example data from poll --demo · refresh to return to your jobs"
+            : vm.fleetGlance(of: snapshot).tooltip(freshness: freshness, lastUpdateAge: age)
+        button.toolTip = tooltip
+        button.setAccessibilityValue(tooltip)
     }
 }
 

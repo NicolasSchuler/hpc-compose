@@ -23,7 +23,9 @@ Use it when you want Docker Compose-style authoring on Slurm without adding Kube
    backend, topology, execution style, and submission context.
 2. [Run the Quickstart](docs/src/quickstart.md), which deliberately uses the
    smallest `minimal-batch` spec to prove the cluster path before your real
-   workload consumes resources.
+   workload consumes resources. It succeeded when the job reaches `COMPLETED`
+   and `hpc-compose logs --service app` prints `[app] Hello from Slurm!` from
+   `.hpc-compose/<job-id>/logs/app.log`.
 3. [Choose and adapt an example](docs/src/examples.md), then use the
    [Runbook](docs/src/runbook.md) for repeat operations.
 

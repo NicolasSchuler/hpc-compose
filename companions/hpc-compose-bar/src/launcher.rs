@@ -1,17 +1,22 @@
 //! Safe argv-only terminal hand-off and clipboard helper (`open` / `copy`).
 //!
 //! Security invariants:
-//! - Strictly validates `job_id` (`^[0-9]+(_[0-9]+)?$`), `profile`, and `service`.
+//! - Strictly validates Slurm and local job IDs, `profile`, and `service`.
 //! - Never interpolates untrusted remote job names or headlines into shell strings.
 //! - Never passes `--yes` on mutating verbs (`restart`, `cancel`, `rerun`, `down`).
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use clap::ValueEnum;
+use clap::{Args, ValueEnum};
+use serde::Deserialize;
 
+use crate::fetch_guard::{
+    build_fail_closed_ssh_opts, mapped_compose_file, run_hpc_compose_json_with_timeout,
+};
 use crate::sanitize::{validate_job_id, validate_remote_host, validate_safe_ident};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -24,7 +29,11 @@ pub enum HandOffAction {
     Shell,
     RemoteLogin,
     Restart,
+    /// Graceful stop of a running job through its supervisor.
     CancelGraceful,
+    /// Withdraws a job that is still queued (`hpc-compose cancel` without
+    /// `--graceful`: no supervisor runs yet to stop it gracefully).
+    CancelQueued,
     Rerun,
     Down,
 }
@@ -34,8 +43,259 @@ impl HandOffAction {
     pub const fn is_mutating(self) -> bool {
         matches!(
             self,
-            Self::Restart | Self::CancelGraceful | Self::Rerun | Self::Down
+            Self::Restart | Self::CancelGraceful | Self::CancelQueued | Self::Rerun | Self::Down
         )
+    }
+
+    /// The `--action` spelling (`cancel-graceful`), as listed in a job
+    /// card's `actions`.
+    #[must_use]
+    pub fn name(self) -> String {
+        self.to_possible_value()
+            .map(|v| v.get_name().to_string())
+            .unwrap_or_default()
+    }
+}
+
+/// Common selection for terminal and clipboard actions.
+#[derive(Args)]
+pub struct HandOffTarget {
+    #[arg(long, value_enum)]
+    action: HandOffAction,
+    #[arg(long)]
+    job: Option<String>,
+    #[arg(long)]
+    profile: Option<String>,
+    #[arg(long)]
+    remote: Option<String>,
+    #[arg(long)]
+    service: Option<String>,
+    #[arg(long)]
+    pub project_root: Option<PathBuf>,
+    /// Local primary Compose file for the selected job. Required for rerun.
+    #[arg(long)]
+    compose_file: Option<PathBuf>,
+}
+
+/// Only read the inputs needed for a new application submission. Never
+/// persist status or try to execute a recorded command or script.
+#[derive(Deserialize)]
+struct SubmissionInputs {
+    schema_version: u32,
+    job_id: String,
+    kind: String,
+    backend: String,
+    submit_dir: PathBuf,
+    compose_file: PathBuf,
+    #[serde(default)]
+    overlay_files: Vec<PathBuf>,
+    cluster_profile: Option<String>,
+}
+
+impl HandOffTarget {
+    #[must_use]
+    pub fn action(&self) -> HandOffAction {
+        self.action
+    }
+
+    #[must_use]
+    pub fn job(&self) -> Option<&str> {
+        self.job.as_deref()
+    }
+
+    #[must_use]
+    pub fn profile(&self) -> Option<&str> {
+        self.profile.as_deref()
+    }
+
+    #[must_use]
+    pub fn remote(&self) -> Option<&str> {
+        self.remote.as_deref()
+    }
+
+    /// What may make the command reach another destination than the one the
+    /// card shows: a profile looked up without the project directory, or a
+    /// project directory missing on this machine.
+    #[must_use]
+    pub fn target_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        match self.project_root.as_deref() {
+            None => {
+                if let Some(profile) = self.profile.as_deref() {
+                    warnings.push(format!(
+                        "no --project-root: profile '{profile}' is looked up in the settings of the directory the command runs in, which may not define it"
+                    ));
+                }
+            }
+            Some(root) if !root.as_os_str().is_empty() && !root.is_dir() => {
+                warnings.push(format!(
+                    "project root {} is not a directory on this machine: the command cannot read the project's settings there",
+                    root.display()
+                ));
+            }
+            Some(_) => {}
+        }
+        warnings
+    }
+
+    /// Structured preview of the resolved command (`open --dry-run --json`):
+    /// the target it acts on and the input files in the order they are
+    /// passed (primary Compose file first, then overrides).
+    pub fn preview(&self, argv: &[String], command: &str) -> serde_json::Value {
+        let compose_files: Vec<&str> = argv
+            .windows(2)
+            .filter(|pair| pair[0] == "-f")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        serde_json::json!({
+            "command": command,
+            "argv": argv,
+            "action": self.action.name(),
+            "mutating": self.action.is_mutating(),
+            "job_id": self.job,
+            "profile": self.profile,
+            "remote": self.remote,
+            "service": self.service,
+            "project_root": self.project_root.as_deref().map(|p| p.display().to_string()),
+            "compose_files": compose_files,
+            "warnings": self.target_warnings(),
+        })
+    }
+
+    pub fn argv(&self, bin: &str, state_dir: &Path) -> Result<Vec<String>> {
+        let job = self.job.as_deref();
+        let profile = self.profile.as_deref();
+        let remote = self.remote.as_deref();
+        if self.action != HandOffAction::Rerun {
+            ensure!(
+                self.compose_file.is_none(),
+                "--compose-file is only supported for rerun"
+            );
+            return build_handoff_argv(
+                bin,
+                self.action,
+                job,
+                profile,
+                remote,
+                self.service.as_deref(),
+            );
+        }
+
+        ensure!(self.service.is_none(), "rerun is for a whole application");
+        let id = job.context("rerun requires --job")?;
+        let root = self
+            .project_root
+            .as_deref()
+            .context("rerun requires --project-root")?;
+        let file = self
+            .compose_file
+            .as_deref()
+            .context("rerun requires the selected job's --compose-file")?;
+        let canonical_root = root
+            .canonicalize()
+            .context("cannot resolve the rerun project")?;
+        let check_file = |path: &Path| -> Result<PathBuf> {
+            ensure!(
+                path.is_absolute() && path.is_file(),
+                "rerun requires a local file inside the selected project: {}",
+                path.display()
+            );
+            let canonical = path.canonicalize()?;
+            ensure!(
+                canonical.starts_with(&canonical_root),
+                "rerun requires a local file inside the selected project: {}",
+                path.display()
+            );
+            Ok(canonical)
+        };
+        let canonical_file = check_file(file)?;
+        let mut status =
+            build_handoff_argv(bin, HandOffAction::Status, job, profile, remote, None)?;
+        status.extend([
+            "-f".into(),
+            file.to_str().context("invalid Compose path")?.into(),
+            "--format".into(),
+            "json".into(),
+        ]);
+        let ssh_opts = remote.map(|_| {
+            build_fail_closed_ssh_opts(std::env::var("HPC_COMPOSE_REMOTE_SSH_OPTS").ok().as_deref())
+        });
+        let mut snapshot = run_hpc_compose_json_with_timeout(
+            bin,
+            root,
+            &status[1..],
+            ssh_opts.as_deref(),
+            state_dir,
+            Duration::from_secs(8),
+        )
+        .context("could not verify the selected rerun target")?;
+        let record: SubmissionInputs = serde_json::from_value(
+            snapshot
+                .get_mut("record")
+                .context("missing submission record")?
+                .take(),
+        )
+        .context("rerun needs a tracked application submission")?;
+        ensure!(
+            record.schema_version == 3 && record.job_id == id && record.kind == "main",
+            "rerun needs a current application record for the selected job"
+        );
+        ensure!(
+            record.cluster_profile.as_deref() == profile,
+            "rerun profile differs from the original submission"
+        );
+        let mut argv = vec![bin.to_owned(), "up".into()];
+        match record.backend.as_str() {
+            "slurm" if !id.starts_with("local-") => {}
+            "local" if id.starts_with("local-") && remote.is_none() => argv.push("--local".into()),
+            _ => bail!("cannot map the original submission backend for rerun"),
+        }
+        let mapping_root = if root.is_absolute()
+            && !root.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::CurDir | std::path::Component::ParentDir
+                )
+            }) {
+            root
+        } else {
+            canonical_root.as_path()
+        };
+        for (i, source) in std::iter::once(&record.compose_file)
+            .chain(&record.overlay_files)
+            .enumerate()
+        {
+            let path =
+                mapped_compose_file(source, &record.submit_dir, mapping_root, remote.is_some())
+                    .context("cannot map the original Compose stack into the selected project")?;
+            let canonical_mapped = check_file(Path::new(&path))?;
+            ensure!(
+                i != 0 || canonical_mapped == canonical_file,
+                "the selected job's primary Compose file has changed"
+            );
+            argv.extend(["-f".into(), path]);
+        }
+        argv.extend([
+            "--parent-job".into(),
+            id.to_owned(),
+            "--relation".into(),
+            "rerun".into(),
+        ]);
+        append_target(&mut argv, profile, remote);
+        Ok(argv)
+    }
+}
+
+fn append_target(argv: &mut Vec<String>, profile: Option<&str>, remote: Option<&str>) {
+    if let Some(p) = profile {
+        argv.extend(["--profile".to_string(), p.to_string()]);
+    }
+    if let Some(r) = remote {
+        argv.push(if r.is_empty() {
+            "--remote".to_string()
+        } else {
+            format!("--remote={r}")
+        });
     }
 }
 
@@ -75,24 +335,22 @@ pub fn build_handoff_argv(
         HandOffAction::RemoteLogin => {
             argv.push("remote".to_string());
             argv.push("login".to_string());
-            if let Some(p) = profile {
-                argv.push("--profile".to_string());
-                argv.push(p.to_string());
-            }
-            if let Some(r) = remote {
-                if r.is_empty() {
-                    argv.push("--remote".to_string());
-                } else {
-                    argv.push(format!("--remote={r}"));
-                }
-            }
+            append_target(&mut argv, profile, remote);
             ensure!(
                 !argv.iter().any(|a| a == "--yes" || a == "-y"),
                 "refusing to emit confirmation flag in hand-off command"
             );
             return Ok(argv);
         }
-        HandOffAction::Watch => argv.push("watch".to_string()),
+        // The full-screen view: without `--watch-mode tui`, `watch --remote`
+        // falls back to line output, unlike the same job watched locally.
+        HandOffAction::Watch => {
+            argv.extend([
+                "watch".to_string(),
+                "--watch-mode".to_string(),
+                "tui".to_string(),
+            ]);
+        }
         HandOffAction::Debug => argv.push("debug".to_string()),
         HandOffAction::Logs => {
             argv.push("logs".to_string());
@@ -122,38 +380,19 @@ pub fn build_handoff_argv(
             argv.push("cancel".to_string());
             argv.push("--graceful".to_string());
         }
-        HandOffAction::Rerun => {
-            argv.push("up".to_string());
-            if let Some(jid) = job_id {
-                argv.push("--parent-job".to_string());
-                argv.push(jid.to_string());
-                argv.push("--relation".to_string());
-                argv.push("rerun".to_string());
-            }
-        }
+        HandOffAction::CancelQueued => argv.push("cancel".to_string()),
+        HandOffAction::Rerun => bail!("rerun requires a verified Compose stack"),
         HandOffAction::Down => {
             argv.push("down".to_string());
             argv.push("--graceful".to_string());
         }
     }
 
-    if action != HandOffAction::Rerun
-        && let Some(jid) = job_id
-    {
+    if let Some(jid) = job_id {
         argv.push("--job-id".to_string());
         argv.push(jid.to_string());
     }
-    if let Some(p) = profile {
-        argv.push("--profile".to_string());
-        argv.push(p.to_string());
-    }
-    if let Some(r) = remote {
-        if r.is_empty() {
-            argv.push("--remote".to_string());
-        } else {
-            argv.push(format!("--remote={r}"));
-        }
-    }
+    append_target(&mut argv, profile, remote);
     if action == HandOffAction::Restart
         && let Some(s) = service
     {
@@ -208,7 +447,39 @@ pub fn format_shell_command_in_dir(project_root: Option<&Path>, argv: &[String])
     Ok(display)
 }
 
-/// Copies the formatted CLI command to the system clipboard (or prints it as fallback).
+/// A `next_command` suggested by `hpc-compose` (already checked to be a
+/// read-only `hpc-compose` command), resolved against a job card's verified
+/// target: run from `project_root` with the card's `--profile` and `--remote`.
+/// Any remote-supplied `--profile` or `--remote` flag is rejected so the
+/// suggestion can never redirect the user to another cluster or profile.
+/// `None` when `fix` is not an `hpc-compose` command, carries `--profile` or
+/// `--remote`, or the root cannot be quoted safely.
+#[must_use]
+pub fn resolved_fix_command(
+    fix: &str,
+    project_root: &str,
+    profile: Option<&str>,
+    remote: Option<&str>,
+) -> Option<String> {
+    let mut argv: Vec<String> = fix.split_whitespace().map(str::to_string).collect();
+    if argv.first().map(String::as_str) != Some("hpc-compose") {
+        return None;
+    }
+    let names = |flag: &str| {
+        argv.iter()
+            .any(|a| a == flag || a.starts_with(&format!("{flag}=")))
+    };
+    if names("--profile") || names("--remote") {
+        return None;
+    }
+    append_target(&mut argv, profile, remote);
+    let root = (!project_root.is_empty()).then(|| Path::new(project_root));
+    format_shell_command_in_dir(root, &argv).ok()
+}
+
+/// Copies the formatted CLI command to the system clipboard. Returns the
+/// clipboard program used, or an error naming the ones tried when none
+/// accepted the text (the caller still prints it).
 pub fn copy_to_clipboard(text: &str) -> Result<&'static str> {
     let candidates: &[(&str, &[&str])] = &[
         ("pbcopy", &[]),
@@ -231,7 +502,7 @@ pub fn copy_to_clipboard(text: &str) -> Result<&'static str> {
             }
         }
     }
-    Ok("stdout")
+    bail!("no clipboard program accepted the command (tried pbcopy, wl-copy, xclip)")
 }
 
 const LINUX_TERMINAL_CANDIDATES: &[&str] = &[
@@ -388,11 +659,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn suggested_fix_runs_in_the_project_against_the_card_target_once() {
+        assert_eq!(
+            resolved_fix_command(
+                "hpc-compose debug --job-id 501",
+                "/work/my train",
+                Some("gpu"),
+                Some("u@login.example"),
+            )
+            .as_deref(),
+            Some(
+                "cd '/work/my train' && hpc-compose debug --job-id 501 --profile gpu --remote=u@login.example"
+            )
+        );
+        // Remote-supplied target overrides are rejected rather than preserved.
+        for hijacked in [
+            "hpc-compose logs --job-id 501 --remote=u@other.example",
+            "hpc-compose logs --job-id 501 --remote u@other.example",
+            "hpc-compose logs --job-id 501 --remote",
+            "hpc-compose logs --job-id 501 --profile evil",
+            "hpc-compose logs --job-id 501 --profile=evil",
+        ] {
+            assert_eq!(
+                resolved_fix_command(hijacked, "", Some("gpu"), Some("u@login.example")),
+                None,
+                "{hijacked}"
+            );
+        }
+        assert_eq!(resolved_fix_command("rm -rf /", "/work", None, None), None);
+    }
+
+    #[test]
     fn mutating_handoff_commands_never_include_yes_and_validate_inputs() {
         for act in [
             HandOffAction::Restart,
             HandOffAction::CancelGraceful,
-            HandOffAction::Rerun,
             HandOffAction::Down,
         ] {
             assert!(act.is_mutating());
@@ -527,40 +828,21 @@ mod tests {
             vec!["hpc-compose", "restart", "--all", "--job-id", "4242155"]
         );
 
-        // Rerun emits `--parent-job` (never `--job-id`), and omits `--relation rerun` without a job ID.
-        let rerun = build_handoff_argv(
-            "hpc-compose",
-            HandOffAction::Rerun,
-            Some("4242137"),
-            Some("haicore"),
-            Some("u@host"),
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            rerun,
-            vec![
-                "hpc-compose",
-                "up",
-                "--parent-job",
-                "4242137",
-                "--relation",
-                "rerun",
-                "--profile",
-                "haicore",
-                "--remote=u@host",
-            ]
-        );
-        let rerun_no_job = build_handoff_argv(
-            "hpc-compose",
-            HandOffAction::Rerun,
-            None,
-            None,
-            Some("u@host"),
-            None,
-        )
-        .unwrap();
-        assert_eq!(rerun_no_job, vec!["hpc-compose", "up", "--remote=u@host"]);
+        // A lineage ID alone is insufficient to select the original workload.
+        assert!(HandOffAction::Rerun.is_mutating());
+        for id in [Some("4242137"), None] {
+            assert!(
+                build_handoff_argv(
+                    "hpc-compose",
+                    HandOffAction::Rerun,
+                    id,
+                    Some("haicore"),
+                    Some("u@host"),
+                    None,
+                )
+                .is_err()
+            );
+        }
 
         // RemoteLogin supports `--remote=<host>` even without a profile.
         let login_remote_only = build_handoff_argv(

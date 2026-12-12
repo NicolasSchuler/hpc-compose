@@ -1,7 +1,12 @@
+/* mdBook sets the root font size to 62.5%, so 1rem is 10px here and body
+   text is 1.6rem (16px). Size every label against that root. */
+
 .menu-title {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 0.6rem;
+  min-width: 0;
 }
 
 /* Keep links readable on dark page, table, and sidebar backgrounds. */
@@ -70,7 +75,7 @@
 }
 
 .hpc-compose-hero-mark {
-  width: 4rem;
+  width: 5.6rem;
   height: auto;
   border-radius: 0.65rem;
 }
@@ -82,7 +87,7 @@
 
 .hpc-compose-tagline {
   color: var(--fg);
-  font-size: 1.35rem;
+  font-size: 2rem;
   font-weight: 700;
   line-height: 1.25;
 }
@@ -168,7 +173,7 @@
 
 .journey-card .journey-kicker {
   color: var(--links);
-  font-size: 0.8rem;
+  font-size: 1.3rem;
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -188,7 +193,7 @@
 
 .table-scroll {
   max-width: 100%;
-  margin: 1rem 0;
+  margin: 1.6rem 0;
   overflow-x: auto;
   overscroll-behavior-inline: contain;
 }
@@ -197,7 +202,174 @@
   margin: 0;
 }
 
-.table-scroll:focus-visible {
+.table-cue-host {
+  margin: 1.6rem 0;
+}
+
+/* Wide tables keep their identifier column in view while scrolling. */
+.table-scroll.sticky-first :is(th, td):first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--bg);
+  box-shadow: inset -1px 0 0 var(--table-border-color);
+}
+
+.table-scroll.sticky-first thead th:first-child {
+  background: var(--table-header-bg);
+}
+
+.table-scroll.sticky-first tbody tr:nth-child(2n) td:first-child {
+  background: var(--table-alternate-bg);
+}
+
+.scroll-cue-host:has(> .sticky-first)::before {
+  display: none;
+}
+
+.table-cue-host > .table-scroll {
+  margin: 0;
+}
+
+/* Focus rings sit inside the region so the edge cues never cover them. */
+.table-scroll:focus-visible,
+pre > code:focus-visible {
+  outline: 3px solid var(--links);
+  outline-offset: -3px;
+}
+
+/* Edge cues: a soft shadow on the side of a scroll region that hides more
+   content. custom.js toggles the classes from the scroll position. */
+.scroll-cue-host {
+  position: relative;
+}
+
+.scroll-cue-host::before,
+.scroll-cue-host::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 1.4rem;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 120ms linear;
+}
+
+.scroll-cue-host::before {
+  left: 0;
+  box-shadow: inset 1.2rem 0 1rem -1rem color-mix(in srgb, var(--fg) 55%, transparent);
+}
+
+.scroll-cue-host::after {
+  right: 0;
+  box-shadow: inset -1.2rem 0 1rem -1rem color-mix(in srgb, var(--fg) 55%, transparent);
+}
+
+.scroll-cue-host.scroll-more-start::before,
+.scroll-cue-host.scroll-more-end::after {
+  opacity: 1;
+}
+
+/* Copy buttons stay keyboard-reachable: mdBook hides them with visibility
+   until hover, which also removes them from the tab order. */
+pre > .buttons {
+  visibility: visible;
+}
+
+pre > .buttons:focus-within {
+  opacity: 1;
+}
+
+/* Phone-width secondary menu for print, repository and edit links. */
+.menu-more {
+  display: none;
+  position: relative;
+}
+
+.menu-more > summary {
+  list-style: none;
+}
+
+.menu-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.menu-more-list {
+  position: absolute;
+  right: 0;
+  z-index: 20;
+  min-width: 18rem;
+  margin: 0;
+  padding: 0.4rem 0;
+  list-style: none;
+  border: 1px solid var(--theme-popup-border);
+  border-radius: 0.4rem;
+  background: var(--theme-popup-bg);
+  box-shadow: 0 0.4rem 1.6rem rgba(0, 0, 0, 0.18);
+}
+
+.menu-more-list a {
+  display: block;
+  padding: 1rem 1.6rem;
+  font-size: 1.6rem;
+  line-height: 1.4;
+  color: var(--fg);
+}
+
+.menu-more-list a:hover {
+  background: var(--theme-hover);
+}
+
+@media (max-width: 600px) {
+  .menu-wide-links {
+    display: none;
+  }
+
+  table td,
+  table thead th {
+    padding: 0.4rem 0.8rem;
+  }
+
+  .menu-more {
+    display: block;
+  }
+
+  .right-buttons {
+    margin: 0 0.4rem 0 0;
+  }
+
+  .left-buttons {
+    margin: 0 0.2rem;
+  }
+
+  .menu-title {
+    font-size: 2.1rem;
+  }
+}
+
+.mdbook-help-close {
+  margin: 0.8rem 0 0.4rem;
+  padding: 0.6rem 1.6rem;
+  font: inherit;
+  font-size: 1.6rem;
+  color: var(--fg);
+  background: var(--theme-popup-bg);
+  border: 1px solid var(--theme-popup-border);
+  border-radius: 0.4rem;
+  cursor: pointer;
+}
+
+.mdbook-help-close:hover {
+  background: var(--theme-hover);
+}
+
+#mdbook-help-popup:focus {
+  outline: none;
+}
+
+#mdbook-help-popup:focus-visible {
   outline: 3px solid var(--links);
   outline-offset: 2px;
 }
@@ -227,8 +399,8 @@ textarea:focus-visible {
 }
 
 .callout {
-  margin: 1rem 0;
-  padding: 0.9rem 1rem;
+  margin: 1.6rem 0;
+  padding: 1.2rem 1.6rem;
   border-left: 0.3rem solid var(--quote-border);
   border-radius: 0.35rem;
   background: var(--quote-bg);
@@ -248,14 +420,15 @@ textarea:focus-visible {
 
 .risk-label {
   display: inline-block;
-  margin-right: 0.35rem;
-  padding: 0.08rem 0.38rem;
+  margin-right: 0.5rem;
+  padding: 0.1rem 0.6rem;
   border: 1px solid var(--quote-border);
-  border-radius: 0.25rem;
-  font-size: 0.72rem;
+  border-radius: 0.3rem;
+  font-size: 1.3rem;
   font-weight: 800;
+  line-height: 1.5;
   letter-spacing: 0.025em;
-  vertical-align: 0.08em;
+  vertical-align: 0.1em;
 }
 
 .risk-label.safe {
@@ -287,4 +460,97 @@ textarea:focus-visible {
   color: var(--bg);
   border-radius: 0.25rem;
   font-weight: 600;
+}
+
+/* Print and PDF: nothing can be revealed by scrolling, so wrap instead.
+   Tables take the page width and wrap long values; header rows repeat on
+   each page; tables with five or more columns stack each row as labeled
+   lines; code wraps at spaces and long tokens. */
+@media print {
+  .table-wrapper,
+  .table-scroll,
+  pre > code {
+    overflow: visible !important;
+  }
+
+  .scroll-cue-host::before,
+  .scroll-cue-host::after,
+  pre > .buttons {
+    display: none !important;
+  }
+
+  .table-scroll.sticky-first :is(th, td):first-child {
+    position: static;
+    box-shadow: none;
+  }
+
+  .table-scroll table,
+  .table-scroll.wide table {
+    width: 100%;
+    min-width: 0 !important;
+    font-size: 1.35rem;
+  }
+
+  /* break-word, unlike anywhere, keeps whole words in the column-width
+     calculation, so short identifiers such as HPC001 are not split. */
+  table td,
+  table th {
+    padding: 0.3rem 0.6rem;
+    overflow-wrap: break-word;
+    vertical-align: top;
+  }
+
+  table code {
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+
+  table .long-token {
+    overflow-wrap: anywhere;
+  }
+
+  table thead {
+    display: table-header-group;
+  }
+
+  table tr {
+    break-inside: avoid;
+  }
+
+  .table-scroll.stack-in-print thead {
+    display: none;
+  }
+
+  .table-scroll.stack-in-print table,
+  .table-scroll.stack-in-print tbody,
+  .table-scroll.stack-in-print tr,
+  .table-scroll.stack-in-print td {
+    display: block;
+    width: auto;
+  }
+
+  .table-scroll.stack-in-print tr {
+    padding: 0.4rem 0;
+    border-top: 1px solid var(--table-border-color);
+  }
+
+  .table-scroll.stack-in-print td {
+    border: none;
+    padding: 0.1rem 0.6rem;
+  }
+
+  .table-scroll.stack-in-print td[data-label]::before {
+    content: attr(data-label) ": ";
+    font-weight: 700;
+  }
+
+  pre,
+  pre > code {
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere;
+  }
+
+  pre {
+    break-inside: auto;
+  }
 }

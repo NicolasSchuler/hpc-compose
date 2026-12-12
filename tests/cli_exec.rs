@@ -206,6 +206,10 @@ fn shell_service_launches_honest_sibling_srun_step_with_notice() {
 name: shell-demo
 x-slurm:
   cache_dir: {cache}
+  scratch:
+    scope: shared
+    base: /scratch/run-${{SLURM_JOB_ID}}/job-${{SLURM_JOB_ID}}
+    mount: /job-scratch
 services:
   app:
     image: {image}
@@ -308,6 +312,10 @@ services:
     assert!(recorded.contains("--overlap"), "{recorded}");
     assert!(recorded.contains("--pty"), "{recorded}");
     assert!(recorded.contains("--nodelist=gpu07"), "{recorded}");
+    assert!(
+        recorded.contains("/scratch/run-55501/job-55501/55501:/job-scratch"),
+        "{recorded}"
+    );
     assert!(
         recorded.contains(&format!("--container-image={}", local_image.display())),
         "{recorded}"
@@ -760,5 +768,106 @@ fn shell_service_sets_is_resume_zero_on_attempt_zero_detects_backend_drift_and_r
         stderr_text(&shell_drift).contains("--allow-drift"),
         "backend drift should require --allow-drift, got: {}",
         stderr_text(&shell_drift)
+    );
+}
+
+#[test]
+fn shell_on_a_queued_job_is_refused_before_srun() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let cache_dir = root.join("cache");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    let local_image = root.join("app.sqsh");
+    fs::write(&local_image, "sqsh").expect("image");
+    let compose = write_compose(
+        root,
+        "compose.yaml",
+        &format!(
+            r#"
+name: shell-queued
+x-slurm:
+  cache_dir: {cache}
+services:
+  app:
+    image: {image}
+    command: ["sleep", "60"]
+"#,
+            cache = cache_dir.display(),
+            image = local_image.display(),
+        ),
+    );
+
+    // Tracked job 55601 is still waiting in the queue: no runtime state yet.
+    let jobs_dir = root.join(".hpc-compose/jobs");
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+    let record_str = serde_json::to_string_pretty(&serde_json::json!({
+        "schema_version": 3,
+        "backend": "slurm",
+        "kind": "main",
+        "job_id": "55601",
+        "submitted_at": 1_765_000_000u64,
+        "compose_file": compose.display().to_string(),
+        "submit_dir": root.display().to_string(),
+        "script_path": root.join("hpc-compose.sbatch").display().to_string(),
+        "cache_dir": cache_dir.display().to_string(),
+        "batch_log": root.join("slurm-55601.out").display().to_string(),
+        "batch_log_managed": false,
+        "service_logs": {
+            "app": root.join(".hpc-compose/55601/logs/app.log").display().to_string()
+        },
+    }))
+    .expect("record");
+    fs::write(jobs_dir.join("55601.json"), &record_str).expect("write job record");
+    fs::write(root.join(".hpc-compose/latest.json"), &record_str).expect("write latest");
+
+    let squeue_state = root.join("squeue.state");
+    let sacct_state = root.join("sacct.state");
+    fs::write(&squeue_state, "STATE=PENDING\nREASON=Priority\n").expect("squeue state");
+    fs::write(&sacct_state, "PENDING\n").expect("sacct state");
+    let squeue = write_fake_squeue(root, &squeue_state);
+    let sacct = write_fake_sacct(root, &sacct_state);
+    let srun_log = root.join("srun.log");
+    let srun = root.join("fake-srun");
+    write_script(
+        &srun,
+        &format!(
+            "#!/usr/bin/env bash\necho \"$*\" >> '{}'\nexit 0\n",
+            srun_log.display()
+        ),
+    );
+
+    let output = run_cli(
+        root,
+        &[
+            "shell",
+            "-f",
+            compose.to_str().expect("path"),
+            "--service",
+            "app",
+            "--job-id",
+            "55601",
+            "--srun-bin",
+            srun.to_str().expect("path"),
+            "--squeue-bin",
+            squeue.to_str().expect("path"),
+            "--sacct-bin",
+            sacct.to_str().expect("path"),
+        ],
+    );
+    assert_failure(&output);
+    let stderr = stderr_text(&output);
+    assert!(
+        stderr.contains(
+            "job 55601 is still queued (PENDING); a shell step needs a running allocation"
+        ),
+        "expected a queued-job refusal, got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("hpc-compose status --job-id 55601"),
+        "the refusal names how to check the job: {stderr}"
+    );
+    assert!(
+        !srun_log.exists(),
+        "srun must not be invoked for a queued job"
     );
 }

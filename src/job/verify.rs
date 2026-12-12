@@ -1,13 +1,16 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::artifacts::artifact_manifest_path_for_record;
-use super::checkpoints::{AttemptHistoryAudit, audit_attempt_history};
+use super::checkpoints::{AttemptHistoryAudit, audit_attempt_history_bounded};
 use super::model::SubmissionRecord;
-use super::record::state_path_for_record;
-use super::runtime_state::ServiceRuntimeStateFile;
-use super::scheduler::{JobState, SchedulerStatus};
-use super::status::{StatusSnapshot, StatusVerificationCheck, StatusVerificationReport};
+use super::observation::JobObservation;
+use super::record::{is_regular_file_within_boundary, runtime_job_root_for_record};
+use super::runtime_state::RuntimeStateRead;
+use super::scheduler::{JobState, SchedulerOptions, SchedulerStatus};
+use super::status::{
+    StatusSnapshot, StatusVerificationCheck, StatusVerificationReport,
+    build_status_snapshot_for_record,
+};
 
 const STATUS_VERIFICATION_SCHEMA_VERSION: u32 = 1;
 const SEVERITY_ERROR: &str = "error";
@@ -18,23 +21,64 @@ const STATUS_WARNING: &str = "warning";
 const STATUS_FAILED: &str = "failed";
 const STATUS_SKIPPED: &str = "skipped";
 
+/// Use the same state and archive boundary for status and its optional
+/// verification report, even if a requeue changes the latest attempt.
+pub(crate) fn build_status_snapshot_with_verification(
+    record: SubmissionRecord,
+    options: &SchedulerOptions,
+    include_array: bool,
+    archive_mode: bool,
+    verify: bool,
+) -> anyhow::Result<StatusSnapshot> {
+    let observation = JobObservation::for_status(&record, archive_mode);
+    let spec_path = record.compose_file.clone();
+    let mut snapshot = build_status_snapshot_for_record(
+        &spec_path,
+        record,
+        options,
+        include_array,
+        None,
+        true,
+        &observation,
+    )?;
+    if verify {
+        snapshot.verification = Some(verify_snapshot(
+            &snapshot.record,
+            &snapshot,
+            &observation.state,
+            observation.boundary.as_deref(),
+        ));
+    }
+    Ok(snapshot)
+}
+
 /// Builds a read-only local verification report for an already-built status snapshot.
 ///
-/// The verifier never contacts Slurm and never mutates tracked records. It reads
-/// only local tracked state and artifact/log paths that the record or snapshot
-/// already names.
+/// Without the original observation, limit local checks to the tracked job's
+/// own runtime directory. The verifier never contacts Slurm or changes records.
 pub fn build_status_verification_report(
     record: &SubmissionRecord,
     snapshot: &StatusSnapshot,
 ) -> StatusVerificationReport {
-    let runtime_state = read_latest_runtime_state(record);
-    let attempt_audit = audit_attempt_history(record);
+    let root = runtime_job_root_for_record(record);
+    let boundary = Some(root.as_path());
+    let state = RuntimeStateRead::load(record, boundary);
+    verify_snapshot(record, snapshot, &state, boundary)
+}
+
+fn verify_snapshot(
+    record: &SubmissionRecord,
+    snapshot: &StatusSnapshot,
+    runtime_state: &RuntimeStateRead,
+    boundary: Option<&Path>,
+) -> StatusVerificationReport {
+    let attempt_audit = audit_attempt_history_bounded(record, runtime_state, boundary);
     let checks = vec![
-        scheduler_vs_runtime_check(snapshot, &runtime_state),
-        state_json_health_check(snapshot, &runtime_state),
+        scheduler_vs_runtime_check(snapshot, runtime_state),
+        state_json_health_check(snapshot, runtime_state),
         checkpoint_history_check(snapshot, &attempt_audit),
         log_presence_check(snapshot),
-        artifacts_manifest_check(record, snapshot),
+        artifacts_manifest_check(record, snapshot, boundary),
     ];
     report_from_checks(checks)
 }
@@ -54,61 +98,6 @@ fn report_from_checks(checks: Vec<StatusVerificationCheck>) -> StatusVerificatio
         errors,
         warnings,
         checks,
-    }
-}
-
-#[derive(Debug)]
-enum RuntimeStateRead {
-    Readable {
-        path: PathBuf,
-        state: ServiceRuntimeStateFile,
-    },
-    Missing {
-        path: PathBuf,
-    },
-    Unreadable {
-        path: PathBuf,
-        error: String,
-    },
-}
-
-impl RuntimeStateRead {
-    fn path(&self) -> &Path {
-        match self {
-            Self::Readable { path, .. }
-            | Self::Missing { path }
-            | Self::Unreadable { path, .. } => path,
-        }
-    }
-
-    fn state(&self) -> Option<&ServiceRuntimeStateFile> {
-        match self {
-            Self::Readable { state, .. } => Some(state),
-            Self::Missing { .. } | Self::Unreadable { .. } => None,
-        }
-    }
-}
-
-fn read_latest_runtime_state(record: &SubmissionRecord) -> RuntimeStateRead {
-    let path = state_path_for_record(record);
-    let raw = match fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return RuntimeStateRead::Missing { path };
-        }
-        Err(err) => {
-            return RuntimeStateRead::Unreadable {
-                path,
-                error: err.to_string(),
-            };
-        }
-    };
-    match serde_json::from_str::<ServiceRuntimeStateFile>(&raw) {
-        Ok(state) => RuntimeStateRead::Readable { path, state },
-        Err(err) => RuntimeStateRead::Unreadable {
-            path,
-            error: err.to_string(),
-        },
     }
 }
 
@@ -383,6 +372,7 @@ fn log_presence_check(snapshot: &StatusSnapshot) -> StatusVerificationCheck {
 fn artifacts_manifest_check(
     record: &SubmissionRecord,
     snapshot: &StatusSnapshot,
+    boundary: Option<&Path>,
 ) -> StatusVerificationCheck {
     if !scheduler_is_terminal(&snapshot.scheduler) {
         return check(
@@ -411,7 +401,7 @@ fn artifacts_manifest_check(
     }
 
     let manifest_path = artifact_manifest_path_for_record(record);
-    if manifest_path.exists() {
+    if is_regular_file_within_boundary(&manifest_path, boundary) {
         return check(
             "artifacts-manifest",
             SEVERITY_INFO,
@@ -478,7 +468,9 @@ fn is_pre_runtime_scheduler_state(status: &SchedulerStatus) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::record::state_path_for_record;
     use std::collections::BTreeMap;
+    use std::fs;
 
     use super::super::{
         BatchLogStatus, PsServiceRow, SUBMISSION_SCHEMA_VERSION, SchedulerSource, SchedulerStatus,

@@ -1009,6 +1009,10 @@ impl SlurmConfig {
     /// Returns an error when allocation, metrics, artifact, or resume settings
     /// violate `hpc-compose`'s supported Slurm model.
     pub fn validate(&self) -> Result<()> {
+        self.validate_with_pending_profile(false)
+    }
+
+    pub(super) fn validate_with_pending_profile(&self, pending: bool) -> Result<()> {
         validate_sbatch_safe_string(self.resources.as_deref(), "x-slurm.resources")?;
         if self
             .resources
@@ -1113,10 +1117,17 @@ impl SlurmConfig {
         if let Some(notify) = &self.notify {
             notify.validate(self.array.is_some())?;
         }
+        // Validate positive factors now. The planner repeats this check with
+        // profile defaults in place before interpreting omitted nodes as one.
+        let unresolved_nodes = pending && self.nodes.is_none();
         validate_parallelism(
             self.parallelism.as_ref(),
             self.nodes,
-            self.gpus_per_node,
+            if unresolved_nodes {
+                None
+            } else {
+                self.gpus_per_node
+            },
             "x-slurm",
         )?;
         if let Some(signal) = &self.signal {

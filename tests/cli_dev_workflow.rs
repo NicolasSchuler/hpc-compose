@@ -147,6 +147,25 @@ services:
     assert_eq!(payload["services"].as_array().map(Vec::len), Some(2));
     let rendered = fs::read_to_string(script_out).expect("script");
     assert!(rendered.contains("#SBATCH --time=00:02:00"));
+    let record = load_submission_record(&compose, Some("12345")).expect("tracked smoke test");
+    assert_eq!(record.requested_walltime.as_ref().unwrap().seconds, 120);
+    let submitted: Value =
+        serde_norway::from_str(record.config_snapshot_yaml.as_deref().unwrap()).unwrap();
+    assert_eq!(submitted["x-slurm"]["time"], "00:02:00");
+    let diff = run_cli(
+        tmpdir.path(),
+        &["diff", "--against-spec", "--format", "json"],
+    );
+    assert_success(&diff);
+    let diff: Value = serde_json::from_slice(&diff.stdout).unwrap();
+    assert!(
+        diff["config_changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| { entry["path"] == "x-slurm.time" && entry["left"] == "00:02:00" }),
+        "{diff}"
+    );
 }
 
 #[test]
@@ -1056,7 +1075,7 @@ esac
 }
 
 #[test]
-fn tmux_existing_session_does_not_split_duplicate_panes() {
+fn tmux_existing_session_not_opened_by_hpc_compose_is_refused_and_left_untouched() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let local_image = tmpdir.path().join("local.sqsh");
     fs::write(&local_image, "sqsh").expect("image");
@@ -1131,12 +1150,17 @@ esac
             "--no-attach",
         ],
     );
-    assert_success(&output);
+    // A session without the hpc-compose tag belongs to someone else: the
+    // command refuses it and never splits, replaces, or kills it.
+    assert_failure(&output);
+    let stderr = stderr_text(&output);
+    assert!(stderr.contains("was not opened by hpc-compose"), "{stderr}");
     let calls = fs::read_to_string(tmux_log).expect("tmux log");
     assert!(calls.contains("-V"));
     assert!(calls.contains("has-session"));
-    assert!(!calls.contains("new-session"));
-    assert!(!calls.contains("split-window"));
+    assert!(!calls.contains("new-session"), "{calls}");
+    assert!(!calls.contains("split-window"), "{calls}");
+    assert!(!calls.contains("kill-session"), "{calls}");
 }
 
 #[test]

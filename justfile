@@ -98,10 +98,12 @@ test:
 check: workflow-check lint test
 
 companions-check:
+    cargo build --locked
     (cd companions/hpc-compose-bar && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo build --locked && cargo test --locked)
     (cd companions/hpc-compose-mcp && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo build --locked && cargo test --locked && cargo run --locked -- benchmark)
     if cargo deny --version >/dev/null 2>&1; then cargo deny --config deny.toml --manifest-path companions/hpc-compose-bar/Cargo.toml check && cargo deny --config deny.toml --manifest-path companions/hpc-compose-mcp/Cargo.toml check; fi
     if [[ "$(uname -s)" == "Darwin" ]] && command -v swift >/dev/null 2>&1; then (cd companions/hpc-compose-bar/macos && swift build && swift run hpc-compose-bar-selftest); fi
+    python3 companions/tests/verify_cli_contracts.py
 
 docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-cli2" "curl" "python3")
     python3 scripts/generate_site_guides.py --check
@@ -197,9 +199,9 @@ release-check: _require-cargo-subcommands
     if cargo nextest --version >/dev/null 2>&1; then cargo llvm-cov nextest --workspace --locked --no-report && cargo test --workspace --doc --locked; else cargo llvm-cov --workspace --locked --no-report; fi
     # Broad core-logic gate (mirrors the CI Coverage job): excludes presentation
     # surfaces so a regression in core planner/runtime/job logic trips here first.
-    cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex 'commands/|output/mod\.rs|watch_ui\.rs|term\.rs|progress\.rs|manpages\.rs|main\.rs|cli/|job/model\.rs' --fail-under-lines 92 --fail-under-regions 91 --fail-under-functions 88
-    # Strict whole-crate floor (only the four thin declarative shells excluded).
-    cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex '(^|/)commands/mod\.rs$|(^|/)cli/commands\.rs$|(^|/)main\.rs$|(^|/)job/model\.rs$' --fail-under-lines 87 --fail-under-regions 87 --fail-under-functions 85
+    cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex 'commands/runtime/|output/mod\.rs|term\.rs|progress\.rs|manpages\.rs|main\.rs|cli/' --fail-under-lines 92 --fail-under-regions 91 --fail-under-functions 88
+    # Strict whole-crate floor (only the two thin declarative shells excluded).
+    cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --fail-under-lines 87 --fail-under-regions 87 --fail-under-functions 85
     cargo llvm-cov clean --workspace
 
 # `release-check` runs the full workspace test suite under `cargo llvm-cov`, so

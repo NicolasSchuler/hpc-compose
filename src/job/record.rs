@@ -11,12 +11,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::path_util::absolute_path_cwd;
 use crate::runtime_plan::RuntimePlan;
+use crate::spec::ComposeSpec;
 use crate::time_util::unix_timestamp_now;
 use crate::tracked_paths;
 
 use super::attention::{AttentionSummary, FreshnessSummary};
 use super::batch_log::batch_log_path_for_backend;
-use super::metadata_io::{read_json, read_json_optional, write_json};
+use super::metadata_io::{read_json, write_json};
 use super::model::{
     SUBMISSION_SCHEMA_VERSION, SubmissionBackend, SubmissionKind, SubmissionRecord,
     SubmissionRecordBuildOptions,
@@ -166,6 +167,16 @@ pub struct InventoryTelemetryBrief {
     /// they ran, also when they found nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern_window_seconds: Option<u64>,
+    /// Unix time of the newest GPU sample tick, the one `gpu_util_pct`,
+    /// `vram_used_mib`, `vram_total_mib`, `power_w`, `power_limit_w`, and
+    /// `gpu_count` were read from. Each collector is dated on its own: a
+    /// newer CPU sample never makes these GPU readings more recent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_sampled_at_unix: Option<u64>,
+    /// Unix time of the newest CPU sample tick that carried a utilization
+    /// reading, the one `cpu_util_pct` was read from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_sampled_at_unix: Option<u64>,
 }
 
 /// Post-mortem summary attached to failed `jobs list --with-status` entries.
@@ -616,15 +627,73 @@ pub fn remove_submission_record(record: &SubmissionRecord) -> Result<()> {
     Ok(())
 }
 
-/// Loads every tracked job record for the given compose file.
+/// Loads the entire metadata directory shared by sibling Compose files. Resume
+/// history can span files and pointer repair must see every submission.
 pub fn scan_job_records(spec_path: &Path) -> Result<Vec<SubmissionRecord>> {
     let compose_file = absolute_path_cwd(spec_path)?;
     Ok(
-        scan_job_records_with_paths(&metadata_root_for(&compose_file))?
+        scan_job_records_with_paths(&metadata_root_for(&compose_file), ScanMode::Inventory)?
             .into_iter()
             .map(|(_, record)| record)
             .collect(),
     )
+}
+
+/// Load all tracked submissions before releasing a workspace or cache entry.
+/// Incomplete scans cannot establish that a shared resource is unused.
+pub(crate) fn scan_project_records(spec_path: &Path) -> Result<Vec<SubmissionRecord>> {
+    let compose_file = absolute_path_cwd(spec_path)?;
+    let parent = compose_file
+        .parent()
+        .context("Compose file has no parent")?;
+    let root = crate::path_util::repo_root_or_cwd(parent);
+    let mut records = Vec::new();
+    visit_metadata_roots(&root, ScanMode::Protection, &mut |metadata_root| {
+        records.extend(
+            scan_job_records_with_paths(metadata_root, ScanMode::Protection)?
+                .into_iter()
+                .map(|(_, record)| record),
+        );
+        Ok(())
+    })?;
+    Ok(records)
+}
+
+/// Other jobs' runtime images and every local source (even a legacy snapshot
+/// of the current job) stay protected. Validate the target before any purge.
+pub(crate) fn protected_image_paths(record: &SubmissionRecord) -> Result<Vec<PathBuf>> {
+    let mut found = false;
+    let mut protected = Vec::new();
+    for other in scan_project_records(&record.compose_file)? {
+        if other.job_id == record.job_id && other.compose_file == record.compose_file {
+            ensure!(
+                submission_records_equal(&other, record)?,
+                "job {} changed during teardown, refusing cache purge",
+                record.job_id
+            );
+            found = true;
+        } else {
+            protected.extend(other.cached_artifacts);
+        }
+        if let Some(provenance) = other.provenance {
+            protected.extend(
+                provenance
+                    .image_refs
+                    .values()
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute()),
+            );
+        } else if paths_equivalent(&other.cache_dir, &record.cache_dir) {
+            // Legacy records do not distinguish a local source from a managed image.
+            protected.extend_from_slice(&record.cached_artifacts);
+        }
+    }
+    ensure!(
+        found,
+        "job {} is no longer tracked, refusing cache purge",
+        record.job_id
+    );
+    Ok(protected)
 }
 
 /// Scans the repo tree for tracked job records.
@@ -639,7 +708,15 @@ pub(crate) fn scan_job_inventory_from_root(
 ) -> Result<JobInventoryScan> {
     let now = unix_timestamp_now();
     let mut jobs = Vec::new();
-    scan_inventory_recursive(scan_root, include_disk_usage, now, &mut jobs)?;
+    visit_metadata_roots(scan_root, ScanMode::Inventory, &mut |metadata_root| {
+        jobs.extend(build_inventory_entries_for_metadata_root(
+            metadata_root,
+            None,
+            include_disk_usage,
+            now,
+        )?);
+        Ok(())
+    })?;
     jobs.sort_by(|left, right| {
         right
             .submitted_at
@@ -656,60 +733,132 @@ pub(crate) fn scan_job_inventory_from_root(
 /// Resolves one tracked record by job id by scanning from the nearest repo
 /// root or current directory.
 pub fn find_submission_record_in_repo(scan_start: &Path, job_id: &str) -> Result<SubmissionRecord> {
-    let inventory = scan_job_inventory(scan_start, false)?;
-    let matches = inventory
-        .jobs
-        .into_iter()
-        .filter(|entry| entry.job_id == job_id)
-        .collect::<Vec<_>>();
-    match matches.as_slice() {
-        [] => bail!(
+    let root = crate::path_util::repo_root_or_cwd(scan_start);
+    find_record_in_tree(&root, job_id)?.with_context(|| {
+        format!(
             "no tracked submission metadata exists for job '{}' under {}",
             job_id,
-            inventory.scan_root.display()
-        ),
-        [entry] => validate_submission_record_for_metadata_root(
-            read_json(&entry.record_path)?,
-            &entry.record_path,
-            &entry.compose_metadata_root,
-            true,
-        ),
-        _ => bail!(
-            "multiple tracked submissions with job id '{}' were found under {}; pass -f/--file to disambiguate",
-            job_id,
-            inventory.scan_root.display()
-        ),
-    }
+            root.display()
+        )
+    })
 }
 
-/// Loads one tracked submission record, defaulting to the latest job.
-pub fn load_submission_record(spec_path: &Path, job_id: Option<&str>) -> Result<SubmissionRecord> {
-    let compose_file = absolute_path_cwd(spec_path)?;
-    let _ = managed_record_directories_exist(&compose_file)?;
-    let path = match job_id {
-        Some(job_id) => checked_record_path_for_job_id(&compose_file, job_id)?,
-        None => latest_record_path_for(&compose_file),
-    };
-    if !path.exists() {
-        if let Some(job_id) = job_id {
-            bail!(
-                "no tracked submission metadata exists for job '{}' under {}; run 'hpc-compose up' for {} first",
+fn find_record_in_tree(root: &Path, job_id: &str) -> Result<Option<SubmissionRecord>> {
+    validate_job_id_component(job_id, root)?;
+    let mut found = None;
+    visit_metadata_roots(root, ScanMode::Inventory, &mut |metadata_root| {
+        if let Some(record) = record_by_id(metadata_root, job_id)? {
+            ensure!(
+                found.is_none(),
+                "multiple tracked submissions with job id '{}' were found under {}; pass -f/--file to disambiguate",
                 job_id,
-                metadata_root_for(&compose_file).display(),
-                compose_file.display()
+                root.display()
             );
+            found = Some(record);
         }
-        bail!(
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+fn record_by_id(metadata_root: &Path, job_id: &str) -> Result<Option<SubmissionRecord>> {
+    validate_job_id_component(job_id, metadata_root)?;
+    let jobs = metadata_root.join(tracked_paths::JOBS_DIR_NAME);
+    if !managed_directory_exists(metadata_root, "metadata directory")?
+        || !managed_directory_exists(&jobs, "jobs directory")?
+    {
+        return Ok(None);
+    }
+    let path = jobs.join(format!("{job_id}.json"));
+    if !path_is_regular_file(&path)? {
+        return Ok(None);
+    }
+    validate_submission_record_for_metadata_root(read_json(&path)?, &path, metadata_root, true)
+        .map(Some)
+}
+
+/// Live fallback for records that predate effective configuration snapshots.
+/// Preserve the original overlay order and the primary file as path anchor.
+/// Archive callers must skip this fallback.
+pub(super) fn load_recorded_spec(
+    spec_path: &Path,
+    record: &SubmissionRecord,
+) -> Result<ComposeSpec> {
+    let paths = std::iter::once(spec_path.to_owned())
+        .chain(record.overlay_files.iter().cloned())
+        .collect::<Vec<_>>();
+    ComposeSpec::load_many(&paths)
+}
+
+/// Explicit IDs take precedence over submission kind. Prefer the selected
+/// directory, then require a unique repository match. An untracked ID can
+/// still be passed to scheduler-only commands.
+pub(crate) fn find_submission_record_by_id(
+    spec_path: &Path,
+    scan_start: &Path,
+    job_id: &str,
+) -> Result<Option<SubmissionRecord>> {
+    let compose_file = absolute_path_cwd(spec_path)?;
+    if let Some(record) = record_by_id(&metadata_root_for(&compose_file), job_id)? {
+        return Ok(Some(record));
+    }
+    find_record_in_tree(&crate::path_util::repo_root_or_cwd(scan_start), job_id)
+}
+
+/// Implicit selection is scoped to the primary file. Overlays belong to the
+/// selected record. The directory-wide latest pointers cannot establish this
+/// scope or prove a job still exists, so only canonical records can win.
+pub(crate) fn load_latest_submission_record(
+    spec_path: &Path,
+    kind: Option<SubmissionKind>,
+) -> Result<SubmissionRecord> {
+    let compose_file = absolute_path_cwd(spec_path)?;
+    latest_record_for_primary(&compose_file, kind)?.with_context(|| {
+        format!(
             "no tracked submission metadata exists for {}; run 'hpc-compose up' first",
             compose_file.display()
-        );
+        )
+    })
+}
+
+/// Loads a specific job in the local metadata directory or the newest main
+/// submission for this primary Compose file.
+pub fn load_submission_record(spec_path: &Path, job_id: Option<&str>) -> Result<SubmissionRecord> {
+    let Some(job_id) = job_id else {
+        return load_latest_submission_record(spec_path, Some(SubmissionKind::Main));
+    };
+    let compose_file = absolute_path_cwd(spec_path)?;
+    let root = metadata_root_for(&compose_file);
+    record_by_id(&root, job_id)?.with_context(|| {
+        format!(
+            "no tracked submission metadata exists for job '{}' under {}; run 'hpc-compose up' for {} first",
+            job_id, root.display(), compose_file.display()
+        )
+    })
+}
+
+/// Compare primary file names inside equivalent parent directories, even if a
+/// submitted file has been removed. Distinct sibling names stay distinct.
+pub(super) fn same_primary_file(left: &Path, right: &Path) -> bool {
+    left.file_name() == right.file_name()
+        && paths_equivalent(&metadata_root_for(left), &metadata_root_for(right))
+}
+
+fn latest_record_for_primary(
+    compose_file: &Path,
+    kind: Option<SubmissionKind>,
+) -> Result<Option<SubmissionRecord>> {
+    let latest = scan_job_records(compose_file)?
+        .into_iter()
+        .filter(|record| same_primary_file(&record.compose_file, compose_file))
+        .filter(|record| kind.is_none_or(|kind| record.kind == kind))
+        .max_by(compare_submission_records);
+    if latest.is_none() {
+        // Preserve the malformed-pointer diagnostic when no canonical record
+        // can recover the lookup. Never resurrect a removed job from a pointer.
+        read_latest_pointer_job_id(&metadata_root_for(compose_file), kind.unwrap_or_default())?;
     }
-    validate_submission_record_for_metadata_root(
-        read_json(&path)?,
-        &path,
-        &metadata_root_for(&compose_file),
-        job_id.is_some(),
-    )
+    Ok(latest)
 }
 
 /// Like [`load_submission_record`], but a legitimately absent record is a silent
@@ -724,32 +873,17 @@ pub fn load_submission_record_optional(
     job_id: Option<&str>,
 ) -> Option<SubmissionRecord> {
     let compose_file = absolute_path_cwd(spec_path).ok()?;
-    if let Err(error) = managed_record_directories_exist(&compose_file) {
-        crate::diagnostics::warn_with_code(
-            "corrupt_submission_record",
-            format!("{}: {error:#}", metadata_root_for(&compose_file).display()),
-        );
-        return None;
-    }
-    let path = match job_id {
-        Some(job_id) => checked_record_path_for_job_id(&compose_file, job_id).ok()?,
-        None => latest_record_path_for(&compose_file),
+    let root = metadata_root_for(&compose_file);
+    let lookup = match job_id {
+        Some(job_id) => record_by_id(&root, job_id),
+        None => latest_record_for_primary(&compose_file, Some(SubmissionKind::Main)),
     };
-    if !path.exists() {
-        return None;
-    }
-    let record = read_json_optional::<SubmissionRecord>(&path)?;
-    match validate_submission_record_for_metadata_root(
-        record,
-        &path,
-        &metadata_root_for(&compose_file),
-        job_id.is_some(),
-    ) {
-        Ok(record) => Some(record),
+    match lookup {
+        Ok(record) => record,
         Err(err) => {
             crate::diagnostics::warn_with_code(
                 "corrupt_submission_record",
-                format!("{}: {err:#}", path.display()),
+                format!("{}: {err:#}", root.display()),
             );
             None
         }
@@ -1052,19 +1186,36 @@ fn rebase_archive_record(
         ensure_within_archive_root(canonical_root, &rebased_batch_log)?;
     }
 
+    let original_submit_dir = record.submit_dir.clone();
+    let rebase_under_submit_dir = |recorded: &Path| -> Option<PathBuf> {
+        let rel = recorded.strip_prefix(&original_submit_dir).ok()?;
+        if rel.as_os_str().is_empty()
+            || !rel
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return None;
+        }
+        let candidate = canonical_root.join(rel);
+        if candidate.exists() && ensure_within_archive_root(canonical_root, &candidate).is_err() {
+            return None;
+        }
+        Some(candidate)
+    };
+    let rebased_cache_dir =
+        rebase_under_submit_dir(&record.cache_dir).unwrap_or_else(|| canonical_root.join(".cache"));
+    let rebased_resume_dir = record
+        .resume_dir
+        .as_deref()
+        .and_then(rebase_under_submit_dir);
+
     record.submit_dir = rebased_submit_dir;
     record.compose_file = rebased_compose;
     record.runtime_root = Some(rebased_runtime_root);
     record.service_logs = rebased_service_logs;
     record.batch_log = rebased_batch_log;
-    if !record.cache_dir.starts_with(canonical_root) {
-        record.cache_dir = canonical_root.join(".cache");
-    }
-    if let Some(resume_dir) = record.resume_dir.as_deref()
-        && !resume_dir.starts_with(canonical_root)
-    {
-        record.resume_dir = None;
-    }
+    record.cache_dir = rebased_cache_dir;
+    record.resume_dir = rebased_resume_dir;
     let rebased_artifacts_payload = rebased_job_root
         .join(tracked_paths::ARTIFACTS_DIR_NAME)
         .join(tracked_paths::ARTIFACT_PAYLOAD_DIR_NAME);
@@ -1575,8 +1726,11 @@ pub(crate) fn latest_or_attempt_child_bounded(
     }
     if let Some(attempt_dir) = latest_attempt_dir(job_root, archive_boundary) {
         let candidate = attempt_dir.join(child_name);
-        if candidate.exists() && path_within_boundary(&candidate, archive_boundary) {
-            return candidate;
+        if archive_boundary.is_some()
+            && fs::symlink_metadata(&candidate).is_ok()
+            && !path_within_boundary(&candidate, archive_boundary)
+        {
+            return attempt_dir.join(format!(".outside-archive-{child_name}"));
         }
         // When an attempt directory exists, stay consistent with that single
         // latest attempt rather than inheriting older attempts' files.
@@ -1700,39 +1854,40 @@ pub(crate) fn attempt_events_path_for_record_bounded(
     }
 }
 
-fn scan_inventory_recursive(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanMode {
+    Inventory,
+    Protection,
+}
+
+impl ScanMode {
+    fn can_skip(self, error: &io::Error) -> bool {
+        self == Self::Inventory
+            && matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            )
+    }
+}
+
+fn visit_metadata_roots(
     root: &Path,
-    include_disk_usage: bool,
-    now: u64,
-    jobs: &mut Vec<JobInventoryEntry>,
+    mode: ScanMode,
+    visit: &mut impl FnMut(&Path) -> Result<()>,
 ) -> Result<()> {
-    if !root.is_dir() {
+    if mode == ScanMode::Inventory && !root.is_dir() {
         return Ok(());
     }
 
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            return Ok(());
-        }
+        Err(err) if mode.can_skip(&err) => return Ok(()),
         Err(err) => return Err(err).context(format!("failed to read {}", root.display())),
     };
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                continue;
-            }
+            Err(err) if mode.can_skip(&err) => continue,
             Err(err) => {
                 return Err(err).context(format!("failed to read entry under {}", root.display()));
             }
@@ -1740,27 +1895,23 @@ fn scan_inventory_recursive(
         let path = entry.path();
         let file_type = match entry.file_type() {
             Ok(file_type) => file_type,
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                continue;
-            }
+            Err(err) if mode.can_skip(&err) => continue,
             Err(err) => return Err(err).context(format!("failed to stat {}", path.display())),
         };
         if !file_type.is_dir() {
+            if mode == ScanMode::Protection && entry.file_name() == tracked_paths::METADATA_DIR_NAME
+            {
+                bail!(
+                    "managed metadata directory {} must be a real directory",
+                    path.display()
+                );
+            }
             continue;
         }
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if name == tracked_paths::METADATA_DIR_NAME {
-            jobs.extend(build_inventory_entries_for_metadata_root(
-                &path,
-                include_disk_usage,
-                now,
-            )?);
+            visit(&path)?;
             continue;
         }
         // Prune directories that never hold tracked job metadata so the scan stays
@@ -1770,7 +1921,7 @@ fn scan_inventory_recursive(
         if PRUNED_SCAN_DIR_NAMES.contains(&name.as_ref()) {
             continue;
         }
-        scan_inventory_recursive(&path, include_disk_usage, now, jobs)?;
+        visit_metadata_roots(&path, mode, visit)?;
     }
 
     Ok(())
@@ -1778,18 +1929,19 @@ fn scan_inventory_recursive(
 
 pub(super) fn build_inventory_entries_for_metadata_root(
     metadata_root: &Path,
+    primary_file: Option<&Path>,
     include_disk_usage: bool,
     now: u64,
 ) -> Result<Vec<JobInventoryEntry>> {
-    let records = scan_job_records_with_paths(metadata_root)?;
+    let mut records = scan_job_records_with_paths(metadata_root, ScanMode::Inventory)?;
+    if let Some(primary_file) = primary_file {
+        records.retain(|(_, record)| same_primary_file(&record.compose_file, primary_file));
+    }
     if records.is_empty() {
         return Ok(Vec::new());
     }
 
-    let latest_main_job_id = resolved_latest_job_id(metadata_root, &records, SubmissionKind::Main);
-    let latest_run_job_id = resolved_latest_job_id(metadata_root, &records, SubmissionKind::Run);
-    let latest_notebook_job_id =
-        resolved_latest_job_id(metadata_root, &records, SubmissionKind::Notebook);
+    let latest_job_ids = resolved_latest_job_ids(&records);
     let mut inventory = Vec::with_capacity(records.len());
     for (record_path, record) in records {
         let runtime_job_root = runtime_job_root_for_record(&record);
@@ -1811,20 +1963,18 @@ pub(super) fn build_inventory_entries_for_metadata_root(
         } else {
             None
         };
+        let latest_key = (
+            primary_compose_file_key(&record.compose_file),
+            submission_kind_key(record.kind),
+        );
         inventory.push(JobInventoryEntry {
             compose_file: record.compose_file.clone(),
             compose_metadata_root: metadata_root.to_path_buf(),
             job_id: record.job_id.clone(),
             kind: record.kind,
-            is_latest: match record.kind {
-                SubmissionKind::Main => {
-                    latest_main_job_id.as_deref() == Some(record.job_id.as_str())
-                }
-                SubmissionKind::Run => latest_run_job_id.as_deref() == Some(record.job_id.as_str()),
-                SubmissionKind::Notebook => {
-                    latest_notebook_job_id.as_deref() == Some(record.job_id.as_str())
-                }
-            },
+            is_latest: latest_job_ids
+                .get(&latest_key)
+                .is_some_and(|job_id| job_id.as_str() == record.job_id.as_str()),
             submitted_at: record.submitted_at,
             age_seconds: now.saturating_sub(record.submitted_at),
             submit_dir: record.submit_dir.clone(),
@@ -1857,7 +2007,10 @@ pub(super) fn build_inventory_entries_for_metadata_root(
     Ok(inventory)
 }
 
-fn scan_job_records_with_paths(metadata_root: &Path) -> Result<Vec<(PathBuf, SubmissionRecord)>> {
+fn scan_job_records_with_paths(
+    metadata_root: &Path,
+    mode: ScanMode,
+) -> Result<Vec<(PathBuf, SubmissionRecord)>> {
     if !managed_directory_exists(metadata_root, "metadata directory")? {
         return Ok(Vec::new());
     }
@@ -1876,6 +2029,9 @@ fn scan_job_records_with_paths(metadata_root: &Path) -> Result<Vec<(PathBuf, Sub
             continue;
         }
         if !entry.file_type()?.is_file() {
+            if mode == ScanMode::Protection {
+                bail!("managed record {} is not a regular file", path.display());
+            }
             crate::diagnostics::warn_with_code(
                 "corrupt_job_record",
                 format!(
@@ -1889,6 +2045,7 @@ fn scan_job_records_with_paths(metadata_root: &Path) -> Result<Vec<(PathBuf, Sub
             validate_submission_record_for_metadata_root(record, &path, metadata_root, true)
         }) {
             Ok(record) => records.push((path, record)),
+            Err(err) if mode == ScanMode::Protection => return Err(err),
             Err(err) => crate::diagnostics::warn_with_code(
                 "corrupt_job_record",
                 format!("ignoring corrupt job record {} ({err})", path.display()),
@@ -1912,33 +2069,46 @@ pub(super) fn read_latest_pointer_job_id(
         metadata_root,
         false,
     )?;
+    if record.kind != kind {
+        return Ok(None);
+    }
     Ok(Some(record.job_id))
 }
 
-fn resolved_latest_job_id(
-    metadata_root: &Path,
-    records: &[(PathBuf, SubmissionRecord)],
-    kind: SubmissionKind,
-) -> Option<String> {
-    let filtered = records
-        .iter()
-        .filter(|(_, record)| record.kind == kind)
-        .collect::<Vec<_>>();
-    let newest = filtered
-        .iter()
-        .max_by(|(_, left), (_, right)| compare_submission_records(left, right))?;
-    let latest_path = latest_pointer_path_in_metadata_root(metadata_root, kind);
-    if latest_path.exists()
-        && let Ok(latest) = read_json::<SubmissionRecord>(&latest_path)
-        && let Some((_, pointed_record)) = filtered
-            .iter()
-            .find(|(_, record)| record.job_id == latest.job_id)
-        && compare_submission_records(pointed_record, &newest.1) != Ordering::Less
-    {
-        return Some(latest.job_id);
-    }
+fn primary_compose_file_key(compose_file: &Path) -> Option<std::ffi::OsString> {
+    compose_file.file_name().map(std::ffi::OsStr::to_os_string)
+}
 
-    Some(newest.1.job_id.clone())
+fn submission_kind_key(kind: SubmissionKind) -> u8 {
+    match kind {
+        SubmissionKind::Main => 0,
+        SubmissionKind::Run => 1,
+        SubmissionKind::Notebook => 2,
+    }
+}
+
+fn resolved_latest_job_ids(
+    records: &[(PathBuf, SubmissionRecord)],
+) -> BTreeMap<(Option<std::ffi::OsString>, u8), String> {
+    let mut latest: BTreeMap<(Option<std::ffi::OsString>, u8), &SubmissionRecord> = BTreeMap::new();
+    for (_, record) in records {
+        let key = (
+            primary_compose_file_key(&record.compose_file),
+            submission_kind_key(record.kind),
+        );
+        latest
+            .entry(key)
+            .and_modify(|current| {
+                if compare_submission_records(record, current) == Ordering::Greater {
+                    *current = record;
+                }
+            })
+            .or_insert(record);
+    }
+    latest
+        .into_iter()
+        .map(|(key, record)| (key, record.job_id.clone()))
+        .collect()
 }
 
 pub(super) fn compare_records(left: &JobInventoryEntry, right: &JobInventoryEntry) -> Ordering {
@@ -2126,6 +2296,7 @@ pub(super) fn tracked_record(
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     #[test]
@@ -2203,25 +2374,6 @@ mod tests {
     }
 
     #[test]
-    fn read_json_optional_returns_none_for_missing() {
-        let missing = PathBuf::from("/definitely/does/not/exist/state.json");
-        let value: Option<SubmissionRecord> = read_json_optional(&missing);
-        assert!(value.is_none());
-    }
-
-    #[test]
-    fn read_json_optional_returns_none_for_corrupt() {
-        // A present-but-truncated JSON must degrade to None without panicking (the
-        // caller keeps its fall-through), while still being distinguishable from the
-        // legitimately-absent case handled above.
-        let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let path = tmpdir.path().join("state.json");
-        fs::write(&path, b"{ \"job_id\": \"42\", ").expect("write corrupt");
-        let value: Option<SubmissionRecord> = read_json_optional(&path);
-        assert!(value.is_none());
-    }
-
-    #[test]
     fn load_submission_record_optional_missing_is_none() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let spec = tmpdir.path().join("compose.yaml");
@@ -2242,6 +2394,126 @@ mod tests {
     }
 
     #[test]
+    fn scoped_selection_recovers_from_stale_pointers_and_keeps_the_overlay_stack() {
+        let tmp = tempfile::tempdir().expect("project");
+        let compose = tmp.path().join("primary.yaml");
+        let other = tmp.path().join("other.yaml");
+        let older = tracked_record(&compose, "201", 1, "main");
+        let mut newer = tracked_record(&compose, "202", 2, "main");
+        newer.overlay_files = vec![
+            tmp.path().join("resources.yaml"),
+            tmp.path().join("local.yaml"),
+        ];
+        let sibling = tracked_record(&other, "203", 3, "main");
+        let run = tracked_record(&compose, "204", 4, "run");
+        for record in [&older, &newer, &sibling, &run] {
+            write_submission_record(record).expect("record");
+        }
+        let pointer = latest_record_path_for(&compose);
+        for stale in [&sibling, &older, &run] {
+            write_json(&pointer, stale).expect("replace pointer");
+            let selected = load_submission_record(&compose, None).expect("main job");
+            assert_eq!(selected.job_id, newer.job_id);
+            assert_eq!(selected.compose_files(), newer.compose_files());
+            assert_eq!(
+                load_submission_record_optional(&compose, None)
+                    .unwrap()
+                    .job_id,
+                newer.job_id
+            );
+            assert_eq!(
+                load_latest_submission_record(&compose, None)
+                    .unwrap()
+                    .job_id,
+                run.job_id
+            );
+            assert_eq!(
+                read_json::<SubmissionRecord>(&pointer).unwrap().job_id,
+                stale.job_id
+            );
+        }
+        fs::write(&pointer, "{").expect("corrupt pointer");
+        assert_eq!(
+            load_submission_record(&compose, None).unwrap().job_id,
+            newer.job_id
+        );
+        fs::remove_file(&pointer).expect("missing pointer");
+        assert_eq!(
+            load_submission_record(&compose, None).unwrap().job_id,
+            newer.job_id
+        );
+
+        remove_submission_record(&newer).expect("remove latest");
+        assert_eq!(
+            read_json::<SubmissionRecord>(&pointer).unwrap().job_id,
+            sibling.job_id
+        );
+        assert_eq!(
+            load_submission_record(&compose, None).unwrap().job_id,
+            older.job_id
+        );
+        remove_submission_record(&older).expect("remove previous");
+        write_json(&pointer, &newer).expect("dangling pointer");
+        assert!(load_submission_record(&compose, None).is_err());
+        assert!(load_submission_record_optional(&compose, None).is_none());
+        assert_eq!(
+            load_submission_record(&compose, Some("204"))
+                .unwrap()
+                .job_id,
+            run.job_id
+        );
+    }
+
+    #[test]
+    fn scoped_selection_project_protection_includes_siblings_and_fails_on_incomplete_records() {
+        let tmp = tempfile::tempdir().expect("project");
+        let root = tmp.path();
+        fs::create_dir(root.join(".git")).expect("git root");
+        let spec = root.join("first/compose.yaml");
+        let sibling = root.join("first/sibling.yaml");
+        let remote = root.join("second/compose.yaml");
+        for path in [&spec, &remote] {
+            fs::create_dir_all(path.parent().unwrap()).expect("spec dir");
+        }
+        for record in [
+            tracked_record(&spec, "501", 10, "main"),
+            tracked_record(&sibling, "502", 11, "run"),
+            tracked_record(&remote, "503", 12, "notebook"),
+        ] {
+            write_submission_record(&record).expect("write record");
+        }
+        let ids = scan_project_records(&spec)
+            .unwrap()
+            .into_iter()
+            .map(|record| record.job_id)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            ids,
+            BTreeSet::from(["501".into(), "502".into(), "503".into()])
+        );
+        assert!(
+            find_submission_record_by_id(&spec, root, "504")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            find_submission_record_by_id(&spec, root, "503")
+                .unwrap()
+                .unwrap()
+                .kind,
+            SubmissionKind::Notebook
+        );
+        write_json(
+            &jobs_dir_for(&remote).join("504.json"),
+            &tracked_record(&remote, "505", 13, "main"),
+        )
+        .expect("record with mismatched id");
+        assert!(scan_project_records(&spec).is_err());
+        assert!(find_submission_record_by_id(&spec, root, "504").is_err());
+        assert_eq!(scan_job_inventory(root, false).unwrap().jobs.len(), 3);
+    }
+
+    #[test]
     fn scan_inventory_recursive_skips_git_and_target() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         fs::create_dir_all(tmpdir.path().join(".git/objects")).expect("git");
@@ -2252,9 +2524,16 @@ mod tests {
                 .join(format!("{}/jobs", tracked_paths::METADATA_DIR_NAME)),
         )
         .expect("meta");
-        let mut jobs = Vec::new();
-        scan_inventory_recursive(tmpdir.path(), false, 0, &mut jobs).expect("scan");
-        assert!(jobs.is_empty());
+        let mut roots = Vec::new();
+        visit_metadata_roots(tmpdir.path(), ScanMode::Inventory, &mut |root| {
+            roots.push(root.to_path_buf());
+            Ok(())
+        })
+        .expect("scan");
+        assert_eq!(
+            roots,
+            [tmpdir.path().join(tracked_paths::METADATA_DIR_NAME)]
+        );
     }
 
     fn record_json(job_id: &str, schema_version: u32) -> serde_json::Value {
@@ -2752,5 +3031,60 @@ mod tests {
             "readable job must still be discovered: {:?}",
             scan.jobs
         );
+    }
+
+    #[test]
+    fn inventory_marks_latest_independently_for_sibling_compose_files_sharing_metadata_root() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let train = tmpdir.path().join("train.yaml");
+        let eval = tmpdir.path().join("eval.yaml");
+        fs::write(&train, "services: {}\n").expect("train.yaml");
+        fs::write(&eval, "services: {}\n").expect("eval.yaml");
+
+        for rec in [
+            tracked_record(&train, "100", 10, "main"),
+            tracked_record(&train, "101", 20, "main"),
+            tracked_record(&eval, "200", 15, "main"),
+            tracked_record(&eval, "201", 25, "main"),
+            tracked_record(&train, "300", 12, "run"),
+        ] {
+            write_submission_record(&rec).expect("write rec");
+        }
+
+        let metadata_root = metadata_root_for(&train);
+        let entries = build_inventory_entries_for_metadata_root(&metadata_root, None, false, 100)
+            .expect("inventory entries");
+        let is_latest = |job_id: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.job_id == job_id)
+                .unwrap_or_else(|| panic!("missing job {job_id}"))
+                .is_latest
+        };
+
+        assert!(!is_latest("100"));
+        assert!(is_latest("101"));
+        assert!(!is_latest("200"));
+        assert!(is_latest("201"));
+        assert!(is_latest("300"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn latest_or_attempt_child_bounded_returns_outside_sentinel_for_escaping_attempt_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let archive = tmpdir.path().join("archive");
+        let outside = tmpdir.path().join("outside-secret.json");
+        fs::write(&outside, "{\"job_status\":\"COMPLETED\"}\n").expect("outside");
+
+        let job_root = archive.join(".hpc-compose/8001");
+        let attempt_dir = job_root.join("attempts/2");
+        fs::create_dir_all(&attempt_dir).expect("attempt dir");
+        symlink(&outside, attempt_dir.join("state.json")).expect("escaping attempt state");
+
+        let resolved = latest_or_attempt_child_bounded(&job_root, Some(&archive), "state.json");
+        assert_eq!(resolved, attempt_dir.join(".outside-archive-state.json"));
     }
 }

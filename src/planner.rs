@@ -19,6 +19,7 @@ pub use model::{
     ServicePlacement, ServicePlacementMode,
 };
 pub use normalize::apply_resource_profile_defaults;
+pub(crate) use normalize::{normalize_mount_destination, normalize_runtime_mounts};
 
 /// Builds a normalized plan from a validated compose spec.
 ///
@@ -64,6 +65,9 @@ fn build_plan_with_options_inner(
     // built. `validate` is idempotent, so re-running it after `load` already
     // validated (the CLI path) is a harmless no-op.
     spec.validate()?;
+    if let Some(scratch) = &mut spec.slurm.scratch {
+        scratch.mount = normalize_mount_destination(&scratch.mount);
+    }
     let spec_path = if options.allow_missing_spec_path {
         crate::path_util::absolute_path(
             spec_path,
@@ -110,51 +114,42 @@ fn build_plan_with_options_inner(
     for (name, service) in &spec.services {
         let depends_on = service.depends_on.entries()?;
         let environment = service.environment.to_pairs()?;
-        let host_mpi_environment = service
+        let host_mpi = service
             .slurm
             .mpi
             .as_ref()
-            .and_then(|mpi| mpi.host_mpi.as_ref())
+            .and_then(|mpi| mpi.host_mpi.as_ref());
+        let host_mpi_environment = host_mpi
             .map(|host_mpi| host_mpi.env.to_pairs())
             .transpose()?
             .unwrap_or_default();
-        let host_mpi_bind_paths = service
-            .slurm
-            .mpi
-            .as_ref()
-            .and_then(|mpi| mpi.host_mpi.as_ref())
-            .map(|host_mpi| host_mpi.bind_paths.len())
+        let host_mpi_bind_paths = host_mpi
+            .map(|host_mpi| host_mpi.bind_paths.as_slice())
             .unwrap_or_default();
         if !spec.runtime.backend.supports_bind_mounts() && !service.volumes.is_empty() {
             bail!(
                 "service '{name}' uses volumes with runtime.backend=host; host runtime does not apply container bind mounts"
             );
         }
-        if !spec.runtime.backend.supports_bind_mounts() && host_mpi_bind_paths > 0 {
+        if !spec.runtime.backend.supports_bind_mounts() && !host_mpi_bind_paths.is_empty() {
             bail!(
                 "service '{name}' uses x-slurm.mpi.host_mpi.bind_paths with runtime.backend=host; host runtime does not apply container bind mounts"
             );
         }
-        let mut volumes = Vec::with_capacity(service.volumes.len());
-        for mount in &service.volumes {
-            let mount =
-                normalize::normalize_mount_with_home(mount, &project_dir, home_dir.as_deref())?;
-            normalize::ensure_runtime_mount_destination_allowed(name, &mount)?;
-            volumes.push(mount);
-        }
-        if let Some(host_mpi) = service
+        let scratch = spec
             .slurm
-            .mpi
+            .scratch
             .as_ref()
-            .and_then(|mpi| mpi.host_mpi.as_ref())
-        {
-            for mount in &host_mpi.bind_paths {
-                let mount =
-                    normalize::normalize_mount_with_home(mount, &project_dir, home_dir.as_deref())?;
-                normalize::ensure_runtime_mount_destination_allowed(name, &mount)?;
-                volumes.push(mount);
-            }
-        }
+            .filter(|_| service.slurm.scratch.as_ref().and_then(|s| s.enabled) != Some(false))
+            .map(|scratch| scratch.mount.as_str());
+        let volumes = normalize_runtime_mounts(
+            name,
+            service.volumes.iter().chain(host_mpi_bind_paths),
+            &project_dir,
+            home_dir.as_deref(),
+            spec.slurm.resume.is_some(),
+            scratch,
+        )?;
         let mut environment = environment;
         environment.extend(host_mpi_environment);
         let working_dir = service.working_dir.clone();

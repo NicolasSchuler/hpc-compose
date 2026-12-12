@@ -55,12 +55,38 @@ below.
 | `workspace extend [--days <N>]` | Runs `ws_extend` and refreshes the recorded expiry and remaining extensions. |
 | `workspace release [--yes]` | Destructive: prompts for confirmation and refuses while tracked jobs keep cache or runtime state under the workspace. |
 
+Check the workspace first. This only reads the `ws_*` tools and refreshes the
+state file:
+
 ```bash
 hpc-compose workspace status
-hpc-compose workspace allocate
-hpc-compose workspace extend --days 30
-hpc-compose workspace release --yes
 ```
+
+**Creates an expiring directory.** Allocate the workspace if it does not exist
+yet; an existing workspace is reported and left unchanged:
+
+```bash
+hpc-compose workspace allocate
+```
+
+**Uses one of the site's limited extensions.** Renew the workspace for 30 more
+days:
+
+```bash
+hpc-compose workspace extend \
+  --days 30
+```
+
+**Frees the workspace and everything stored in it**, including any cache,
+datasets, and checkpoints under its path. `release` names the workspace and
+path and asks before running `ws_release`:
+
+```bash
+hpc-compose workspace release
+```
+
+In a non-interactive shell `release` refuses without `--yes`; add it only after
+`workspace status` confirmed the name and path.
 
 All four accept `--format json` (see
 [JSON Output Stability](json-output-stability.md)) and the global

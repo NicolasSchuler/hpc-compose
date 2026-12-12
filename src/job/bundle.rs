@@ -35,22 +35,20 @@ use super::artifacts::{
 };
 use super::events::{JobEvent, JobEventsQuery, load_job_events_bounded};
 use super::file_digest::sha256_file;
-use super::model::SubmissionRecord;
+use super::model::{SubmissionKind, SubmissionRecord};
 use super::record::{
     events_path_for_record_bounded, latest_or_attempt_child_bounded,
     load_submission_record_from_archive_root, log_dir_for_record, path_within_boundary,
     runtime_job_root_for_record, state_path_for_record_bounded,
 };
 use super::telemetry::{
-    HostFacts, host_facts_path_for_record_bounded, load_host_facts_bounded,
-    metrics_dir_for_record_bounded,
+    HostFacts, host_facts_path_for_record_bounded, metrics_dir_for_record_bounded,
 };
-use super::telemetry_summary::summarize_run_telemetry_bounded;
 
 /// Schema version of `bundle-receipt.json`.
 pub const BUNDLE_RECEIPT_SCHEMA_VERSION: u32 = 1;
 /// Allowlist & redaction policy version recorded in exported receipts.
-pub const BUNDLE_EXPORT_POLICY_VERSION: u32 = 1;
+pub const BUNDLE_EXPORT_POLICY_VERSION: u32 = 2;
 /// Schema version of `redaction-report.json`.
 pub const REDACTION_REPORT_SCHEMA_VERSION: u32 = 1;
 
@@ -163,7 +161,7 @@ pub struct JobBundleReceiptEntry {
 pub struct RunBundleReceipt {
     /// Receipt format version (`1`).
     pub schema_version: u32,
-    /// Allowlist and redaction policy version (`1`).
+    /// Allowlist and redaction policy version.
     pub export_policy_version: u32,
     /// `hpc-compose` version that produced the bundle.
     pub tool_version: String,
@@ -191,7 +189,7 @@ pub struct RunBundleReceipt {
 pub struct RedactionReport {
     /// Report format version (`1`).
     pub schema_version: u32,
-    /// Allowlist and redaction policy version (`1`).
+    /// Allowlist and redaction policy version.
     pub export_policy_version: u32,
     /// Sorted list of relative bundle paths emitted under the allowlist.
     pub allowlisted_paths: Vec<String>,
@@ -250,6 +248,30 @@ pub struct RunBundleVerifyReport {
     pub receipt: RunBundleReceipt,
     /// Aggregate redaction summary from `redaction-report.json`.
     pub redaction: RedactionSummary,
+}
+
+impl RunBundleVerifyReport {
+    /// Human-readable `jobs export --verify` result. It states the scope of the
+    /// check plainly: verification proves the sealed files are intact and
+    /// readable offline, not that their numbers equal the original run's.
+    #[must_use]
+    pub fn text_lines(&self) -> Vec<String> {
+        let jobs = if self.jobs_replayed.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", self.jobs_replayed.join(", "))
+        };
+        vec![
+            format!(
+                "Bundle integrity verified: {} ({} files match SHA256SUMS; {} job(s) load offline{jobs})",
+                self.bundle_dir.display(),
+                self.files_verified,
+                self.jobs_replayed.len(),
+            ),
+            "  checked: digests, receipt bindings, schemas, safe paths, event order".to_string(),
+            "  not checked: equivalence with the original run's results".to_string(),
+        ]
+    }
 }
 
 /// Exports one or more tracked jobs into a publish-safe, `--archive-root`-
@@ -527,6 +549,8 @@ fn export_into_staging(
         "dotenv".to_string(),
         "gpu_processes".to_string(),
         "hooks".to_string(),
+        "submitted_script".to_string(),
+        "execution_configuration".to_string(),
         "locks".to_string(),
         "metrics_diagnostics".to_string(),
         "phases".to_string(),
@@ -684,6 +708,21 @@ fn read_source_string_checked(path: &Path, boundary: Option<&Path>) -> Result<Op
     Ok(Some(raw))
 }
 
+/// A raw identifier found in the export input before any alias is assigned.
+enum RawName {
+    Hostname(String),
+    Nodelist(String),
+    GpuUuid(String),
+    Identifier(RedactKind, String),
+    /// Reserved only; its alias is assigned when the file holding it is exported.
+    Reserved(String),
+}
+
+/// Collects every raw hostname, GPU UUID and site identifier of the export
+/// input, reserves all of them, and only then assigns aliases. Reserving first
+/// guarantees that no alias equals a raw name present anywhere in the input,
+/// which keeps hosts and devices distinct when the input already uses
+/// alias-shaped names (`node-01`, or a sealed bundle exported again).
 fn preregister_pseudonyms(
     records: &[SubmissionRecord],
     options: &RunBundleExportOptions,
@@ -695,6 +734,7 @@ fn preregister_pseudonyms(
     {
         redactor.register_sensitive_path_root(Path::new(&home));
     }
+    let mut names = Vec::new();
     for record in records {
         redactor.register_sensitive_path_root(&record.submit_dir);
         redactor.register_sensitive_path_root(&record.cache_dir);
@@ -716,53 +756,67 @@ fn preregister_pseudonyms(
             redactor.register_sensitive_path_root(Path::new(export_dir));
         }
         if let Some(profile) = record.cluster_profile.as_deref() {
-            let _ = redactor.pseudonymize_identifier(RedactKind::ClusterProfile, profile);
+            names.push(RawName::Identifier(
+                RedactKind::ClusterProfile,
+                profile.to_string(),
+            ));
+        }
+        if let Some(provenance) = record.provenance.as_ref() {
+            for uri in provenance.staged_inputs.keys() {
+                names.push(RawName::Reserved(uri.clone()));
+            }
         }
 
-        // 1. Register Slurm site identifiers from config_snapshot_yaml.
+        // 1. Slurm site identifiers from config_snapshot_yaml. Both sections are
+        //    pseudonymized on export; the first one present is assigned here.
         if let Some(snapshot) = record.config_snapshot_yaml.as_deref()
             && let Ok(yaml) = serde_norway::from_str::<serde_norway::Value>(snapshot)
-            && let Some(slurm) = yaml
-                .get("slurm")
-                .or_else(|| yaml.get("x-slurm"))
-                .and_then(serde_norway::Value::as_mapping)
         {
-            if let Some(account) = slurm.get("account").and_then(serde_norway::Value::as_str) {
-                let _ = redactor.pseudonymize_identifier(RedactKind::Account, account);
-            }
-            if let Some(partition) = slurm.get("partition").and_then(serde_norway::Value::as_str) {
-                let _ = redactor.pseudonymize_identifier(RedactKind::Partition, partition);
-            }
-            if let Some(qos) = slurm.get("qos").and_then(serde_norway::Value::as_str) {
-                let _ = redactor.pseudonymize_identifier(RedactKind::Qos, qos);
-            }
-            if let Some(reservation) = slurm
-                .get("reservation")
-                .and_then(serde_norway::Value::as_str)
-            {
-                let _ = redactor.pseudonymize_identifier(RedactKind::Reservation, reservation);
-            }
-            for path_key in ["cache_dir", "runtime_root", "chdir"] {
-                if let Some(p) = slurm.get(path_key).and_then(serde_norway::Value::as_str) {
-                    redactor.register_sensitive_path_root(Path::new(p));
+            let mut assigned_section = false;
+            for section in ["slurm", "x-slurm"] {
+                let Some(slurm) = yaml.get(section).and_then(serde_norway::Value::as_mapping)
+                else {
+                    continue;
+                };
+                for (field, kind) in [
+                    ("account", RedactKind::Account),
+                    ("partition", RedactKind::Partition),
+                    ("qos", RedactKind::Qos),
+                    ("reservation", RedactKind::Reservation),
+                ] {
+                    if let Some(value) = slurm.get(field).and_then(serde_norway::Value::as_str) {
+                        names.push(if assigned_section {
+                            RawName::Reserved(value.to_string())
+                        } else {
+                            RawName::Identifier(kind, value.to_string())
+                        });
+                    }
                 }
+                if !assigned_section {
+                    for path_key in ["cache_dir", "runtime_root", "chdir"] {
+                        if let Some(p) = slurm.get(path_key).and_then(serde_norway::Value::as_str) {
+                            redactor.register_sensitive_path_root(Path::new(p));
+                        }
+                    }
+                }
+                assigned_section = true;
             }
         }
 
-        // 2. Register hostnames from host.json.
+        // 2. Hostnames from host.json.
         let host_path = host_facts_path_for_record_bounded(record, boundary);
         if let Some(raw) = read_source_string_checked(&host_path, boundary)?
             && let Ok(facts) = serde_json::from_str::<HostFacts>(&raw)
         {
-            if let Some(nodelist) = facts.nodelist.as_deref() {
-                let _ = redactor.pseudonymize_nodelist(nodelist);
+            if let Some(nodelist) = facts.nodelist {
+                names.push(RawName::Nodelist(nodelist));
             }
-            if let Some(primary) = facts.primary_node.as_deref() {
-                let _ = redactor.pseudonymize_hostname(primary);
+            if let Some(primary) = facts.primary_node {
+                names.push(RawName::Hostname(primary));
             }
         }
 
-        // 3. Register hostnames from state.json.
+        // 3. Hostnames from state.json.
         let state_path = state_path_for_record_bounded(record, boundary);
         if let Some(raw) = read_source_string_checked(&state_path, boundary)?
             && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
@@ -770,60 +824,91 @@ fn preregister_pseudonyms(
         {
             for svc in services {
                 if let Some(nodelist) = svc.get("nodelist").and_then(serde_json::Value::as_str) {
-                    let _ = redactor.pseudonymize_nodelist(nodelist);
+                    names.push(RawName::Nodelist(nodelist.to_string()));
                 }
                 if let Some(node) = svc
                     .get("first_failure_node")
                     .and_then(serde_json::Value::as_str)
                 {
-                    let _ = redactor.pseudonymize_hostname(node);
+                    names.push(RawName::Hostname(node.to_string()));
                 }
             }
         }
 
-        // 3b. Register hostnames from events.jsonl.
+        // 3b. Hostnames from events.jsonl.
         let events_path = events_path_for_record_bounded(record, boundary);
         if let Some(raw) = read_source_string_checked(&events_path, boundary)? {
             for line in raw.lines() {
                 if let Ok(event) = serde_json::from_str::<JobEvent>(line)
-                    && let Some(node) = event.node.as_deref()
+                    && let Some(node) = event.node
                 {
-                    let _ = redactor.pseudonymize_hostname(node);
+                    names.push(RawName::Hostname(node));
                 }
             }
         }
 
-        // 4. Register hostnames & GPU/MIG UUIDs from gpu.jsonl and cpu.jsonl.
+        // 4. Hostnames & GPU/MIG UUIDs from gpu.jsonl and cpu.jsonl; the hosts
+        //    named by the other allowlisted metric files are reserved.
         let metrics_dir = metrics_dir_for_record_bounded(record, boundary);
         if checked_source_dir(&metrics_dir, boundary)? {
-            if let Some(raw) = read_source_string_checked(&metrics_dir.join("gpu.jsonl"), boundary)?
-            {
+            for &file_name in ALLOWLISTED_METRIC_FILES {
+                if file_name == "meta.json" {
+                    continue;
+                }
+                let Some(raw) = read_source_string_checked(&metrics_dir.join(file_name), boundary)?
+                else {
+                    continue;
+                };
+                let assigned = matches!(file_name, "gpu.jsonl" | "cpu.jsonl");
                 for line in raw.lines() {
-                    if let Ok(row) = serde_json::from_str::<serde_json::Value>(line) {
-                        if let Some(node) = row.get("node").and_then(serde_json::Value::as_str) {
-                            let _ = redactor.pseudonymize_hostname(node);
-                        }
-                        if let Some(parent) =
-                            row.get("parent_uuid").and_then(serde_json::Value::as_str)
-                        {
-                            let _ = redactor.pseudonymize_gpu_uuid(parent);
-                        }
-                        if let Some(uuid) = row.get("uuid").and_then(serde_json::Value::as_str) {
-                            let _ = redactor.pseudonymize_gpu_uuid(uuid);
-                        }
+                    let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
+                        continue;
+                    };
+                    let field = |key: &str| {
+                        row.get(key)
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_string)
+                    };
+                    if let Some(node) = field("node") {
+                        names.push(if assigned {
+                            RawName::Hostname(node)
+                        } else {
+                            RawName::Reserved(node)
+                        });
+                    }
+                    if file_name == "gpu.jsonl" {
+                        names.extend(field("parent_uuid").map(RawName::GpuUuid));
+                        names.extend(field("uuid").map(RawName::GpuUuid));
                     }
                 }
             }
-            if let Some(raw) = read_source_string_checked(&metrics_dir.join("cpu.jsonl"), boundary)?
-            {
-                for line in raw.lines() {
-                    if let Ok(row) = serde_json::from_str::<serde_json::Value>(line)
-                        && let Some(node) = row.get("node").and_then(serde_json::Value::as_str)
-                    {
-                        let _ = redactor.pseudonymize_hostname(node);
-                    }
-                }
+        }
+    }
+
+    for name in &names {
+        match name {
+            RawName::Nodelist(raw) => redactor.reserve_raw_nodelist(raw),
+            RawName::Hostname(raw)
+            | RawName::GpuUuid(raw)
+            | RawName::Identifier(_, raw)
+            | RawName::Reserved(raw) => redactor.reserve_raw_name(raw),
+        }
+    }
+    for name in &names {
+        match name {
+            RawName::Hostname(raw) => {
+                let _ = redactor.pseudonymize_hostname(raw);
             }
+            RawName::Nodelist(raw) => {
+                let _ = redactor.pseudonymize_nodelist(raw);
+            }
+            RawName::GpuUuid(raw) => {
+                let _ = redactor.pseudonymize_gpu_uuid(raw);
+            }
+            RawName::Identifier(kind, raw) => {
+                let _ = redactor.pseudonymize_identifier(*kind, raw);
+            }
+            RawName::Reserved(_) => {}
         }
     }
     Ok(())
@@ -843,12 +928,13 @@ fn export_one_job(
     fs::create_dir_all(&job_dir)
         .with_context(|| format!("failed to create {}", job_dir.display()))?;
 
-    // 1. Export submitted #SBATCH script (exact sealed bytes when available, scrubbed).
-    let (
-        submitted_script_source_sha256,
-        submitted_script_exported_sha256,
-        submitted_script_redacted,
-    ) = export_submitted_script(record, options, &jobs_dir, redactor, omissions)?;
+    // A snapshot cannot prove which credentials the private launcher used.
+    // Never reopen the original, even for an apparently clean legacy record.
+    omissions.push(BundleOmission {
+        job_id: Some(job_id.clone()),
+        category: "submitted_script".into(),
+        reason: "Private launcher omitted. Only the recorded digest can be published safely after credential rotation.".into(),
+    });
 
     // 2. Export host.json (allowlisted hardware facts with pseudonymized hostnames).
     let host_facts_sha256 = export_host_facts(record, options, &job_dir, redactor)?;
@@ -914,10 +1000,20 @@ fn export_one_job(
     let exported_record = build_redacted_record(
         record,
         options,
-        submitted_script_exported_sha256.is_some(),
         artifact_manifest_sha256.is_some(),
         redactor,
     );
+    if record.config_snapshot_yaml.is_some() {
+        omissions.push(BundleOmission {
+            job_id: Some(job_id.clone()),
+            category: "execution_configuration".into(),
+            reason: if exported_record.config_snapshot_yaml.is_none() {
+                "Private or unreadable configuration omitted."
+            } else {
+                "Only replay metadata and selected numeric settings are included. Commands, other environment values, hooks and preparation instructions are private."
+            }.into(),
+        });
+    }
     let effective_config_sha256 = exported_record
         .config_snapshot_yaml
         .as_deref()
@@ -931,9 +1027,9 @@ fn export_one_job(
         submitted_at: record.submitted_at,
         record_sha256,
         effective_config_sha256,
-        submitted_script_source_sha256,
-        submitted_script_exported_sha256,
-        submitted_script_redacted,
+        submitted_script_source_sha256: record.script_sha256.clone(),
+        submitted_script_exported_sha256: None,
+        submitted_script_redacted: false,
         host_facts_sha256,
         state_sha256,
         events_sha256,
@@ -944,67 +1040,6 @@ fn export_one_job(
     };
 
     Ok((exported_record, entry))
-}
-
-fn export_submitted_script(
-    record: &SubmissionRecord,
-    options: &RunBundleExportOptions,
-    jobs_dir: &Path,
-    redactor: &mut PublishRedactor,
-    omissions: &mut Vec<BundleOmission>,
-) -> Result<(Option<String>, Option<String>, bool)> {
-    let boundary = options.archive_boundary.as_deref();
-    let candidate_paths: Vec<PathBuf> = [
-        record.archived_script_path.clone(),
-        Some(tracked_paths::submitted_script_archive_path_for(
-            &record.compose_file,
-            &record.job_id,
-        )),
-        Some(record.script_path.clone()),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-
-    let mut chosen: Option<(PathBuf, Vec<u8>)> = None;
-    for candidate in candidate_paths {
-        if let Some(bytes) = read_source_bytes_checked(&candidate, boundary)? {
-            chosen = Some((candidate, bytes));
-            break;
-        }
-    }
-    let Some((source_path, raw_bytes)) = chosen else {
-        omissions.push(BundleOmission {
-            job_id: Some(record.job_id.clone()),
-            category: "submitted_script".to_string(),
-            reason: "submitted .sbatch script was not present on disk".to_string(),
-        });
-        return Ok((record.script_sha256.clone(), None, false));
-    };
-
-    let actual_source_sha = sha256_bytes(&raw_bytes);
-    if let Some(expected_sha) = record.script_sha256.as_deref()
-        && expected_sha != actual_source_sha
-    {
-        omissions.push(BundleOmission {
-            job_id: Some(record.job_id.clone()),
-            category: "submitted_script".to_string(),
-            reason: format!(
-                "omitted script {} because its SHA-256 ({actual_source_sha}) does not match recorded script_sha256 ({expected_sha}); the mutable script was likely overwritten by a later submission",
-                source_path.display()
-            ),
-        });
-        return Ok((record.script_sha256.clone(), None, false));
-    }
-    let source_sha = record.script_sha256.clone().unwrap_or(actual_source_sha);
-    let raw_text = String::from_utf8_lossy(&raw_bytes);
-    let (scrubbed, _) = redactor.scrub_text(&raw_text, &options.known_secrets);
-    let out_path = jobs_dir.join(format!("{}.sbatch", record.job_id));
-    secure_io::write_atomic(&out_path, scrubbed.as_bytes(), false)
-        .with_context(|| format!("failed to write exported script {}", out_path.display()))?;
-    let exported_sha = sha256_bytes(scrubbed.as_bytes());
-    let redacted = exported_sha != source_sha;
-    Ok((Some(source_sha), Some(exported_sha), redacted))
 }
 
 fn export_host_facts(
@@ -1162,6 +1197,9 @@ fn export_state_file(
     let mut preserved_top_enums: Vec<(&'static str, String)> = Vec::new();
     let mut preserved_service_enums: Vec<(usize, &'static str, String)> = Vec::new();
     let mut preserved_assertion_statuses: Vec<(usize, String)> = Vec::new();
+    // Host aliases are restored after the free-text scrub below, which must
+    // never map an alias a second time.
+    let mut aliased_service_fields: Vec<(usize, &'static str, String)> = Vec::new();
     if let Some(obj) = val.as_object_mut() {
         for key in ["backend", "job_status", "lifecycle"] {
             if let Some(val) = obj.get(key).and_then(serde_json::Value::as_str) {
@@ -1222,6 +1260,7 @@ fn export_state_file(
                     .map(str::to_string)
                 {
                     let pseudo = redactor.pseudonymize_nodelist(&nodelist);
+                    aliased_service_fields.push((idx, "nodelist", pseudo.clone()));
                     sobj.insert("nodelist".to_string(), serde_json::Value::String(pseudo));
                 }
                 if let Some(node) = sobj
@@ -1230,6 +1269,7 @@ fn export_state_file(
                     .map(str::to_string)
                 {
                     let pseudo = redactor.pseudonymize_hostname(&node);
+                    aliased_service_fields.push((idx, "first_failure_node", pseudo.clone()));
                     sobj.insert(
                         "first_failure_node".to_string(),
                         serde_json::Value::String(pseudo),
@@ -1285,7 +1325,10 @@ fn export_state_file(
                 }
             }
         }
-        for (idx, key, value) in preserved_service_enums {
+        for (idx, key, value) in preserved_service_enums
+            .into_iter()
+            .chain(aliased_service_fields)
+        {
             if let Some(sobj) = services
                 .get_mut(idx)
                 .and_then(serde_json::Value::as_object_mut)
@@ -1384,41 +1427,44 @@ fn export_metrics_dir(
     Ok(digests)
 }
 
+/// Maps one raw metric field value to its publish-safe alias.
+type Pseudonymizer = fn(&mut PublishRedactor, &str) -> String;
+
+/// Aliases the host (and, in `gpu.jsonl`, device) identity of one metric row,
+/// then scrubs every other string field. The aliased fields never pass
+/// through the free-text scrub: an alias that equals some raw name would be
+/// mapped a second time there and merge distinct hosts or devices.
 fn redact_metric_row(
     row: &mut serde_json::Value,
     file_name: &str,
     redactor: &mut PublishRedactor,
     known_secrets: &BTreeSet<String>,
 ) {
-    if let Some(obj) = row.as_object_mut() {
-        if let Some(node) = obj
-            .get("node")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string)
+    let Some(obj) = row.as_object_mut() else {
+        scrub_json_strings_recursive(row, redactor, known_secrets);
+        return;
+    };
+    let aliased_fields: &[(&str, Pseudonymizer)] = if file_name == "gpu.jsonl" {
+        &[
+            ("node", PublishRedactor::pseudonymize_hostname),
+            ("parent_uuid", PublishRedactor::pseudonymize_gpu_uuid),
+            ("uuid", PublishRedactor::pseudonymize_gpu_uuid),
+        ]
+    } else {
+        &[("node", PublishRedactor::pseudonymize_hostname)]
+    };
+    for (key, pseudonymize) in aliased_fields {
+        if let Some(value) = obj.get_mut(*key)
+            && let Some(raw) = value.as_str()
         {
-            let pseudo = redactor.pseudonymize_hostname(&node);
-            obj.insert("node".to_string(), serde_json::Value::String(pseudo));
-        }
-        if file_name == "gpu.jsonl" {
-            if let Some(parent) = obj
-                .get("parent_uuid")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-            {
-                let pseudo = redactor.pseudonymize_gpu_uuid(&parent);
-                obj.insert("parent_uuid".to_string(), serde_json::Value::String(pseudo));
-            }
-            if let Some(uuid) = obj
-                .get("uuid")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-            {
-                let pseudo = redactor.pseudonymize_gpu_uuid(&uuid);
-                obj.insert("uuid".to_string(), serde_json::Value::String(pseudo));
-            }
+            *value = serde_json::Value::String(pseudonymize(redactor, raw));
         }
     }
-    scrub_json_strings_recursive(row, redactor, known_secrets);
+    for (key, value) in obj.iter_mut() {
+        if !aliased_fields.iter().any(|(aliased, _)| aliased == key) {
+            scrub_json_strings_recursive(value, redactor, known_secrets);
+        }
+    }
 }
 
 fn export_job_artifacts(
@@ -1790,6 +1836,16 @@ fn export_job_logs(
     redactor: &mut PublishRedactor,
     omissions: &mut Vec<BundleOmission>,
 ) -> Result<(Vec<String>, BTreeMap<String, LogOffsetMap>)> {
+    // Notebook logs can contain a complete connection URL even after the
+    // launch token has been removed from the tracked diagnostic record.
+    if record.kind == SubmissionKind::Notebook {
+        omissions.push(BundleOmission {
+            job_id: Some(record.job_id.clone()),
+            category: "logs".into(),
+            reason: "notebook logs may contain private connection credentials".into(),
+        });
+        return Ok((Vec::new(), BTreeMap::new()));
+    }
     let boundary = options.archive_boundary.as_deref();
     let log_dir = resolve_resume_log_dir(record, boundary);
     let batch_log_present = checked_source_regular_file(&record.batch_log, boundary)?;
@@ -1862,7 +1918,6 @@ fn export_job_logs(
 fn build_redacted_record(
     record: &SubmissionRecord,
     options: &RunBundleExportOptions,
-    script_included: bool,
     artifacts_included: bool,
     redactor: &mut PublishRedactor,
 ) -> SubmissionRecord {
@@ -1890,27 +1945,10 @@ fn build_redacted_record(
         .collect();
     out.submit_dir =
         PathBuf::from(redactor.scrub_path_value(&record.submit_dir.to_string_lossy(), "."));
-    let script_rel = format!(
-        "{}/{}/{}.sbatch",
-        tracked_paths::METADATA_DIR_NAME,
-        tracked_paths::JOBS_DIR_NAME,
-        record.job_id
+    out.script_path = PathBuf::from(
+        redactor.scrub_path_value(&record.script_path.to_string_lossy(), "hpc-compose.sbatch"),
     );
-    if script_included {
-        out.script_path = PathBuf::from(
-            redactor.scrub_path_value(&record.script_path.to_string_lossy(), &script_rel),
-        );
-        out.archived_script_path = Some(PathBuf::from(&script_rel));
-    } else {
-        let base = record
-            .script_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("hpc-compose.sbatch");
-        out.script_path =
-            PathBuf::from(redactor.scrub_path_value(&record.script_path.to_string_lossy(), base));
-        out.archived_script_path = None;
-    }
+    out.archived_script_path = None;
     out.cache_dir = PathBuf::from(
         redactor.scrub_path_value(&record.cache_dir.to_string_lossy(), "<redacted-cache-dir>"),
     );
@@ -1967,9 +2005,7 @@ fn build_redacted_record(
         let _ = redactor.scrub_path_value(&old_resume.to_string_lossy(), "");
         out.resume_dir = None;
     }
-    if let Some(cmd) = record.command_override.as_ref() {
-        out.command_override = Some(redactor.scrub_command_argv(cmd, &options.known_secrets));
-    }
+    out.command_override = None;
     // Scrub host-identifying cached artifact paths (absolute cache/scratch paths).
     out.cached_artifacts = record
         .cached_artifacts
@@ -1991,14 +2027,12 @@ fn build_redacted_record(
     // Scrub local host paths and potentially sensitive branch strings in provenance
     // while retaining content digests, tool versions, commit SHAs, and remote OCI refs.
     if let Some(prov) = out.provenance.as_mut() {
-        if let Some(git) = prov.git.as_mut()
-            && let Some(branch) = git.branch.as_deref()
-        {
-            git.branch = Some(redactor.scrub_text(branch, &options.known_secrets).0);
+        if let Some(git) = prov.git.as_mut() {
+            git.branch = None;
         }
         for (svc, image_ref) in &mut prov.image_refs {
-            if is_local_filesystem_image_ref(image_ref) {
-                let replacement = format!("<redacted-local-image:{svc}>");
+            if !super::model::public_image_reference(image_ref) {
+                let replacement = format!("<redacted-image:{svc}>");
                 *image_ref = redactor.scrub_path_value(image_ref, &replacement);
             } else {
                 *image_ref = redactor.scrub_text(image_ref, &options.known_secrets).0;
@@ -2008,11 +2042,7 @@ fn build_redacted_record(
             .staged_inputs
             .iter()
             .map(|(uri, digest)| {
-                let clean_uri = if is_local_filesystem_image_ref(uri) {
-                    redactor.scrub_path_value(uri, "<redacted-staged-input>")
-                } else {
-                    redactor.scrub_text(uri, &options.known_secrets).0
-                };
+                let clean_uri = redactor.pseudonymize_identifier(RedactKind::StagedInput, uri);
                 let clean_digest = redactor.scrub_text(digest, &options.known_secrets).0;
                 (clean_uri, clean_digest)
             })
@@ -2029,244 +2059,171 @@ fn build_redacted_record(
         let clean = redactor.scrub_path_value(&parent_compose.to_string_lossy(), base);
         lineage.parent_compose_file = Some(PathBuf::from(clean));
     }
-    if let Some(snapshot) = record.config_snapshot_yaml.as_deref() {
-        out.config_snapshot_yaml = Some(redact_config_snapshot_yaml(
-            snapshot,
-            redactor,
-            &options.known_secrets,
-        ));
-    }
+    out.config_snapshot_yaml = record
+        .config_snapshot_yaml
+        .as_deref()
+        .filter(|_| record.kind == SubmissionKind::Main)
+        .and_then(|snapshot| {
+            redact_config_snapshot_yaml(snapshot, redactor, &options.known_secrets)
+        });
     out
 }
 
-fn is_local_filesystem_image_ref(value: &str) -> bool {
-    let trimmed = value.trim();
-    trimmed.starts_with('/')
-        || trimmed.starts_with("./")
-        || trimmed.starts_with("../")
-        || trimmed.starts_with("~/")
-}
-
+/// Retain the resource, topology and phase fields consumed by offline
+/// analysis. A legacy config may contain an old credential under an arbitrary
+/// environment key. Neither today's environment nor a text scan can identify it.
 fn redact_config_snapshot_yaml(
     raw_yaml: &str,
     redactor: &mut PublishRedactor,
     known_secrets: &BTreeSet<String>,
-) -> String {
-    let Ok(mut doc) = serde_norway::from_str::<serde_norway::Value>(raw_yaml) else {
-        return redactor.scrub_text(raw_yaml, known_secrets).0;
-    };
-
+) -> Option<String> {
+    use serde_norway::Value;
+    let mut doc: Value = serde_norway::from_str(raw_yaml).ok()?;
     redact_yaml_value(&mut doc, known_secrets, false);
-
-    // Scrub site-specific Slurm fields and absolute volume host sources while
-    // preserving normalized resources, topology, and container mount targets.
-    if let Some(root_map) = doc.as_mapping_mut() {
-        for slurm_key in ["slurm", "x-slurm"] {
-            if let Some(slurm) = root_map
-                .get_mut(serde_norway::Value::String(slurm_key.to_string()))
-                .and_then(serde_norway::Value::as_mapping_mut)
-            {
-                pseudonymize_yaml_str_field(slurm, "account", RedactKind::Account, redactor);
-                pseudonymize_yaml_str_field(slurm, "partition", RedactKind::Partition, redactor);
-                pseudonymize_yaml_str_field(slurm, "qos", RedactKind::Qos, redactor);
-                pseudonymize_yaml_str_field(
-                    slurm,
-                    "reservation",
-                    RedactKind::Reservation,
-                    redactor,
-                );
-                scrub_yaml_path_field(slurm, "cache_dir", "<redacted-cache-dir>", redactor);
-                scrub_yaml_path_field(slurm, "runtime_root", "<redacted-runtime-root>", redactor);
-                scrub_yaml_path_field(slurm, "chdir", "<redacted-path>", redactor);
-                scrub_yaml_path_field(slurm, "output", "<redacted-path>", redactor);
-                scrub_yaml_path_field(slurm, "error", "<redacted-path>", redactor);
-                if let Some(val) = slurm.get_mut(serde_norway::Value::String("constraint".into()))
-                    && val.is_string()
-                {
-                    *val = serde_norway::Value::String(REDACTED_PLACEHOLDER.to_string());
-                }
-                if let Some(val) = slurm.get_mut(serde_norway::Value::String("mail_user".into()))
-                    && val.is_string()
-                {
-                    *val = serde_norway::Value::String(REDACTED_PLACEHOLDER.to_string());
-                }
-                if let Some(notify) = slurm
-                    .get_mut(serde_norway::Value::String("notify".into()))
-                    .and_then(serde_norway::Value::as_mapping_mut)
-                    && let Some(email) = notify
-                        .get_mut(serde_norway::Value::String("email".into()))
-                        .and_then(serde_norway::Value::as_mapping_mut)
-                    && let Some(to) = email.get_mut(serde_norway::Value::String("to".into()))
-                    && to.is_string()
-                {
-                    *to = serde_norway::Value::String(REDACTED_PLACEHOLDER.to_string());
-                }
-                if let Some(scratch) = slurm
-                    .get_mut(serde_norway::Value::String("scratch".into()))
-                    .and_then(serde_norway::Value::as_mapping_mut)
-                {
-                    scrub_yaml_path_field(scratch, "base", "<redacted-path>", redactor);
-                }
-                for stage_key in ["stage_in", "stage_out"] {
-                    if let Some(entries) = slurm
-                        .get_mut(serde_norway::Value::String(stage_key.into()))
-                        .and_then(serde_norway::Value::as_sequence_mut)
-                    {
-                        for entry in entries.iter_mut() {
-                            if let Some(emap) = entry.as_mapping_mut() {
-                                for field in ["source", "destination", "from", "to"] {
-                                    let k = serde_norway::Value::String(field.to_string());
-                                    if let Some(v) = emap.get_mut(&k)
-                                        && let Some(raw) = v.as_str().map(str::to_string)
-                                        && raw.starts_with('/')
-                                    {
-                                        *v = serde_norway::Value::String(
-                                            redactor.scrub_path_value(&raw, "<redacted-path>"),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some(submit_args) = slurm
-                    .get_mut(serde_norway::Value::String("submit_args".into()))
-                    .and_then(serde_norway::Value::as_sequence_mut)
-                {
-                    scrub_yaml_submit_args(submit_args, redactor, known_secrets);
-                }
-                if let Some(resume) = slurm
-                    .get_mut(serde_norway::Value::String("resume".into()))
-                    .and_then(serde_norway::Value::as_mapping_mut)
-                {
-                    scrub_yaml_path_field(resume, "path", "<redacted-resume-dir>", redactor);
-                    scrub_yaml_path_field(resume, "dir", "<redacted-resume-dir>", redactor);
-                }
-                if let Some(artifacts) = slurm
-                    .get_mut(serde_norway::Value::String("artifacts".into()))
-                    .and_then(serde_norway::Value::as_mapping_mut)
-                {
-                    scrub_yaml_path_field(
-                        artifacts,
-                        "export_dir",
-                        "<redacted-artifacts-dir>",
-                        redactor,
-                    );
-                }
-            }
-        }
-        if let Some(services) = root_map
-            .get_mut(serde_norway::Value::String("services".into()))
-            .and_then(serde_norway::Value::as_mapping_mut)
-        {
-            for (svc_name, svc) in services.iter_mut() {
-                let Some(smap) = svc.as_mapping_mut() else {
-                    continue;
-                };
-                if let Some(img) = smap.get_mut(serde_norway::Value::String("image".into()))
-                    && let Some(raw) = img.as_str().map(str::to_string)
-                    && is_local_filesystem_image_ref(&raw)
-                {
-                    let label = svc_name.as_str().unwrap_or("service");
-                    *img = serde_norway::Value::String(
-                        redactor.scrub_path_value(&raw, &format!("<redacted-local-image:{label}>")),
-                    );
-                }
-                if let Some(vols) = smap
-                    .get_mut(serde_norway::Value::String("volumes".into()))
-                    .and_then(serde_norway::Value::as_sequence_mut)
-                {
-                    for vol in vols.iter_mut() {
-                        if let Some(spec) = vol.as_str().map(str::to_string) {
-                            let clean = scrub_volume_host_source(&spec, redactor);
-                            *vol = serde_norway::Value::String(clean);
-                        }
-                    }
-                }
-            }
-        }
+    let root = doc.as_mapping_mut()?;
+    root.retain(|key, _| {
+        matches!(
+            key.as_str(),
+            Some("name" | "runtime" | "x-slurm" | "slurm" | "services")
+        )
+    });
+    if let Some(runtime) = root.get_mut("runtime") {
+        runtime
+            .as_mapping_mut()?
+            .retain(|key, _| matches!(key.as_str(), Some("backend" | "gpu")));
     }
-
-    scrub_yaml_strings_recursive(&mut doc, redactor, known_secrets);
-    serde_norway::to_string(&doc).unwrap_or_else(|_| redactor.scrub_text(raw_yaml, known_secrets).0)
-}
-
-fn scrub_yaml_submit_args(
-    args: &mut [serde_norway::Value],
-    redactor: &mut PublishRedactor,
-    known_secrets: &BTreeSet<String>,
-) {
-    #[derive(Clone, Copy)]
-    enum NextAction {
-        None,
-        Pseudonymize(RedactKind),
-        Nodelist,
-        RedactPath,
-        RedactValue,
-    }
-    let classify = |flag: &str| match flag {
-        "--account" | "-A" => NextAction::Pseudonymize(RedactKind::Account),
-        "--partition" | "-p" => NextAction::Pseudonymize(RedactKind::Partition),
-        "--qos" => NextAction::Pseudonymize(RedactKind::Qos),
-        "--reservation" => NextAction::Pseudonymize(RedactKind::Reservation),
-        "--nodelist" | "-w" | "--exclude" | "-x" => NextAction::Nodelist,
-        "--chdir" | "-D" | "--output" | "-o" | "--error" | "-e" => NextAction::RedactPath,
-        "--mail-user" | "--constraint" | "-C" => NextAction::RedactValue,
-        _ => NextAction::None,
+    let resource = |key: &Value| {
+        matches!(
+            key.as_str(),
+            Some(
+                "nodes"
+                    | "ntasks"
+                    | "ntasks_per_node"
+                    | "cpus_per_task"
+                    | "mem"
+                    | "gres"
+                    | "gpus"
+                    | "gpus_per_node"
+                    | "gpus_per_task"
+                    | "cpus_per_gpu"
+                    | "mem_per_gpu"
+                    | "gpu_bind"
+                    | "cpu_bind"
+                    | "mem_bind"
+                    | "distribution"
+                    | "hint"
+                    | "parallelism"
+            )
+        )
     };
-    let mut pending = NextAction::None;
-    for item in args.iter_mut() {
-        let Some(raw) = item.as_str().map(str::to_string) else {
-            pending = NextAction::None;
+    // Site identifier aliases are restored after the free-text scrub below,
+    // which must never map an alias a second time.
+    let mut aliased_slurm_fields: Vec<(&'static str, &'static str, Value)> = Vec::new();
+    for section in ["slurm", "x-slurm"] {
+        let Some(slurm) = root.get_mut(section) else {
             continue;
         };
-        let next_val = match pending {
-            NextAction::Pseudonymize(kind) => {
-                pending = NextAction::None;
-                redactor.pseudonymize_identifier(kind, &raw)
+        let slurm = slurm.as_mapping_mut()?;
+        slurm.retain(|key, _| {
+            resource(key)
+                || matches!(
+                    key.as_str(),
+                    Some(
+                        "resources"
+                            | "job_name"
+                            | "account"
+                            | "partition"
+                            | "qos"
+                            | "reservation"
+                            | "time"
+                            | "array"
+                            | "requeue"
+                            | "cache_dir"
+                            | "metrics"
+                            | "watchdog"
+                            | "complete_on"
+                            | "phases"
+                            | "teardown_grace_seconds"
+                    )
+                )
+        });
+        for (field, kind) in [
+            ("account", RedactKind::Account),
+            ("partition", RedactKind::Partition),
+            ("qos", RedactKind::Qos),
+            ("reservation", RedactKind::Reservation),
+        ] {
+            pseudonymize_yaml_str_field(slurm, field, kind, redactor);
+            if let Some(alias) = slurm.get(field) {
+                aliased_slurm_fields.push((section, field, alias.clone()));
             }
-            NextAction::Nodelist => {
-                pending = NextAction::None;
-                redactor.pseudonymize_nodelist(&raw)
-            }
-            NextAction::RedactPath => {
-                pending = NextAction::None;
-                redactor.scrub_path_value(&raw, "<redacted-path>")
-            }
-            NextAction::RedactValue => {
-                pending = NextAction::None;
-                REDACTED_PLACEHOLDER.to_string()
-            }
-            NextAction::None => {
-                if let Some((flag, val)) = raw.split_once('=') {
-                    match classify(flag) {
-                        NextAction::Pseudonymize(kind) => {
-                            format!("{flag}={}", redactor.pseudonymize_identifier(kind, val))
-                        }
-                        NextAction::Nodelist => {
-                            format!("{flag}={}", redactor.pseudonymize_nodelist(val))
-                        }
-                        NextAction::RedactPath => {
-                            format!(
-                                "{flag}={}",
-                                redactor.scrub_path_value(val, "<redacted-path>")
-                            )
-                        }
-                        NextAction::RedactValue => format!("{flag}={REDACTED_PLACEHOLDER}"),
-                        NextAction::None => redactor.scrub_text(&raw, known_secrets).0,
-                    }
-                } else {
-                    pending = classify(&raw);
-                    if matches!(pending, NextAction::None) {
-                        redactor.scrub_text(&raw, known_secrets).0
-                    } else {
-                        raw
+        }
+        scrub_yaml_path_field(slurm, "cache_dir", "<redacted-cache-dir>", redactor);
+        if let Some(phases) = slurm.get_mut("phases") {
+            for phase in phases.as_sequence_mut()? {
+                for trigger in ["enter", "exit"] {
+                    if let Some(pattern) = phase.get_mut(trigger).and_then(|t| t.get_mut("pattern"))
+                    {
+                        *pattern = Value::String(REDACTED_PLACEHOLDER.into());
                     }
                 }
             }
-        };
-        *item = serde_norway::Value::String(next_val);
+        }
     }
+    if let Some(services) = root.get_mut("services") {
+        for (name, service) in services.as_mapping_mut()?.iter_mut() {
+            let service = service.as_mapping_mut()?;
+            service.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    Some("depends_on" | "image" | "x-slurm" | "environment")
+                )
+            });
+            if let Some(environment) = service.get_mut("environment") {
+                let keep = environment.as_mapping_mut().is_some_and(|settings| {
+                    settings.retain(|name, value| {
+                        let Some(name) = name.as_str() else {
+                            return false;
+                        };
+                        let number = value
+                            .as_str()
+                            .map(str::to_owned)
+                            .or_else(|| value.as_f64().map(|n| n.to_string()));
+                        number.is_some_and(|v| super::model::public_numeric_setting(name, &v))
+                    });
+                    !settings.is_empty()
+                });
+                if !keep {
+                    service.remove("environment");
+                }
+            }
+            if let Some(slurm) = service.get_mut("x-slurm") {
+                slurm.as_mapping_mut()?.retain(|key, _| {
+                    resource(key)
+                        || matches!(
+                            key.as_str(),
+                            Some("failure_policy" | "placement" | "time_limit")
+                        )
+                });
+            }
+            if let Some(image) = service.get_mut("image")
+                && let Some(raw) = image.as_str()
+                && !super::model::public_image_reference(raw)
+            {
+                let name = name.as_str()?;
+                *image = Value::String(
+                    redactor.scrub_path_value(raw, &format!("<redacted-image:{name}>")),
+                );
+            }
+        }
+    }
+    scrub_yaml_strings_recursive(&mut doc, redactor, known_secrets);
+    for (section, field, alias) in aliased_slurm_fields {
+        if let Some(slurm) = doc.get_mut(section).and_then(Value::as_mapping_mut) {
+            slurm.insert(Value::String(field.to_string()), alias);
+        }
+    }
+    serde_norway::to_string(&doc).ok()
 }
 
 fn pseudonymize_yaml_str_field(
@@ -2296,24 +2253,6 @@ fn scrub_yaml_path_field(
         && !raw.trim().is_empty()
     {
         *val = serde_norway::Value::String(redactor.scrub_path_value(&raw, replacement));
-    }
-}
-
-fn scrub_volume_host_source(spec: &str, redactor: &mut PublishRedactor) -> String {
-    let mut parts = spec.splitn(3, ':');
-    let Some(src) = parts.next() else {
-        return spec.to_string();
-    };
-    let Some(dst) = parts.next() else {
-        return spec.to_string();
-    };
-    if !src.starts_with('/') {
-        return spec.to_string();
-    }
-    let clean_src = redactor.scrub_path_value(src, "<redacted-path>");
-    match parts.next() {
-        Some(opts) => format!("{clean_src}:{dst}:{opts}"),
-        None => format!("{clean_src}:{dst}"),
     }
 }
 
@@ -2393,8 +2332,6 @@ fn verify_archive_replay_in_dir(
                     bundle_dir.display()
                 )
             })?;
-        let _ = load_host_facts_bounded(&record, Some(&canonical_root));
-        let _ = summarize_run_telemetry_bounded(&record, Some(&canonical_root));
         if entry.events_sha256.is_some() {
             let events_report = load_job_events_bounded(
                 &record,
@@ -3034,7 +2971,88 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
-    use crate::job::model::{JobLineage, LineageRelation, SubmissionBackend, SubmissionKind};
+    use crate::job::model::{JobLineage, LineageRelation, SubmissionBackend};
+
+    #[test]
+    fn config_snapshot_keeps_site_aliases_when_another_raw_identifier_equals_one() {
+        // Two exported jobs whose raw accounts look like aliases: without
+        // reservation, `account-01` gets `account-02`, which is also raw.
+        let mut redactor = PublishRedactor::new();
+        let first = redactor.pseudonymize_identifier(RedactKind::Account, "account-01");
+        let second = redactor.pseudonymize_identifier(RedactKind::Account, "account-02");
+        assert_ne!(first, second);
+        let partition = redactor.pseudonymize_identifier(RedactKind::Partition, "partition-01");
+        let redacted = redact_config_snapshot_yaml(
+            "slurm:\n  account: account-01\n  partition: partition-01\n  nodes: 2\n",
+            &mut redactor,
+            &BTreeSet::new(),
+        )
+        .expect("redacted snapshot");
+        let doc: serde_norway::Value = serde_norway::from_str(&redacted).expect("yaml");
+        assert_eq!(doc["slurm"]["account"].as_str(), Some(first.as_str()));
+        assert_eq!(doc["slurm"]["partition"].as_str(), Some(partition.as_str()));
+        assert_eq!(doc["slurm"]["nodes"].as_u64(), Some(2));
+    }
+
+    #[test]
+    fn metric_rows_keep_aliases_that_equal_a_later_raw_name() {
+        // `cn0104` gets alias `node-01` before a raw host `node-01` is known;
+        // the row's alias must not be mapped again while other fields are
+        // still scrubbed.
+        let mut redactor = PublishRedactor::new();
+        let alias = redactor.pseudonymize_hostname("cn0104");
+        let _ = redactor.pseudonymize_hostname("node-01");
+        let mut row = serde_json::json!({
+            "node": "cn0104", "uuid": "GPU-1", "note": "peer node-01"
+        });
+        redact_metric_row(&mut row, "gpu.jsonl", &mut redactor, &BTreeSet::new());
+        assert_eq!(row["node"], alias.as_str());
+        let uuid = row["uuid"].as_str().expect("uuid alias").to_string();
+        assert!(uuid.starts_with("gpu-"), "{row}");
+        assert_eq!(
+            row["note"],
+            format!("peer {}", redactor.pseudonymize_hostname("node-01"))
+        );
+        // A `uuid` outside gpu.jsonl is not a device alias and is scrubbed.
+        let mut other = serde_json::json!({"node": "node-01", "uuid": "cn0104"});
+        redact_metric_row(&mut other, "slurm.jsonl", &mut redactor, &BTreeSet::new());
+        assert_eq!(other["uuid"], alias.as_str());
+    }
+
+    #[test]
+    fn verify_text_states_that_it_checks_integrity_not_equivalence() {
+        let report = RunBundleVerifyReport {
+            bundle_dir: PathBuf::from("bundle"),
+            verified: true,
+            files_verified: 11,
+            jobs_replayed: vec!["76009".to_string()],
+            receipt: RunBundleReceipt {
+                schema_version: BUNDLE_RECEIPT_SCHEMA_VERSION,
+                export_policy_version: BUNDLE_EXPORT_POLICY_VERSION,
+                tool_version: "test".to_string(),
+                exported_at_unix: 0,
+                primary_job_id: "76009".to_string(),
+                jobs: Vec::new(),
+                omissions: Vec::new(),
+                replay_verified: true,
+                ro_crate_included: false,
+                report_included: false,
+            },
+            redaction: RedactionSummary::default(),
+        };
+        let lines = report.text_lines();
+        assert_eq!(
+            lines[0],
+            "Bundle integrity verified: bundle (11 files match SHA256SUMS; 1 job(s) load offline: 76009)"
+        );
+        let text = lines.join("\n");
+        assert!(text.contains("  checked: digests,"), "{text}");
+        assert!(
+            text.contains("not checked: equivalence with the original run"),
+            "{text}"
+        );
+        assert!(lines.iter().skip(1).all(|line| line.len() <= 80), "{text}");
+    }
 
     fn sample_rich_job_fixture(root: &Path, job_id: &str) -> SubmissionRecord {
         let jobs_dir = root.join(".hpc-compose/jobs");
@@ -3075,7 +3093,7 @@ mod tests {
         fs::write(
             job_root.join("state.json"),
             format!(
-                r#"{{"schema_version":3,"job_id":"{job_id}","job_status":"COMPLETED","job_exit_code":0,"attempt":1,"is_resume":false,"updated_at":1796637650,"resume_dir":"/home/alice/resume","services":[{{"name":"app","state":"succeeded","nodelist":"hkn0101.cluster.local","log_path":"{}","started_at":100,"finished_at":200,"last_exit_code":0}}]}}"#,
+                r#"{{"schema_version":3,"job_id":"{job_id}","job_status":"COMPLETED","job_exit_code":0,"attempt":1,"is_resume":false,"updated_at":1796637650,"resume_dir":"/home/alice/resume","services":[{{"service_name":"app","completed_successfully":true,"nodelist":"hkn0101.cluster.local","log_path":"{}","started_at":100,"finished_at":200,"last_exit_code":0}}]}}"#,
                 svc_log.display()
             ),
         )
@@ -3160,6 +3178,82 @@ mod tests {
                 parent_compose_file: Some(PathBuf::from("/home/alice/old/compose.yaml")),
             }),
             cluster_profile: Some("haicore".to_string()),
+        }
+    }
+
+    #[test]
+    fn private_launchers_stay_out_of_bundles_after_secret_rotation() {
+        for kind in [
+            SubmissionKind::Main,
+            SubmissionKind::Run,
+            SubmissionKind::Notebook,
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let mut record = sample_rich_job_fixture(root, "777");
+            record.kind = kind;
+            record.config_snapshot_yaml =
+                Some("services:\n  app:\n    environment:\n      LABEL: <redacted>\n".into());
+            let secret = "old-opaque-value-414";
+            record.provenance = Some(crate::job::provenance::JobProvenance {
+                tool_version: "test".into(),
+                git: Some(crate::job::provenance::GitProvenance {
+                    sha: "abc".into(),
+                    dirty: false,
+                    branch: Some(secret.into()),
+                }),
+                image_refs: BTreeMap::from([(
+                    "app".into(),
+                    format!("docker://{secret}@registry/app"),
+                )]),
+                image_digests: BTreeMap::new(),
+                staged_inputs: BTreeMap::from([(
+                    format!("hf://{secret}"),
+                    "dataset-digest".into(),
+                )]),
+                source_content_hash: None,
+            });
+            let script = format!("export LABEL='{secret}'\n");
+            fs::write(&record.script_path, &script).unwrap();
+            record.script_sha256 = Some(sha256_bytes(script.as_bytes()));
+            if kind == SubmissionKind::Run {
+                record.command_override = Some(vec!["train".into()]);
+                record.config_snapshot_yaml = None;
+            }
+            if kind == SubmissionKind::Notebook {
+                record.command_override = Some(vec![
+                    "jupyter".into(),
+                    "--ServerApp.token".into(),
+                    secret.into(),
+                ]);
+                fs::write(&record.batch_log, format!("connection: {secret}")).unwrap();
+            }
+            let out_dir = root.join("bundle");
+            let options = RunBundleExportOptions {
+                out_dir: out_dir.clone(),
+                include_logs: true,
+                include_artifacts: false,
+                include_annotations: false,
+                ro_crate: false,
+                tarball: false,
+                known_secrets: BTreeSet::from(["replacement-credential".to_string()]),
+                archive_boundary: Some(root.to_owned()),
+                report_generator: None,
+            };
+            let report = export_run_bundle(std::slice::from_ref(&record), &options).unwrap();
+            let job = &report.receipt.jobs[0];
+            assert_eq!(job.submitted_script_source_sha256, record.script_sha256);
+            assert!(job.submitted_script_exported_sha256.is_none());
+            assert!(!out_dir.join(".hpc-compose/jobs/777.sbatch").exists());
+            assert!(record.script_path.is_file());
+            if kind == SubmissionKind::Notebook {
+                assert!(job.included_logs.is_empty());
+                assert!(!out_dir.join(".hpc-compose/777/logs").exists());
+            }
+            let published = fs::read_to_string(out_dir.join(".hpc-compose/jobs/777.json")).unwrap();
+            assert!(!published.contains(secret));
+            assert!(published.contains("dataset-digest"));
+            assert!(report.receipt.replay_verified);
         }
     }
 
@@ -3254,7 +3348,7 @@ mod tests {
         let runtime_dir = root.join(".hpc-compose/778");
         fs::write(
             runtime_dir.join("state.json"),
-            r#"{"schema_version":1,"job_id":"778","status":"completed","services":[{"name":"batch-worker","status":"exited","exit_code":0}]}"#,
+            r#"{"schema_version":1,"job_id":"778","status":"completed","services":[{"service_name":"batch-worker","completed_successfully":true,"last_exit_code":0}]}"#,
         )
         .expect("state.json");
         let nested_env = runtime_dir.join("artifacts/payload/default/sub/.env");
@@ -3487,7 +3581,7 @@ mod tests {
             "unexpected verify err: {verify_err:#}"
         );
 
-        // Symlink escaping archive_boundary must be rejected during export.
+        // Omitted launchers are never read, even through escaping symlinks.
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
@@ -3498,10 +3592,10 @@ mod tests {
             symlink(&outside_secret, &link_script).expect("symlink");
             escape_rec.archived_script_path = Some(link_script);
             let esc_out = tmpdir.path().join("bundle-escape");
-            let esc_err = export_run_bundle(
+            let report = export_run_bundle(
                 &[escape_rec],
                 &RunBundleExportOptions {
-                    out_dir: esc_out,
+                    out_dir: esc_out.clone(),
                     include_logs: false,
                     include_artifacts: false,
                     include_annotations: false,
@@ -3512,10 +3606,16 @@ mod tests {
                     report_generator: None,
                 },
             )
-            .expect_err("symlink outside archive boundary must fail export");
+            .expect("export never follows the private script");
             assert!(
-                esc_err.to_string().contains("symlink") || esc_err.to_string().contains("boundary"),
-                "unexpected escape err: {esc_err:#}"
+                report.receipt.jobs[0]
+                    .submitted_script_exported_sha256
+                    .is_none()
+            );
+            assert!(!esc_out.join(".hpc-compose/jobs/778.sbatch").exists());
+            assert_eq!(
+                fs::read_to_string(outside_secret).unwrap(),
+                "TOPSECRET_OUTSIDE_FILE\n"
             );
         }
     }

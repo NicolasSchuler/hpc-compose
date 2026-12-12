@@ -274,40 +274,27 @@ fn prepared_image_cache_key_parts(
     local_image_fingerprint: Option<&str>,
     mount_fingerprints: Option<&[String]>,
 ) -> String {
-    let mut parts = vec![
-        "prepared".to_string(),
-        env!("CARGO_PKG_VERSION").to_string(),
-        backend.as_str().to_string(),
-    ];
-    match source {
-        ImageSource::LocalSqsh(path) | ImageSource::LocalSif(path) => {
-            parts.push(path.to_string_lossy().into_owned());
-            parts.push(
-                local_image_fingerprint
-                    .expect("local image fingerprint must be resolved before derivation")
-                    .to_string(),
-            );
-        }
-        ImageSource::Remote(remote) => parts.push(remote.clone()),
-        ImageSource::Host => parts.push("host".to_string()),
-    }
-    parts.extend(prepare.commands.iter().cloned());
-    parts.extend(prepare.mounts.iter().cloned());
-    if let Some(digests) = mount_fingerprints {
-        parts.extend(
-            digests
-                .iter()
-                .map(|digest| format!("mount_digest={digest}")),
-        );
-    }
-    parts.extend(
-        prepare
-            .env
-            .iter()
-            .map(|(key, value)| format!("{key}={value}")),
-    );
-    parts.push(format!("root={}", prepare.root));
-    artifact_cache_key(&parts.iter().map(String::as_str).collect::<Vec<_>>())
+    // Keep variable-length sections distinct. A command such as "MODE=fast"
+    // must never hash like an environment assignment for the previous command.
+    // Path bytes also preserve non-UTF-8 local filenames without lossy conversion.
+    let source = match source {
+        ImageSource::LocalSqsh(path) => ("sqsh", path.as_os_str().as_encoded_bytes()),
+        ImageSource::LocalSif(path) => ("sif", path.as_os_str().as_encoded_bytes()),
+        ImageSource::Remote(remote) => ("remote", remote.as_bytes()),
+        ImageSource::Host => ("host", b"".as_slice()),
+    };
+    let recipe = serde_json::to_string(&(
+        backend.as_str(),
+        source,
+        local_image_fingerprint,
+        &prepare.commands,
+        &prepare.mounts,
+        mount_fingerprints,
+        &prepare.env,
+        prepare.root,
+    ))
+    .expect("prepared recipe contains only strings, bytes, arrays and booleans");
+    artifact_cache_key(&["prepared", env!("CARGO_PKG_VERSION"), &recipe])
 }
 
 const MAX_MOUNT_FINGERPRINT_FILES: usize = 4_096;
@@ -334,17 +321,14 @@ fn fingerprint_all_prepare_mounts(mounts: &[String]) -> Option<Vec<String>> {
 }
 
 fn fingerprint_prepare_mount_path(host_path: &Path) -> Option<String> {
+    // A bind mount exposes its target. Hash that content even if the spelling
+    // of the link never changes. Broken links and cycles force a rebuild.
+    let host_path = host_path.canonicalize().ok()?;
+    let host_path = host_path.as_path();
     let meta = fs::symlink_metadata(host_path).ok()?;
     let file_type = meta.file_type();
     let mut hasher = Sha256::new();
     hasher.update(MOUNT_HASH_DOMAIN);
-
-    if file_type.is_symlink() {
-        let target = fs::read_link(host_path).ok()?;
-        hasher.update(b"symlink\0");
-        hasher.update(target.to_string_lossy().as_bytes());
-        return Some(format!("sha256:{}", hex::encode(hasher.finalize())));
-    }
 
     if file_type.is_file() {
         if meta.len() > MAX_MOUNT_FINGERPRINT_BYTES {
@@ -393,6 +377,11 @@ fn fingerprint_prepare_mount_path(host_path: &Path) -> Option<String> {
                 }
                 stack.push(abs);
             } else if entry_type.is_symlink() {
+                // In-tree targets are hashed by the same bounded walk. We
+                // cannot account for external or unresolved targets safely.
+                if !abs.canonicalize().ok()?.starts_with(host_path) {
+                    return None;
+                }
                 entries.push((rel, abs, MountWalkEntryKind::Symlink));
                 if entries.len() > MAX_MOUNT_FINGERPRINT_FILES {
                     return None;
@@ -425,7 +414,7 @@ fn fingerprint_prepare_mount_path(host_path: &Path) -> Option<String> {
             MountWalkEntryKind::Symlink => {
                 let target = fs::read_link(&abs).ok()?;
                 hasher.update(b"l\0");
-                hasher.update(target.to_string_lossy().as_bytes());
+                hasher.update(target.as_os_str().as_encoded_bytes());
                 hasher.update([0]);
             }
             MountWalkEntryKind::File { len, is_exec } => {
@@ -750,17 +739,13 @@ mod tests {
 
         let runtime_service =
             derive_runtime_service(&plan, &plan.ordered_services[0], Some("sha256:injected"));
-        let expected_key = artifact_cache_key(&[
-            "prepared",
-            env!("CARGO_PKG_VERSION"),
-            RuntimeBackend::Pyxis.as_str(),
-            &missing.to_string_lossy(),
-            "sha256:injected",
-            "echo prepare",
-            "/shared/input:/input:ro",
-            "MODE=test",
-            "root=true",
-        ]);
+        let expected_key = prepared_image_cache_key_parts(
+            &ImageSource::LocalSqsh(missing.clone()),
+            &prepared_spec(),
+            RuntimeBackend::Pyxis,
+            Some("sha256:injected"),
+            None,
+        );
 
         assert_eq!(
             runtime_service.runtime_image,
@@ -790,17 +775,13 @@ mod tests {
             fingerprint_local_image(&missing),
             UNAVAILABLE_LOCAL_IMAGE_FINGERPRINT
         );
-        let expected_key = artifact_cache_key(&[
-            "prepared",
-            env!("CARGO_PKG_VERSION"),
-            RuntimeBackend::Pyxis.as_str(),
-            &missing.to_string_lossy(),
-            "sha256:unavailable",
-            "echo prepare",
-            "/shared/input:/input:ro",
-            "MODE=test",
-            "root=true",
-        ]);
+        let expected_key = prepared_image_cache_key_parts(
+            &ImageSource::LocalSqsh(missing.clone()),
+            &prepared_spec(),
+            RuntimeBackend::Pyxis,
+            Some("sha256:unavailable"),
+            None,
+        );
         let first_key = prepared_image_cache_key_from_plan(
             service,
             service.prepare.as_ref().expect("prepare"),
@@ -825,7 +806,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_and_host_runtime_image_paths_keep_their_existing_derivation() {
+    fn remote_and_host_runtime_image_paths_use_their_respective_keys() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let remote = ImageSource::Remote("docker://redis:7".into());
         let plan = plan(
@@ -849,16 +830,11 @@ mod tests {
         );
 
         let prepared = plan.ordered_services[1].prepare.as_ref().expect("prepare");
-        let remote_prepared_key = artifact_cache_key(&[
-            "prepared",
-            env!("CARGO_PKG_VERSION"),
-            RuntimeBackend::Pyxis.as_str(),
-            "docker://redis:7",
-            &prepared.commands[0],
-            &prepared.mounts[0],
-            "MODE=test",
-            "root=true",
-        ]);
+        let remote_prepared_key = prepared_image_cache_key_from_plan(
+            &plan.ordered_services[1],
+            prepared,
+            plan.runtime.backend,
+        );
         assert_eq!(
             runtime.ordered_services[1].runtime_image,
             plan.cache_dir.join("prepared").join(format!(
@@ -902,17 +878,13 @@ mod tests {
         });
 
         assert_eq!(fingerprinted_paths, vec![local_prepared.clone()]);
-        let expected_key = artifact_cache_key(&[
-            "prepared",
-            env!("CARGO_PKG_VERSION"),
-            RuntimeBackend::Pyxis.as_str(),
-            &local_prepared.to_string_lossy(),
-            "sha256:injected-digest",
-            "echo prepare",
-            "/shared/input:/input:ro",
-            "MODE=test",
-            "root=true",
-        ]);
+        let expected_key = prepared_image_cache_key_parts(
+            &ImageSource::LocalSqsh(local_prepared.clone()),
+            &prepared_spec(),
+            RuntimeBackend::Pyxis,
+            Some("sha256:injected-digest"),
+            None,
+        );
         assert_eq!(
             runtime.ordered_services[0].runtime_image,
             plan.cache_dir.join("prepared").join(format!(
@@ -920,6 +892,71 @@ mod tests {
                 short_digest_prefix(&expected_key)
             ))
         );
+    }
+
+    #[test]
+    fn prepared_key_preserves_recipe_boundaries() {
+        let image = ImageSource::Remote("docker://example/tool:1".into());
+        let key = |commands: &[&str], mounts: &[&str], env: &[(&str, &str)]| {
+            let prepare = PreparedImageSpec {
+                commands: commands.iter().map(|s| s.to_string()).collect(),
+                mounts: mounts.iter().map(|s| s.to_string()).collect(),
+                env: env
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                root: true,
+                force_rebuild: false,
+            };
+            prepared_image_cache_key_parts(&image, &prepare, RuntimeBackend::Pyxis, None, None)
+        };
+        assert_ne!(
+            key(&["make", "MODE=fast"], &[], &[]),
+            key(&["make"], &[], &[("MODE", "fast")])
+        );
+        assert_ne!(
+            key(&["make", "/src:/app"], &[], &[]),
+            key(&["make"], &["/src:/app"], &[])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_mount_symlinks_track_the_target_or_force_a_rebuild() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let file = tmp.path().join("input");
+        let link = tmp.path().join("linked-input");
+        fs::write(&file, "first").expect("input");
+        symlink(&file, &link).expect("mount symlink");
+        let mounted = |path: &Path| {
+            let mut prepare = prepared_spec();
+            prepare.mounts = vec![format!("{}:/input", path.display())];
+            prepare.force_rebuild = true;
+            build_runtime_plan(&plan(
+                tmp.path().join("cache"),
+                vec![planned_service(
+                    "app",
+                    ImageSource::Remote("docker://example/image".into()),
+                    Some(prepare),
+                )],
+            ))
+            .ordered_services
+            .remove(0)
+        };
+        let first = mounted(&link);
+        fs::write(&file, "other").expect("change target");
+        let second = mounted(&link);
+        assert_ne!(first.runtime_image, second.runtime_image);
+        assert!(!second.prepare.expect("prepare").force_rebuild);
+
+        let dir = tmp.path().join("tree");
+        fs::create_dir(&dir).expect("mount dir");
+        symlink(&file, dir.join("external")).expect("link outside tree");
+        assert!(mounted(&dir).prepare.expect("prepare").force_rebuild);
+        let broken = tmp.path().join("broken");
+        symlink(&broken, &broken).expect("loop");
+        assert!(mounted(&broken).prepare.expect("prepare").force_rebuild);
     }
 
     #[test]

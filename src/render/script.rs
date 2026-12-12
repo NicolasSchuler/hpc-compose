@@ -24,13 +24,10 @@ use super::sbatch::{
 use super::service::{RenderServiceContext, render_service};
 use super::software_env::{render_apply_software_env, render_software_env_helpers};
 use super::stage::{render_hf_stage_in, render_stage_helpers};
-use super::supervisor::{
-    render_cleanup_and_traps, render_dependency_wait_helpers, render_exit_handler_and_monitor,
-    render_process_teardown_helpers, render_runtime_bootstrap, render_service_registry,
-    render_state_file_writer,
-};
+use super::supervisor::render_supervisor;
 use crate::domain::service_token;
-use crate::runtime_plan::RuntimePlan;
+use crate::planner::{normalize_mount_destination, normalize_runtime_mounts};
+use crate::runtime_plan::{RuntimePlan, service_allows_configured_scratch};
 
 /// Structured representation of a rendered Slurm script separated into its
 /// shebang, header comments, `#SBATCH` directives, executable body, and
@@ -108,7 +105,7 @@ impl RenderedScript {
 ///
 /// # Errors
 ///
-/// Returns an error when header fields contain line breaks.
+/// Returns an error for unsafe header fields or conflicting mount destinations.
 pub fn render_script(plan: &RuntimePlan) -> Result<String> {
     render_script_with_options(plan, &RenderOptions::default())
 }
@@ -118,7 +115,7 @@ pub fn render_script(plan: &RuntimePlan) -> Result<String> {
 ///
 /// # Errors
 ///
-/// Returns an error when header fields contain line breaks.
+/// Returns an error for unsafe header fields or conflicting mount destinations.
 pub fn render_script_with_options(plan: &RuntimePlan, options: &RenderOptions) -> Result<String> {
     render_script_for_target(plan, options, RenderTarget::Sbatch)
 }
@@ -127,7 +124,7 @@ pub fn render_script_with_options(plan: &RuntimePlan, options: &RenderOptions) -
 ///
 /// # Errors
 ///
-/// Returns an error when header fields contain line breaks.
+/// Returns an error for unsafe header fields or conflicting mount destinations.
 pub fn render_script_for_target(
     plan: &RuntimePlan,
     options: &RenderOptions,
@@ -147,7 +144,7 @@ pub fn render_script_for_target(
 ///
 /// # Errors
 ///
-/// Returns an error when header fields contain line breaks.
+/// Returns an error for unsafe header fields or conflicting mount destinations.
 pub fn render_script_annotated(
     plan: &RuntimePlan,
     options: &RenderOptions,
@@ -160,7 +157,7 @@ pub fn render_script_annotated(
 ///
 /// # Errors
 ///
-/// Returns an error when header fields contain line breaks.
+/// Returns an error for unsafe header fields or conflicting mount destinations.
 pub fn render_structured_script(
     plan: &RuntimePlan,
     options: &RenderOptions,
@@ -249,26 +246,20 @@ pub fn render_structured_script(
         );
     }
 
-    render_state_file_writer(&mut out, &features);
     if features.phases_enabled {
         ann.section(&mut out, "phase helpers", &["x-slurm.phases"], |out| {
             render_phase_helpers(out, plan);
         });
     }
-    render_runtime_bootstrap(&mut out, &features);
-    render_process_teardown_helpers(&mut out, &features);
 
     if features.assertions_enabled {
         render_assertion_helpers(&mut out);
     }
 
-    render_cleanup_and_traps(&mut out, &features);
-    render_service_registry(&mut out, &features);
     render_readiness_helpers(&mut out);
-    render_dependency_wait_helpers(&mut out, &features);
-    render_exit_handler_and_monitor(&mut out, &features);
+    render_supervisor(&mut out, &features);
 
-    render_startup_and_services(&mut out, &mut ann, plan, options, &features);
+    render_startup_and_services(&mut out, &mut ann, plan, options, &features)?;
     out.push_str("monitor_services\n");
 
     Ok(RenderedScript {
@@ -304,9 +295,9 @@ fn render_startup_and_services(
     plan: &RuntimePlan,
     options: &RenderOptions,
     features: &ScriptFeatures,
-) {
+) -> Result<()> {
     if !plan.slurm.software_env.is_empty() || !plan.slurm.setup.is_empty() {
-        out.push_str("JOB_LIFECYCLE=\"setup\"\nwrite_state_file\n\n");
+        out.push_str("transition_lifecycle setup\n\n");
     }
     if !plan.slurm.software_env.is_empty() {
         ann.section(
@@ -330,13 +321,16 @@ fn render_startup_and_services(
         out.push_str("start_metrics_sampler\n\n");
     }
     if features.stage_enabled || features.hf_stage_enabled {
-        out.push_str("JOB_LIFECYCLE=\"stage_in\"\nwrite_state_file\n\n");
+        out.push_str("transition_lifecycle stage_in\n\n");
     }
     if features.stage_enabled {
         out.push_str("stage_in_paths\n\n");
     }
     if features.hf_stage_enabled {
         out.push_str("stage_in_huggingface_artifacts\n\n");
+    }
+    if features.stage_enabled {
+        out.push_str("stage_out_eligible=1\nreadonly stage_out_eligible\n\n");
     }
 
     for service in &plan.ordered_services {
@@ -349,12 +343,30 @@ fn render_startup_and_services(
         out.push('\n');
     }
 
+    let scratch = plan
+        .slurm
+        .scratch
+        .as_ref()
+        .map(|s| normalize_mount_destination(&s.mount));
     for (service_index, service) in plan.ordered_services.iter().enumerate() {
         let dependents = features
             .dependents_by_service
             .get(&service.name)
             .cloned()
             .unwrap_or_default();
+        let scratch = scratch
+            .as_deref()
+            .filter(|_| service_allows_configured_scratch(service));
+        // A public RuntimePlan may have been constructed without the planner.
+        // The normal plan already contains absolute host paths.
+        let mounts = normalize_runtime_mounts(
+            &service.name,
+            &service.volumes,
+            std::path::Path::new("."),
+            None,
+            features.resume_enabled,
+            scratch,
+        )?;
         let service_context = RenderServiceContext {
             service_index,
             dependents: &dependents,
@@ -362,7 +374,8 @@ fn render_startup_and_services(
             slurm: &plan.slurm,
             runtime: &plan.runtime,
             options,
-            scratch_configured: features.scratch_enabled,
+            mounts: &mounts,
+            scratch_enabled: scratch.is_some(),
             allocation_gpu_requested: features.allocation_gpu_requested,
         };
         let service_source = format!("services.{}", service.name);
@@ -375,7 +388,7 @@ fn render_startup_and_services(
         out.push('\n');
     }
 
-    out.push_str("JOB_LIFECYCLE=\"running\"\nwrite_state_file\n\n");
+    out.push_str("transition_lifecycle running\n\n");
     for service in &plan.ordered_services {
         render_dependency_waits(out, ann, service);
         let fn_name = format!("launch_{}", service_token(&service.name));
@@ -383,4 +396,5 @@ fn render_startup_and_services(
         out.push('\n');
     }
     render_post_launch_readiness_waits(out, ann, plan);
+    Ok(())
 }

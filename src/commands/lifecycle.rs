@@ -1,0 +1,420 @@
+use super::{
+    BinaryOverrides, CacheCommands, Context, GlobalCommandOptions, LifecycleCommand, PathBuf,
+    ResolvedContext, Result, cache, confirm, explicit_file_flag, resolve_binary_overrides,
+    resolve_command_context, resolve_ctx, runtime, usage_error, workspace,
+};
+
+pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> Result<()> {
+    let file = options.files.clone();
+    match command {
+        LifecycleCommand::Artifacts {
+            job_id,
+            remote,
+            format,
+            bundles,
+            tarball,
+        } => {
+            let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
+            if let Some(result) = runtime::maybe_remote_followup(
+                &options.invocation,
+                &context,
+                remote.remote.as_deref(),
+                runtime::FollowupAdjustments::default(),
+                options.quiet,
+            ) {
+                result
+            } else {
+                runtime::artifacts(context, job_id, format, bundles, tarball, options.quiet)
+            }
+        }
+        LifecycleCommand::Restart {
+            services,
+            all,
+            job_id,
+            wait,
+            timeout,
+            remote,
+            format,
+            squeue_bin,
+            sacct_bin,
+        } => {
+            let context = resolve_ctx(
+                options,
+                file,
+                &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
+            )?;
+            if let Some(result) = runtime::maybe_remote_followup(
+                &options.invocation,
+                &context,
+                remote.remote.as_deref(),
+                runtime::FollowupAdjustments::default(),
+                options.quiet,
+            ) {
+                result
+            } else {
+                runtime::restart(
+                    context,
+                    runtime::RestartCliOptions {
+                        services,
+                        all,
+                        job_id,
+                        wait,
+                        timeout,
+                        format,
+                    },
+                )
+            }
+        }
+        command @ (LifecycleCommand::Cancel { .. } | LifecycleCommand::Down { .. }) => {
+            let (mode, job_id, scancel_bin, remote, teardown, yes, format) = match command {
+                LifecycleCommand::Cancel {
+                    job_id,
+                    scancel_bin,
+                    remote,
+                    graceful,
+                    timeout,
+                    yes,
+                    format,
+                } => {
+                    let graceful_timeout = timeout
+                        .as_deref()
+                        .map(|raw| {
+                            hpc_compose::job::observations::parse_compact_duration_for_flag(
+                                raw,
+                                "--timeout",
+                            )
+                            .map(std::time::Duration::from_secs)
+                        })
+                        .transpose()?;
+                    (
+                        runtime::CancelMode::StopOnly,
+                        job_id,
+                        scancel_bin,
+                        remote,
+                        runtime::TeardownOptions {
+                            graceful,
+                            graceful_timeout,
+                            ..runtime::TeardownOptions::default()
+                        },
+                        yes,
+                        format,
+                    )
+                }
+                LifecycleCommand::Down {
+                    job_id,
+                    scancel_bin,
+                    remote,
+                    purge_cache,
+                    no_export,
+                    graceful,
+                    timeout,
+                    yes,
+                    format,
+                } => {
+                    let graceful_timeout = timeout
+                        .as_deref()
+                        .map(|raw| {
+                            hpc_compose::job::observations::parse_compact_duration_for_flag(
+                                raw,
+                                "--timeout",
+                            )
+                            .map(std::time::Duration::from_secs)
+                        })
+                        .transpose()?;
+                    (
+                        runtime::CancelMode::Teardown,
+                        job_id,
+                        scancel_bin,
+                        remote,
+                        runtime::TeardownOptions {
+                            purge_cache,
+                            no_export,
+                            graceful,
+                            graceful_timeout,
+                        },
+                        yes,
+                        format,
+                    )
+                }
+                _ => unreachable!(),
+            };
+            let binary_overrides =
+                resolve_binary_overrides(options, &[("--scancel-bin", &scancel_bin)]);
+            let context = resolve_command_context(options, file, binary_overrides, None)?;
+            if let Some(remote_flag) = remote.remote.as_deref() {
+                // Tracking lives on the login node, so the laptop cannot tell
+                // whether an explicit --job-id is tracked: always confirm here
+                // (the SSH session has no terminal to prompt on), then forward
+                // --yes so the remote run does not prompt again. The destination
+                // is resolved and validated first so the prompt names the exact
+                // login node and stage the approval applies to.
+                let destination = runtime::RemoteFollowupTarget::resolve(&context, remote_flag)?;
+                let target = match job_id.as_deref() {
+                    Some(id) => format!("job {id}"),
+                    None => "the latest tracked job".to_string(),
+                };
+                let action = match mode {
+                    runtime::CancelMode::StopOnly => format!("cancel {target} on the login node"),
+                    runtime::CancelMode::Teardown if teardown.purge_cache => format!(
+                        "tear down {target} on the login node and purge tracked cache artifacts"
+                    ),
+                    runtime::CancelMode::Teardown => {
+                        format!("tear down {target} on the login node")
+                    }
+                };
+                confirm::confirm_destructive_action_with_details(
+                    &action,
+                    &destination.confirmation_details(),
+                    yes,
+                )?;
+                return runtime::remote_followup_to(
+                    &options.invocation,
+                    &context,
+                    &destination,
+                    runtime::FollowupAdjustments {
+                        assume_yes: true,
+                        ..runtime::FollowupAdjustments::default()
+                    },
+                    options.quiet,
+                );
+            }
+            // Resolve the target once and hand that exact record to `cancel`:
+            // a submission that becomes the newest tracked job while the prompt
+            // is open must never redirect an approved cancel/down.
+            let mut target = runtime::CancelTarget::resolve(&context, job_id.as_deref())?;
+            if teardown.purge_cache {
+                target.plan_purge()?;
+            }
+            let tracked = target.record.is_some();
+            if cancel_requires_confirmation(job_id.as_deref(), tracked, teardown.purge_cache) {
+                let details = runtime::cancel_confirmation_details(&target, mode, teardown);
+                confirm::confirm_destructive_action_with_details(
+                    &runtime::cancel_confirmation_action(
+                        mode,
+                        job_id.as_deref(),
+                        tracked,
+                        teardown.purge_cache,
+                    ),
+                    &details,
+                    yes,
+                )?;
+            }
+            runtime::cancel(context, target, mode, teardown, format, options.quiet)
+        }
+        LifecycleCommand::Cache { command } => match command {
+            CacheCommands::List { cache_dir, format } => {
+                let cache_dir = match cache_dir {
+                    Some(path) => Some(path),
+                    None => {
+                        let explicit_file = explicit_file_flag(options);
+                        let context = resolve_command_context(
+                            options,
+                            file,
+                            BinaryOverrides::default(),
+                            None,
+                        )?;
+                        Some(resolve_cache_list_dir(&context, explicit_file)?)
+                    }
+                };
+                cache::list(cache_dir, format)
+            }
+            CacheCommands::Inspect { service, format } => {
+                let context =
+                    resolve_command_context(options, file, BinaryOverrides::default(), None)?;
+                cache::inspect(context, service, format)
+            }
+            CacheCommands::Prune {
+                cache_dir,
+                age,
+                all_unused,
+                dry_run,
+                yes,
+                format,
+            } => {
+                if age.is_none() && !all_unused {
+                    return usage_error("cache prune requires either --age DAYS or --all-unused");
+                }
+                if age.is_some() && all_unused {
+                    return usage_error("cache prune accepts only one strategy at a time");
+                }
+                // Resolve the context and plan the exact artifact set first so
+                // both --dry-run and the confirmation prompt show what would be
+                // deleted (cache dir, count, size, sample paths).
+                // Execution later deletes only this previewed candidate set.
+                let preview = if all_unused {
+                    if file.is_empty() {
+                        return Err(hpc_compose::exit::UsageError::new(
+                            "--all-unused requires -f/--file so the current plan can define which artifacts are still referenced",
+                        )
+                        .into());
+                    }
+                    let context =
+                        resolve_command_context(options, file, BinaryOverrides::default(), None)?;
+                    cache::plan_all_unused(&context, cache_dir)?
+                } else {
+                    let days = age.context("cache prune --age requires a day value")?;
+                    let target = match cache_dir {
+                        Some(path) => path,
+                        None => {
+                            let context = resolve_command_context(
+                                options,
+                                file,
+                                BinaryOverrides::default(),
+                                None,
+                            )?;
+                            cache::active_cache_dir(&context)?
+                        }
+                    };
+                    cache::plan_by_age(target, days)?
+                };
+                if dry_run {
+                    return cache::print_prune_preview(&preview.report, format);
+                }
+                let action = if all_unused {
+                    "prune cached artifacts that the current compose plan no longer references"
+                } else {
+                    "prune cached artifacts by age"
+                };
+                confirm::confirm_destructive_action_with_details(
+                    action,
+                    &cache::prune_confirmation_details(&preview.report),
+                    yes,
+                )?;
+                cache::execute_prune(preview, format)
+            }
+        },
+        LifecycleCommand::Clean {
+            age,
+            all,
+            dry_run,
+            deep,
+            yes,
+            disk_usage,
+            format,
+        } => {
+            if age.is_none() && !all {
+                return usage_error("clean requires either --age DAYS or --all");
+            }
+            let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
+            let prompt_disk_usage = disk_usage || !dry_run;
+            let report =
+                runtime::build_clean_report(&context, age, all, deep, prompt_disk_usage, dry_run)?;
+            if !dry_run {
+                let action = if deep {
+                    if all {
+                        "remove tracked job residue except the latest run and orphaned per-job runtime cache dirs"
+                    } else {
+                        "remove tracked job residue by age and orphaned per-job runtime cache dirs"
+                    }
+                } else if all {
+                    "remove tracked job directories except the latest one"
+                } else {
+                    "remove tracked job directories by age"
+                };
+                let details = runtime::clean_confirmation_details(&report, deep, prompt_disk_usage);
+                confirm::confirm_destructive_action_with_details(action, &details, yes)?;
+            }
+            runtime::finish_clean(report, dry_run, deep, disk_usage, format)
+        }
+        LifecycleCommand::Workspace { command } => {
+            let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
+            workspace::run(context, command)
+        }
+    }
+}
+
+/// `cancel`/`down` prompt when the target is implicit (the latest tracked job),
+/// when an explicit `--job-id` has no tracked metadata (a typo would otherwise
+/// silently `scancel` someone else's job), or when `down --purge-cache` deletes
+/// shared cache artifacts. An explicit, tracked `--job-id` is clear intent.
+pub(super) fn cancel_requires_confirmation(
+    job_id: Option<&str>,
+    tracked: bool,
+    purge_cache: bool,
+) -> bool {
+    job_id.is_none() || !tracked || purge_cache
+}
+
+fn resolve_cache_list_dir(context: &ResolvedContext, explicit_file: bool) -> Result<PathBuf> {
+    match cache::active_cache_dir(context) {
+        Ok(dir) => Ok(dir),
+        Err(_) if !explicit_file => Ok(context.cache_dir.value.clone()),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    use hpc_compose::context::{ResolveRequest, resolve};
+
+    #[test]
+    fn resolve_cache_list_dir_uses_spec_cache_dir_and_falls_back_only_when_implicit() {
+        let test_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp/hpc-compose-tests");
+        fs::create_dir_all(&test_root).expect("test root");
+        let tmpdir = tempfile::Builder::new()
+            .prefix("lifecycle-cache-list-")
+            .tempdir_in(&test_root)
+            .expect("tmpdir");
+        let root = tmpdir.path();
+        let spec_cache = root.join("custom-shared-cache");
+        let compose = root.join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                concat!(
+                    "name: cache-list-demo\n",
+                    "x-slurm:\n",
+                    "  cache_dir: {}\n",
+                    "services:\n",
+                    "  app:\n",
+                    "    image: alpine:3.20\n",
+                    "    command: [echo, ok]\n",
+                ),
+                spec_cache.display()
+            ),
+        )
+        .expect("compose");
+
+        let context = resolve(&ResolveRequest {
+            cwd: root.to_path_buf(),
+            profile: None,
+            settings_file: None,
+            compose_file_override: None,
+            binary_overrides: BinaryOverrides::default(),
+            huggingface_cli_bin: None,
+        })
+        .expect("resolve");
+        assert_eq!(
+            resolve_cache_list_dir(&context, false).expect("implicit spec cache"),
+            spec_cache
+        );
+        assert_eq!(
+            resolve_cache_list_dir(&context, true).expect("explicit spec cache"),
+            spec_cache
+        );
+
+        // When the default compose file cannot be parsed, an implicit `cache list`
+        // falls back to `context.cache_dir.value`, while an explicit `-f` surfaces the error.
+        fs::write(&compose, "not: [valid: yaml").expect("broken compose");
+        let broken_context = resolve(&ResolveRequest {
+            cwd: root.to_path_buf(),
+            profile: None,
+            settings_file: None,
+            compose_file_override: None,
+            binary_overrides: BinaryOverrides::default(),
+            huggingface_cli_bin: None,
+        })
+        .expect("resolve with broken compose");
+        assert_eq!(
+            resolve_cache_list_dir(&broken_context, false).expect("implicit fallback"),
+            broken_context.cache_dir.value
+        );
+        assert!(
+            resolve_cache_list_dir(&broken_context, true).is_err(),
+            "explicit -f must surface compose parse errors"
+        );
+    }
+}

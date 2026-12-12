@@ -4,17 +4,20 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use super::model::SubmissionRecord;
+use super::observation::JobObservation;
 use super::phases::LivePhaseStrip;
 use super::scheduler::{PsServiceRow, QueueDiagnostics, SchedulerOptions, SchedulerStatus};
 use super::status::{
     StatusSnapshot, build_ps_status_snapshot, build_ps_status_snapshot_with_status,
-    build_status_snapshot_from_record,
+    build_status_snapshot_for_record, build_status_snapshot_from_record,
 };
 
 /// Compose-style per-service snapshot returned by `ps`.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PsSnapshot {
+    #[schemars(with = "super::model::PublicSubmission<'static>")]
+    #[serde(serialize_with = "SubmissionRecord::serialize_observation")]
     pub record: SubmissionRecord,
     pub scheduler: SchedulerStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -64,6 +67,26 @@ pub fn build_ps_snapshot_from_record(
 ) -> Result<PsSnapshot> {
     build_status_snapshot_from_record(record, options, false, None, false, archive_mode)
         .map(ps_snapshot_from_owned_status)
+}
+
+/// Reuse the state, events and observation clock from the same watch refresh
+/// as the metrics, without starting an independent watchdog or coverage read.
+pub(crate) fn build_ps_snapshot_from_observation(
+    record: &SubmissionRecord,
+    options: &SchedulerOptions,
+    prefetched: Option<(SchedulerStatus, Option<QueueDiagnostics>)>,
+    observation: &JobObservation,
+) -> Result<PsSnapshot> {
+    build_status_snapshot_for_record(
+        &record.compose_file,
+        record.clone(),
+        options,
+        false,
+        prefetched,
+        false,
+        observation,
+    )
+    .map(ps_snapshot_from_owned_status)
 }
 
 /// Converts an already-built [`StatusSnapshot`] into a [`PsSnapshot`] without

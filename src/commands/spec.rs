@@ -1,11 +1,10 @@
-use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{DependencyOutputFormat, OutputFormat, SchemaKind};
 use hpc_compose::context::{ResolvedContext, ResolvedValue, ValueSource};
-use hpc_compose::job::{jobs_dir_for, metadata_root_for};
+use hpc_compose::job::repository::{jobs_dir_for, metadata_root_for};
 use hpc_compose::lint::{LintFinding, LintLevel};
 use hpc_compose::lint_fix::{self, AppliedFix};
 use hpc_compose::planner::ImageSource;
@@ -14,8 +13,7 @@ use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
 use hpc_compose::render::{
     ProvenanceSpan, RenderOptions, render_script_annotated, render_script_with_options,
 };
-use hpc_compose::runtime_plan::{RuntimePlan, build_runtime_plan};
-use hpc_compose::spec::{missing_defaulted_variables_many, referenced_variables_many};
+use hpc_compose::runtime_plan::build_runtime_plan;
 use hpc_compose::term;
 
 use crate::commands::load::{self, load_discovered_cluster_profile};
@@ -62,36 +60,39 @@ pub(crate) fn schema(kind: Option<SchemaKind>, output: Option<String>) -> Result
     Ok(())
 }
 
+fn check_strict_env(input: &crate::spec::ResolvedSpec, strict_env: bool) -> Result<()> {
+    if strict_env && !input.missing_defaults.is_empty() {
+        return Err(hpc_compose::exit::UsageError::new(format!(
+            "strict env validation failed; missing variables consumed default fallbacks: {}",
+            input
+                .missing_defaults
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+        .into());
+    }
+    Ok(())
+}
+
 pub(crate) fn validate(
     context: ResolvedContext,
     strict_env: bool,
     quiet: bool,
     format: Option<OutputFormat>,
 ) -> Result<()> {
-    let plan = load::load_plan(load::LoadRequest::from_context(&context))?;
-    let runtime_plan = build_runtime_plan(&plan);
+    let (input, plan) = load::LoadRequest::from_context(&context).resolve()?;
     let cluster_warnings = load_discovered_cluster_profile(&context)?
         .map(|profile| {
             profile
-                .validate_runtime_plan(&runtime_plan)
+                .validate_runtime_plan(&load::analysis_plan(&plan))
                 .into_iter()
                 .map(|warning| warning.message)
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    if strict_env {
-        let missing = missing_defaulted_variables_many(
-            &context.effective_compose_files(),
-            &context.interpolation_vars,
-        )?;
-        if !missing.is_empty() {
-            return Err(hpc_compose::exit::UsageError::new(format!(
-                "strict env validation failed; missing variables consumed default fallbacks: {}",
-                missing.into_iter().collect::<Vec<_>>().join(", ")
-            ))
-            .into());
-        }
-    }
+    check_strict_env(&input, strict_env)?;
     match output_common::resolve_output_format(format) {
         OutputFormat::Text => {
             println!("{}", term::styled_success("spec is valid"));
@@ -146,26 +147,11 @@ pub(crate) fn lint(
         )
         .into());
     }
-    let (plan, runtime_plan) =
-        load::load_plan_and_runtime(load::LoadRequest::from_context(&context))?;
-    if strict_env {
-        let missing =
-            missing_defaulted_variables_many(&effective_files, &context.interpolation_vars)?;
-        if !missing.is_empty() {
-            return Err(hpc_compose::exit::UsageError::new(format!(
-                "strict env validation failed; missing variables consumed default fallbacks: {}",
-                missing.into_iter().collect::<Vec<_>>().join(", ")
-            ))
-            .into());
-        }
-    }
+    let (input, plan) = load::LoadRequest::from_context(&context).resolve()?;
+    check_strict_env(&input, strict_env)?;
+    let runtime_plan = load::analysis_plan(&plan);
     let cluster_profile = load_discovered_cluster_profile(&context)?;
-    let original_text = fs::read_to_string(&context.compose_file.value).with_context(|| {
-        format!(
-            "failed to read {} for lint",
-            context.compose_file.value.display()
-        )
-    })?;
+    let original_text = input.primary_text;
     let analysis = hpc_compose::lint::analyze_plan(&plan, &runtime_plan, cluster_profile.as_ref());
     let mut limitations = analysis.limitations;
     let mut limitation_details = analysis.limitation_details;
@@ -206,6 +192,7 @@ pub(crate) fn lint(
                 &term::StyleContext::stdout(),
             ));
         } else {
+            load::LoadRequest::from_context(&context).verify_unchanged()?;
             crate::secure_io::write_atomic_preserving_mode(
                 &context.compose_file.value,
                 new_text.as_bytes(),
@@ -219,22 +206,22 @@ pub(crate) fn lint(
             })?;
             // Safety gate: reload the spec to confirm the rewrite is still
             // valid and to refresh findings. Roll back on any failure.
-            let reload = load::load_plan_and_runtime(load::LoadRequest::from_context(&context))
-                .and_then(|(plan2, runtime_plan2)| {
-                    let mut analysis_after = hpc_compose::lint::analyze_plan(
-                        &plan2,
-                        &runtime_plan2,
-                        cluster_profile.as_ref(),
-                    );
-                    lint_fix::restrict_fixes_to_leaf_source(
-                        &context.compose_file.value,
-                        &new_text,
-                        &plan2,
-                        &context.interpolation_vars,
-                        &mut analysis_after.findings,
-                    )?;
-                    Ok(analysis_after)
-                });
+            let reload = load::load_plan(load::LoadRequest::reload(&context)).and_then(|plan2| {
+                let runtime_plan2 = load::analysis_plan(&plan2);
+                let mut analysis_after = hpc_compose::lint::analyze_plan(
+                    &plan2,
+                    &runtime_plan2,
+                    cluster_profile.as_ref(),
+                );
+                lint_fix::restrict_fixes_to_leaf_source(
+                    &context.compose_file.value,
+                    &new_text,
+                    &plan2,
+                    &context.interpolation_vars,
+                    &mut analysis_after.findings,
+                )?;
+                Ok(analysis_after)
+            });
             match reload {
                 Ok(analysis_after) => {
                     displayed_findings = analysis_after.findings;
@@ -568,21 +555,9 @@ pub(crate) fn plan(
     format: Option<OutputFormat>,
     quiet: bool,
 ) -> Result<()> {
-    let (plan, runtime_plan) =
-        load::load_plan_and_runtime(load::LoadRequest::from_context(&context))?;
-    if strict_env {
-        let missing = missing_defaulted_variables_many(
-            &context.effective_compose_files(),
-            &context.interpolation_vars,
-        )?;
-        if !missing.is_empty() {
-            return Err(hpc_compose::exit::UsageError::new(format!(
-                "strict env validation failed; missing variables consumed default fallbacks: {}",
-                missing.into_iter().collect::<Vec<_>>().join(", ")
-            ))
-            .into());
-        }
-    }
+    let (input, plan) = load::LoadRequest::from_context(&context).resolve()?;
+    check_strict_env(&input, strict_env)?;
+    let runtime_plan = build_runtime_plan(&plan);
 
     let cluster_profile = load_discovered_cluster_profile(&context)?;
     let cluster_warnings = cluster_profile
@@ -611,15 +586,13 @@ pub(crate) fn plan(
         None
     };
     let command_context = output::command_context_args(&context, &context.compose_file.value);
-    let explanations = build_plan_hints(&runtime_plan, &cluster_warnings, &command_context);
 
     // Every output path must redact resolved secret values, mirroring `inspect`.
     // Only the rendered script (`--show-script`, `script` field) is exempt: it is
     // the submission artifact and is documented to carry secrets literally (see the
     // comment near the top of this module about the 0600 script write).
-    let secret_values = context.secret_values();
-    let redacted_runtime_plan =
-        crate::redaction::redacted_runtime_plan(&runtime_plan, &secret_values, false);
+    let inspection = output::PlanInspection::new(&runtime_plan, &context.secret_values());
+    let explanations = build_plan_hints(&inspection, &cluster_warnings, &command_context);
 
     match output_common::resolve_output_format(format) {
         OutputFormat::Text => {
@@ -628,17 +601,17 @@ pub(crate) fn plan(
                 hpc_compose::diagnostics::warn(warning);
             }
             if tree {
-                output_spec::print_plan_inspect_tree(&plan, &redacted_runtime_plan)
+                output_spec::print_plan_inspect_tree(&plan, &inspection)
                     .context("failed to write tree output")?;
             } else if verbose {
                 output_spec::print_plan_inspect_verbose_with_profile(
                     &plan,
-                    &redacted_runtime_plan,
+                    &inspection,
                     cluster_profile.as_ref(),
                 )
                 .context("failed to write plan output")?;
             } else {
-                output_spec::print_plan_inspect(&redacted_runtime_plan)
+                output_spec::print_plan_inspect(&inspection)
                     .context("failed to write plan output")?;
             }
             if let Some(script) = script.as_deref() {
@@ -666,7 +639,7 @@ pub(crate) fn plan(
                     valid: true,
                     compose_file: plan.spec_path,
                     compose_files,
-                    runtime_plan: redacted_runtime_plan,
+                    runtime_plan: inspection.display,
                     cluster_warnings,
                     explanations,
                     script,
@@ -679,10 +652,11 @@ pub(crate) fn plan(
 }
 
 fn build_plan_hints(
-    runtime_plan: &RuntimePlan,
+    inspection: &output::PlanInspection,
     cluster_warnings: &[String],
     command_context: &str,
 ) -> Vec<PlanHint> {
+    let runtime_plan = &inspection.display;
     let mut hints = Vec::new();
     for warning in cluster_warnings {
         hints.push(PlanHint {
@@ -712,11 +686,11 @@ fn build_plan_hints(
         });
     }
     for service in &runtime_plan.ordered_services {
-        if matches!(service.source, ImageSource::Remote(_)) && !service.runtime_image.exists() {
+        if inspection.reuse_for(service) == crate::cache::observation::ReuseExpectation::CacheMiss {
             hints.push(PlanHint {
                 level: "info",
                 message: format!(
-                    "service '{}' will import or prepare a missing runtime artifact during prepare",
+                    "service '{}' has a missing or uncommitted runtime artifact that prepare will rebuild",
                     service.name
                 ),
             });
@@ -1145,8 +1119,7 @@ pub(crate) fn inspect(
     dependencies_format: DependencyOutputFormat,
     format: Option<OutputFormat>,
 ) -> Result<()> {
-    let (plan, runtime_plan) =
-        load::load_plan_and_runtime(load::LoadRequest::from_context(&context))?;
+    let plan = load::load_plan(load::LoadRequest::from_context(&context))?;
     if dependencies {
         let output_format = output_common::resolve_output_format(format);
         if output_format == OutputFormat::Json && dependencies_format == DependencyOutputFormat::Dot
@@ -1155,7 +1128,7 @@ pub(crate) fn inspect(
                 "inspect --dependencies --format json cannot be combined with --dependencies-format dot"
             );
         }
-        let graph = crate::output::build_dependency_graph(&plan, &runtime_plan);
+        let graph = crate::output::build_dependency_graph(&plan);
         match output_format {
             OutputFormat::Json => {
                 println!(
@@ -1173,25 +1146,25 @@ pub(crate) fn inspect(
         }
         return Ok(());
     }
+    let runtime_plan = build_runtime_plan(&plan);
     let secret_values = context.secret_values();
-    let redacted_runtime_plan =
-        crate::redaction::redacted_runtime_plan(&runtime_plan, &secret_values, false);
 
     match output_common::resolve_output_format(format) {
         OutputFormat::Text => {
+            let inspection = output::PlanInspection::new(&runtime_plan, &secret_values);
             if tree {
-                output_spec::print_plan_inspect_tree(&plan, &redacted_runtime_plan)
+                output_spec::print_plan_inspect_tree(&plan, &inspection)
                     .context("failed to write tree output")?;
             } else if verbose {
                 let cluster_profile = load_discovered_cluster_profile(&context)?;
                 output_spec::print_plan_inspect_verbose_with_profile(
                     &plan,
-                    &redacted_runtime_plan,
+                    &inspection,
                     cluster_profile.as_ref(),
                 )
                 .context("failed to write inspect output")?;
             } else {
-                output_spec::print_plan_inspect(&redacted_runtime_plan)
+                output_spec::print_plan_inspect(&inspection)
                     .context("failed to write inspect output")?;
             }
         }
@@ -1215,7 +1188,8 @@ pub(crate) fn config(
     variables: bool,
     show_values: bool,
 ) -> Result<()> {
-    let mut config = load::load_effective_config(load::LoadRequest::from_context(&context))?;
+    let (input, plan) = load::LoadRequest::from_context(&context).resolve()?;
+    let mut config = load::effective_config_from_spec_and_plan(input.spec, &plan)?;
     // Redact sensitive service env values before any output. Secrets declared
     // via the top-level `secrets:` block (ValueSource::Secret) and any value
     // matching a resolved secret are hidden unless --show-values is passed.
@@ -1226,14 +1200,10 @@ pub(crate) fn config(
     }
     let output_format = output_common::resolve_output_format(format);
     if variables {
-        let referenced = referenced_variables_many(
-            &context.effective_compose_files(),
-            &context.interpolation_vars,
-        )?;
         let (vars, sources) = scoped_interpolation_vars(
             &context.interpolation_vars,
             &context.interpolation_var_sources,
-            &referenced,
+            &input.referenced,
             show_values,
         );
         match output_format {
@@ -1317,31 +1287,38 @@ pub(crate) fn context(
         .unwrap_or_else(|| std::path::Path::new("."))
         .to_path_buf();
     let current_submit_dir = context.cwd.clone();
+    let request = load::LoadRequest::from_context(&context);
+    let loaded = request.clone().resolve();
+    let referenced = match &loaded {
+        Ok((input, _)) => input.referenced.clone(),
+        Err(_) => request.referenced_variables(),
+    };
     let (
         cache_dir,
         spec_enroot_temp,
         plan_cache_dir,
+        runtime_root,
         resume_dir,
         artifact_export_dir,
         compose_load_error,
-    ) = match load::load_plan_and_runtime(load::LoadRequest::from_context(&context)) {
-        Ok((plan, runtime_plan)) => (
+    ) = match loaded {
+        Ok((_, plan)) => (
             Some(ResolvedValue {
-                value: runtime_plan.cache_dir.clone(),
+                value: plan.cache_dir.clone(),
                 source: if plan.slurm.cache_dir.is_some() {
                     ValueSource::Compose
                 } else {
                     context.cache_dir.source
                 },
             }),
-            runtime_plan.slurm.enroot_temp_dir.clone(),
-            runtime_plan.cache_dir.clone(),
-            runtime_plan.slurm.resume_dir().map(|value| ResolvedValue {
+            plan.slurm.enroot_temp_dir.clone(),
+            plan.cache_dir.clone(),
+            plan.slurm.runtime_root.clone(),
+            plan.slurm.resume_dir().map(|value| ResolvedValue {
                 value: PathBuf::from(value),
                 source: ValueSource::Compose,
             }),
-            runtime_plan
-                .slurm
+            plan.slurm
                 .artifacts
                 .as_ref()
                 .and_then(|artifacts| artifacts.export_dir.clone())
@@ -1357,6 +1334,7 @@ pub(crate) fn context(
             context.cache_dir.value.clone(),
             None,
             None,
+            None,
             Some(format!("{err:#}")),
         ),
     };
@@ -1369,11 +1347,13 @@ pub(crate) fn context(
         compose_dir: compose_dir.clone(),
         current_submit_dir: current_submit_dir.clone(),
         default_script_path: crate::path_util::default_script_path(&context.compose_file.value),
-        runtime_job_root_pattern: current_submit_dir
-            .join(crate::tracked_paths::METADATA_DIR_NAME)
-            .join("{job_id}")
-            .display()
-            .to_string(),
+        runtime_job_root_pattern: crate::tracked_paths::resolve_runtime_root(
+            &current_submit_dir,
+            runtime_root.as_deref(),
+        )
+        .join("{job_id}")
+        .display()
+        .to_string(),
         cache_dir,
         enroot_temp_dir,
         resume_dir,
@@ -1388,8 +1368,6 @@ pub(crate) fn context(
         },
     };
     let effective_files = context.effective_compose_files();
-    let referenced = referenced_variables_many(&effective_files, &context.interpolation_vars)
-        .unwrap_or_default();
     let (interpolation_vars, interpolation_var_sources) = scoped_interpolation_vars(
         &context.interpolation_vars,
         &context.interpolation_var_sources,
@@ -1665,6 +1643,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use hpc_compose::context::{ResolvedBinaries, ResolvedContext};
+    use hpc_compose::runtime_plan::RuntimePlan;
 
     fn normalize_pretty_field(
         document: &str,
@@ -2113,6 +2092,7 @@ services:
                 value: compose.to_path_buf(),
                 source: ValueSource::Cli,
             },
+            compose_input: None,
             compose_files: ResolvedValue {
                 value: vec![compose.to_path_buf()],
                 source: ValueSource::Cli,

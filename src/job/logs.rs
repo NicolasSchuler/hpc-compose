@@ -12,6 +12,8 @@ use crate::term::StyleContext;
 use crate::time_util::{system_time_to_unix, unix_timestamp_now};
 
 use super::model::{SchedulerSource, SubmissionBackend, SubmissionRecord};
+use super::observation::JobObservation;
+use super::record::is_regular_file_within_boundary;
 use super::runtime_state::load_runtime_state_bounded;
 use super::scheduler::{
     JobState, QueueDiagnostics, SchedulerOptions, SchedulerStatus, format_walltime_duration,
@@ -421,16 +423,48 @@ fn queue_reason_changed(
 
 /// Prints tracked service logs, optionally following them until interrupted.
 pub fn print_logs(record: &SubmissionRecord, options: &LogPrintOptions) -> Result<()> {
+    print_logs_with_archive_mode(record, options, false)
+}
+
+pub(crate) fn print_logs_with_archive_mode(
+    record: &SubmissionRecord,
+    options: &LogPrintOptions,
+    archive_mode: bool,
+) -> Result<()> {
     let grep = match options.grep.as_deref() {
         Some(pattern) => Some(
             Regex::new(pattern).with_context(|| format!("invalid --grep pattern '{pattern}'"))?,
         ),
         None => None,
     };
-    let since_cutoff = options
-        .since_seconds
-        .map(|seconds| unix_timestamp_now().saturating_sub(seconds));
-    let selected = selected_service_logs(record, options.service.as_deref())?;
+    let since_cutoff = options.since_seconds.map(|seconds| {
+        let now = if archive_mode {
+            JobObservation::for_status(record, true).observed_at
+        } else {
+            unix_timestamp_now()
+        };
+        now.saturating_sub(seconds)
+    });
+    let mut selected = selected_service_logs(record, options.service.as_deref())?;
+    if archive_mode {
+        for (_, path) in &mut selected {
+            if path
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            {
+                continue;
+            }
+            if !is_regular_file_within_boundary(path, Some(&record.submit_dir)) {
+                bail!(
+                    "expected a regular log file within the archive: {}",
+                    path.display()
+                );
+            }
+            *path = path
+                .canonicalize()
+                .with_context(|| format!("failed to resolve archived log {}", path.display()))?;
+        }
+    }
     let prefixer = LogPrefixer::for_stdout(&selected);
     let mut stdout = io::stdout();
     emit_initial_tail_filtered(
@@ -877,6 +911,9 @@ pub(crate) fn read_new_lines(cursor: &mut LogCursor) -> Result<Vec<String>> {
 pub(crate) fn tail_lines(path: &Path, lines: usize) -> Result<Vec<String>> {
     if lines == 0 {
         return Ok(Vec::new());
+    }
+    if fs::metadata(path).is_ok_and(|meta| !meta.is_file()) {
+        bail!("expected a regular log file: {}", path.display());
     }
     let mut file = match File::open(path) {
         Ok(file) => file,

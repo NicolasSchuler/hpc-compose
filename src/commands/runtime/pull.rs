@@ -12,8 +12,11 @@ use anyhow::{Context, Result, bail};
 use hpc_compose::cli::OutputFormat;
 use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
-    ArtifactManifest, artifact_manifest_path_for_record, artifact_payload_dir_for_record,
-    load_submission_record, resolve_export_dir,
+    archives::{
+        ArtifactManifest, artifact_manifest_path_for_record, artifact_payload_dir_for_record,
+        resolve_export_dir,
+    },
+    repository::load_submission_record,
 };
 
 use super::ssh_hint::{OTP_MULTIPLEX_NOTE, control_master_opts_str};

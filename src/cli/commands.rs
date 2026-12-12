@@ -103,6 +103,9 @@ pub struct Cli {
     /// ignore an inherited environment default but still reject an explicit flag.
     #[arg(skip)]
     pub file_from_env: bool,
+    /// Original application arguments and workload tail, split at parse time.
+    #[arg(skip)]
+    pub(crate) invocation: super::Invocation,
     #[command(subcommand)]
     pub command: Commands,
 }
@@ -257,6 +260,23 @@ pub enum NotebookCommands {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    #[command(flatten)]
+    Authoring(AuthoringCommand),
+    #[command(flatten)]
+    Submission(SubmissionCommand),
+    #[command(flatten)]
+    Observation(ObservationCommand),
+    #[command(flatten)]
+    Reports(ReportsCommand),
+    #[command(flatten)]
+    Lifecycle(LifecycleCommand),
+    #[command(flatten)]
+    Access(AccessCommand),
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Subcommand)]
+pub enum AuthoringCommand {
     #[command(
         display_order = 400,
         about = "Validate a compose spec without submitting a job",
@@ -637,6 +657,40 @@ pub enum Commands {
         )]
         singularity_bin: String,
     },
+    #[command(
+        display_order = 30,
+        about = "Print resolved project-local settings context",
+        long_about = "Print the effective project-local settings, selected profile, binaries, interpolation variables, and derived runtime paths for the active invocation context.",
+        after_help = CONTEXT_HELP
+    )]
+    Context {
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<OutputFormat>,
+        #[arg(
+            long,
+            help = "Show sensitive-looking interpolation values instead of redacting them"
+        )]
+        show_values: bool,
+    },
+    #[command(
+        display_order = 480,
+        about = "Generate shell completions",
+        long_about = "Generate shell completion scripts for the supported shells.",
+        after_help = COMPLETIONS_HELP
+    )]
+    Completions {
+        #[arg(
+            value_enum,
+            value_name = "SHELL",
+            help = "Shell to generate completions for"
+        )]
+        shell: Shell,
+    },
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Subcommand)]
+pub enum SubmissionCommand {
     #[command(
         display_order = 110,
         about = "Submit, watch, and stream logs in one command",
@@ -1034,12 +1088,297 @@ pub enum Commands {
         scontrol_bin: String,
     },
     #[command(
+        display_order = 120,
+        about = "Run a one-off command in one service environment",
+        long_about = "Submit a fresh one-off job using either one service's image, environment, mounts, working directory, and prepare rules, or an ephemeral image supplied with --image. Service mode uses: hpc-compose run [-f compose.yaml] SERVICE -- CMD, and the -- separator is required so hpc-compose flags are never mistaken for command arguments. Image mode uses: hpc-compose run --image IMAGE [resources] -- CMD.",
+        after_help = RUN_HELP
+    )]
+    Run {
+        #[arg(
+            value_name = "ARGS",
+            required = true,
+            num_args = 1..,
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            help = "Service plus command in service mode, or command argv in --image mode"
+        )]
+        args: Vec<String>,
+        #[arg(
+            long,
+            value_name = "IMAGE",
+            help = "Container image for ephemeral image mode"
+        )]
+        image: Option<String>,
+        #[arg(
+            long,
+            value_name = "NAME",
+            help = "Settings resource profile to apply in ephemeral image mode"
+        )]
+        resources: Option<String>,
+        #[arg(
+            long,
+            value_name = "TIME",
+            help = "Slurm time limit for ephemeral image mode"
+        )]
+        time: Option<String>,
+        #[arg(
+            long,
+            value_name = "MEM",
+            help = "Slurm memory request for ephemeral image mode"
+        )]
+        mem: Option<String>,
+        #[arg(
+            long,
+            value_name = "N",
+            help = "Slurm CPUs per task for ephemeral image mode"
+        )]
+        cpus_per_task: Option<u32>,
+        #[arg(
+            long,
+            value_name = "N",
+            help = "Slurm GPU count for ephemeral image mode"
+        )]
+        gpus: Option<u32>,
+        #[arg(
+            long,
+            value_name = "PARTITION",
+            help = "Slurm partition for ephemeral image mode"
+        )]
+        partition: Option<String>,
+        #[arg(
+            long = "env",
+            value_name = "KEY=VALUE",
+            help = "Environment variable to pass into the ephemeral container"
+        )]
+        env: Vec<String>,
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "Shared-FS dataset path to bind read-only and expose as HPC_COMPOSE_DATASET_DIR (image mode only)"
+        )]
+        dataset: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Directory to export job artifacts into; exposed in-job as HPC_COMPOSE_OUTPUT_DIR (image mode only)"
+        )]
+        output: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "Run the ephemeral image locally through the local Linux launcher"
+        )]
+        local: bool,
+        #[arg(
+            long,
+            value_name = "OUTPUT",
+            help = "Write the rendered launcher script to this path before submission"
+        )]
+        script_out: Option<PathBuf>,
+        #[arg(
+            long,
+            value_enum,
+            value_name = "MODE",
+            help_heading = WATCH_HEADING,
+            help = "Watch output mode; run defaults to line so command output stays in the terminal scrollback (auto when only --hold-on-exit is given)"
+        )]
+        watch_mode: Option<WatchMode>,
+        #[arg(
+            long,
+            value_enum,
+            value_name = "WHEN",
+            help_heading = WATCH_HEADING,
+            help = "Keep the watch UI open after terminal states (default: failure); without --watch-mode this selects auto"
+        )]
+        hold_on_exit: Option<HoldOnExit>,
+        #[command(flatten)]
+        launch: RuntimeLaunchArgs,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "sbatch",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the sbatch executable"
+        )]
+        sbatch_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "srun",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the srun executable"
+        )]
+        srun_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "squeue",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the squeue executable"
+        )]
+        squeue_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "sacct",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the sacct executable"
+        )]
+        sacct_bin: String,
+    },
+    #[command(
+        display_order = 126,
+        about = "Launch a tracked JupyterLab or VS Code notebook server",
+        long_about = "Submit a long-running, tracked interactive server (JupyterLab or VS Code `code tunnel`) as a single-service Slurm job, wait for it to become ready, and print the connection URL. Use --local to run on the current host through the local supervisor. Manage the session with `hpc-compose status` and stop it with `hpc-compose cancel`.",
+        after_help = NOTEBOOK_HELP
+    )]
+    Notebook {
+        #[command(subcommand)]
+        command: Option<NotebookCommands>,
+        #[arg(
+            long,
+            value_enum,
+            default_value_t = super::NotebookKindArg::Jupyter,
+            value_name = "KIND",
+            help = "Interactive server preset"
+        )]
+        kind: super::NotebookKindArg,
+        #[arg(
+            long,
+            value_name = "IMAGE",
+            help = "Container image override (required for --kind vscode)"
+        )]
+        image: Option<String>,
+        #[arg(
+            long,
+            value_name = "PORT",
+            default_value_t = 8888,
+            help = "Jupyter port (ignored for --kind vscode)"
+        )]
+        port: u16,
+        #[arg(
+            long,
+            value_name = "TOKEN",
+            help = "Jupyter auth token; a random token is generated when omitted"
+        )]
+        token: Option<String>,
+        #[arg(
+            long = "volume",
+            value_name = "HOST:CONTAINER",
+            help = "Additional host:container mount; may be passed multiple times"
+        )]
+        volumes: Vec<String>,
+        #[arg(long, value_name = "PATH", help = "Container working directory")]
+        working_dir: Option<String>,
+        #[arg(
+            long,
+            value_name = "NAME",
+            default_value = "hpc-compose",
+            help = "VS Code tunnel name"
+        )]
+        tunnel_name: String,
+        #[arg(
+            long,
+            value_name = "DURATION",
+            default_value = "10m",
+            help = "Give up waiting for the notebook to become ready after this duration"
+        )]
+        timeout: String,
+        #[arg(
+            long,
+            help = "Stream service logs after readiness instead of detaching"
+        )]
+        follow: bool,
+        #[arg(long, help = "Render the launcher script without submitting")]
+        dry_run: bool,
+        #[arg(
+            value_name = "ARGS",
+            num_args = 0..,
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            help = "Extra argv forwarded to the server command after --"
+        )]
+        args: Vec<String>,
+        #[arg(long, value_name = "NAME", help = "Settings resource profile to apply")]
+        resources: Option<String>,
+        #[arg(long, value_name = "TIME", help = "Slurm time limit")]
+        time: Option<String>,
+        #[arg(long, value_name = "MEM", help = "Slurm memory request")]
+        mem: Option<String>,
+        #[arg(long, value_name = "N", help = "Slurm CPUs per task")]
+        cpus_per_task: Option<u32>,
+        #[arg(long, value_name = "N", help = "Slurm GPU count")]
+        gpus: Option<u32>,
+        #[arg(long, value_name = "PARTITION", help = "Slurm partition")]
+        partition: Option<String>,
+        #[arg(
+            long = "env",
+            value_name = "KEY=VALUE",
+            help = "Environment variable to pass into the notebook container"
+        )]
+        env: Vec<String>,
+        #[arg(
+            long,
+            help = "Run on the current Linux host through the local launcher"
+        )]
+        local: bool,
+        #[arg(
+            long,
+            value_name = "OUTPUT",
+            help = "Write the rendered launcher script to this path"
+        )]
+        script_out: Option<PathBuf>,
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<OutputFormat>,
+        #[command(flatten)]
+        launch: RuntimeLaunchArgs,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "sbatch",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the sbatch executable"
+        )]
+        sbatch_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "srun",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the srun executable"
+        )]
+        srun_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "squeue",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the squeue executable"
+        )]
+        squeue_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "sacct",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the sacct executable"
+        )]
+        sacct_bin: String,
+    },
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Subcommand)]
+pub enum ObservationCommand {
+    #[command(
         display_order = 220,
         about = "Show tracked scheduler state and log locations",
         long_about = "Read tracked submission metadata and query the scheduler to show current batch state, runtime paths, log locations, and placement details.",
         after_help = STATUS_HELP
     )]
     Status {
+        /// Narrow internal transport for remote spec comparisons.
+        #[arg(long, hide = true, requires = "format", conflicts_with_all = ["archive_root", "remote", "array", "verify"])]
+        for_spec_diff: bool,
         #[arg(
             long,
             value_name = "JOB_ID",
@@ -1139,300 +1478,6 @@ pub enum Commands {
             help = "Maximum number of matching events to return"
         )]
         limit: Option<usize>,
-        #[command(flatten)]
-        remote: RemoteArgs,
-        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-    #[command(
-        display_order = 250,
-        about = "Show tracked runtime metrics and step stats",
-        long_about = "Read tracked metrics and Slurm step statistics for a submitted job. Prefer machine-readable formats when integrating with dashboards or scripts.",
-        after_help = STATS_HELP
-    )]
-    Stats {
-        #[arg(
-            long,
-            value_name = "JOB_ID",
-            help_heading = TARGET_HEADING,
-            help = "Tracked Slurm job id to inspect instead of the latest recorded submission"
-        )]
-        job_id: Option<String>,
-        #[arg(
-            long,
-            value_name = "DIR",
-            conflicts_with = "remote",
-            help_heading = TARGET_HEADING,
-            help = "Read-only unpacked archive directory to inspect offline"
-        )]
-        archive_root: Option<PathBuf>,
-        #[command(flatten)]
-        remote: RemoteArgs,
-        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
-        format: Option<StatsOutputFormat>,
-        #[arg(
-            long,
-            help = "Include on-demand sacct accounting rollups for completed or visible Slurm jobs"
-        )]
-        accounting: bool,
-        #[arg(
-            long,
-            help = "Include run-level telemetry rollups and host hardware facts"
-        )]
-        summary: bool,
-        #[arg(
-            long,
-            help = "Include per-phase boundary-clipped telemetry rollups and conservation check"
-        )]
-        by_phase: bool,
-        #[arg(
-            long,
-            value_name = "START..END",
-            help = "Clip telemetry summary to an explicit Unix timestamp window (<start_unix>..<end_unix>)"
-        )]
-        window: Option<String>,
-        #[arg(
-            long,
-            value_name = "FILE",
-            conflicts_with = "remote",
-            help_heading = OUTPUT_HEADING,
-            help = "Write a zero-CDN offline interactive HTML report for this run to FILE"
-        )]
-        html: Option<PathBuf>,
-        #[arg(
-            long,
-            value_name = "FILE",
-            conflicts_with = "remote",
-            help_heading = OUTPUT_HEADING,
-            help = "Write a deterministic publication-grade SVG figure for this run to FILE"
-        )]
-        svg: Option<PathBuf>,
-        #[arg(
-            long,
-            requires = "html",
-            conflicts_with = "remote",
-            help_heading = OUTPUT_HEADING,
-            help = "Add a panel of the local, non-authoritative annotations.jsonl notes (redacted) to the HTML report (omitted by default)"
-        )]
-        include_annotations: bool,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sstat",
-            help_heading = TOOL_OVERRIDES_HEADING,
-            help = "Path to the sstat executable"
-        )]
-        sstat_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "squeue",
-            help_heading = TOOL_OVERRIDES_HEADING,
-            help = "Path to the squeue executable"
-        )]
-        squeue_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sacct",
-            help_heading = TOOL_OVERRIDES_HEADING,
-            help = "Path to the sacct executable"
-        )]
-        sacct_bin: String,
-    },
-    #[command(name = "metrics-probe", hide = true)]
-    MetricsProbe {
-        #[arg(
-            long,
-            value_name = "SECONDS",
-            default_value_t = 5,
-            help = "Duration of the internal CPU workload used for perf counter probing"
-        )]
-        duration_seconds: u64,
-        #[arg(
-            long,
-            value_enum,
-            value_name = "FORMAT",
-            default_value = "json",
-            help = "Output format"
-        )]
-        format: OutputFormat,
-        #[arg(
-            long,
-            help = "Also time one nvidia-smi query for rough overhead comparison"
-        )]
-        compare_nvidia_smi: bool,
-    },
-    #[command(
-        display_order = 255,
-        about = "Compare two tracked job submissions",
-        long_about = "Compare tracked submission metadata, effective config snapshots, selected resource settings, and observed outcomes between two jobs. With --jobs <a,b,c> the comparison becomes an N-way matrix (one column per run, one row per field that differs in at least one run). With --against-spec the current compose file's effective config (interpolated and profile-merged, so an environment-variable change shows up even when the file is untouched) is compared against the config snapshot recorded on a tracked run — a pre-submit \"what changed since job X\" check. Secret values are redacted on both sides of that comparison, so a changed secret does not appear as a change.",
-        after_help = DIFF_HELP
-    )]
-    Diff {
-        #[arg(value_name = "JOB_ID_1", help = "Earlier or left-hand tracked job id")]
-        job_id_1: Option<String>,
-        #[arg(value_name = "JOB_ID_2", help = "Later or right-hand tracked job id")]
-        job_id_2: Option<String>,
-        #[arg(
-            long,
-            value_name = "JOB_IDS",
-            value_delimiter = ',',
-            conflicts_with_all = ["job_id_1", "job_id_2"],
-            help = "Compare these tracked job ids as an N-way matrix (comma-separated)"
-        )]
-        jobs: Vec<String>,
-        #[arg(
-            long,
-            requires = "jobs",
-            help = "Include phase-aligned telemetry comparisons across --jobs runs"
-        )]
-        by_phase: bool,
-        #[arg(
-            long,
-            value_name = "PATH",
-            conflicts_with = "against_spec",
-            help = "Primary independent-variable config/resource field path for multi-run Factor-Isolation Matrix"
-        )]
-        factor: Option<String>,
-        #[arg(
-            long,
-            value_name = "FILE",
-            conflicts_with_all = ["against_spec", "remote"],
-            help_heading = OUTPUT_HEADING,
-            help = "Write a zero-CDN offline interactive comparison HTML report to FILE"
-        )]
-        html: Option<PathBuf>,
-        #[arg(
-            long,
-            value_name = "FILE",
-            conflicts_with_all = ["against_spec", "remote"],
-            help_heading = OUTPUT_HEADING,
-            help = "Write a deterministic publication-grade comparison SVG figure to FILE"
-        )]
-        svg: Option<PathBuf>,
-        #[arg(
-            long,
-            conflicts_with_all = ["job_id_1", "job_id_2", "jobs"],
-            help = "Compare the current compose file's effective config against a tracked run",
-            long_help = "Compare the current compose file's effective config (interpolated and profile-merged) against a tracked run's recorded config snapshot. Secret values are redacted on both sides."
-        )]
-        against_spec: bool,
-        #[arg(
-            long,
-            value_name = "JOB_ID",
-            help_heading = TARGET_HEADING,
-            requires = "against_spec",
-            help = "Tracked run whose snapshot --against-spec compares against (default: the latest tracked run)"
-        )]
-        job_id: Option<String>,
-        #[arg(
-            long,
-            value_name = "DIR",
-            conflicts_with = "remote",
-            help_heading = TARGET_HEADING,
-            help = "Read-only unpacked archive directory to inspect offline"
-        )]
-        archive_root: Option<PathBuf>,
-        #[command(flatten)]
-        remote: RemoteArgs,
-        #[arg(
-            long,
-            requires = "against_spec",
-            help = "Exit non-zero when --against-spec finds any change (scripted pre-submit gate)"
-        )]
-        fail_on_change: bool,
-        #[arg(
-            long,
-            value_enum,
-            value_name = "FORMAT",
-            help_heading = OUTPUT_HEADING,
-            help = "Output format: text, json, or csv (csv only for --jobs matrices)",
-            long_help = "Output format. text and json work for every comparison mode; csv is only available for the N-way --jobs matrix and is rejected for pairwise and --against-spec comparisons."
-        )]
-        format: Option<CsvOutputFormat>,
-        /// Deprecated spelling of `--format` kept so existing matrix scripts keep working.
-        #[arg(
-            long = "matrix-format",
-            value_enum,
-            value_name = "FORMAT",
-            conflicts_with = "format",
-            hide = true
-        )]
-        matrix_format: Option<CsvOutputFormat>,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "squeue",
-            help_heading = TOOL_OVERRIDES_HEADING,
-            help = "Path to the squeue executable"
-        )]
-        squeue_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sacct",
-            help_heading = TOOL_OVERRIDES_HEADING,
-            help = "Path to the sacct executable"
-        )]
-        sacct_bin: String,
-    },
-    #[command(
-        display_order = 260,
-        about = "Export tracked artifact bundles after a run",
-        long_about = "Export tracked artifact bundles collected under the tracked job directory into the configured export directory.",
-        after_help = ARTIFACTS_HELP
-    )]
-    Artifacts {
-        #[arg(
-            long,
-            value_name = "JOB_ID",
-            help_heading = TARGET_HEADING,
-            help = "Tracked Slurm job id to export instead of the latest recorded submission"
-        )]
-        job_id: Option<String>,
-        #[command(flatten)]
-        remote: RemoteArgs,
-        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
-        format: Option<OutputFormat>,
-        #[arg(
-            long = "bundle",
-            value_name = "NAME",
-            help = "Artifact bundle name to export; may be passed multiple times"
-        )]
-        bundles: Vec<String>,
-        #[arg(long, help = "Also create tar.gz archives for exported bundles")]
-        tarball: bool,
-    },
-    #[command(
-        display_order = 261,
-        about = "Resolve a tracked artifact bundle and print an rsync line",
-        long_about = "Resolve a tracked job's artifact payload directory and print the rsync command to copy it to a laptop, with SSH connection multiplexing so an OTP login node prompts only once. Read-only: it never copies anything, opens a connection, or contacts the scheduler.",
-        after_help = PULL_HELP
-    )]
-    Pull {
-        #[arg(
-            long,
-            value_name = "JOB_ID",
-            help_heading = TARGET_HEADING,
-            help = "Tracked Slurm job id to pull instead of the latest recorded submission"
-        )]
-        job_id: Option<String>,
-        #[arg(
-            long,
-            value_name = "DIR",
-            help = "Local destination directory shown in the rsync command (default: .)"
-        )]
-        into: Option<PathBuf>,
-        #[arg(
-            long,
-            help = "Target the exported artifact directory (populated by `artifacts`, including tarballs and .sha256 checksums) instead of the raw job payload"
-        )]
-        exported: bool,
-        #[arg(long = "ssh-host-override", hide = true)]
-        ssh_host_override: Option<String>,
-        #[arg(long = "ssh-opts-override", hide = true, allow_hyphen_values = true)]
-        ssh_opts_override: Option<String>,
         #[command(flatten)]
         remote: RemoteArgs,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
@@ -1769,6 +1814,287 @@ pub enum Commands {
         )]
         singularity_bin: String,
     },
+    #[command(name = "metrics-probe", hide = true)]
+    MetricsProbe {
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            default_value_t = 5,
+            help = "Duration of the internal CPU workload used for perf counter probing"
+        )]
+        duration_seconds: u64,
+        #[arg(
+            long,
+            value_enum,
+            value_name = "FORMAT",
+            default_value = "json",
+            help = "Output format"
+        )]
+        format: OutputFormat,
+        #[arg(
+            long,
+            help = "Also time one nvidia-smi query for rough overhead comparison"
+        )]
+        compare_nvidia_smi: bool,
+    },
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Subcommand)]
+pub enum ReportsCommand {
+    #[command(
+        display_order = 250,
+        about = "Show tracked runtime metrics and step stats",
+        long_about = "Read tracked metrics and Slurm step statistics for a submitted job. Prefer machine-readable formats when integrating with dashboards or scripts.",
+        after_help = STATS_HELP
+    )]
+    Stats {
+        #[arg(
+            long,
+            value_name = "JOB_ID",
+            help_heading = TARGET_HEADING,
+            help = "Tracked Slurm job id to inspect instead of the latest recorded submission"
+        )]
+        job_id: Option<String>,
+        #[arg(
+            long,
+            value_name = "DIR",
+            conflicts_with = "remote",
+            help_heading = TARGET_HEADING,
+            help = "Read-only unpacked archive directory to inspect offline"
+        )]
+        archive_root: Option<PathBuf>,
+        #[command(flatten)]
+        remote: RemoteArgs,
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<StatsOutputFormat>,
+        #[arg(
+            long,
+            help = "Include on-demand sacct accounting rollups for completed or visible Slurm jobs"
+        )]
+        accounting: bool,
+        #[arg(
+            long,
+            help = "Include run-level telemetry rollups and host hardware facts"
+        )]
+        summary: bool,
+        #[arg(
+            long,
+            help = "Include per-phase boundary-clipped telemetry rollups and conservation check"
+        )]
+        by_phase: bool,
+        #[arg(
+            long,
+            value_name = "START..END",
+            help = "Clip telemetry summary to an explicit Unix timestamp window (<start_unix>..<end_unix>)"
+        )]
+        window: Option<String>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with = "remote",
+            help_heading = OUTPUT_HEADING,
+            help = "Write a zero-CDN offline interactive HTML report for this run to FILE"
+        )]
+        html: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with = "remote",
+            help_heading = OUTPUT_HEADING,
+            help = "Write a deterministic publication-grade SVG figure for this run to FILE"
+        )]
+        svg: Option<PathBuf>,
+        #[arg(
+            long,
+            requires = "html",
+            conflicts_with = "remote",
+            help_heading = OUTPUT_HEADING,
+            help = "Add a panel of the local, non-authoritative annotations.jsonl notes (redacted) to the HTML report (omitted by default)"
+        )]
+        include_annotations: bool,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "sstat",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the sstat executable"
+        )]
+        sstat_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "squeue",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the squeue executable"
+        )]
+        squeue_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "sacct",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the sacct executable"
+        )]
+        sacct_bin: String,
+    },
+    #[command(
+        display_order = 255,
+        about = "Compare two tracked job submissions",
+        long_about = "Compare tracked submission metadata, effective config snapshots, selected resource settings, and observed outcomes between two jobs. With --jobs <a,b,c> the comparison becomes an N-way matrix (one column per run, one row per field that differs in at least one run). With --against-spec the current compose file's effective config (interpolated and profile-merged, so an environment-variable change shows up even when the file is untouched) is compared against the config snapshot recorded on a tracked run — a pre-submit \"what changed since job X\" check. Secret values are redacted on both sides of that comparison, so a changed secret does not appear as a change.",
+        after_help = DIFF_HELP
+    )]
+    Diff {
+        #[arg(value_name = "JOB_ID_1", help = "Earlier or left-hand tracked job id")]
+        job_id_1: Option<String>,
+        #[arg(value_name = "JOB_ID_2", help = "Later or right-hand tracked job id")]
+        job_id_2: Option<String>,
+        #[arg(
+            long,
+            value_name = "JOB_IDS",
+            value_delimiter = ',',
+            conflicts_with_all = ["job_id_1", "job_id_2"],
+            help = "Compare these tracked job ids as an N-way matrix (comma-separated)"
+        )]
+        jobs: Vec<String>,
+        #[arg(
+            long,
+            requires = "jobs",
+            help = "Include phase-aligned telemetry comparisons across --jobs runs"
+        )]
+        by_phase: bool,
+        #[arg(
+            long,
+            value_name = "PATH",
+            conflicts_with = "against_spec",
+            help = "Primary independent-variable config/resource field path for multi-run Factor-Isolation Matrix"
+        )]
+        factor: Option<String>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with_all = ["against_spec", "remote"],
+            help_heading = OUTPUT_HEADING,
+            help = "Write a zero-CDN offline interactive comparison HTML report to FILE"
+        )]
+        html: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with_all = ["against_spec", "remote"],
+            help_heading = OUTPUT_HEADING,
+            help = "Write a deterministic publication-grade comparison SVG figure to FILE"
+        )]
+        svg: Option<PathBuf>,
+        #[arg(
+            long,
+            conflicts_with_all = ["job_id_1", "job_id_2", "jobs"],
+            help = "Compare the current compose file's effective config against a tracked run",
+            long_help = "Compare the current compose file's effective config (interpolated and profile-merged) against a tracked run's recorded config snapshot. Secret values are redacted on both sides."
+        )]
+        against_spec: bool,
+        #[arg(
+            long,
+            value_name = "JOB_ID",
+            help_heading = TARGET_HEADING,
+            requires = "against_spec",
+            help = "Tracked run whose snapshot --against-spec compares against (default: the latest tracked run)"
+        )]
+        job_id: Option<String>,
+        #[arg(
+            long,
+            value_name = "DIR",
+            conflicts_with = "remote",
+            help_heading = TARGET_HEADING,
+            help = "Read-only unpacked archive directory to inspect offline"
+        )]
+        archive_root: Option<PathBuf>,
+        #[command(flatten)]
+        remote: RemoteArgs,
+        #[arg(
+            long,
+            requires = "against_spec",
+            help = "Exit non-zero when --against-spec finds any change (scripted pre-submit gate)"
+        )]
+        fail_on_change: bool,
+        #[arg(
+            long,
+            value_enum,
+            value_name = "FORMAT",
+            help_heading = OUTPUT_HEADING,
+            help = "Output format: text, json, or csv (csv only for --jobs matrices)",
+            long_help = "Output format. text and json work for every comparison mode; csv is only available for the N-way --jobs matrix and is rejected for pairwise and --against-spec comparisons."
+        )]
+        format: Option<CsvOutputFormat>,
+        /// Deprecated spelling of `--format` kept so existing matrix scripts keep working.
+        #[arg(
+            long = "matrix-format",
+            value_enum,
+            value_name = "FORMAT",
+            conflicts_with = "format",
+            hide = true
+        )]
+        matrix_format: Option<CsvOutputFormat>,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "squeue",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the squeue executable"
+        )]
+        squeue_bin: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            default_value = "sacct",
+            help_heading = TOOL_OVERRIDES_HEADING,
+            help = "Path to the sacct executable"
+        )]
+        sacct_bin: String,
+    },
+    #[command(
+        display_order = 310,
+        about = "List tracked jobs under the current repo tree",
+        long_about = "Scan the current repository tree for tracked hpc-compose submissions and list the recorded jobs without querying the scheduler.",
+        after_help = JOBS_HELP
+    )]
+    Jobs {
+        /// Defaults to `list` when omitted.
+        #[command(subcommand)]
+        command: Option<JobsCommands>,
+    },
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Subcommand)]
+pub enum LifecycleCommand {
+    #[command(
+        display_order = 260,
+        about = "Export tracked artifact bundles after a run",
+        long_about = "Export tracked artifact bundles collected under the tracked job directory into the configured export directory.",
+        after_help = ARTIFACTS_HELP
+    )]
+    Artifacts {
+        #[arg(
+            long,
+            value_name = "JOB_ID",
+            help_heading = TARGET_HEADING,
+            help = "Tracked Slurm job id to export instead of the latest recorded submission"
+        )]
+        job_id: Option<String>,
+        #[command(flatten)]
+        remote: RemoteArgs,
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<OutputFormat>,
+        #[arg(
+            long = "bundle",
+            value_name = "NAME",
+            help = "Artifact bundle name to export; may be passed multiple times"
+        )]
+        bundles: Vec<String>,
+        #[arg(long, help = "Also create tar.gz archives for exported bundles")]
+        tarball: bool,
+    },
     #[command(
         display_order = 335,
         about = "Restart one or more running services inside an active allocation",
@@ -1922,6 +2248,106 @@ pub enum Commands {
         scancel_bin: String,
     },
     #[command(
+        display_order = 300,
+        about = "Inspect and prune cached image artifacts",
+        long_about = "Inspect reusable imported and prepared image artifacts stored under the cache directory, or prune entries that are no longer needed.",
+        after_help = CACHE_HELP
+    )]
+    Cache {
+        #[command(subcommand)]
+        command: CacheCommands,
+    },
+    #[command(
+        display_order = 320,
+        about = "Remove old tracked job directories",
+        long_about = "Preview or remove tracked job metadata and runtime directories for the active compose context while keeping recent tracking data available.",
+        after_help = CLEAN_HELP
+    )]
+    Clean {
+        #[arg(
+            long,
+            value_name = "DAYS",
+            help = "Remove tracked job directories older than this many days",
+            conflicts_with = "all"
+        )]
+        age: Option<u64>,
+        #[arg(
+            long,
+            help = "Remove all tracked job directories except the latest one",
+            conflicts_with = "age"
+        )]
+        all: bool,
+        #[arg(
+            long,
+            help = "Preview the tracked job cleanup plan without deleting files"
+        )]
+        dry_run: bool,
+        #[arg(long, help = "Also prune orphaned per-job enroot runtime dirs")]
+        deep: bool,
+        #[arg(
+            short = 'y',
+            long,
+            help = "Confirm this destructive action without prompting"
+        )]
+        yes: bool,
+        #[arg(
+            long,
+            help = "Include recursive disk-usage totals for tracked job paths"
+        )]
+        disk_usage: bool,
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<OutputFormat>,
+    },
+    #[command(
+        display_order = 302,
+        about = "Manage the expiring scratch workspace (hpc-workspace ws_* tools)",
+        long_about = "Allocate, inspect, extend, or release the hpc-workspace-managed scratch workspace configured in settings, using the site's ws_find/ws_allocate/ws_extend/ws_release/ws_list tools. Runs the tools locally (on the login node or a dev machine); resolved facts are persisted per profile in .hpc-compose/workspace-state.toml.",
+        after_help = WORKSPACE_HELP
+    )]
+    Workspace {
+        #[command(subcommand)]
+        command: WorkspaceCommands,
+    },
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Subcommand)]
+pub enum AccessCommand {
+    #[command(
+        display_order = 261,
+        about = "Resolve a tracked artifact bundle and print an rsync line",
+        long_about = "Resolve a tracked job's artifact payload directory and print the rsync command to copy it to a laptop, with SSH connection multiplexing so an OTP login node prompts only once. Read-only: it never copies anything, opens a connection, or contacts the scheduler.",
+        after_help = PULL_HELP
+    )]
+    Pull {
+        #[arg(
+            long,
+            value_name = "JOB_ID",
+            help_heading = TARGET_HEADING,
+            help = "Tracked Slurm job id to pull instead of the latest recorded submission"
+        )]
+        job_id: Option<String>,
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Local destination directory shown in the rsync command (default: .)"
+        )]
+        into: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "Target the exported artifact directory (populated by `artifacts`, including tarballs and .sha256 checksums) instead of the raw job payload"
+        )]
+        exported: bool,
+        #[arg(long = "ssh-host-override", hide = true)]
+        ssh_host_override: Option<String>,
+        #[arg(long = "ssh-opts-override", hide = true, allow_hyphen_values = true)]
+        ssh_opts_override: Option<String>,
+        #[command(flatten)]
+        remote: RemoteArgs,
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<OutputFormat>,
+    },
+    #[command(
         display_order = 325,
         about = "Inspect, open, or close remote ControlMaster SSH sessions",
         long_about = "Manage the local SSH ControlMaster session used by --remote commands without triggering unexpected 2FA/OTP prompts. `remote status` inspects only the local socket (zero network packets); `remote login` establishes an interactive multiplexed session; `remote logout` closes it cleanly.",
@@ -1930,144 +2356,6 @@ pub enum Commands {
     Remote {
         #[command(subcommand)]
         command: RemoteCommands,
-    },
-    #[command(
-        display_order = 120,
-        about = "Run a one-off command in one service environment",
-        long_about = "Submit a fresh one-off job using either one service's image, environment, mounts, working directory, and prepare rules, or an ephemeral image supplied with --image. Service mode uses: hpc-compose run [-f compose.yaml] SERVICE -- CMD, and the -- separator is required so hpc-compose flags are never mistaken for command arguments. Image mode uses: hpc-compose run --image IMAGE [resources] -- CMD.",
-        after_help = RUN_HELP
-    )]
-    Run {
-        #[arg(
-            value_name = "ARGS",
-            required = true,
-            num_args = 1..,
-            trailing_var_arg = true,
-            allow_hyphen_values = true,
-            help = "Service plus command in service mode, or command argv in --image mode"
-        )]
-        args: Vec<String>,
-        #[arg(
-            long,
-            value_name = "IMAGE",
-            help = "Container image for ephemeral image mode"
-        )]
-        image: Option<String>,
-        #[arg(
-            long,
-            value_name = "NAME",
-            help = "Settings resource profile to apply in ephemeral image mode"
-        )]
-        resources: Option<String>,
-        #[arg(
-            long,
-            value_name = "TIME",
-            help = "Slurm time limit for ephemeral image mode"
-        )]
-        time: Option<String>,
-        #[arg(
-            long,
-            value_name = "MEM",
-            help = "Slurm memory request for ephemeral image mode"
-        )]
-        mem: Option<String>,
-        #[arg(
-            long,
-            value_name = "N",
-            help = "Slurm CPUs per task for ephemeral image mode"
-        )]
-        cpus_per_task: Option<u32>,
-        #[arg(
-            long,
-            value_name = "N",
-            help = "Slurm GPU count for ephemeral image mode"
-        )]
-        gpus: Option<u32>,
-        #[arg(
-            long,
-            value_name = "PARTITION",
-            help = "Slurm partition for ephemeral image mode"
-        )]
-        partition: Option<String>,
-        #[arg(
-            long = "env",
-            value_name = "KEY=VALUE",
-            help = "Environment variable to pass into the ephemeral container"
-        )]
-        env: Vec<String>,
-        #[arg(
-            long,
-            value_name = "PATH",
-            help = "Shared-FS dataset path to bind read-only and expose as HPC_COMPOSE_DATASET_DIR (image mode only)"
-        )]
-        dataset: Option<PathBuf>,
-        #[arg(
-            long,
-            value_name = "DIR",
-            help = "Directory to export job artifacts into; exposed in-job as HPC_COMPOSE_OUTPUT_DIR (image mode only)"
-        )]
-        output: Option<PathBuf>,
-        #[arg(
-            long,
-            help = "Run the ephemeral image locally through the local Linux launcher"
-        )]
-        local: bool,
-        #[arg(
-            long,
-            value_name = "OUTPUT",
-            help = "Write the rendered launcher script to this path before submission"
-        )]
-        script_out: Option<PathBuf>,
-        #[arg(
-            long,
-            value_enum,
-            value_name = "MODE",
-            help_heading = WATCH_HEADING,
-            help = "Watch output mode; run defaults to line so command output stays in the terminal scrollback (auto when only --hold-on-exit is given)"
-        )]
-        watch_mode: Option<WatchMode>,
-        #[arg(
-            long,
-            value_enum,
-            value_name = "WHEN",
-            help_heading = WATCH_HEADING,
-            help = "Keep the watch UI open after terminal states (default: failure); without --watch-mode this selects auto"
-        )]
-        hold_on_exit: Option<HoldOnExit>,
-        #[command(flatten)]
-        launch: RuntimeLaunchArgs,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sbatch",
-            help_heading = TOOL_OVERRIDES_HEADING,
-            help = "Path to the sbatch executable"
-        )]
-        sbatch_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "srun",
-            help_heading = TOOL_OVERRIDES_HEADING,
-            help = "Path to the srun executable"
-        )]
-        srun_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "squeue",
-            help_heading = TOOL_OVERRIDES_HEADING,
-            help = "Path to the squeue executable"
-        )]
-        squeue_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sacct",
-            help_heading = TOOL_OVERRIDES_HEADING,
-            help = "Path to the sacct executable"
-        )]
-        sacct_bin: String,
     },
     #[command(
         display_order = 125,
@@ -2176,232 +2464,6 @@ pub enum Commands {
         singularity_bin: String,
     },
     #[command(
-        display_order = 126,
-        about = "Launch a tracked JupyterLab or VS Code notebook server",
-        long_about = "Submit a long-running, tracked interactive server (JupyterLab or VS Code `code tunnel`) as a single-service Slurm job, wait for it to become ready, and print the connection URL. Use --local to run on the current host through the local supervisor. Manage the session with `hpc-compose status` and stop it with `hpc-compose cancel`.",
-        after_help = NOTEBOOK_HELP
-    )]
-    Notebook {
-        #[command(subcommand)]
-        command: Option<NotebookCommands>,
-        #[arg(
-            long,
-            value_enum,
-            default_value_t = super::NotebookKindArg::Jupyter,
-            value_name = "KIND",
-            help = "Interactive server preset"
-        )]
-        kind: super::NotebookKindArg,
-        #[arg(
-            long,
-            value_name = "IMAGE",
-            help = "Container image override (required for --kind vscode)"
-        )]
-        image: Option<String>,
-        #[arg(
-            long,
-            value_name = "PORT",
-            default_value_t = 8888,
-            help = "Jupyter port (ignored for --kind vscode)"
-        )]
-        port: u16,
-        #[arg(
-            long,
-            value_name = "TOKEN",
-            help = "Jupyter auth token; a random token is generated when omitted"
-        )]
-        token: Option<String>,
-        #[arg(
-            long = "volume",
-            value_name = "HOST:CONTAINER",
-            help = "Additional host:container mount; may be passed multiple times"
-        )]
-        volumes: Vec<String>,
-        #[arg(long, value_name = "PATH", help = "Container working directory")]
-        working_dir: Option<String>,
-        #[arg(
-            long,
-            value_name = "NAME",
-            default_value = "hpc-compose",
-            help = "VS Code tunnel name"
-        )]
-        tunnel_name: String,
-        #[arg(
-            long,
-            value_name = "DURATION",
-            default_value = "10m",
-            help = "Give up waiting for the notebook to become ready after this duration"
-        )]
-        timeout: String,
-        #[arg(
-            long,
-            help = "Stream service logs after readiness instead of detaching"
-        )]
-        follow: bool,
-        #[arg(long, help = "Render the launcher script without submitting")]
-        dry_run: bool,
-        #[arg(
-            value_name = "ARGS",
-            num_args = 0..,
-            trailing_var_arg = true,
-            allow_hyphen_values = true,
-            help = "Extra argv forwarded to the server command after --"
-        )]
-        args: Vec<String>,
-        #[arg(long, value_name = "NAME", help = "Settings resource profile to apply")]
-        resources: Option<String>,
-        #[arg(long, value_name = "TIME", help = "Slurm time limit")]
-        time: Option<String>,
-        #[arg(long, value_name = "MEM", help = "Slurm memory request")]
-        mem: Option<String>,
-        #[arg(long, value_name = "N", help = "Slurm CPUs per task")]
-        cpus_per_task: Option<u32>,
-        #[arg(long, value_name = "N", help = "Slurm GPU count")]
-        gpus: Option<u32>,
-        #[arg(long, value_name = "PARTITION", help = "Slurm partition")]
-        partition: Option<String>,
-        #[arg(
-            long = "env",
-            value_name = "KEY=VALUE",
-            help = "Environment variable to pass into the notebook container"
-        )]
-        env: Vec<String>,
-        #[arg(
-            long,
-            help = "Run on the current Linux host through the local launcher"
-        )]
-        local: bool,
-        #[arg(
-            long,
-            value_name = "OUTPUT",
-            help = "Write the rendered launcher script to this path"
-        )]
-        script_out: Option<PathBuf>,
-        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
-        format: Option<OutputFormat>,
-        #[command(flatten)]
-        launch: RuntimeLaunchArgs,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sbatch",
-            help_heading = TOOL_OVERRIDES_HEADING,
-            help = "Path to the sbatch executable"
-        )]
-        sbatch_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "srun",
-            help_heading = TOOL_OVERRIDES_HEADING,
-            help = "Path to the srun executable"
-        )]
-        srun_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "squeue",
-            help_heading = TOOL_OVERRIDES_HEADING,
-            help = "Path to the squeue executable"
-        )]
-        squeue_bin: String,
-        #[arg(
-            long,
-            value_name = "PATH",
-            default_value = "sacct",
-            help_heading = TOOL_OVERRIDES_HEADING,
-            help = "Path to the sacct executable"
-        )]
-        sacct_bin: String,
-    },
-    #[command(
-        display_order = 300,
-        about = "Inspect and prune cached image artifacts",
-        long_about = "Inspect reusable imported and prepared image artifacts stored under the cache directory, or prune entries that are no longer needed.",
-        after_help = CACHE_HELP
-    )]
-    Cache {
-        #[command(subcommand)]
-        command: CacheCommands,
-    },
-    #[command(
-        display_order = 302,
-        about = "Manage the expiring scratch workspace (hpc-workspace ws_* tools)",
-        long_about = "Allocate, inspect, extend, or release the hpc-workspace-managed scratch workspace configured in settings, using the site's ws_find/ws_allocate/ws_extend/ws_release/ws_list tools. Runs the tools locally (on the login node or a dev machine); resolved facts are persisted per profile in .hpc-compose/workspace-state.toml.",
-        after_help = WORKSPACE_HELP
-    )]
-    Workspace {
-        #[command(subcommand)]
-        command: WorkspaceCommands,
-    },
-    #[command(
-        display_order = 310,
-        about = "List tracked jobs under the current repo tree",
-        long_about = "Scan the current repository tree for tracked hpc-compose submissions and list the recorded jobs without querying the scheduler.",
-        after_help = JOBS_HELP
-    )]
-    Jobs {
-        /// Defaults to `list` when omitted.
-        #[command(subcommand)]
-        command: Option<JobsCommands>,
-    },
-    #[command(
-        display_order = 320,
-        about = "Remove old tracked job directories",
-        long_about = "Preview or remove tracked job metadata and runtime directories for the active compose context while keeping recent tracking data available.",
-        after_help = CLEAN_HELP
-    )]
-    Clean {
-        #[arg(
-            long,
-            value_name = "DAYS",
-            help = "Remove tracked job directories older than this many days",
-            conflicts_with = "all"
-        )]
-        age: Option<u64>,
-        #[arg(
-            long,
-            help = "Remove all tracked job directories except the latest one",
-            conflicts_with = "age"
-        )]
-        all: bool,
-        #[arg(
-            long,
-            help = "Preview the tracked job cleanup plan without deleting files"
-        )]
-        dry_run: bool,
-        #[arg(long, help = "Also prune orphaned per-job enroot runtime dirs")]
-        deep: bool,
-        #[arg(
-            short = 'y',
-            long,
-            help = "Confirm this destructive action without prompting"
-        )]
-        yes: bool,
-        #[arg(
-            long,
-            help = "Include recursive disk-usage totals for tracked job paths"
-        )]
-        disk_usage: bool,
-        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
-        format: Option<OutputFormat>,
-    },
-    #[command(
-        display_order = 30,
-        about = "Print resolved project-local settings context",
-        long_about = "Print the effective project-local settings, selected profile, binaries, interpolation variables, and derived runtime paths for the active invocation context.",
-        after_help = CONTEXT_HELP
-    )]
-    Context {
-        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
-        format: Option<OutputFormat>,
-        #[arg(
-            long,
-            help = "Show sensitive-looking interpolation values instead of redacting them"
-        )]
-        show_values: bool,
-    },
-    #[command(
         display_order = 225,
         about = "Print the SSH tunnel to reach a tracked service from a laptop",
         long_about = "Resolve the SSH port-forward needed to reach a tracked service's TCP/HTTP readiness port from a laptop: the compute node comes from tracked status and the port from the service readiness. Prints the `ssh -L` command (with connection multiplexing so an OTP login node prompts only once), or runs it in the foreground with --open. Read-only; never daemonizes a tunnel.",
@@ -2458,20 +2520,6 @@ pub enum Commands {
             help = "Path to the sacct executable"
         )]
         sacct_bin: String,
-    },
-    #[command(
-        display_order = 480,
-        about = "Generate shell completions",
-        long_about = "Generate shell completion scripts for the supported shells.",
-        after_help = COMPLETIONS_HELP
-    )]
-    Completions {
-        #[arg(
-            value_enum,
-            value_name = "SHELL",
-            help = "Shell to generate completions for"
-        )]
-        shell: Shell,
     },
 }
 

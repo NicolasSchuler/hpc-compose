@@ -43,8 +43,9 @@ public enum PetPose: String, CaseIterable, Sendable {
 /// the default GPU chip (frame, pins, `▂▅▇` waveform bars, hollow squares when
 /// the data is delayed, a slash when offline, a key when sign-in is required,
 /// and a 9pt bottom-right attention badge on a knocked-out ring) or the
-/// opt-in cluster creature pet. Geometry mirrors `src/icons.rs` point for
-/// point.
+/// opt-in cluster creature pet (an outline when delayed, a broken outline
+/// when offline). Geometry mirrors `src/icons.rs` point for point, except
+/// the offline pet's broken outline, which the Linux pet does not draw yet.
 public enum MenuBarIconRenderer {
     public static let size = NSSize(width: 18, height: 18)
 
@@ -400,6 +401,12 @@ public enum MenuBarIconRenderer {
                 ctx.addPath(outline)
             } else {
                 ctx.addPath(body)
+                if freshness == .offline {
+                    // Offline (no signal) is a broken outline, delayed data a
+                    // whole one; the eyes and the belly keep the attention.
+                    ctx.setLineCap(.butt)
+                    ctx.setLineDash(phase: 0, lengths: [2.2, 1.6])
+                }
             }
             ctx.strokePath()
             ctx.restoreGState()

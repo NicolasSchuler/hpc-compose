@@ -261,7 +261,7 @@
       "description": "Top-level `bundle-receipt.json` sealing a publish-safe run bundle.",
       "properties": {
         "export_policy_version": {
-          "description": "Allowlist and redaction policy version (`1`).",
+          "description": "Allowlist and redaction policy version.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"

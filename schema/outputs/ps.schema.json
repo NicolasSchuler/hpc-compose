@@ -1,27 +1,5 @@
 {
   "$defs": {
-    "GitProvenance": {
-      "description": "Git state captured at submit time; only populated inside a working tree.",
-      "properties": {
-        "branch": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "dirty": {
-          "type": "boolean"
-        },
-        "sha": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "sha",
-        "dirty"
-      ],
-      "type": "object"
-    },
     "JobLineage": {
       "description": "Parent-child lineage edge stored on a tracked submission record.",
       "properties": {
@@ -45,55 +23,6 @@
         "parent_job_id",
         "root_job_id",
         "relation"
-      ],
-      "type": "object"
-    },
-    "JobProvenance": {
-      "description": "Provenance pinned into a tracked submission record. Descriptive only.",
-      "properties": {
-        "git": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/GitProvenance"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "image_digests": {
-          "additionalProperties": {
-            "$ref": "#/$defs/ResolvedImageDigest"
-          },
-          "description": "Per-service resolved container image digests captured during `prepare`\nor loaded from committed cache sidecar manifests.",
-          "type": "object"
-        },
-        "image_refs": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": "object"
-        },
-        "source_content_hash": {
-          "description": "Content hash of the working-tree source snapshot captured at submit (the\nCAS key from [`crate::cache::source::stage_source`]). Populated only on\nthe approval-gated submit path; `None` when source was not snapshotted.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "staged_inputs": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "description": "Staged dataset/model input provenance keyed by URI (`hf://...` or path)\nmapping to cache key or content digest when known.",
-          "type": "object"
-        },
-        "tool_version": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "tool_version"
       ],
       "type": "object"
     },
@@ -487,6 +416,190 @@
       ],
       "type": "object"
     },
+    "PublicGit": {
+      "properties": {
+        "dirty": {
+          "type": "boolean"
+        },
+        "sha": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha",
+        "dirty"
+      ],
+      "type": "object"
+    },
+    "PublicProvenance": {
+      "description": "Omit user-supplied image references, staged input URIs and Git branch text.",
+      "properties": {
+        "git": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PublicGit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "image_digests": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ResolvedImageDigest"
+          },
+          "type": "object"
+        },
+        "source_content_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_version",
+        "image_digests"
+      ],
+      "type": "object"
+    },
+    "PublicSubmission": {
+      "description": "Submission metadata for CLI observations and embedded reports. Adding a\nfield to the private record never expands a public response or schema.",
+      "properties": {
+        "archived_script_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "backend": {
+          "$ref": "#/$defs/SubmissionBackend"
+        },
+        "batch_log": {
+          "type": "string"
+        },
+        "batch_log_managed": {
+          "type": "boolean"
+        },
+        "cache_dir": {
+          "type": "string"
+        },
+        "cluster_profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compose_file": {
+          "type": "string"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SubmissionKind"
+        },
+        "lineage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobLineage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overlay_files": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PublicProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requested_walltime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestedWalltime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runtime_root": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "script_path": {
+          "type": "string"
+        },
+        "script_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_logs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "service_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slurm_array": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "submit_dir": {
+          "type": "string"
+        },
+        "submitted_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version",
+        "backend",
+        "kind",
+        "job_id",
+        "submitted_at",
+        "compose_file",
+        "submit_dir",
+        "script_path",
+        "cache_dir",
+        "batch_log",
+        "service_logs"
+      ],
+      "type": "object"
+    },
     "QueueDiagnostics": {
       "description": "Optional queue-facing scheduler diagnostics returned only by `status`.",
       "properties": {
@@ -687,189 +800,6 @@
           "type": "string"
         }
       ]
-    },
-    "SubmissionRecord": {
-      "description": "Metadata persisted for a submitted job tracked under `.hpc-compose/`.",
-      "properties": {
-        "archived_script_path": {
-          "description": "Path to the immutable per-job archived copy of the submitted script\n(`.hpc-compose/jobs/<job_id>.sbatch`), preserved across subsequent `up`\nruns that overwrite `script_path`. Optional and additive.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "artifact_export_dir": {
-          "default": null,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "backend": {
-          "$ref": "#/$defs/SubmissionBackend",
-          "default": "slurm"
-        },
-        "batch_log": {
-          "type": "string"
-        },
-        "batch_log_managed": {
-          "description": "True when `batch_log` is the hpc-compose-owned default path and can be\nremoved by tracked-job cleanup. False for user-pinned `x-slurm.output`.",
-          "type": "boolean"
-        },
-        "cache_dir": {
-          "type": "string"
-        },
-        "cached_artifacts": {
-          "default": [],
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "cluster_profile": {
-          "description": "Selected settings/cluster profile name when the job was submitted.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "command_override": {
-          "default": null,
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "compose_file": {
-          "type": "string"
-        },
-        "config_snapshot_yaml": {
-          "default": null,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "job_id": {
-          "type": "string"
-        },
-        "kind": {
-          "$ref": "#/$defs/SubmissionKind",
-          "default": "main"
-        },
-        "lineage": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JobLineage"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Optional parent-child lineage linking a resumed, rerun, or derived job\nto its predecessor."
-        },
-        "overlay_files": {
-          "description": "Ordered overlay Compose files merged on top of `compose_file`.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "provenance": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JobProvenance"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Best-effort provenance pinned at submit time (tool version, git state,\nper-service image refs, resolved image digests). Optional and additive;\nlegacy records load with `None`. Descriptive only — capturing it contacts\nno scheduler."
-        },
-        "requested_walltime": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RequestedWalltime"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "resume_dir": {
-          "default": null,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "runtime_root": {
-          "description": "Resolved `x-slurm.runtime_root` override (the parent of `<job_id>/`).\n`None` when the default `<submit_dir>/.hpc-compose` layout is used;\nreaders fall back to that default via `runtime_job_root_for_record`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "schema_version": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "script_path": {
-          "type": "string"
-        },
-        "script_sha256": {
-          "description": "Lowercase hex SHA-256 of the exact rendered script bytes submitted to\nSlurm (or launched locally). Optional and additive.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "service_logs": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": "object"
-        },
-        "service_name": {
-          "default": null,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "slurm_array": {
-          "default": null,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "submit_dir": {
-          "type": "string"
-        },
-        "submitted_at": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "schema_version",
-        "job_id",
-        "submitted_at",
-        "compose_file",
-        "submit_dir",
-        "script_path",
-        "cache_dir",
-        "batch_log",
-        "service_logs"
-      ],
-      "type": "object"
     }
   },
   "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/ps.schema.json",
@@ -923,7 +853,7 @@
       ]
     },
     "record": {
-      "$ref": "#/$defs/SubmissionRecord"
+      "$ref": "#/$defs/PublicSubmission"
     },
     "resume_dir": {
       "type": [

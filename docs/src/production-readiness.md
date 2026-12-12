@@ -113,7 +113,7 @@ Labels state the operational boundary in text as well as color:
 ## Cleanup Plan
 
 - [ ] <span class="risk-label safe">NO ALLOCATION</span> Preview cache and state
-  cleanup with `cache prune`/`clean --dry-run`; record what must be retained for
+  cleanup with `cache prune --dry-run` and `clean --dry-run`; record what must be retained for
   reproducibility and recovery.
 - [ ] <span class="risk-label destructive">DESTRUCTIVE</span> Run cache pruning,
   `clean`, `down`, or `workspace release` only as a separate

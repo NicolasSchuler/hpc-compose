@@ -556,6 +556,56 @@ fn build_plan_rejects_reserved_runtime_mount_destination() {
 }
 
 #[test]
+fn plan_resolves_equivalent_volume_mpi_and_automatic_destinations() {
+    let dir = tempfile::tempdir().unwrap();
+    let compose = dir.path().join("compose.yaml");
+    let plan_for = |volume: &str, scratch: &str, enabled: bool| {
+        std::fs::write(
+            &compose,
+            format!(
+                r#"
+x-slurm:
+  resume: {{path: /shared/checkpoints}}
+  scratch: {{base: /shared/work, mount: "{scratch}"}}
+services:
+  worker:
+    image: alpine:3.20
+    volumes: ["{volume}"]
+    x-slurm:
+      scratch: {{enabled: {enabled}}}
+      mpi:
+        type: pmix
+        host_mpi:
+          bind_paths: ["/opt/libs:/opt/other/../mpi:ro"]
+"#
+            ),
+        )
+        .unwrap();
+        build_plan(&compose, ComposeSpec::load(&compose)?)
+    };
+    for (volume, destination) in [
+        ("/shared/data:/hpc-compose//./job/", "/hpc-compose/job"),
+        (
+            "/shared/data:/other/../hpc-compose/resume:ro",
+            "/hpc-compose/resume",
+        ),
+        ("/shared/data:/work/./", "/work"),
+        ("/opt/different:/opt/mpi/", "/opt/mpi"),
+        ("/opt/libs:/opt/mpi:rw", "/opt/mpi"),
+    ] {
+        let error = plan_for(volume, "/tmp/../work/", true).unwrap_err();
+        assert!(error.to_string().contains(destination), "{error:#}");
+    }
+    let error = plan_for("/data:/data", "/hpc-compose//job/", true).unwrap_err();
+    assert!(error.to_string().contains("scratch.mount"), "{error:#}");
+    let plan = plan_for("/opt/libs:/opt//mpi/.:ro", "/tmp/../work/", true).unwrap();
+    assert_eq!(plan.slurm.scratch.unwrap().mount, "/work");
+    assert_eq!(plan.ordered_services[0].volumes, ["/opt/libs:/opt/mpi:ro"]);
+    let opted_out = plan_for("/input:/work/", "/work/.", false).unwrap();
+    assert_eq!(opted_out.ordered_services[0].volumes[0], "/input:/work");
+}
+
+#[test]
 fn cache_dir_policy_flags_tmp() {
     assert_eq!(
         cache_path_policy_issue(Path::new("/tmp/hpc-compose")),
@@ -3006,4 +3056,99 @@ fn build_plan_with_explicit_home_dir_expands_home_and_cache_purely() {
             "/explicit/home:/home:rw".to_string(),
         ]
     );
+}
+
+#[test]
+fn normalize_mount_preserves_current_and_parent_relative_host_paths() {
+    assert_eq!(
+        normalize_mount(".:/workspace", Path::new(".")).expect("current dir mount"),
+        ".:/workspace"
+    );
+    assert_eq!(
+        normalize_mount("./.:/workspace:ro", Path::new(".")).expect("nested dot mount"),
+        ".:/workspace:ro"
+    );
+    assert_eq!(
+        normalize_mount("../shared:/shared", Path::new(".")).expect("parent dir mount"),
+        "../shared:/shared"
+    );
+    assert_eq!(
+        normalize_mount("../../shared/data:/data", Path::new(".")).expect("grandparent mount"),
+        "../../shared/data:/data"
+    );
+    assert_eq!(
+        normalize_mount("../shared:/shared", Path::new("sub")).expect("cancels relative segment"),
+        "shared:/shared"
+    );
+    assert_eq!(
+        normalize_mount("../shared:/shared", Path::new("/repo/sub")).expect("absolute parent"),
+        "/repo/shared:/shared"
+    );
+    assert_eq!(
+        normalize_mount(".:/workspace", Path::new("/repo")).expect("absolute dot"),
+        "/repo:/workspace"
+    );
+}
+
+#[test]
+fn normalize_runtime_mounts_normalizes_scratch_destination_before_collision_checks() {
+    let volumes = vec!["./tmp:/scratch".to_string()];
+    for raw_scratch in ["/scratch/", "/scratch/.", "/work/../scratch/"] {
+        let err = normalize_runtime_mounts(
+            "app",
+            &volumes,
+            Path::new("/repo"),
+            None,
+            false,
+            Some(raw_scratch),
+        )
+        .expect_err("unnormalized scratch mount must still collide with explicit volume");
+        assert!(
+            err.to_string()
+                .contains("reserved runtime mount destination '/scratch'"),
+            "scratch={raw_scratch}: unexpected error: {err}"
+        );
+    }
+
+    let err = normalize_runtime_mounts(
+        "app",
+        &[],
+        Path::new("/repo"),
+        None,
+        false,
+        Some("/hpc-compose/job/"),
+    )
+    .expect_err("unnormalized scratch mount must collide with job dir");
+    assert!(
+        err.to_string()
+            .contains("reserved runtime mount destination '/hpc-compose/job'"),
+        "unexpected error: {err}"
+    );
+
+    let err = normalize_runtime_mounts(
+        "app",
+        &[],
+        Path::new("/repo"),
+        None,
+        true,
+        Some("/hpc-compose/resume/."),
+    )
+    .expect_err("unnormalized scratch mount must collide with resume dir");
+    assert!(
+        err.to_string()
+            .contains("reserved runtime mount destination '/hpc-compose/resume'"),
+        "unexpected error: {err}"
+    );
+
+    let safe = vec!["./data:/data".to_string()];
+    let normalized = normalize_runtime_mounts(
+        "app",
+        &safe,
+        Path::new("/repo"),
+        None,
+        true,
+        Some("/scratch/"),
+    )
+    .expect("non-colliding volume allowed");
+    assert_eq!(normalized, vec!["/repo/data:/data"]);
 }

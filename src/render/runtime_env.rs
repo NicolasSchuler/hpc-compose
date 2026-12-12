@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::distributed::{render_distributed_port_helper, render_mpi_hostfile_helper};
 use super::features::ScriptFeatures;
-use super::text::{bash_array_literal, flag, shell_quote};
+use super::text::{bash_array_literal, flag, job_path_word, service_job_dir, shell_quote};
 use crate::runtime_plan::RuntimePlan;
 use crate::spec::{
     ArtifactCollectPolicy, MetricsCollector, RuntimeCacheCleanupPolicy, ScratchCleanupPolicy,
@@ -17,6 +17,13 @@ pub(super) fn render_runtime_variables(
     runtime_root: Option<&Path>,
 ) {
     let resume_host_path = plan.slurm.resume_dir().unwrap_or("");
+    out.push_str(": \"${SLURM_JOB_ID:?SLURM_JOB_ID must be non-empty}\"\n");
+    out.push_str(
+        "if [[ \"$SLURM_JOB_ID\" == */* || \"$SLURM_JOB_ID\" == \".\" || \"$SLURM_JOB_ID\" == \"..\" ]]; then\n",
+    );
+    out.push_str("  echo \"Refusing unsafe SLURM_JOB_ID: $SLURM_JOB_ID\" >&2\n");
+    out.push_str("  exit 1\n");
+    out.push_str("fi\n");
     out.push_str("BACKEND=\"${HPC_COMPOSE_BACKEND_OVERRIDE:-slurm}\"\n");
     out.push_str(&format!(
         "RUNTIME_BACKEND_NAME={}\n",
@@ -89,6 +96,11 @@ pub(super) fn render_runtime_variables(
         tracked_paths::ALLOCATION_DIR_NAME
     ));
     out.push_str(&format!(
+        "readonly SERVICE_ALLOCATION_DIR=\"{}/{}\"\n",
+        service_job_dir(plan.runtime.backend),
+        tracked_paths::ALLOCATION_DIR_NAME
+    ));
+    out.push_str(&format!(
         "PRIMARY_NODE_FILE=\"$ALLOCATION_DIR/{}\"\n",
         tracked_paths::PRIMARY_NODE_FILE_NAME
     ));
@@ -100,40 +112,16 @@ pub(super) fn render_runtime_variables(
         "SERVICE_NODELIST_DIR=\"$ALLOCATION_DIR/{}\"\n",
         tracked_paths::SERVICE_NODELISTS_DIR_NAME
     ));
-    out.push_str(&format!(
-        "SERVICE_NODELIST_CONTAINER_DIR=\"{}\"\n",
-        tracked_paths::under_job_container_dir(&format!(
-            "{}/{}",
-            tracked_paths::ALLOCATION_DIR_NAME,
-            tracked_paths::SERVICE_NODELISTS_DIR_NAME
-        ))
-    ));
     if features.mpi_enabled {
         out.push_str(&format!(
             "MPI_HOSTFILE_DIR=\"$ALLOCATION_DIR/{}\"\n",
             tracked_paths::MPI_HOSTFILES_DIR_NAME
-        ));
-        out.push_str(&format!(
-            "MPI_HOSTFILE_CONTAINER_DIR=\"{}\"\n",
-            tracked_paths::under_job_container_dir(&format!(
-                "{}/{}",
-                tracked_paths::ALLOCATION_DIR_NAME,
-                tracked_paths::MPI_HOSTFILES_DIR_NAME
-            ))
         ));
     }
     if features.distributed_env_enabled {
         out.push_str(&format!(
             "DIST_HOSTFILE_DIR=\"$ALLOCATION_DIR/{}\"\n",
             tracked_paths::DISTRIBUTED_HOSTFILES_DIR_NAME
-        ));
-        out.push_str(&format!(
-            "DIST_HOSTFILE_CONTAINER_DIR=\"{}\"\n",
-            tracked_paths::under_job_container_dir(&format!(
-                "{}/{}",
-                tracked_paths::ALLOCATION_DIR_NAME,
-                tracked_paths::DISTRIBUTED_HOSTFILES_DIR_NAME
-            ))
         ));
     }
     out.push_str(&format!(
@@ -209,11 +197,16 @@ pub(super) fn render_runtime_variables(
         "CACHE_ROOT={}\n",
         shell_quote(&plan.cache_dir.display().to_string())
     ));
+    if plan.cache_dir.is_relative() {
+        out.push_str("CACHE_ROOT=\"$PWD/$CACHE_ROOT\"\n");
+    }
     if let Some(scratch) = &plan.slurm.scratch {
-        out.push_str(&format!("SCRATCH_BASE={}\n", shell_quote(&scratch.base)));
+        out.push_str(&format!("SCRATCH_BASE={}\n", job_path_word(&scratch.base)));
+        // A setup command may change directory before teardown.
+        out.push_str("[[ \"$SCRATCH_BASE\" == /* ]] || SCRATCH_BASE=\"$PWD/$SCRATCH_BASE\"\n");
         out.push_str(&format!(
             "SCRATCH_CONTAINER_PATH={}\n",
-            shell_quote(&scratch.mount)
+            shell_quote(&crate::planner::normalize_mount_destination(&scratch.mount))
         ));
         out.push_str(&format!(
             "SCRATCH_SCOPE={}\n",
@@ -223,8 +216,9 @@ pub(super) fn render_runtime_variables(
             })
         ));
         out.push_str("SCRATCH_HOST_PATH=\"$SCRATCH_BASE/${SLURM_JOB_ID}\"\n");
+        out.push_str("readonly owned_scratch_path=\"$SCRATCH_HOST_PATH\"\n");
         out.push_str(&format!(
-            "SCRATCH_CLEANUP_POLICY={}\n",
+            "readonly SCRATCH_CLEANUP_POLICY={}\n",
             shell_quote(match scratch.cleanup {
                 ScratchCleanupPolicy::Always => "always",
                 ScratchCleanupPolicy::OnSuccess => "on_success",
@@ -242,8 +236,11 @@ pub(super) fn render_runtime_variables(
     out.push_str(&format!(
         "export ENROOT_TEMP_PATH=\"$CACHE_ROOT/{enroot_runtime}/${{SLURM_JOB_ID}}/tmp\"\n"
     ));
+    // Keep ownership independent of the exported values that a site's setup
+    // or software environment may change for services.
+    out.push_str("readonly -a owned_enroot_dirs=(\"$ENROOT_CACHE_PATH\" \"$ENROOT_DATA_PATH\" \"$ENROOT_TEMP_PATH\")\n");
     out.push_str(&format!(
-        "RUNTIME_CACHE_CLEANUP_POLICY={}\n",
+        "readonly RUNTIME_CACHE_CLEANUP_POLICY={}\n",
         shell_quote(match plan.slurm.cleanup.runtime_cache {
             RuntimeCacheCleanupPolicy::Always => "always",
             RuntimeCacheCleanupPolicy::OnSuccess => "on_success",
@@ -259,11 +256,7 @@ pub(super) fn render_runtime_variables(
     out.push_str("    never) return 0 ;;\n");
     out.push_str("    on_success) (( exit_code == 0 )) || return 0 ;;\n");
     out.push_str("  esac\n");
-    out.push_str("  # Per-job enroot dirs are namespaced by ${SLURM_JOB_ID}; rm -rf is\n");
-    out.push_str("  # scoped to this job and never touches the shared $CACHE_ROOT root.\n");
-    out.push_str(
-        "  rm -rf \"${ENROOT_CACHE_PATH:-}\" \"${ENROOT_DATA_PATH:-}\" \"${ENROOT_TEMP_PATH:-}\"\n",
-    );
+    out.push_str("  rm -rf -- \"${owned_enroot_dirs[@]}\"\n");
     out.push_str("}\n");
     out.push_str(
         "mkdir -p \"$LOG_DIR\" \"$ALLOCATION_DIR\" \"$SERVICE_NODELIST_DIR\" \"$SERVICE_EXIT_MARKER_DIR\" \"$CONTROL_DIR\" \"$PHASES_DIR\"",
@@ -283,7 +276,7 @@ pub(super) fn render_runtime_variables(
     if features.distributed_env_enabled {
         out.push_str(" \"$DIST_HOSTFILE_DIR\"");
     }
-    out.push_str(" \"$ENROOT_CACHE_PATH\" \"$ENROOT_DATA_PATH\" \"$ENROOT_TEMP_PATH\"\n");
+    out.push_str(" \"${owned_enroot_dirs[@]}\"\n");
     out.push_str(": > \"$EVENTS_FILE\"\n");
     out.push_str(
         "if [[ \"$RESUME_ENABLED\" != \"1\" && \"${ATTEMPT:-0}\" =~ ^[0-9]+$ ]] && (( ATTEMPT > 0 )); then\n",
@@ -357,7 +350,9 @@ pub(super) fn render_service_state_arrays(
     out.push_str("WAIT_HELPER_EXITED=0\n");
     out.push_str("WAIT_HELPER_EXIT_STATUS=\"\"\n");
     out.push_str("WAIT_HELPER_RESTARTED=0\n");
-    out.push_str("declare -A SERVICE_INDEX_BY_NAME=()\n\n");
+    out.push_str("declare -A SERVICE_INDEX_BY_NAME=()\n");
+    out.push_str("declare -A SERVICE_LOG_START_OFFSETS=()\n");
+    out.push_str("declare -A SERVICE_LOG_START_FINGERPRINTS=()\n\n");
     if features.artifacts_enabled {
         out.push_str(&format!(
             "ARTIFACTS_COLLECT_POLICY={}\n",
@@ -465,53 +460,10 @@ pub(super) fn render_service_state_arrays(
 }
 
 pub(super) fn render_mount_helpers(out: &mut String) {
-    out.push_str("append_unique_mount() {\n");
-    out.push_str("  local candidate=$1\n");
-    out.push_str("  local existing\n");
-    out.push_str("  for existing in \"${PYXIS_MOUNTS[@]:-}\"; do\n");
-    out.push_str("    [[ \"$existing\" == \"$candidate\" ]] && return 0\n");
-    out.push_str("  done\n");
-    out.push_str("  PYXIS_MOUNTS+=(\"$candidate\")\n");
-    out.push_str("}\n\n");
-
-    out.push_str("build_pyxis_mounts() {\n");
-    out.push_str("  local extra\n");
-    out.push_str("  PYXIS_MOUNTS=()\n");
-    out.push_str(&format!(
-        "  append_unique_mount \"$JOB_TMP:{}\"\n",
-        tracked_paths::JOB_CONTAINER_DIR
-    ));
-    out.push_str("  if [[ \"$RESUME_ENABLED\" == \"1\" ]]; then\n");
-    out.push_str("    append_unique_mount \"$RESUME_HOST_PATH:$RESUME_CONTAINER_PATH\"\n");
-    out.push_str("  fi\n");
-    out.push_str("  if [[ \"${HPC_COMPOSE_SERVICE_SCRATCH_ENABLED:-0}\" == \"1\" && -n \"${SCRATCH_HOST_PATH:-}\" && -n \"${SCRATCH_CONTAINER_PATH:-}\" ]]; then\n");
-    out.push_str("    append_unique_mount \"$SCRATCH_HOST_PATH:$SCRATCH_CONTAINER_PATH\"\n");
-    out.push_str("  fi\n");
-    out.push_str("  if [[ -e /etc/slurm/task_prolog.hk ]]; then\n");
-    out.push_str(
-        "    append_unique_mount \"/etc/slurm/task_prolog.hk:/etc/slurm/task_prolog.hk\"\n",
-    );
-    out.push_str("    append_unique_mount \"/etc/slurm/task_prolog.hk:/etc/slurm/task_prolog\"\n");
-    out.push_str("  elif [[ -e /etc/slurm/task_prolog ]]; then\n");
-    out.push_str("    append_unique_mount \"/etc/slurm/task_prolog:/etc/slurm/task_prolog\"\n");
-    out.push_str("    append_unique_mount \"/etc/slurm/task_prolog:/etc/slurm/task_prolog.hk\"\n");
-    out.push_str("  fi\n");
-    out.push_str("  [[ -d /scratch ]] && append_unique_mount \"/scratch:/scratch\"\n");
-    out.push_str("  [[ -e /usr/lib64/slurm/libslurmfull.so ]] && append_unique_mount \"/usr/lib64/slurm/libslurmfull.so\"\n");
-    out.push_str("  [[ -e /usr/lib64/libhwloc.so.15 ]] && append_unique_mount \"/usr/lib64/libhwloc.so.15\"\n");
-    out.push_str("  for extra in \"$@\"; do\n");
-    out.push_str("    append_unique_mount \"$extra\"\n");
-    out.push_str("  done\n");
-    out.push_str("  local joined=\"\"\n");
-    out.push_str("  local item\n");
-    out.push_str("  for item in \"${PYXIS_MOUNTS[@]}\"; do\n");
-    out.push_str("    if [[ -n \"$joined\" ]]; then\n");
-    out.push_str("      joined+=\",\"\n");
-    out.push_str("    fi\n");
-    out.push_str("    joined+=\"$item\"\n");
-    out.push_str("  done\n");
-    out.push_str("  printf '%s' \"$joined\"\n");
-    out.push_str("}\n\n");
+    let helpers = include_str!("shell/mounts.bash")
+        .replace("@JOB_CONTAINER_DIR@", tracked_paths::JOB_CONTAINER_DIR);
+    out.push_str(&helpers);
+    out.push('\n');
 }
 
 pub(super) fn render_json_and_link_helpers(out: &mut String, features: &ScriptFeatures) {
@@ -537,7 +489,9 @@ pub(super) fn render_json_and_link_helpers(out: &mut String, features: &ScriptFe
     out.push_str("  if [[ -z \"$value\" ]]; then\n");
     out.push_str("    printf 'null'\n");
     out.push_str("  else\n");
-    out.push_str("    printf '\"%s\"' \"$(json_escape \"$value\")\"\n");
+    out.push_str("    printf '\"'\n");
+    out.push_str("    json_escape \"$value\"\n");
+    out.push_str("    printf '\"'\n");
     out.push_str("  fi\n");
     out.push_str("}\n\n");
 
@@ -558,7 +512,7 @@ pub(super) fn render_json_and_link_helpers(out: &mut String, features: &ScriptFe
     out.push_str("  if [[ -n \"$raw_values\" ]]; then\n");
     out.push_str("    read -r -a values <<< \"$raw_values\"\n");
     out.push_str("    local first=1\n");
-    out.push_str("    for value in \"${values[@]}\"; do\n");
+    out.push_str("    for value in \"${values[@]+\"${values[@]}\"}\"; do\n");
     out.push_str("      [[ -z \"$value\" ]] && continue\n");
     out.push_str("      if (( first == 0 )); then\n");
     out.push_str("        printf ','\n");
@@ -581,7 +535,9 @@ pub(super) fn render_json_and_link_helpers(out: &mut String, features: &ScriptFe
         out.push_str("    if (( first == 0 )); then\n");
         out.push_str("      printf ','\n");
         out.push_str("    fi\n");
-        out.push_str("    printf '\"%s\"' \"$(json_escape \"$line\")\"\n");
+        out.push_str("    printf '\"'\n");
+        out.push_str("    json_escape \"$line\"\n");
+        out.push_str("    printf '\"'\n");
         out.push_str("    first=0\n");
         out.push_str("  done <<< \"$raw\"\n");
         out.push_str("  printf ']'\n");
@@ -713,12 +669,8 @@ pub(super) fn render_allocation_helpers(
         out.push_str("  HPC_COMPOSE_NODELIST=\"$primary_node\"\n");
     }
     out.push_str(&format!(
-        "  HPC_COMPOSE_NODELIST_FILE=\"{}\"\n",
-        tracked_paths::under_job_container_dir(&format!(
-            "{}/{}",
-            tracked_paths::ALLOCATION_DIR_NAME,
-            tracked_paths::NODELIST_FILE_NAME
-        ))
+        "  HPC_COMPOSE_NODELIST_FILE=\"$SERVICE_ALLOCATION_DIR/{}\"\n",
+        tracked_paths::NODELIST_FILE_NAME
     ));
     out.push_str("  printf '%s\\n' \"${allocation_nodes[@]}\" > \"$NODELIST_FILE\"\n");
     out.push_str("  printf '%s\\n' \"$HPC_COMPOSE_PRIMARY_NODE\" > \"$PRIMARY_NODE_FILE\"\n");
@@ -748,7 +700,7 @@ pub(super) fn render_allocation_helpers(
     out.push_str("  local joined=\"\"\n");
     out.push_str("  local word\n");
     out.push_str("  read -r -a words <<< \"$raw\"\n");
-    out.push_str("  for word in \"${words[@]}\"; do\n");
+    out.push_str("  for word in \"${words[@]+\"${words[@]}\"}\"; do\n");
     out.push_str("    [[ -z \"$word\" ]] && continue\n");
     out.push_str("    if [[ -n \"$joined\" ]]; then\n");
     out.push_str("      joined+=\",\"\n");
@@ -785,12 +737,12 @@ pub(super) fn render_allocation_helpers(
     out.push_str("  local nodelist=$2\n");
     out.push_str("  local -a nodes=()\n");
     out.push_str("  local node\n");
-    out.push_str("  mkdir -p \"$(dirname \"$path\")\"\n");
-    out.push_str("  : > \"$path\"\n");
+    out.push_str("  mkdir -p \"$(dirname \"$path\")\" || return $?\n");
+    out.push_str("  : > \"$path\" || return $?\n");
     out.push_str("  read -r -a nodes <<< \"$nodelist\"\n");
-    out.push_str("  for node in \"${nodes[@]}\"; do\n");
+    out.push_str("  for node in \"${nodes[@]+\"${nodes[@]}\"}\"; do\n");
     out.push_str("    [[ -z \"$node\" ]] && continue\n");
-    out.push_str("    printf '%s\\n' \"$node\" >> \"$path\"\n");
+    out.push_str("    printf '%s\\n' \"$node\" >> \"$path\" || return $?\n");
     out.push_str("  done\n");
     out.push_str("}\n\n");
 

@@ -36,7 +36,7 @@ image="$(awk '$1 == "FROM" && $2 ~ /^rust:/ { print $2; exit }' "$repo_root/dev-
 inner='
 set -euo pipefail
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends git procps python3 curl rsync openssh-client >/dev/null
+apt-get install -y -qq --no-install-recommends git procps python3 curl rsync openssh-client tmux >/dev/null
 # CI runs on Ubuntu, whose /etc/profile leaves PATH alone. Debian resets it
 # there, which hides the fake tools the tests put on PATH from every service
 # started through a login shell (`sh -lc`).

@@ -21,6 +21,7 @@ let fixture = """
     {
       "job_id": "4242137", "display_name": "vllm-qwen25-72b-tp4", "project_alias": "vllm-eval",
       "project_root": "/tmp/vllm-eval", "profile": "haicore", "scheduler_state": "OUT_OF_MEMORY",
+      "rerun_file": "/tmp/vllm-eval/train.yaml",
       "terminal": true, "attention": "action_required", "freshness": "live",
       "headline": "vllm-server failed · exit 137 (SIGKILL) on node-01",
       "reasons": ["vllm-server exit 137 on node-01"], "reason_kinds": ["service_failed"],
@@ -267,6 +268,20 @@ func writeIconSheet(to url: URL, scale: Int, dark: Bool) throws {
 struct SelfTest {
     @MainActor
     static func main() throws {
+        let args = CommandLine.arguments
+        func value(of flag: String) -> String? {
+            guard let at = args.firstIndex(of: flag), at + 1 < args.count else { return nil }
+            return args[at + 1]
+        }
+        if let path = value(of: "--snapshot") {
+            let data = try Data(contentsOf: URL(fileURLWithPath: path))
+            let snapshot = try JSONDecoder().decode(BarSnapshot.self, from: data)
+            check(snapshot.jobs.count == 1, "one local job in the CLI fixture")
+            let job = snapshot.jobs[0]
+            check(job.id == "|/local-1730000000-26501" && job.terminal, "local job identity and completion")
+            check(job.rerunFile?.hasSuffix("/train.yaml") == true, "tracked rerun file")
+            return
+        }
         // String helpers.
         let ell = middleEllipsis("llama-eval-long-experiment-seed-42", maxChars: 18)
         check(ell.contains("…") && ell.hasSuffix("seed-42"), "middleEllipsis preserves tail: \(ell)")
@@ -363,7 +378,7 @@ struct SelfTest {
         let failed = snap.jobs[0]
         let running = snap.jobs[1]
         let degraded = snap.jobs[2]
-        check(failed.id == "haicore/4242137", "card key joins profile and job: \(failed.id)")
+        check(failed.id == "haicore|/4242137", "card key joins profile and job: \(failed.id)")
         check(
             failed.failureHeadline == "OUT_OF_MEMORY · exit 137 (SIGKILL) · vllm-server on node-01",
             "factual failure headline skips collateral rows: \(failed.failureHeadline)"
@@ -418,7 +433,7 @@ struct SelfTest {
         )
         let transition = snap.transitions[1]
         check(transition.kind == .failed && transition.urgent, "transition kind and urgency")
-        check(transition.id == "haicore|4242137|failed|940", "transition key: \(transition.id)")
+        check(transition.id == "haicore||4242137|failed|940", "transition key: \(transition.id)")
         check(transition.cardKey == failed.id, "transition points at its card")
         check(transition.title == "vllm-qwen25-72b-tp4 failed", "banner title matches the Rust ledger wording")
         check(
@@ -491,8 +506,8 @@ struct SelfTest {
         // Card and session keys, as `job_card_key` and `session_key` in
         // `snapshot.rs` write them into released alerts
         // (`job_card_and_session_keys_are_the_ones_the_macos_app_computes`
-        // pins the same four strings there).
-        check(liveFailure.id == "local/79" && liveFailure.clusterLabel == "local" && liveFailure.remote == nil,
+        // pins the same keys there).
+        check(liveFailure.id == "|/79" && liveFailure.clusterLabel == "local" && liveFailure.remote == nil,
               "a job without a profile or remote is keyed under local: \(liveFailure.id)")
         let remoteClusterA = try JSONDecoder().decode(
             JobCardSnapshot.self,
@@ -508,7 +523,7 @@ struct SelfTest {
                 with: "\"job_id\": \"79\", \"remote\": \"cluster-b.example\""
             ).utf8)
         )
-        check(remoteClusterA.id == "cluster-a.example/79" && remoteClusterB.id == "cluster-b.example/79"
+        check(remoteClusterA.id == "|cluster-a.example/79" && remoteClusterB.id == "|cluster-b.example/79"
             && remoteClusterA.id != remoteClusterB.id
             && remoteClusterA.remote == "cluster-a.example" && remoteClusterA.clusterLabel == "cluster-a.example",
             "profile-less remote jobs are cluster-qualified by remote host: \(remoteClusterA.id) vs \(remoteClusterB.id)")
@@ -519,9 +534,10 @@ struct SelfTest {
                 with: "\"job_id\": \"79\", \"profile\": \"haicore\", \"remote\": \"login2.haicore.example\""
             ).utf8)
         )
-        check(profileAndRemote.id == "haicore/79" && profileAndRemote.clusterLabel == "haicore"
+        check(profileAndRemote.id == "haicore|login2.haicore.example/79"
+            && profileAndRemote.clusterLabel == "haicore (login2.haicore.example)"
             && profileAndRemote.remote == "login2.haicore.example",
-            "profile takes precedence for card key while keeping remote: \(profileAndRemote.id)")
+            "profile and remote both identify the card: \(profileAndRemote.id)")
         let arrayTask = try JSONDecoder().decode(
             JobCardSnapshot.self,
             from: Data(liveFailureJob.replacingOccurrences(
@@ -529,8 +545,8 @@ struct SelfTest {
                 with: "\"job_id\": \"4242137_3\", \"profile\": \"haicore\""
             ).utf8)
         )
-        check(arrayTask.id == "haicore/4242137_3", "an array task has its own card key: \(arrayTask.id)")
-        check(failed.id == "haicore/4242137" && snap.sessions[1].id == "haicore|login2.haicore.example",
+        check(arrayTask.id == "haicore|/4242137_3", "an array task has its own card key: \(arrayTask.id)")
+        check(failed.id == "haicore|/4242137" && snap.sessions[1].id == "haicore|login2.haicore.example",
               "card and session keys match the Rust poller")
 
         // Native banners. The fixture has no `banner_alerts`, like a snapshot
@@ -567,25 +583,25 @@ struct SelfTest {
         [
           {"id": "\(alertKey)7", "kind": "job.preempted", "title": "triton-resnet50-2node preempted",
            "body": "a kind added by a newer hpc-compose-bar · job 4242140", "urgent": false,
-           "job_card_key": "haicore/4242140", "released_at_unix": 998},
+           "job_card_key": "haicore|/4242140", "released_at_unix": 998},
           {"id": "\(alertKey)6", "kind": "session.reconnected", "title": "haicore: signed in",
            "body": "updates resumed · login2.haicore.example", "urgent": false,
            "session_key": "haicore|login2.haicore.example", "released_at_unix": 997},
           {"id": "\(alertKey)5", "kind": "job.ready", "title": "llama3-70b-finetune-2n ready",
            "body": "all 3 services ready · job 4242155", "urgent": false,
-           "job_card_key": "haicore/4242155", "released_at_unix": 996},
+           "job_card_key": "haicore|/4242155", "released_at_unix": 996},
           {"id": 4, "kind": "job.failed", "title": "an id of another type and no body"},
           "not an alert",
           {"id": "\(alertKey)3", "kind": "job.recovered", "title": "llama3-70b-finetune-2n recovered",
            "body": "back to normal · all 3 services healthy · job 4242155", "urgent": false,
-           "job_card_key": "haicore/4242155", "released_at_unix": 995},
+           "job_card_key": "haicore|/4242155", "released_at_unix": 995},
           {"id": "\(alertKey)2", "kind": "session.sign_in_required", "title": "haicore: sign-in needed",
            "body": "1 job not updating · Slurm mail still active · login2.haicore.example (+1 more)",
            "urgent": false, "session_key": "haicore|login2.haicore.example", "released_at_unix": 994,
            "added_by_a_newer_version": {"sound": "chime"}},
           {"id": "\(alertKey)1", "kind": "job.failed", "title": "vllm-qwen25-72b-tp4 failed",
            "body": "OUT_OF_MEMORY · exit 137 (SIGKILL) · vllm-server on node-01 · job 4242137", "urgent": true,
-           "job_card_key": "haicore/4242137", "released_at_unix": 993}
+           "job_card_key": "haicore|/4242137", "released_at_unix": 993}
         ]
         """
         /// The fixture with `banner_alerts` set to `value`, and a top-level
@@ -680,7 +696,7 @@ struct SelfTest {
             "[" + [0, 1].map { _ in
                 """
                 {"id": "\(alertKey)1", "kind": "job.failed", "title": "t", "body": "b", "urgent": true,
-                 "job_card_key": "haicore/4242137", "released_at_unix": 993}
+                 "job_card_key": "haicore|/4242137", "released_at_unix": 993}
                 """
             }.joined(separator: ",") + "]"
         )
@@ -703,12 +719,13 @@ struct SelfTest {
 
         let glance = FleetGlance(snapshot: snap)
         check(
-            glance.tooltip(freshness: .live) == "hpc-compose · 2 running (1 degraded) · 92% GPU · 1.14 kW · 1 alert",
-            "tooltip aggregates fully observed jobs only: \(glance.tooltip(freshness: .live))"
+            glance.tooltip(freshness: .live)
+                == "hpc-compose · 2 running (1 degraded) · 92% GPU · 1.14 kW from 1 of 2 jobs · 1 alert",
+            "tooltip aggregates fully observed jobs only and says how many it covers: \(glance.tooltip(freshness: .live))"
         )
         check(
-            glance.bubble == "2 active on haicore · 92% GPU · 1.14 kW — click to inspect!",
-            "speech bubble: \(glance.bubble)"
+            glance.bubble == "2 active on haicore · 92% GPU · 1.14 kW",
+            "pet tooltip: \(glance.bubble)"
         )
         check(FleetGlance(snapshot: old).tooltip(freshness: .stale) == "hpc-compose · no active jobs · data delayed",
               "idle tooltip mentions freshness")
@@ -754,21 +771,21 @@ struct SelfTest {
               "a single cluster is named: \(glance.placement)")
         let twoClusters = try placed(["haicore", "horeka"])
         check(twoClusters.placement == "2 clusters", "cluster wording: \(twoClusters.placement)")
-        check(twoClusters.bubble == "2 active on 2 clusters · 92% GPU · 1.14 kW — click to inspect!",
-              "speech bubble counts clusters: \(twoClusters.bubble)")
+        check(twoClusters.bubble == "2 active on 2 clusters · 92% GPU · 1.14 kW",
+              "pet tooltip counts clusters: \(twoClusters.bubble)")
         let clusterAndLocal = try placed(["haicore", nil])
         check(clusterAndLocal.placement == "1 cluster + local" && clusterAndLocal.activeClusters == ["haicore"],
               "local is not a cluster: \(clusterAndLocal.placement)")
         let localOnly = try placed([nil, nil])
         check(localOnly.placement == "local only" && localOnly.activeClusters.isEmpty && localOnly.hasLocalJobs,
               "local-only wording: \(localOnly.placement)")
-        check(localOnly.bubble == "2 active, local only · 92% GPU · 1.14 kW — click to inspect!",
-              "speech bubble for local jobs: \(localOnly.bubble)")
+        check(localOnly.bubble == "2 active, local only · 92% GPU · 1.14 kW",
+              "pet tooltip for local jobs: \(localOnly.bubble)")
         let space = "\u{00A0}"
         check(
             breakingBetweenClauses(twoClusters.bubble)
                 == "2\(space)active\(space)on\(space)2\(space)clusters\(space)· 92%\(space)GPU\(space)· "
-                + "1.14\(space)kW\(space)—\(space)click\(space)to\(space)inspect!",
+                + "1.14\(space)kW",
             "a wrapped bubble breaks after a separator, never before it or inside a reading"
         )
         check(breakingBetweenClauses("a b · c d e f", longestKeptClause: 3) == "a\(space)b\(space)· c d e f",
@@ -780,6 +797,8 @@ struct SelfTest {
         // layout; a running job that needs action keeps its live rows and
         // gains one alert line.
         check(failed.usesFailureLayout && failed.liveActionLine == nil, "a finished failure uses the failure layout")
+        check(failed.rerunFile == "/tmp/vllm-eval/train.yaml" && running.rerunFile == nil,
+              "only the selected application carries a rerun file")
         check(!liveFailure.usesFailureLayout, "a running job that needs action is not laid out as a failure")
         check(liveFailure.liveActionLine == liveFailure.failureHeadline,
               "a running job's alert line names its first failing service: \(liveFailure.liveActionLine ?? "nil")")
@@ -1014,9 +1033,9 @@ struct SelfTest {
             "a cluster without running jobs can be offline while the fleet counts as live")
         let needsSignIn = snap.sessions[1]
         check(needsSignIn.signInTitle == "haicore · sign-in needed", "banner title: \(needsSignIn.signInTitle)")
-        check(needsSignIn.signInDetail(affectedJobs: 2) == "2 jobs not updating · Slurm mail still active"
-            && needsSignIn.signInDetail(affectedJobs: 1) == "1 job not updating · Slurm mail still active",
-            "banner detail counts the stuck jobs")
+        check(needsSignIn.signInDetail(affectedJobs: 2) == "2 jobs not updating · Slurm mail configured"
+            && needsSignIn.signInDetail(affectedJobs: 1) == "1 job not updating · Slurm mail configured",
+            "account detail counts the stuck jobs and says only that Slurm mail is configured")
         check(snap.sessions[0].signInDetail(affectedJobs: 2) == "2 jobs not updating",
               "Slurm mail is only named when configured")
         check(needsSignIn.signInDetail(affectedJobs: 0) == "no running jobs affected", "banner detail without jobs")
@@ -1098,6 +1117,20 @@ struct SelfTest {
         check(Array(fanOut.map(\.depth).prefix(4)) == [0, 1, 2, 1], "tree depths: \(fanOut.map(\.depth))")
         check(Set(fanOut.dropFirst(4).map(\.service.name)) == ["x", "y"] && fanOut.count == 6,
               "services in a dependency cycle appear exactly once")
+        let waitingWorker = try JSONDecoder().decode(
+            ServiceBrief.self,
+            from: Data("{\"name\": \"worker\", \"status\": \"pending\", \"depends_on\": [\"head\"], \"waiting_on\": [\"head\"]}".utf8)
+        )
+        let waitingTree = serviceDependencyOrder([try service("head", []), waitingWorker])
+        check(waitingTree.map(\.service.name) == ["head", "worker"] && !waitingTree[1].dependenciesSettled,
+              "a dependency the service still waits on is not settled, even while it runs")
+        let unknownExit = try JSONDecoder().decode(
+            ServiceBrief.self, from: Data("{\"name\": \"prep\", \"status\": \"exited\"}".utf8)
+        )
+        check(unknownExit.exitedWithUnknownCode && !unknownExit.isSettled,
+              "an exit without a recorded code is neither a success nor settled")
+
+        try presentationChecks(minimal: minimal, failed: failed, running: running, sessions: snap.sessions)
 
         // Icons: 48 base template icons plus every pet pose.
         var rendered = 0
@@ -1207,8 +1240,8 @@ struct SelfTest {
               "an offline chip is struck through, a delayed one is not")
         check(ink(.actionRequired, .offline, at: (8.25, 8.75)) == true, "the slash stays clear of the badge")
 
-        // Every state reads differently: all 24 chips, and every pet except
-        // that the pet draws delayed and offline data alike.
+        // Every state reads differently: all 24 chips and all 24 pets (the
+        // offline pet's outline is broken, the delayed one's whole).
         let states = VisualAttention.allCases.flatMap { attention in
             Freshness.allCases.map { (attention: attention, freshness: $0) }
         }
@@ -1216,8 +1249,7 @@ struct SelfTest {
             let images = states.map { icon($0.attention, $0.freshness, pet: pet) }
             for i in states.indices {
                 for j in states.indices where j > i {
-                    let alike = pet && states[i].attention == states[j].attention
-                        && Set([states[i].freshness, states[j].freshness]) == [.stale, .offline]
+                    let alike = false
                     check(
                         (images[i] == images[j]) == alike,
                         "\(pet ? "pet" : "chip") \(states[i]) and \(states[j]) \(alike ? "match" : "differ")"
@@ -1242,11 +1274,6 @@ struct SelfTest {
             }
         }
 
-        let args = CommandLine.arguments
-        func value(of flag: String) -> String? {
-            guard let at = args.firstIndex(of: flag), at + 1 < args.count else { return nil }
-            return args[at + 1]
-        }
         if let path = value(of: "--icon-sheet") {
             let scale = value(of: "--icon-scale").flatMap(Int.init) ?? 4
             check((1...16).contains(scale), "--icon-scale takes 1 to 16 pixels per point")

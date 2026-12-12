@@ -4,12 +4,15 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use super::submission::enrich_sbatch_failure;
 use super::*;
 use crate::domain::service_step_name;
+use crate::job::repository::jobs_dir_for;
 use hpc_compose::cli::StatsOutputFormat;
 use hpc_compose::context::{ResolvedBinaries, ResolvedValue, ValueSource};
 use hpc_compose::planner::ServicePlacementMode;
 use hpc_compose::spec::ServiceFailureMode;
+use std::process::{Command, Stdio};
 
 fn write_compose(root: &Path) -> PathBuf {
     let compose = root.join("compose.yaml");
@@ -74,6 +77,7 @@ fn context_for(compose: &Path, cwd: &Path) -> ResolvedContext {
             value: compose.to_path_buf(),
             source: ValueSource::Cli,
         },
+        compose_input: None,
         compose_files: ResolvedValue {
             value: vec![compose.to_path_buf()],
             source: ValueSource::Cli,
@@ -239,7 +243,7 @@ fn dev_watch_inference_uses_directory_mounts_and_explicit_roots() {
 
 #[test]
 fn smoke_evaluation_rejects_missing_readiness_and_completion() {
-    let snapshot = hpc_compose::job::StatusSnapshot {
+    let snapshot = hpc_compose::job::observations::StatusSnapshot {
         record: SubmissionRecord {
             schema_version: 2,
             backend: SubmissionBackend::Slurm,
@@ -269,9 +273,9 @@ fn smoke_evaluation_rejects_missing_readiness_and_completion() {
             lineage: None,
             cluster_profile: None,
         },
-        scheduler: hpc_compose::job::SchedulerStatus {
+        scheduler: hpc_compose::job::observations::SchedulerStatus {
             state: "COMPLETED".into(),
-            source: hpc_compose::job::SchedulerSource::Sacct,
+            source: hpc_compose::job::repository::SchedulerSource::Sacct,
             terminal: true,
             failed: false,
             detail: None,
@@ -280,13 +284,13 @@ fn smoke_evaluation_rejects_missing_readiness_and_completion() {
         array: None,
         verification: None,
         log_dir: PathBuf::from("/tmp/logs"),
-        batch_log: hpc_compose::job::BatchLogStatus {
+        batch_log: hpc_compose::job::observations::BatchLogStatus {
             path: PathBuf::from("slurm-123.out"),
             present: true,
             updated_at: None,
             updated_age_seconds: None,
         },
-        services: vec![hpc_compose::job::PsServiceRow {
+        services: vec![hpc_compose::job::observations::PsServiceRow {
             service_name: "api".into(),
             path: PathBuf::from("api.log"),
             present: true,
@@ -379,8 +383,8 @@ fn completed_preemption_snapshot(
     is_resume: Option<bool>,
     resume_dir: Option<PathBuf>,
     assertion_failures: Vec<String>,
-) -> hpc_compose::job::StatusSnapshot {
-    hpc_compose::job::StatusSnapshot {
+) -> hpc_compose::job::observations::StatusSnapshot {
+    hpc_compose::job::observations::StatusSnapshot {
         record: SubmissionRecord {
             schema_version: 2,
             backend: SubmissionBackend::Slurm,
@@ -410,9 +414,9 @@ fn completed_preemption_snapshot(
             lineage: None,
             cluster_profile: None,
         },
-        scheduler: hpc_compose::job::SchedulerStatus {
+        scheduler: hpc_compose::job::observations::SchedulerStatus {
             state: "COMPLETED".into(),
-            source: hpc_compose::job::SchedulerSource::Sacct,
+            source: hpc_compose::job::repository::SchedulerSource::Sacct,
             terminal: true,
             failed: false,
             detail: None,
@@ -421,13 +425,13 @@ fn completed_preemption_snapshot(
         array: None,
         verification: None,
         log_dir: PathBuf::from("/tmp/logs"),
-        batch_log: hpc_compose::job::BatchLogStatus {
+        batch_log: hpc_compose::job::observations::BatchLogStatus {
             path: PathBuf::from("slurm-123.out"),
             present: true,
             updated_at: None,
             updated_age_seconds: None,
         },
-        services: vec![hpc_compose::job::PsServiceRow {
+        services: vec![hpc_compose::job::observations::PsServiceRow {
             service_name: "api".into(),
             path: PathBuf::from("api.log"),
             present: true,
@@ -453,7 +457,7 @@ fn completed_preemption_snapshot(
             finished_at: Some(20),
             stop_reason: None,
             duration_seconds: Some(10),
-            assertions: Some(hpc_compose::job::ServiceAssertionStatus {
+            assertions: Some(hpc_compose::job::observations::ServiceAssertionStatus {
                 configured: true,
                 status: Some(if assertion_failures.is_empty() {
                     "passed".into()
@@ -777,7 +781,9 @@ fn local_helper_functions_cover_labels_ids_and_stub_state_paths() {
     }
 
     assert_eq!(
-        read_local_supervisor_pid(&record).expect("supervisor pid"),
+        active_local_supervisor(&record)
+            .expect("supervisor pid")
+            .map(|(pid, _)| pid),
         Some(777)
     );
 
@@ -806,7 +812,7 @@ fn process_helpers_cover_spawn_kill_and_pid_reader_edges() {
     .expect("record");
 
     assert_eq!(
-        read_local_supervisor_pid(&record).expect("missing state pid"),
+        active_local_supervisor(&record).expect("missing state pid"),
         None
     );
 
@@ -815,7 +821,7 @@ fn process_helpers_cover_spawn_kill_and_pid_reader_edges() {
         fs::create_dir_all(parent).expect("state dir");
     }
     fs::write(&state_path, "{not-json").expect("bad state");
-    let parse_err = read_local_supervisor_pid(&record).expect_err("malformed state");
+    let parse_err = active_local_supervisor(&record).expect_err("malformed state");
     assert!(parse_err.to_string().contains("failed to parse"));
 
     fs::write(&script_path, "#!/bin/bash\ntrap 'exit 0' TERM\nsleep 30\n").expect("script");
@@ -880,37 +886,133 @@ fn tracking_resolution_and_cache_purge_helpers_cover_edge_cases() {
             .is_none()
     );
 
-    let file_artifact = tmpdir.path().join("cache/file.sqsh");
-    let dir_artifact = tmpdir.path().join("cache/dir-artifact");
-    fs::create_dir_all(&dir_artifact).expect("dir artifact");
-    fs::create_dir_all(file_artifact.parent().expect("file parent")).expect("file parent");
-    fs::write(&file_artifact, "artifact").expect("file artifact");
-    fs::write(dir_artifact.join("payload"), "artifact").expect("dir payload");
+    let mut local_inside_cache = runtime_plan.clone();
+    let local = local_inside_cache.cache_dir.join("my-image.sqsh");
+    local_inside_cache.ordered_services[0].source = ImageSource::LocalSqsh(local.clone());
+    local_inside_cache.ordered_services[0].runtime_image = local;
+    assert!(tracked_cached_artifacts(&local_inside_cache).is_empty());
     let missing = tmpdir.path().join("cache/missing.sqsh");
-    let removed =
-        purge_cached_artifacts(&[file_artifact.clone(), dir_artifact.clone(), missing.clone()])
-            .expect("purge");
-    assert_eq!(removed, vec![file_artifact.clone(), dir_artifact.clone()]);
-    assert!(!file_artifact.exists());
-    assert!(!dir_artifact.exists());
 
     assert!(
-        cached_artifacts_for_teardown(None)
+        purge_record(None)
             .expect_err("missing record")
             .to_string()
             .contains("--purge-cache requires tracked submission metadata")
     );
     assert!(
-        cached_artifacts_for_teardown(Some(&older))
+        purge_record(Some(&older))
             .expect_err("empty cached artifacts")
             .to_string()
             .contains("does not contain cached artifact snapshots")
     );
     newer.cached_artifacts = vec![missing.clone()];
     assert_eq!(
-        cached_artifacts_for_teardown(Some(&newer)).expect("cached artifacts"),
+        purge_record(Some(&newer))
+            .expect("cached artifacts")
+            .cached_artifacts,
         vec![missing]
     );
+}
+
+#[test]
+fn purge_rechecks_other_submissions_after_confirmation_and_removes_only_the_last_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let compose = write_compose(root);
+    let plan = load::load_runtime_plan_from_path(&compose).unwrap();
+    let service = &plan.ordered_services[0];
+    let image = &service.runtime_image;
+    fs::create_dir_all(image.parent().unwrap()).unwrap();
+    fs::write(image, "image").unwrap();
+    let manifest = crate::cache::manifest_path_for(image);
+    crate::cache::upsert_base_manifest(
+        image,
+        &service.name,
+        &service.source,
+        &crate::runtime_plan::base_image_cache_key(service),
+    )
+    .unwrap();
+    let user_image = plan.cache_dir.join("mine.sif");
+    fs::write(&user_image, "my inputs").unwrap();
+    let submit = |id: &str| {
+        let mut record = build_submission_record_with_backend(
+            &compose,
+            root,
+            &root.join("job.sh"),
+            &plan,
+            id,
+            SubmissionBackend::Local,
+        )
+        .unwrap();
+        record.provenance = Some(crate::job::repository::collect_provenance(
+            root,
+            "test",
+            image_refs_from_plan(&plan),
+        ));
+        record.cached_artifacts = tracked_cached_artifacts(&plan);
+        // Older versions also stored unprepared local images in the snapshot.
+        record.cached_artifacts.push(user_image.clone());
+        write_submission_record(&record).unwrap();
+    };
+    let context = context_for(&compose, root);
+    let mode = CancelMode::Teardown;
+    let options = TeardownOptions {
+        purge_cache: true,
+        ..Default::default()
+    };
+    let preview = |id| {
+        let mut target = CancelTarget::resolve(&context, Some(id)).unwrap();
+        target.plan_purge().unwrap();
+        let details = cancel_confirmation_details(&target, mode, options);
+        assert!(
+            details
+                .iter()
+                .any(|line| line.ends_with(&*image.to_string_lossy())),
+            "{details:?}"
+        );
+        assert!(!details.iter().any(|line| line.contains("mine.sif")));
+        target
+    };
+    submit("101");
+    let first = preview("101");
+    submit("102");
+    cancel(
+        context.clone(),
+        first,
+        mode,
+        options,
+        Some(OutputFormat::Json),
+        true,
+    )
+    .unwrap();
+    assert!(image.is_file() && manifest.is_file());
+    let last = preview("102");
+    // A changed sidecar interrupts purge. The canonical record remains for retry.
+    let original = fs::read(&manifest).unwrap();
+    fs::write(&manifest, "malformed").unwrap();
+    let error = cancel(
+        context.clone(),
+        last,
+        mode,
+        options,
+        Some(OutputFormat::Json),
+        true,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("failed to parse"), "{error:#}");
+    assert!(load_submission_record(&compose, Some("102")).is_ok());
+    fs::write(&manifest, original).unwrap();
+    cancel(
+        context.clone(),
+        preview("102"),
+        mode,
+        options,
+        Some(OutputFormat::Json),
+        true,
+    )
+    .unwrap();
+    assert!(!image.exists() && !manifest.exists());
+    assert_eq!(fs::read_to_string(user_image).unwrap(), "my inputs");
 }
 
 #[test]
@@ -1103,7 +1205,7 @@ fn local_watch_cancel_and_rollback_helpers_cover_terminal_paths() {
     .expect("watch");
     assert!(matches!(
         watch,
-        hpc_compose::job::WatchOutcome::Completed(_)
+        hpc_compose::job::observations::WatchOutcome::Completed(_)
     ));
 
     let local_context = context_for(&compose, tmpdir.path());
@@ -1723,7 +1825,7 @@ fn attach_submit_source_snapshot_pins_hash_only_inside_a_git_tree() {
     fs::create_dir_all(&repo_root).expect("repo dir");
     fs::write(repo_root.join("main.rs"), b"fn main() {}").expect("src file");
 
-    let base = hpc_compose::job::JobProvenance {
+    let base = hpc_compose::job::repository::JobProvenance {
         tool_version: "9.9.9".to_string(),
         git: None,
         image_refs: BTreeMap::new(),
@@ -1734,7 +1836,7 @@ fn attach_submit_source_snapshot_pins_hash_only_inside_a_git_tree() {
 
     // No git provenance => the source is not snapshotted (nothing to pin), and
     // nothing is written to the cache.
-    let without_git = attach_submit_source_snapshot(base.clone(), &repo_root, &cache_dir);
+    let without_git = attach_submit_source_snapshot(base.clone(), &repo_root, &cache_dir, &[]);
     assert!(without_git.source_content_hash.is_none());
     assert!(
         !cache_dir.join("source").exists(),
@@ -1742,15 +1844,15 @@ fn attach_submit_source_snapshot_pins_hash_only_inside_a_git_tree() {
     );
 
     // With git provenance => the working-tree source is staged and its hash pinned.
-    let with_git = hpc_compose::job::JobProvenance {
-        git: Some(hpc_compose::job::GitProvenance {
+    let with_git = hpc_compose::job::repository::JobProvenance {
+        git: Some(hpc_compose::job::repository::GitProvenance {
             sha: "abc1234".to_string(),
             dirty: true,
             branch: Some("main".to_string()),
         }),
         ..base
     };
-    let pinned = attach_submit_source_snapshot(with_git, &repo_root, &cache_dir);
+    let pinned = attach_submit_source_snapshot(with_git, &repo_root, &cache_dir, &[]);
     let hash = pinned
         .source_content_hash
         .expect("hash pinned inside a git tree");
@@ -1764,14 +1866,13 @@ fn attach_submit_source_snapshot_pins_hash_only_inside_a_git_tree() {
 #[test]
 fn metrics_overrides_validate_and_apply() {
     // validate(): interval 0 is rejected; absent / positive are accepted.
-    assert!(
-        MetricsOverrides {
-            disable: false,
-            interval_seconds: Some(0),
-        }
-        .validate()
-        .is_err()
-    );
+    let invalid = MetricsOverrides {
+        disable: false,
+        interval_seconds: Some(0),
+    }
+    .validate()
+    .unwrap_err();
+    assert_eq!(crate::exit::exit_code_for(&invalid), 2);
     assert!(MetricsOverrides::default().validate().is_ok());
     assert!(
         MetricsOverrides {
@@ -1800,7 +1901,7 @@ fn metrics_overrides_validate_and_apply() {
         disable: true,
         interval_seconds: None,
     }
-    .apply(&mut plan_with_metrics);
+    .apply(&mut plan_with_metrics.slurm);
     assert_eq!(
         plan_with_metrics
             .slurm
@@ -1828,7 +1929,7 @@ fn metrics_overrides_validate_and_apply() {
         disable: false,
         interval_seconds: Some(10),
     }
-    .apply(&mut plan_without_metrics);
+    .apply(&mut plan_without_metrics.slurm);
     let metrics = plan_without_metrics
         .slurm
         .metrics
@@ -1837,6 +1938,32 @@ fn metrics_overrides_validate_and_apply() {
     assert_eq!(metrics.enabled, Some(true));
     assert_eq!(metrics.interval_seconds, Some(10));
     assert!(!metrics.collectors.is_empty());
+
+    let context = context_for(&without, tmpdir.path());
+    let request = load::LoadRequest::from_context(&context);
+    let submitted = load::load_submission_with_overrides(request.clone(), |slurm| {
+        slurm.time = Some("00:15:00".into());
+        MetricsOverrides {
+            disable: false,
+            interval_seconds: Some(12),
+        }
+        .apply(slurm);
+    })
+    .unwrap();
+    let effective = submitted.effective_config.slurm;
+    let executed = submitted.runtime_plan.slurm;
+    assert_eq!(effective.time.as_deref(), Some("00:15:00"));
+    assert_eq!(effective.time, executed.time);
+    let metrics = effective.metrics.unwrap();
+    assert_eq!(metrics.interval_seconds, 12);
+    assert_eq!(
+        metrics.interval_seconds,
+        executed.metrics_interval_seconds()
+    );
+    assert_eq!(metrics.collectors, executed.metrics_collectors());
+    let authored = load::load_effective_config(request).unwrap();
+    assert!(authored.slurm.metrics.is_none());
+    assert!(authored.slurm.time.is_none());
 }
 
 #[test]
@@ -1905,8 +2032,8 @@ fn maybe_check_resume_diff_ignores_latest_submission_from_other_compose_file() {
         config_snapshot_yaml: Some("name: b\n".into()),
         ..record_a.clone()
     };
-    hpc_compose::job::write_submission_record(&record_a).expect("write record a");
-    hpc_compose::job::write_submission_record(&record_b).expect("write record b");
+    hpc_compose::job::repository::write_submission_record(&record_a).expect("write record a");
+    hpc_compose::job::repository::write_submission_record(&record_b).expect("write record b");
 
     // b.yaml is now latest.json, but resuming a.yaml with unchanged snapshot must
     // compare against record_a (same resume_dir) and pass with no drift.
@@ -1946,7 +2073,7 @@ fn maybe_check_resume_diff_ignores_latest_submission_from_other_compose_file() {
         config_snapshot_yaml: Some("name: a-plain-overlay\n".into()),
         ..record_a.clone()
     };
-    hpc_compose::job::write_submission_record(&record_a_non_resume)
+    hpc_compose::job::repository::write_submission_record(&record_a_non_resume)
         .expect("write non-resume record for compose_a");
     let handled_after_plain = maybe_check_resume_diff(
         &compose_a,
@@ -2090,5 +2217,64 @@ fn jobs_export_verify_error_mentions_include_annotations_and_job_list_quoting_is
     assert_eq!(
         super::inspect::quote_job_list_for_display("101;rm -rf /,102"),
         "'101;rm -rf /,102'"
+    );
+}
+
+#[test]
+fn scoped_selection_down_keeps_the_job_shown_during_confirmation() {
+    let tmp = tempfile::tempdir().expect("project");
+    let root = tmp.path();
+    let compose = write_compose(root);
+    let plan = load::load_runtime_plan_from_path(&compose).expect("plan");
+    let mut context = context_for(&compose, root);
+    let fake_scancel = root.join("scancel");
+    fs::write(
+        &fake_scancel,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.log\"\n",
+    )
+    .expect("fake scancel");
+    fs::set_permissions(
+        &fake_scancel,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    context.binaries.scancel = resolved_string(fake_scancel.to_str().unwrap());
+    let submit = |id, time| {
+        let mut record = build_submission_record_with_backend(
+            &compose,
+            root,
+            &root.join("job.sh"),
+            &plan,
+            id,
+            SubmissionBackend::Slurm,
+        )
+        .expect("submission");
+        record.submitted_at = time;
+        write_submission_record(&record).expect("track submission");
+    };
+    submit("4001", 1);
+    let target = CancelTarget::resolve(&context, None).expect("target");
+    let mode = CancelMode::Teardown;
+    let options = TeardownOptions::default();
+    let details = cancel_confirmation_details(&target, mode, options);
+    assert!(details.iter().any(|line| line.contains("scancel 4001")));
+    submit("4002", 2);
+    cancel(
+        context,
+        target,
+        mode,
+        options,
+        Some(OutputFormat::Json),
+        true,
+    )
+    .expect("down");
+    assert_eq!(
+        fs::read_to_string(root.join("scancel.log")).unwrap().trim(),
+        "4001"
+    );
+    assert!(load_submission_record(&compose, Some("4001")).is_err());
+    assert_eq!(
+        load_submission_record(&compose, None).unwrap().job_id,
+        "4002"
     );
 }

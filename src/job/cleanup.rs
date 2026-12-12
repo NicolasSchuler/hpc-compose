@@ -20,7 +20,7 @@ use super::record::{
     checked_record_path_for_job_id, compare_records, lock_submission_record, metadata_root_for,
     normalized, owned_archived_script_path, read_latest_pointer_job_id, removable_paths_from_paths,
     remove_path_if_present, remove_regular_file_if_present, repair_latest_records,
-    runtime_job_root_for_record, scan_job_inventory_from_root, size_of_path,
+    runtime_job_root_for_record, same_primary_file, scan_job_inventory_from_root, size_of_path,
     validate_direct_job_child, validate_job_id_component, validate_managed_record_directories,
     validate_owned_removal_parents, validate_submission_record_for_metadata_root,
 };
@@ -101,8 +101,12 @@ pub fn build_cleanup_report(
     let now = unix_timestamp_now();
     let latest_pointer_job_id_before =
         read_latest_pointer_job_id(&metadata_root, SubmissionKind::Main)?;
-    let inventory =
-        build_inventory_entries_for_metadata_root(&metadata_root, include_disk_usage, now)?;
+    let inventory = build_inventory_entries_for_metadata_root(
+        &metadata_root,
+        Some(&compose_file),
+        include_disk_usage,
+        now,
+    )?;
     let latest_job_id_before = inventory
         .iter()
         .find(|entry| entry.kind == SubmissionKind::Main && entry.is_latest)
@@ -388,7 +392,7 @@ fn validate_cleanup_job(report: &CleanupReport, job: &CleanupJobReport) -> Resul
         .map_err(|err| fail(err.to_string()))?;
 
     let compose_file = normalized(&report.compose_file);
-    if normalized(&inventory.compose_file) != compose_file {
+    if !same_primary_file(&inventory.compose_file, &compose_file) {
         return Err(fail(format!(
             "record compose file {} does not match report compose file {}",
             inventory.compose_file.display(),

@@ -5,6 +5,7 @@ extend-exclude = [
     "*.cast",
     "Cargo.lock",
     "docs/brand/**",
+    "docs/plans/verified-references.bib",
 ]
 
 [default.extend-identifiers]

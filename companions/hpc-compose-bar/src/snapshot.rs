@@ -36,9 +36,10 @@ pub const LOCAL_PROFILE: &str = "local";
 
 /// Reduced visual urgency state (explicitly ordered for worst-wins reduction;
 /// does NOT reuse wire `AttentionLevel`'s declaration order).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum VisualAttention {
+    #[default]
     None,
     Completed,
     Healthy,
@@ -83,11 +84,13 @@ impl VisualAttention {
 }
 
 /// Observer transport freshness axis (orthogonal to [`VisualAttention`]).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Freshness {
     Live,
     Stale,
+    /// Default: nothing was observed.
+    #[default]
     Offline,
     AuthRequired,
 }
@@ -98,8 +101,8 @@ impl Freshness {
         match self {
             Self::Live => 0,
             Self::Stale => 1,
-            Self::Offline => 1,
-            Self::AuthRequired => 2,
+            Self::Offline => 2,
+            Self::AuthRequired => 3,
         }
     }
 
@@ -139,12 +142,20 @@ pub struct PostMortemEventRow {
     pub collateral: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct PostMortemSnapshot {
     pub outcome: String,
     pub exit_code: Option<i32>,
     pub likely_cause: Option<String>,
+    /// The next command as `hpc-compose` suggested it, without a target.
     pub fix: Option<String>,
+    /// `fix` resolved against this card's target: run from the project root
+    /// and with the card's `--profile` and `--remote` (e.g. `cd /work/proj &&
+    /// hpc-compose stats --job-id 501 --profile gpu --remote=u@host`). Copy
+    /// and show this one; `None` when `fix` is `None` or is not an
+    /// `hpc-compose` command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_command: Option<String>,
     pub phase_at_failure: Option<String>,
     pub verify_verdict: Option<String>,
     pub timeline: Vec<PostMortemEventRow>,
@@ -199,6 +210,69 @@ pub struct TelemetryBrief {
     /// Span of telemetry the findings were computed over; never 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern_window_seconds: Option<u64>,
+    /// When the newest GPU sample was taken: the reading `gpu_util_pct`,
+    /// `vram_*`, `power_*`, and `gpu_count` come from. Measured per
+    /// collector, so a fresh CPU sample never makes old GPU readings look
+    /// current. `None` from an `hpc-compose` that does not report it (then
+    /// `history_end_unix`, the newest sample of either collector, is the
+    /// best known bound).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_sampled_at_unix: Option<u64>,
+    /// When the newest CPU sample was taken (the reading of `cpu_util_pct`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_sampled_at_unix: Option<u64>,
+}
+
+/// Seconds after which a collector's latest reading is no longer current:
+/// at least five minutes, and never less than five history slots, so one
+/// late sample does not flip a reading to "last seen".
+pub const TELEMETRY_STALE_AFTER_SECONDS: u64 = 300;
+
+/// A telemetry collector whose latest reading has a measurement time of its
+/// own (see [`TelemetryBrief::gpu_sampled_at_unix`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Collector {
+    Gpu,
+    Cpu,
+}
+
+impl TelemetryBrief {
+    /// When `collector`'s latest reading was measured: its own sample time,
+    /// else the end of the histories (an upper bound from an older
+    /// `hpc-compose`).
+    #[must_use]
+    pub fn sampled_at_unix(&self, collector: Collector) -> Option<u64> {
+        match collector {
+            Collector::Gpu => self.gpu_sampled_at_unix,
+            Collector::Cpu => self.cpu_sampled_at_unix,
+        }
+        .or(self.history_end_unix)
+    }
+
+    /// Age threshold for this job's readings: [`TELEMETRY_STALE_AFTER_SECONDS`],
+    /// or five history slots when the sampler is slower than that.
+    #[must_use]
+    pub fn stale_after_seconds(&self) -> u64 {
+        self.history_interval_seconds
+            .map_or(TELEMETRY_STALE_AFTER_SECONDS, |slot| {
+                slot.saturating_mul(5).max(TELEMETRY_STALE_AFTER_SECONDS)
+            })
+    }
+
+    /// Whether `collector`'s latest reading is older than
+    /// [`Self::stale_after_seconds`] at `now_unix`; `false` when it has no
+    /// reading or no known measurement time.
+    #[must_use]
+    pub fn is_reading_stale(&self, collector: Collector, now_unix: u64) -> bool {
+        let has_reading = match collector {
+            Collector::Gpu => self.gpu_util_pct.is_some() || self.power_w.is_some(),
+            Collector::Cpu => self.cpu_util_pct.is_some(),
+        };
+        has_reading
+            && self
+                .sampled_at_unix(collector)
+                .is_some_and(|at| now_unix.saturating_sub(at) > self.stale_after_seconds())
+    }
 }
 
 /// One telemetry pattern finding of a running job (`pattern_findings[]` in
@@ -337,9 +411,9 @@ pub struct AlertTransition {
 }
 
 impl AlertTransition {
-    /// Cluster qualifier (`profile`, else `remote`, else `local`).
+    /// Settings profile and remote host of this job.
     #[must_use]
-    pub fn cluster_key(&self) -> &str {
+    pub fn cluster_key(&self) -> String {
         job_cluster_key(self.profile.as_deref(), self.remote.as_deref())
     }
 
@@ -391,7 +465,7 @@ pub struct SessionTransition {
 /// else, as native banners, so its banners follow quiet hours, the flap
 /// guard, the array rate limit, and the later delivery of held-back alerts
 /// like every other sink.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct BannerAlert {
     /// Stable identifier: the alert's dedup key in the ledger.
     pub id: String,
@@ -414,28 +488,32 @@ pub struct BannerAlert {
     pub session_key: Option<String>,
     /// When the ledger released the alert to the sinks.
     pub released_at_unix: u64,
+    /// Configured sinks that failed to take the alert (`tmux`,
+    /// `notify-send`, `ntfy`, `shell_hook`, `macos`), so a surface can say
+    /// the alert was released but not delivered there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_sinks: Vec<String>,
 }
 
-/// Cluster qualifier for a job: `profile`, else `remote`, else
-/// [`LOCAL_PROFILE`]. Never collapses two distinct remote hosts into `local`.
+/// Both fields are part of job identity. A literal separator (forbidden
+/// in either validated component) keeps new keys distinct from old keys
+/// that omitted the remote host whenever a profile was present.
 #[must_use]
-pub fn job_cluster_key<'a>(profile: Option<&'a str>, remote: Option<&'a str>) -> &'a str {
-    profile
-        .filter(|s| !s.is_empty())
-        .or_else(|| remote.filter(|s| !s.is_empty()))
-        .unwrap_or(LOCAL_PROFILE)
+pub fn job_cluster_key(profile: Option<&str>, remote: Option<&str>) -> String {
+    format!(
+        "{}|{}",
+        profile.unwrap_or_default(),
+        remote.unwrap_or_default()
+    )
 }
 
-/// Cluster-qualified key of the card of job `job_id`:
-/// `<cluster_key>/<job_id>`, where `cluster_key = profile.or(remote).unwrap_or("local")`.
+/// Stable job-card key shared by Rust and Swift: `profile|remote/job_id`.
 #[must_use]
 pub fn job_card_key_for(profile: Option<&str>, remote: Option<&str>, job_id: &str) -> String {
     format!("{}/{job_id}", job_cluster_key(profile, remote))
 }
 
-/// Key of the card of job `job_id`: `profile/job_id`, with
-/// [`LOCAL_PROFILE`] for a job of a project without a profile. Prefer
-/// [`job_card_key_for`] when a remote host may be present without a profile.
+/// Key of a job without a remote host.
 #[must_use]
 pub fn job_card_key(profile: Option<&str>, job_id: &str) -> String {
     job_card_key_for(profile, None, job_id)
@@ -449,12 +527,90 @@ pub fn session_key(profile: &str, login_host: &str) -> String {
     format!("{profile}|{login_host}")
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// Identity of a tracked project: its root, configured Compose file, settings
+/// profile, and remote host, joined by U+001F (which no validated profile or
+/// host contains). Two entries of `projects.toml` with the same alias are
+/// still two projects; the alias is a display name only.
+#[must_use]
+pub fn project_identity_key(
+    project_root: &str,
+    compose_file: Option<&str>,
+    profile: Option<&str>,
+    remote: Option<&str>,
+) -> String {
+    format!(
+        "{project_root}\u{1f}{}\u{1f}{}\u{1f}{}",
+        compose_file.unwrap_or_default(),
+        profile.unwrap_or_default(),
+        remote.unwrap_or_default()
+    )
+}
+
+/// The login host without its `user@` part.
+fn host_name(remote: &str) -> &str {
+    remote.rsplit_once('@').map_or(remote, |(_, host)| host)
+}
+
+/// Short cluster name: the profile, the host (without `user@`), both as
+/// `profile on host` when a profile is shared by several hosts, or `local`.
+#[must_use]
+pub fn cluster_label(profile: Option<&str>, remote: Option<&str>) -> String {
+    match (
+        profile.filter(|p| !p.is_empty()),
+        remote.filter(|r| !r.is_empty()),
+    ) {
+        (Some(profile), Some(remote)) => format!("{profile} on {}", host_name(remote)),
+        (Some(profile), None) => profile.to_string(),
+        (None, Some(remote)) => host_name(remote).to_string(),
+        (None, None) => LOCAL_PROFILE.to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct JobCardSnapshot {
     pub job_id: String,
     pub display_name: String,
     pub project_alias: String,
     pub project_root: String,
+    /// The Compose file the tracked project is configured with
+    /// (`compose_file` in `projects.toml`), as written there. With
+    /// `project_root`, `profile`, and `remote` it identifies the project that
+    /// produced this card (see [`JobCardSnapshot::project_key`]); the alias
+    /// is only a display name and may repeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_compose_file: Option<String>,
+    /// More than one tracked project lists this job and none of them can be
+    /// told apart as its owner, so `project_root` may not be the directory
+    /// it was submitted from. Job-changing actions are left out of
+    /// `actions` while this is set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub target_ambiguous: bool,
+    /// The tracked project configured Slurm mail for its jobs
+    /// (`notify_email_configured` in `projects.toml`). Configured, not a
+    /// delivery guarantee.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notify_email_configured: bool,
+    /// How specifically the producing project matches this job (see
+    /// `fetch_guard::project_match`: 3 its Compose file, 2 its directory, 1
+    /// under its root, 0 unverified). Picks one owner when several projects
+    /// list the job; not written to `snapshot.json`.
+    #[serde(skip)]
+    pub project_match: u8,
+    /// Copied from an earlier snapshot because its project could not be
+    /// polled (not observed by the current poll); not written to
+    /// `snapshot.json`.
+    #[serde(skip)]
+    pub carried_forward: bool,
+    /// Hand-off actions (`hpc-compose-bar open --action <name>`) this job's
+    /// lifecycle, backend, freshness, and target allow, the primary action
+    /// first (see [`job_actions`]). Empty only in a snapshot written before
+    /// the field existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<String>,
+    /// Local primary Compose path mapped from a terminal application job.
+    /// The full stack is checked against status at handoff time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rerun_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -502,10 +658,30 @@ pub struct JobCardSnapshot {
 }
 
 impl JobCardSnapshot {
-    /// Cluster qualifier (`profile`, else `remote`, else `local`).
+    /// Settings profile and remote host of this job.
     #[must_use]
-    pub fn cluster_key(&self) -> &str {
+    pub fn cluster_key(&self) -> String {
         job_cluster_key(self.profile.as_deref(), self.remote.as_deref())
+    }
+
+    /// Identity of the tracked project that produced this card (see
+    /// [`project_identity_key`]).
+    #[must_use]
+    pub fn project_key(&self) -> String {
+        project_identity_key(
+            &self.project_root,
+            self.project_compose_file.as_deref(),
+            self.profile.as_deref(),
+            self.remote.as_deref(),
+        )
+    }
+
+    /// Short cluster name for one-line surfaces and alerts: the profile,
+    /// the login host's name without the user, both (`gpu on
+    /// login.example`), or `local`.
+    #[must_use]
+    pub fn cluster_label(&self) -> String {
+        cluster_label(self.profile.as_deref(), self.remote.as_deref())
     }
 
     /// Cluster-qualified job card key (`<cluster_key>/<job_id>`).
@@ -517,9 +693,170 @@ impl JobCardSnapshot {
             &self.job_id,
         )
     }
+
+    /// The job waits in the queue: nothing of it has run yet.
+    #[must_use]
+    pub fn is_queued(&self) -> bool {
+        !self.terminal && is_queued_scheduler_state(&self.scheduler_state)
+    }
+
+    /// The job ended without succeeding. Stays true after the failure was
+    /// acknowledged (`attention` then becomes `none`), so the primary action
+    /// remains Debug.
+    #[must_use]
+    pub fn ended_in_failure(&self) -> bool {
+        self.terminal
+            && (self.attention == VisualAttention::ActionRequired
+                || self.post_mortem.is_some()
+                || !matches!(
+                    scheduler_state_word(&self.scheduler_state),
+                    "COMPLETED" | "CANCELLED"
+                ))
+    }
+
+    /// Runs on the local backend (no Slurm, no `srun` into services).
+    #[must_use]
+    pub fn is_local_backend(&self) -> bool {
+        self.remote.is_none() && self.job_id.starts_with("local-")
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// First word of a scheduler state without trailing marks
+/// (`CANCELLED by 1234` -> `CANCELLED`; `sacct` truncates that to
+/// `CANCELLED+`, which also reads `CANCELLED`). The macOS app's
+/// `schedulerStateName` applies the same rule.
+fn scheduler_state_word(state: &str) -> &str {
+    let word = state.split_whitespace().next().unwrap_or_default();
+    let end = word
+        .find(|c: char| !(c.is_alphabetic() || c == '_'))
+        .unwrap_or(word.len());
+    &word[..end]
+}
+
+/// `PENDING` or `CONFIGURING`: the job holds no running allocation yet.
+#[must_use]
+pub fn is_queued_scheduler_state(state: &str) -> bool {
+    matches!(scheduler_state_word(state), "PENDING" | "CONFIGURING")
+}
+
+/// Sets `array_summary` on every task of a job array with more than one
+/// task card on its cluster: `array 501 · 10 tasks: 1 failed, 9 completed`,
+/// failures first, so any one task's card tells how its siblings ended.
+/// Cards of jobs that are not array tasks (no `_` in the ID) are untouched.
+pub fn summarize_arrays(jobs: &mut [JobCardSnapshot]) {
+    let master_of = |job: &JobCardSnapshot| -> Option<(String, String)> {
+        let (master, _task) = job.job_id.split_once('_')?;
+        Some((job.cluster_key(), master.to_string()))
+    };
+    let outcome = |job: &JobCardSnapshot| -> usize {
+        if job.ended_in_failure() {
+            0
+        } else if job.attention == VisualAttention::ActionRequired
+            || job.attention == VisualAttention::Degraded
+        {
+            1
+        } else if job.is_queued() {
+            3
+        } else if !job.terminal {
+            2
+        } else if scheduler_state_word(&job.scheduler_state) == "COMPLETED" {
+            4
+        } else {
+            5
+        }
+    };
+    const LABELS: [&str; 6] = [
+        "failed",
+        "need attention",
+        "running",
+        "queued",
+        "completed",
+        "cancelled",
+    ];
+    let mut tallies: BTreeMap<(String, String), [usize; 6]> = BTreeMap::new();
+    for job in jobs.iter() {
+        if let Some(key) = master_of(job) {
+            tallies.entry(key).or_default()[outcome(job)] += 1;
+        }
+    }
+    for job in jobs.iter_mut() {
+        let Some(key) = master_of(job) else {
+            continue;
+        };
+        let Some(counts) = tallies.get(&key) else {
+            continue;
+        };
+        let total: usize = counts.iter().sum();
+        if total < 2 {
+            continue;
+        }
+        let parts: Vec<String> = counts
+            .iter()
+            .zip(LABELS)
+            .filter(|(n, _)| **n > 0)
+            .map(|(n, label)| format!("{n} {label}"))
+            .collect();
+        job.array_summary = Some(format!(
+            "array {} · {total} tasks: {}",
+            key.1,
+            parts.join(", ")
+        ));
+    }
+}
+
+/// Hand-off actions that change a job (as opposed to reading its state).
+pub const JOB_CHANGING_ACTIONS: [&str; 5] = [
+    "restart",
+    "cancel-graceful",
+    "cancel-queued",
+    "rerun",
+    "down",
+];
+
+/// The hand-off actions (`hpc-compose-bar open --action <name>`) a job card
+/// offers, primary action first:
+///
+/// - ended in failure: `debug`, `logs`, `status`; ended otherwise: `status`,
+///   `logs`. `rerun` when the application file maps to this project.
+/// - queued: `watch`, `status`, and `cancel-queued` (withdraws it; a graceful
+///   cancel would wait for a supervisor that has not started).
+/// - running: `watch`, `logs`, `status`, `shell` (Slurm jobs only),
+///   `restart`, and `cancel-graceful`.
+///
+/// Actions on the live job (`shell`, `restart`, cancels) need a current
+/// observation. Nothing job-changing is offered while the card's target
+/// project is ambiguous.
+#[must_use]
+pub fn job_actions(job: &JobCardSnapshot) -> Vec<String> {
+    let mut actions: Vec<&str> = Vec::new();
+    let current = job.freshness == Freshness::Live && !job.target_ambiguous;
+    if job.terminal {
+        if job.ended_in_failure() {
+            actions.extend(["debug", "logs", "status"]);
+        } else {
+            actions.extend(["status", "logs"]);
+        }
+        if job.rerun_file.is_some() && !job.target_ambiguous {
+            actions.push("rerun");
+        }
+    } else if job.is_queued() {
+        actions.extend(["watch", "status"]);
+        if current {
+            actions.push("cancel-queued");
+        }
+    } else {
+        actions.extend(["watch", "logs", "status"]);
+        if current {
+            if !job.is_local_backend() {
+                actions.push("shell");
+            }
+            actions.extend(["restart", "cancel-graceful"]);
+        }
+    }
+    actions.into_iter().map(str::to_string).collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct ClusterSessionSnapshot {
     /// Display label for this cluster session (`settings_profile` when
     /// configured, otherwise `login_host`).
@@ -535,9 +872,24 @@ pub struct ClusterSessionSnapshot {
     pub deadline_unix: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_basis: Option<String>,
+    /// Some tracked project on this cluster configured Slurm mail. Mail is
+    /// configured for that project's jobs, not for every job on the cluster,
+    /// and configuring it guarantees no delivery.
     pub notify_email_configured: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Root of the first tracked project polled through this session: the
+    /// directory a sign-in hand-off runs in, so a profile defined in that
+    /// project's `settings.toml` resolves. `None` in a snapshot written
+    /// before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_root: Option<String>,
+    /// `deadline_unix` is an estimate: the end of an assumed 600 s SSH
+    /// `ControlPersist` window after the last poll, not a measured expiry of
+    /// the connection. `false` when the deadline is a configured keepalive
+    /// cap (or there is none).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deadline_is_estimate: bool,
 }
 
 impl ClusterSessionSnapshot {
@@ -565,7 +917,196 @@ pub struct FleetCounts {
     pub auth_required_clusters: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// How a tracked project fared in the poll that wrote the snapshot.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectPollState {
+    /// `hpc-compose jobs list` ran and its jobs are current.
+    #[default]
+    Live,
+    /// The keepalive policy skipped it: no job of it was running. New jobs
+    /// appear after a manual refresh (`poll --manual`).
+    Paused,
+    /// Its cluster needs an interactive sign-in; nothing was sent.
+    AuthRequired,
+    /// `hpc-compose` failed, timed out, or could not be started.
+    Unreachable,
+    /// `hpc-compose` answered with output this version cannot read.
+    Unreadable,
+    /// Its entry in `projects.toml` is invalid (profile or remote host).
+    Misconfigured,
+}
+
+impl ProjectPollState {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Paused => "paused",
+            Self::AuthRequired => "auth_required",
+            Self::Unreachable => "unreachable",
+            Self::Unreadable => "unreadable",
+            Self::Misconfigured => "misconfigured",
+        }
+    }
+
+    /// The poll failed for this project (as opposed to skipping it).
+    #[must_use]
+    pub const fn is_failure(self) -> bool {
+        matches!(
+            self,
+            Self::Unreachable | Self::Unreadable | Self::Misconfigured
+        )
+    }
+}
+
+/// One tracked project of `projects.toml` as the last poll saw it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ProjectStatusSnapshot {
+    pub alias: String,
+    pub project_root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    pub state: ProjectPollState,
+    /// When `jobs list` last succeeded for this project; `None` if it never
+    /// has (since this state directory exists).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_success_unix: Option<u64>,
+    /// Whether the next automatic poll queries this project. `false` while
+    /// the keepalive policy pauses it: then new jobs appear only after a
+    /// manual refresh.
+    pub automatic_polling: bool,
+    /// Another entry of `projects.toml` has the same alias. Each entry is
+    /// still tracked on its own; rename one so alerts and menus can tell
+    /// them apart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub duplicate_alias: bool,
+    /// Why the project is not live (sanitized, at most 160 characters).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl ProjectStatusSnapshot {
+    /// See [`project_identity_key`].
+    #[must_use]
+    pub fn identity_key(&self) -> String {
+        project_identity_key(
+            &self.project_root,
+            self.compose_file.as_deref(),
+            self.profile.as_deref(),
+            self.remote.as_deref(),
+        )
+    }
+}
+
+/// What the snapshot as a whole can say about monitoring, so an empty job
+/// list is never mistaken for an empty installation.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitoringState {
+    /// No poll has completed yet (no `snapshot.json`).
+    #[default]
+    FirstSync,
+    /// `projects.toml` tracks no project.
+    NoProjects,
+    /// Every project was polled; at least one job is running or queued.
+    Active,
+    /// Every project was polled and no job is running or queued.
+    ConnectedIdle,
+    /// Some projects were polled, others were skipped or failed (see
+    /// `projects`).
+    Partial,
+    /// No project was polled because the keepalive policy paused them all;
+    /// new jobs appear after a manual refresh.
+    Paused,
+    /// No project was polled; a cluster needs an interactive sign-in.
+    AuthRequired,
+    /// No project was polled; `hpc-compose` failed or timed out.
+    Unreachable,
+    /// No project was polled; `hpc-compose` output could not be read.
+    Unreadable,
+    /// No project was polled; `projects.toml` entries are invalid.
+    Misconfigured,
+}
+
+impl MonitoringState {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FirstSync => "first_sync",
+            Self::NoProjects => "no_projects",
+            Self::Active => "active",
+            Self::ConnectedIdle => "connected_idle",
+            Self::Partial => "partial",
+            Self::Paused => "paused",
+            Self::AuthRequired => "auth_required",
+            Self::Unreachable => "unreachable",
+            Self::Unreadable => "unreadable",
+            Self::Misconfigured => "misconfigured",
+        }
+    }
+
+    /// One line for a tooltip or menu header.
+    #[must_use]
+    pub const fn summary(self) -> &'static str {
+        match self {
+            Self::FirstSync => "waiting for the first poll",
+            Self::NoProjects => "no projects tracked (add one to projects.toml)",
+            Self::Active => "all projects updating",
+            Self::ConnectedIdle => "connected · no running jobs",
+            Self::Partial => "some projects not updating",
+            Self::Paused => "paused · refresh manually to see new jobs",
+            Self::AuthRequired => "sign-in needed",
+            Self::Unreachable => "cannot reach hpc-compose · retrying",
+            Self::Unreadable => "unreadable job records",
+            Self::Misconfigured => "invalid projects.toml entry",
+        }
+    }
+}
+
+/// Reduces the per-project poll states into the fleet's [`MonitoringState`].
+/// With no project polled, the most actionable failure names the state.
+#[must_use]
+pub fn reduce_monitoring_state(
+    projects: &[ProjectStatusSnapshot],
+    jobs: &[JobCardSnapshot],
+) -> MonitoringState {
+    if projects.is_empty() {
+        return MonitoringState::NoProjects;
+    }
+    let live = projects
+        .iter()
+        .filter(|p| p.state == ProjectPollState::Live)
+        .count();
+    if live == projects.len() {
+        return if jobs.iter().any(|j| !j.terminal) {
+            MonitoringState::Active
+        } else {
+            MonitoringState::ConnectedIdle
+        };
+    }
+    if live > 0 {
+        return MonitoringState::Partial;
+    }
+    let any = |state: ProjectPollState| projects.iter().any(|p| p.state == state);
+    if any(ProjectPollState::Misconfigured) {
+        MonitoringState::Misconfigured
+    } else if any(ProjectPollState::Unreadable) {
+        MonitoringState::Unreadable
+    } else if any(ProjectPollState::Unreachable) {
+        MonitoringState::Unreachable
+    } else if any(ProjectPollState::AuthRequired) {
+        MonitoringState::AuthRequired
+    } else {
+        MonitoringState::Paused
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct BarSnapshot {
     pub schema_version: u32,
     pub generated_at_unix: u64,
@@ -599,6 +1140,28 @@ pub struct BarSnapshot {
     /// snapshot without it (one written before the field existed).
     #[serde(default)]
     pub banner_alerts: Vec<BannerAlert>,
+    /// What monitoring can say as a whole (see [`MonitoringState`]).
+    /// Missing in a snapshot written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitoring_state: Option<MonitoringState>,
+    /// Every tracked project with its poll state, in `projects.toml` order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<ProjectStatusSnapshot>,
+    /// Newest successful `jobs list` of any project; `None` if none ever
+    /// succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_success_unix: Option<u64>,
+    /// The snapshot is fabricated example data (`poll --demo`): no job in it
+    /// exists, so hand-offs and job control must be disabled. The next
+    /// ordinary poll replaces it and resumes from the real snapshot it
+    /// set aside.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub demo: bool,
+    /// Age after which a collector's latest reading counts as old (see
+    /// [`TelemetryBrief::stale_after_seconds`], which widens it for slow
+    /// samplers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_stale_after_seconds: Option<u64>,
 }
 
 /// Maps wire `AttentionLevel` (`ok`, `running`, `completed`, `degraded`,
@@ -819,7 +1382,7 @@ fn all_services_ready(job: &JobCardSnapshot) -> bool {
 }
 
 fn same_job(a: &JobCardSnapshot, b: &JobCardSnapshot) -> bool {
-    a.job_id == b.job_id && a.cluster_key() == b.cluster_key()
+    a.job_id == b.job_id && a.profile == b.profile && a.remote == b.remote
 }
 
 /// Classifies `job` against its previous observation (`None` = not in the
@@ -879,8 +1442,9 @@ fn transition_summary(kind: TransitionKind, job: &JobCardSnapshot) -> String {
 ///
 /// First observations are baselines and never alert: without a previous
 /// snapshot nothing is reported, and jobs of projects missing from
-/// `baselined_projects` (not yet polled successfully) are skipped so
-/// registering a project does not replay its job history as alerts.
+/// `baselined_projects` (identity keys, see [`JobCardSnapshot::project_key`],
+/// of projects not yet polled successfully) are skipped so registering a
+/// project does not replay its job history as alerts.
 #[must_use]
 pub fn detect_transitions(
     prev: Option<&BarSnapshot>,
@@ -892,7 +1456,7 @@ pub fn detect_transitions(
         return Vec::new();
     };
     jobs.iter()
-        .filter(|job| baselined_projects.contains(&job.project_alias))
+        .filter(|job| baselined_projects.contains(&job.project_key()))
         .filter_map(|job| {
             let before = prev.jobs.iter().find(|p| same_job(p, job));
             let (kind, urgent) = classify_transition(before, job)?;
@@ -913,7 +1477,9 @@ pub fn detect_transitions(
 /// Merges `new` transitions with earlier ones from `prev` that are younger than
 /// [`TRANSITION_RETENTION_SECONDS`], not superseded by a new transition of the
 /// same job, and still true for that job in `jobs` (acknowledging a failed job
-/// drops its alert). Returns newest first, at most [`MAX_TRANSITIONS`].
+/// drops its alert). Returns newest first, at most [`MAX_TRANSITIONS`]; when
+/// more are left, urgent ones (failures, live jobs needing action) are kept
+/// first so a burst of completions never pushes a failure out.
 #[must_use]
 pub fn retain_transitions(
     new: &[AlertTransition],
@@ -936,9 +1502,35 @@ pub fn retain_transitions(
             out.push(earlier.clone());
         }
     }
-    out.sort_by_key(|t| std::cmp::Reverse(t.at_unix));
-    out.truncate(MAX_TRANSITIONS);
+    keep_urgent_first(&mut out, MAX_TRANSITIONS, |t| t.urgent, |t| t.at_unix);
     out
+}
+
+/// Orders `items` newest first (urgent first among equally old ones) and
+/// trims them to `limit`, dropping non-urgent items before urgent ones.
+pub(crate) fn keep_urgent_first<T>(
+    items: &mut Vec<T>,
+    limit: usize,
+    urgent: impl Fn(&T) -> bool,
+    at_unix: impl Fn(&T) -> u64,
+) {
+    items.sort_by_key(|t| (std::cmp::Reverse(at_unix(t)), !urgent(t)));
+    if items.len() <= limit {
+        return;
+    }
+    let urgent_kept = items.iter().filter(|t| urgent(t)).count().min(limit);
+    let mut urgent_room = urgent_kept;
+    let mut other_room = limit - urgent_kept;
+    items.retain(|t| {
+        let room = if urgent(t) {
+            &mut urgent_room
+        } else {
+            &mut other_room
+        };
+        let keep = *room > 0;
+        *room = room.saturating_sub(1);
+        keep
+    });
 }
 
 fn same_session(a: &ClusterSessionSnapshot, b: &ClusterSessionSnapshot) -> bool {
@@ -969,21 +1561,41 @@ fn active_jobs_on(session: &ClusterSessionSnapshot, jobs: &[JobCardSnapshot]) ->
 }
 
 /// What a needed sign-in means for the cluster's `affected_jobs` running
-/// jobs (`sign-in needed · 2 jobs not updating · Slurm mail still active`).
-/// Slurm mail is only named when a project configured it and a job is left
-/// to send it.
-fn sign_in_summary(affected_jobs: usize, mail_configured: bool) -> String {
+/// jobs, `mail_jobs` of which belong to a project that configured Slurm
+/// mail (`sign-in needed · 2 jobs not updating · Slurm mail configured for
+/// 1`). Mail is described as configured, never as delivered: the bar cannot
+/// see whether Slurm sends it.
+fn sign_in_summary(affected_jobs: usize, mail_jobs: usize) -> String {
     let jobs = match affected_jobs {
         0 => return "sign-in needed · no running jobs affected".to_string(),
         1 => "1 job".to_string(),
         count => format!("{count} jobs"),
     };
-    let mail = if mail_configured {
-        " · Slurm mail still active"
-    } else {
-        ""
+    let mail = match mail_jobs.min(affected_jobs) {
+        0 => String::new(),
+        all if all == affected_jobs => " · Slurm mail configured".to_string(),
+        some => format!(" · Slurm mail configured for {some}"),
     };
     format!("sign-in needed · {jobs} not updating{mail}")
+}
+
+/// Running jobs on `session` whose project configured Slurm mail (none
+/// when no project on the session did).
+fn mail_jobs_on(session: &ClusterSessionSnapshot, jobs: &[JobCardSnapshot]) -> usize {
+    if !session.notify_email_configured {
+        return 0;
+    }
+    jobs.iter()
+        .filter(|j| {
+            j.notify_email_configured
+                && !j.terminal
+                && j.remote.as_deref() == Some(session.login_host.as_str())
+                && match session.settings_profile.as_deref() {
+                    Some(sp) => j.profile.as_deref() == Some(sp),
+                    None => j.profile.as_deref().is_none_or(|p| p == session.profile),
+                }
+        })
+        .count()
 }
 
 /// Detects cluster sign-in changes between the previously persisted snapshot
@@ -1010,7 +1622,7 @@ pub fn detect_session_transitions(
             let (kind, summary) = match (before.freshness, session.freshness) {
                 (Freshness::Live, Freshness::AuthRequired) => (
                     SessionTransitionKind::SignInRequired,
-                    sign_in_summary(affected_jobs, session.notify_email_configured),
+                    sign_in_summary(affected_jobs, mail_jobs_on(session, jobs)),
                 ),
                 (Freshness::AuthRequired, Freshness::Live) => (
                     SessionTransitionKind::Reconnected,
@@ -1084,7 +1696,8 @@ pub fn retain_session_transitions(
 /// sent) with `earlier` ones of the previous snapshot that are younger than
 /// [`TRANSITION_RETENTION_SECONDS`], so an app that misses one snapshot still
 /// sees them. An alert is listed once: an earlier one with the id of a newer
-/// one is dropped. Returns newest first, at most [`MAX_TRANSITIONS`].
+/// one is dropped. Returns newest first (urgent first among alerts released
+/// together), at most [`MAX_TRANSITIONS`].
 ///
 /// Unlike a transition, a released alert is not withdrawn when the state it
 /// reported ends: it records what the sinks were told.
@@ -1103,8 +1716,9 @@ pub fn retain_banner_alerts(
             out.push(alert.clone());
         }
     }
-    // Stable, so alerts of one dispatch keep the order set above.
-    out.sort_by_key(|alert| std::cmp::Reverse(alert.released_at_unix));
+    // Stable, so alerts of one dispatch keep the order set above, except
+    // that its urgent ones lead and are the last to overflow.
+    out.sort_by_key(|alert| (std::cmp::Reverse(alert.released_at_unix), !alert.urgent));
     if out.len() > MAX_TRANSITIONS {
         let overflow = out.split_off(MAX_TRANSITIONS);
         let simultaneous: Vec<BannerAlert> = overflow
@@ -1154,20 +1768,53 @@ pub fn empty_offline_snapshot(now_unix: u64) -> BarSnapshot {
         transitions: Vec::new(),
         session_transitions: Vec::new(),
         banner_alerts: Vec::new(),
+        // Shown only while no poll has written a snapshot yet.
+        monitoring_state: Some(MonitoringState::FirstSync),
+        ..BarSnapshot::default()
     }
 }
 
-/// Applies the dead-poller staleness clamp (`now - generated_at > 2 * interval`).
+/// Applies the dead-poller staleness clamp (`now - generated_at > 2 * interval`):
+/// live data turns stale. A sign-in need and an offline fleet stay what they
+/// are, since an older snapshot cannot make them better.
 #[must_use]
 pub fn effective_freshness(snapshot: &BarSnapshot, now_unix: u64) -> Freshness {
-    if snapshot.fleet_freshness == Freshness::AuthRequired {
-        return Freshness::AuthRequired;
+    if matches!(
+        snapshot.fleet_freshness,
+        Freshness::AuthRequired | Freshness::Offline
+    ) {
+        return snapshot.fleet_freshness;
     }
     let max_age = snapshot.poll_interval_seconds.saturating_mul(2).max(10);
     if now_unix.saturating_sub(snapshot.generated_at_unix) > max_age {
         Freshness::Stale
     } else {
         snapshot.fleet_freshness
+    }
+}
+
+/// Effective freshness of one job card or cluster session (mirrors
+/// `BarSnapshot.effectiveItemFreshness` in `Models.swift`): an item recorded
+/// as `Live` becomes `Offline` on an offline fleet, else `Stale` once the
+/// snapshot is past its freshness window, while healthy clusters stay `Live`
+/// when another cluster needs a sign-in.
+#[must_use]
+pub fn effective_item_freshness(
+    snapshot: &BarSnapshot,
+    item: Freshness,
+    now_unix: u64,
+) -> Freshness {
+    if item != Freshness::Live {
+        return item;
+    }
+    if snapshot.fleet_freshness == Freshness::Offline {
+        return Freshness::Offline;
+    }
+    let max_age = snapshot.poll_interval_seconds.saturating_mul(2).max(10);
+    if now_unix.saturating_sub(snapshot.generated_at_unix) > max_age {
+        Freshness::Stale
+    } else {
+        Freshness::Live
     }
 }
 
@@ -1278,14 +1925,59 @@ impl StateLock {
 /// `0o600` permissions so watchers never see a partially written JSON file.
 pub fn write_snapshot_atomic(state_dir: &Path, snapshot: &BarSnapshot) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(snapshot).context("failed to serialize snapshot")?;
-    write_private_atomic(state_dir, "snapshot.json", &bytes)
+    write_private_atomic(state_dir, SNAPSHOT_FILE, &bytes)
 }
 
 pub fn read_snapshot(state_dir: &Path) -> Result<BarSnapshot> {
-    let target = state_dir.join("snapshot.json");
+    read_snapshot_file(state_dir, SNAPSHOT_FILE)
+}
+
+const SNAPSHOT_FILE: &str = "snapshot.json";
+
+/// Where `poll --demo` keeps the real snapshot while `snapshot.json` shows
+/// example data.
+const SNAPSHOT_BEFORE_DEMO_FILE: &str = "snapshot.before-demo.json";
+
+fn read_snapshot_file(state_dir: &Path, file_name: &str) -> Result<BarSnapshot> {
+    let target = state_dir.join(file_name);
     let raw = fs::read_to_string(&target)
         .with_context(|| format!("failed to read {}", target.display()))?;
     serde_json::from_str(&raw).with_context(|| format!("failed to parse {}", target.display()))
+}
+
+/// Writes the example `snapshot` of `poll --demo`. A real `snapshot.json` is
+/// set aside first (a demo already shown keeps the one set aside before it),
+/// so the next ordinary poll compares against real monitoring state: its
+/// alert baselines, carried jobs, and released alerts are untouched by the
+/// demo.
+pub fn write_demo_snapshot(state_dir: &Path, snapshot: &BarSnapshot) -> Result<()> {
+    if let Ok(current) = read_snapshot(state_dir)
+        && !current.demo
+    {
+        let bytes = serde_json::to_vec_pretty(&current).context("failed to serialize snapshot")?;
+        write_private_atomic(state_dir, SNAPSHOT_BEFORE_DEMO_FILE, &bytes)?;
+    }
+    write_snapshot_atomic(state_dir, snapshot)
+}
+
+/// The last snapshot an ordinary poll wrote: `snapshot.json`, or while it
+/// shows `poll --demo` data, the real snapshot the demo set aside (`None`
+/// when there was none).
+#[must_use]
+pub fn read_previous_real_snapshot(state_dir: &Path) -> Option<BarSnapshot> {
+    let current = read_snapshot(state_dir).ok()?;
+    if !current.demo {
+        return Some(current);
+    }
+    read_snapshot_file(state_dir, SNAPSHOT_BEFORE_DEMO_FILE)
+        .ok()
+        .filter(|set_aside| !set_aside.demo)
+}
+
+/// Removes the real snapshot `poll --demo` set aside, once an ordinary poll
+/// replaced the demo.
+pub fn discard_snapshot_set_aside_for_demo(state_dir: &Path) {
+    let _ = fs::remove_file(state_dir.join(SNAPSHOT_BEFORE_DEMO_FILE));
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1300,8 +1992,10 @@ pub struct SeenState {
     pub last_mux_activity_unix: BTreeMap<String, u64>,
     #[serde(default)]
     pub last_poll_unix: Option<u64>,
-    /// Project aliases polled successfully at least once. A project's first
-    /// successful poll is a baseline that never raises alert transitions.
+    /// Identity keys (see [`project_identity_key`]) of projects polled
+    /// successfully at least once; state written before identity keys holds
+    /// aliases. A project's first successful poll is a baseline that never
+    /// raises alert transitions.
     #[serde(default)]
     pub baselined_projects: BTreeSet<String>,
     /// Active snooze expiry timestamps keyed by cluster-qualified job key
@@ -1327,6 +2021,13 @@ impl SeenState {
     pub fn mark_job_seen(&mut self, profile: Option<&str>, remote: Option<&str>, job_id: &str) {
         self.seen_terminal_jobs
             .insert(job_card_key_for(profile, remote, job_id));
+    }
+
+    /// Drops the acknowledgment of a job, e.g. once it runs again: it was
+    /// for the attempt that ended, not for the next one.
+    pub fn forget_job_seen(&mut self, profile: Option<&str>, remote: Option<&str>, job_id: &str) {
+        self.seen_terminal_jobs
+            .remove(&job_card_key_for(profile, remote, job_id));
     }
 
     #[must_use]
@@ -1372,10 +2073,17 @@ impl SeenState {
 
 pub fn load_seen_state(state_dir: &Path) -> SeenState {
     let path = state_dir.join("brain-state.json");
-    fs::read_to_string(&path)
+    let mut state: SeenState = fs::read_to_string(&path)
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // A previous profile-only key could refer to any host. Do not silently
+    // transfer an acknowledgement or snooze to a different job.
+    state.seen_terminal_jobs.retain(|key| key.contains('|'));
+    state
+        .snoozed_jobs_until_unix
+        .retain(|key, _| key.contains('|'));
+    state
 }
 
 pub fn save_seen_state(state_dir: &Path, state: &SeenState) -> Result<()> {
@@ -1470,6 +2178,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         display_name: "vllm-qwen25-72b-tp4".to_string(),
         project_alias: "vllm-eval".to_string(),
         project_root: "/workspace/vllm-eval".to_string(),
+        rerun_file: None,
         profile: Some("haicore".to_string()),
         remote: haicore_remote.clone(),
         scheduler_state: "OUT_OF_MEMORY".to_string(),
@@ -1528,6 +2237,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
                 ),
             ],
             event_chain: Vec::new(),
+            ..Default::default()
         }),
         seen: false,
         snoozed_until_unix: None,
@@ -1564,12 +2274,14 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
                 true,
             ),
         ],
+        ..Default::default()
     };
     let running = JobCardSnapshot {
         job_id: "4242155".to_string(),
         display_name: "llama3-70b-finetune-2n".to_string(),
         project_alias: "finetune".to_string(),
         project_root: "/workspace/finetune".to_string(),
+        rerun_file: None,
         profile: Some("haicore".to_string()),
         remote: haicore_remote.clone(),
         scheduler_state: "RUNNING".to_string(),
@@ -1636,6 +2348,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
                 ),
             ],
             pattern_window_seconds: Some(900),
+            ..Default::default()
         }),
         services: vec![
             demo_service(
@@ -1677,12 +2390,14 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
                 2,
             ),
         ],
+        ..Default::default()
     };
     let degraded = JobCardSnapshot {
         job_id: "4242140".to_string(),
         display_name: "triton-resnet50-2node".to_string(),
         project_alias: "triton-bench".to_string(),
         project_root: "/workspace/triton-bench".to_string(),
+        rerun_file: None,
         profile: Some("haicore".to_string()),
         remote: haicore_remote,
         scheduler_state: "RUNNING".to_string(),
@@ -1735,6 +2450,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
             // the job's degraded reason already states.
             pattern_findings: Vec::new(),
             pattern_window_seconds: Some(900),
+            ..Default::default()
         }),
         services: vec![
             with_gpu_share(
@@ -1762,12 +2478,14 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
                 true,
             ),
         ],
+        ..Default::default()
     };
     let completed = JobCardSnapshot {
         job_id: "4242120".to_string(),
         display_name: "dataset-tokenize-shard".to_string(),
         project_alias: "data-prep".to_string(),
         project_root: "/workspace/data-prep".to_string(),
+        rerun_file: None,
         profile: Some("devcluster".to_string()),
         remote: Some("researcher@devcluster.local".to_string()),
         scheduler_state: "COMPLETED".to_string(),
@@ -1800,6 +2518,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
             Some(0),
             true,
         )],
+        ..Default::default()
     };
     // A service crashed while the job keeps running: action is needed, but
     // the job is not finished.
@@ -1808,6 +2527,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         display_name: "rag-serve-bge-qdrant".to_string(),
         project_alias: "rag-serve".to_string(),
         project_root: "/workspace/rag-serve".to_string(),
+        rerun_file: None,
         attention: VisualAttention::ActionRequired,
         headline: "service 'embedder' failed".to_string(),
         reasons: vec!["service 'embedder' failed".to_string()],
@@ -1833,6 +2553,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
                 false,
             )],
             event_chain: Vec::new(),
+            ..Default::default()
         }),
         telemetry: Some(TelemetryBrief {
             gpu_util_pct: Some(31.0),
@@ -1894,6 +2615,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         display_name: "esm2-650m-embed-uniref50".to_string(),
         project_alias: "protein-embed".to_string(),
         project_root: "/workspace/protein-embed".to_string(),
+        rerun_file: None,
         attention: VisualAttention::ActionRequired,
         headline: "walltime 93% elapsed (17m remaining)".to_string(),
         reasons: vec!["walltime 93% elapsed (17m remaining)".to_string()],
@@ -1957,6 +2679,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         display_name: "bwa-mem2-align-batch07".to_string(),
         project_alias: "genomics-align".to_string(),
         project_root: "/workspace/genomics-align".to_string(),
+        rerun_file: None,
         profile: Some("devcluster".to_string()),
         remote: Some("researcher@devcluster.local".to_string()),
         headline: "all 2 services healthy".to_string(),
@@ -2018,6 +2741,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         display_name: "mistral-7b-lora-sweep-r16".to_string(),
         project_alias: "lora-sweep".to_string(),
         project_root: "/workspace/lora-sweep".to_string(),
+        rerun_file: None,
         profile: Some("horeka".to_string()),
         remote: horeka_remote.clone(),
         freshness: Freshness::AuthRequired,
@@ -2092,6 +2816,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         display_name: "whisper-large-v3-batch".to_string(),
         project_alias: "asr-batch".to_string(),
         project_root: "/workspace/asr-batch".to_string(),
+        rerun_file: None,
         profile: Some("horeka".to_string()),
         remote: horeka_remote,
         attention: VisualAttention::Progressing,
@@ -2204,7 +2929,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
             urgent: true,
         },
     ];
-    let jobs = vec![
+    let mut jobs = vec![
         failed,
         running,
         degraded,
@@ -2215,6 +2940,22 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         carried_healthy,
         carried_starting,
     ];
+    for job in &mut jobs {
+        // Mail is configured on the haicore and horeka projects, as their
+        // session rows below say.
+        job.notify_email_configured = job.profile.as_deref() != Some("devcluster");
+        if let Some(post_mortem) = job.post_mortem.as_mut() {
+            post_mortem.fix_command = post_mortem.fix.as_deref().and_then(|fix| {
+                crate::launcher::resolved_fix_command(
+                    fix,
+                    &job.project_root,
+                    job.profile.as_deref(),
+                    job.remote.as_deref(),
+                )
+            });
+        }
+        job.actions = job_actions(job);
+    }
     let sessions = vec![
         ClusterSessionSnapshot {
             profile: "haicore".to_string(),
@@ -2225,6 +2966,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
             deadline_basis: Some("keepalive_cap".to_string()),
             notify_email_configured: true,
             note: None,
+            ..Default::default()
         },
         ClusterSessionSnapshot {
             profile: "devcluster".to_string(),
@@ -2235,6 +2977,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
             deadline_basis: Some("while_jobs_active".to_string()),
             notify_email_configured: false,
             note: None,
+            ..Default::default()
         },
         ClusterSessionSnapshot {
             profile: "horeka".to_string(),
@@ -2245,6 +2988,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
             deadline_basis: None,
             notify_email_configured: true,
             note: Some("SSH ControlMaster absent; 0 packets sent".to_string()),
+            ..Default::default()
         },
     ];
     // Detected by the first poll after the last one that reached the cluster.
@@ -2252,11 +2996,35 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         profile: "horeka".to_string(),
         login_host: "researcher@horeka.example".to_string(),
         kind: SessionTransitionKind::SignInRequired,
-        summary: "sign-in needed · 2 jobs not updating · Slurm mail still active".to_string(),
+        summary: "sign-in needed · 2 jobs not updating · Slurm mail configured".to_string(),
         at_unix: last_seen_on_horeka + 30,
         affected_jobs: 2,
     }];
     let (worst_attention, fleet_freshness, counts) = reduce_fleet(&jobs, &sessions);
+    // One project per job; the horeka ones wait for a sign-in.
+    let projects: Vec<ProjectStatusSnapshot> = jobs
+        .iter()
+        .map(|job| {
+            let signed_out = job.freshness == Freshness::AuthRequired;
+            ProjectStatusSnapshot {
+                alias: job.project_alias.clone(),
+                project_root: job.project_root.clone(),
+                compose_file: job.project_compose_file.clone(),
+                profile: job.profile.clone(),
+                remote: job.remote.clone(),
+                state: if signed_out {
+                    ProjectPollState::AuthRequired
+                } else {
+                    ProjectPollState::Live
+                },
+                last_success_unix: job.observed_at_unix,
+                automatic_polling: true,
+                duplicate_alias: false,
+                note: signed_out.then(|| "SSH ControlMaster absent; 0 packets sent".to_string()),
+            }
+        })
+        .collect();
+    let monitoring_state = reduce_monitoring_state(&projects, &jobs);
     BarSnapshot {
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         generated_at_unix: now_unix,
@@ -2273,6 +3041,11 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         session_transitions,
         // Demo jobs are fabricated, so no alert about them is ever released.
         banner_alerts: Vec::new(),
+        monitoring_state: Some(monitoring_state),
+        projects,
+        last_success_unix: Some(now_unix),
+        demo: true,
+        telemetry_stale_after_seconds: Some(TELEMETRY_STALE_AFTER_SECONDS),
     }
 }
 
@@ -2314,6 +3087,8 @@ mod tests {
         snap.fleet_freshness = Freshness::Live;
         assert_eq!(effective_freshness(&snap, 1_020), Freshness::Live);
         assert_eq!(effective_freshness(&snap, 1_100), Freshness::Stale);
+        snap.fleet_freshness = Freshness::Offline;
+        assert_eq!(effective_freshness(&snap, 1_100), Freshness::Offline);
     }
 
     #[test]
@@ -2665,7 +3440,7 @@ mod tests {
         let baselined: BTreeSet<String> = with_findings
             .jobs
             .iter()
-            .map(|job| job.project_alias.clone())
+            .map(JobCardSnapshot::project_key)
             .collect();
         for (previous, next) in [(&without, &with_findings), (&with_findings, &without)] {
             assert!(detect_transitions(Some(previous), &next.jobs, &baselined, 1_030).is_empty());
@@ -2840,6 +3615,11 @@ mod tests {
         job
     }
 
+    /// The baseline of the project every [`card`] belongs to.
+    fn proj_baseline() -> BTreeSet<String> {
+        BTreeSet::from([card("0", VisualAttention::Healthy, false).project_key()])
+    }
+
     fn snapshot_with(jobs: Vec<JobCardSnapshot>, transitions: Vec<AlertTransition>) -> BarSnapshot {
         let mut snap = demo_snapshot(1_000);
         snap.jobs = jobs;
@@ -2882,7 +3662,7 @@ mod tests {
             // Live action (e.g. walltime imminent) is urgent but not "failed".
             card("7", ActionRequired, false),
         ];
-        let baselined = BTreeSet::from(["proj".to_string()]);
+        let baselined = proj_baseline();
         let found = detect_transitions(Some(&prev), &next, &baselined, 2_000);
         assert_eq!(
             kinds(&found),
@@ -2901,7 +3681,7 @@ mod tests {
     #[test]
     fn recovery_alerts_for_live_jobs_only_and_a_later_degradation_alerts_again() {
         use VisualAttention::{ActionRequired, Completed, Degraded, Healthy, Progressing};
-        let baselined = BTreeSet::from(["proj".to_string()]);
+        let baselined = proj_baseline();
         let prev = snapshot_with(
             vec![
                 card("1", Degraded, false),
@@ -2949,7 +3729,7 @@ mod tests {
             job_id: job_id.to_string(),
             display_name: job_id.to_string(),
             profile: Some("haicore".to_string()),
-            remote: None,
+            remote: Some("researcher@haicore.example".to_string()),
             kind: TransitionKind::Recovered,
             summary: String::new(),
             at_unix: 1_000,
@@ -2978,6 +3758,7 @@ mod tests {
             deadline_basis: None,
             notify_email_configured: email,
             note: None,
+            ..Default::default()
         }
     }
 
@@ -3019,9 +3800,27 @@ mod tests {
         assert_eq!(alert.kind, SessionTransitionKind::SignInRequired);
         assert_eq!(
             alert.summary,
-            "sign-in needed · 2 jobs not updating · Slurm mail still active"
+            "sign-in needed · 2 jobs not updating · Slurm mail configured"
         );
         assert_eq!((alert.affected_jobs, alert.at_unix), (2, 2_000));
+        // Mail configured by a sibling project does not cover a job whose
+        // own project has none.
+        let mut mixed_mail = jobs.clone();
+        let running_on_haicore = mixed_mail
+            .iter_mut()
+            .find(|j| !j.terminal && j.profile.as_deref() == Some("haicore"))
+            .unwrap();
+        running_on_haicore.notify_email_configured = false;
+        let partly = detect_session_transitions(
+            Some(&with_sessions(live.clone(), Vec::new())),
+            &auth,
+            &mixed_mail,
+            2_000,
+        );
+        assert_eq!(
+            partly[0].summary,
+            "sign-in needed · 2 jobs not updating · Slurm mail configured for 1"
+        );
         assert_eq!(
             (alert.profile.as_str(), alert.login_host.as_str()),
             ("haicore", "researcher@haicore.example")
@@ -3101,7 +3900,7 @@ mod tests {
     #[test]
     fn first_poll_and_unbaselined_projects_never_alert() {
         let next = vec![card("1", VisualAttention::ActionRequired, true)];
-        let baselined = BTreeSet::from(["proj".to_string()]);
+        let baselined = proj_baseline();
         assert!(detect_transitions(None, &next, &baselined, 2_000).is_empty());
         let prev = snapshot_with(Vec::new(), Vec::new());
         assert!(detect_transitions(Some(&prev), &next, &BTreeSet::new(), 2_000).is_empty());
@@ -3114,7 +3913,7 @@ mod tests {
             job_id: job_id.to_string(),
             display_name: job_id.to_string(),
             profile: Some("haicore".to_string()),
-            remote: None,
+            remote: Some("researcher@haicore.example".to_string()),
             kind,
             summary: String::new(),
             at_unix: 1_000,
@@ -3171,6 +3970,7 @@ mod tests {
             job_card_key: Some(job_card_key(Some("haicore"), id)),
             session_key: None,
             released_at_unix,
+            ..Default::default()
         }
     }
 
@@ -3220,8 +4020,8 @@ mod tests {
         assert_eq!(capped[MAX_TRANSITIONS - 1].id, "n3");
         assert_eq!(capped[MAX_TRANSITIONS - 1].body, "job n3 (+3 more)");
 
-        // An urgent alert caught in simultaneous overflow is promoted over a
-        // routine alert in the last slot so urgent news is never buried.
+        // An urgent alert released with routine ones leads them, so it is
+        // never the one that overflows (urgent news is never buried).
         let mut mixed: Vec<BannerAlert> = (0..MAX_TRANSITIONS + 2)
             .map(|n| BannerAlert {
                 urgent: n == 0,
@@ -3231,10 +4031,11 @@ mod tests {
         mixed[0].kind = "job.failed".to_string();
         let kept = retain_banner_alerts(&mixed, &[], 3_000);
         assert_eq!(kept.len(), MAX_TRANSITIONS);
+        assert_eq!(kept[0].id, "m0");
+        assert!(kept[0].urgent);
         let tail = kept.last().unwrap();
-        assert_eq!(tail.id, "m0");
-        assert!(tail.urgent);
-        assert_eq!(tail.body, "job m0 (+2 more)");
+        assert_eq!(tail.id, "m3");
+        assert_eq!(tail.body, "job m3 (+2 more)");
     }
 
     #[test]
@@ -3271,6 +4072,7 @@ mod tests {
                 job_card_key: None,
                 session_key: Some(session_key("horeka", "researcher@horeka.example")),
                 released_at_unix: 1_765_100_000,
+                ..Default::default()
             },
             released("4242137", 1_765_099_990),
         ];
@@ -3297,7 +4099,7 @@ mod tests {
                     "title": "4242137 failed",
                     "body": "job 4242137",
                     "urgent": true,
-                    "job_card_key": "haicore/4242137",
+                    "job_card_key": "haicore|/4242137",
                     "released_at_unix": 1_765_099_990_u64
                 }
             ])
@@ -3317,11 +4119,15 @@ mod tests {
         // The Swift self-test (`macos/Sources/HpcComposeBarSelfTest`) checks
         // `JobCardSnapshot.id` and `ClusterSessionSnapshot.id` against the
         // same literals for the same profiles, job ids, and login host.
-        assert_eq!(job_card_key(Some("haicore"), "4242137"), "haicore/4242137");
-        assert_eq!(job_card_key(None, "79"), "local/79");
+        assert_eq!(job_card_key(Some("haicore"), "4242137"), "haicore|/4242137");
+        assert_eq!(job_card_key(None, "79"), "|/79");
         assert_eq!(
             job_card_key(Some("haicore"), "4242137_3"),
-            "haicore/4242137_3"
+            "haicore|/4242137_3"
+        );
+        assert_eq!(
+            job_card_key_for(Some("haicore"), Some("login2.haicore.example"), "79"),
+            "haicore|login2.haicore.example/79"
         );
         assert_eq!(
             session_key("haicore", "login2.haicore.example"),
@@ -3340,6 +4146,7 @@ mod tests {
             deadline_basis: None,
             notify_email_configured: false,
             note: None,
+            ..Default::default()
         };
         // A job observed live, of project `train`.
         let job = |profile: Option<&str>, remote: Option<&str>, terminal: bool| {
@@ -3437,19 +4244,19 @@ mod tests {
         b_prev.profile = None;
         b_prev.remote = Some("u@cluster-b".to_string());
 
-        assert_eq!(a_prev.card_key(), "u@cluster-a/100");
-        assert_eq!(b_prev.card_key(), "u@cluster-b/100");
+        assert_eq!(a_prev.card_key(), "|u@cluster-a/100");
+        assert_eq!(b_prev.card_key(), "|u@cluster-b/100");
         assert_ne!(a_prev.card_key(), b_prev.card_key());
 
         let prev = snapshot_with(vec![a_prev.clone(), b_prev.clone()], Vec::new());
         let mut a_next = a_prev;
         a_next.attention = VisualAttention::ActionRequired;
         a_next.terminal = true;
-        let baselined = BTreeSet::from(["proj".to_string()]);
+        let baselined = BTreeSet::from([a_next.project_key(), b_prev.project_key()]);
         let found = detect_transitions(Some(&prev), &[a_next, b_prev], &baselined, 2_000);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].remote.as_deref(), Some("u@cluster-a"));
-        assert_eq!(found[0].card_key(), "u@cluster-a/100");
+        assert_eq!(found[0].card_key(), "|u@cluster-a/100");
 
         let mut seen = SeenState::default();
         seen.mark_job_seen(None, Some("u@cluster-a"), "100");
@@ -3472,6 +4279,196 @@ mod tests {
         );
         seen.prune_expired_snoozes(5_000);
         assert!(seen.snoozed_jobs_until_unix.is_empty());
+    }
+
+    fn lifecycle_card(job_id: &str, state: &str, terminal: bool) -> JobCardSnapshot {
+        JobCardSnapshot {
+            job_id: job_id.to_string(),
+            scheduler_state: state.to_string(),
+            terminal,
+            freshness: Freshness::Live,
+            attention: if terminal {
+                VisualAttention::Completed
+            } else {
+                VisualAttention::Healthy
+            },
+            ..JobCardSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn truncated_cancelled_state_ends_like_a_cancel_and_not_like_a_failure() {
+        // `sacct` truncates `CANCELLED by 1234` to `CANCELLED+`; the macOS app
+        // reads both as a cancel, so the poller must too.
+        for state in ["CANCELLED", "CANCELLED by 1234", "CANCELLED+"] {
+            assert!(
+                !lifecycle_card("501", state, true).ended_in_failure(),
+                "{state} is a cancel"
+            );
+        }
+        for state in ["FAILED", "OUT_OF_MEMORY", "TIMEOUT+", "NODE_FAIL"] {
+            assert!(
+                lifecycle_card("501", state, true).ended_in_failure(),
+                "{state} is a failure"
+            );
+        }
+        assert!(is_queued_scheduler_state("PENDING (Resources)"));
+        assert!(is_queued_scheduler_state("PENDING+"));
+        assert!(!is_queued_scheduler_state("RUNNING"));
+    }
+
+    #[test]
+    fn actions_follow_lifecycle_backend_freshness_and_target() {
+        let actions = |job: &JobCardSnapshot| job_actions(job);
+        let running = lifecycle_card("501", "RUNNING", false);
+        assert_eq!(
+            actions(&running),
+            [
+                "watch",
+                "logs",
+                "status",
+                "shell",
+                "restart",
+                "cancel-graceful"
+            ]
+        );
+        // The local backend has no `srun` to open a shell with.
+        let local = lifecycle_card("local-1765100000-4242", "RUNNING", false);
+        assert_eq!(
+            actions(&local),
+            ["watch", "logs", "status", "restart", "cancel-graceful"]
+        );
+        // Nothing that acts on the live job without a current observation or
+        // with an ambiguous target.
+        let stale = JobCardSnapshot {
+            freshness: Freshness::Stale,
+            ..running.clone()
+        };
+        assert_eq!(actions(&stale), ["watch", "logs", "status"]);
+        let ambiguous = JobCardSnapshot {
+            target_ambiguous: true,
+            ..running.clone()
+        };
+        assert_eq!(actions(&ambiguous), ["watch", "logs", "status"]);
+        // A queued job is withdrawn, not stopped gracefully.
+        let queued = lifecycle_card("502", "PENDING", false);
+        assert_eq!(actions(&queued), ["watch", "status", "cancel-queued"]);
+        let signed_out = JobCardSnapshot {
+            freshness: Freshness::AuthRequired,
+            ..queued
+        };
+        assert_eq!(actions(&signed_out), ["watch", "status"]);
+        // A failure leads with Debug, also once acknowledged.
+        let failed = JobCardSnapshot {
+            attention: VisualAttention::ActionRequired,
+            rerun_file: Some("train.yaml".to_string()),
+            ..lifecycle_card("503", "OUT_OF_MEMORY", true)
+        };
+        assert_eq!(actions(&failed), ["debug", "logs", "status", "rerun"]);
+        let acknowledged = JobCardSnapshot {
+            attention: VisualAttention::None,
+            freshness: Freshness::Stale,
+            ..failed.clone()
+        };
+        assert_eq!(actions(&acknowledged), ["debug", "logs", "status", "rerun"]);
+        let completed = JobCardSnapshot {
+            rerun_file: Some("train.yaml".to_string()),
+            target_ambiguous: true,
+            ..lifecycle_card("504", "COMPLETED", true)
+        };
+        assert_eq!(actions(&completed), ["status", "logs"]);
+    }
+
+    #[test]
+    fn each_collector_reading_ages_on_its_own_sample_time() {
+        let telemetry = TelemetryBrief {
+            gpu_util_pct: Some(90.0),
+            cpu_util_pct: Some(40.0),
+            history_end_unix: Some(1_000),
+            gpu_sampled_at_unix: Some(600),
+            cpu_sampled_at_unix: Some(1_000),
+            ..TelemetryBrief::default()
+        };
+        assert!(telemetry.is_reading_stale(Collector::Gpu, 1_000));
+        assert!(!telemetry.is_reading_stale(Collector::Cpu, 1_000));
+        // A slow sampler allows five of its slots.
+        let slow = TelemetryBrief {
+            history_interval_seconds: Some(120),
+            ..telemetry.clone()
+        };
+        assert_eq!(slow.stale_after_seconds(), 600);
+        assert!(!slow.is_reading_stale(Collector::Gpu, 1_000));
+        // An older `hpc-compose` without sample times: the history end bounds
+        // both readings.
+        let older = TelemetryBrief {
+            gpu_sampled_at_unix: None,
+            cpu_sampled_at_unix: None,
+            ..telemetry
+        };
+        assert_eq!(older.sampled_at_unix(Collector::Gpu), Some(1_000));
+        assert!(!older.is_reading_stale(Collector::Gpu, 1_300));
+        assert!(older.is_reading_stale(Collector::Gpu, 1_301));
+        // No reading, nothing to call stale.
+        let gpu_only = TelemetryBrief {
+            cpu_util_pct: None,
+            ..older
+        };
+        assert!(!gpu_only.is_reading_stale(Collector::Cpu, 10_000));
+    }
+
+    #[test]
+    fn a_burst_of_completions_never_pushes_a_failure_out_of_the_retained_alerts() {
+        let transition =
+            |job_id: &str, kind: TransitionKind, urgent: bool, at_unix: u64| AlertTransition {
+                job_id: job_id.to_string(),
+                display_name: "sweep".to_string(),
+                profile: Some("gpu".to_string()),
+                remote: None,
+                kind,
+                summary: String::new(),
+                at_unix,
+                urgent,
+            };
+        // The failure is the oldest of ten.
+        let mut new = vec![transition("501_9", TransitionKind::Failed, true, 990)];
+        new.extend(
+            (0..9)
+                .map(|n| transition(&format!("501_{n}"), TransitionKind::Completed, false, 1_000)),
+        );
+        let kept = retain_transitions(&new, None, &[], 1_000);
+        assert_eq!(kept.len(), MAX_TRANSITIONS);
+        assert!(
+            kept.iter().any(|t| t.job_id == "501_9" && t.urgent),
+            "{kept:?}"
+        );
+        // Newest first: the failure, older, comes last.
+        assert_eq!(kept.last().unwrap().job_id, "501_9");
+    }
+
+    #[test]
+    fn array_tasks_tell_how_their_siblings_ended_failures_first() {
+        let mut jobs: Vec<JobCardSnapshot> = (0..9)
+            .map(|n| lifecycle_card(&format!("501_{n}"), "COMPLETED", true))
+            .collect();
+        jobs.push(JobCardSnapshot {
+            attention: VisualAttention::ActionRequired,
+            ..lifecycle_card("501_9", "OUT_OF_MEMORY", true)
+        });
+        jobs.push(lifecycle_card("777", "RUNNING", false));
+        // Array 501 on another cluster is another array.
+        jobs.push(JobCardSnapshot {
+            remote: Some("u@other.example".to_string()),
+            ..lifecycle_card("501_0", "RUNNING", false)
+        });
+        summarize_arrays(&mut jobs);
+        for task in &jobs[..10] {
+            assert_eq!(
+                task.array_summary.as_deref(),
+                Some("array 501 · 10 tasks: 1 failed, 9 completed")
+            );
+        }
+        assert_eq!(jobs[10].array_summary, None);
+        assert_eq!(jobs[11].array_summary, None, "one task is no summary");
     }
 
     #[test]
@@ -3505,5 +4502,60 @@ mod tests {
             assert_eq!(snap_mode, 0o600);
             assert_eq!(brain_mode, 0o600);
         }
+    }
+
+    #[test]
+    fn freshness_worst_has_strict_distinct_ranks_and_is_commutative() {
+        let ordered = [
+            Freshness::Live,
+            Freshness::Stale,
+            Freshness::Offline,
+            Freshness::AuthRequired,
+        ];
+        for pair in ordered.windows(2) {
+            assert!(
+                pair[0].worst_rank() < pair[1].worst_rank(),
+                "{:?} should rank below {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert_eq!(
+            Freshness::Stale.worst(Freshness::Offline),
+            Freshness::Offline
+        );
+        assert_eq!(
+            Freshness::Offline.worst(Freshness::Stale),
+            Freshness::Offline
+        );
+        for &a in &ordered {
+            for &b in &ordered {
+                assert_eq!(a.worst(b), b.worst(a), "worst({a:?}, {b:?})");
+            }
+        }
+    }
+
+    #[test]
+    fn effective_item_freshness_propagates_offline_and_dead_poller_without_clobbering_live_peer() {
+        let mut snap = demo_snapshot(1_000);
+        snap.poll_interval_seconds = 30;
+        snap.fleet_freshness = Freshness::AuthRequired;
+        assert_eq!(
+            effective_item_freshness(&snap, Freshness::Live, 1_010),
+            Freshness::Live
+        );
+        assert_eq!(
+            effective_item_freshness(&snap, Freshness::Live, 1_100),
+            Freshness::Stale
+        );
+        assert_eq!(
+            effective_item_freshness(&snap, Freshness::AuthRequired, 1_100),
+            Freshness::AuthRequired
+        );
+        snap.fleet_freshness = Freshness::Offline;
+        assert_eq!(
+            effective_item_freshness(&snap, Freshness::Live, 1_010),
+            Freshness::Offline
+        );
     }
 }

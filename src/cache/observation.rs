@@ -2,8 +2,10 @@
 
 use std::path::Path;
 
+use super::manifest::{CacheEntryKind, image_artifact_is_committed};
 use crate::planner::ImageSource;
-use crate::runtime_plan::RuntimeService;
+use crate::runtime_plan::{RuntimeService, base_image_cache_key, prepared_image_cache_key};
+use crate::spec::RuntimeBackend;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ArtifactPresence {
@@ -50,61 +52,90 @@ impl ReuseExpectation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RebuildReason {
     PrepareMountsPresent,
-    RuntimeArtifactMissing,
+    RuntimeArtifactUncommitted,
 }
 
 impl RebuildReason {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::PrepareMountsPresent => "prepare.mounts are present",
-            Self::RuntimeArtifactMissing => "runtime cache artifact is missing",
+            Self::RuntimeArtifactUncommitted => "runtime cache artifact is missing or uncommitted",
         }
     }
 }
 
 pub(crate) fn artifact_presence(path: &Path) -> ArtifactPresence {
-    if path.exists() {
+    if path.is_file() {
         ArtifactPresence::Present
     } else {
         ArtifactPresence::Missing
     }
 }
 
-pub(crate) fn reuse_expectation(service: &RuntimeService) -> ReuseExpectation {
-    if let Some(prepare) = &service.prepare {
-        if prepare.force_rebuild {
-            ReuseExpectation::RebuildOnPrepare
-        } else {
-            match artifact_presence(&service.runtime_image) {
-                ArtifactPresence::Present => ReuseExpectation::CacheHit,
-                ArtifactPresence::Missing => ReuseExpectation::CacheMiss,
-            }
-        }
+pub(crate) fn base_image_presence(path: &Path, service: &RuntimeService) -> ArtifactPresence {
+    if image_artifact_is_committed(path, CacheEntryKind::Base, &base_image_cache_key(service)) {
+        ArtifactPresence::Present
     } else {
-        match &service.source {
-            ImageSource::LocalSqsh(path) | ImageSource::LocalSif(path) => {
-                match artifact_presence(path) {
-                    ArtifactPresence::Present => ReuseExpectation::LocalImagePresent,
-                    ArtifactPresence::Missing => ReuseExpectation::LocalImageMissing,
-                }
-            }
-            ImageSource::Remote(_) => match artifact_presence(&service.runtime_image) {
-                ArtifactPresence::Present => ReuseExpectation::CacheHit,
-                ArtifactPresence::Missing => ReuseExpectation::CacheMiss,
-            },
-            ImageSource::Host => ReuseExpectation::HostRuntime,
-        }
+        ArtifactPresence::Missing
     }
 }
 
-pub(crate) fn rebuild_reason(service: &RuntimeService) -> Option<RebuildReason> {
-    let prepare = service.prepare.as_ref()?;
-    if prepare.force_rebuild {
-        Some(RebuildReason::PrepareMountsPresent)
-    } else if artifact_presence(&service.runtime_image) == ArtifactPresence::Missing {
-        Some(RebuildReason::RuntimeArtifactMissing)
-    } else {
-        None
+/// Whether the image needed for launch is ready. Direct local inputs have no
+/// cache sidecar. A prepared image only needs its own commit marker to run.
+pub(crate) fn runtime_image_ready(service: &RuntimeService, backend: RuntimeBackend) -> bool {
+    if let Some(prepare) = &service.prepare {
+        // Avoid re-reading a large local image for an obvious cache miss.
+        if !service.runtime_image.is_file() {
+            return false;
+        }
+        return image_artifact_is_committed(
+            &service.runtime_image,
+            CacheEntryKind::Prepared,
+            &prepared_image_cache_key(service, prepare, backend),
+        );
+    }
+    match &service.source {
+        ImageSource::LocalSqsh(path) | ImageSource::LocalSif(path) => path.is_file(),
+        ImageSource::Remote(_) => base_image_presence(&service.runtime_image, service).is_present(),
+        ImageSource::Host => true,
+    }
+}
+
+pub(crate) fn reuse_expectation(
+    service: &RuntimeService,
+    backend: RuntimeBackend,
+) -> ReuseExpectation {
+    if service
+        .prepare
+        .as_ref()
+        .is_some_and(|prepare| prepare.force_rebuild)
+    {
+        return ReuseExpectation::RebuildOnPrepare;
+    }
+    let ready = runtime_image_ready(service, backend);
+    match (&service.source, &service.prepare) {
+        (ImageSource::Host, _) => ReuseExpectation::HostRuntime,
+        (ImageSource::LocalSqsh(_) | ImageSource::LocalSif(_), None) => {
+            if ready {
+                ReuseExpectation::LocalImagePresent
+            } else {
+                ReuseExpectation::LocalImageMissing
+            }
+        }
+        _ if ready => ReuseExpectation::CacheHit,
+        _ => ReuseExpectation::CacheMiss,
+    }
+}
+
+pub(crate) fn rebuild_reason(
+    service: &RuntimeService,
+    expectation: ReuseExpectation,
+) -> Option<RebuildReason> {
+    service.prepare.as_ref()?;
+    match expectation {
+        ReuseExpectation::RebuildOnPrepare => Some(RebuildReason::PrepareMountsPresent),
+        ReuseExpectation::CacheMiss => Some(RebuildReason::RuntimeArtifactUncommitted),
+        _ => None,
     }
 }
 
@@ -114,6 +145,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::cache::manifest::{upsert_base_manifest, upsert_prepared_manifest};
     use crate::planner::{ExecutionSpec, PreparedImageSpec, ServicePlacement};
     use crate::spec::{ServiceFailurePolicy, ServiceSlurmConfig};
 
@@ -140,6 +172,18 @@ mod tests {
         }
     }
 
+    fn commit_prepared(service: &RuntimeService) {
+        let prepare = service.prepare.as_ref().expect("prepare");
+        upsert_prepared_manifest(
+            &service.runtime_image,
+            &service.name,
+            &service.source,
+            &prepared_image_cache_key(service, prepare, RuntimeBackend::Pyxis),
+            prepare,
+        )
+        .expect("prepared manifest");
+    }
+
     fn prepare(force_rebuild: bool) -> PreparedImageSpec {
         PreparedImageSpec {
             commands: vec!["true".into()],
@@ -155,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn artifact_presence_uses_path_exists_and_exact_labels() {
+    fn artifact_presence_requires_a_file_and_preserves_labels() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let path = tmpdir.path().join("artifact.sqsh");
 
@@ -184,7 +228,7 @@ mod tests {
             Some(prepare(true)),
         );
         assert_eq!(
-            reuse_expectation(&forced),
+            reuse_expectation(&forced, RuntimeBackend::Pyxis),
             ReuseExpectation::RebuildOnPrepare
         );
 
@@ -193,7 +237,15 @@ mod tests {
             present.clone(),
             Some(prepare(false)),
         );
-        assert_eq!(reuse_expectation(&prepared), ReuseExpectation::CacheHit);
+        assert_eq!(
+            reuse_expectation(&prepared, RuntimeBackend::Pyxis),
+            ReuseExpectation::CacheMiss
+        );
+        commit_prepared(&prepared);
+        assert_eq!(
+            reuse_expectation(&prepared, RuntimeBackend::Pyxis),
+            ReuseExpectation::CacheHit
+        );
 
         let local_present = runtime_service(
             ImageSource::LocalSqsh(present.clone()),
@@ -201,7 +253,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            reuse_expectation(&local_present),
+            reuse_expectation(&local_present, RuntimeBackend::Pyxis),
             ReuseExpectation::LocalImagePresent
         );
 
@@ -211,7 +263,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            reuse_expectation(&local_missing),
+            reuse_expectation(&local_missing, RuntimeBackend::Pyxis),
             ReuseExpectation::LocalImageMissing
         );
 
@@ -220,10 +272,27 @@ mod tests {
             present.clone(),
             None,
         );
-        assert_eq!(reuse_expectation(&remote), ReuseExpectation::CacheHit);
+        assert_eq!(
+            reuse_expectation(&remote, RuntimeBackend::Pyxis),
+            ReuseExpectation::CacheMiss
+        );
+        upsert_base_manifest(
+            &remote.runtime_image,
+            &remote.name,
+            &remote.source,
+            &base_image_cache_key(&remote),
+        )
+        .expect("base manifest");
+        assert_eq!(
+            reuse_expectation(&remote, RuntimeBackend::Pyxis),
+            ReuseExpectation::CacheHit
+        );
 
         let host = runtime_service(ImageSource::Host, present, None);
-        assert_eq!(reuse_expectation(&host), ReuseExpectation::HostRuntime);
+        assert_eq!(
+            reuse_expectation(&host, RuntimeBackend::Pyxis),
+            ReuseExpectation::HostRuntime
+        );
     }
 
     #[test]
@@ -234,7 +303,13 @@ mod tests {
         fs::write(&present, "artifact").expect("artifact");
 
         let unprepared = runtime_service(ImageSource::Host, missing.clone(), None);
-        assert_eq!(rebuild_reason(&unprepared), None);
+        assert_eq!(
+            rebuild_reason(
+                &unprepared,
+                reuse_expectation(&unprepared, RuntimeBackend::Pyxis)
+            ),
+            None
+        );
 
         let forced = runtime_service(
             ImageSource::Remote("docker://example/image:tag".into()),
@@ -242,7 +317,7 @@ mod tests {
             Some(prepare(true)),
         );
         assert_eq!(
-            rebuild_reason(&forced),
+            rebuild_reason(&forced, reuse_expectation(&forced, RuntimeBackend::Pyxis)),
             Some(RebuildReason::PrepareMountsPresent)
         );
 
@@ -252,8 +327,11 @@ mod tests {
             Some(prepare(false)),
         );
         assert_eq!(
-            rebuild_reason(&missing_runtime),
-            Some(RebuildReason::RuntimeArtifactMissing)
+            rebuild_reason(
+                &missing_runtime,
+                reuse_expectation(&missing_runtime, RuntimeBackend::Pyxis)
+            ),
+            Some(RebuildReason::RuntimeArtifactUncommitted)
         );
 
         let cached = runtime_service(
@@ -261,6 +339,10 @@ mod tests {
             present,
             Some(prepare(false)),
         );
-        assert_eq!(rebuild_reason(&cached), None);
+        commit_prepared(&cached);
+        assert_eq!(
+            rebuild_reason(&cached, reuse_expectation(&cached, RuntimeBackend::Pyxis)),
+            None
+        );
     }
 }

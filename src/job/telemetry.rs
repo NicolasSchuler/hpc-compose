@@ -1,16 +1,18 @@
 //! Shared telemetry coverage and step-metrics models.
 
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::spec::{ComposeSpec, EffectiveComposeConfig};
+use crate::spec::EffectiveComposeConfig;
 use crate::tracked_paths;
 
 use super::model::SubmissionRecord;
 use super::record::{
-    is_regular_file_within_boundary, latest_or_attempt_child_bounded, runtime_job_root_for_record,
+    is_regular_file_within_boundary, latest_or_attempt_child_bounded, load_recorded_spec,
+    runtime_job_root_for_record,
 };
 
 /// One Slurm step metrics row as presented by `hpc-compose stats`.
@@ -354,25 +356,85 @@ pub(crate) fn load_coverage_events_with_skips_bounded(
         record,
         archive_boundary,
     ));
-    if !is_regular_file_within_boundary(&path, archive_boundary) {
+    read_telemetry_jsonl(&path, archive_boundary)
+}
+
+/// Read recorded telemetry one row at a time. A malformed JSON or UTF-8 line
+/// contributes one skip and does not invalidate observations on either side.
+pub(crate) fn read_telemetry_jsonl<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    archive_boundary: Option<&Path>,
+) -> (Vec<T>, usize) {
+    if !is_regular_file_within_boundary(path, archive_boundary) {
         return (Vec::new(), 0);
     }
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Ok(file) = std::fs::File::open(path) else {
         return (Vec::new(), 0);
     };
-    let mut events = Vec::new();
+    #[cfg(test)]
+    telemetry_io::opened(path);
+    let mut reader = BufReader::new(file);
+    let mut buffer = Vec::new();
+    let mut rows = Vec::new();
     let mut skipped = 0usize;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<CoverageEvent>(trimmed) {
-            Ok(event) => events.push(event),
-            Err(_) => skipped += 1,
+    loop {
+        buffer.clear();
+        match reader.read_until(b'\n', &mut buffer) {
+            Ok(0) => break,
+            Ok(_bytes) => {
+                #[cfg(test)]
+                telemetry_io::read(_bytes);
+                match std::str::from_utf8(&buffer) {
+                    Ok(line) => append_telemetry_row(line, &mut rows, &mut skipped),
+                    Err(_) => skipped += 1,
+                }
+            }
+            Err(_) => break,
         }
     }
-    (events, skipped)
+    (rows, skipped)
+}
+
+pub(super) fn append_telemetry_row<T: serde::de::DeserializeOwned>(
+    line: &str,
+    rows: &mut Vec<T>,
+    skipped: &mut usize,
+) {
+    let line = line.trim();
+    if !line.is_empty() {
+        match serde_json::from_str(line) {
+            Ok(row) => rows.push(row),
+            Err(_) => *skipped += 1,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod telemetry_io {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    #[derive(Default)]
+    pub(crate) struct Reads {
+        pub(crate) opened: Vec<PathBuf>,
+        pub(crate) bytes: usize,
+    }
+
+    thread_local! {
+        static READS: RefCell<Reads> = RefCell::default();
+    }
+
+    pub(super) fn opened(path: &Path) {
+        READS.with_borrow_mut(|reads| reads.opened.push(path.to_owned()));
+    }
+
+    pub(super) fn read(bytes: usize) {
+        READS.with_borrow_mut(|reads| reads.bytes += bytes);
+    }
+
+    pub(crate) fn take() -> Reads {
+        READS.take()
+    }
 }
 
 /// Number of most recent coverage ticks that must all be complete before a
@@ -514,7 +576,7 @@ pub(crate) fn expected_nodes_for_record_with_mode(
         .map(|config| config.slurm.nodes.unwrap_or(1))
         .or_else(|| {
             (!archive_mode)
-                .then(|| ComposeSpec::load(spec_path).ok())
+                .then(|| load_recorded_spec(spec_path, record).ok())
                 .flatten()
                 .map(|spec| spec.slurm.allocation_nodes())
         })

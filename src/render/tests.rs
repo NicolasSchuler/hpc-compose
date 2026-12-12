@@ -18,6 +18,8 @@ use crate::spec::{
     StageInConfig, StageMode, StageOutConfig, StageOutWhen,
 };
 
+mod execution;
+
 fn runtime_service() -> RuntimeService {
     RuntimeService {
         name: "worker".into(),
@@ -173,69 +175,6 @@ fn shell_function_definitions<'a>(script: &'a str, name: &str) -> Vec<&'a str> {
         })
         .collect()
 }
-
-const SCRATCH_HOST_PATH_FOR_FUNCTION: &str = concat!(
-    "scratch_host_path_for() {\n",
-    "  local path=$1\n",
-    "  if [[ -n \"${SCRATCH_CONTAINER_PATH:-}\" && -n \"${SCRATCH_HOST_PATH:-}\" && \"$path\" == \"$SCRATCH_CONTAINER_PATH\" ]]; then\n",
-    "    printf '%s' \"$SCRATCH_HOST_PATH\"\n",
-    "  elif [[ -n \"${SCRATCH_CONTAINER_PATH:-}\" && -n \"${SCRATCH_HOST_PATH:-}\" && \"$path\" == \"$SCRATCH_CONTAINER_PATH\"/* ]]; then\n",
-    "    printf '%s/%s' \"$SCRATCH_HOST_PATH\" \"${path#\"$SCRATCH_CONTAINER_PATH\"/}\"\n",
-    "  else\n",
-    "    printf '%s' \"$path\"\n",
-    "  fi\n",
-    "}\n\n",
-);
-
-const STAGE_COPY_PATH_FUNCTION: &str = concat!(
-    "stage_copy_path() {\n",
-    "  local from=$1\n",
-    "  local to=$2\n",
-    "  local mode=$3\n",
-    "  mkdir -p \"$(dirname \"$to\")\"\n",
-    "  if [[ \"$mode\" == \"rsync\" ]]; then\n",
-    "    if command -v rsync >/dev/null 2>&1; then\n",
-    "      rsync -a \"$from\" \"$to\"\n",
-    "    else\n",
-    "      cp -R \"$from\" \"$to\"\n",
-    "    fi\n",
-    "  else\n",
-    "    cp -R \"$from\" \"$to\"\n",
-    "  fi\n",
-    "}\n\n",
-);
-
-const STAGE_IN_PATHS_ON_CURRENT_NODE_FUNCTION: &str = concat!(
-    "stage_in_paths_on_current_node() {\n",
-    "  local i\n",
-    "  for i in \"${!STAGE_IN_FROM[@]}\"; do\n",
-    "    local from=${STAGE_IN_FROM[i]}\n",
-    "    local to\n",
-    "    to=$(scratch_host_path_for \"${STAGE_IN_TO[i]}\")\n",
-    "    echo \"Staging in $from -> $to\"\n",
-    "    stage_copy_path \"$from\" \"$to\" \"${STAGE_IN_MODES[i]}\"\n",
-    "  done\n",
-    "}\n\n",
-);
-
-const STAGE_OUT_PATHS_ON_CURRENT_NODE_FUNCTION: &str = concat!(
-    "stage_out_paths_on_current_node() {\n",
-    "  local exit_code=${1:-0}\n",
-    "  local outcome=success\n",
-    "  (( exit_code != 0 )) && outcome=failure\n",
-    "  local i\n",
-    "  for i in \"${!STAGE_OUT_FROM[@]}\"; do\n",
-    "    local when=${STAGE_OUT_WHEN[i]}\n",
-    "    if [[ \"$when\" == \"on_success\" && \"$outcome\" != \"success\" ]]; then continue; fi\n",
-    "    if [[ \"$when\" == \"on_failure\" && \"$outcome\" != \"failure\" ]]; then continue; fi\n",
-    "    local from\n",
-    "    from=$(scratch_host_path_for \"${STAGE_OUT_FROM[i]}\")\n",
-    "    local to=${STAGE_OUT_TO[i]}\n",
-    "    echo \"Staging out $from -> $to\"\n",
-    "    stage_copy_path \"$from\" \"$to\" \"${STAGE_OUT_MODES[i]}\"\n",
-    "  done\n",
-    "}\n\n",
-);
 
 fn write_executable(path: &std::path::Path, body: &str) {
     fs::write(path, body).expect("write script");
@@ -736,9 +675,6 @@ fn runtime_cache_cleanup_defaults_to_never_and_honors_policy() {
     assert!(script.contains("cleanup_runtime_cache() {"));
     assert!(script.contains("RUNTIME_CACHE_CLEANUP_POLICY='never'"));
     assert!(script.contains("cleanup_runtime_cache \"$code\" || true"));
-    assert!(script.contains(
-        "rm -rf \"${ENROOT_CACHE_PATH:-}\" \"${ENROOT_DATA_PATH:-}\" \"${ENROOT_TEMP_PATH:-}\""
-    ));
 
     let mut always = plan.clone();
     always.slurm.cleanup.runtime_cache = crate::spec::RuntimeCacheCleanupPolicy::Always;
@@ -961,16 +897,15 @@ fn render_scratch_staging_and_burst_buffer_directives() {
     assert!(script.contains("SCRATCH_HOST_PATH=\"$SCRATCH_BASE/${SLURM_JOB_ID}\""));
     assert!(script.contains("append_unique_mount \"$SCRATCH_HOST_PATH:$SCRATCH_CONTAINER_PATH\""));
     assert!(script.contains(
-            "  local HPC_COMPOSE_SERVICE_SCRATCH_ENABLED=\"$scratch_enabled\"\n  runtime_mounts=$(build_pyxis_mounts \"${service_mounts[@]}\")"
-        ));
+        "  local HPC_COMPOSE_SERVICE_SCRATCH_ENABLED=\"$scratch_enabled\"\n  runtime_mounts=$(build_pyxis_mounts \"${service_mounts[@]+\"${service_mounts[@]}\"}\") || return $?"
+    ));
     assert!(!script.contains(
             "HPC_COMPOSE_SERVICE_SCRATCH_ENABLED=\"$scratch_enabled\" runtime_mounts=$(build_pyxis_mounts"
         ));
     assert!(script.contains("STAGE_IN_FROM=('/shared/input')"));
-    assert!(script.contains("STAGE_OUT_TO=('/shared/output/${SLURM_JOB_ID}')"));
     assert!(script.contains("stage_in_paths"));
     assert!(script.contains("stage_out_paths \"$code\" || stage_out_status=$?"));
-    assert!(script.contains("if (( stage_out_status == 0 ));"));
+    assert!(script.contains("if (( scratch_initialized && stage_out_status == 0 ));"));
     assert!(script.contains("cleanup_scratch \"$code\" || true"));
 }
 
@@ -1105,7 +1040,7 @@ fn hf_stage_in_preserves_exact_cache_paths_and_commands_for_each_kind() {
             "    ) 9>\"$HF_STAGE_TARGET.lock\"\n",
             "  fi\n",
             "  local hf_stage_to\n",
-            "  hf_stage_to=$(scratch_host_path_for '/models/llama')\n",
+            "  scratch_host_path_for '/models/llama' hf_stage_to\n",
             "  stage_copy_path \"$HF_STAGE_TARGET\"/. \"$hf_stage_to\" copy\n",
             "  echo 'Staging in HuggingFace dataset' 'org/cifar10'@'v1' '->' '/shared/cache/datasets/b54f97fdbdbf08d0'\n",
             "  HF_STAGE_TARGET='/shared/cache/datasets/b54f97fdbdbf08d0'\n",
@@ -1124,7 +1059,7 @@ fn hf_stage_in_preserves_exact_cache_paths_and_commands_for_each_kind() {
             "    ) 9>\"$HF_STAGE_TARGET.lock\"\n",
             "  fi\n",
             "  local hf_stage_to\n",
-            "  hf_stage_to=$(scratch_host_path_for '/datasets/cifar10')\n",
+            "  scratch_host_path_for '/datasets/cifar10' hf_stage_to\n",
             "  stage_copy_path \"$HF_STAGE_TARGET\"/. \"$hf_stage_to\" copy\n",
             "}\n\n",
         )
@@ -1162,7 +1097,7 @@ fn hf_stage_in_resolves_scratch_destination_before_copying() {
     let script = render_script(&plan).expect("script");
 
     assert!(
-        script.contains("hf_stage_to=$(scratch_host_path_for '/scratch/models/user'\\''s llama')"),
+        script.contains("scratch_host_path_for '/scratch/models/user'\"'\"'s llama' hf_stage_to"),
         "hf stage-in destination should use scratch host mapping; got:\n{script}"
     );
     assert!(
@@ -1228,7 +1163,7 @@ fn render_host_runtime_exposes_host_scratch_path_to_service_env() {
     let script = render_script(&plan).expect("script");
     assert!(script.contains("HPC_COMPOSE_SCRATCH_DIR=$SCRATCH_HOST_PATH"));
     assert!(!script.contains("HPC_COMPOSE_SCRATCH_DIR=$SCRATCH_CONTAINER_PATH"));
-    assert!(script.contains("local -a runtime_cmd=(\"${service_cmd[@]}\")"));
+    assert!(script.contains("local -a runtime_cmd=(\"${service_cmd[@]+\"${service_cmd[@]}\"}\")"));
 }
 
 #[test]
@@ -1361,7 +1296,7 @@ fn render_node_local_multi_node_scratch_initializes_every_node() {
     let script = render_script(&plan).expect("script");
     assert!(script.contains("SCRATCH_SCOPE='node_local'"));
     assert!(script.contains(
-            "srun --nodes=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks-per-node=1 bash -lc \"$command\" bash \"$SCRATCH_HOST_PATH\""
+            "srun --nodes=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks-per-node=1 bash -lc \"$command\" bash \"$owned_scratch_path\""
         ));
     assert!(script.contains(
             "srun --nodes=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks-per-node=1 bash \"$stage_in_node_script\" \"$SCRATCH_CONTAINER_PATH\" \"$SCRATCH_HOST_PATH\""
@@ -1370,19 +1305,11 @@ fn render_node_local_multi_node_scratch_initializes_every_node() {
             "srun --nodes=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks-per-node=1 bash \"$stage_out_node_script\" \"$exit_code\" \"$SCRATCH_CONTAINER_PATH\" \"$SCRATCH_HOST_PATH\""
         ));
 
-    for (name, expected, expected_count) in [
-        ("scratch_host_path_for", SCRATCH_HOST_PATH_FOR_FUNCTION, 3),
-        ("stage_copy_path", STAGE_COPY_PATH_FUNCTION, 3),
-        (
-            "stage_in_paths_on_current_node",
-            STAGE_IN_PATHS_ON_CURRENT_NODE_FUNCTION,
-            2,
-        ),
-        (
-            "stage_out_paths_on_current_node",
-            STAGE_OUT_PATHS_ON_CURRENT_NODE_FUNCTION,
-            2,
-        ),
+    for (name, expected_count) in [
+        ("scratch_host_path_for", 3),
+        ("stage_copy_path", 3),
+        ("stage_in_paths_on_current_node", 2),
+        ("stage_out_paths_on_current_node", 2),
     ] {
         let definitions = shell_function_definitions(&script, name);
         assert_eq!(
@@ -1390,10 +1317,10 @@ fn render_node_local_multi_node_scratch_initializes_every_node() {
             expected_count,
             "unexpected {name} definition count"
         );
-        for (index, definition) in definitions.into_iter().enumerate() {
+        for definition in &definitions[1..] {
             assert_eq!(
-                definition, expected,
-                "{name} definition {index} changed exact shell bytes"
+                *definition, definitions[0],
+                "{name} differs between the supervisor and node scripts"
             );
         }
     }
@@ -2130,7 +2057,7 @@ fn render_mpi_service_emits_srun_flag_hostfile_and_env_passthrough() {
     assert!(script.contains("write_mpi_hostfile()"));
     assert!(script.contains("local mpi_hostfile=\"$MPI_HOSTFILE_DIR/mpi.hostfile\""));
     assert!(script.contains("write_mpi_hostfile \"$mpi_hostfile\" \"$service_nodelist\" '4'"));
-    assert!(script.contains("launch_env+=(\"HPC_COMPOSE_MPI_HOSTFILE=$mpi_hostfile_container\")"));
+    assert!(script.contains("launch_env+=(\"HPC_COMPOSE_MPI_HOSTFILE=$visible_mpi_hostfile\")"));
     assert!(script.contains("launch_env+=(\"HPC_COMPOSE_MPI_TYPE=$mpi_type\")"));
     assert!(script.contains("HPC_COMPOSE_MPI_PROFILE=openmpi"));
     assert!(script.contains("HPC_COMPOSE_MPI_IMPLEMENTATION=openmpi"));
@@ -2444,7 +2371,8 @@ fn render_multi_node_script_emits_allocation_metadata_and_geometry() {
     assert!(script.contains("#SBATCH --ntasks-per-node=4"));
     assert!(script.contains("PRIMARY_NODE_FILE=\"$ALLOCATION_DIR/primary_node\""));
     assert!(script.contains("NODELIST_FILE=\"$ALLOCATION_DIR/nodes.txt\""));
-    assert!(script.contains("HPC_COMPOSE_NODELIST_FILE=\"/hpc-compose/job/allocation/nodes.txt\""));
+    assert!(script.contains("SERVICE_ALLOCATION_DIR=\"/hpc-compose/job/allocation\""));
+    assert!(script.contains("HPC_COMPOSE_NODELIST_FILE=\"$SERVICE_ALLOCATION_DIR/nodes.txt\""));
     assert!(script.contains("scontrol show hostnames \"$SLURM_JOB_NODELIST\""));
     assert!(
         display_srun_command(&helper)
@@ -2637,7 +2565,7 @@ fn render_waits_only_on_declared_dependencies() {
     assert!(launch_b < wait_a);
     assert!(wait_a < launch_c);
     let started_check = script
-        .find("wait_for_service_started \"$dependency\" \"$target\" || return 1")
+        .find("wait_for_service_started \"$dependency\" \"$target\" || return $?")
         .expect("started check");
     let healthy_cache = script
         .find("if [[ \"${SERVICE_HEALTHY[index]:-0}\" == \"1\" ]]")
@@ -5371,7 +5299,8 @@ fn build_sibling_shell_step_args_supports_pyxis_apptainer_singularity_and_host()
         allocation_gpu_requested: true,
         command: &[],
         extra_env: &extra_env,
-    });
+    })
+    .expect("sibling shell mounts");
     assert!(pyxis.args.contains(&"--jobid=4242".to_string()));
     assert!(pyxis.args.contains(&"--overlap".to_string()));
     assert!(pyxis.args.contains(&"--pty".to_string()));
@@ -5393,7 +5322,7 @@ fn build_sibling_shell_step_args_supports_pyxis_apptainer_singularity_and_host()
             .any(|a| a.starts_with("--container-mounts=")
                 && a.contains("/proj/.hpc-compose/4242:/hpc-compose/job")
                 && a.contains("/shared/resume:/hpc-compose/resume")
-                && a.contains("/proj/./data:/data:ro")
+                && a.contains("/proj/data:/data:ro")
                 && a.contains("/abs/weights:/weights:ro"))
     );
     assert_eq!(&pyxis.args[pyxis.args.len() - 2..], &["bash", "-l"]);
@@ -5424,7 +5353,8 @@ fn build_sibling_shell_step_args_supports_pyxis_apptainer_singularity_and_host()
         allocation_gpu_requested: true,
         command: &cmd,
         extra_env: &extra_env,
-    });
+    })
+    .expect("sibling shell mounts");
     assert!(app.args.contains(&"apptainer".to_string()));
     assert!(app.args.contains(&"exec".to_string()));
     assert!(app.args.contains(&"--nv".to_string()));
@@ -5472,7 +5402,8 @@ fn build_sibling_shell_step_args_supports_pyxis_apptainer_singularity_and_host()
         allocation_gpu_requested: false,
         command: &[],
         extra_env: &extra_env,
-    });
+    })
+    .expect("sibling shell mounts");
     assert!(sing.args.contains(&"singularity".to_string()));
     assert!(!sing.args.contains(&"--nv".to_string()));
 
@@ -5496,7 +5427,8 @@ fn build_sibling_shell_step_args_supports_pyxis_apptainer_singularity_and_host()
         allocation_gpu_requested: false,
         command: &cmd,
         extra_env: &extra_env,
-    });
+    })
+    .expect("sibling shell mounts");
     assert!(host.args.contains(&"--chdir=/workspace".to_string()));
     assert!(!host.args.iter().any(|a| a.contains("--container-image")));
     assert!(host.args.ends_with(&cmd));
@@ -5567,8 +5499,7 @@ fn dependency_wait_polls_control_stop_and_restart_requests() {
     let mut helpers = String::new();
     let features = super::features::ScriptFeatures::from_plan(&plan);
     super::readiness::render_readiness_helpers(&mut helpers);
-    super::supervisor::render_dependency_wait_helpers(&mut helpers, &features);
-    super::supervisor::render_exit_handler_and_monitor(&mut helpers, &features);
+    super::supervisor::render_monitor_helpers(&mut helpers, &features);
     harness.push_str(&helpers);
     harness.push_str("wait_until_server_ready() { wait_for_sleep \"$1\" \"$2\" 30; }\n");
     harness.push_str("launch_server\n");
@@ -7092,12 +7023,6 @@ fn readiness_dash_pattern_resume_phases_symlink_and_non_resume_requeue_events() 
         ordered_services: vec![dash_svc.clone()],
     };
     let dash_script_text = render_script(&dash_plan).expect("render dash script");
-    assert!(
-        dash_script_text.contains("until grep -E -q -- \"$pattern\" \"$logfile\" 2>/dev/null; do")
-    );
-    assert!(
-        dash_script_text.contains("if grep -E -q -- \"$pattern\" \"$logfile\" 2>/dev/null; then")
-    );
     let dash_script = tmpdir.path().join("dash.sbatch");
     fs::write(&dash_script, &dash_script_text).expect("write");
 
@@ -7182,4 +7107,441 @@ fn readiness_dash_pattern_resume_phases_symlink_and_non_resume_requeue_events() 
         fs::read_link(tmpdir.path().join(".hpc-compose/91022/phases")).expect("read_link phases"),
         PathBuf::from("attempts/0/phases")
     );
+}
+
+#[test]
+fn render_signal_forwarding_guards_local_pid_teardown_and_cleanup_disarm() {
+    let batch_script = render_script(&signal_plan(SlurmConfig {
+        signal: Some(SignalConfig {
+            name: SignalName::Usr1,
+            at_seconds: 120,
+            shell: SignalShellTarget::Batch,
+        }),
+        ..SlurmConfig::default()
+    }))
+    .expect("batch signal script");
+    assert_bash_syntax(&batch_script);
+    assert!(batch_script.contains("readonly SUPERVISOR_FORWARD_SIGNAL='USR1'\n"));
+    assert!(batch_script.contains("  (( ${CLEANING_UP:-0} )) && return 0\n"));
+    assert!(batch_script.contains("  local pid\n"));
+    assert!(
+        batch_script.contains("  for pid in \"${SERVICE_PIDS[@]+\"${SERVICE_PIDS[@]}\"}\"; do\n")
+    );
+    assert!(batch_script.contains(
+        "  [[ -n \"${SUPERVISOR_FORWARD_SIGNAL:-}\" ]] && trap - \"$SUPERVISOR_FORWARD_SIGNAL\"\n"
+    ));
+
+    let default_script = render_script(&signal_plan(SlurmConfig::default())).expect("default");
+    assert_bash_syntax(&default_script);
+    assert!(default_script.contains("readonly SUPERVISOR_FORWARD_SIGNAL=''\n"));
+}
+
+#[test]
+fn render_and_sibling_shell_preserve_relative_dot_and_parent_mounts() {
+    let mut service = runtime_service();
+    service.volumes = vec![".:/workspace".into(), "../shared:/shared".into()];
+    let plan = RuntimePlan {
+        name: "relative-mounts".into(),
+        cache_dir: PathBuf::from("/shared/cache"),
+        runtime: RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![service.clone()],
+    };
+
+    let script = render_script(&plan).expect("render script");
+    assert_bash_syntax(&script);
+    assert!(
+        script.contains("local -a service_mounts=('.:/workspace' '../shared:/shared')"),
+        "expected preserved relative mounts in rendered script"
+    );
+    assert!(!script.contains("':/workspace'"));
+    assert!(!script.contains("'shared:/shared'"));
+
+    let job_root = PathBuf::from("/shared/runs/.hpc-compose/77");
+    let invocation = build_sibling_shell_step_args(&SiblingShellRequest {
+        job_id: "77",
+        compute_node: Some("node01"),
+        service: &service,
+        runtime: &plan.runtime,
+        compose_dir: std::path::Path::new("."),
+        job_runtime_host_dir: &job_root,
+        resume_host_dir: None,
+        scratch_mount: None,
+        attempt: None,
+        is_resume: false,
+        options: &RenderOptions::default(),
+        allocation_gpu_requested: false,
+        command: &[],
+        extra_env: &BTreeMap::new(),
+    })
+    .expect("sibling shell args");
+    let mounts_arg = invocation
+        .args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--container-mounts="))
+        .expect("container mounts");
+    let mounts = mounts_arg.split(',').collect::<Vec<_>>();
+    assert!(mounts.contains(&".:/workspace"), "mounts: {mounts:?}");
+    assert!(mounts.contains(&"../shared:/shared"), "mounts: {mounts:?}");
+    assert!(!mounts.contains(&":/workspace"), "mounts: {mounts:?}");
+    assert!(!mounts.contains(&"shared:/shared"), "mounts: {mounts:?}");
+}
+
+#[test]
+fn empty_array_expansions_are_guarded_under_set_u() {
+    let mut service = runtime_service();
+    service.volumes.clear();
+    service.working_dir = None;
+    service.execution = ExecutionSpec::ImageDefault;
+    let plan = RuntimePlan {
+        name: "empty-arrays".into(),
+        cache_dir: PathBuf::from("/shared/cache"),
+        runtime: RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![service],
+    };
+
+    let script = render_script(&plan).expect("render script");
+    assert_bash_syntax(&script);
+    assert!(script.contains(
+        "  for existing in \"${mount_destinations[@]+\"${mount_destinations[@]}\"}\"; do\n"
+    ));
+    assert!(script.contains(
+        "  runtime_mounts=$(build_pyxis_mounts \"${service_mounts[@]+\"${service_mounts[@]}\"}\") || return $?\n"
+    ));
+    assert!(
+        script.contains(
+            "  for request_file in \"${request_files[@]+\"${request_files[@]}\"}\"; do\n"
+        )
+    );
+    assert!(script.contains(
+        "    for service_name in \"${requested_services[@]+\"${requested_services[@]}\"}\"; do\n"
+    ));
+    assert!(
+        script.contains("    local -a runtime_cmd=(\"${service_cmd[@]+\"${service_cmd[@]}\"}\")\n")
+    );
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let control_dir = tmpdir.path().join("control");
+    let restart_dir = control_dir.join("restart");
+    fs::create_dir_all(&restart_dir).expect("restart dir");
+    let mut harness = String::from("#!/bin/bash\nset -euo pipefail\n");
+    super::runtime_env::render_mount_helpers(&mut harness);
+    harness.push_str(include_str!("shell/restart.bash"));
+    harness.push_str(&format!(
+        r#"
+JOB_TMP=/job
+RESUME_ENABLED=0
+HPC_COMPOSE_SERVICE_SCRATCH_ENABLED=0
+service_mounts=()
+mounts=$(build_pyxis_mounts "${{service_mounts[@]+"${{service_mounts[@]}}"}}")
+[[ "$mounts" == *"/job:/hpc-compose/job"* ]]
+CONTROL_DIR="{control_dir}"
+process_dev_restart_requests
+printf 'request_id=empty-req\n' > "$CONTROL_DIR/restart/empty.request"
+process_dev_restart_requests
+[[ -f "$CONTROL_DIR/restart/ack-empty-req" ]]
+"#,
+        control_dir = control_dir.display()
+    ));
+    let output = Command::new(bash_executable())
+        .arg("-c")
+        .arg(&harness)
+        .output()
+        .expect("run empty array harness");
+    assert!(
+        output.status.success(),
+        "empty array harness failed:\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn wait_for_log_handles_missing_offset_key_cleanly_under_set_u() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let logfile = tmpdir.path().join("missing.log");
+    fs::write(&logfile, "READY\n").expect("write log");
+
+    let mut script = String::from("#!/bin/bash\nset -euo pipefail\n");
+    script.push_str("WAIT_HELPER_EXITED=0\nWAIT_HELPER_EXIT_STATUS=\"\"\n");
+    script.push_str(
+        "reset_wait_helper_exit_state() { WAIT_HELPER_EXITED=0; WAIT_HELPER_EXIT_STATUS=\"\"; }\n",
+    );
+    script.push_str("record_wait_helper_exit() { :; }\n");
+    script.push_str("declare -A SERVICE_LOG_START_OFFSETS=()\n");
+    super::runtime_env::render_poll_sleep_helper(&mut script);
+    super::readiness::render_readiness_helpers(&mut script);
+    script.push_str(&format!(
+        r#"
+if wait_for_log "$$" "missing-svc" "{logfile}" "^READY$" 1; then
+  exit 99
+fi
+echo "handled-cleanly"
+"#,
+        logfile = logfile.display()
+    ));
+
+    let output = Command::new(bash_executable())
+        .arg("-c")
+        .arg(&script)
+        .output()
+        .expect("run wait_for_log missing key test");
+    assert!(
+        output.status.success(),
+        "wait_for_log should return 1 instead of crashing under set -u:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("handled-cleanly"),
+        "expected caller to survive wait_for_log failure"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("Could not determine log start for service 'missing-svc'"),
+        "expected explicit missing-offset error, got stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn launch_service_and_register_service_propagate_setup_failures_under_if_or() {
+    let mut service = runtime_service();
+    service.readiness = Some(ReadinessSpec::Log {
+        pattern: "^READY$".into(),
+        timeout_seconds: Some(10),
+    });
+    service.placement = ServicePlacement {
+        mode: ServicePlacementMode::Partitioned,
+        nodes: 2,
+        ntasks: None,
+        ntasks_per_node: Some(2),
+        pin_to_primary_node: false,
+        node_indices: Some(vec![0, 1]),
+        exclude_indices: vec![2],
+        allow_overlap: false,
+    };
+    service.slurm.prologue = Some(ServiceHookSpec {
+        context: ServiceHookContext::Host,
+        script: "echo prologue".into(),
+    });
+    service.slurm.mpi = Some(MpiConfig {
+        mpi_type: MpiType::new("pmix").expect("mpi type"),
+        profile: None,
+        implementation: None,
+        launcher: Default::default(),
+        expected_ranks: None,
+        host_mpi: None,
+    });
+    let plan = RuntimePlan {
+        name: "setup-guards".into(),
+        cache_dir: PathBuf::from("/shared/cache"),
+        runtime: RuntimeConfig::default(),
+        slurm: SlurmConfig {
+            nodes: Some(3),
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![service],
+    };
+
+    let script = render_script(&plan).expect("render script");
+    assert_bash_syntax(&script);
+    for expected in [
+        "record_service_log_start \"$service_name\" \"$logfile\" || return $?",
+        "cat > \"$HOOKS_DIR/worker.host-prologue.sh\" <<'HPC_COMPOSE_HOOK_worker_HOST_PROLOGUE' || return $?",
+        "runtime_mounts=$(build_pyxis_mounts \"${service_mounts[@]+\"${service_mounts[@]}\"}\") || return $?",
+        "service_nodelist=$(nodes_for_indices \"${service_node_indices[@]+\"${service_node_indices[@]}\"}\") || return $?",
+        "service_exclude_nodelist=$(nodes_for_indices \"${service_exclude_indices[@]+\"${service_exclude_indices[@]}\"}\") || return $?",
+        "write_nodelist_file \"$service_nodelist_file\" \"$service_nodelist\" || return $?",
+        "write_mpi_hostfile \"$dist_hostfile\" \"$service_nodelist\" \"$dist_nproc_per_node\" || return $?",
+        "write_mpi_hostfile \"$mpi_hostfile\" \"$service_nodelist\" '2' || return $?",
+        "write_state_file || return $?",
+    ] {
+        assert!(script.contains(expected), "missing guard: {expected}");
+    }
+    let reg_line = script
+        .lines()
+        .find(|line| line.trim_start().starts_with("register_service "))
+        .expect("register_service line");
+    assert!(
+        reg_line.ends_with(" || return $?"),
+        "expected register_service call to propagate failure: {reg_line}"
+    );
+
+    // Execute launch_worker inside an `||` list (disabling errexit) while
+    // hook-file creation or build_pyxis_mounts fails; it must abort immediately
+    // without registering or launching the service.
+    let launch_fn = shell_function_definitions(&script, "launch_worker")[0];
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let harness = format!(
+        r#"#!/bin/bash
+set -euo pipefail
+LOG_DIR="{root}/logs"
+HOOKS_DIR="{root}/missing-parent/hooks"
+ALLOCATION_DIR="{root}/allocation"
+SERVICE_ALLOCATION_DIR="{root}/allocation"
+SERVICE_NODELIST_DIR="{root}/allocation/service-nodelists"
+DIST_HOSTFILE_DIR="{root}/allocation/dist"
+MPI_HOSTFILE_DIR="{root}/allocation/mpi"
+mkdir -p "$LOG_DIR" "$ALLOCATION_DIR" "$SERVICE_NODELIST_DIR" "$DIST_HOSTFILE_DIR" "$MPI_HOSTFILE_DIR"
+declare -A SERVICE_INDEX_BY_NAME=()
+declare -A SERVICE_LOG_START_OFFSETS=()
+declare -A SERVICE_LOG_START_FINGERPRINTS=()
+service_log_offset() {{ printf '0'; }}
+service_log_prefix_fingerprint() {{ :; }}
+record_service_log_start() {{ SERVICE_LOG_START_OFFSETS["$1"]=0; }}
+build_pyxis_mounts() {{ echo "SHOULD_NOT_BUILD_MOUNTS" >&2; return 17; }}
+register_service() {{ echo "SHOULD_NOT_REGISTER" >&2; return 0; }}
+{launch_fn}
+rc=0
+launch_worker 2>/dev/null || rc=$?
+[[ "$rc" != "0" ]] || {{ echo "expected hook cat failure under ||" >&2; exit 1; }}
+HOOKS_DIR="{root}/hooks"
+mkdir -p "$HOOKS_DIR"
+build_pyxis_mounts() {{ return 17; }}
+rc=0
+launch_worker || rc=$?
+[[ "$rc" == "17" ]] || {{ echo "expected rc=17, got $rc" >&2; exit 1; }}
+"#,
+        root = tmpdir.path().display()
+    );
+    let output = Command::new(bash_executable())
+        .arg("-c")
+        .arg(&harness)
+        .output()
+        .expect("run setup failure propagation test");
+    assert!(
+        output.status.success(),
+        "setup failure propagation test failed:\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn stage_in_node_scripts_use_distinct_paths_for_filesystem_and_hf() {
+    let plan = RuntimePlan {
+        name: "distinct-stage-scripts".into(),
+        cache_dir: PathBuf::from("/shared/cache"),
+        runtime: RuntimeConfig::default(),
+        slurm: SlurmConfig {
+            nodes: Some(2),
+            scratch: Some(ScratchConfig {
+                scope: crate::spec::ScratchScope::NodeLocal,
+                base: "/scratch/jobs".into(),
+                mount: "/work".into(),
+                cleanup: ScratchCleanupPolicy::Always,
+            }),
+            stage_in: vec![
+                StageInConfig {
+                    from: Some("/shared/input".into()),
+                    to: "/work/input".into(),
+                    mode: StageMode::Copy,
+                    hf: None,
+                },
+                StageInConfig {
+                    from: None,
+                    to: "/work/model".into(),
+                    mode: StageMode::Copy,
+                    hf: Some(crate::spec::HfStageSource {
+                        repo: "org/model".into(),
+                        revision: "abc1234def".into(),
+                        kind: crate::spec::HfStageKind::Model,
+                    }),
+                },
+            ],
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![runtime_service()],
+    };
+
+    let script = render_script(&plan).expect("render script");
+    assert_bash_syntax(&script);
+    assert!(script.contains("  local script_name=${1:-stage-in-node.sh}\n"));
+    assert!(script.contains("  local script_path=\"$JOB_TMP/$script_name\"\n"));
+    assert!(script.contains(
+        "    stage_in_node_script=$(write_stage_in_node_script \"$script_name\") || return $?\n"
+    ));
+    assert!(script.contains("  stage_in_paths stage-in-hf-node.sh\n"));
+}
+
+#[test]
+fn service_log_offset_returns_null_on_unreadable_or_failing_wc() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let logfile = tmpdir.path().join("app.log");
+    fs::write(&logfile, "hello").expect("write log");
+
+    let mut script = String::from("#!/bin/bash\nset -euo pipefail\n");
+    script.push_str(include_str!("shell/events.bash"));
+    script.push_str(&format!(
+        r#"
+[[ "$(service_log_offset "{missing}")" == "null" ]]
+[[ "$(service_log_offset "{logfile}")" == "5" ]]
+wc() {{ return 1; }}
+[[ "$(service_log_offset "{logfile}")" == "null" ]]
+"#,
+        missing = tmpdir.path().join("no-such-file").display(),
+        logfile = logfile.display()
+    ));
+
+    let output = Command::new(bash_executable())
+        .arg("-c")
+        .arg(&script)
+        .output()
+        .expect("run service_log_offset test");
+    assert!(
+        output.status.success(),
+        "service_log_offset failed under set -euo pipefail:\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn hf_stage_in_uses_cache_root_variable_when_cache_dir_is_relative() {
+    let plan = RuntimePlan {
+        name: "hf-relative-cache".into(),
+        cache_dir: PathBuf::from(".cache/hpc-compose"),
+        runtime: RuntimeConfig::default(),
+        slurm: SlurmConfig {
+            stage_in: vec![
+                StageInConfig {
+                    from: None,
+                    to: "/models/llama".into(),
+                    mode: StageMode::Copy,
+                    hf: Some(crate::spec::HfStageSource {
+                        repo: "meta-llama/Llama-3.1-8B".into(),
+                        revision: "abc1234def".into(),
+                        kind: crate::spec::HfStageKind::Model,
+                    }),
+                },
+                StageInConfig {
+                    from: None,
+                    to: "/datasets/cifar10".into(),
+                    mode: StageMode::Copy,
+                    hf: Some(crate::spec::HfStageSource {
+                        repo: "org/cifar10".into(),
+                        revision: "v1".into(),
+                        kind: crate::spec::HfStageKind::Dataset,
+                    }),
+                },
+            ],
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![runtime_service()],
+    };
+
+    let script = render_script(&plan).expect("render script");
+    assert_bash_syntax(&script);
+    assert!(script.contains("CACHE_ROOT='.cache/hpc-compose'\nCACHE_ROOT=\"$PWD/$CACHE_ROOT\"\n"));
+    assert!(script.contains("  HF_STAGE_TARGET=\"$CACHE_ROOT/models/a6095d1e1fcefd51\"\n"));
+    assert!(script.contains("  HF_STAGE_TARGET=\"$CACHE_ROOT/datasets/b54f97fdbdbf08d0\"\n"));
+    assert!(!script.contains("HF_STAGE_TARGET='.cache/hpc-compose/"));
+}
+
+#[test]
+fn teardown_and_monitor_declare_exact_locals() {
+    let script = render_script(&signal_plan(SlurmConfig::default())).expect("render script");
+    assert_bash_syntax(&script);
+    assert!(script.contains("    local sid sname\n"));
+    assert!(!script.contains("local line sid sname"));
+    assert!(script.contains("monitor_services() {\n  local i\n  CONTROL_STOP_REQUESTED=0\n"));
 }

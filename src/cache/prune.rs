@@ -178,6 +178,125 @@ fn execute_prune_plan_with_hook(
     Ok(CachePruneResult { removed })
 }
 
+/// A teardown can only remove committed image files named by the approved
+/// submission. Staged datasets and arbitrary user paths are never candidates.
+#[derive(Debug, Clone)]
+pub(crate) struct TrackedImagePurge {
+    cache_dir: PathBuf,
+    resolved_cache_dir: PathBuf,
+    candidates: Vec<CacheEntryManifest>,
+}
+
+impl TrackedImagePurge {
+    pub(crate) fn plan(cache_dir: &Path, paths: &[PathBuf], protected: &[PathBuf]) -> Result<Self> {
+        let protected: HashSet<_> = protected.iter().map(|p| comparable_path(p)).collect();
+        let mut candidates = Vec::new();
+        for path in paths {
+            if !protected.contains(&comparable_path(path))
+                && let Some(manifest) = managed_image(cache_dir, path)?
+            {
+                candidates.push(manifest);
+            }
+        }
+        Ok(Self {
+            cache_dir: cache_dir.to_owned(),
+            resolved_cache_dir: comparable_path(cache_dir),
+            candidates,
+        })
+    }
+
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        self.candidates
+            .iter()
+            .map(|m| PathBuf::from(&m.artifact_path))
+            .collect()
+    }
+
+    /// Revalidate the original selection under prepare's locks. A subsequent
+    /// submission or rebuild can only narrow the approved deletion set.
+    pub(crate) fn execute(&self, protected: &[PathBuf]) -> Result<Vec<PathBuf>> {
+        let protected: HashSet<_> = protected.iter().map(|p| comparable_path(p)).collect();
+        let mut removed = Vec::new();
+        for selected in &self.candidates {
+            let path = Path::new(&selected.artifact_path);
+            if protected.contains(&comparable_path(path))
+                || !is_image_file(&self.cache_dir, path)
+                || comparable_path(&self.cache_dir) != self.resolved_cache_dir
+            {
+                continue;
+            }
+            let _build = acquire_image_artifact_build_lock(path)?;
+            with_manifest_lock(path, || -> Result<()> {
+                if comparable_path(&self.cache_dir) != self.resolved_cache_dir {
+                    return Ok(());
+                }
+                let Some(current) = managed_image(&self.cache_dir, path)? else {
+                    return Ok(());
+                };
+                if current.cache_key != selected.cache_key
+                    || current.created_at != selected.created_at
+                    || current.last_used_at != selected.last_used_at
+                    || current.content_digest != selected.content_digest
+                    || current.content_digest.is_none()
+                    || current.content_digest != super::manifest::sha256_artifact_file(path)
+                {
+                    return Ok(());
+                }
+                // Never recurse, even if a directory replaced the image.
+                fs::remove_file(path)
+                    .with_context(|| format!("failed to purge {}", path.display()))?;
+                let sidecar = manifest_path_for(path);
+                fs::remove_file(&sidecar)
+                    .with_context(|| format!("failed to remove {}", sidecar.display()))?;
+                removed.push(path.to_owned());
+                Ok(())
+            })?;
+        }
+        Ok(removed)
+    }
+}
+
+fn is_image_file(cache_dir: &Path, path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    cache_dir.is_absolute()
+        && (parent == cache_dir.join("base") || parent == cache_dir.join("prepared"))
+        && matches!(
+            path.extension().and_then(OsStr::to_str),
+            Some("sqsh" | "sif")
+        )
+        && fs::symlink_metadata(parent).is_ok_and(|m| m.is_dir())
+        && fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+        && fs::symlink_metadata(manifest_path_for(path)).is_ok_and(|m| m.is_file())
+}
+
+fn managed_image(cache_dir: &Path, path: &Path) -> Result<Option<CacheEntryManifest>> {
+    if !is_image_file(cache_dir, path) {
+        return Ok(None);
+    }
+    let Some(entry) = read_manifest_file_if_exists(&manifest_path_for(path))? else {
+        return Ok(None);
+    };
+    let expected_kind = if path.parent() == Some(cache_dir.join("base").as_path()) {
+        CacheEntryKind::Base
+    } else {
+        CacheEntryKind::Prepared
+    };
+    let key = &entry.cache_key;
+    let valid = entry.kind == expected_kind
+        && Path::new(&entry.artifact_path) == path
+        && entry.content_digest.is_some()
+        && key.len() == 64
+        && key.bytes().all(|b| b.is_ascii_hexdigit())
+        && path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .and_then(|name| name.split_once('-'))
+            .is_some_and(|(prefix, _)| prefix == crate::domain::short_digest_prefix(key));
+    Ok(valid.then_some(entry))
+}
+
 /// Removes cached artifacts whose last-use time is older than the cutoff.
 ///
 /// # Errors
@@ -225,10 +344,9 @@ pub fn prune_all_unused(cache_dir: &Path, plan: &RuntimePlan) -> Result<CachePru
     execute_prune_plan(&plan_prune_all_unused(cache_dir, plan)?)
 }
 
-/// Best-effort atomic `rmdir` sweep over empty per-PID prepare scratch subdirs
-/// left behind under `<cache_dir>/enroot/tmp` by interrupted processes. Non-empty
-/// directories (e.g. an active concurrent prepare) fail `remove_dir` atomically
-/// with `DirectoryNotEmpty` and are untouched.
+/// Reap empty legacy scratch directories named only by PID. Current builds
+/// reserve a unique directory that can be empty while they wait on an image
+/// lock. Only the owning prepare may remove those directories.
 fn reap_empty_transient_scratch_dirs(cache_dir: &Path) {
     let scratch_parent = cache_dir.join("enroot/tmp");
     let Ok(entries) = fs::read_dir(&scratch_parent) else {
@@ -239,9 +357,18 @@ fn reap_empty_transient_scratch_dirs(cache_dir: &Path) {
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if name_str.starts_with("hpc-compose-enroot-")
-            || name_str.starts_with("hpc-compose-sif-sandbox-")
-        {
+        let legacy = [
+            "hpc-compose-enroot-",
+            "hpc-compose-enroot-data-",
+            "hpc-compose-sif-sandbox-",
+        ]
+        .iter()
+        .any(|prefix| {
+            name_str
+                .strip_prefix(prefix)
+                .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()))
+        });
+        if legacy {
             let _ = fs::remove_dir(entry.path());
         }
     }
@@ -269,31 +396,7 @@ pub fn plan_prune_all_unused(cache_dir: &Path, plan: &RuntimePlan) -> Result<Cac
 /// path itself is canonicalized when it exists; otherwise its deepest existing
 /// ancestor is, and the missing tail is appended lexically.
 fn comparable_path(path: &Path) -> PathBuf {
-    if let Ok(canonical) = fs::canonicalize(path) {
-        return canonical;
-    }
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        match std::env::current_dir() {
-            Ok(cwd) => cwd.join(path),
-            Err(_) => path.to_path_buf(),
-        }
-    };
-    let absolute = crate::path_util::normalize_path(absolute);
-    let mut missing_tail = Vec::new();
-    let mut ancestor = absolute.as_path();
-    while let (Some(parent), Some(name)) = (ancestor.parent(), ancestor.file_name()) {
-        missing_tail.push(name.to_os_string());
-        ancestor = parent;
-        if let Ok(mut resolved) = fs::canonicalize(ancestor) {
-            for name in missing_tail.iter().rev() {
-                resolved.push(name);
-            }
-            return resolved;
-        }
-    }
-    absolute
+    crate::path_util::comparable_path(path)
 }
 
 /// Returns the artifact paths referenced by a runtime plan.

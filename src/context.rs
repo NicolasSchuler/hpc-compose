@@ -458,6 +458,9 @@ pub struct ResolvedContext {
         skip_serializing_if = "is_empty_resolved_compose_files"
     )]
     pub compose_files: ResolvedValue<Vec<PathBuf>>,
+    /// Immutable input captured for this invocation. Never persist its raw YAML.
+    #[serde(skip)]
+    pub(crate) compose_input: Option<crate::spec::ComposeInput>,
     /// Resolved default cache root path and provenance.
     pub cache_dir: ResolvedValue<PathBuf>,
     /// SSH login host used as the `up --remote` delegation destination and shown
@@ -867,7 +870,11 @@ fn resolve_inner(
         interpolation_var_sources.insert(key.clone(), ValueSource::ProcessEnv);
         interpolation_vars.insert(key, value);
     }
-    let resolved_secrets = resolve_compose_secrets(&compose_files.value, &interpolation_vars)?;
+    let compose_input = crate::spec::ComposeInput::capture(&compose_files.value);
+    let resolved_secrets = match compose_input.secrets() {
+        Some(secrets) => resolve_secret_specs(&compose_file.value, secrets, &interpolation_vars)?,
+        None => BTreeMap::new(),
+    };
     for (name, value) in resolved_secrets {
         interpolation_var_sources.insert(name.clone(), ValueSource::Secret);
         interpolation_vars.insert(name, value);
@@ -882,6 +889,7 @@ fn resolve_inner(
         selected_profile: selected.profile_name.clone(),
         compose_file,
         compose_files,
+        compose_input: Some(compose_input),
         cache_dir,
         login_host,
         login_user,
@@ -1310,22 +1318,6 @@ fn apply_env_map(
 /// `file:` sources are read relative to the compose file directory; `env:`
 /// sources read the named variable from `lookup_vars` (the interpolation map
 /// built so far, which already includes process env).
-fn resolve_compose_secrets(
-    compose_files: &[PathBuf],
-    lookup_vars: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, String>> {
-    let Some(primary) = compose_files.first() else {
-        return Ok(BTreeMap::new());
-    };
-    // Tolerate spec parse failures here: a broken spec is reported by the
-    // normal load path, and secrets cannot be resolved without a parseable
-    // file. Only secret-specific errors (missing file/env) propagate.
-    let Ok(secrets) = crate::spec::ComposeSpec::load_secrets_many(compose_files) else {
-        return Ok(BTreeMap::new());
-    };
-    resolve_secret_specs(primary, &secrets, lookup_vars)
-}
-
 fn resolve_secret_specs(
     compose_file: &Path,
     secrets: &BTreeMap<String, crate::spec::SecretSpec>,

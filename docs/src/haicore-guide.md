@@ -106,18 +106,25 @@ x-slurm:
 
 ## Provisioning Before `up`
 
-### 1. Inspect or allocate the configured workspace through hpc-compose
+### 1. Inspect the configured workspace through hpc-compose (read-only)
 
 ```bash
 hpc-compose workspace status --format json
+```
+
+- Configure the workspace name in `.hpc-compose/settings.toml` first (the `ws_*` tool paths can be overridden per command via `--ws-allocate-bin`, `--ws-find-bin`, etc.).
+
+### 2. Create or renew the workspace through hpc-compose (changes the workspace)
+
+```bash
 hpc-compose workspace allocate --duration-days 30
 hpc-compose workspace extend --days 30
 ```
 
-- Configure the workspace name in `.hpc-compose/settings.toml` first (the `ws_*` tool paths can be overridden per command via `--ws-allocate-bin`, `--ws-find-bin`, etc.).
+- `allocate` creates the workspace when it does not exist yet; `extend` uses one of the site's limited extensions.
 - `workspace release` is destructive and deliberately omitted from setup steps.
 
-### 2. Use the site tools directly when hpc-compose is not configured
+### 3. Use the site tools directly when hpc-compose is not configured
 
 ```bash
 ws_allocate <workspace-name> 30
@@ -128,7 +135,7 @@ ws_list
 - The legacy site page documents 60 days as the maximum initial lifetime; choose the shortest useful duration and confirm current limits.
 - Record the path returned by `ws_find`; do not guess it.
 
-### 3. Create the directories referenced by the spec
+### 4. Create the directories referenced by the spec
 
 ```bash
 export CACHE_DIR="$(ws_find <workspace-name>)/hpc-compose-cache"

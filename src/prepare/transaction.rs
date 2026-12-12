@@ -78,10 +78,40 @@ pub(super) fn create_cache_dirs(plan: &RuntimePlan) -> Result<()> {
     Ok(())
 }
 
-/// Creates a directory (and parents), used for an overridable enroot temp dir
-/// that may live outside the cache tree.
-pub(super) fn ensure_dir(path: &Path) -> Result<()> {
-    fs::create_dir_all(path).context(format!("failed to create {}", path.display()))
+/// Reserve a fresh, owner-only directory. A PID in the prefix is useful for
+/// diagnostics but is not unique across login nodes or overlapping calls.
+pub(super) fn create_private_scratch_dir(prefix: &Path) -> Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    ensure_parent_dir(prefix)?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    for _ in 0..32 {
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let mut candidate = prefix.as_os_str().to_os_string();
+        candidate.push(format!("-{}-{sequence}", unix_timestamp_nanos()));
+        let path = PathBuf::from(candidate);
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "failed to create private preparation directory {}",
+                        path.display()
+                    )
+                });
+            }
+        }
+    }
+    bail!(
+        "could not reserve a private preparation directory with prefix {}",
+        prefix.display()
+    )
 }
 
 pub(super) fn ensure_parent_dir(path: &Path) -> Result<()> {

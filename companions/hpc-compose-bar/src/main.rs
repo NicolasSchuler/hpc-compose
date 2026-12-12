@@ -1,9 +1,7 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
-#[cfg(not(target_os = "linux"))]
-use anyhow::bail;
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use hpc_compose_bar::config::{
@@ -12,8 +10,7 @@ use hpc_compose_bar::config::{
 use hpc_compose_bar::fetch_guard::poll_all_projects_with_lock;
 use hpc_compose_bar::icons::{BlinkFrame, PetPose, render_icon_svg, render_pet_pose_svg};
 use hpc_compose_bar::launcher::{
-    HandOffAction, build_handoff_argv, copy_to_clipboard, format_shell_command_in_dir,
-    launch_in_terminal,
+    HandOffTarget, copy_to_clipboard, format_shell_command_in_dir, launch_in_terminal,
 };
 use hpc_compose_bar::notify::{
     SinkBinaries, dispatch_and_record_poll_alerts_with_lock, local_minute_of_day,
@@ -22,9 +19,9 @@ use hpc_compose_bar::notify::{
 use hpc_compose_bar::render_text::{render_swiftbar, render_tmux, render_waybar_json};
 use hpc_compose_bar::sanitize::{validate_job_id, validate_remote_host, validate_safe_ident};
 use hpc_compose_bar::snapshot::{
-    Freshness, StateLock, VisualAttention, demo_snapshot, empty_offline_snapshot, job_cluster_key,
-    load_seen_state, read_snapshot, reduce_fleet, retain_transitions, save_seen_state,
-    write_snapshot_atomic,
+    BarSnapshot, Freshness, StateLock, VisualAttention, demo_snapshot, empty_offline_snapshot,
+    job_cluster_key, load_seen_state, read_snapshot, reduce_fleet, retain_transitions,
+    save_seen_state, write_demo_snapshot, write_snapshot_atomic,
 };
 
 #[derive(Parser)]
@@ -138,7 +135,9 @@ enum Commands {
     /// Poll tracked projects through the fail-closed 0-packet 2FA guard, write
     /// snapshot.json, and send alerts for new job and cluster sign-in transitions
     Poll {
-        /// Write a fabricated demo snapshot instead (never sends alerts)
+        /// Write a fabricated example snapshot instead. It is marked as
+        /// example data, never sends alerts, and sets the real snapshot
+        /// aside: the next ordinary poll resumes from it
         #[arg(long)]
         demo: bool,
         /// User-triggered poll: bypasses the keepalive policy pause
@@ -186,37 +185,28 @@ enum Commands {
     },
     /// Launch a validated argv-only hpc-compose command in the user's terminal
     Open {
-        #[arg(long, value_enum)]
-        action: HandOffAction,
-        #[arg(long)]
-        job: Option<String>,
-        #[arg(long)]
-        profile: Option<String>,
-        #[arg(long)]
-        remote: Option<String>,
-        #[arg(long)]
-        service: Option<String>,
-        #[arg(long)]
-        project_root: Option<PathBuf>,
+        #[command(flatten)]
+        target: HandOffTarget,
+        /// Preview the command. Rerun checks the selected job via read-only status.
         #[arg(long)]
         dry_run: bool,
+        /// With --dry-run: print the preview as JSON (command, argv, target,
+        /// input files in order, warnings)
+        #[arg(long, requires = "dry_run")]
+        json: bool,
+        /// Refuse to launch if the resolved command differs from this preview.
+        #[arg(long)]
+        expect_command: Option<String>,
     },
-    /// Copy a validated hpc-compose command to the system clipboard
+    /// Copy a validated hpc-compose command to the system clipboard. Without
+    /// a clipboard program the command is printed and the exit status is 1
     Copy {
-        #[arg(long, value_enum)]
-        action: HandOffAction,
-        #[arg(long)]
-        job: Option<String>,
-        #[arg(long)]
-        profile: Option<String>,
-        #[arg(long)]
-        remote: Option<String>,
-        #[arg(long)]
-        service: Option<String>,
-        #[arg(long)]
-        project_root: Option<PathBuf>,
+        #[command(flatten)]
+        target: HandOffTarget,
     },
-    /// Mark a terminal job ID as seen so it no longer pins the ambient badge
+    /// Acknowledge the outcome of a finished job (a running job has none
+    /// yet; if the job runs again, the acknowledgment lapses). Supply its
+    /// exact --profile and --remote when configured.
     Ack {
         #[arg(long)]
         job: String,
@@ -225,7 +215,7 @@ enum Commands {
         #[arg(long)]
         remote: Option<String>,
     },
-    /// Snooze notifications for a job and mirror the snooze into <job_root>/annotations.jsonl
+    /// Snooze a job and annotate its job root. Supply its exact --profile and --remote when configured.
     Snooze {
         #[arg(long)]
         job: String,
@@ -256,6 +246,68 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
+/// Refuse an incomplete target before persisting a mute for the wrong cluster.
+/// Jobs outside the current snapshot can still be marked by their exact key.
+fn snapshot_for_job(
+    state_dir: &Path,
+    job: &str,
+    profile: Option<&str>,
+    remote: Option<&str>,
+) -> Result<Option<BarSnapshot>> {
+    validate_job_id(job)?;
+    if let Some(p) = profile {
+        validate_safe_ident("profile", p)?;
+    }
+    if let Some(r) = remote {
+        validate_remote_host(r)?;
+    }
+    let snapshot = read_snapshot(state_dir).ok();
+    refuse_example_data(snapshot.as_ref())?;
+    if let Some(snapshot) = &snapshot
+        && snapshot.jobs.iter().any(|card| card.job_id == job)
+        && !snapshot.jobs.iter().any(|card| {
+            card.job_id == job
+                && card.profile.as_deref() == profile
+                && card.remote.as_deref() == remote
+        })
+    {
+        bail!(
+            "job {job} is listed on a different cluster. Supply its exact --profile and --remote when configured"
+        );
+    }
+    Ok(snapshot)
+}
+
+/// Example data (`poll --demo`) describes no real job: nothing about it may
+/// change monitoring state or reach a cluster.
+fn refuse_example_data(snapshot: Option<&BarSnapshot>) -> Result<()> {
+    if snapshot.is_some_and(|s| s.demo) {
+        bail!(
+            "snapshot.json shows example data from `poll --demo`; run `hpc-compose-bar poll` to return to your jobs first"
+        );
+    }
+    Ok(())
+}
+
+/// Refuses a hand-off to a job of the example data shown right now.
+fn refuse_example_job(state_dir: &Path, target: &HandOffTarget) -> Result<()> {
+    let Some(job) = target.job() else {
+        return Ok(());
+    };
+    let snapshot = read_snapshot(state_dir).ok().filter(|s| s.demo);
+    let is_example_job = snapshot.as_ref().is_some_and(|s| {
+        s.jobs.iter().any(|card| {
+            card.job_id == job
+                && card.profile.as_deref() == target.profile()
+                && card.remote.as_deref() == target.remote()
+        })
+    });
+    if is_example_job {
+        refuse_example_data(snapshot.as_ref())?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let cfg_dir = cli.config_dir.unwrap_or_else(default_config_dir);
@@ -271,9 +323,10 @@ fn main() -> Result<()> {
         } => {
             let lock = StateLock::acquire(&state_dir)?;
             let snap = if demo {
-                // Demo jobs are fabricated, so they never reach real alert sinks.
+                // Demo jobs are fabricated, so they never reach real alert
+                // sinks, and the real snapshot is set aside, not replaced.
                 let s = demo_snapshot(now_unix());
-                write_snapshot_atomic(&state_dir, &s)?;
+                write_demo_snapshot(&state_dir, &s)?;
                 s
             } else {
                 let registry = load_projects(&cfg_dir)?;
@@ -361,69 +414,77 @@ fn main() -> Result<()> {
             print!("{svg}");
         }
         Commands::Open {
-            action,
-            job,
-            profile,
-            remote,
-            service,
-            project_root,
+            target,
             dry_run,
+            json,
+            expect_command,
         } => {
-            let argv = build_handoff_argv(
-                &config.hpc_compose_bin,
-                action,
-                job.as_deref(),
-                profile.as_deref(),
-                remote.as_deref(),
-                service.as_deref(),
-            )?;
-            if dry_run {
+            refuse_example_job(&state_dir, &target)?;
+            let argv = target.argv(&config.hpc_compose_bin, &state_dir)?;
+            let root = target.project_root.as_deref();
+            let command = format_shell_command_in_dir(root, &argv)?;
+            anyhow::ensure!(
+                expect_command.is_none_or(|expected| expected == command),
+                "the selected command changed since preview. Check the target and try again"
+            );
+            if json {
                 println!(
                     "{}",
-                    format_shell_command_in_dir(project_root.as_deref(), &argv)?
+                    serde_json::to_string_pretty(&target.preview(&argv, &command))?
                 );
+                return Ok(());
+            }
+            for warning in target.target_warnings() {
+                eprintln!("hpc-compose-bar: warning: {warning}");
+            }
+            if dry_run {
+                println!("{command}");
             } else {
-                launch_in_terminal(config.terminal.as_deref(), project_root.as_deref(), &argv)?;
+                launch_in_terminal(config.terminal.as_deref(), root, &argv)?;
             }
         }
-        Commands::Copy {
-            action,
-            job,
-            profile,
-            remote,
-            service,
-            project_root,
-        } => {
-            let argv = build_handoff_argv(
-                &config.hpc_compose_bin,
-                action,
-                job.as_deref(),
-                profile.as_deref(),
-                remote.as_deref(),
-                service.as_deref(),
-            )?;
-            let cmd = format_shell_command_in_dir(project_root.as_deref(), &argv)?;
-            let backend = copy_to_clipboard(&cmd)?;
-            println!("{cmd} (clipboard: {backend})");
+        Commands::Copy { target } => {
+            refuse_example_job(&state_dir, &target)?;
+            let argv = target.argv(&config.hpc_compose_bin, &state_dir)?;
+            let cmd = format_shell_command_in_dir(target.project_root.as_deref(), &argv)?;
+            for warning in target.target_warnings() {
+                eprintln!("hpc-compose-bar: warning: {warning}");
+            }
+            match copy_to_clipboard(&cmd) {
+                Ok(backend) => println!("{cmd} (clipboard: {backend})"),
+                Err(err) => {
+                    // The command stays selectable on stdout; the failure is
+                    // reported, not passed off as a copy.
+                    println!("{cmd}");
+                    eprintln!("hpc-compose-bar: not copied: {err:#}");
+                    std::process::exit(1);
+                }
+            }
         }
         Commands::Ack {
             job,
             profile,
             remote,
         } => {
-            validate_job_id(&job)?;
-            if let Some(p) = profile.as_deref() {
-                validate_safe_ident("profile", p)?;
-            }
-            if let Some(r) = remote.as_deref() {
-                validate_remote_host(r)?;
-            }
             let _lock = StateLock::acquire(&state_dir)?;
+            let snapshot =
+                snapshot_for_job(&state_dir, &job, profile.as_deref(), remote.as_deref())?;
+            let target_cluster = job_cluster_key(profile.as_deref(), remote.as_deref());
+            if let Some(card) = snapshot.as_ref().and_then(|snap| {
+                snap.jobs
+                    .iter()
+                    .find(|card| card.job_id == job && card.cluster_key() == target_cluster)
+            }) && !card.terminal
+            {
+                bail!(
+                    "job {job} is still {}: an acknowledgment is for the outcome of a finished job, and this one has none yet",
+                    card.scheduler_state.to_lowercase()
+                );
+            }
             let mut seen = load_seen_state(&state_dir);
             seen.mark_job_seen(profile.as_deref(), remote.as_deref(), &job);
             save_seen_state(&state_dir, &seen)?;
-            if let Ok(mut snap) = read_snapshot(&state_dir) {
-                let target_cluster = job_cluster_key(profile.as_deref(), remote.as_deref());
+            if let Some(mut snap) = snapshot {
                 let mut changed = false;
                 for card in &mut snap.jobs {
                     if card.terminal
@@ -440,10 +501,10 @@ fn main() -> Result<()> {
                     let now = now_unix();
                     let retained = retain_transitions(&[], Some(&snap), &snap.jobs, now);
                     snap.transitions = retained;
-                    let (worst_attention, fleet_freshness, counts) =
-                        reduce_fleet(&snap.jobs, &snap.sessions);
+                    // An acknowledgment changes attention, not how current
+                    // the data is: the poll's freshness stays.
+                    let (worst_attention, _, counts) = reduce_fleet(&snap.jobs, &snap.sessions);
                     snap.worst_attention = worst_attention;
-                    snap.fleet_freshness = fleet_freshness;
                     snap.counts = counts;
                     write_snapshot_atomic(&state_dir, &snap)?;
                 }
@@ -456,21 +517,16 @@ fn main() -> Result<()> {
             job_root,
             minutes,
         } => {
-            validate_job_id(&job)?;
-            if let Some(p) = profile.as_deref() {
-                validate_safe_ident("profile", p)?;
-            }
-            if let Some(r) = remote.as_deref() {
-                validate_remote_host(r)?;
-            }
             let now = now_unix();
             let until = now.saturating_add(minutes.saturating_mul(60));
             let _lock = StateLock::acquire(&state_dir)?;
+            let snapshot =
+                snapshot_for_job(&state_dir, &job, profile.as_deref(), remote.as_deref())?;
             let mut seen = load_seen_state(&state_dir);
             seen.set_job_snooze(profile.as_deref(), remote.as_deref(), &job, until);
             seen.prune_expired_snoozes(now);
             save_seen_state(&state_dir, &seen)?;
-            if let Ok(mut snap) = read_snapshot(&state_dir) {
+            if let Some(mut snap) = snapshot {
                 let target_cluster = job_cluster_key(profile.as_deref(), remote.as_deref());
                 for card in &mut snap.jobs {
                     if card.job_id == job && card.cluster_key() == target_cluster {

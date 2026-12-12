@@ -13,11 +13,11 @@ use super::hooks::{
 };
 use super::options::RenderOptions;
 use super::software_env::{render_apply_software_env, software_env_export_names};
-use super::text::{bash_array_literal, log_file_name_for_service, shell_quote};
-use crate::domain::{service_step_name, service_token};
+use super::text::{bash_array_literal, log_file_name_for_service, service_job_dir, shell_quote};
+use crate::domain::service_token;
 use crate::launch_environment::{LaunchDefaults, LaunchEnvironment};
-use crate::planner::ExecutionSpec;
-use crate::runtime_plan::{RuntimeService, service_allows_configured_scratch};
+use crate::planner::{ExecutionSpec, normalize_mount_destination, normalize_runtime_mounts};
+use crate::runtime_plan::RuntimeService;
 use crate::spec::{
     RuntimeConfig, RuntimeGpuPolicy, ServiceHookContext, SlurmConfig, SoftwareEnvConfig,
 };
@@ -30,7 +30,8 @@ pub(super) struct RenderServiceContext<'a> {
     pub(super) slurm: &'a SlurmConfig,
     pub(super) runtime: &'a RuntimeConfig,
     pub(super) options: &'a RenderOptions,
-    pub(super) scratch_configured: bool,
+    pub(super) mounts: &'a [String],
+    pub(super) scratch_enabled: bool,
     pub(super) allocation_gpu_requested: bool,
 }
 
@@ -41,12 +42,12 @@ pub(super) fn render_service(
 ) {
     let service_id = service_token(&service.name);
     let fn_name = format!("launch_{service_id}");
-    let step_name = service_step_name(&service.name);
     let log_file_name = log_file_name_for_service(&service.name);
-    let container_log_path = tracked_paths::under_job_container_dir(&format!(
-        "{}/{log_file_name}",
+    let service_log_path = format!(
+        "{}/{}/{log_file_name}",
+        service_job_dir(context.runtime.backend),
         tracked_paths::LOGS_DIR_NAME
-    ));
+    );
     let distributed = distributed_render_env(
         service,
         context.slurm,
@@ -75,11 +76,19 @@ pub(super) fn render_service(
     ));
     out.push_str(&format!("  local logfile=\"$LOG_DIR/{log_file_name}\"\n"));
     out.push_str("  if [[ -z \"${SERVICE_INDEX_BY_NAME[\"$service_name\"]:-}\" ]]; then\n");
-    out.push_str("    : > \"$logfile\"\n");
+    out.push_str("    : > \"$logfile\" || return $?\n");
     out.push_str("  fi\n");
+    if matches!(
+        service.readiness,
+        Some(crate::spec::ReadinessSpec::Log { .. })
+    ) {
+        // Capture the boundary before hooks or the child can write a ready
+        // line. The same log is retained across automatic and manual restarts.
+        out.push_str("  record_service_log_start \"$service_name\" \"$logfile\" || return $?\n");
+    }
 
     let has_container_hooks =
-        render_service_hooks_setup(out, service, &service_id, &container_log_path);
+        render_service_hooks_setup(out, service, &service_id, &service_log_path);
     render_service_command_and_mounts(
         out,
         service,
@@ -94,11 +103,11 @@ pub(super) fn render_service(
         out,
         service,
         context,
-        &container_log_path,
+        &service_log_path,
         &distributed,
         &launch_defaults,
     );
-    render_service_launch_subshell_and_registration(out, service, context, &fn_name, &step_name);
+    render_service_launch_subshell_and_registration(out, service, context, &fn_name);
     out.push_str("}\n");
 }
 
@@ -130,6 +139,18 @@ fn collect_extra_container_env(
         );
     }
     extra_container_env
+}
+
+fn push_guarded_hook_file(out: &mut String, target_expr: &str, delimiter_base: &str, body: &str) {
+    let mut rendered = String::new();
+    push_hook_file(&mut rendered, target_expr, delimiter_base, body);
+    if let Some((first_line, rest)) = rendered.split_once('\n') {
+        out.push_str(first_line);
+        out.push_str(" || return $?\n");
+        out.push_str(rest);
+    } else {
+        out.push_str(&rendered);
+    }
 }
 
 fn render_service_hooks_setup(
@@ -167,7 +188,7 @@ fn render_service_hooks_setup(
         let file = hook_file_name(service_id, "host-prologue");
         let target = format!("\"$HOOKS_DIR/{file}\"");
         let body = host_hook_file_body(&hook.script);
-        push_hook_file(
+        push_guarded_hook_file(
             out,
             &target,
             &format!("HPC_COMPOSE_HOOK_{service_id}_HOST_PROLOGUE"),
@@ -179,7 +200,7 @@ fn render_service_hooks_setup(
         let file = hook_file_name(service_id, "host-epilogue");
         let target = format!("\"$HOOKS_DIR/{file}\"");
         let body = host_hook_file_body(&hook.script);
-        push_hook_file(
+        push_guarded_hook_file(
             out,
             &target,
             &format!("HPC_COMPOSE_HOOK_{service_id}_HOST_EPILOGUE"),
@@ -192,20 +213,20 @@ fn render_service_hooks_setup(
         out.push_str(&format!(
             "  event_hooks_manifest=\"$HOOKS_DIR/{manifest_file}\"\n"
         ));
-        out.push_str("  : > \"$event_hooks_manifest\"\n");
+        out.push_str("  : > \"$event_hooks_manifest\" || return $?\n");
         for (index, hook) in service.slurm.hooks.iter().enumerate() {
             let event = hook_event_label(hook.on);
             let file = hook_file_name(service_id, &format!("host-event-{event}-{index}"));
             let target = format!("\"$HOOKS_DIR/{file}\"");
             let body = host_hook_file_body(&hook.script);
-            push_hook_file(
+            push_guarded_hook_file(
                 out,
                 &target,
                 &format!("HPC_COMPOSE_HOOK_{service_id}_HOST_EVENT_{event}_{index}"),
                 &body,
             );
             out.push_str(&format!(
-                "  printf '%s\\t%s\\n' {} \"$HOOKS_DIR/{file}\" >> \"$event_hooks_manifest\"\n",
+                "  printf '%s\\t%s\\n' {} \"$HOOKS_DIR/{file}\" >> \"$event_hooks_manifest\" || return $?\n",
                 shell_quote(event)
             ));
         }
@@ -214,7 +235,7 @@ fn render_service_hooks_setup(
         let file = hook_file_name(service_id, "container-prologue");
         let target = format!("\"$HOOKS_DIR/{file}\"");
         let body = container_hook_file_body(&hook.script);
-        push_hook_file(
+        push_guarded_hook_file(
             out,
             &target,
             &format!("HPC_COMPOSE_HOOK_{service_id}_CONTAINER_PROLOGUE"),
@@ -225,7 +246,7 @@ fn render_service_hooks_setup(
         let file = hook_file_name(service_id, "container-epilogue");
         let target = format!("\"$HOOKS_DIR/{file}\"");
         let body = container_hook_file_body(&hook.script);
-        push_hook_file(
+        push_guarded_hook_file(
             out,
             &target,
             &format!("HPC_COMPOSE_HOOK_{service_id}_CONTAINER_EPILOGUE"),
@@ -255,7 +276,7 @@ fn render_service_hooks_setup(
             epilogue_file.as_deref(),
         );
         let target = format!("\"$HOOKS_DIR/{wrapper_file}\"");
-        push_hook_file(
+        push_guarded_hook_file(
             out,
             &target,
             &format!("HPC_COMPOSE_HOOK_{service_id}_CONTAINER_WRAPPER"),
@@ -277,7 +298,7 @@ fn render_service_command_and_mounts(
     let command_args = execution_argv(&service.execution, service.working_dir.as_deref());
     out.push_str(&format!(
         "  local -a service_mounts={}\n",
-        bash_array_literal(&service.volumes)
+        bash_array_literal(context.mounts)
     ));
     out.push_str(&format!(
         "  local -a srun_cmd={}\n",
@@ -286,7 +307,7 @@ fn render_service_command_and_mounts(
     if distributed.enabled && matches!(service.execution, ExecutionSpec::ImageDefault) {
         let prolog_file = format!("{service_id}.dist-rank-prolog.sh");
         let target = format!("\"$ALLOCATION_DIR/{prolog_file}\"");
-        push_hook_file(
+        push_guarded_hook_file(
             out,
             &target,
             &format!("HPC_COMPOSE_DIST_RANK_PROLOG_{service_id}"),
@@ -295,7 +316,7 @@ fn render_service_command_and_mounts(
         out.push_str(&format!(
             "  local dist_rank_task_prolog=\"$ALLOCATION_DIR/{prolog_file}\"\n"
         ));
-        out.push_str("  chmod +x \"$dist_rank_task_prolog\"\n");
+        out.push_str("  chmod +x \"$dist_rank_task_prolog\" || return $?\n");
         out.push_str("  srun_cmd+=(\"--task-prolog=$dist_rank_task_prolog\")\n");
     }
     out.push_str(&format!(
@@ -307,39 +328,35 @@ fn render_service_command_and_mounts(
         out.push_str(&format!(
             "  local container_wrapper=\"$HOOKS_CONTAINER_DIR/{wrapper_file}\"\n"
         ));
-        out.push_str("  service_cmd=(\"/bin/sh\" \"$container_wrapper\" \"${service_cmd[@]}\")\n");
+        out.push_str(
+            "  service_cmd=(\"/bin/sh\" \"$container_wrapper\" \"${service_cmd[@]+\"${service_cmd[@]}\"}\")\n",
+        );
     }
     if distributed.enabled && !matches!(service.execution, ExecutionSpec::ImageDefault) {
         let wrapper_file = format!("{service_id}.dist-env.sh");
         let target = format!("\"$ALLOCATION_DIR/{wrapper_file}\"");
-        push_hook_file(
+        push_guarded_hook_file(
             out,
             &target,
             &format!("HPC_COMPOSE_DIST_ENV_{service_id}"),
             &distributed_env_wrapper_body(),
         );
         out.push_str(&format!(
-            "  local distributed_env_wrapper=\"{}\"\n",
-            tracked_paths::under_job_container_dir(&format!(
-                "{}/{wrapper_file}",
-                tracked_paths::ALLOCATION_DIR_NAME
-            ))
+            "  local distributed_env_wrapper=\"$SERVICE_ALLOCATION_DIR/{wrapper_file}\"\n"
         ));
         out.push_str(
-            "  service_cmd=(\"/bin/sh\" \"$distributed_env_wrapper\" \"${service_cmd[@]}\")\n",
+            "  service_cmd=(\"/bin/sh\" \"$distributed_env_wrapper\" \"${service_cmd[@]+\"${service_cmd[@]}\"}\")\n",
         );
     }
     out.push_str(&format!(
         "  local scratch_enabled={}\n",
-        if context.scratch_configured && service_allows_configured_scratch(service) {
-            "1"
-        } else {
-            "0"
-        }
+        if context.scratch_enabled { "1" } else { "0" }
     ));
     out.push_str("  local runtime_mounts\n");
     out.push_str("  local HPC_COMPOSE_SERVICE_SCRATCH_ENABLED=\"$scratch_enabled\"\n");
-    out.push_str("  runtime_mounts=$(build_pyxis_mounts \"${service_mounts[@]}\")\n");
+    out.push_str(
+        "  runtime_mounts=$(build_pyxis_mounts \"${service_mounts[@]+\"${service_mounts[@]}\"}\") || return $?\n",
+    );
     if context.runtime.backend.uses_srun_container_flags() {
         out.push_str("  srun_cmd+=(--container-image=");
         out.push_str(&shell_quote(&service.runtime_image.display().to_string()));
@@ -364,9 +381,13 @@ fn render_service_placement_and_hostfiles(
             bash_array_literal(&index_args)
         ));
         out.push_str("  local service_nodelist\n");
-        out.push_str("  service_nodelist=$(nodes_for_indices \"${service_node_indices[@]}\")\n");
+        out.push_str(
+            "  service_nodelist=$(nodes_for_indices \"${service_node_indices[@]+\"${service_node_indices[@]}\"}\") || return $?\n",
+        );
         out.push_str("  local service_srun_nodelist\n");
-        out.push_str("  service_srun_nodelist=$(comma_join_words \"$service_nodelist\")\n");
+        out.push_str(
+            "  service_srun_nodelist=$(comma_join_words \"$service_nodelist\") || return $?\n",
+        );
         out.push_str("  srun_cmd+=(\"--nodelist=$service_srun_nodelist\")\n");
     } else if service.placement.pin_to_primary_node {
         out.push_str("  local service_nodelist=\"$HPC_COMPOSE_PRIMARY_NODE\"\n");
@@ -389,23 +410,28 @@ fn render_service_placement_and_hostfiles(
         ));
         out.push_str("  local service_exclude_nodelist\n");
         out.push_str(
-            "  service_exclude_nodelist=$(nodes_for_indices \"${service_exclude_indices[@]}\")\n",
+            "  service_exclude_nodelist=$(nodes_for_indices \"${service_exclude_indices[@]+\"${service_exclude_indices[@]}\"}\") || return $?\n",
         );
         out.push_str("  local service_srun_exclude\n");
-        out.push_str("  service_srun_exclude=$(comma_join_words \"$service_exclude_nodelist\")\n");
+        out.push_str(
+            "  service_srun_exclude=$(comma_join_words \"$service_exclude_nodelist\") || return $?\n",
+        );
         out.push_str("  srun_cmd+=(\"--exclude=$service_srun_exclude\")\n");
     }
     out.push_str("  local service_primary_node\n");
-    out.push_str("  service_primary_node=$(first_word \"$service_nodelist\")\n");
+    out.push_str("  service_primary_node=$(first_word \"$service_nodelist\") || return $?\n");
     out.push_str("  local service_node_count\n");
-    out.push_str("  service_node_count=$(word_count \"$service_nodelist\")\n");
+    out.push_str("  service_node_count=$(word_count \"$service_nodelist\") || return $?\n");
     out.push_str(&format!(
         "  local service_nodelist_file=\"$SERVICE_NODELIST_DIR/{service_id}.nodes.txt\"\n"
     ));
     out.push_str(&format!(
-        "  local service_nodelist_container=\"$SERVICE_NODELIST_CONTAINER_DIR/{service_id}.nodes.txt\"\n"
+        "  local visible_service_nodelist=\"$SERVICE_ALLOCATION_DIR/{}/{service_id}.nodes.txt\"\n",
+        tracked_paths::SERVICE_NODELISTS_DIR_NAME
     ));
-    out.push_str("  write_nodelist_file \"$service_nodelist_file\" \"$service_nodelist\"\n");
+    out.push_str(
+        "  write_nodelist_file \"$service_nodelist_file\" \"$service_nodelist\" || return $?\n",
+    );
     if distributed.enabled {
         let dist_hostfile_name = format!("{service_id}.hostfile");
         out.push_str(&format!(
@@ -417,10 +443,11 @@ fn render_service_placement_and_hostfiles(
             "  local dist_hostfile=\"$DIST_HOSTFILE_DIR/{dist_hostfile_name}\"\n"
         ));
         out.push_str(&format!(
-            "  local dist_hostfile_container=\"$DIST_HOSTFILE_CONTAINER_DIR/{dist_hostfile_name}\"\n"
+            "  local visible_dist_hostfile=\"$SERVICE_ALLOCATION_DIR/{}/{dist_hostfile_name}\"\n",
+            tracked_paths::DISTRIBUTED_HOSTFILES_DIR_NAME
         ));
         out.push_str(
-            "  write_mpi_hostfile \"$dist_hostfile\" \"$service_nodelist\" \"$dist_nproc_per_node\"\n",
+            "  write_mpi_hostfile \"$dist_hostfile\" \"$service_nodelist\" \"$dist_nproc_per_node\" || return $?\n",
         );
         let fixed_port = distributed
             .rdzv_port
@@ -428,7 +455,7 @@ fn render_service_placement_and_hostfiles(
             .unwrap_or_default();
         out.push_str("  local dist_master_port\n");
         out.push_str(&format!(
-            "  dist_master_port=$(hpc_compose_dist_port {} {} {} {})\n",
+            "  dist_master_port=$(hpc_compose_dist_port {} {} {} {}) || return $?\n",
             shell_quote(&fixed_port),
             distributed.rdzv_port_base,
             distributed.rdzv_port_span,
@@ -444,10 +471,11 @@ fn render_service_placement_and_hostfiles(
             "  local mpi_hostfile=\"$MPI_HOSTFILE_DIR/{hostfile_name}\"\n"
         ));
         out.push_str(&format!(
-            "  local mpi_hostfile_container=\"$MPI_HOSTFILE_CONTAINER_DIR/{hostfile_name}\"\n"
+            "  local visible_mpi_hostfile=\"$SERVICE_ALLOCATION_DIR/{}/{hostfile_name}\"\n",
+            tracked_paths::MPI_HOSTFILES_DIR_NAME
         ));
         out.push_str(&format!(
-            "  write_mpi_hostfile \"$mpi_hostfile\" \"$service_nodelist\" {}\n",
+            "  write_mpi_hostfile \"$mpi_hostfile\" \"$service_nodelist\" {} || return $?\n",
             shell_quote(&slots)
         ));
         out.push_str(&format!(
@@ -461,7 +489,7 @@ fn render_service_launch_env(
     out: &mut String,
     service: &RuntimeService,
     context: &RenderServiceContext<'_>,
-    container_log_path: &str,
+    service_log_path: &str,
     distributed: &DistributedRenderEnv,
     launch_defaults: &LaunchDefaults,
 ) {
@@ -496,40 +524,23 @@ fn render_service_launch_env(
     out.push_str("  launch_env+=(\"HPC_COMPOSE_NODELIST_FILE=$HPC_COMPOSE_NODELIST_FILE\")\n");
     out.push_str("  launch_env+=(\"HPC_COMPOSE_SERVICE_NAME=$service_name\")\n");
     out.push_str(&format!(
-        "  launch_env+=(\"HPC_COMPOSE_SERVICE_LOG={container_log_path}\")\n"
+        "  launch_env+=(\"HPC_COMPOSE_SERVICE_LOG={service_log_path}\")\n"
     ));
     out.push_str("  launch_env+=(\"HPC_COMPOSE_SERVICE_PRIMARY_NODE=$service_primary_node\")\n");
     out.push_str("  launch_env+=(\"HPC_COMPOSE_SERVICE_NODE_COUNT=$service_node_count\")\n");
     out.push_str("  launch_env+=(\"HPC_COMPOSE_SERVICE_NODELIST=$service_nodelist\")\n");
     out.push_str(
-        "  launch_env+=(\"HPC_COMPOSE_SERVICE_NODELIST_FILE=$service_nodelist_container\")\n",
+        "  launch_env+=(\"HPC_COMPOSE_SERVICE_NODELIST_FILE=$visible_service_nodelist\")\n",
     );
-    // Portable per-job scratch dir. In container backends $JOB_TMP is bind-mounted
-    // at the reserved job container root, so that is the path services see; the
-    // host backend has no mount, so point services at $JOB_TMP directly. Writing
-    // under $HPC_COMPOSE_JOB_DIR keeps the same spec working on both backends and
-    // lands files where artifact collection looks (paths beneath the reserved job
-    // container root remap to $JOB_TMP on the host).
-    if context.runtime.backend.is_host() {
-        out.push_str("  launch_env+=(\"HPC_COMPOSE_JOB_DIR=$JOB_TMP\")\n");
-        out.push_str(&format!(
-            "  launch_env+=(\"HPC_COMPOSE_PHASE_FILE=$PHASES_DIR/{}.jsonl\")\n",
-            service_token(&service.name)
-        ));
-    } else {
-        out.push_str(&format!(
-            "  launch_env+=(\"HPC_COMPOSE_JOB_DIR={}\")\n",
-            tracked_paths::JOB_CONTAINER_DIR
-        ));
-        out.push_str(&format!(
-            "  launch_env+=(\"HPC_COMPOSE_PHASE_FILE={}\")\n",
-            tracked_paths::under_job_container_dir(&format!(
-                "{}/{}.jsonl",
-                tracked_paths::PHASES_DIR_NAME,
-                service_token(&service.name)
-            ))
-        ));
-    }
+    let job_dir = service_job_dir(context.runtime.backend);
+    out.push_str(&format!(
+        "  launch_env+=(\"HPC_COMPOSE_JOB_DIR={job_dir}\")\n"
+    ));
+    out.push_str(&format!(
+        "  launch_env+=(\"HPC_COMPOSE_PHASE_FILE={job_dir}/{}/{}.jsonl\")\n",
+        tracked_paths::PHASES_DIR_NAME,
+        service_token(&service.name)
+    ));
     if let Some(parallelism) = &service.slurm.parallelism {
         // Descriptive tensor/pipeline sizes. Emitted for single-node services
         // too, so this lives OUTSIDE the `distributed.enabled` gate. No Slurm
@@ -552,7 +563,7 @@ fn render_service_launch_env(
         out.push_str("  launch_env+=(\"HPC_COMPOSE_DIST_NNODES=$service_node_count\")\n");
         out.push_str("  launch_env+=(\"HPC_COMPOSE_DIST_NPROC_PER_NODE=$dist_nproc_per_node\")\n");
         out.push_str("  launch_env+=(\"HPC_COMPOSE_DIST_WORLD_SIZE=$dist_world_size\")\n");
-        out.push_str("  launch_env+=(\"HPC_COMPOSE_DIST_HOSTFILE=$dist_hostfile_container\")\n");
+        out.push_str("  launch_env+=(\"HPC_COMPOSE_DIST_HOSTFILE=$visible_dist_hostfile\")\n");
         if !distributed.profile_env.is_empty() {
             let profile_env = distributed
                 .profile_env
@@ -582,7 +593,7 @@ fn render_service_launch_env(
     }
     out.push_str("  fi\n");
     if let Some(mpi) = &service.slurm.mpi {
-        out.push_str("  launch_env+=(\"HPC_COMPOSE_MPI_HOSTFILE=$mpi_hostfile_container\")\n");
+        out.push_str("  launch_env+=(\"HPC_COMPOSE_MPI_HOSTFILE=$visible_mpi_hostfile\")\n");
         out.push_str("  launch_env+=(\"HPC_COMPOSE_MPI_TYPE=$mpi_type\")\n");
         if let Some(profile) = mpi.profile {
             out.push_str(&format!(
@@ -634,9 +645,7 @@ fn render_service_launch_subshell_and_registration(
     service: &RuntimeService,
     context: &RenderServiceContext<'_>,
     fn_name: &str,
-    step_name: &str,
 ) {
-    let dependents_csv = context.dependents.join(",");
     out.push_str("  local pid\n");
     out.push_str("  local prologue_status=0\n");
     out.push_str("  if [[ -n \"$host_prologue_script\" ]]; then\n");
@@ -683,47 +692,14 @@ fn render_service_launch_subshell_and_registration(
     // PID: forwarded signals and teardown reach the step instead of killing
     // the subshell and orphaning srun.
     out.push_str("      if (( ${#launch_env[@]} == 0 )); then\n");
-    out.push_str("        exec \"${srun_cmd[@]}\" \"${runtime_cmd[@]}\" >>\"$logfile\" 2>&1\n");
+    out.push_str("        exec \"${srun_cmd[@]}\" \"${runtime_cmd[@]+\"${runtime_cmd[@]}\"}\" >>\"$logfile\" 2>&1\n");
     out.push_str("      else\n");
-    out.push_str("        exec env \"${launch_env[@]}\" \"${srun_cmd[@]}\" \"${runtime_cmd[@]}\" >>\"$logfile\" 2>&1\n");
+    out.push_str("        exec env \"${launch_env[@]}\" \"${srun_cmd[@]}\" \"${runtime_cmd[@]+\"${runtime_cmd[@]}\"}\" >>\"$logfile\" 2>&1\n");
     out.push_str("      fi\n");
     out.push_str("    ) &\n");
     out.push_str("    pid=$!\n");
     out.push_str("  fi\n");
-    out.push_str(&format!(
-        "  register_service {} \"$pid\" {} \"$logfile\" {} {} {} {} {} {} {} {} {} {} {} {} {} \"$host_epilogue_script\" \"$event_hooks_manifest\"\n",
-        shell_quote(&service.name),
-        shell_quote(step_name),
-        shell_quote(service.failure_policy.mode.label()),
-        service.failure_policy.max_restarts,
-        service.failure_policy.backoff_seconds,
-        service.failure_policy.window_seconds,
-        service.failure_policy.max_restarts_in_window,
-        shell_quote(fn_name),
-        shell_quote(&dependents_csv),
-        shell_quote(service.placement.mode.label()),
-        service.placement.nodes,
-        shell_quote(
-            &service
-                .placement
-                .ntasks
-                .map(|value| value.to_string())
-                .unwrap_or_default(),
-        ),
-        shell_quote(
-            &service
-                .placement
-                .ntasks_per_node
-                .map(|value| value.to_string())
-                .unwrap_or_default(),
-        ),
-        "\"$service_nodelist\"",
-        if service.readiness.is_some() {
-            "1"
-        } else {
-            "0"
-        }
-    ));
+    super::supervisor::render_registration_call(out, service, context.dependents, fn_name);
     if let Some(assertions) = &service.assertions {
         render_service_assertion_registration(out, assertions);
     }
@@ -759,9 +735,9 @@ fn render_runtime_command(
         out.push_str("    runtime_cmd+=(");
         out.push_str(&shell_quote(&service.runtime_image.display().to_string()));
         out.push_str(")\n");
-        out.push_str("    runtime_cmd+=(\"${service_cmd[@]}\")\n");
+        out.push_str("    runtime_cmd+=(\"${service_cmd[@]+\"${service_cmd[@]}\"}\")\n");
     } else {
-        out.push_str("    local -a runtime_cmd=(\"${service_cmd[@]}\")\n");
+        out.push_str("    local -a runtime_cmd=(\"${service_cmd[@]+\"${service_cmd[@]}\"}\")\n");
     }
 }
 
@@ -829,8 +805,14 @@ pub struct SiblingShellRequest<'a> {
 /// Resolves mounts, environment variables, working directory, image path, and
 /// live compute-node placement across Pyxis/Enroot, Apptainer, Singularity, and
 /// Host backends without touching the filesystem or Slurm.
-#[must_use]
-pub fn build_sibling_shell_step_args(request: &SiblingShellRequest<'_>) -> SiblingShellInvocation {
+///
+/// # Errors
+///
+/// Returns an error when explicit mounts conflict with one another or a
+/// reserved destination of the tracked job.
+pub fn build_sibling_shell_step_args(
+    request: &SiblingShellRequest<'_>,
+) -> anyhow::Result<SiblingShellInvocation> {
     let uses_container = request.runtime.backend.uses_srun_container_flags()
         || request
             .runtime
@@ -841,6 +823,9 @@ pub fn build_sibling_shell_step_args(request: &SiblingShellRequest<'_>) -> Sibli
             )
             .is_some();
 
+    let scratch_mount = request
+        .scratch_mount
+        .map(|(host, container)| (host, normalize_mount_destination(container)));
     let mut env = BTreeMap::new();
     env.insert(
         "HPC_COMPOSE_JOB_DIR".to_string(),
@@ -867,7 +852,7 @@ pub fn build_sibling_shell_step_args(request: &SiblingShellRequest<'_>) -> Sibli
             },
         );
     }
-    if let Some((scratch_host, scratch_container)) = request.scratch_mount {
+    if let Some((scratch_host, scratch_container)) = &scratch_mount {
         env.insert(
             "HPC_COMPOSE_SCRATCH_HOST_PATH".to_string(),
             scratch_host.display().to_string(),
@@ -908,12 +893,19 @@ pub fn build_sibling_shell_step_args(request: &SiblingShellRequest<'_>) -> Sibli
             tracked_paths::RESUME_CONTAINER_DIR
         ));
     }
-    if let Some((scratch_host, scratch_container)) = request.scratch_mount {
+    if let Some((scratch_host, scratch_container)) = &scratch_mount {
         mounts.push(format!("{}:{scratch_container}", scratch_host.display()));
     }
-    for spec in &request.service.volumes {
-        mounts.push(resolve_sibling_mount_spec(spec, request.compose_dir));
-    }
+    mounts.extend(normalize_runtime_mounts(
+        &request.service.name,
+        &request.service.volumes,
+        request.compose_dir,
+        None,
+        request.resume_host_dir.is_some(),
+        scratch_mount
+            .as_ref()
+            .map(|(_, container)| container.as_str()),
+    )?);
     let joined_mounts = mounts.join(",");
 
     let cmd: Vec<String> = if request.command.is_empty() {
@@ -980,17 +972,5 @@ pub fn build_sibling_shell_step_args(request: &SiblingShellRequest<'_>) -> Sibli
         args.extend(cmd);
     }
 
-    SiblingShellInvocation { args, env }
-}
-
-fn resolve_sibling_mount_spec(spec: &str, compose_dir: &Path) -> String {
-    let Some((host, rest)) = spec.split_once(':') else {
-        return spec.to_string();
-    };
-    let host_path = Path::new(host);
-    if host_path.is_absolute() || host.starts_with('$') {
-        spec.to_string()
-    } else {
-        format!("{}:{rest}", compose_dir.join(host_path).display())
-    }
+    Ok(SiblingShellInvocation { args, env })
 }

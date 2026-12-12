@@ -595,8 +595,8 @@ fn coverage_gate_strict_and_broad_run_in_both_justfile_and_ci() {
     let ci_workflow =
         fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read ci.yml");
 
-    let strict_floor = "--ignore-filename-regex '(^|/)commands/mod\\.rs$|(^|/)cli/commands\\.rs$|(^|/)main\\.rs$|(^|/)job/model\\.rs$'";
-    let broad_core_gate = "--ignore-filename-regex 'commands/|output/mod\\.rs|watch_ui\\.rs|term\\.rs|progress\\.rs|manpages\\.rs|main\\.rs|cli/|job/model\\.rs'";
+    let strict_floor = "--ignore-filename-regex '(^|/)cli/commands\\.rs$|(^|/)main\\.rs$'";
+    let broad_core_gate = "--ignore-filename-regex 'commands/runtime/|output/mod\\.rs|term\\.rs|progress\\.rs|manpages\\.rs|main\\.rs|cli/'";
 
     // Both gates must run in CI AND be mirrored by `just release-check`, so a green
     // `just ci` cannot hide a core-logic coverage regression that only the broad
@@ -636,8 +636,8 @@ fn coverage_gate_exclusion_lists_are_pinned_verbatim() {
     // on purpose. Any addition/removal is a DELIBERATE, REVIEWED decision --
     // update this test in the SAME PR that changes the gate and justify the
     // exclusion in the commit message. Do not "just make the test pass".
-    let broad_exclusion = "--ignore-filename-regex 'commands/|output/mod\\.rs|watch_ui\\.rs|term\\.rs|progress\\.rs|manpages\\.rs|main\\.rs|cli/|job/model\\.rs'";
-    let strict_exclusion = "--ignore-filename-regex '(^|/)commands/mod\\.rs$|(^|/)cli/commands\\.rs$|(^|/)main\\.rs$|(^|/)job/model\\.rs$'";
+    let broad_exclusion = "--ignore-filename-regex 'commands/runtime/|output/mod\\.rs|term\\.rs|progress\\.rs|manpages\\.rs|main\\.rs|cli/'";
+    let strict_exclusion = "--ignore-filename-regex '(^|/)cli/commands\\.rs$|(^|/)main\\.rs$'";
 
     let justfile = normalize_shell_command(
         &fs::read_to_string(repo_root().join("justfile")).expect("read justfile"),
@@ -669,8 +669,8 @@ fn coverage_gate_thresholds_are_pinned_against_silent_lowering() {
     // attaching the wrong regex to a set of floors) breaks the build. To
     // deliberately RAISE a floor (ratcheting is future work), update only the
     // pinned numbers below -- that is the sole intended edit to this test.
-    let broad_gate = "--ignore-filename-regex 'commands/|output/mod\\.rs|watch_ui\\.rs|term\\.rs|progress\\.rs|manpages\\.rs|main\\.rs|cli/|job/model\\.rs' --fail-under-lines 92 --fail-under-regions 91 --fail-under-functions 88";
-    let strict_gate = "--ignore-filename-regex '(^|/)commands/mod\\.rs$|(^|/)cli/commands\\.rs$|(^|/)main\\.rs$|(^|/)job/model\\.rs$' --fail-under-lines 87 --fail-under-regions 87 --fail-under-functions 85";
+    let broad_gate = "--ignore-filename-regex 'commands/runtime/|output/mod\\.rs|term\\.rs|progress\\.rs|manpages\\.rs|main\\.rs|cli/' --fail-under-lines 92 --fail-under-regions 91 --fail-under-functions 88";
+    let strict_gate = "--ignore-filename-regex '(^|/)cli/commands\\.rs$|(^|/)main\\.rs$' --fail-under-lines 87 --fail-under-regions 87 --fail-under-functions 85";
 
     let justfile = normalize_shell_command(
         &fs::read_to_string(repo_root().join("justfile")).expect("read justfile"),

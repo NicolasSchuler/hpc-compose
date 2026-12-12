@@ -17,7 +17,7 @@ fn discover_top_level_modules(src_dir: &Path) -> BTreeSet<String> {
         };
         if path.is_file() && name.ends_with(".rs") {
             let stem = name.trim_end_matches(".rs");
-            if !matches!(stem, "lib" | "main") {
+            if !matches!(stem, "lib" | "main" | "tests") && !stem.ends_with("_tests") {
                 modules.insert(stem.to_string());
             }
         } else if path.is_dir() && name != "bin" && path.join("mod.rs").is_file() {
@@ -49,7 +49,7 @@ fn collect_production_files(dir: &Path, out: &mut Vec<PathBuf>) {
             if dir == repo_src_dir() && matches!(name, "lib.rs" | "main.rs") {
                 continue;
             }
-            if name == "tests.rs" {
+            if name == "tests.rs" || name.ends_with("_tests.rs") {
                 continue;
             }
             out.push(path);
@@ -68,31 +68,175 @@ fn module_of_file(src_dir: &Path, path: &Path) -> String {
     first.trim_end_matches(".rs").to_string()
 }
 
-fn truncate_inline_tests(source: &str) -> String {
-    let lines = source.lines().collect::<Vec<_>>();
-    let mut cutoff = lines.len();
-    for (idx, line) in lines.iter().enumerate() {
-        if line.trim() == "#[cfg(test)]" {
-            let next = lines[idx + 1..]
-                .iter()
-                .map(|l| l.trim())
-                .find(|l| !l.is_empty());
-            if next.is_some_and(|l| l.starts_with("mod test") || l.starts_with("pub mod test")) {
-                cutoff = idx;
-                break;
-            }
-        }
-    }
-    lines[..cutoff].join("\n")
-}
-
 fn is_ident_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
+fn skip_ascii_ws(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+fn read_ident(bytes: &[u8], start: usize) -> (&[u8], usize) {
+    let mut i = start;
+    while i < bytes.len() && is_ident_char(bytes[i]) {
+        i += 1;
+    }
+    (&bytes[start..i], i)
+}
+
+fn match_cfg_test_attr(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'#') || bytes.get(start + 1) != Some(&b'[') {
+        return None;
+    }
+    let mut i = skip_ascii_ws(bytes, start + 2);
+    let (cfg_kw, next) = read_ident(bytes, i);
+    if cfg_kw != b"cfg" {
+        return None;
+    }
+    i = skip_ascii_ws(bytes, next);
+    if bytes.get(i) != Some(&b'(') {
+        return None;
+    }
+    i = skip_ascii_ws(bytes, i + 1);
+    let (test_kw, next) = read_ident(bytes, i);
+    if test_kw != b"test" {
+        return None;
+    }
+    i = skip_ascii_ws(bytes, next);
+    if bytes.get(i) != Some(&b')') {
+        return None;
+    }
+    i = skip_ascii_ws(bytes, i + 1);
+    if bytes.get(i) != Some(&b']') {
+        return None;
+    }
+    Some(i + 1)
+}
+
+fn skip_balanced(bytes: &[u8], start: usize, open: u8, close: u8) -> usize {
+    let len = bytes.len();
+    let mut i = start + 1;
+    let mut depth = 1_usize;
+    while i < len && depth > 0 {
+        if bytes[i] == open {
+            depth += 1;
+        } else if bytes[i] == close {
+            depth -= 1;
+        }
+        i += 1;
+    }
+    i
+}
+
+fn strip_cfg_test_items(sanitized: &str) -> String {
+    let bytes = sanitized.as_bytes();
+    let len = bytes.len();
+    let mut out = Vec::with_capacity(len);
+    let mut i = 0;
+
+    while i < len {
+        let Some(after_attr) = match_cfg_test_attr(bytes, i) else {
+            out.push(bytes[i]);
+            i += 1;
+            continue;
+        };
+
+        // Skip any stacked outer attributes attached to the same item.
+        i = skip_ascii_ws(bytes, after_attr);
+        while i + 1 < len && bytes[i] == b'#' && bytes[i + 1] == b'[' {
+            i = skip_balanced(bytes, i + 1, b'[', b']');
+            i = skip_ascii_ws(bytes, i);
+        }
+
+        // Determine whether this item terminates strictly at `;` (such as
+        // `use`, `let`, non-fn `const`, `static`, `type`) rather than at the
+        // closing `}` of an inner brace group like `use super::{a, b};`.
+        let mut peek = i;
+        let (first_kw, after_first) = read_ident(bytes, peek);
+        if first_kw == b"pub" {
+            peek = skip_ascii_ws(bytes, after_first);
+            if peek < len && bytes[peek] == b'(' {
+                peek = skip_balanced(bytes, peek, b'(', b')');
+                peek = skip_ascii_ws(bytes, peek);
+            }
+        }
+        let (item_kw, after_item_kw) = read_ident(bytes, peek);
+        let semicolon_only = match item_kw {
+            b"use" | b"let" | b"static" | b"type" => true,
+            b"const" => {
+                let next_pos = skip_ascii_ws(bytes, after_item_kw);
+                let (next_kw, after_next) = read_ident(bytes, next_pos);
+                let is_const_fn = next_kw == b"fn"
+                    || (next_kw == b"unsafe"
+                        && read_ident(bytes, skip_ascii_ws(bytes, after_next)).0 == b"fn");
+                !is_const_fn
+            }
+            _ => false,
+        };
+
+        let mut paren_depth = 0_usize;
+        let mut bracket_depth = 0_usize;
+        let mut brace_depth = 0_usize;
+        while i < len {
+            match bytes[i] {
+                b'(' => {
+                    paren_depth += 1;
+                    i += 1;
+                }
+                b')' => {
+                    paren_depth = paren_depth.saturating_sub(1);
+                    i += 1;
+                }
+                b'[' => {
+                    bracket_depth += 1;
+                    i += 1;
+                }
+                b']' => {
+                    bracket_depth = bracket_depth.saturating_sub(1);
+                    i += 1;
+                }
+                b'{' => {
+                    brace_depth += 1;
+                    i += 1;
+                }
+                b'}' => {
+                    if brace_depth == 0 {
+                        // Do not consume an enclosing block's closing brace.
+                        break;
+                    }
+                    brace_depth -= 1;
+                    i += 1;
+                    if !semicolon_only && brace_depth == 0 && paren_depth == 0 && bracket_depth == 0
+                    {
+                        let after_ws = skip_ascii_ws(bytes, i);
+                        let (next_kw, _) = read_ident(bytes, after_ws);
+                        if next_kw == b"else" {
+                            i = after_ws;
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                b';' if brace_depth == 0 && paren_depth == 0 && bracket_depth == 0 => {
+                    i += 1;
+                    break;
+                }
+                _ => {
+                    i += 1;
+                }
+            }
+        }
+        out.push(b' ');
+    }
+
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn sanitize_rust_tokens(source: &str) -> String {
-    let prod = truncate_inline_tests(source);
-    let bytes = prod.as_bytes();
+    let bytes = source.as_bytes();
     let len = bytes.len();
     let mut out = Vec::with_capacity(len);
     let mut i = 0;
@@ -110,7 +254,7 @@ fn sanitize_rust_tokens(source: &str) -> String {
                         i += 1;
                         while i < len {
                             if bytes[i] == b'\\' {
-                                i += 2;
+                                i = (i + 2).min(len);
                                 continue;
                             }
                             if bytes[i] == b'"' {
@@ -157,11 +301,11 @@ fn sanitize_rust_tokens(source: &str) -> String {
             continue;
         }
 
-        // Raw string literal: r#"..."# or br#"..."#
+        // Raw string literal: r#"..."#, br#"..."#, or cr#"..."#
         let raw_prefix =
-            if (bytes[i] == b'r' || bytes[i] == b'b') && (i == 0 || !is_ident_char(bytes[i - 1])) {
+            if matches!(bytes[i], b'r' | b'b' | b'c') && (i == 0 || !is_ident_char(bytes[i - 1])) {
                 let mut j = i + 1;
-                if bytes[i] == b'b' && j < len && bytes[j] == b'r' {
+                if matches!(bytes[i], b'b' | b'c') && j < len && bytes[j] == b'r' {
                     j += 1;
                 }
                 if bytes[i] == b'r' || j > i + 1 {
@@ -197,20 +341,20 @@ fn sanitize_rust_tokens(source: &str) -> String {
             continue;
         }
 
-        // Normal string literal: "..." or b"..."
+        // Normal string literal: "...", b"...", or c"..."
         if bytes[i] == b'"'
-            || (bytes[i] == b'b'
+            || (matches!(bytes[i], b'b' | b'c')
                 && i + 1 < len
                 && bytes[i + 1] == b'"'
                 && (i == 0 || !is_ident_char(bytes[i - 1])))
         {
-            if bytes[i] == b'b' {
+            if matches!(bytes[i], b'b' | b'c') {
                 i += 1;
             }
             i += 1;
             while i < len {
                 if bytes[i] == b'\\' {
-                    i += 2;
+                    i = (i + 2).min(len);
                     continue;
                 }
                 if bytes[i] == b'"' {
@@ -223,11 +367,64 @@ fn sanitize_rust_tokens(source: &str) -> String {
             continue;
         }
 
+        // Byte character literal: b'...'
+        if bytes[i] == b'b'
+            && i + 1 < len
+            && bytes[i + 1] == b'\''
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
+        {
+            i += 2;
+            while i < len {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(len);
+                    continue;
+                }
+                if bytes[i] == b'\'' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push(b' ');
+            continue;
+        }
+
+        // Character literal: 'x', '\n', '\u{1234}' (preserve lifetimes like 'a / 'static).
+        if bytes[i] == b'\'' && i + 1 < len {
+            if bytes[i + 1] == b'\\' {
+                let mut j = i + 2;
+                while j < len && bytes[j] != b'\n' {
+                    if bytes[j] == b'\\' {
+                        j = (j + 2).min(len);
+                        continue;
+                    }
+                    if bytes[j] == b'\'' {
+                        j += 1;
+                        break;
+                    }
+                    j += 1;
+                }
+                if j > i + 2 && bytes[j - 1] == b'\'' {
+                    i = j;
+                    out.push(b' ');
+                    continue;
+                }
+            } else if let Some(ch) = source[i + 1..].chars().next() {
+                let end = i + 1 + ch.len_utf8();
+                if ch != '\n' && ch != '\'' && end < len && bytes[end] == b'\'' {
+                    i = end + 1;
+                    out.push(b' ');
+                    continue;
+                }
+            }
+        }
+
         out.push(bytes[i]);
         i += 1;
     }
 
-    String::from_utf8_lossy(&out).into_owned()
+    let stripped = String::from_utf8_lossy(&out);
+    strip_cfg_test_items(&stripped)
 }
 
 fn extract_crate_deps(
@@ -507,7 +704,7 @@ fn discover_submodules(dir: &Path) -> BTreeSet<String> {
         };
         if path.is_file() && name.ends_with(".rs") {
             let stem = name.trim_end_matches(".rs");
-            if !matches!(stem, "mod" | "tests") {
+            if !matches!(stem, "mod" | "tests") && !stem.ends_with("_tests") {
                 modules.insert(stem.to_string());
             }
         } else if path.is_dir() && name != "tests" && path.join("mod.rs").is_file() {
@@ -578,6 +775,111 @@ fn collect_prefixed_idents(sanitized: &str, prefix: &[u8], idents: &mut Vec<Stri
     }
 }
 
+fn collect_direct_parent_super_idents(sanitized: &str, idents: &mut Vec<String>) {
+    let bytes = sanitized.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut brace_depth = 0_usize;
+    let mut mod_brace_depths: Vec<usize> = Vec::new();
+
+    while i < len {
+        if bytes[i] == b'{' {
+            brace_depth += 1;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'}' {
+            if mod_brace_depths.last() == Some(&brace_depth) {
+                mod_brace_depths.pop();
+            }
+            brace_depth = brace_depth.saturating_sub(1);
+            i += 1;
+            continue;
+        }
+
+        // Track inline `mod <ident> { ... }` blocks so `super::` inside them
+        // resolves against the enclosing file instead of the parent facade.
+        if bytes[i..].starts_with(b"mod")
+            && (i == 0 || (!is_ident_char(bytes[i - 1]) && bytes[i - 1] != b'#'))
+            && (i + 3 == len || !is_ident_char(bytes[i + 3]))
+        {
+            let after_ws = skip_ascii_ws(bytes, i + 3);
+            let (mod_name, after_name) = read_ident(bytes, after_ws);
+            if !mod_name.is_empty() {
+                let after_name_ws = skip_ascii_ws(bytes, after_name);
+                if after_name_ws < len && bytes[after_name_ws] == b'{' {
+                    brace_depth += 1;
+                    mod_brace_depths.push(brace_depth);
+                    i = after_name_ws + 1;
+                    continue;
+                }
+            }
+        }
+
+        if bytes[i..].starts_with(b"super::") && (i == 0 || !is_ident_char(bytes[i - 1])) {
+            let mut levels = 0_usize;
+            let mut pos = i;
+            while bytes[pos..].starts_with(b"super::") {
+                levels += 1;
+                pos = skip_ascii_ws(bytes, pos + "super::".len());
+            }
+            let parent_levels = mod_brace_depths.len() + 1;
+            if levels != parent_levels {
+                // Either stays inside the current file (`levels < parent_levels`,
+                // e.g. `super::` inside an inline `mod`) or climbs to a grandparent
+                // or higher (`levels > parent_levels`, e.g. `super::super::`).
+                i = pos;
+                continue;
+            }
+            if pos < len && bytes[pos] == b'{' {
+                pos += 1;
+                let mut depth = 1_usize;
+                let start = pos;
+                while pos < len && depth > 0 {
+                    match bytes[pos] {
+                        b'{' => depth += 1,
+                        b'}' => depth -= 1,
+                        _ => {}
+                    }
+                    pos += 1;
+                }
+                let inner = &sanitized[start..pos.saturating_sub(1)];
+                let mut item_depth = 0_usize;
+                for raw_item in inner.split(',') {
+                    let item = raw_item.trim();
+                    let before = item_depth;
+                    item_depth += raw_item.matches('{').count();
+                    item_depth = item_depth.saturating_sub(raw_item.matches('}').count());
+                    if before > 0 {
+                        continue;
+                    }
+                    let ident = item
+                        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        .next()
+                        .unwrap_or("");
+                    if !ident.is_empty() && ident != "super" && ident != "self" {
+                        idents.push(ident.to_string());
+                    }
+                }
+                i = pos;
+            } else {
+                let start = pos;
+                while pos < len && is_ident_char(bytes[pos]) {
+                    pos += 1;
+                }
+                let ident = &sanitized[start..pos];
+                if !ident.is_empty() && ident != "super" && ident != "self" {
+                    idents.push(ident.to_string());
+                }
+                i = pos;
+            }
+            continue;
+        }
+
+        i += 1;
+    }
+}
+
 struct SubmoduleGraph {
     graph: BTreeMap<String, BTreeSet<String>>,
     facade_super_refs: BTreeMap<String, Vec<String>>,
@@ -594,8 +896,9 @@ fn build_submodule_graph(module_name: &str) -> SubmoduleGraph {
         .map(|m| (m.clone(), BTreeSet::new()))
         .collect();
     let mut facade_super_refs: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let crate_prefix = format!("crate::{module_name}::");
-    let pkg_prefix = format!("hpc_compose::{module_name}::");
+    let module_path = module_name.replace('/', "::");
+    let crate_prefix = format!("crate::{module_path}::");
+    let pkg_prefix = format!("hpc_compose::{module_path}::");
 
     for path in files {
         let rel = path
@@ -619,8 +922,11 @@ fn build_submodule_graph(module_name: &str) -> SubmoduleGraph {
 
         if is_direct_child_module {
             let mut super_idents = Vec::new();
-            collect_prefixed_idents(&sanitized, b"super::", &mut super_idents);
+            collect_direct_parent_super_idents(&sanitized, &mut super_idents);
             for ident in super_idents {
+                if ident == "super" {
+                    continue;
+                }
                 if submodules.contains(&ident) {
                     if ident != current {
                         graph.entry(current.clone()).or_default().insert(ident);
@@ -802,13 +1108,16 @@ fn cache_submodules_form_strict_acyclic_dag() {
         "cache submodules must form an acyclic DAG, found cycles: {sccs:?}"
     );
 
-    for leaf in ["manifest", "observation"] {
-        let deps = &graph[leaf];
-        assert!(
-            deps.is_empty(),
-            "layer-0 cache leaf `{leaf}` must have zero sibling dependencies, found {deps:?}"
-        );
-    }
+    let manifest_deps = &graph["manifest"];
+    assert!(
+        manifest_deps.is_empty(),
+        "cache::manifest must have zero sibling dependencies, found {manifest_deps:?}"
+    );
+    let observation_deps = &graph["observation"];
+    assert!(
+        observation_deps.len() == 1 && observation_deps.contains("manifest"),
+        "cache::observation must use only manifest for commitment checks, found {observation_deps:?}"
+    );
 
     let dataset_deps = &graph["dataset"];
     assert!(
@@ -827,6 +1136,77 @@ fn cache_submodules_form_strict_acyclic_dag() {
             !deps.contains("prune") && !deps.contains("source"),
             "cache submodule `{source}` must not depend on top-level submodule `prune` or `source`"
         );
+    }
+}
+
+#[test]
+fn remote_transport_and_command_construction_are_independent_of_orchestration() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("commands/runtime/remote");
+    assert!(
+        facade_super_refs.is_empty(),
+        "remote submodules must import directly from sibling submodules rather than through the remote.rs facade: {facade_super_refs:?}"
+    );
+    let cycles = tarjan_sccs(&graph);
+    assert!(cycles.is_empty(), "remote module cycles {cycles:?}");
+    for leaf in ["transport", "command", "relay", "probe_cache"] {
+        assert!(
+            graph[leaf].is_empty(),
+            "remote {leaf} must work without the other remote modules, found {:?}",
+            graph[leaf]
+        );
+    }
+    for source in ["install", "staging", "sync", "capture"] {
+        assert_no_edges(&graph, source, &["session", "followup"]);
+    }
+}
+
+#[test]
+fn watch_worker_session_and_rendering_have_one_way_dependencies() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("watch_ui");
+    assert!(
+        facade_super_refs.is_empty(),
+        "watch_ui submodules must import directly from sibling submodules rather than through the watch_ui.rs facade: {facade_super_refs:?}"
+    );
+    let cycles = tarjan_sccs(&graph);
+    assert!(cycles.is_empty(), "watch UI module cycles {cycles:?}");
+    assert!(
+        graph["terminal"].is_empty(),
+        "terminal restoration must work without renderer or worker state"
+    );
+    assert_no_edges(
+        &graph,
+        "worker",
+        &["app", "frame", "input", "session", "terminal"],
+    );
+    assert_no_edges(&graph, "session", &["app", "frame", "terminal"]);
+    assert_no_edges(&graph, "frame", &["app", "session", "terminal", "worker"]);
+}
+
+#[test]
+fn command_families_never_route_through_another_family() {
+    let SubmoduleGraph { graph, .. } = build_submodule_graph("commands");
+    let cycles = tarjan_sccs(&graph);
+    assert!(cycles.is_empty(), "command module cycles {cycles:?}");
+    let families = [
+        "authoring",
+        "submission",
+        "lifecycle",
+        "access",
+        "observation",
+        "reports",
+    ];
+    for family in families {
+        assert!(
+            graph.contains_key(family),
+            "missing command family {family}"
+        );
+        assert_no_edges(&graph, family, &families);
     }
 }
 
@@ -1021,4 +1401,64 @@ fn cluster_submodules_form_strict_acyclic_dag() {
             "layer-1 cluster module `{layer1}` may depend only on `model`, found {deps:?}"
         );
     }
+}
+
+#[test]
+fn scanner_excludes_suffix_test_files_and_cfg_test_items() {
+    let report_dir = repo_src_dir().join("report");
+    let report_submodules = discover_submodules(&report_dir);
+    assert!(
+        !report_submodules.contains("reads_tests"),
+        "expected *_tests.rs to be excluded from discovered submodules: {report_submodules:?}"
+    );
+    let mut prod_files = Vec::new();
+    collect_production_files(&report_dir, &mut prod_files);
+    assert!(
+        prod_files
+            .iter()
+            .all(|path| !path.ends_with("reads_tests.rs")),
+        "expected *_tests.rs to be excluded from production files: {prod_files:?}"
+    );
+
+    let source = r#"
+#[cfg(test)]
+use super::tests;
+use super::sibling::ok;
+use super::super::grandparent::ignored;
+use super::super::super::great_grandparent::ignored_too;
+
+#[cfg(test)]
+pub(crate) mod middle_test_helper {
+    use super::facade_leak_in_test;
+}
+
+mod inline_prod {
+    use super::local_item;
+    use super::super::inline_parent_ref;
+    fn brace_chars() -> (char, u8) {
+        ('{', b'}')
+    }
+}
+
+fn after_inline() {
+    let _ = super::direct_facade_item();
+}
+
+#[cfg(test)]
+mod restoration_tests {
+    use super::restore_terminal;
+}
+"#;
+    let sanitized = sanitize_rust_tokens(source);
+    let mut idents = Vec::new();
+    collect_direct_parent_super_idents(&sanitized, &mut idents);
+    assert_eq!(
+        idents,
+        vec![
+            "sibling".to_string(),
+            "inline_parent_ref".to_string(),
+            "direct_facade_item".to_string(),
+        ],
+        "sanitized:\n{sanitized}"
+    );
 }

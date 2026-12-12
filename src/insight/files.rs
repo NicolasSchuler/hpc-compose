@@ -6,6 +6,7 @@
 //! shown relative to it; files that resolve outside the archive (for example
 //! through a symlink) are left out, so no absolute home path can leak.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -163,7 +164,26 @@ pub(crate) fn build_job_files_inventory_with(
     archive_label: Option<&str>,
     format_command: &dyn Fn(&str, &[String]) -> String,
 ) -> JobFilesInventory {
-    let scope = PathScope::new(record, archive_boundary, archive_label);
+    build_job_files_inventory_with_digests(
+        record,
+        archive_boundary,
+        archive_label,
+        format_command,
+        None,
+    )
+}
+
+/// Reuse file hashes already computed by the archive reader. The report
+/// and inventory then describe the same input bytes, even for large files.
+pub(crate) fn build_job_files_inventory_with_digests(
+    record: &SubmissionRecord,
+    archive_boundary: Option<&Path>,
+    archive_label: Option<&str>,
+    format_command: &dyn Fn(&str, &[String]) -> String,
+    digests: Option<&BTreeMap<PathBuf, String>>,
+) -> JobFilesInventory {
+    let mut scope = PathScope::new(record, archive_boundary, archive_label);
+    scope.digests = digests;
     let mut entries = Vec::new();
     push_log_entries(record, &scope, format_command, &mut entries);
     let (omitted_artifact_files, truncated) =
@@ -222,6 +242,7 @@ struct PathScope<'a> {
     boundary: Option<PathBuf>,
     submit_dir: &'a Path,
     archive_label: Option<&'a str>,
+    digests: Option<&'a BTreeMap<PathBuf, String>>,
 }
 
 impl<'a> PathScope<'a> {
@@ -244,6 +265,7 @@ impl<'a> PathScope<'a> {
             boundary,
             submit_dir: &record.submit_dir,
             archive_label,
+            digests: None,
         }
     }
 
@@ -296,7 +318,12 @@ fn file_entry(
     let relative_path = scope.display(path)?;
     let metadata = fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
     let sha256 = if metadata.len() <= MAX_DIGEST_BYTES {
-        sha256_file(path).ok()
+        // Flat or legacy archives can list logs outside the hashed metadata
+        // subtree. Keep their existing digest when the cache has no entry.
+        scope
+            .digests
+            .and_then(|digests| digests.get(&fs::canonicalize(path).ok()?).cloned())
+            .or_else(|| sha256_file(path).ok())
     } else {
         None
     };

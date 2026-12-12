@@ -455,6 +455,55 @@ fn preflight_skip_prepare_requires_runtime_image() {
 }
 
 #[test]
+fn skip_prepare_requires_the_matching_commit_for_base_and_prepared_images() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let mut plan = runtime_plan(tmpdir.path());
+    let path = plan.ordered_services[0].runtime_image.clone();
+    fs::create_dir_all(path.parent().expect("parent")).expect("cache directory");
+    fs::write(&path, "image").expect("cache file");
+    let ready = |plan: &RuntimePlan| {
+        let mut report = Report::default();
+        check_skip_prepare_readiness(&mut report, plan);
+        assert_eq!(report.items.len(), 1);
+        !report.has_errors()
+    };
+    assert!(!ready(&plan), "a bare file is not committed");
+    let service = &plan.ordered_services[0];
+    let prepare = service.prepare.as_ref().expect("prepared service");
+    let key = crate::runtime_plan::prepared_image_cache_key(service, prepare, plan.runtime.backend);
+    crate::cache::upsert_prepared_manifest(&path, &service.name, &service.source, &key, prepare)
+        .expect("commit prepared image");
+    assert!(ready(&plan));
+    plan.ordered_services[0].prepare = None;
+    assert!(
+        !ready(&plan),
+        "prepared metadata cannot commit a base image"
+    );
+    let service = &plan.ordered_services[0];
+    crate::cache::upsert_base_manifest(&path, &service.name, &service.source, "stale")
+        .expect("mismatched base key");
+    assert!(!ready(&plan));
+    crate::cache::upsert_base_manifest(
+        &path,
+        &service.name,
+        &service.source,
+        &crate::runtime_plan::base_image_cache_key(service),
+    )
+    .expect("commit base image");
+    assert!(ready(&plan));
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup).expect("move aside image");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&backup, &path).expect("image symlink");
+        assert!(!ready(&plan));
+        fs::remove_file(&path).expect("remove test symlink");
+    }
+    fs::create_dir(&path).expect("directory in place of image");
+    assert!(!ready(&plan));
+}
+
+#[test]
 fn report_helpers_cover_empty_and_error_rendering() {
     let empty = Report::default();
     assert!(!empty.has_errors());

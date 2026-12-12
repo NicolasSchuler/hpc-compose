@@ -660,68 +660,72 @@ mod tests {
         write_output_schemas(&repo_schema_dir()).expect("write output schemas");
     }
 
-    /// Coverage guard: every registered command resolves a schema, and the set of
-    /// registered commands matches the expected list (so adding or dropping a
-    /// registration is a deliberate edit here).
+    /// Discover every command accepting JSON directly from Clap. Keep only
+    /// aliases and secondary outputs explicit, so new commands cannot bypass
+    /// schema registration by being absent from a second hard-coded list.
     #[test]
     fn registry_covers_known_commands() {
-        let mut commands = output_schema_commands();
-        commands.sort_unstable();
-        let mut expected = vec![
-            "artifacts",
-            "cache-inspect",
-            "cache-list",
-            "cache-prune",
-            "cancel",
-            "clean",
-            "dependencies",
-            "diagnostic-notice",
-            "diff",
-            "diff-matrix",
-            "diff-spec",
-            "doctor",
-            "jobs-export",
-            "jobs-list",
-            "metrics-probe",
-            "prepare",
-            "preflight",
-            "ps",
-            "render",
-            "spec-config",
-            "spec-inspect",
-            "stats",
-            "status",
-            "up",
-            "validate",
-            "context",
-            "debug",
-            "doctor-cluster-report",
-            "doctor-fabric-smoke",
-            "doctor-mpi-smoke",
-            "doctor-phases",
-            "doctor-readiness",
-            "explain",
-            "lint",
-            "notebook",
-            "notebook-dry-run",
-            "plan",
-            "pull",
-            "reach",
-            "restart",
-            "test",
-            "vars",
-            "workspace-allocate",
-            "workspace-extend",
-            "workspace-release",
-            "workspace-status",
-            "events",
-            "remote-status",
-            "remote-login",
-            "remote-logout",
-        ];
-        expected.sort_unstable();
-        assert_eq!(commands, expected);
-        for command in &commands {
+        use std::collections::BTreeSet;
+
+        fn discover(cmd: &clap::Command, parent: &str, names: &mut BTreeSet<String>) {
+            for sub in cmd.get_subcommands() {
+                let name = format!("{parent}{}", sub.get_name());
+                let flags: BTreeSet<_> = sub
+                    .get_arguments()
+                    .filter_map(clap::Arg::get_long)
+                    .collect();
+                if sub.get_arguments().any(|arg| {
+                    arg.get_long() == Some("format")
+                        && arg
+                            .get_possible_values()
+                            .iter()
+                            .any(|v| v.get_name() == "json")
+                }) {
+                    // `down` and `cancel` both produce CancelOutput.
+                    let stem = match name.as_str() {
+                        "down" => "cancel",
+                        "config" => "spec-config",
+                        "inspect" => "spec-inspect",
+                        other => other,
+                    };
+                    names.insert(stem.to_string());
+                    for (command, flag, extra) in [
+                        ("config", "variables", "vars"),
+                        ("inspect", "dependencies", "dependencies"),
+                        ("notebook", "dry-run", "notebook-dry-run"),
+                        ("diff", "jobs", "diff-matrix"),
+                        ("diff", "against-spec", "diff-spec"),
+                    ] {
+                        if name == command && flags.contains(flag) {
+                            names.insert(extra.to_string());
+                        }
+                    }
+                }
+                discover(sub, &format!("{name}-"), names);
+            }
+        }
+
+        // Building the full Clap tree needs the same debug stack as CLI help.
+        let expected = std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                // NDJSON diagnostics are shared across commands.
+                let mut expected = BTreeSet::from(["diagnostic-notice".to_string()]);
+                discover(&crate::cli::build_cli_command(), "", &mut expected);
+                expected
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let commands = output_schema_commands();
+        let actual: BTreeSet<_> = commands.iter().map(|name| name.to_string()).collect();
+        assert_eq!(
+            commands.len(),
+            actual.len(),
+            "duplicate schema registration"
+        );
+        assert_eq!(actual, expected);
+        for command in commands {
             assert!(
                 output_schema_json(command).is_some(),
                 "no schema registered for {command}"

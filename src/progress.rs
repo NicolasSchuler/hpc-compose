@@ -582,9 +582,24 @@ impl ServiceProgress {
     }
 }
 
+/// Width of the service-name column of a live prepare row. Longer names are
+/// middle-ellipsized to it (keeping their distinctive end, such as `-17`), so a
+/// long name never pushes the bytes and elapsed columns off the row.
+const SERVICE_NAME_COLUMN: usize = 14;
+
+/// Above this many images the live display shows a row only for the service
+/// being worked on; the header's `{pos}/{len} images` counts the rest instead
+/// of one `waiting` row each filling the terminal.
+const MAX_IDLE_ROWS: usize = 6;
+
 /// Columns a service row spends outside its message: the 4-space indent, the
-/// 14-wide name column, two separating spaces, and the 6-wide elapsed column.
-const SERVICE_ROW_OVERHEAD: usize = 4 + 14 + 1 + 1 + 6;
+/// name column, two separating spaces, and the 6-wide elapsed column.
+const SERVICE_ROW_OVERHEAD: usize = 4 + SERVICE_NAME_COLUMN + 1 + 1 + 6;
+
+/// The service-name column text for a live prepare row.
+fn service_name_column(style: &StyleContext, name: &str) -> String {
+    middle_ellipsis(style, name, SERVICE_NAME_COLUMN)
+}
 
 /// The message budget of a service row on a terminal `width` columns wide.
 fn service_message_budget(width: usize) -> usize {
@@ -608,7 +623,8 @@ fn service_bar_message(
 
     let separator = format!(" {} ", style.glyph_separator());
     let phase = if phase.is_empty() { "waiting" } else { phase };
-    let bytes = (bytes > 0).then(|| format!("{} written", format_binary_bytes(bytes)));
+    let written = bytes;
+    let bytes = (written > 0).then(|| format!("{} written", format_binary_bytes(written)));
     let join = |parts: &[&str]| parts.join(&separator);
     let mut parts = vec![phase];
     if let Some(bytes) = bytes.as_deref() {
@@ -637,17 +653,20 @@ fn service_bar_message(
         };
     }
     let Some(bytes) = bytes else {
-        return truncate_to_width(style, phase, budget);
+        return middle_ellipsis(style, phase, budget);
     };
     // `without_line` overflows, so the phase cannot fit whole beside the bytes.
     // Keep a shortened phase only while at least one of its columns survives
     // next to the ellipsis; otherwise show the byte count alone.
     let phase_budget = budget.saturating_sub(bytes.width() + separator.width());
     if phase_budget > style.glyph_ellipsis().width() {
-        let phase = truncate_to_width(style, phase, phase_budget);
+        let phase = middle_ellipsis(style, phase, phase_budget);
         format!("{phase}{separator}{bytes}")
+    } else if bytes.width() <= budget {
+        bytes
     } else {
-        truncate_to_width(style, &bytes, budget)
+        // Too narrow for `1.5 GiB written`: the size alone still reads.
+        truncate_to_width(style, &format_binary_bytes(written), budget)
     }
 }
 
@@ -667,6 +686,138 @@ fn truncate_to_width(style: &StyleContext, text: &str, width: usize) -> String {
     let mut out = take_columns(text, width - ellipsis.width());
     out.push_str(ellipsis);
     out
+}
+
+/// Shortens `text` to at most `width` display columns by replacing its middle
+/// with an ellipsis, keeping the start and the (slightly longer) end: paths
+/// keep their last directories and generated names their distinguishing
+/// suffix. Never wider than `width`.
+fn middle_ellipsis(style: &StyleContext, text: &str, width: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
+
+    if text.width() <= width {
+        return text.to_string();
+    }
+    let ellipsis = style.glyph_ellipsis();
+    if width < ellipsis.width() {
+        return take_columns(ellipsis, width);
+    }
+    let room = width - ellipsis.width();
+    let start = take_columns(text, room / 2);
+    let end = take_last_columns(text, room - start.width());
+    format!("{start}{ellipsis}{end}")
+}
+
+/// The longest suffix of `text` at most `width` display columns wide, measured
+/// the same way as the whole-string width checks above and never starting on a
+/// zero-width combining mark or variation selector.
+fn take_last_columns(text: &str, width: usize) -> String {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+    let mut start = text.len();
+    for (index, ch) in text.char_indices().rev() {
+        if text[index..].width() > width {
+            break;
+        }
+        if ch.width() != Some(0) {
+            start = index;
+        }
+    }
+    text[start..].to_string()
+}
+
+/// One field of a live status line: a prefix that always stays whole, its
+/// text and, when the text may be middle-ellipsized to make room, the
+/// narrowest the text may become.
+struct LiveField {
+    prefix: String,
+    text: String,
+    min_columns: Option<usize>,
+}
+
+impl LiveField {
+    fn whole(text: impl Into<String>) -> Self {
+        Self {
+            prefix: String::new(),
+            text: text.into(),
+            min_columns: None,
+        }
+    }
+
+    fn shrinkable(text: impl Into<String>, min_columns: usize) -> Self {
+        Self {
+            prefix: String::new(),
+            text: text.into(),
+            min_columns: Some(min_columns),
+        }
+    }
+
+    /// A field whose `prefix` stays whole while `text` may shrink.
+    fn shrinkable_after(
+        prefix: impl Into<String>,
+        text: impl Into<String>,
+        min_columns: usize,
+    ) -> Self {
+        Self {
+            prefix: prefix.into(),
+            text: text.into(),
+            min_columns: Some(min_columns),
+        }
+    }
+
+    fn width(&self) -> usize {
+        use unicode_width::UnicodeWidthStr;
+
+        self.prefix.width() + self.text.width()
+    }
+}
+
+/// Picks the first of `layouts` (most to least informative) that fits
+/// `budget` columns when its fields are joined by a separator
+/// `separator_width` columns wide, shrinking its shrinkable fields left to
+/// right down to their minimum. Returns no fields when none fits. Callers keep
+/// the values that must always stay readable, such as time left, out of the
+/// layouts and subtract their width from `budget`, so those are never cut.
+fn first_fitting_layout(
+    style: &StyleContext,
+    layouts: Vec<Vec<LiveField>>,
+    separator_width: usize,
+    budget: usize,
+) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+
+    for mut fields in layouts {
+        let total = fields.iter().map(LiveField::width).sum::<usize>()
+            + separator_width * fields.len().saturating_sub(1);
+        let mut excess = total.saturating_sub(budget);
+        for field in &mut fields {
+            let Some(min_columns) = field.min_columns else {
+                continue;
+            };
+            let width = field.text.width();
+            let give = excess.min(width.saturating_sub(min_columns));
+            if give > 0 {
+                field.text = middle_ellipsis(style, &field.text, width - give);
+                excess -= give;
+            }
+        }
+        if excess == 0 {
+            return fields
+                .into_iter()
+                .map(|field| format!("{}{}", field.prefix, field.text))
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+/// Columns a one-line step spinner (`step_style`) spends outside its message:
+/// the spinner and its space, the step prefix, and a space plus the widest
+/// compact elapsed value (`59m59s`).
+fn step_message_budget(width: usize, prefix: &str) -> usize {
+    use unicode_width::UnicodeWidthStr;
+
+    width.saturating_sub(2 + prefix.width() + 1 + 6)
 }
 
 /// The longest prefix of `text` at most `width` display columns wide, measured
@@ -786,8 +937,8 @@ impl PrepareProgress {
         header.set_style(if total > 0 {
             spinner_style(
                 &self.style,
-                "{spinner:.cyan} {prefix:.dim}{msg} {pos}/{len} images {elapsed_compact:.dim}",
-                "{spinner} {prefix}{msg} {pos}/{len} images {elapsed_compact}",
+                "{spinner:.cyan} {prefix:.dim}{wide_msg} {pos}/{len} images {elapsed_compact:.dim}",
+                "{spinner} {prefix}{wide_msg} {pos}/{len} images {elapsed_compact}",
             )
         } else {
             step_style(&self.style)
@@ -801,12 +952,14 @@ impl PrepareProgress {
             "    {prefix:<14.bold} {wide_msg}",
             "    {prefix:<14} {wide_msg}",
         );
-        for service in self.services.borrow_mut().iter_mut() {
-            let bar = multi.add(ProgressBar::new_spinner());
-            bar.set_style(idle.clone());
-            bar.set_prefix(service.name.clone());
-            bar.set_message(self.style.muted("waiting"));
-            service.bar = Some(bar);
+        if total as usize <= MAX_IDLE_ROWS {
+            for service in self.services.borrow_mut().iter_mut() {
+                let bar = multi.add(ProgressBar::new_spinner());
+                bar.set_style(idle.clone());
+                bar.set_prefix(service_name_column(&self.style, &service.name));
+                bar.set_message(self.style.muted("waiting"));
+                service.bar = Some(bar);
+            }
         }
         self.multi = Some(multi);
         self.header = Some(header);
@@ -1079,6 +1232,15 @@ impl PrepareReporter for PrepareProgress {
             progress.bytes = 0;
             progress.started.get_or_insert_with(Instant::now);
             progress.heartbeat = Heartbeat::new();
+            // With many images only the active service gets a row, added now.
+            if progress.bar.is_none()
+                && self.mode == ProgressMode::Spinner
+                && let Some(multi) = &self.multi
+            {
+                let bar = multi.add(ProgressBar::new_spinner());
+                bar.set_prefix(service_name_column(&self.style, &progress.name));
+                progress.bar = Some(bar);
+            }
             if let Some(bar) = &progress.bar {
                 bar.set_style(self.active_row_style());
                 bar.reset_elapsed();
@@ -1434,16 +1596,13 @@ impl WaitProgress {
     }
 
     fn live_message(&self) -> String {
-        let separator = format!(" {} ", self.style.glyph_separator());
-        let mut parts = vec![self.label.clone()];
-        let phase = self.phase.borrow();
-        if !phase.is_empty() {
-            parts.push(phase.clone());
-        }
-        if let Some(remaining) = self.remaining_text() {
-            parts.push(self.style.muted(&remaining));
-        }
-        parts.join(&separator)
+        wait_live_message(
+            &self.style,
+            &self.label,
+            &self.phase.borrow(),
+            self.remaining_text().as_deref(),
+            self.style.max_width(),
+        )
     }
 
     /// Switches the live phase; plain mode prints each new phase once.
@@ -1536,6 +1695,111 @@ impl Drop for WaitProgress {
     }
 }
 
+/// The live line of a [`WaitProgress`]: `{label} · {phase} · {time left}`.
+/// On a terminal `width` columns wide the time left always stays whole; the
+/// label shrinks and then gives way before the phase does. Piped output keeps
+/// every field whole.
+fn wait_live_message(
+    style: &StyleContext,
+    label: &str,
+    phase: &str,
+    remaining: Option<&str>,
+    width: Option<usize>,
+) -> String {
+    use unicode_width::UnicodeWidthStr;
+
+    let separator = format!(" {} ", style.glyph_separator());
+    let mut parts = match width {
+        Some(width) => {
+            let pinned = remaining.map_or(0, |remaining| remaining.width() + separator.width());
+            let budget = step_message_budget(width, "").saturating_sub(pinned);
+            let mut layouts = vec![vec![LiveField::shrinkable(label, 12)]];
+            if !phase.is_empty() {
+                layouts = vec![
+                    vec![
+                        LiveField::shrinkable(label, 12),
+                        LiveField::shrinkable(phase, 12),
+                    ],
+                    vec![LiveField::shrinkable(phase, 12)],
+                ];
+            }
+            first_fitting_layout(style, layouts, separator.width(), budget)
+        }
+        None => [label, phase]
+            .into_iter()
+            .filter(|field| !field.is_empty())
+            .map(str::to_string)
+            .collect(),
+    };
+    if let Some(remaining) = remaining {
+        parts.push(style.muted(remaining));
+    }
+    parts.join(&separator)
+}
+
+/// The live line of a filesystem probe inside its preflight step:
+/// `{step} · fs probe i/n: {label} {path} · job {id} · {time left}`. On a
+/// terminal the time left always stays whole: the probe target is
+/// middle-ellipsized first (its full text is printed once above the live
+/// line), then the step message gives way, then the target, then the job id.
+#[allow(clippy::too_many_arguments)]
+fn fs_probe_live_message(
+    style: &StyleContext,
+    step_prefix: &str,
+    step_message: &str,
+    probe: &str,
+    path: &str,
+    job_id: Option<&str>,
+    remaining: &str,
+    width: Option<usize>,
+) -> String {
+    use unicode_width::UnicodeWidthStr;
+
+    let separator = format!(" {} ", style.glyph_separator());
+    let job = job_id.map(|job_id| format!("job {job_id}"));
+    let probe_prefix = if probe.is_empty() || path.is_empty() {
+        probe.to_string()
+    } else {
+        format!("{probe} ")
+    };
+    let mut parts = match width {
+        Some(width) => {
+            let budget = step_message_budget(width, step_prefix)
+                .saturating_sub(remaining.width() + separator.width());
+            let with_job = |mut fields: Vec<LiveField>| {
+                fields.extend(job.as_deref().map(LiveField::whole));
+                fields
+            };
+            // The probe position and label stay whole; only the path shrinks,
+            // keeping its first and last directories.
+            let layouts = vec![
+                with_job(vec![
+                    LiveField::whole(step_message),
+                    LiveField::shrinkable_after(probe_prefix.as_str(), path, 16),
+                ]),
+                with_job(vec![LiveField::shrinkable_after(
+                    probe_prefix.as_str(),
+                    path,
+                    12,
+                )]),
+                with_job(vec![LiveField::whole(probe)]),
+                with_job(Vec::new()),
+            ];
+            first_fitting_layout(style, layouts, separator.width(), budget)
+        }
+        None => [
+            Some(step_message.to_string()),
+            Some(format!("{probe_prefix}{path}")),
+            job,
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+    };
+    parts.push(style.muted(remaining));
+    parts.join(&separator)
+}
+
 // --- filesystem probes ----------------------------------------------------
 
 /// Reports `preflight --fs-probes` through the surrounding preflight step:
@@ -1545,7 +1809,8 @@ impl Drop for WaitProgress {
 pub(crate) struct FsProbeProgress<'a> {
     step: &'a ProgressStep,
     timeout: Duration,
-    current: RefCell<String>,
+    /// The running probe: its position and label, and its target path.
+    current: RefCell<(String, String)>,
     job_id: RefCell<Option<String>>,
     started: Cell<Instant>,
     heartbeat: Cell<Heartbeat>,
@@ -1557,7 +1822,7 @@ impl<'a> FsProbeProgress<'a> {
         Self {
             step,
             timeout,
-            current: RefCell::new(String::new()),
+            current: RefCell::new((String::new(), String::new())),
             job_id: RefCell::new(None),
             started: Cell::new(Instant::now()),
             heartbeat: Cell::new(Heartbeat::new()),
@@ -1570,29 +1835,31 @@ impl<'a> FsProbeProgress<'a> {
 
     fn refresh(&self) {
         let style = &self.step.style;
-        let separator = format!(" {} ", style.glyph_separator());
-        let mut parts = vec![self.step.message.clone(), self.current.borrow().clone()];
-        if let Some(job_id) = self.job_id.borrow().as_deref() {
-            parts.push(format!("job {job_id}"));
-        }
-        parts.push(style.muted(&format!(
-            "{} left",
-            format_elapsed_compact(self.remaining())
-        )));
-        self.step.set_message(parts.join(&separator));
+        let current = self.current.borrow();
+        self.step.set_message(fs_probe_live_message(
+            style,
+            &step_prefix(self.step.step),
+            &self.step.message,
+            &current.0,
+            &current.1,
+            self.job_id.borrow().as_deref(),
+            &format!("{} left", format_elapsed_compact(self.remaining())),
+            style.max_width(),
+        ));
     }
 }
 
 impl hpc_compose::preflight::FsProbeReporter for FsProbeProgress<'_> {
     fn probe_started(&self, index: usize, total: usize, label: &str, path: &std::path::Path) {
-        let headline = format!("fs probe {index}/{total}: {label} {}", path.display());
-        *self.current.borrow_mut() = headline.clone();
+        let probe = format!("fs probe {index}/{total}: {label}");
+        let path = path.display().to_string();
+        let headline = format!("{probe} {path}");
+        *self.current.borrow_mut() = (probe, path);
         *self.job_id.borrow_mut() = None;
         self.started.set(Instant::now());
         self.heartbeat.set(Heartbeat::new());
-        if self.step.mode == ProgressMode::Plain {
-            self.step.println(&format!("    {headline}"));
-        }
+        // The full target once, above the live line that may shorten its path.
+        self.step.println(&format!("    {headline}"));
         self.refresh();
     }
 
@@ -1990,6 +2257,13 @@ mod tests {
                             "bytes dropped at budget {budget}: {message:?}"
                         );
                     }
+                    let size = format_binary_bytes(bytes);
+                    if bytes > 0 && size.width() <= budget {
+                        assert!(
+                            message.contains(size.as_str()),
+                            "size dropped at budget {budget}: {message:?}"
+                        );
+                    }
                 }
             }
         }
@@ -2130,6 +2404,189 @@ mod tests {
             let row = format!("    {:<14} {message} {:>6}", "trainer", "12m05s");
             assert!(row.width() <= 80, "row overflows: {row:?}");
             assert!(row.ends_with("12m05s"));
+        }
+    }
+
+    #[test]
+    fn middle_ellipsis_keeps_both_ends_and_never_exceeds_width() {
+        use unicode_width::UnicodeWidthStr;
+
+        let unicode = StyleContext::for_test(false, true);
+        let ascii = StyleContext::for_test(false, false);
+        let worker = "distributed-evaluation-long-context-tensor-parallel-worker-17";
+        assert_eq!(
+            middle_ellipsis(&unicode, worker, 14),
+            "distri\u{2026}rker-17"
+        );
+        assert_eq!(middle_ellipsis(&ascii, worker, 14), "distr...ker-17");
+        assert_eq!(middle_ellipsis(&unicode, "cache", 14), "cache");
+        for style in [&unicode, &ascii] {
+            for text in [
+                worker,
+                "/cluster/shared/data",
+                "\u{6570}\u{636e}\u{6570}\u{636e}\u{6570}",
+            ] {
+                for width in 0..=24 {
+                    let cut = middle_ellipsis(style, text, width);
+                    assert!(cut.width() <= width, "{cut:?} is wider than {width}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn take_last_columns_and_middle_ellipsis_respect_variation_selectors_and_combining_marks() {
+        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+        let unicode = StyleContext::for_test(false, true);
+        let ascii = StyleContext::for_test(false, false);
+
+        // Warning sign + emoji variation selector renders 2 columns wide even
+        // though each scalar's individual width sums to 1 + 0 = 1.
+        let emoji = "x\u{26A0}\u{FE0F}";
+        assert_eq!(take_last_columns(emoji, 0), "");
+        assert_eq!(take_last_columns(emoji, 1), "");
+        assert_eq!(take_last_columns(emoji, 2), "\u{26A0}\u{FE0F}");
+        assert_eq!(take_last_columns(emoji, 3), emoji);
+
+        // Combining acute accent must never become the leading char of a suffix.
+        let combining = "a\u{0301}bc";
+        assert_eq!(take_last_columns(combining, 0), "");
+        assert_eq!(take_last_columns(combining, 1), "c");
+        assert_eq!(take_last_columns(combining, 2), "bc");
+        assert_eq!(take_last_columns(combining, 3), combining);
+        assert_eq!(middle_ellipsis(&unicode, "xxa\u{0301}bc", 4), "x\u{2026}bc");
+
+        for text in [emoji, combining, "xxa\u{0301}bc"] {
+            for width in 0..=10 {
+                let suffix = take_last_columns(text, width);
+                assert!(
+                    suffix.width() <= width,
+                    "suffix {suffix:?} of {text:?} exceeds width {width}"
+                );
+                assert_ne!(
+                    suffix.chars().next().and_then(UnicodeWidthChar::width),
+                    Some(0),
+                    "suffix {suffix:?} of {text:?} must not start with a zero-width scalar"
+                );
+                for style in [&unicode, &ascii] {
+                    let cut = middle_ellipsis(style, text, width);
+                    assert!(
+                        cut.width() <= width,
+                        "{cut:?} of {text:?} is wider than {width}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn long_service_names_keep_bytes_and_elapsed_on_an_80_column_row() {
+        use unicode_width::UnicodeWidthStr;
+
+        for style in [
+            StyleContext::for_test(false, true),
+            StyleContext::for_test(false, false),
+        ] {
+            let name = service_name_column(
+                &style,
+                "distributed-evaluation-long-context-tensor-parallel-worker-01",
+            );
+            assert_eq!(name.width(), SERVICE_NAME_COLUMN);
+            assert!(name.ends_with("-01"), "{name:?}");
+            let message = service_bar_message(
+                &style,
+                "importing docker://registry.example.org/team/very-long-image-name:2026.12",
+                "Fetching layer sha256:0123456789abcdef (37/112)",
+                1536 * 1024 * 1024,
+                Some(service_message_budget(80)),
+            );
+            let row = format!("    {name:<14} {message} {:>6}", "12m05s");
+            assert!(row.width() <= 80, "row overflows: {row:?}");
+            assert!(row.contains("1.5 GiB written"), "{row:?}");
+            assert!(row.ends_with("12m05s"), "{row:?}");
+        }
+    }
+
+    #[test]
+    fn wait_line_keeps_time_left_whole_at_40_80_and_120_columns() {
+        use unicode_width::UnicodeWidthStr;
+
+        for style in [
+            StyleContext::for_test(false, true),
+            StyleContext::for_test(false, false),
+        ] {
+            for width in [40, 80, 120] {
+                let message = wait_live_message(
+                    &style,
+                    "MPI smoke probe",
+                    "job 90300252 running",
+                    Some("44s left"),
+                    Some(width),
+                );
+                // The spinner row: glyph, space, message, space, elapsed.
+                let row = format!("| {message} {:>6}", "59m59s");
+                assert!(row.width() <= width, "{width}: {row:?}");
+                assert!(message.ends_with("44s left"), "{width}: {message:?}");
+                assert!(
+                    message.contains("job 90300252 running"),
+                    "{width}: {message:?}"
+                );
+                if width >= 80 {
+                    assert!(message.starts_with("MPI smoke probe"), "{message:?}");
+                }
+            }
+        }
+        // Piped output keeps every field whole.
+        let style = StyleContext::for_test(false, true);
+        assert_eq!(
+            wait_live_message(&style, "MPI smoke probe", "queued", Some("44s left"), None),
+            "MPI smoke probe \u{b7} queued \u{b7} 44s left"
+        );
+    }
+
+    #[test]
+    fn fs_probe_line_keeps_job_and_time_left_with_a_long_shared_path() {
+        use unicode_width::UnicodeWidthStr;
+
+        let probe = "fs probe 1/3: cache";
+        let path = "/cluster/shared/experiments/long-context-window/reproducibility/inputs";
+        for style in [
+            StyleContext::for_test(false, true),
+            StyleContext::for_test(false, false),
+        ] {
+            for width in [40, 80, 120] {
+                let message = fs_probe_live_message(
+                    &style,
+                    "[1/5] ",
+                    "Running preflight checks",
+                    probe,
+                    path,
+                    Some("90300250"),
+                    "44s left",
+                    Some(width),
+                );
+                let row = format!("| [1/5] {message} {:>6}", "59m59s");
+                assert!(row.width() <= width, "{width}: {row:?}");
+                assert!(
+                    message.ends_with("job 90300250 \u{b7} 44s left")
+                        || message.ends_with("job 90300250 - 44s left"),
+                    "{width}: {message:?}"
+                );
+                if width >= 80 {
+                    assert!(
+                        message.contains("fs probe 1/3: cache /cluster"),
+                        "{message:?}"
+                    );
+                    assert!(message.contains("/inputs"), "{message:?}");
+                }
+                if width >= 120 {
+                    assert!(
+                        message.starts_with("Running preflight checks"),
+                        "{message:?}"
+                    );
+                }
+            }
         }
     }
 

@@ -44,7 +44,9 @@ pub(super) fn build(plan: &RuntimePlan, filter: Option<&str>) -> Result<CacheIns
             },
             base_artifact,
             runtime_artifact: build_artifact_inspect(&service.runtime_image)?,
-            current_reuse_expectation: reuse_expectation(service).label().to_string(),
+            current_reuse_expectation: reuse_expectation(service, plan.runtime.backend)
+                .label()
+                .to_string(),
             note: service.prepare.as_ref().and_then(|prepare| {
                 if prepare.force_rebuild {
                     Some(

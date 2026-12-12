@@ -1,18 +1,135 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 
 use super::compose::{ComposeSpec, SecretSpec};
 use super::interpolate::{
-    collect_referenced_variables_from_value, interpolate_optional_string, interpolation_vars,
-    track_missing_default_usage,
+    InterpolationUsage, InterpolationVars, interpolate_optional_string, interpolate_vec_strings,
+    interpolation_vars, track_interpolation_usage,
 };
 use super::parse::{
-    OverlayProvenance, load_raw_spec, load_raw_spec_from_str, load_raw_specs_with_provenance,
-    load_resolved_authoring_value, load_resolved_authoring_values,
+    LoadSession, OverlayProvenance, load_raw_spec, load_raw_spec_from_str,
+    load_raw_specs_with_provenance,
 };
+use super::service::{CommandSpec, ServiceSpec};
 use crate::spec_error::mark_spec_validation_error;
+
+/// The input of a single command. Resolve secret declarations, diagnostics and
+/// planning from these same documents, even if an editor saves a new version.
+#[derive(Clone)]
+pub(crate) struct ComposeInput {
+    paths: Vec<PathBuf>,
+    captured: Arc<CapturedStack>,
+}
+
+struct CapturedStack {
+    session: LoadSession,
+    input: Option<AuthoringInput>,
+}
+
+struct AuthoringInput {
+    spec: ComposeSpec,
+    provenance: OverlayProvenance,
+    primary_text: Arc<str>,
+}
+
+// Do not include raw YAML or interpolation values in debug output.
+impl std::fmt::Debug for ComposeInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ComposeInput")
+            .field("paths", &self.paths)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) struct ResolvedSpec {
+    pub(crate) spec: ComposeSpec,
+    pub(crate) provenance: OverlayProvenance,
+    pub(crate) primary_text: Arc<str>,
+    pub(crate) referenced: BTreeSet<String>,
+    pub(crate) missing_defaults: BTreeSet<String>,
+}
+
+impl ComposeInput {
+    pub(crate) fn capture(paths: &[PathBuf]) -> Self {
+        let mut session = LoadSession::default();
+        // A missing or malformed spec must not prevent use of commands that
+        // only need settings. Reproduce the typed error if planning is needed.
+        let input = Self::parse(paths, &mut session).ok();
+        Self {
+            paths: paths.to_owned(),
+            captured: Arc::new(CapturedStack { session, input }),
+        }
+    }
+
+    pub(crate) fn verify_unchanged(&self) -> Result<()> {
+        self.captured.session.verify_unchanged()
+    }
+
+    fn parse(paths: &[PathBuf], session: &mut LoadSession) -> Result<AuthoringInput> {
+        let (spec, provenance) = session.parse(paths)?;
+        Ok(AuthoringInput {
+            spec,
+            provenance,
+            primary_text: session.text(&paths[0], true)?,
+        })
+    }
+
+    pub(crate) fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+
+    pub(crate) fn secrets(&self) -> Option<&BTreeMap<String, SecretSpec>> {
+        let secrets = &self.captured.input.as_ref()?.spec.secrets;
+        for (name, secret) in secrets {
+            secret.validate(name).ok()?;
+        }
+        Some(secrets)
+    }
+
+    pub(crate) fn referenced_variables(&self, vars: &BTreeMap<String, String>) -> BTreeSet<String> {
+        self.captured
+            .input
+            .as_ref()
+            .and_then(|input| interpolation_usage(input.spec.clone(), vars).ok())
+            .map(|usage| usage.referenced)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn resolve(&self, vars: &BTreeMap<String, String>) -> Result<ResolvedSpec> {
+        (|| {
+            let retry;
+            let input = match self.captured.input.as_ref() {
+                Some(input) => input,
+                None => {
+                    // Replay the original bytes to preserve the structured spec
+                    // error and its source chain without reopening the files.
+                    retry = Self::parse(&self.paths, &mut self.captured.session.clone())?;
+                    &retry
+                }
+            };
+            let (spec, usage) =
+                ComposeSpec::finish_with_usage(&self.paths[0], input.spec.clone(), vars)?;
+            Ok(ResolvedSpec {
+                spec,
+                provenance: input.provenance.clone(),
+                primary_text: input.primary_text.clone(),
+                referenced: usage.referenced,
+                missing_defaults: usage.missing_defaults,
+            })
+        })()
+        .map_err(mark_spec_validation_error)
+    }
+}
+
+fn interpolation_usage(
+    mut spec: ComposeSpec,
+    vars: &BTreeMap<String, String>,
+) -> Result<InterpolationUsage> {
+    track_interpolation_usage(vars, true, |inputs| spec.interpolate_for_usage(inputs))
+}
 
 /// Returns variables that consumed `${VAR:-default}` or `${VAR-default}`
 /// defaults because `VAR` was missing from `vars`.
@@ -24,8 +141,7 @@ pub fn missing_defaulted_variables(
     path: &Path,
     vars: &BTreeMap<String, String>,
 ) -> Result<BTreeSet<String>> {
-    let mut spec = load_raw_spec(path)?;
-    track_missing_default_usage(|| spec.interpolate_with_vars(vars))
+    Ok(interpolation_usage(load_raw_spec(path)?, vars)?.missing_defaults)
 }
 
 /// Returns variables that consumed `${VAR:-default}` or `${VAR-default}`
@@ -39,16 +155,12 @@ pub fn missing_defaulted_variables_many(
     paths: &[PathBuf],
     vars: &BTreeMap<String, String>,
 ) -> Result<BTreeSet<String>> {
-    ensure!(
-        !paths.is_empty(),
-        "at least one compose file path is required"
-    );
-    let (mut spec, _) = load_raw_specs_with_provenance(paths)?;
-    track_missing_default_usage(|| spec.interpolate_with_vars(vars))
+    let (spec, _) = load_raw_specs_with_provenance(paths)?;
+    Ok(interpolation_usage(spec, vars)?.missing_defaults)
 }
 
-/// Returns interpolation variable names referenced by YAML scalar values in a
-/// compose spec.
+/// Returns the variable names used by submit-host interpolation in a compose
+/// spec. Literal shell bodies and unused fallback branches are skipped.
 ///
 /// # Errors
 ///
@@ -58,10 +170,7 @@ pub fn referenced_variables(
     path: &Path,
     vars: &BTreeMap<String, String>,
 ) -> Result<BTreeSet<String>> {
-    let value = load_resolved_authoring_value(path)?;
-    let mut referenced = BTreeSet::new();
-    collect_referenced_variables_from_value(&value, vars, &mut referenced, &mut Vec::new())?;
-    Ok(referenced)
+    Ok(interpolation_usage(load_raw_spec(path)?, vars)?.referenced)
 }
 
 /// Returns interpolation variable names referenced across a merged multi-file
@@ -75,10 +184,8 @@ pub fn referenced_variables_many(
     paths: &[PathBuf],
     vars: &BTreeMap<String, String>,
 ) -> Result<BTreeSet<String>> {
-    let value = load_resolved_authoring_values(paths)?;
-    let mut referenced = BTreeSet::new();
-    collect_referenced_variables_from_value(&value, vars, &mut referenced, &mut Vec::new())?;
-    Ok(referenced)
+    let (spec, _) = load_raw_specs_with_provenance(paths)?;
+    Ok(interpolation_usage(spec, vars)?.referenced)
 }
 
 impl ComposeSpec {
@@ -123,9 +230,18 @@ impl ComposeSpec {
     /// Returns an error when the file cannot be read, the YAML cannot be
     /// parsed, interpolation fails, or semantic validation rejects the spec.
     pub fn load(path: &Path) -> Result<Self> {
+        Self::load_many(&[path.to_owned()])
+    }
+
+    /// Load the recorded overlay stack for callers without a live command
+    /// context. The first file anchors the project environment and paths.
+    pub(crate) fn load_many(paths: &[PathBuf]) -> Result<Self> {
         (|| {
-            let vars = interpolation_vars(path)?;
-            Self::load_with_interpolation_vars(path, &vars)
+            let primary = paths
+                .first()
+                .context("at least one compose file path is required")?;
+            let vars = interpolation_vars(primary)?;
+            Self::load_many_with_interpolation_vars(paths, &vars)
         })()
         .map_err(mark_spec_validation_error)
     }
@@ -230,11 +346,20 @@ impl ComposeSpec {
 
     fn finish_load_with_interpolation_vars(
         path: &Path,
-        mut spec: Self,
+        spec: Self,
         vars: &BTreeMap<String, String>,
     ) -> Result<Self> {
-        spec.interpolate_with_vars(vars)
-            .with_context(|| format!("failed to interpolate spec at {}", path.display()))?;
+        Self::finish_with_usage(path, spec, vars).map(|(spec, _)| spec)
+    }
+
+    fn finish_with_usage(
+        path: &Path,
+        mut spec: Self,
+        vars: &BTreeMap<String, String>,
+    ) -> Result<(Self, InterpolationUsage)> {
+        let usage =
+            track_interpolation_usage(vars, false, |inputs| spec.interpolate_with_vars(inputs))
+                .with_context(|| format!("failed to interpolate spec at {}", path.display()))?;
         // Fold each service's `env_file:` into its `environment` before
         // validation so the merged keys are name-checked and the planner,
         // redaction, and `config` all see a single environment. Done only on
@@ -244,11 +369,23 @@ impl ComposeSpec {
         for (name, service) in &mut spec.services {
             service.resolve_env_file(name, project_dir)?;
         }
-        spec.validate()?;
-        Ok(spec)
+        // A named resource profile may still supply the allocation size.
+        spec.validate_with_pending_profile(spec.slurm.resources.is_some())?;
+        Ok((spec, usage))
     }
 
-    pub(super) fn interpolate_with_vars(&mut self, vars: &BTreeMap<String, String>) -> Result<()> {
+    fn interpolate_for_usage(&mut self, vars: &InterpolationVars) -> Result<()> {
+        interpolate_optional_string(&mut self.name, vars)?;
+        self.software_env.interpolate(vars)?;
+        self.slurm.interpolate(vars)?;
+        for (name, service) in &mut self.services {
+            interpolate_service_for_usage(service, vars)
+                .with_context(|| format!("failed to interpolate service '{name}'"))?;
+        }
+        Ok(())
+    }
+
+    fn interpolate_with_vars(&mut self, vars: &InterpolationVars) -> Result<()> {
         interpolate_optional_string(&mut self.name, vars)?;
         self.software_env.reject_job_time_variables("x-env.env")?;
         self.software_env.interpolate(vars)?;
@@ -260,6 +397,46 @@ impl ComposeSpec {
         }
         Ok(())
     }
+}
+
+/// Mirrors `ServiceSpec::interpolate` for discovery passes (`allow_missing = true`)
+/// without rejecting job-time variables (`SLURM_PROCID`, `CUDA_VISIBLE_DEVICES`),
+/// so variable-discovery helpers succeed on specs that contain them while normal
+/// loading (`finish_with_usage`) still rejects them.
+fn interpolate_service_for_usage(
+    service: &mut ServiceSpec,
+    vars: &InterpolationVars,
+) -> Result<()> {
+    interpolate_optional_string(&mut service.image, vars).context("failed to interpolate image")?;
+    if let Some(CommandSpec::Vec(items)) = &mut service.command {
+        interpolate_vec_strings(items, vars).context("failed to interpolate command")?;
+    }
+    if let Some(CommandSpec::Vec(items)) = &mut service.entrypoint {
+        interpolate_vec_strings(items, vars).context("failed to interpolate entrypoint")?;
+    }
+    service.environment.interpolate_values(vars)?;
+    if let Some(env_file) = &mut service.env_file {
+        env_file.interpolate_paths(vars)?;
+    }
+    interpolate_vec_strings(&mut service.volumes, vars)?;
+    interpolate_optional_string(&mut service.working_dir, vars)?;
+    if let Some(healthcheck) = &mut service.healthcheck {
+        healthcheck.interpolate(vars)?;
+    }
+    if let Some(assertions) = &mut service.assertions {
+        assertions.interpolate(vars)?;
+    }
+    service.software_env.interpolate(vars)?;
+    service.slurm.interpolate(vars)?;
+    if let Some(prepare) = &mut service.runtime.prepare {
+        interpolate_vec_strings(&mut prepare.mounts, vars)?;
+        prepare.env.interpolate_values(vars)?;
+    }
+    if let Some(prepare) = &mut service.enroot.prepare {
+        interpolate_vec_strings(&mut prepare.mounts, vars)?;
+        prepare.env.interpolate_values(vars)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

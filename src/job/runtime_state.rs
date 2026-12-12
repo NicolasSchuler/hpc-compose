@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::metadata_io::read_json_optional;
+use super::attention::AttentionFirstFailure;
+use super::metadata_io::read_json;
 use super::model::{SubmissionBackend, SubmissionRecord};
 use super::record::{
-    is_regular_file_within_boundary, state_path_for_record, state_path_for_record_bounded,
+    is_regular_file_within_boundary, runtime_job_root_for_record, state_path_for_record,
+    state_path_for_record_bounded,
 };
 
 /// Formal per-service runtime status derived from scheduler and `state.json` facts.
@@ -408,6 +410,30 @@ pub struct FirstFailure {
     pub rank: Option<String>,
 }
 
+impl From<FirstFailure> for AttentionFirstFailure {
+    fn from(failure: FirstFailure) -> Self {
+        Self {
+            service: failure.service,
+            exit_code: Some(failure.exit_code),
+            at_unix: failure.at_unix,
+            node: failure.node,
+            rank: failure.rank,
+        }
+    }
+}
+
+impl FirstFailure {
+    pub(super) fn from_attention(failure: &AttentionFirstFailure) -> Option<Self> {
+        Some(Self {
+            service: failure.service.clone(),
+            exit_code: failure.exit_code?,
+            at_unix: failure.at_unix,
+            node: failure.node.clone(),
+            rank: failure.rank.clone(),
+        })
+    }
+}
+
 /// Canonical deserializer/serializer for supervisor-written `state.json`.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -547,11 +573,144 @@ pub fn load_runtime_state_bounded(
     record: &SubmissionRecord,
     archive_boundary: Option<&Path>,
 ) -> Option<ServiceRuntimeStateFile> {
-    let path = state_path_for_record_bounded(record, archive_boundary);
-    if !is_regular_file_within_boundary(&path, archive_boundary) {
-        return None;
+    match RuntimeStateRead::load(record, archive_boundary) {
+        RuntimeStateRead::Readable { state, .. } => Some(state),
+        RuntimeStateRead::Missing { .. } | RuntimeStateRead::Unreadable { .. } => None,
     }
-    read_json_optional::<ServiceRuntimeStateFile>(&path)
+}
+
+/// Keep the outcome as well as the parsed state so verification can explain
+/// a missing or malformed file without resolving or reading it again.
+#[derive(Debug)]
+pub(super) enum RuntimeStateRead {
+    Readable {
+        path: PathBuf,
+        state: ServiceRuntimeStateFile,
+    },
+    Missing {
+        path: PathBuf,
+    },
+    Unreadable {
+        path: PathBuf,
+        error: String,
+    },
+}
+
+impl RuntimeStateRead {
+    pub(super) fn load(record: &SubmissionRecord, boundary: Option<&Path>) -> Self {
+        let path = state_path_for_record_bounded(record, boundary);
+        if boundary.is_some() {
+            let outside_sentinel =
+                format!(".outside-archive-{}", crate::tracked_paths::STATE_FILE_NAME);
+            // A rejected latest or attempt link resolves to a sentinel
+            // placeholder. Report the actual link and never open a file that
+            // happens to occupy the sentinel path.
+            if path.file_name() == Some(std::ffi::OsStr::new(&outside_sentinel)) {
+                let actual = path
+                    .parent()
+                    .map(|parent| parent.join(crate::tracked_paths::STATE_FILE_NAME))
+                    .unwrap_or_else(|| {
+                        crate::tracked_paths::latest_state_path(&runtime_job_root_for_record(
+                            record,
+                        ))
+                    });
+                return Self::unreadable(actual, "no readable state within the archive".into());
+            }
+        }
+        if !is_regular_file_within_boundary(&path, boundary) {
+            if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Self::Missing { path };
+            }
+            return Self::unreadable(
+                path,
+                "expected a readable regular file within the tracked boundary".into(),
+            );
+        }
+        match read_json(&path) {
+            Ok(state) => Self::Readable { path, state },
+            Err(err) => {
+                if !STATE_READ_WARNINGS_MUTED.with(std::cell::Cell::get) {
+                    crate::diagnostics::warn_with_code(
+                        "corrupt_job_record",
+                        format!("{}: {err:#}", path.display()),
+                    );
+                }
+                Self::unreadable(path, err.root_cause().to_string())
+            }
+        }
+    }
+
+    /// An unreadable result; while a full-screen view mutes the warning on
+    /// this thread, the error is also kept for it to report.
+    fn unreadable(path: PathBuf, error: String) -> Self {
+        if STATE_READ_WARNINGS_MUTED.with(std::cell::Cell::get) {
+            MUTED_READ_FAILURE.with(|failure| *failure.borrow_mut() = Some(error.clone()));
+        }
+        Self::Unreadable { path, error }
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        match self {
+            Self::Readable { path, .. }
+            | Self::Missing { path }
+            | Self::Unreadable { path, .. } => path,
+        }
+    }
+
+    pub(super) fn state(&self) -> Option<&ServiceRuntimeStateFile> {
+        match self {
+            Self::Readable { state, .. } => Some(state),
+            Self::Missing { .. } | Self::Unreadable { .. } => None,
+        }
+    }
+}
+
+thread_local! {
+    /// Set while a full-screen view owns the terminal on this thread: a
+    /// malformed `state.json` (often a write caught half way) is then
+    /// reported by that view instead of as a raw warning on stderr, which
+    /// would draw over the screen.
+    static STATE_READ_WARNINGS_MUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The newest unreadable-state error seen while muted on this thread.
+    static MUTED_READ_FAILURE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Restores the previous warning setting of this thread when dropped.
+#[must_use = "the warning stays muted only while the guard lives"]
+pub(crate) struct StateReadWarningsMuted {
+    previous: bool,
+}
+
+impl Drop for StateReadWarningsMuted {
+    fn drop(&mut self) {
+        STATE_READ_WARNINGS_MUTED.with(|muted| muted.set(self.previous));
+        if !self.previous {
+            MUTED_READ_FAILURE.with(|failure| failure.borrow_mut().take());
+        }
+    }
+}
+
+impl StateReadWarningsMuted {
+    /// The newest `state.json` read failure on this thread since the last
+    /// call (a malformed file, often a write caught half way, or a path that
+    /// is not a readable regular file); `None` when every read since then
+    /// succeeded or found no file. A live view keeps its last good snapshot
+    /// on `Some` instead of showing every service as unknown.
+    pub(crate) fn take_read_failure(&self) -> Option<String> {
+        MUTED_READ_FAILURE.with(|failure| failure.borrow_mut().take())
+    }
+}
+
+impl ServiceRuntimeStateFile {
+    /// Mutes the stderr warning for an unreadable `state.json` on this thread
+    /// until the guard drops. The caller must surface the read error itself,
+    /// through [`StateReadWarningsMuted::take_read_failure`].
+    pub(crate) fn mute_read_warnings_on_this_thread() -> StateReadWarningsMuted {
+        StateReadWarningsMuted {
+            previous: STATE_READ_WARNINGS_MUTED.with(|muted| muted.replace(true)),
+        }
+    }
 }
 
 /// Loads `state.json` for a tracked record, distinguishing missing file (`Ok(None)`)
@@ -596,6 +755,9 @@ pub(super) fn runtime_state_by_service(
     by_service
 }
 
+/// Historical evidence for this attempt, independent of final job success.
+/// A successful retry preserves its earlier failure. A supervisor-requested
+/// stop has a signal exit code but is never evidence of a service failure.
 pub(super) fn first_failure_from_runtime_state(
     state: &ServiceRuntimeStateFile,
 ) -> Option<FirstFailure> {
@@ -603,14 +765,97 @@ pub(super) fn first_failure_from_runtime_state(
         .services
         .iter()
         .filter_map(|service| {
-            let exit_code = service.first_failure_exit_code?;
+            let explicit = service.first_failure_exit_code.filter(|code| *code != 0);
+            let exit_code = explicit.or_else(|| {
+                service
+                    .last_exit_code
+                    .filter(|code| *code != 0 && service.stop_reason.is_none())
+            })?;
             Some(FirstFailure {
                 service: service.service_name.clone(),
                 exit_code,
-                at_unix: service.first_failure_at,
+                at_unix: service.first_failure_at.or_else(|| {
+                    // A retry can finish much later than its first failure.
+                    explicit.is_none().then_some(service.finished_at).flatten()
+                }),
                 node: service.first_failure_node.clone(),
                 rank: service.first_failure_rank.clone(),
             })
         })
-        .min_by_key(|failure| failure.at_unix.unwrap_or(u64::MAX))
+        .min_by(|left, right| {
+            let time = |f: &FirstFailure| (f.at_unix.is_none(), f.at_unix);
+            time(left)
+                .cmp(&time(right))
+                .then_with(|| left.service.cmp(&right.service))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnosis_orders_legacy_failures_by_finish_then_name_and_skips_intentional_stops() {
+        let mut state: ServiceRuntimeStateFile = serde_json::from_value(serde_json::json!({
+            "services":[
+                {"service_name":"a-unknown", "last_exit_code": 8},
+                {"service_name":"a-stop", "finished_at":2, "last_exit_code":143,"stop_reason":"completed_trigger"},
+                {"service_name":"z", "finished_at":5, "last_exit_code":7},
+                {"service_name":"y", "finished_at":5, "last_exit_code":9},
+                {"service_name":"b", "finished_at":8, "last_exit_code":5}
+            ]
+        })).unwrap();
+        for _ in 0..2 {
+            let first = first_failure_from_runtime_state(&state).unwrap();
+            assert_eq!(first.service, "y");
+            assert_eq!(first.exit_code, 9);
+            assert_eq!(first.at_unix, Some(5));
+            state.services.reverse();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_state_read_reports_escaping_attempt_symlink_as_unreadable() {
+        use std::os::unix::fs::symlink;
+
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let archive = tmpdir.path().join("archive");
+        let outside = tmpdir.path().join("outside-state.json");
+        fs::write(&outside, r#"{"job_status":"COMPLETED"}"#).expect("outside state");
+
+        let compose = archive.join("compose.yaml");
+        let record = super::super::record::tracked_record(&compose, "8002", 100, "main");
+        let job_root = runtime_job_root_for_record(&record);
+        let attempt_dir = job_root.join("attempts/2");
+        fs::create_dir_all(&attempt_dir).expect("attempt dir");
+        symlink(&outside, attempt_dir.join("state.json")).expect("escaping symlink");
+        // Even if a decoy file occupies the sentinel path, it must never be opened.
+        fs::write(
+            attempt_dir.join(".outside-archive-state.json"),
+            r#"{"job_status":"COMPLETED"}"#,
+        )
+        .expect("decoy sentinel");
+
+        match RuntimeStateRead::load(&record, Some(&archive)) {
+            RuntimeStateRead::Unreadable { path, error } => {
+                assert_eq!(path, attempt_dir.join("state.json"));
+                assert!(
+                    error.contains("no readable state within the archive"),
+                    "unexpected error: {error}"
+                );
+            }
+            other => panic!("expected Unreadable for escaping attempt symlink, got {other:?}"),
+        }
+
+        // A genuinely absent state file in a newer attempt still reports Missing.
+        let missing_attempt = job_root.join("attempts/3");
+        fs::create_dir_all(&missing_attempt).expect("missing attempt");
+        match RuntimeStateRead::load(&record, Some(&archive)) {
+            RuntimeStateRead::Missing { path } => {
+                assert_eq!(path, missing_attempt.join("state.json"));
+            }
+            other => panic!("expected Missing for absent attempt state, got {other:?}"),
+        }
+    }
 }

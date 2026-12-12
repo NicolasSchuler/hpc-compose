@@ -86,6 +86,8 @@ tmux session: hpc-compose-local-123
 
 The `=` prefix makes tmux match the session name exactly, so `hpc-compose-12` never selects `hpc-compose-123`; it is quoted because shells such as zsh expand a leading `=`.
 
+An existing session is reused only when hpc-compose opened it for the same job, services, and `--lines`; otherwise the command stops, leaves that session untouched, and suggests a free `--session` name. The kill command is printed only for dashboards hpc-compose opened.
+
 ## Shared Local Constraints
 
 `up --local`, `test --local`, and `dev` share the same current constraints:

@@ -209,14 +209,22 @@
   ],
   "provisioning": [
     {
-      "title": "Inspect or allocate the configured workspace through hpc-compose",
+      "title": "Inspect the configured workspace through hpc-compose (read-only)",
       "commands": [
-        "hpc-compose workspace status --format json",
+        "hpc-compose workspace status --format json"
+      ],
+      "notes": [
+        "Configure the workspace name in `.hpc-compose/settings.toml` first (the `ws_*` tool paths can be overridden per command via `--ws-allocate-bin`, `--ws-find-bin`, etc.)."
+      ]
+    },
+    {
+      "title": "Create or renew the workspace through hpc-compose (changes the workspace)",
+      "commands": [
         "hpc-compose workspace allocate --duration-days 30",
         "hpc-compose workspace extend --days 30"
       ],
       "notes": [
-        "Configure the workspace name in `.hpc-compose/settings.toml` first (the `ws_*` tool paths can be overridden per command via `--ws-allocate-bin`, `--ws-find-bin`, etc.).",
+        "`allocate` creates the workspace when it does not exist yet; `extend` uses one of the site's limited extensions.",
         "`workspace release` is destructive and deliberately omitted from setup steps."
       ]
     },

@@ -197,8 +197,7 @@ pub(crate) fn active_cache_dir(context: &ResolvedContext) -> Result<PathBuf> {
     if context.compose_file.source == ValueSource::Builtin && !context.compose_file.value.exists() {
         return Ok(context.cache_dir.value.clone());
     }
-    let runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(context))?;
-    Ok(runtime_plan.cache_dir)
+    Ok(load::load_plan(load::LoadRequest::from_context(context))?.cache_dir)
 }
 
 #[cfg(test)]
@@ -250,6 +249,7 @@ services:
                 value: compose.to_path_buf(),
                 source: ValueSource::Cli,
             },
+            compose_input: None,
             compose_files: ResolvedValue {
                 value: vec![compose.to_path_buf()],
                 source: ValueSource::Cli,

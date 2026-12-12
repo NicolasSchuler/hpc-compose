@@ -13,27 +13,29 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::spec::{
-    ComposeSpec, DEFAULT_PHASE_TRACK, EffectiveComposeConfig, PhaseIdleResource, PhaseSpec,
+    DEFAULT_PHASE_TRACK, EffectiveComposeConfig, PhaseIdleResource, PhaseSpec,
     PhaseWatchdogOverride,
 };
 use crate::time_util::parse_rfc3339_utc_unix;
 
 use super::analytics::{parse_f64, parse_u64};
 use super::events::{JobEvent, JobEventsQuery, load_job_events_bounded};
-use super::metadata_io::read_json_optional;
 use super::model::SubmissionRecord;
-use super::record::is_regular_file_within_boundary;
+use super::record::load_recorded_spec;
 use super::runtime_state::{ServiceRuntimeStateFile, StopReason};
-use super::sampler_protocol::{CpuSampleRow, GpuDeviceSampleRow, SamplerMetaFile};
+use super::sampler_protocol::{
+    CpuSampleRow, GpuDeviceSampleRow, RecordedTelemetry, SamplerMetaFile,
+};
+#[cfg(test)]
+use super::telemetry::CollectorCoverageScope;
 use super::telemetry::{
-    CollectorCoverageScope, CoverageEvent, HostFacts, load_coverage_events_with_skips_bounded,
-    load_host_facts_bounded, metrics_dir_for_record_bounded,
+    CoverageEvent, HostFacts, load_host_facts_bounded, metrics_dir_for_record_bounded,
 };
 use super::telemetry_summary::{
-    DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, RunTelemetrySummary, UtilizationSummary,
-    credited_sample_pair, gpu_node_coverage_gaps, has_interior_gap, is_mig_slice_row,
-    mig_covered_parents_with_compute, node_sample_timestamps_from_gpu_rows, read_jsonl, round2,
-    round4,
+    DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, RunTelemetrySummary, TelemetryView, UtilizationSummary,
+    all_services_ready_at, coverage_ratio, credited_sample_pair, gpu_node_coverage_gaps,
+    has_interior_gap, is_mig_slice_row, mig_covered_parents_with_compute,
+    node_sample_timestamps_from_gpu_rows, readiness_never_completed, round2, round4,
 };
 
 /// Default sampler interval fallback (seconds) when `meta.json` is absent.
@@ -249,7 +251,7 @@ pub(crate) fn load_declared_phases_for_record(
     }
     if !archive_mode {
         let path = spec_path.unwrap_or(record.compose_file.as_path());
-        if let Ok(spec) = ComposeSpec::load(path) {
+        if let Ok(spec) = load_recorded_spec(path, record) {
             return spec.slurm.phases;
         }
     }
@@ -433,7 +435,26 @@ pub(super) fn build_phase_watchdog_context_bounded(
         .as_ref()
         .map(|r| r.events.as_slice())
         .unwrap_or(&[]);
-    let timeline = reconstruct_declared_timeline(&declared, events, now_unix, false);
+    phase_watchdog_context(&declared, now_unix, events)
+}
+
+pub(super) fn build_phase_watchdog_context_from_events(
+    spec_path: &Path,
+    record: &SubmissionRecord,
+    now_unix: u64,
+    archive_mode: bool,
+    events: &[JobEvent],
+) -> PhaseWatchdogContext {
+    let declared = load_declared_phases_for_record(Some(spec_path), record, archive_mode);
+    phase_watchdog_context(&declared, now_unix, events)
+}
+
+fn phase_watchdog_context(
+    declared: &[PhaseSpec],
+    now_unix: u64,
+    events: &[JobEvent],
+) -> PhaseWatchdogContext {
+    let timeline = reconstruct_declared_timeline(declared, events, now_unix, false);
 
     let mut gpu_intervals = Vec::new();
     let mut cpu_intervals = Vec::new();
@@ -480,6 +501,7 @@ pub(super) fn build_phase_watchdog_context_bounded(
 /// Computes the deterministic per-phase telemetry report for `record`.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(super) fn build_phase_telemetry_report_bounded(
     record: &SubmissionRecord,
     runtime_state: Option<&ServiceRuntimeStateFile>,
@@ -522,33 +544,13 @@ pub fn build_phase_telemetry_report_bounded_in_window(
         return None;
     }
     let metrics_dir = metrics_dir_for_record_bounded(record, archive_boundary);
-    let meta_path = metrics_dir.join("meta.json");
-    let meta = is_regular_file_within_boundary(&meta_path, archive_boundary)
-        .then(|| read_json_optional::<SamplerMetaFile>(&meta_path))
-        .flatten();
-    let (coverage_events, _) = load_coverage_events_with_skips_bounded(record, archive_boundary);
-    let gpu_path = metrics_dir.join("gpu.jsonl");
-    let (gpu_rows, _) = if is_regular_file_within_boundary(&gpu_path, archive_boundary) {
-        read_jsonl::<GpuDeviceSampleRow>(&gpu_path)
-    } else {
-        (Vec::new(), 0)
-    };
-    let cpu_path = metrics_dir.join("cpu.jsonl");
-    let (cpu_rows, _) = if is_regular_file_within_boundary(&cpu_path, archive_boundary) {
-        read_jsonl::<CpuSampleRow>(&cpu_path)
-    } else {
-        (Vec::new(), 0)
-    };
-
+    let samples = RecordedTelemetry::load(&metrics_dir, archive_boundary);
     let events_report =
         load_job_events_bounded(record, &JobEventsQuery::default(), archive_boundary).ok();
     let events = events_report
         .as_ref()
         .map(|r| r.events.as_slice())
         .unwrap_or(&[]);
-    let declared = load_declared_phases_for_record(None, record, archive_mode);
-    let has_phase_events = events.iter().any(|e| e.kind.starts_with("phase."));
-
     let host_facts_loaded;
     let host_facts = match host_facts {
         Some(h) => Some(h),
@@ -558,22 +560,72 @@ pub fn build_phase_telemetry_report_bounded_in_window(
         }
     };
 
+    phase_report_from_observations(
+        record,
+        runtime_state,
+        host_facts,
+        scheduler_bounds,
+        run_summary,
+        archive_mode,
+        &TelemetryView::new(&samples, window),
+        events,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn phase_report_from_observations(
+    record: &SubmissionRecord,
+    runtime_state: Option<&ServiceRuntimeStateFile>,
+    host_facts: Option<&HostFacts>,
+    scheduler_bounds: (Option<u64>, Option<u64>),
+    run_summary: Option<&RunTelemetrySummary>,
+    archive_mode: bool,
+    view: &TelemetryView<'_>,
+    events: &[JobEvent],
+    observed_until: Option<u64>,
+) -> Option<PhaseTelemetryReport> {
+    let samples = view.samples;
+    let window = view.window;
+    if window.is_some_and(|(start, end)| start >= end) {
+        return None;
+    }
+    let RecordedTelemetry {
+        meta,
+        gpu_rows,
+        cpu_rows,
+        coverage_events,
+        ..
+    } = samples;
+    let declared = load_declared_phases_for_record(None, record, archive_mode);
+    let has_phase_events = events.iter().any(|e| e.kind.starts_with("phase."));
+
     let sampler_interval_seconds = meta
         .as_ref()
         .map(|m| m.interval_seconds.max(1))
         .unwrap_or(DEFAULT_SAMPLER_INTERVAL_SECONDS);
 
-    let bounds = resolve_job_bounds(
+    let mut bounds = resolve_job_bounds(
         record,
         runtime_state,
         host_facts,
         scheduler_bounds,
         events,
-        &coverage_events,
-        &gpu_rows,
-        &cpu_rows,
+        coverage_events,
+        gpu_rows,
+        cpu_rows,
         meta.as_ref(),
     );
+
+    if let Some(end) = observed_until
+        && scheduler_bounds.1.is_none()
+        && runtime_state.is_some_and(|s| {
+            s.job_finished_at.is_none()
+                && (s.services.is_empty() || s.services.iter().any(|svc| svc.finished_at.is_none()))
+        })
+    {
+        bounds.job_end = Some(end);
+    }
 
     if bounds.alloc_start.is_none()
         && bounds.job_end.is_none()
@@ -644,40 +696,17 @@ pub fn build_phase_telemetry_report_bounded_in_window(
                 alloc_end = None;
             }
         }
-        let report = integrate_phase_telemetry_in_window(
-            source,
-            &candidates,
-            &expect_idle_gpu_union,
-            alloc_start,
-            alloc_end,
-            sampler_interval_seconds,
-            &gpu_rows,
-            &cpu_rows,
-            &coverage_events,
-            meta.as_ref(),
-            run_summary,
-            window,
-        );
-        if report.phases.is_empty() {
-            return None;
-        }
-        return Some(report);
     }
-
-    Some(integrate_phase_telemetry_in_window(
+    let report = integrate_phase_telemetry_in_window(
         source,
         &candidates,
         &expect_idle_gpu_union,
-        alloc_start,
-        alloc_end,
+        (alloc_start, alloc_end),
         sampler_interval_seconds,
-        &gpu_rows,
-        &cpu_rows,
-        &coverage_events,
-        meta.as_ref(),
+        view,
         run_summary,
-        None,
-    ))
+    );
+    (window.is_none() || !report.phases.is_empty()).then_some(report)
 }
 
 #[derive(Debug, Default)]
@@ -685,6 +714,9 @@ struct ResolvedJobBounds {
     submitted_at: Option<u64>,
     alloc_start: Option<u64>,
     ready_at: Option<u64>,
+    /// A service with a readiness probe never reported ready: the whole
+    /// observed run is startup, and no workload phase begins.
+    startup_incomplete: bool,
     teardown_start: Option<u64>,
     last_observed_ts: Option<u64>,
     job_end: Option<u64>,
@@ -768,10 +800,17 @@ fn resolve_job_bounds(
     .or(last_observed_ts)
     .or_else(|| runtime_state.and_then(|s| s.updated_at_unix));
 
-    let ready_at = runtime_state
-        .and_then(|s| s.services.iter().filter_map(|svc| svc.ready_at).max())
-        .or(min_started)
-        .or(alloc_start);
+    // A service with a readiness probe that never reported ready means the
+    // run never left its startup: no moment can be named "all ready".
+    let startup_incomplete = runtime_state.is_some_and(readiness_never_completed);
+    let ready_at = if startup_incomplete {
+        None
+    } else {
+        runtime_state
+            .and_then(all_services_ready_at)
+            .or(min_started)
+            .or(alloc_start)
+    };
 
     let teardown_from_events = events
         .iter()
@@ -808,6 +847,7 @@ fn resolve_job_bounds(
         submitted_at,
         alloc_start,
         ready_at,
+        startup_incomplete,
         teardown_start,
         last_observed_ts,
         job_end,
@@ -1123,7 +1163,15 @@ fn build_canonical_candidates(bounds: &ResolvedJobBounds) -> Vec<PhaseCandidate>
         return cands;
     };
     let t_job_end = bounds.job_end.unwrap_or(t_alloc).max(t_alloc);
-    let t_ready = bounds.ready_at.unwrap_or(t_alloc).clamp(t_alloc, t_job_end);
+    let t_ready = if bounds.startup_incomplete {
+        // Startup never completed: it lasts as long as the run was observed.
+        match bounds.last_observed_ts {
+            Some(last_ts) if t_job_end > last_ts => last_ts.clamp(t_alloc, t_job_end),
+            _ => t_job_end,
+        }
+    } else {
+        bounds.ready_at.unwrap_or(t_alloc).clamp(t_alloc, t_job_end)
+    };
     let t_tail_start = match bounds.last_observed_ts {
         Some(last_ts) if t_job_end > last_ts => last_ts.clamp(t_ready, t_job_end),
         _ => t_job_end,
@@ -1245,37 +1293,43 @@ pub(super) fn integrate_phase_telemetry(
     meta: Option<&SamplerMetaFile>,
     run_summary: Option<&RunTelemetrySummary>,
 ) -> PhaseTelemetryReport {
+    let samples = RecordedTelemetry {
+        meta: meta.cloned(),
+        gpu_rows: gpu_rows.to_vec(),
+        cpu_rows: cpu_rows.to_vec(),
+        coverage_events: coverage_events.to_vec(),
+        ..RecordedTelemetry::default()
+    };
     integrate_phase_telemetry_in_window(
         source,
         candidates,
         expect_idle_gpu_union,
-        alloc_start,
-        alloc_end,
+        (alloc_start, alloc_end),
         sampler_interval_seconds,
-        gpu_rows,
-        cpu_rows,
-        coverage_events,
-        meta,
+        &TelemetryView::new(&samples, None),
         run_summary,
-        None,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn integrate_phase_telemetry_in_window(
     source: PhaseSourceKind,
     candidates: &[PhaseCandidate],
     expect_idle_gpu_union: &[(u64, u64)],
-    alloc_start: Option<u64>,
-    alloc_end: Option<u64>,
+    allocation: (Option<u64>, Option<u64>),
     sampler_interval_seconds: u64,
-    gpu_rows: &[GpuDeviceSampleRow],
-    cpu_rows: &[CpuSampleRow],
-    coverage_events: &[CoverageEvent],
-    meta: Option<&SamplerMetaFile>,
+    view: &TelemetryView<'_>,
     run_summary: Option<&RunTelemetrySummary>,
-    window: Option<(u64, u64)>,
 ) -> PhaseTelemetryReport {
+    let (alloc_start, alloc_end) = allocation;
+    let window = view.window;
+    let RecordedTelemetry {
+        meta,
+        gpu_rows,
+        cpu_rows,
+        coverage_events,
+        ..
+    } = view.samples;
+    let meta = meta.as_ref();
     let sampler_interval_seconds = sampler_interval_seconds.max(1);
     let node_timestamps = node_sample_timestamps_from_gpu_rows(gpu_rows);
 
@@ -1289,8 +1343,7 @@ fn integrate_phase_telemetry_in_window(
     // `sampler_interval_seconds` argument falls back to a default without
     // `meta.json` and must not turn ordinary sample pairs into stalls.
     let recorded_interval_seconds = meta.map(|meta| meta.interval_seconds);
-    // Pre-build selected coverage collector windows.
-    let cov_windows = build_coverage_windows(coverage_events, recorded_interval_seconds);
+    let cov_windows = view.coverage_windows();
 
     // Determine full telemetry span [min_ts, max_ts] so any sample outside
     // declared main-track phases is honestly captured in `(unattributed)`.
@@ -1365,7 +1418,7 @@ fn integrate_phase_telemetry_in_window(
             gpu_rows,
             &node_timestamps,
             coverage_events,
-            &cov_windows,
+            cov_windows,
             meta,
         );
         if cand.track == DEFAULT_PHASE_TRACK && cand.kind != "builtin_queue" {
@@ -1421,7 +1474,7 @@ fn integrate_phase_telemetry_in_window(
             gpu_rows,
             &node_timestamps,
             coverage_events,
-            &cov_windows,
+            cov_windows,
             meta,
         );
         unattr_duration_s = eval.duration_s;
@@ -1582,39 +1635,34 @@ fn evaluate_candidate(
 
     // 1. Coverage within phase intervals.
     let mut coverage_unknown = false;
-    let (observed_s, uncovered_s, coverage_ratio, degraded_coverage, mut unobserved) =
-        if cand.force_unobserved || cand.kind == "builtin_queue" {
-            (
-                0.0,
-                duration_s,
-                (duration_s > 0.0).then_some(0.0),
-                duration_s > 0.0,
-                true,
-            )
-        } else if duration_s <= 0.0 {
-            (0.0, 0.0, None, false, false)
-        } else {
-            match integrate_phase_coverage(&intervals, duration_s, cov_windows, meta) {
-                Some((obs, unc)) => {
-                    let tot = obs + unc;
-                    let ratio = (tot > 0.0).then(|| {
-                        let rounded = round2((obs / tot).clamp(0.0, 1.0));
-                        if unc > 1e-6 && rounded >= 1.0 {
-                            0.99
-                        } else {
-                            rounded
-                        }
-                    });
-                    let degraded = unc > 1e-6;
-                    let unobs = obs <= 1e-6;
-                    (obs, unc, ratio, degraded, unobs)
-                }
-                None => {
-                    coverage_unknown = true;
-                    (0.0, duration_s, None, false, true)
-                }
+    let (observed_s, uncovered_s, coverage_ratio, degraded_coverage, mut unobserved) = if cand
+        .force_unobserved
+        || cand.kind == "builtin_queue"
+        || (!coverage_events.is_empty() && cov_windows.is_empty())
+    {
+        (
+            0.0,
+            duration_s,
+            (duration_s > 0.0).then_some(0.0),
+            duration_s > 0.0,
+            true,
+        )
+    } else if duration_s <= 0.0 {
+        (0.0, 0.0, None, false, false)
+    } else {
+        match integrate_phase_coverage(&intervals, duration_s, cov_windows, meta) {
+            Some((obs, unc)) => {
+                let ratio = coverage_ratio(obs, unc);
+                let degraded = unc > 1e-6;
+                let unobs = obs <= 1e-6;
+                (obs, unc, ratio, degraded, unobs)
             }
-        };
+            None => {
+                coverage_unknown = true;
+                (0.0, duration_s, None, false, true)
+            }
+        }
+    };
 
     // 2. Boundary-clipped GPU idle seconds (declared vs undeclared) & GPU utilization.
     let mut idle_total_s = 0.0_f64;
@@ -1792,8 +1840,8 @@ fn evaluate_candidate(
         min_seconds: cand.min_seconds,
         expect_idle: cand.expect_idle.clone(),
         duration_seconds: round2(duration_s),
-        observed_seconds: round2(observed_s),
-        uncovered_seconds: round2(uncovered_s),
+        observed_seconds: observed_s,
+        uncovered_seconds: uncovered_s,
         coverage_ratio,
         degraded_coverage,
         unobserved,
@@ -1909,92 +1957,6 @@ fn build_cpu_node_series(cpu_rows: &[CpuSampleRow]) -> BTreeMap<String, Vec<(u64
         samples.sort_by_key(|(ts, _)| *ts);
     }
     by_node
-}
-
-/// `(start, end, observed fraction)` windows of the collector the run summary
-/// integrates telemetry uptime from, one per stretch between two consecutive
-/// coverage events.
-///
-/// A stalled stretch ([`credited_sample_pair`], the rule the run summary
-/// applies) is split: the earlier event accounts for one sampler interval at
-/// its own fraction, and the rest of the stretch is a window nobody observed.
-/// A phase that contains a stall therefore never reads fully observed.
-fn build_coverage_windows(
-    coverage_events: &[CoverageEvent],
-    sampler_interval_seconds: Option<u64>,
-) -> Vec<(u64, u64, f64)> {
-    if coverage_events.is_empty() {
-        return Vec::new();
-    }
-    let mut by_collector: BTreeMap<&str, Vec<&CoverageEvent>> = BTreeMap::new();
-    for event in coverage_events {
-        by_collector
-            .entry(event.collector.as_str())
-            .or_default()
-            .push(event);
-    }
-    let any_observed = by_collector
-        .values()
-        .any(|evts| evts.iter().any(|e| e.observed_nodes > 0));
-
-    type CoverageCandidate = (f64, f64, bool, Vec<(u64, u64, f64)>);
-    let mut best: Option<CoverageCandidate> = None;
-    for (collector, mut events) in by_collector {
-        if any_observed && !events.iter().any(|e| e.observed_nodes > 0) {
-            continue;
-        }
-        events.sort_by_key(|e| e.ts);
-        let mut windows = Vec::new();
-        let mut obs = 0.0;
-        let mut unc = 0.0;
-        for pair in events.windows(2) {
-            let left = pair[0];
-            let right = pair[1];
-            if right.ts <= left.ts {
-                continue;
-            }
-            let expected = left.expected_nodes.max(1) as f64;
-            let obs_nodes = (left.observed_nodes as f64).min(expected);
-            let frac = if !left.degraded && obs_nodes >= expected {
-                1.0
-            } else if obs_nodes <= 0.0 || left.scope == CollectorCoverageScope::Unknown {
-                0.0
-            } else {
-                (obs_nodes / expected).clamp(0.0, 1.0)
-            };
-            let (credited_end, stalled) =
-                credited_sample_pair(left.ts, right.ts, sampler_interval_seconds);
-            let dt = (credited_end - left.ts) as f64;
-            obs += dt * frac;
-            unc += dt * (1.0 - frac);
-            windows.push((left.ts, credited_end, frac));
-            if stalled {
-                unc += (right.ts - credited_end) as f64;
-                windows.push((credited_end, right.ts, 0.0));
-            }
-        }
-        let is_gpu = collector == "gpu";
-        let replace = match &best {
-            None => true,
-            Some((best_obs, best_unc, best_gpu, _)) => {
-                let best_tot = best_obs + best_unc;
-                let cur_tot = obs + unc;
-                let best_ratio = if best_tot > 0.0 {
-                    best_obs / best_tot
-                } else {
-                    1.0
-                };
-                let cur_ratio = if cur_tot > 0.0 { obs / cur_tot } else { 1.0 };
-                cur_ratio < best_ratio - 1e-9
-                    || ((cur_ratio - best_ratio).abs() <= 1e-9
-                        && ((is_gpu && !*best_gpu) || (is_gpu == *best_gpu && cur_tot > best_tot)))
-            }
-        };
-        if replace {
-            best = Some((obs, unc, is_gpu, windows));
-        }
-    }
-    best.map(|(_, _, _, w)| w).unwrap_or_default()
 }
 
 fn integrate_phase_coverage(
@@ -2281,6 +2243,41 @@ mod tests {
     }
 
     #[test]
+    fn startup_that_never_completed_spans_the_observed_run_with_no_workload() {
+        let interval = |cands: &[PhaseCandidate], name: &str| {
+            cands
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| c.intervals.clone())
+                .unwrap_or_default()
+        };
+        let bounds = ResolvedJobBounds {
+            submitted_at: Some(960),
+            alloc_start: Some(1_000),
+            ready_at: None,
+            startup_incomplete: true,
+            teardown_start: None,
+            last_observed_ts: Some(1_295),
+            job_end: Some(1_300),
+        };
+        let cands = build_canonical_candidates(&bounds);
+        assert_eq!(interval(&cands, "boot_to_ready"), vec![(1_000, 1_295)]);
+        // No workload phase begins: it has zero length.
+        assert_eq!(interval(&cands, "active_run"), vec![(1_295, 1_295)]);
+        assert_eq!(interval(&cands, "unobserved_tail"), vec![(1_295, 1_300)]);
+
+        // With readiness complete the workload starts at the ready time.
+        let ready = ResolvedJobBounds {
+            ready_at: Some(1_025),
+            startup_incomplete: false,
+            ..bounds
+        };
+        let cands = build_canonical_candidates(&ready);
+        assert_eq!(interval(&cands, "boot_to_ready"), vec![(1_000, 1_025)]);
+        assert_eq!(interval(&cands, "active_run"), vec![(1_025, 1_295)]);
+    }
+
+    #[test]
     fn linear_interpolation_conserves_energy_across_split_boundary() {
         // Single pair [100, 110] ramping linearly from 100W to 200W.
         // Whole interval energy = 0.5 * (100 + 200) * 10 = 1500 J = 0.4167 Wh.
@@ -2397,7 +2394,7 @@ mod tests {
             (serve.observed_seconds, serve.uncovered_seconds),
             (10.0, 310.0)
         );
-        assert_eq!(serve.coverage_ratio, Some(0.03));
+        assert_eq!(serve.coverage_ratio, Some(10.0 / 320.0));
         // Energy: 550 + 800 J before the stall and 200 W * 5 s for the
         // stalled pair in `load`; 1750 + 1500 J in `serve`.
         assert_eq!(load.gpu_energy_joules, Some(2350.0));
@@ -2919,10 +2916,15 @@ x-slurm:
                 reason: None,
             },
         ];
-        let windows = build_coverage_windows(&cov_events, None);
+        let samples = RecordedTelemetry {
+            coverage_events: cov_events,
+            ..RecordedTelemetry::default()
+        };
+        let view = TelemetryView::new(&samples, None);
+        let windows = view.coverage_windows();
         assert_eq!(windows.len(), 3);
         let (obs, unc) =
-            integrate_phase_coverage(&[(base, base + 30)], 30.0, &windows, None).expect("cov");
+            integrate_phase_coverage(&[(base, base + 30)], 30.0, windows, None).expect("cov");
         assert!((obs - 15.0).abs() < 1e-6);
         assert!((unc - 15.0).abs() < 1e-6);
         // Without coverage windows or collector coverage metadata, coverage is unknown (None).
@@ -3176,19 +3178,18 @@ x-slurm:
             PhaseCandidate::builtin("p1", 105, 110, false),
             PhaseCandidate::builtin("p2", 110, 115, false),
         ];
+        let samples = RecordedTelemetry {
+            gpu_rows: rows,
+            ..RecordedTelemetry::default()
+        };
         let win_report = integrate_phase_telemetry_in_window(
             PhaseSourceKind::Declared,
             &cands,
             &[],
-            Some(105),
-            Some(115),
+            (Some(105), Some(115)),
             1,
-            &rows,
-            &[],
-            &[],
+            &TelemetryView::new(&samples, Some((105, 115))),
             None,
-            None,
-            Some((105, 115)),
         );
         assert_eq!(win_report.phases.len(), 2);
         assert_eq!(win_report.phases[0].gpu_energy_joules, Some(875.0));
@@ -3196,5 +3197,73 @@ x-slurm:
         assert!(win_report.conservation.conserved_within_tolerance);
         // No coverage windows & no collector coverage metadata => coverage_ratio is None.
         assert_eq!(win_report.phases[0].coverage_ratio, None);
+    }
+
+    #[test]
+    fn open_run_with_empty_services_uses_observed_until_and_conserves() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let record: SubmissionRecord = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "job_id": "606",
+            "submitted_at": 90,
+            "compose_file": tmp.path().join("compose.yaml"),
+            "submit_dir": tmp.path(),
+            "script_path": tmp.path().join("job.sbatch"),
+            "cache_dir": tmp.path().join("cache"),
+            "runtime_root": tmp.path(),
+            "batch_log": tmp.path().join("batch.out"),
+            "service_logs": {}
+        }))
+        .expect("record");
+
+        // Open run with job_started_at set, empty services list, telemetry samples
+        // through t=130, and a newer observation cutoff at t=140.
+        let runtime_state = ServiceRuntimeStateFile {
+            updated_at_unix: Some(140),
+            job_started_at: Some(100),
+            job_finished_at: None,
+            services: Vec::new(),
+            ..ServiceRuntimeStateFile::default()
+        };
+        let samples = RecordedTelemetry {
+            gpu_rows: vec![
+                gpu_row(100, "n0", "GPU-0", 80.0, 200.0),
+                gpu_row(110, "n0", "GPU-0", 80.0, 200.0),
+                gpu_row(120, "n0", "GPU-0", 80.0, 200.0),
+                gpu_row(130, "n0", "GPU-0", 80.0, 200.0),
+            ],
+            ..RecordedTelemetry::default()
+        };
+        let view = TelemetryView::new(&samples, None);
+        let rollup = super::super::telemetry_summary::summarize_observations(
+            &record,
+            Some(&runtime_state),
+            None,
+            (None, None),
+            None,
+            &view,
+            Some(140),
+        );
+        let summary = rollup.summary.as_ref().expect("run summary");
+        assert_eq!(summary.wall_seconds, Some(40));
+
+        let report = phase_report_from_observations(
+            &record,
+            Some(&runtime_state),
+            None,
+            (None, None),
+            Some(summary),
+            true,
+            &view,
+            &[],
+            Some(140),
+        )
+        .expect("phase report");
+        assert_eq!(report.conservation.wall_seconds_total, Some(40));
+        assert!(
+            report.conservation.conserved_within_tolerance,
+            "open run with empty services must conserve with run summary: {:?}",
+            report.conservation
+        );
     }
 }

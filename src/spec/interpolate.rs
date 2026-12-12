@@ -2,10 +2,11 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
+use std::iter::Peekable;
 use std::path::Path;
+use std::str::CharIndices;
 
 use anyhow::{Context, Result, bail};
-use serde_norway::Value;
 
 use crate::domain::{ascii_identifier_continue, ascii_identifier_start};
 use crate::dotenv::{DotenvLineError, parse_dotenv_lines};
@@ -14,24 +15,64 @@ use crate::spec_error::SpecError;
 #[cfg(test)]
 use crate::dotenv::DotenvLineErrorKind;
 
-pub(super) type InterpolationVars = BTreeMap<String, String>;
+/// Diagnostic passes use the same typed field traversal and branch selection
+/// as loading. A missing required variable is reported by the normal loader,
+/// so discovery can continue past it to collect the remaining inputs.
+pub(super) struct InterpolationVars<'a> {
+    values: &'a BTreeMap<String, String>,
+    usage: Option<&'a RefCell<InterpolationUsage>>,
+    allow_missing: bool,
+    preserve_slurm_job_id: bool,
+}
+
+impl<'a> InterpolationVars<'a> {
+    pub(super) fn new(values: &'a BTreeMap<String, String>) -> Self {
+        Self {
+            values,
+            usage: None,
+            allow_missing: false,
+            preserve_slurm_job_id: false,
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&str> {
+        if self.preserve_slurm_job_id && name == "SLURM_JOB_ID" {
+            return Some("${SLURM_JOB_ID}");
+        }
+        if let Some(usage) = self.usage {
+            usage.borrow_mut().referenced.insert(name.to_string());
+        }
+        self.values.get(name).map(String::as_str)
+    }
+
+    fn record_missing_default(&self, name: &str) {
+        if let Some(usage) = self.usage {
+            usage.borrow_mut().missing_defaults.insert(name.to_string());
+        }
+    }
+}
 
 #[derive(Default)]
-struct DefaultUsageTracker {
-    missing: BTreeSet<String>,
+pub(super) struct InterpolationUsage {
+    pub(super) referenced: BTreeSet<String>,
+    pub(super) missing_defaults: BTreeSet<String>,
 }
 
-thread_local! {
-    /// `strict-env` must follow the real typed interpolation traversal, but it
-    /// is a diagnostic pass rather than a second load: missing required
-    /// variables are handled by the normal loader and must not prevent this
-    /// pass from reporting default fallbacks. The thread-local keeps that
-    /// diagnostic mode scoped to one interpolation traversal without widening
-    /// every interpolation helper's public contract.
-    static DEFAULT_USAGE_TRACKER: RefCell<Option<DefaultUsageTracker>> = const { RefCell::new(None) };
+pub(super) fn track_interpolation_usage(
+    values: &BTreeMap<String, String>,
+    allow_missing: bool,
+    interpolate: impl FnOnce(&InterpolationVars) -> Result<()>,
+) -> Result<InterpolationUsage> {
+    let usage = RefCell::new(InterpolationUsage::default());
+    interpolate(&InterpolationVars {
+        usage: Some(&usage),
+        allow_missing,
+        ..InterpolationVars::new(values)
+    })?;
+    Ok(usage.into_inner())
 }
 
-pub(super) fn interpolation_vars(path: &Path) -> Result<InterpolationVars> {
+pub(super) fn interpolation_vars(path: &Path) -> Result<BTreeMap<String, String>> {
     let mut vars = load_dotenv_vars(path.parent().unwrap_or_else(|| Path::new(".")))?;
     for (key, value) in env::vars() {
         vars.insert(key, value);
@@ -39,88 +80,14 @@ pub(super) fn interpolation_vars(path: &Path) -> Result<InterpolationVars> {
     Ok(vars)
 }
 
-pub(super) fn collect_referenced_variables_from_value(
-    value: &Value,
-    vars: &BTreeMap<String, String>,
-    out: &mut BTreeSet<String>,
-    path: &mut Vec<String>,
-) -> Result<()> {
-    match value {
-        Value::String(current) => {
-            // Shell bodies are evaluated by the service shell at runtime. Do
-            // not interpret its parameter syntax or report its variables as
-            // author-host inputs. Exec-list elements have an extra index and
-            // remain interpolated; environment keys named `command` do too.
-            if matches!(path.as_slice(), [root, _, field]
-                if root == "services" && matches!(field.as_str(), "command" | "entrypoint" | "script"))
-            {
-                return Ok(());
-            }
-            collect_referenced_variables_in_string(current, vars, out)
-        }
-        Value::Sequence(items) => {
-            for (index, item) in items.iter().enumerate() {
-                path.push(index.to_string());
-                let result = collect_referenced_variables_from_value(item, vars, out, path);
-                path.pop();
-                result?;
-            }
-            Ok(())
-        }
-        Value::Mapping(entries) => {
-            for (key, value) in entries {
-                path.push(key.as_str().unwrap_or("").to_string());
-                let result = collect_referenced_variables_from_value(value, vars, out, path);
-                path.pop();
-                result?;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
-fn collect_referenced_variables_in_string(
+fn referenced_variables_in_string(
     input: &str,
-    vars: &BTreeMap<String, String>,
-    out: &mut BTreeSet<String>,
-) -> Result<()> {
-    let chars = input.chars().collect::<Vec<_>>();
-    let mut index = 0;
-    while index < chars.len() {
-        if chars[index] != '$' {
-            index += 1;
-            continue;
-        }
-        if matches!(chars.get(index + 1), Some('$')) {
-            index += 2;
-            continue;
-        }
-        if matches!(chars.get(index + 1), Some('{')) {
-            let start = index;
-            index += 2;
-            let (expr, next_index) = read_braced_expression(&chars, index, input, start)?;
-            index = next_index;
-            collect_referenced_from_braced_expr(&expr, vars, out, input, start)?;
-            continue;
-        }
-
-        index += 1;
-        if !matches!(chars.get(index), Some(ch) if ascii_identifier_start(*ch)) {
-            continue;
-        }
-        let mut name = String::new();
-        while let Some(ch) = chars.get(index) {
-            if ascii_identifier_continue(*ch) {
-                name.push(*ch);
-                index += 1;
-            } else {
-                break;
-            }
-        }
-        out.insert(name);
-    }
-    Ok(())
+    values: &BTreeMap<String, String>,
+) -> Result<BTreeSet<String>> {
+    let usage = track_interpolation_usage(values, true, |vars| {
+        interpolate_string(input, vars).map(drop)
+    })?;
+    Ok(usage.referenced)
 }
 
 /// Variables that exist only inside the running job, most of them per task:
@@ -165,8 +132,7 @@ pub(super) fn job_time_variable_reference(input: &str) -> Option<String> {
     if !input.contains('$') {
         return None;
     }
-    let mut names = BTreeSet::new();
-    collect_referenced_variables_in_string(input, &BTreeMap::new(), &mut names).ok()?;
+    let names = referenced_variables_in_string(input, &BTreeMap::new()).ok()?;
     names.into_iter().find(|name| {
         JOB_TIME_VARIABLES.contains(&name.as_str()) || name.starts_with("HPC_COMPOSE_DIST_")
     })
@@ -229,106 +195,6 @@ fn parse_braced_expression(
     })
 }
 
-fn collect_referenced_from_braced_expr(
-    expr: &str,
-    vars: &BTreeMap<String, String>,
-    out: &mut BTreeSet<String>,
-    input: &str,
-    start: usize,
-) -> Result<()> {
-    let parsed = parse_braced_expression(expr).map_err(|error| match error {
-        BracedExpressionParseError::InvalidName => {
-            anyhow::anyhow!("invalid variable expression in '{}'", &input[start..])
-        }
-        BracedExpressionParseError::UnsupportedOperator => {
-            anyhow::anyhow!("invalid variable expression '${{{expr}}}' in '{input}'")
-        }
-    })?;
-    out.insert(parsed.name.to_string());
-
-    match parsed.operator {
-        BracedExpressionOperator::Direct => {}
-        BracedExpressionOperator::RequiredNonEmpty => {
-            let required_but_missing = match vars.get(parsed.name) {
-                Some(value) => value.is_empty(),
-                None => true,
-            };
-            if required_but_missing {
-                collect_referenced_variables_in_string(parsed.operand, vars, out)?;
-            }
-        }
-        BracedExpressionOperator::DefaultIfUnsetOrEmpty => {
-            let default_used = match vars.get(parsed.name) {
-                Some(value) => value.is_empty(),
-                None => true,
-            };
-            if default_used {
-                collect_referenced_variables_in_string(parsed.operand, vars, out)?;
-            }
-        }
-        BracedExpressionOperator::RequiredIfUnset => {
-            if !vars.contains_key(parsed.name) {
-                collect_referenced_variables_in_string(parsed.operand, vars, out)?;
-            }
-        }
-        BracedExpressionOperator::DefaultIfUnset => {
-            if !vars.contains_key(parsed.name) {
-                collect_referenced_variables_in_string(parsed.operand, vars, out)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn track_missing_default_usage(
-    interpolate: impl FnOnce() -> Result<()>,
-) -> Result<BTreeSet<String>> {
-    struct ResetGuard {
-        previous: Option<DefaultUsageTracker>,
-        active: bool,
-    }
-
-    impl Drop for ResetGuard {
-        fn drop(&mut self) {
-            if self.active {
-                let previous = self.previous.take();
-                DEFAULT_USAGE_TRACKER.with(|tracker| {
-                    let _ = tracker.replace(previous);
-                });
-            }
-        }
-    }
-
-    let previous =
-        DEFAULT_USAGE_TRACKER.with(|tracker| tracker.replace(Some(DefaultUsageTracker::default())));
-    debug_assert!(previous.is_none(), "default-usage tracking must not nest");
-    let mut guard = ResetGuard {
-        previous,
-        active: true,
-    };
-
-    let result = interpolate();
-    guard.active = false;
-    let tracked = DEFAULT_USAGE_TRACKER.with(|tracker| {
-        tracker
-            .replace(guard.previous.take())
-            .expect("default-usage tracker was installed")
-    });
-    result.map(|()| tracked.missing)
-}
-
-fn record_missing_default(name: &str) {
-    DEFAULT_USAGE_TRACKER.with(|tracker| {
-        if let Some(active) = tracker.borrow_mut().as_mut() {
-            active.missing.insert(name.to_string());
-        }
-    });
-}
-
-fn default_usage_tracking_active() -> bool {
-    DEFAULT_USAGE_TRACKER.with(|tracker| tracker.borrow().is_some())
-}
-
 /// Failure modes of [`parse_env_file`]: either the file could not be read, or a
 /// line violated the `KEY=VALUE` grammar. Keeping the two distinct lets the
 /// caller map an I/O failure and a malformed line to different diagnostics.
@@ -342,12 +208,12 @@ pub(super) enum ParseEnvFileError {
 /// Reads and parses a dotenv-style file at an explicit path. Existence is *not*
 /// checked here -- the caller decides how to surface a missing file (e.g. the
 /// `env_file:` loader raises [`SpecError::EnvFileNotFound`] first).
-pub(super) fn parse_env_file(path: &Path) -> Result<InterpolationVars, ParseEnvFileError> {
+pub(super) fn parse_env_file(path: &Path) -> Result<BTreeMap<String, String>, ParseEnvFileError> {
     let raw = fs::read_to_string(path).map_err(ParseEnvFileError::Io)?;
     parse_dotenv_lines(&raw).map_err(ParseEnvFileError::Line)
 }
 
-fn load_dotenv_vars(project_dir: &Path) -> Result<InterpolationVars> {
+fn load_dotenv_vars(project_dir: &Path) -> Result<BTreeMap<String, String>> {
     let dotenv_path = project_dir.join(".env");
     if !dotenv_path.exists() {
         return Ok(BTreeMap::new());
@@ -389,106 +255,62 @@ pub(super) fn interpolate_string_preserving_slurm_job_id(
     raw: &str,
     vars: &InterpolationVars,
 ) -> Result<String> {
-    const JOB_ID_SENTINEL: &str = "__HPC_COMPOSE_SLURM_JOB_ID__";
-    let mut vars_with_job_id = vars.clone();
-    vars_with_job_id.insert("SLURM_JOB_ID".to_string(), JOB_ID_SENTINEL.to_string());
-    Ok(interpolate_string(raw, &vars_with_job_id)?.replace(JOB_ID_SENTINEL, "${SLURM_JOB_ID}"))
+    interpolate_string(
+        raw,
+        &InterpolationVars {
+            preserve_slurm_job_id: true,
+            ..*vars
+        },
+    )
 }
 
 pub(super) fn interpolate_string(input: &str, vars: &InterpolationVars) -> Result<String> {
-    // Interpolation only ever acts on `$` (`${VAR}`, `${VAR:-d}`, `$$`); the
-    // overwhelmingly common `$`-free string can skip the char-vector build and
-    // the char-by-char walk entirely.
     if !input.contains('$') {
         return Ok(input.to_string());
     }
-    let chars = input.chars().collect::<Vec<_>>();
+
     let mut out = String::new();
-    let mut index = 0;
-
-    while index < chars.len() {
-        if chars[index] != '$' {
-            out.push(chars[index]);
-            index += 1;
-            continue;
-        }
-
-        if matches!(chars.get(index + 1), Some('$')) {
+    let mut chars = input.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if ch != '$' {
+            out.push(ch);
+        } else if chars.next_if(|&(_, ch)| ch == '$').is_some() {
             out.push('$');
-            index += 2;
-            continue;
-        }
-
-        if matches!(chars.get(index + 1), Some('{')) {
-            let start = index;
-            index += 2;
-            let (expr, next_index) = read_braced_expression(&chars, index, input, start)?;
-            index = next_index;
-            out.push_str(&resolve_braced_variable(&expr, vars, input, start)?);
-            continue;
-        }
-
-        index += 1;
-        if !matches!(chars.get(index), Some(ch) if ascii_identifier_start(*ch)) {
+        } else if chars.next_if(|&(_, ch)| ch == '{').is_some() {
+            let expr = read_braced_expression(input, start, &mut chars)?;
+            out.push_str(&resolve_braced_variable(expr, vars, input, start)?);
+        } else if chars
+            .next_if(|&(_, ch)| ascii_identifier_start(ch))
+            .is_some()
+        {
+            while chars
+                .next_if(|&(_, ch)| ascii_identifier_continue(ch))
+                .is_some()
+            {}
+            let end = chars.peek().map_or(input.len(), |&(index, _)| index);
+            let name = &input[start + 1..end];
+            out.push_str(resolve_required_variable(name, vars)?);
+        } else {
             out.push('$');
-            continue;
-        }
-
-        let mut name = String::new();
-        while let Some(ch) = chars.get(index) {
-            if ascii_identifier_continue(*ch) {
-                name.push(*ch);
-                index += 1;
-            } else {
-                break;
-            }
-        }
-
-        match vars.get(&name) {
-            Some(value) => out.push_str(value),
-            None if default_usage_tracking_active() => {}
-            None => return Err(SpecError::MissingVariable { name }.into()),
         }
     }
-
     Ok(out)
 }
 
-fn read_braced_expression(
-    chars: &[char],
-    mut index: usize,
-    input: &str,
+fn read_braced_expression<'a>(
+    input: &'a str,
     start: usize,
-) -> Result<(String, usize)> {
-    let mut expr = String::new();
+    chars: &mut Peekable<CharIndices<'a>>,
+) -> Result<&'a str> {
     let mut nested_braces = 0usize;
-
-    while let Some(ch) = chars.get(index) {
-        if *ch == '$' {
-            if matches!(chars.get(index + 1), Some('$')) {
-                expr.push('$');
-                expr.push('$');
-                index += 2;
-                continue;
-            }
-            if matches!(chars.get(index + 1), Some('{')) {
-                nested_braces += 1;
-                expr.push('$');
-                expr.push('{');
-                index += 2;
-                continue;
-            }
+    while let Some((index, ch)) = chars.next() {
+        match ch {
+            '$' if chars.next_if(|&(_, ch)| ch == '$').is_some() => continue,
+            '$' if chars.next_if(|&(_, ch)| ch == '{').is_some() => nested_braces += 1,
+            '}' if nested_braces == 0 => return Ok(&input[start + 2..index]),
+            '}' => nested_braces -= 1,
+            _ => {}
         }
-
-        if *ch == '}' {
-            if nested_braces == 0 {
-                return Ok((expr, index + 1));
-            }
-            nested_braces -= 1;
-        }
-
-        expr.push(*ch);
-        index += 1;
     }
 
     bail!("unterminated variable expression in '{}'", &input[start..]);
@@ -510,15 +332,17 @@ fn resolve_braced_variable(
     })?;
 
     match parsed.operator {
-        BracedExpressionOperator::Direct => resolve_required_variable(parsed.name, vars),
+        BracedExpressionOperator::Direct => {
+            resolve_required_variable(parsed.name, vars).map(str::to_owned)
+        }
         BracedExpressionOperator::RequiredNonEmpty => {
             resolve_required_variable_with_message(parsed.name, parsed.operand, vars, true)
         }
         BracedExpressionOperator::DefaultIfUnsetOrEmpty => match vars.get(parsed.name) {
-            Some(value) if !value.is_empty() => Ok(value.clone()),
+            Some(value) if !value.is_empty() => Ok(value.to_owned()),
             Some(_) => interpolate_string(parsed.operand, vars),
             None => {
-                record_missing_default(parsed.name);
+                vars.record_missing_default(parsed.name);
                 interpolate_string(parsed.operand, vars)
             }
         },
@@ -526,19 +350,19 @@ fn resolve_braced_variable(
             resolve_required_variable_with_message(parsed.name, parsed.operand, vars, false)
         }
         BracedExpressionOperator::DefaultIfUnset => match vars.get(parsed.name) {
-            Some(value) => Ok(value.clone()),
+            Some(value) => Ok(value.to_owned()),
             None => {
-                record_missing_default(parsed.name);
+                vars.record_missing_default(parsed.name);
                 interpolate_string(parsed.operand, vars)
             }
         },
     }
 }
 
-fn resolve_required_variable(name: &str, vars: &InterpolationVars) -> Result<String> {
+fn resolve_required_variable<'a>(name: &str, vars: &'a InterpolationVars) -> Result<&'a str> {
     match vars.get(name) {
-        Some(value) => Ok(value.clone()),
-        None if default_usage_tracking_active() => Ok(String::new()),
+        Some(value) => Ok(value),
+        None if vars.allow_missing => Ok(""),
         None => Err(SpecError::MissingVariable {
             name: name.to_string(),
         }
@@ -561,10 +385,10 @@ fn resolve_required_variable_with_message(
 ) -> Result<String> {
     let value = vars.get(name);
     if let Some(value) = value.filter(|value| !(require_non_empty && value.is_empty())) {
-        return Ok(value.clone());
+        return Ok(value.to_owned());
     }
 
-    if default_usage_tracking_active() {
+    if vars.allow_missing {
         if !raw_message.is_empty() {
             let _ = interpolate_string(raw_message, vars)?;
         }
@@ -763,6 +587,27 @@ mod tests {
                 references: Expected::Err("unterminated variable expression in '${SET'"),
             },
             Case {
+                label: "unterminated expression after multibyte text",
+                input: "é${SET",
+                vars: SET_EMPTY,
+                interpolation: Expected::Err("unterminated variable expression in '${SET'"),
+                references: Expected::Err("unterminated variable expression in '${SET'"),
+            },
+            Case {
+                label: "invalid name after multibyte text in a selected fallback",
+                input: "${UNSET:-🧪${1BAD}}",
+                vars: NO_VARS,
+                interpolation: Expected::Err("invalid variable expression in '${1BAD}'"),
+                references: Expected::Err("invalid variable expression in '${1BAD}'"),
+            },
+            Case {
+                label: "adjacent Unicode and nested default",
+                input: "é${UNSET:-猫${NESTED}}🎉",
+                vars: SET_EMPTY_NESTED,
+                interpolation: Expected::Ok("é猫nested🎉"),
+                references: Expected::Ok(UNSET_NESTED_REFS),
+            },
+            Case {
                 label: "unterminated nested expression",
                 input: "${SET:-${NESTED}",
                 vars: SET_EMPTY_NESTED,
@@ -781,12 +626,13 @@ mod tests {
         ];
 
         for case in cases {
-            let vars = case
+            let values = case
                 .vars
                 .iter()
                 .map(|&(key, value)| (key.to_string(), value.to_string()))
                 .collect::<BTreeMap<_, _>>();
 
+            let vars = InterpolationVars::new(&values);
             match case.interpolation {
                 Expected::Ok(expected) => assert_eq!(
                     interpolate_string(case.input, &vars)
@@ -805,11 +651,11 @@ mod tests {
                 ),
             }
 
-            let mut references = BTreeSet::new();
-            let result = collect_referenced_variables_in_string(case.input, &vars, &mut references);
+            let result = referenced_variables_in_string(case.input, &values);
             match case.references {
                 Expected::Ok(expected) => {
-                    result.unwrap_or_else(|error| panic!("{}: {error}", case.label));
+                    let references =
+                        result.unwrap_or_else(|error| panic!("{}: {error}", case.label));
                     assert_eq!(
                         references,
                         expected
@@ -974,11 +820,12 @@ mod tests {
 
     #[test]
     fn interpolate_string_covers_required_defaults_escapes_and_errors() {
-        let vars = BTreeMap::from([
+        let values = BTreeMap::from([
             ("FOO".to_string(), "value".to_string()),
             ("EMPTY".to_string(), String::new()),
             ("INNER".to_string(), "inner".to_string()),
         ]);
+        let vars = InterpolationVars::new(&values);
 
         assert_eq!(
             interpolate_string("pre-$FOO-${FOO}-$$", &vars).expect("basic interpolation"),
@@ -1023,21 +870,21 @@ mod tests {
             assert_eq!(actual, expected, "name {name:?}");
         }
 
-        let vars = BTreeMap::from([
+        let values = BTreeMap::from([
             ("_".to_string(), "under".to_string()),
             ("A".to_string(), "a".to_string()),
             ("A0".to_string(), "a0".to_string()),
             ("A_B9".to_string(), "token".to_string()),
         ]);
+        let vars = InterpolationVars::new(&values);
         let input = "$_/$A.$A0:$A_B9 $9 $é $- $";
         assert_eq!(
             interpolate_string(input, &vars).expect("bare interpolation"),
             "under/a.a0:token $9 $é $- $"
         );
 
-        let mut referenced = BTreeSet::new();
-        collect_referenced_variables_in_string(input, &vars, &mut referenced)
-            .expect("bare reference scan");
+        let referenced =
+            referenced_variables_in_string(input, &values).expect("bare reference scan");
         assert_eq!(
             referenced,
             BTreeSet::from([
@@ -1051,11 +898,12 @@ mod tests {
 
     #[test]
     fn interpolate_string_required_colon_question_errors_on_unset_or_empty() {
-        let vars = BTreeMap::from([
+        let values = BTreeMap::from([
             ("FOO".to_string(), "value".to_string()),
             ("EMPTY".to_string(), String::new()),
             ("INNER".to_string(), "inner".to_string()),
         ]);
+        let vars = InterpolationVars::new(&values);
 
         assert_eq!(
             interpolate_string("${FOO:?bad}", &vars).expect("set variable passes"),
@@ -1096,10 +944,11 @@ mod tests {
 
     #[test]
     fn interpolate_string_required_bare_question_allows_empty_but_not_unset() {
-        let vars = BTreeMap::from([
+        let values = BTreeMap::from([
             ("FOO".to_string(), "value".to_string()),
             ("EMPTY".to_string(), String::new()),
         ]);
+        let vars = InterpolationVars::new(&values);
 
         assert_eq!(
             interpolate_string("${FOO?bad}", &vars).expect("set variable passes"),
@@ -1120,7 +969,8 @@ mod tests {
 
     #[test]
     fn interpolate_string_required_operators_do_not_collide_with_default_operators() {
-        let vars = BTreeMap::from([("EMPTY".to_string(), String::new())]);
+        let values = BTreeMap::from([("EMPTY".to_string(), String::new())]);
+        let vars = InterpolationVars::new(&values);
 
         assert_eq!(
             interpolate_string("${EMPTY:-?}", &vars).expect("colon-dash default keeps '?'"),

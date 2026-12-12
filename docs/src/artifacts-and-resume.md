@@ -63,20 +63,37 @@ Every tracked submission seals additional provenance metadata so results can be 
 - **Sealed submitted scripts:** every tracked submission (`up`, `run`, and `notebook`) copies the exact submitted batch script to `.hpc-compose/jobs/<job-id>.sbatch` and records its lowercase SHA-256 digest (`script_sha256`) on the `SubmissionRecord`, preserving the exact scheduler-consumed bytes even when later runs overwrite the working `.sbatch` file.
 - **Container image digests:** `prepare` and `up` record content-addressed SHA-256 digests (`content_digest`, plus `registry_digest` when reported) on `.sqsh`/`.sif` cache manifests, and snapshot them onto `SubmissionRecord.provenance.image_digests` as `artifact_sha256` and `registry_digest`.
 - **Parent-child job lineage:** resume-aware runs automatically link to the predecessor job sharing the same `x-slurm.resume` directory (`relation: resume`), and `up --parent-job <job-id> --relation resume|rerun|derived` (default `rerun`) records explicit edges. Inspect lineage chains with `hpc-compose jobs list --lineage`.
-- **Publish-safe run-bundle export (`hpc-compose jobs export`):** packages one or more tracked jobs into an `--archive-root`-replayable directory with deterministic pseudonymization (`node-01`, `gpu-01`/`mig-01`, `user-01`, `account-01`), strict allowlist exclusions (never copying `metrics/diagnostics/**`, `gpu_processes.jsonl`, `phases/`, `control/`, or `.env`, and leaving out `annotations.jsonl` unless `--include-annotations` is passed), secret redaction (credential-named keys by name; declared `secrets:` values at any length and values of credential-named variables of at least 8 characters by value, see [Use Secrets](secrets.md#redaction)), a sealed `bundle-receipt.json`, a `redaction-report.json`, and a standard `SHA256SUMS` manifest. Pass `--ro-crate` for Workflow Run RO-Crate 0.5 JSON-LD (`ro-crate-metadata.json`), `--tarball` for a deterministic `.tar.gz` + `.tar.gz.sha256`, or `--verify <DIR>` for standalone offline verification.
+- **Publish-safe run-bundle export (`hpc-compose jobs export`):** packages one or more tracked jobs into an `--archive-root`-replayable directory with deterministic pseudonymization (`node-01`, `gpu-01`/`mig-01`, `user-01`, `account-01`), strict allowlist exclusions (never copying `metrics/diagnostics/**`, `gpu_processes.jsonl`, `phases/`, `control/`, or `.env`, and leaving out `annotations.jsonl` unless `--include-annotations` is passed), secret redaction (credential-named keys by name; declared `secrets:` values at any length and values of credential-named variables of at least 8 characters by value, see [Use Secrets](secrets.md#redaction)), a sealed `bundle-receipt.json`, a `redaction-report.json`, and a standard `SHA256SUMS` manifest. Pass `--ro-crate` for Workflow Run RO-Crate 0.5 JSON-LD (`ro-crate-metadata.json`), `--tarball` for a deterministic `.tar.gz` + `.tar.gz.sha256`, or `--verify <DIR>` for standalone offline verification. Pseudonyms never equal a host, GPU, account, or partition name present in the input, so exporting a site whose real hostnames look like `node-01`, or re-exporting a sealed bundle via `--archive-root`, keeps every host and device distinct. `--verify` checks integrity (digests, receipt bindings, schemas, safe paths, event order); it does not prove the bundle's numbers equal the original run's.
 
 ## Useful Commands
 
+Review resume drift, lineage, and archived results. These read only; `pull`
+prints an `rsync` command without copying anything:
+
 ```bash
 hpc-compose up --resume-diff-only -f compose.yaml
-hpc-compose up --allow-resume-changes -f compose.yaml
-hpc-compose up --parent-job <job-id> --relation rerun -f compose.yaml
 hpc-compose jobs list --lineage
+hpc-compose --offline stats --summary --archive-root ./publish-bundle
+hpc-compose pull --exported --remote -f compose.yaml
+```
+
+**Writes export bundles.** Export tracked artifacts or a publish-safe run
+bundle, then verify the bundle offline:
+
+```bash
+hpc-compose artifacts -f compose.yaml --tarball
 hpc-compose jobs export --job-id <job-id> --out ./publish-bundle --ro-crate --tarball
 hpc-compose jobs export --verify ./publish-bundle
-hpc-compose --offline stats --summary --archive-root ./publish-bundle
-hpc-compose artifacts -f compose.yaml --tarball
-hpc-compose pull --exported --remote -f compose.yaml
+```
+
+**Submits a Slurm job.** Launch despite reviewed resume drift, or record an
+explicit lineage edge to an earlier job:
+
+```bash
+hpc-compose up -f compose.yaml \
+  --allow-resume-changes
+hpc-compose up --parent-job <job-id> \
+  --relation rerun -f compose.yaml
 ```
 
 ## Related Docs

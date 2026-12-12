@@ -30,6 +30,7 @@
 - [Production Readiness](production-readiness.md)
 - [Worked Failure Recovery](failure-recovery.md)
 - [Monitor a Run](runtime-observability.md)
+- [Menu Bar and Status Line Companion](menu-bar-companion.md)
 - [Manage the Cache and Clean Up](cache-management.md)
 - [Manage Cluster Workspaces](workspaces.md)
 - [Troubleshoot a Failed Run](troubleshooting.md)

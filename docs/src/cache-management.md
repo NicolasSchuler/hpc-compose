@@ -35,7 +35,24 @@ Use `cache inspect` to answer:
 
 - which artifact is being reused
 - whether a prepared image came from a cached manifest
-- whether a service rebuilds on every prepare because prepare mounts are present
+- whether a service rebuilds because its preparation inputs cannot be fingerprinted
+
+For imported and prepared images, `present` describes the file on disk. A
+`cache hit` also requires a regular sidecar manifest matching the image path,
+kind and complete cache key. A failed rebuild can leave the old file without
+that commit marker. In that case run `hpc-compose prepare` before using
+`--skip-prepare`. Direct local image inputs do not require a sidecar.
+
+Prepared-image keys distinguish commands, environment assignments, mount
+paths and fingerprints. The first prepare after this change rebuilds prepared
+images at new paths and leaves the previous files intact. A mounted symlink
+tracks its target's contents. A directory containing unresolved symlinks or
+links outside that directory triggers a rebuild on each prepare.
+
+Cache manifests omit preparation command text, mount strings and environment
+values. Inspection hides these fields in older manifests too. A manifest
+refresh clears them on disk. Older files that have never been refreshed may
+still contain those values, so keep the cache private.
 
 ## Staged-Input Cache (Datasets, Models, and Source Snapshots)
 
@@ -43,57 +60,105 @@ Staged datasets, models, and source snapshots live in content-addressed stores u
 
 `cache`, `plan`, and `prepare` never download `hf://` inputs on the login node: `x-slurm.stage_in` entries with `hf:` sources are fetched and cached inside the Slurm job at runtime (reusing the cached directory on subsequent runs). Source snapshots are captured into `cache_dir/source/` on submission when configured.
 
+Use dedicated directories for the cache and any custom `x-slurm.runtime_root`.
+When they live inside the source tree, snapshots exclude those directories,
+generated job state and the submitted launcher, including a custom
+`--script-out` path. Authored settings in the default `.hpc-compose` directory
+remain eligible for capture. If the cache or a custom runtime directory is the
+source root itself, source capture reports the overlap and skips the snapshot.
+List any other generated files or private inputs in `.hpcignore`.
+
 For Apptainer/Singularity backends, cached container layers also use `<cache_dir>/apptainer-cache` (with temporary extraction controlled by `x-slurm.enroot_temp_dir`, which sets `APPTAINER_TMPDIR` and `SINGULARITY_TMPDIR` alongside `ENROOT_TEMP_PATH`).
+
+Each prepare reserves a private Enroot extraction directory. If you redirect
+scratch storage, the transient Enroot data directory or SIF sandbox also gets
+its own directory per prepare. Overlapping preparations can share the same
+scratch parent. The layer cache and final images stay on shared storage.
 
 ## Prune Cache Entries
 
-Prune old entries by age:
+Pruning deletes cached image artifacts and staged dataset and model entries.
+Select entries either by age (`--age <days>`) or as everything the current plan
+does not reference (`--all-unused`); the two are mutually exclusive.
+
+Preview a selection first. This lists the exact entries, their count, and total
+size, and deletes nothing:
 
 ```bash
-hpc-compose --profile dev cache prune --age 14 --yes
+hpc-compose cache prune --dry-run \
+  --age 7 \
+  --cache-dir '<shared-cache-dir>'
 ```
 
-Prune artifacts not referenced by the current plan:
+**Deletes cache entries.** Prune entries older than 7 days from one cache
+directory:
 
 ```bash
-hpc-compose cache prune --all-unused -f compose.yaml --yes
+hpc-compose cache prune --age 7 \
+  --cache-dir '<shared-cache-dir>'
 ```
 
-Prune one cache directory directly:
+**Deletes cache entries.** Prune entries older than 14 days from the cache of
+the `dev` settings profile:
 
 ```bash
-hpc-compose cache prune --age 7 --cache-dir '<shared-cache-dir>' --yes
+hpc-compose --profile dev \
+  cache prune --age 14
 ```
 
-`--age` and `--all-unused` are mutually exclusive.
-
-Preview the exact entries, their count, and total size without deleting anything:
+**Deletes cache entries that other projects may still use.** Prune everything
+the current plan does not reference. In a cache shared between projects, prefer
+an age cutoff (see [After Upgrading](#after-upgrading)):
 
 ```bash
-hpc-compose cache prune --age 7 --cache-dir '<shared-cache-dir>' --dry-run
+hpc-compose cache prune \
+  --all-unused -f compose.yaml
 ```
 
-Without `--yes`, `cache prune` shows the same preview before asking for
-confirmation. In a non-interactive shell (stdin or stderr not a terminal) it
-refuses with exit code 2 instead of prompting.
+Each prune shows the same preview as `--dry-run` and asks before deleting
+anything. In a non-interactive shell (stdin or stderr not a terminal) it refuses
+with exit code 2 instead of prompting; add `--yes` there only to a command whose
+`--dry-run` output you reviewed.
 
 ## Clean Up Old Tracked Runs
 
-Tracked job metadata and logs accumulate in `.hpc-compose/`. Preview disk usage and cleanup before deleting:
+Tracked job metadata and logs accumulate in `.hpc-compose/`. Check disk usage
+and preview the cleanup first; neither command deletes anything:
 
 ```bash
 hpc-compose jobs list --disk-usage
-hpc-compose clean -f compose.yaml --age 7 --dry-run
-hpc-compose clean -f compose.yaml --age 7
+hpc-compose clean --dry-run --age 7 \
+  -f compose.yaml
 ```
 
-For long-lived project directories, use deep cleanup to audit the residue that is
-not covered by ordinary tracked-job selection alone:
+**Deletes tracked job state.** Remove the records, logs, and runtime
+directories of tracked jobs older than 7 days. `clean` lists what it will delete
+with its size and asks before deleting:
 
 ```bash
-hpc-compose clean -f compose.yaml --age 7 --deep --dry-run --disk-usage
-hpc-compose clean -f compose.yaml --age 7 --deep --yes
+hpc-compose clean --age 7 \
+  -f compose.yaml
 ```
+
+For long-lived project directories, deep cleanup also audits residue that
+ordinary tracked-job selection does not cover. Preview it; this deletes nothing:
+
+```bash
+hpc-compose clean --dry-run --deep \
+  --age 7 --disk-usage \
+  -f compose.yaml
+```
+
+**Deletes tracked job state and per-job runtime directories.** Run the deep
+cleanup you previewed. It shows the same list and asks before deleting:
+
+```bash
+hpc-compose clean --deep --age 7 \
+  -f compose.yaml
+```
+
+In a non-interactive shell `clean` refuses to delete without `--yes`; add it
+only to a command whose `--dry-run` output you reviewed.
 
 `--deep` keeps the same tracked-job selection (`--age DAYS` or `--all`), and
 adds unreferenced per-job enroot runtime dirs under `cache_dir/runtime/<job-id>`.
@@ -101,11 +166,20 @@ It does not prune content-addressed cache artifacts; use `cache prune` for `base
 
 ## After Upgrading
 
-Cache keys include the tool version, so upgrading `hpc-compose` invalidates existing cached artifacts. Expect a full rebuild on the next `prepare` or `up`. Afterward, preview unused entries against your current spec before deleting them:
+Cache keys include the tool version, so upgrading `hpc-compose` invalidates existing cached artifacts. Expect a full rebuild on the next `prepare` or `up`. Afterward, preview the entries your current spec no longer uses; this deletes
+nothing:
 
 ```bash
-hpc-compose cache prune --all-unused -f compose.yaml --dry-run
-hpc-compose cache prune --all-unused -f compose.yaml
+hpc-compose cache prune --dry-run \
+  --all-unused -f compose.yaml
+```
+
+**Deletes cache entries.** Remove those unused entries after the same preview
+and a confirmation prompt:
+
+```bash
+hpc-compose cache prune \
+  --all-unused -f compose.yaml
 ```
 
 If multiple projects share the same cache directory, prefer `--age <days-since-upgrade> --dry-run` instead of `--all-unused` so you do not remove artifacts still referenced by another project's spec.

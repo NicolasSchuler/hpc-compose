@@ -17,10 +17,10 @@ use sha2::{Digest, Sha256};
 use crate::drafter::{ExtractRuleSpec, run_extract_rule_bounded};
 use crate::numbers_by_ref::ToolCallReceipt;
 use crate::policy::{
-    ALLOWED_TOOLS, MAX_COMPARE_JOBS, MAX_EVENTS, MAX_EXTRACT_SCAN_BYTES, MAX_EXTRACT_SERIES_POINTS,
-    MAX_FLEET_JOBS, MAX_LOG_WINDOW_BYTES, MAX_LOG_WINDOW_CALLS_PER_JOB, MAX_LOG_WINDOW_LINES,
-    MAX_SESSION_RECEIPTS, MAX_STDIO_LINE_BYTES, merged_fail_closed_ssh_opts, validate_ident,
-    validate_job_id, validate_remote_host, validate_window, verify_compiled_argv,
+    ALLOWED_TOOLS, JOB_ID_PATTERN, MAX_COMPARE_JOBS, MAX_EVENTS, MAX_EXTRACT_SCAN_BYTES,
+    MAX_EXTRACT_SERIES_POINTS, MAX_FLEET_JOBS, MAX_LOG_WINDOW_BYTES, MAX_LOG_WINDOW_CALLS_PER_JOB,
+    MAX_LOG_WINDOW_LINES, MAX_SESSION_RECEIPTS, MAX_STDIO_LINE_BYTES, merged_fail_closed_ssh_opts,
+    validate_ident, validate_job_id, validate_remote_host, validate_window, verify_compiled_argv,
 };
 
 #[derive(Debug, Clone)]
@@ -322,12 +322,15 @@ impl McpSession {
             .with_context(|| format!("failed to run {}", self.config.hpc_compose_bin))?;
         if !out.status.success() {
             bail!(
-                "hpc-compose exited with {:?}: {}",
-                out.status.code(),
-                String::from_utf8_lossy(&out.stderr).trim()
+                "hpc-compose {} failed ({}). Run it locally to inspect private diagnostics.",
+                argv[0],
+                out.status,
             );
         }
-        serde_json::from_slice(&out.stdout).context("failed to parse hpc-compose JSON")
+        let mut data =
+            serde_json::from_slice(&out.stdout).context("failed to parse hpc-compose JSON")?;
+        check_cli_response(argv, &mut data)?;
+        Ok(data)
     }
 
     fn push_common_scope(
@@ -388,12 +391,13 @@ impl McpSession {
         {
             arr.truncate(MAX_FLEET_JOBS);
         }
-        if !self.config.allow_log_windows {
+        let included_log_text = if !self.config.allow_log_windows {
             strip_fleet_error_log_lines(&mut data);
+            false
         } else {
-            scrub_fleet_error_log_lines(&mut data);
-        }
-        Ok(self.record_call("fleet", argv.join(" "), false, data))
+            scrub_fleet_error_log_lines(&mut data)
+        };
+        Ok(self.record_call("fleet", argv.join(" "), included_log_text, data))
     }
 
     fn tool_status(&mut self, args: &JsonValue) -> std::result::Result<JsonValue, ToolCallError> {
@@ -655,7 +659,7 @@ impl McpSession {
         let path = self
             .resolve_service_log_path(job_id, service)
             .map_err(ToolCallError::Execution)?;
-        let (lines, bytes_read) =
+        let window =
             read_bounded_log_window(&path, offset, max_lines).map_err(ToolCallError::Execution)?;
         *self
             .log_window_calls_by_job
@@ -666,8 +670,9 @@ impl McpSession {
             "job_id": job_id,
             "service": service,
             "log_offset": offset,
-            "bytes_read": bytes_read,
-            "lines": lines,
+            "bytes_read": window.bytes_read,
+            "next_offset": window.next_offset,
+            "lines": window.lines,
         });
         Ok(self.record_call(
             "log_window",
@@ -793,20 +798,25 @@ pub fn scrub_sensitive_log_text(text: &str) -> String {
         let sq = format!(r"(?i)'({SENSITIVE_KEY})=([^']*)'");
         let dq = format!(r#"(?i)"({SENSITIVE_KEY})=([^"]*)""#);
         let kv_eq = format!(r#"(?i)\b({SENSITIVE_KEY})=('[^']*'|"[^"]*"|[^\s"'`]+)"#);
-        let kv_colon = format!(r#"(?i)\b({SENSITIVE_KEY}:\s+)('[^']*'|"[^"]*"|[^\s"'`]+)"#);
-        let specs: [(&str, &'static str); 12] = [
+        let kv_colon =
+            format!(r#"(?i)(["']?\b{SENSITIVE_KEY}["']?\s*:\s*)('[^']*'|"[^"]*"|[^\s"'`]+)"#);
+        let specs: [(&str, &'static str); 13] = [
             (r"\bhf_[A-Za-z0-9]{20,}\b", "<redacted>"),
             (gh, "<redacted>"),
             (r"\bAKIA[0-9A-Z]{16}\b", "<redacted>"),
             (r"\bsk-[A-Za-z0-9_-]{20,}\b", "<redacted>"),
             (r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", "Bearer <redacted>"),
+            (
+                r"(?i)\b(Basic|Digest|Token)\s+[A-Za-z0-9._~+/=-]{6,}",
+                "$1 <redacted>",
+            ),
             (r"(?i)(https?://[^/\s:@]+:)([^/\s@]+)(@)", "$1<redacted>$3"),
             (cli_eq, "$1<redacted>"),
             (cli_sp, "$1<redacted>"),
             (&sq, "'$1=<redacted>'"),
             (&dq, "\"$1=<redacted>\""),
             (&kv_eq, "$1=<redacted>"),
-            (&kv_colon, "$1=<redacted>"),
+            (&kv_colon, "$1<redacted>"),
         ];
         specs
             .into_iter()
@@ -927,6 +937,145 @@ fn optional_bool_arg(
     }
 }
 
+/// Check the envelope and target before the response reaches the session
+/// ledger. A failed parse must not expose child diagnostics or the raw body.
+fn check_cli_response(argv: &[String], data: &mut JsonValue) -> Result<()> {
+    let command = argv[0].as_str();
+    if data["schema_version"] != 1 {
+        bail!("missing or unsupported hpc-compose {command} schema version");
+    }
+    let arg = |key| {
+        argv.windows(2)
+            .find(|pair| pair[0] == key)
+            .map(|p| p[1].as_str())
+    };
+    let valid_id = |id: &JsonValue| {
+        id.as_str().is_some_and(|id| {
+            validate_job_id(id).is_ok() && arg("--job-id").is_none_or(|target| target == id)
+        })
+    };
+    let valid = match command {
+        "jobs" => data["jobs"]
+            .as_array()
+            .is_some_and(|jobs| jobs.iter().all(|job| valid_id(&job["job_id"]))),
+        "status" => {
+            retain_observation_metadata(data);
+            valid_id(&data["record"]["job_id"]) && data["scheduler"].is_object()
+        }
+        "stats" => {
+            retain_observation_metadata(data);
+            valid_id(&data["job_id"])
+                && data["scheduler"].is_object()
+                && (data["record"].is_null() || data["record"]["job_id"] == data["job_id"])
+        }
+        "events" => valid_id(&data["job_id"]) && data["events"].is_array(),
+        "diff" if arg("--jobs").is_some() => {
+            let ids = arg("--jobs").unwrap_or_default();
+            let ordered = data["runs"].as_array().is_some_and(|runs| {
+                runs.iter()
+                    .map(|run| run["job_id"].as_str())
+                    .eq(ids.split(',').map(Some))
+            });
+            let columns = ids.split(',').count();
+            ordered
+                && data["rows"].as_array().is_some_and(|rows| {
+                    rows.iter().all(|row| {
+                        row["section"].is_string()
+                            && row["path"].is_string()
+                            && row["values"].as_array().is_some_and(|cells| {
+                                cells.len() == columns
+                                    && cells.iter().all(|v| v.is_string() || v.is_null())
+                            })
+                    })
+                })
+        }
+        "diff" => {
+            valid_id(&data["job_id"])
+                && ["config_changes", "resource_changes"]
+                    .into_iter()
+                    .all(|field| {
+                        data[field].as_array().is_some_and(|changes| {
+                            changes.iter().all(|change| change["path"].is_string())
+                        })
+                    })
+        }
+        _ => false,
+    };
+    if !valid {
+        bail!("invalid hpc-compose {command} response or mismatched job ID");
+    }
+    if command == "diff" {
+        retain_comparison_metadata(data);
+    }
+    Ok(())
+}
+
+/// Older CLIs may compare whole environments, command lines or staged URIs.
+/// Preserve changed fields and presence per run without sending their contents.
+fn retain_comparison_metadata(data: &mut JsonValue) {
+    for field in ["config_changes", "resource_changes"] {
+        if let Some(changes) = data.get_mut(field).and_then(JsonValue::as_array_mut) {
+            for change in changes {
+                let path = change["path"].as_str().unwrap_or_default();
+                if field == "config_changes"
+                    || path.ends_with(".command")
+                    || path.ends_with(".image")
+                {
+                    *change = json!({"path": path});
+                }
+            }
+        }
+    }
+    if let Some(rows) = data.get_mut("rows").and_then(JsonValue::as_array_mut) {
+        rows.retain(|row| {
+            !row["path"]
+                .as_str()
+                .is_some_and(|path| path.starts_with("provenance.staged_inputs."))
+        });
+        for row in rows {
+            let path = row["path"].as_str().unwrap_or_default();
+            if (row["section"] == "config"
+                || path.ends_with(".command")
+                || path.ends_with(".image")
+                || path.starts_with("provenance.image_refs.")
+                || path == "provenance.git.branch")
+                && let Some(values) = row["values"].as_array_mut()
+            {
+                for value in values.iter_mut().filter(|v| !v.is_null()) {
+                    *value = json!("<redacted>");
+                }
+            }
+        }
+    }
+}
+
+/// The CLI can be an older local or remote installation. Project its private
+/// submission record before hashing, retaining or returning any tool result.
+/// Consent to log windows does not extend to launch arguments or config.
+fn retain_observation_metadata(data: &mut JsonValue) {
+    let Some(record) = data.get_mut("record") else {
+        return;
+    };
+    let Some(fields) = record.as_object_mut() else {
+        *record = JsonValue::Null;
+        return;
+    };
+    fields.retain(|name, _| {
+        matches!(
+            name.as_str(),
+            "schema_version"
+                | "job_id"
+                | "kind"
+                | "backend"
+                | "submitted_at"
+                | "service_name"
+                | "requested_walltime"
+                | "slurm_array"
+                | "script_sha256"
+        )
+    });
+}
+
 fn strip_fleet_error_log_lines(data: &mut JsonValue) {
     if let Some(jobs) = data.get_mut("jobs").and_then(JsonValue::as_array_mut) {
         for job in jobs {
@@ -952,13 +1101,21 @@ fn strip_fleet_error_log_lines(data: &mut JsonValue) {
     }
 }
 
-fn scrub_fleet_error_log_lines(data: &mut JsonValue) {
-    let scrub_entry = |job: &mut JsonValue| {
-        if let Some(failure) = job.get_mut("failure").and_then(JsonValue::as_object_mut)
-            && let Some(line) = failure.get("error_log_line").and_then(JsonValue::as_str)
-        {
-            let clean = scrub_sensitive_log_text(line);
-            failure.insert("error_log_line".to_string(), JsonValue::String(clean));
+fn scrub_fleet_error_log_lines(data: &mut JsonValue) -> bool {
+    let mut included_log_text = false;
+    let mut scrub_entry = |job: &mut JsonValue| {
+        if let Some(failure) = job.get_mut("failure").and_then(JsonValue::as_object_mut) {
+            match failure.get("error_log_line") {
+                Some(JsonValue::String(line)) => {
+                    let clean = scrub_sensitive_log_text(line);
+                    failure.insert("error_log_line".to_string(), JsonValue::String(clean));
+                    included_log_text = true;
+                }
+                Some(JsonValue::Null) | None => {}
+                Some(_) => {
+                    failure.remove("error_log_line");
+                }
+            }
         }
     };
     if let Some(jobs) = data.get_mut("jobs").and_then(JsonValue::as_array_mut) {
@@ -978,6 +1135,7 @@ fn scrub_fleet_error_log_lines(data: &mut JsonValue) {
             }
         }
     }
+    included_log_text
 }
 
 fn list_jobs_from_archive_root(archive_root: &Path) -> Result<JsonValue> {
@@ -1114,20 +1272,80 @@ fn list_jobs_from_archive_root(archive_root: &Path) -> Result<JsonValue> {
     }))
 }
 
-fn read_bounded_log_window(
-    path: &Path,
-    offset: u64,
-    max_lines: usize,
-) -> Result<(Vec<String>, usize)> {
+struct LogWindow {
+    lines: Vec<String>,
+    bytes_read: u64,
+    next_offset: u64,
+}
+
+fn advance_past_line(file: &mut File, start_offset: u64) -> Result<u64> {
+    file.seek(SeekFrom::Start(start_offset))?;
+    let mut pos = start_offset;
+    let mut chunk = [0u8; 8192];
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) => return Ok(pos),
+            Ok(n) => {
+                if let Some(rel_nl) = chunk[..n].iter().position(|&b| b == b'\n') {
+                    let next_pos = pos + (rel_nl as u64) + 1;
+                    file.seek(SeekFrom::Start(next_pos))?;
+                    return Ok(next_pos);
+                }
+                pos += n as u64;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+fn read_bounded_log_window(path: &Path, offset: u64, max_lines: usize) -> Result<LogWindow> {
     let mut file =
         File::open(path).with_context(|| format!("failed to open log {}", path.display()))?;
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         bail!(
             "policy violation: path '{}' is not a regular file",
             path.display()
         );
     }
-    file.seek(SeekFrom::Start(offset))?;
+    let file_len = meta.len();
+    if offset >= file_len {
+        return Ok(LogWindow {
+            lines: Vec::new(),
+            bytes_read: 0,
+            next_offset: offset,
+        });
+    }
+
+    // Align to a true line boundary so callers can never seek mid-line past a
+    // secret prefix (`HF_TOKEN=hf_`, `PASSWORD=`, etc.) to defeat line scrubbing.
+    let aligned_offset = if offset > 0 {
+        file.seek(SeekFrom::Start(offset - 1))?;
+        let mut prev = [0u8; 1];
+        let prev_read = loop {
+            match file.read(&mut prev) {
+                Ok(n) => break n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err.into()),
+            }
+        };
+        if prev_read == 0 {
+            return Ok(LogWindow {
+                lines: Vec::new(),
+                bytes_read: 0,
+                next_offset: offset,
+            });
+        }
+        if prev[0] != b'\n' {
+            advance_past_line(&mut file, offset)?
+        } else {
+            offset
+        }
+    } else {
+        0
+    };
+
     let mut buf = Vec::with_capacity(MAX_LOG_WINDOW_BYTES.min(4096));
     let mut chunk = [0u8; 4096];
     let mut hit_eof = false;
@@ -1147,6 +1365,7 @@ fn read_bounded_log_window(
     let limit = max_lines.min(MAX_LOG_WINDOW_LINES);
     let mut lines = Vec::new();
     let mut pos = 0usize;
+    let mut next_offset: Option<u64> = None;
     while pos < buf.len() && lines.len() < limit {
         if let Some(rel_nl) = buf[pos..].iter().position(|&b| b == b'\n') {
             let line_end = pos + rel_nl;
@@ -1160,9 +1379,10 @@ fn read_bounded_log_window(
             )));
             pos = line_end + 1;
         } else {
-            // Trailing unterminated slice: emit at EOF or when a single line exceeds
-            // MAX_LOG_WINDOW_BYTES so callers always make forward progress.
-            if hit_eof || lines.is_empty() {
+            // Trailing unterminated slice: emit at EOF, or when a single line exceeds
+            // MAX_LOG_WINDOW_BYTES emit the scrubbed prefix and advance past the
+            // rest of that line so callers never get a mid-line continuation offset.
+            if hit_eof {
                 let raw_slice = if buf.ends_with(b"\r") {
                     &buf[pos..buf.len() - 1]
                 } else {
@@ -1172,11 +1392,30 @@ fn read_bounded_log_window(
                     raw_slice,
                 )));
                 pos = buf.len();
+            } else if lines.is_empty() {
+                let raw_slice = if buf.ends_with(b"\r") {
+                    &buf[pos..buf.len() - 1]
+                } else {
+                    &buf[pos..]
+                };
+                lines.push(scrub_sensitive_log_text(&String::from_utf8_lossy(
+                    raw_slice,
+                )));
+                next_offset = Some(advance_past_line(
+                    &mut file,
+                    aligned_offset + buf.len() as u64,
+                )?);
             }
             break;
         }
     }
-    Ok((lines, pos))
+    let next_offset = next_offset.unwrap_or(aligned_offset + pos as u64);
+    let bytes_read = next_offset.saturating_sub(offset);
+    Ok(LogWindow {
+        lines,
+        bytes_read,
+        next_offset,
+    })
 }
 
 #[must_use]
@@ -1205,8 +1444,8 @@ pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                 "properties": {
                     "job_id": {
                         "type": "string",
-                        "pattern": "^[0-9]+(_[0-9]+)?$",
-                        "description": "Tracked Slurm job ID (defaults to latest tracked job)"
+                        "pattern": JOB_ID_PATTERN,
+                        "description": "Tracked Slurm or local job ID (defaults to latest tracked job)"
                     },
                     "verify": {
                         "type": "boolean",
@@ -1229,8 +1468,8 @@ pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                 "properties": {
                     "job_id": {
                         "type": "string",
-                        "pattern": "^[0-9]+(_[0-9]+)?$",
-                        "description": "Tracked Slurm job ID (defaults to latest tracked job)"
+                        "pattern": JOB_ID_PATTERN,
+                        "description": "Tracked Slurm or local job ID (defaults to latest tracked job)"
                     },
                     "window": {
                         "type": "string",
@@ -1256,7 +1495,7 @@ pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                         "type": "array",
                         "items": {
                             "type": "string",
-                            "pattern": "^[0-9]+(_[0-9]+)?$"
+                            "pattern": JOB_ID_PATTERN
                         },
                         "minItems": 2,
                         "maxItems": MAX_COMPARE_JOBS,
@@ -1279,8 +1518,8 @@ pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                 "properties": {
                     "job_id": {
                         "type": "string",
-                        "pattern": "^[0-9]+(_[0-9]+)?$",
-                        "description": "Tracked Slurm job ID (defaults to latest tracked job)"
+                        "pattern": JOB_ID_PATTERN,
+                        "description": "Tracked Slurm or local job ID (defaults to latest tracked job)"
                     },
                     "remote": {
                         "type": "string",
@@ -1299,8 +1538,8 @@ pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                 "properties": {
                     "job_id": {
                         "type": "string",
-                        "pattern": "^[0-9]+(_[0-9]+)?$",
-                        "description": "Tracked Slurm job ID (defaults to latest tracked job)"
+                        "pattern": JOB_ID_PATTERN,
+                        "description": "Tracked Slurm or local job ID (defaults to latest tracked job)"
                     },
                     "since": {
                         "type": "integer",
@@ -1328,8 +1567,8 @@ pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                 "properties": {
                     "job_id": {
                         "type": "string",
-                        "pattern": "^[0-9]+(_[0-9]+)?$",
-                        "description": "Tracked Slurm job ID"
+                        "pattern": JOB_ID_PATTERN,
+                        "description": "Tracked Slurm or local job ID"
                     },
                     "service": {
                         "type": "string",
@@ -1364,8 +1603,8 @@ pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                 "properties": {
                     "job_id": {
                         "type": "string",
-                        "pattern": "^[0-9]+(_[0-9]+)?$",
-                        "description": "Tracked Slurm job ID"
+                        "pattern": JOB_ID_PATTERN,
+                        "description": "Tracked Slurm or local job ID"
                     },
                     "service": {
                         "type": "string",
@@ -1768,6 +2007,28 @@ mod tests {
     }
 
     #[test]
+    fn job_id_schemas_accept_the_same_slurm_and_local_ids_as_the_validator() {
+        for id in ["501", "501_2", "local-1730000000-26501"] {
+            assert_eq!(validate_job_id(id).unwrap(), id);
+        }
+        for id in ["local-501", "local-1-2_3", "local-1-2/..", "-1", "501_"] {
+            assert!(validate_job_id(id).is_err(), "{id}");
+        }
+        let mut schemas = 0;
+        for descriptor in tool_descriptors(true) {
+            let properties = &descriptor["inputSchema"]["properties"];
+            if let Some(schema) = properties
+                .get("job_id")
+                .or_else(|| properties.get("job_ids").map(|ids| &ids["items"]))
+            {
+                assert_eq!(schema["pattern"], JOB_ID_PATTERN, "{descriptor}");
+                schemas += 1;
+            }
+        }
+        assert_eq!(schemas, 7);
+    }
+
+    #[test]
     fn fleet_offline_archive_isolation_and_error_log_line_stripping() {
         let tmp = tempfile::tempdir().unwrap();
         let archive = tmp.path().join("archive");
@@ -1784,6 +2045,11 @@ mod tests {
                 "submitted_at": 1_700_000_000u64
             }))
             .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            jobs_dir.join("local-1730000000-26501.json"),
+            json!({"job_id": "local-1730000000-26501", "backend": "local"}).to_string(),
         )
         .unwrap();
         fs::write(
@@ -1808,7 +2074,9 @@ mod tests {
         let fleet = sess.call_tool("fleet", &json!({})).unwrap();
         assert_eq!(fleet["data"]["mode"], "archive_offline");
         let jobs = fleet["data"]["jobs"].as_array().unwrap();
-        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[1]["job_id"], "local-1730000000-26501");
+        assert_eq!(jobs[1]["backend"], "local");
         assert_eq!(jobs[0]["job_id"], "5001");
         assert_eq!(jobs[0]["scheduler_state"], "COMPLETED");
 
@@ -1832,6 +2100,133 @@ mod tests {
             live_payload["jobs"][0]["failure"]["scheduler_state"],
             "FAILED"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn malformed_cli_responses_and_errors_never_reach_the_ledger() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = tmp.path().join("bad-cli");
+        let mut session = McpSession::new(McpServerConfig {
+            hpc_compose_bin: fake.to_string_lossy().to_string(),
+            project_root: tmp.path().to_path_buf(),
+            archive_root: None,
+            allow_log_windows: false,
+        });
+        for body in [
+            "echo private-canary >&2; exit 1",
+            "echo 'not-json-private-canary'",
+            r#"echo '{"schema_version":2,"record":{"job_id":"42"},"scheduler":{}}'"#,
+            r#"echo '{"schema_version":1,"private":"private-canary"}'"#,
+            r#"echo '{"schema_version":1,"record":{"job_id":"43"},"scheduler":{}}'"#,
+        ] {
+            fs::write(&fake, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+            let reply = session
+                .handle_rpc(&json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "status", "arguments": {"job_id": "42"}}
+                }))
+                .unwrap();
+            assert_eq!(reply["result"]["isError"], true, "{reply}");
+            assert!(!reply.to_string().contains("private-canary"));
+            assert!(session.receipts.is_empty());
+        }
+    }
+
+    #[test]
+    fn comparison_checks_ids_and_columns_and_omits_private_cells() {
+        let compare = ["diff", "--jobs", "1,2"].map(str::to_string);
+        let mut matrix = json!({
+            "schema_version": 1, "runs": [{"job_id":"1"}, {"job_id":"2"}],
+            "rows":[
+                {"section":"config","path":"services.app.environment.LABEL","values":["private-canary",null]},
+                {"section":"resources","path":"services.app.command","values":["private-canary","run"]},
+                {"section":"provenance","path":"provenance.staged_inputs.private-canary","values":[null, "abc"]},
+                {"section":"host","path":"host.gpu_model","values":["A100","H100"]}
+            ]
+        });
+        check_cli_response(&compare, &mut matrix).unwrap();
+        assert!(!matrix.to_string().contains("private-canary"));
+        assert_eq!(matrix["rows"][2]["values"], json!(["A100", "H100"]));
+        matrix["rows"][0]["values"] = json!(["short"]);
+        assert!(check_cli_response(&compare, &mut matrix).is_err());
+        matrix["rows"] = json!([]);
+        matrix["runs"][1]["job_id"] = json!("3");
+        assert!(check_cli_response(&compare, &mut matrix).is_err());
+        let drift = ["diff", "--against-spec", "--job-id", "1"].map(str::to_string);
+        let mut changes = json!({
+            "schema_version": 1, "job_id":"1",
+            "config_changes":[{"path":"services.app.environment.LABEL","left":"private-canary"}],
+            "resource_changes":[{"path":"services.app.command","right":"private-canary"}]
+        });
+        check_cli_response(&drift, &mut changes).unwrap();
+        assert!(!changes.to_string().contains("private-canary"));
+        assert_eq!(
+            changes["config_changes"][0]["path"],
+            "services.app.environment.LABEL"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn observation_tools_keep_legacy_execution_material_out_of_rpc_and_receipts() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_cli = tmp.path().join("old-cli");
+        fs::write(
+            &fake_cli,
+            r#"#!/bin/sh
+cat <<'EOF'
+{
+    "schema_version": 1,
+    "job_id": "42",
+    "record": {
+        "job_id": "42",
+        "kind": "notebook",
+        "command_override": ["jupyter","lab","--ServerApp.token","legacy-canary"],
+        "config_snapshot_yaml": "command: jupyter --ServerApp.token=legacy-canary",
+        "private_launch_field": "legacy-canary"
+    },
+    "scheduler": {"state": "RUNNING"}
+}
+EOF
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&fake_cli, fs::Permissions::from_mode(0o755)).unwrap();
+        for allow_log_windows in [false, true] {
+            let mut session = McpSession::new(McpServerConfig {
+                hpc_compose_bin: fake_cli.to_str().unwrap().to_string(),
+                project_root: tmp.path().to_path_buf(),
+                archive_root: None,
+                allow_log_windows,
+            });
+            for name in ["status", "stats"] {
+                let response = session
+                    .handle_rpc(&json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": name, "arguments": {"job_id": "42"}}
+                    }))
+                    .unwrap();
+                assert!(!response.to_string().contains("legacy-canary"));
+                let result = &response["result"]["structuredContent"];
+                assert_eq!(result["data"]["record"]["job_id"], "42");
+                assert_eq!(result["data"]["scheduler"]["state"], "RUNNING");
+                let text = response["result"]["content"][0]["text"].as_str().unwrap();
+                assert_eq!(&serde_json::from_str::<JsonValue>(text).unwrap(), result);
+                let id = result["call_id"].as_str().unwrap();
+                assert_eq!(session.get_recorded_result(id).unwrap(), &result["data"]);
+                assert_eq!(
+                    result["receipt"]["payload_bytes"],
+                    result["data"].to_string().len()
+                );
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -1878,7 +2273,7 @@ mod tests {
         fs::write(
             &fake_cli,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf 'SSH=%s\\n' \"$HPC_COMPOSE_REMOTE_SSH_OPTS\" >> '{}'\necho '{{\"events\":[],\"truncated\":false,\"jobs\":[{{\"job_id\":\"1\",\"failure\":{{\"scheduler_state\":\"FAILED\",\"error_log_line\":\"leak\"}}}}]}}'\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf 'SSH=%s\\n' \"$HPC_COMPOSE_REMOTE_SSH_OPTS\" >> '{}'\necho '{{\"schema_version\":1,\"job_id\":\"10\",\"events\":[],\"truncated\":false,\"jobs\":[{{\"job_id\":\"1\",\"failure\":{{\"scheduler_state\":\"FAILED\",\"error_log_line\":\"leak\"}}}}]}}'\n",
                 args_log.display(),
                 args_log.display()
             ),
@@ -1930,5 +2325,187 @@ mod tests {
         assert!(sess.get_recorded_result("c6").is_ok());
         let unknown = sess.get_recorded_result("c9999").unwrap_err().to_string();
         assert!(unknown.contains("unknown call_id"), "{unknown}");
+    }
+
+    #[test]
+    fn log_window_aligns_midline_seeks_and_advances_past_oversized_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let logs_dir = tmp.path().join(".hpc-compose/9010/logs");
+        fs::create_dir_all(&logs_dir).unwrap();
+        let secret_log = logs_dir.join("worker.log");
+        let content = "step=1 loss=2.1 HF_TOKEN=hf_123456789012345678901234\nnext=ok\n";
+        fs::write(&secret_log, content).unwrap();
+
+        // Seeking mid-line to offset=28 (immediately after `HF_TOKEN=hf_`) must
+        // skip the partial line completely and emit only `next=ok`.
+        let win = read_bounded_log_window(&secret_log, 28, 10).unwrap();
+        assert_eq!(win.lines, vec!["next=ok"]);
+        assert!(
+            !win.lines.join("\n").contains("1234567890"),
+            "{:?}",
+            win.lines
+        );
+        assert_eq!(win.next_offset, content.len() as u64);
+        assert_eq!(win.bytes_read, (content.len() as u64) - 28);
+
+        // Seeking mid-line inside an unterminated secret line must return empty.
+        let unterminated = logs_dir.join("unterminated.log");
+        fs::write(&unterminated, "PASSWORD=supersecretvalue").unwrap();
+        let empty = read_bounded_log_window(&unterminated, 9, 10).unwrap();
+        assert!(empty.lines.is_empty(), "{:?}", empty.lines);
+        assert_eq!(empty.next_offset, "PASSWORD=supersecretvalue".len() as u64);
+
+        // A single line exceeding MAX_LOG_WINDOW_BYTES must emit a scrubbed prefix
+        // and advance `next_offset` past the remainder of that line to `next=ok`.
+        let oversized = logs_dir.join("oversized.log");
+        let long_line = format!(
+            "HF_TOKEN=hf_123456789012345678901234 {} PASSWORD=tailsecret\n",
+            "a".repeat(MAX_LOG_WINDOW_BYTES + 2048)
+        );
+        let full = format!("{long_line}next=ok\n");
+        fs::write(&oversized, &full).unwrap();
+
+        let first = read_bounded_log_window(&oversized, 0, 10).unwrap();
+        assert_eq!(first.lines.len(), 1);
+        assert!(first.lines[0].contains("HF_TOKEN=<redacted>"));
+        assert!(!first.lines[0].contains("hf_1234567890"));
+        assert!(!first.lines[0].contains("tailsecret"));
+        assert_eq!(first.next_offset, long_line.len() as u64);
+
+        let second = read_bounded_log_window(&oversized, first.next_offset, 10).unwrap();
+        assert_eq!(second.lines, vec!["next=ok"]);
+
+        // Attempting to manually seek mid-line into the oversized tail also skips to `next=ok`.
+        let mid_tail =
+            read_bounded_log_window(&oversized, MAX_LOG_WINDOW_BYTES as u64, 10).unwrap();
+        assert_eq!(mid_tail.lines, vec!["next=ok"]);
+        assert!(!mid_tail.lines.join("\n").contains("tailsecret"));
+
+        // Verify the MCP tool layer returns line-aligned `next_offset` and never leaks tokens.
+        let mut sess = McpSession::new(McpServerConfig {
+            hpc_compose_bin: "hpc-compose".into(),
+            project_root: tmp.path().to_path_buf(),
+            archive_root: Some(tmp.path().to_path_buf()),
+            allow_log_windows: true,
+        });
+        let resp = sess
+            .call_tool(
+                "log_window",
+                &json!({"job_id": "9010", "service": "worker", "log_offset": 28, "max_lines": 10}),
+            )
+            .unwrap();
+        assert_eq!(resp["data"]["lines"], json!(["next=ok"]));
+        assert_eq!(resp["data"]["next_offset"], json!(content.len() as u64));
+        assert!(!resp.to_string().contains("1234567890"));
+    }
+
+    #[test]
+    fn secret_scrubber_handles_colon_kv_json_dicts_and_auth_schemes() {
+        let colon = scrub_sensitive_log_text("password: hunter2");
+        assert_eq!(colon, "password: <redacted>");
+
+        let json_line =
+            scrub_sensitive_log_text(r#"{"api_key": "supersecret", "password": "hunter2"}"#);
+        assert!(!json_line.contains("supersecret"), "{json_line}");
+        assert!(!json_line.contains("hunter2"), "{json_line}");
+        assert!(!json_line.contains("=<redacted>"), "{json_line}");
+
+        let compact_json =
+            scrub_sensitive_log_text(r#"{"api_key":"supersecret","token":"tok_abc12345"}"#);
+        assert!(!compact_json.contains("supersecret"), "{compact_json}");
+        assert!(!compact_json.contains("tok_abc12345"), "{compact_json}");
+
+        let py_dict = scrub_sensitive_log_text("{'api_key': 'supersecret', 'password': 'hunter2'}");
+        assert!(!py_dict.contains("supersecret"), "{py_dict}");
+        assert!(!py_dict.contains("hunter2"), "{py_dict}");
+
+        for (raw, scheme, leaked) in [
+            ("header Basic dXNlcjpwYXNz", "Basic", "dXNlcjpwYXNz"),
+            ("header Digest deadbeef1234", "Digest", "deadbeef1234"),
+            ("header Token my_secret_tok", "Token", "my_secret_tok"),
+        ] {
+            let scrubbed = scrub_sensitive_log_text(raw);
+            assert!(
+                scrubbed.contains(&format!("{scheme} <redacted>")),
+                "{scrubbed}"
+            );
+            assert!(!scrubbed.contains(leaked), "{scrubbed}");
+        }
+
+        // Ordinary training metrics remain untouched.
+        let clean = "step=2 loss=1.5 tokens_per_s=4100";
+        assert_eq!(scrub_sensitive_log_text(clean), clean);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fleet_receipt_tracks_included_log_text_when_error_log_line_is_retained() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_cli = tmp.path().join("fake-fleet.sh");
+        fs::write(
+            &fake_cli,
+            r#"#!/bin/sh
+echo '{"schema_version":1,"jobs":[{"job_id":"77","failure":{"scheduler_state":"FAILED","error_log_line":"FATAL password: hunter2"}}]}'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&fake_cli, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Telemetry-only mode strips `error_log_line` and sets `included_log_text = false`.
+        let mut ro = McpSession::new(McpServerConfig {
+            hpc_compose_bin: fake_cli.to_str().unwrap().to_string(),
+            project_root: tmp.path().to_path_buf(),
+            archive_root: None,
+            allow_log_windows: false,
+        });
+        let ro_res = ro.call_tool("fleet", &json!({})).unwrap();
+        assert_eq!(ro_res["receipt"]["included_log_text"], false);
+        assert!(
+            ro_res["data"]["jobs"][0]["failure"]
+                .get("error_log_line")
+                .is_none()
+        );
+
+        // Consent mode scrubs and retains `error_log_line` and marks `included_log_text = true`.
+        let mut consented = McpSession::new(McpServerConfig {
+            hpc_compose_bin: fake_cli.to_str().unwrap().to_string(),
+            project_root: tmp.path().to_path_buf(),
+            archive_root: None,
+            allow_log_windows: true,
+        });
+        let yes_res = consented.call_tool("fleet", &json!({})).unwrap();
+        assert_eq!(yes_res["receipt"]["included_log_text"], true);
+        let scrubbed = yes_res["data"]["jobs"][0]["failure"]["error_log_line"]
+            .as_str()
+            .unwrap();
+        assert_eq!(scrubbed, "FATAL password: <redacted>");
+
+        // Consent mode with no `error_log_line` present keeps `included_log_text = false`.
+        fs::write(
+            &fake_cli,
+            r#"#!/bin/sh
+echo '{"schema_version":1,"jobs":[{"job_id":"78","failure":{"scheduler_state":"FAILED"}}]}'
+"#,
+        )
+        .unwrap();
+        let no_line_res = consented.call_tool("fleet", &json!({})).unwrap();
+        assert_eq!(no_line_res["receipt"]["included_log_text"], false);
+
+        // Profile-nested `error_log_line` is also scrubbed and reported as included.
+        let mut nested = json!({
+            "profile_results": [{
+                "jobs": [{
+                    "job_id": "79",
+                    "failure": { "error_log_line": "err API_KEY=topsecret" }
+                }]
+            }]
+        });
+        assert!(scrub_fleet_error_log_lines(&mut nested));
+        assert_eq!(
+            nested["profile_results"][0]["jobs"][0]["failure"]["error_log_line"],
+            "err API_KEY=<redacted>"
+        );
     }
 }

@@ -25,7 +25,8 @@ use hpc_compose::term::{self, StyleContext};
 use serde::Serialize;
 
 use crate::cache::observation::{
-    ReuseExpectation, artifact_presence, rebuild_reason as cache_rebuild_reason, reuse_expectation,
+    ReuseExpectation, base_image_presence, rebuild_reason as cache_rebuild_reason,
+    reuse_expectation,
 };
 use crate::insight::run_telemetry::device_display_name;
 use crate::memory::format_binary_bytes;
@@ -535,42 +536,46 @@ pub(crate) fn print_report_stdout(title: &str, report: &Report, verbose: bool) {
     let _ = stdout.flush();
 }
 
-/// Returns whether a service row represents a genuine service failure (as
-/// opposed to a service stopped intentionally by the supervisor, e.g. via
-/// `complete_on`, `graceful_stop`, or sibling `cleanup`).
-pub(crate) fn service_row_is_failed(service: &hpc_compose::job::PsServiceRow) -> bool {
-    let status = service.parsed_status();
-    if service.stop_reason.is_some() && status != Some(hpc_compose::job::ServiceStatus::Failed) {
-        return false;
-    }
-    status == Some(hpc_compose::job::ServiceStatus::Failed)
-        || service.last_exit_code.is_some_and(|code| code != 0)
-        || service.completed_successfully == Some(false)
-            && status == Some(hpc_compose::job::ServiceStatus::Exited)
-            && service.last_exit_code != Some(0)
-}
-
-/// The first service that failed: status `failed` or a nonzero exit code.
-pub(crate) fn first_failed_service(
-    services: &[hpc_compose::job::PsServiceRow],
-) -> Option<&hpc_compose::job::PsServiceRow> {
-    services
-        .iter()
-        .find(|service| service_row_is_failed(service))
-}
-
 /// Diagnoses a tracked run from its scheduler state, the first failed
 /// service's exit code, and the queue's pending reason.
 pub(crate) fn diagnose_tracked_run(
     state: &str,
-    services: &[hpc_compose::job::PsServiceRow],
+    failed: Option<&hpc_compose::job::PsServiceRow>,
     queue: Option<&hpc_compose::job::QueueDiagnostics>,
+    job_id: &str,
+    context: DiagnosisContext<'_>,
 ) -> Option<crate::terminal_state::RunDiagnosis> {
-    let exit_code = first_failed_service(services)
+    use crate::terminal_state::NextStep;
+
+    let exit_code = failed
         .and_then(|service| service.last_exit_code)
         .map(i64::from);
     let pending_reason = queue.and_then(|queue| queue.pending_reason.as_deref());
-    crate::terminal_state::diagnose_run(state, exit_code, pending_reason)
+    let mut diagnosis =
+        crate::terminal_state::diagnose_run(state, exit_code, pending_reason)?.with_job_id(job_id);
+    // Keep instructions embedded in the fix as read-only as the next command.
+    if matches!(context, DiagnosisContext::Archive(_)) {
+        diagnosis.fix = match diagnosis.next_step {
+            NextStep::Accounting => "compare recorded usage with the requested memory and walltime",
+            NextStep::Logs
+                if state
+                    .trim_start()
+                    .to_ascii_uppercase()
+                    .starts_with("CANCELLED") =>
+            {
+                "check the archived logs for a watchdog or failure-policy cancellation"
+            }
+            NextStep::Logs => return Some(diagnosis),
+            NextStep::Preflight => {
+                "inspect the archived batch log for launch and environment errors"
+            }
+            NextStep::Resubmit | NextStep::Watch | NextStep::Cancel => {
+                "review the archived scheduler state and lifecycle events"
+            }
+        }
+        .to_owned();
+    }
+    Some(diagnosis)
 }
 
 /// Target context for rendering a run diagnosis's follow-up command: either a
@@ -610,7 +615,7 @@ pub(crate) fn diagnosis_next_command(
     }
 }
 
-fn diagnosis_next_command_for_context(
+pub(crate) fn diagnosis_next_command_for_context(
     step: crate::terminal_state::NextStep,
     diagnosis_context: DiagnosisContext<'_>,
     job_id: &str,
@@ -632,7 +637,7 @@ fn diagnosis_next_command_for_context(
                 .unwrap_or_default();
             match step {
                 NextStep::Accounting => Some(format!(
-                    "hpc-compose stats --archive-root {archive} --job-id {job_flag} --accounting"
+                    "hpc-compose stats --archive-root {archive} --job-id {job_flag} --summary"
                 )),
                 NextStep::Logs => Some(format!(
                     "hpc-compose logs --archive-root {archive} --job-id {job_flag}{service_arg} --lines 200"
@@ -651,17 +656,17 @@ fn write_run_diagnosis(
     writer: &mut impl Write,
     style: &StyleContext,
     snapshot_state: &str,
-    services: &[hpc_compose::job::PsServiceRow],
+    failed: Option<&hpc_compose::job::PsServiceRow>,
     queue: Option<&hpc_compose::job::QueueDiagnostics>,
     job_id: &str,
     diagnosis_context: DiagnosisContext<'_>,
 ) -> io::Result<()> {
     let Some(diagnosis) =
-        diagnose_tracked_run(snapshot_state, services, queue).map(|d| d.with_job_id(job_id))
+        diagnose_tracked_run(snapshot_state, failed, queue, job_id, diagnosis_context)
     else {
         return Ok(());
     };
-    let service = first_failed_service(services).map(|service| service.service_name.as_str());
+    let service = failed.map(|service| service.service_name.as_str());
     write_section(writer, style, "Diagnosis")?;
     let mut rows = vec![
         ("likely cause", diagnosis.likely_cause),
@@ -748,22 +753,52 @@ pub(crate) fn print_artifact_export_report(report: &ArtifactExportReport) -> io:
     write_artifact_export_report(&mut io::stdout(), report)
 }
 
+/// Inspect the real recipe before redaction changes its cache key. The table,
+/// tree and hints all consume the same observations and a safe display copy.
+pub(crate) struct PlanInspection {
+    pub(crate) display: RuntimePlan,
+    reuse: BTreeMap<String, ReuseExpectation>,
+}
+
+impl PlanInspection {
+    pub(crate) fn new(plan: &RuntimePlan, secrets: &BTreeSet<String>) -> Self {
+        let reuse = plan
+            .ordered_services
+            .iter()
+            .map(|service| {
+                (
+                    service.name.clone(),
+                    reuse_expectation(service, plan.runtime.backend),
+                )
+            })
+            .collect();
+        Self {
+            display: crate::redaction::redacted_runtime_plan(plan, secrets, false),
+            reuse,
+        }
+    }
+
+    pub(crate) fn reuse_for(&self, service: &RuntimeService) -> ReuseExpectation {
+        self.reuse[&service.name]
+    }
+}
+
 pub(crate) fn print_plan_inspect_verbose_with_profile(
     plan: &Plan,
-    runtime_plan: &RuntimePlan,
+    inspection: &PlanInspection,
     cluster_profile: Option<&ClusterProfile>,
 ) -> io::Result<()> {
     write_plan_inspect_verbose(
         &mut io::stdout(),
         &StyleContext::stdout(),
         plan,
-        runtime_plan,
+        inspection,
         cluster_profile,
     )
 }
 
-pub(crate) fn print_plan_inspect(plan: &RuntimePlan) -> io::Result<()> {
-    write_plan_inspect(&mut io::stdout(), &StyleContext::stdout(), plan)
+pub(crate) fn print_plan_inspect(inspection: &PlanInspection) -> io::Result<()> {
+    write_plan_inspect(&mut io::stdout(), &StyleContext::stdout(), inspection)
 }
 
 pub(crate) fn print_job_inventory_scan(
@@ -1316,7 +1351,7 @@ fn write_status_snapshot(
             writer,
             style,
             snapshot.scheduler.attributed_state(),
-            &snapshot.services,
+            snapshot.failed_service(),
             snapshot.queue_diagnostics.as_ref(),
             &snapshot.record.job_id,
             diagnosis_context,
@@ -1817,16 +1852,17 @@ fn write_ps_snapshot(
             &[("pending reason", style.warning(reason))],
         )?;
     }
+    let failed = hpc_compose::job::PsServiceRow::first_failed(&snapshot.services);
     if let Some(diagnosis_context) = diagnosis_context
         && let Some(diagnosis) = diagnose_tracked_run(
             snapshot.scheduler.attributed_state(),
-            &snapshot.services,
+            failed,
             snapshot.queue_diagnostics.as_ref(),
+            &snapshot.record.job_id,
+            diagnosis_context,
         )
-        .map(|d| d.with_job_id(&snapshot.record.job_id))
     {
-        let service =
-            first_failed_service(&snapshot.services).map(|service| service.service_name.as_str());
+        let service = failed.map(|service| service.service_name.as_str());
         let mut rows = vec![
             ("likely cause", diagnosis.likely_cause),
             ("fix", diagnosis.fix),
@@ -2425,8 +2461,15 @@ fn write_phase_telemetry_report(
         let telemetry_uptime = if row.unobserved {
             "unobserved".to_string()
         } else {
-            row.coverage_ratio
-                .map_or_else(|| PLACEHOLDER.to_string(), |r| format!("{:.0}%", r * 100.0))
+            row.coverage_ratio.map_or_else(
+                || PLACEHOLDER.to_string(),
+                |r| {
+                    format!(
+                        "{}%",
+                        hpc_compose::job::format_uptime_pct_floor(r * 100.0, row.uncovered_seconds)
+                    )
+                },
+            )
         };
         let gpu_mean = row
             .gpu_util_pct
@@ -2775,7 +2818,11 @@ fn write_phase_telemetry_csv(
             row.duration_seconds,
             row.observed_seconds,
             row.uncovered_seconds,
-            csv_field(&opt_f(row.coverage_ratio, 2)),
+            csv_field(
+                &row.coverage_ratio
+                    .map(hpc_compose::job::format_coverage_ratio)
+                    .unwrap_or_default()
+            ),
             csv_field(&opt_f(row.gpu_util_pct.as_ref().and_then(|u| u.mean), 2)),
             csv_field(&opt_f(row.gpu_util_pct.as_ref().and_then(|u| u.p95), 2)),
             csv_field(&opt_f(row.cpu_util_pct.as_ref().and_then(|u| u.mean), 2)),
@@ -3157,7 +3204,7 @@ fn write_plan_inspect_tree(
     writer: &mut impl Write,
     style: &StyleContext,
     plan: &Plan,
-    runtime_plan: &RuntimePlan,
+    inspection: &PlanInspection,
 ) -> io::Result<()> {
     let services: Vec<&hpc_compose::planner::PlannedService> =
         plan.ordered_services.iter().collect();
@@ -3188,7 +3235,7 @@ fn write_plan_inspect_tree(
             root_idx,
             &services,
             &children,
-            runtime_plan,
+            inspection,
             "",
             is_last_root,
         )?;
@@ -3207,7 +3254,7 @@ fn write_tree_node(
     idx: usize,
     services: &[&hpc_compose::planner::PlannedService],
     children: &[Vec<usize>],
-    runtime_plan: &RuntimePlan,
+    inspection: &PlanInspection,
     prefix: &str,
     is_last: bool,
 ) -> io::Result<()> {
@@ -3217,11 +3264,7 @@ fn write_tree_node(
     let last = format!("{}{} ", style.glyph_tree_last(), style.glyph_rule());
     let connector = if is_last { &last } else { &branch };
     let svc = services[idx];
-    let state = runtime_plan
-        .ordered_services
-        .iter()
-        .find(|rs| rs.name == svc.name)
-        .map(reuse_expectation);
+    let state = inspection.reuse.get(&svc.name).copied();
 
     let state_colored = match state {
         Some(expectation @ (ReuseExpectation::CacheHit | ReuseExpectation::LocalImagePresent)) => {
@@ -3307,7 +3350,7 @@ fn write_tree_node(
             child_idx,
             services,
             children,
-            runtime_plan,
+            inspection,
             &child_prefix,
             child_is_last,
         )?;
@@ -3316,34 +3359,23 @@ fn write_tree_node(
     Ok(())
 }
 
-pub(crate) fn print_plan_inspect_tree(plan: &Plan, runtime_plan: &RuntimePlan) -> Result<()> {
+pub(crate) fn print_plan_inspect_tree(plan: &Plan, inspection: &PlanInspection) -> Result<()> {
     let mut writer = io::stdout();
-    write_plan_inspect_tree(&mut writer, &StyleContext::stdout(), plan, runtime_plan)
+    write_plan_inspect_tree(&mut writer, &StyleContext::stdout(), plan, inspection)
         .context("failed to write tree output")
 }
 
-pub(crate) fn build_dependency_graph(
-    plan: &Plan,
-    runtime_plan: &RuntimePlan,
-) -> DependencyGraphOutput {
-    let runtime_by_name = runtime_plan
-        .ordered_services
-        .iter()
-        .map(|service| (service.name.as_str(), service))
-        .collect::<std::collections::HashMap<_, _>>();
+pub(crate) fn build_dependency_graph(plan: &Plan) -> DependencyGraphOutput {
     let mut incoming = std::collections::BTreeMap::<String, usize>::new();
     let mut outgoing = std::collections::BTreeMap::<String, usize>::new();
     let mut nodes = Vec::with_capacity(plan.ordered_services.len());
     let mut edges = Vec::new();
 
     for planned in &plan.ordered_services {
-        let runtime = runtime_by_name.get(planned.name.as_str());
-        let readiness = runtime
-            .map(|service| readiness_description(service.readiness.as_ref()))
-            .unwrap_or_else(|| readiness_description(planned.readiness.as_ref()));
-        let readiness_type = runtime
-            .and_then(|service| service.readiness.as_ref())
-            .or(planned.readiness.as_ref())
+        let readiness = readiness_description(planned.readiness.as_ref());
+        let readiness_type = planned
+            .readiness
+            .as_ref()
             .map(readiness_type)
             .unwrap_or("none")
             .to_string();
@@ -3520,10 +3552,11 @@ fn write_plan_inspect_verbose(
     writer: &mut impl Write,
     style: &StyleContext,
     plan: &Plan,
-    runtime_plan: &RuntimePlan,
+    inspection: &PlanInspection,
     cluster_profile: Option<&ClusterProfile>,
 ) -> io::Result<()> {
-    write_plan_inspect(writer, style, runtime_plan)?;
+    write_plan_inspect(writer, style, inspection)?;
+    let runtime_plan = &inspection.display;
     write_section(writer, style, "Project")?;
     write_kv_block(
         writer,
@@ -3557,7 +3590,7 @@ fn write_plan_inspect_verbose(
             pairs.push(("base cache artifact", base_path.display().to_string()));
             pairs.push((
                 "base cache state",
-                artifact_presence(&base_path)
+                base_image_presence(&base_path, runtime)
                     .cache_state_label()
                     .to_string(),
             ));
@@ -3565,7 +3598,7 @@ fn write_plan_inspect_verbose(
         pairs.push(("runtime image", runtime.runtime_image.display().to_string()));
         pairs.push((
             "runtime image state",
-            reuse_expectation(runtime).label().to_string(),
+            inspection.reuse_for(runtime).label().to_string(),
         ));
         pairs.push(("step geometry", format_service_step_geometry(runtime)));
         if let Some(mpi) = &runtime.slurm.mpi {
@@ -3609,7 +3642,7 @@ fn write_plan_inspect_verbose(
             "readiness",
             readiness_description(runtime.readiness.as_ref()),
         ));
-        if let Some(reason) = cache_rebuild_reason(runtime) {
+        if let Some(reason) = cache_rebuild_reason(runtime, inspection.reuse_for(runtime)) {
             pairs.push(("rebuild reason", reason.label().to_string()));
         }
         write_kv_block(writer, style, 2, &pairs)?;
@@ -3635,9 +3668,13 @@ fn reuse_policy_label(service: &RuntimeService) -> &'static str {
         (Some(prepare), _) if prepare.force_rebuild => {
             "rebuild on prepare because prepare.mounts are present"
         }
-        (Some(_), _) => "reuse prepared image when the cached artifact exists",
+        (Some(_), _) => "reuse prepared image when the cached artifact is committed",
         (None, ImageSource::LocalSqsh(_)) => "uses local .sqsh directly",
-        (None, _) => "reuse imported base image when the cached artifact exists",
+        (None, ImageSource::LocalSif(_)) => "uses local .sif directly",
+        (None, ImageSource::Host) => "host runtime",
+        (None, ImageSource::Remote(_)) => {
+            "reuse imported base image when the cached artifact is committed"
+        }
     }
 }
 
@@ -3854,8 +3891,9 @@ fn format_optional_u32(value: Option<u32>) -> String {
 fn write_plan_inspect(
     writer: &mut impl Write,
     style: &StyleContext,
-    plan: &RuntimePlan,
+    inspection: &PlanInspection,
 ) -> io::Result<()> {
+    let plan = &inspection.display;
     writeln!(
         writer,
         "{} {}",
@@ -3892,7 +3930,7 @@ fn write_plan_inspect(
     ])
     .indent(2);
     for service in &plan.ordered_services {
-        let expectation = reuse_expectation(service);
+        let expectation = inspection.reuse_for(service);
         let cache = match expectation {
             ReuseExpectation::CacheHit | ReuseExpectation::LocalImagePresent => {
                 Cell::success(expectation.label())

@@ -396,6 +396,14 @@ pub fn render_pet_pose_svg(
             content.push_str(&belly_svg("currentColor", 1.35));
             content.push('\n');
         }
+        if freshness == Freshness::Offline {
+            // Offline, unlike merely stale: the chip's slash, across the
+            // lower right of the outline.
+            content.push_str(
+                r#"  <path d="M11.4,17.3L17.3,11.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
+            );
+            content.push('\n');
+        }
         if auth {
             content.push_str(
                 r#"  <path fill-rule="evenodd" d="M1,14.5A2.5,2.5 0 1 0 6,14.5A2.5,2.5 0 1 0 1,14.5Z M2.5,14.5A1,1 0 1 0 4.5,14.5A1,1 0 1 0 2.5,14.5Z" fill="currentColor"/>
@@ -849,6 +857,20 @@ fn draw_pet_bitmap_24(
         fill_rect(mask, 14, 21, 2, 2, true);
         fill_rect(mask, 18, 21, 2, 2, true);
     }
+    if freshness == Freshness::Offline {
+        // Offline, unlike merely stale: a two-pixel slash across the lower
+        // right of the outline, on a cleared margin (the chip's mark). It
+        // stays clear of the eyes and the belly cross.
+        for (y, row) in mask.iter_mut().enumerate().skip(12) {
+            for (x, cell) in row.iter_mut().enumerate().skip(12) {
+                match x + y {
+                    37 | 38 => *cell = true,
+                    35 | 36 | 39 | 40 => *cell = false,
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1047,6 +1069,36 @@ mod tests {
                 "triangle outline ({f:?})"
             );
         }
+    }
+
+    #[test]
+    fn offline_pet_differs_from_stale_pet_at_24_and_48_px_and_as_svg() {
+        for attention in STATES {
+            let stale = rasterize_argb32_24(attention, Freshness::Stale, true, [1, 2, 3]);
+            let offline = rasterize_argb32_24(attention, Freshness::Offline, true, [1, 2, 3]);
+            assert_ne!(stale, offline, "24 px {attention:?}");
+            assert_ne!(
+                upscale_argb32_24_to_48(&stale),
+                upscale_argb32_24_to_48(&offline),
+                "48 px {attention:?}"
+            );
+            let geometry = |f: Freshness| {
+                render_pet_pose_svg(attention, f, PetPose::Rest, None).replace(f.as_str(), "")
+            };
+            assert_ne!(
+                geometry(Freshness::Stale),
+                geometry(Freshness::Offline),
+                "svg {attention:?}"
+            );
+        }
+        // The slash spares the eyes and the belly cross of a failure.
+        let alpha = |px: &[u8], x: usize, y: usize| px[(y * 24 + x) * 4];
+        let failed = |f| rasterize_argb32_24(VisualAttention::ActionRequired, f, true, [1, 2, 3]);
+        let (stale, offline) = (failed(Freshness::Stale), failed(Freshness::Offline));
+        for (x, y) in [(4, 7), (19, 12), (9, 15), (14, 20), (14, 15), (9, 20)] {
+            assert_eq!(alpha(&stale, x, y), alpha(&offline, x, y), "({x}, {y})");
+        }
+        assert_eq!((alpha(&offline, 19, 19), alpha(&stale, 19, 19)), (255, 0));
     }
 
     #[test]

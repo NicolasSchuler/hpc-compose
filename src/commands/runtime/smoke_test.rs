@@ -10,8 +10,8 @@ use anyhow::{Context, Result, bail};
 use hpc_compose::cli::OutputFormat;
 use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
-    SchedulerOptions, SubmissionBackend, SubmissionRecord, build_status_snapshot,
-    parse_compact_duration_for_flag,
+    observations::{SchedulerOptions, build_status_snapshot, parse_compact_duration_for_flag},
+    repository::{SubmissionBackend, SubmissionRecord},
 };
 use hpc_compose::runtime_plan::RuntimePlan;
 use hpc_compose::spec::{SignalShellTarget, parse_slurm_time_limit};
@@ -35,7 +35,7 @@ pub(super) struct SmokeEvaluation {
 }
 
 pub(super) fn evaluate_smoke_snapshot(
-    snapshot: &hpc_compose::job::StatusSnapshot,
+    snapshot: &hpc_compose::job::observations::StatusSnapshot,
 ) -> SmokeEvaluation {
     let mut services = Vec::new();
     let mut failures = Vec::new();
@@ -138,7 +138,7 @@ pub(super) fn preemption_signal_target(shell: SignalShellTarget) -> &'static str
 }
 
 pub(super) fn preemption_ready_failures(
-    snapshot: &hpc_compose::job::StatusSnapshot,
+    snapshot: &hpc_compose::job::observations::StatusSnapshot,
 ) -> Vec<String> {
     let mut failures = Vec::new();
     if !snapshot.scheduler.state.eq_ignore_ascii_case("RUNNING") {
@@ -166,7 +166,7 @@ pub(super) fn preemption_ready_failures(
 }
 
 pub(super) fn evaluate_preemption_snapshot(
-    snapshot: &hpc_compose::job::StatusSnapshot,
+    snapshot: &hpc_compose::job::observations::StatusSnapshot,
 ) -> SmokeEvaluation {
     let base = evaluate_smoke_snapshot(snapshot);
     let mut failures = Vec::new();
@@ -267,7 +267,7 @@ fn poll_smoke_status(
     options: &SchedulerOptions,
     progress: &WaitProgress,
     phase: &str,
-) -> Result<hpc_compose::job::StatusSnapshot> {
+) -> Result<hpc_compose::job::observations::StatusSnapshot> {
     ensure_smoke_not_interrupted()?;
     let snapshot = build_status_snapshot(&record.compose_file, Some(&record.job_id), options)?;
     progress.set_phase(format!("{phase} ({})", snapshot.scheduler.state));
@@ -301,7 +301,7 @@ pub(super) fn wait_for_smoke_terminal_until(
     options: &SchedulerOptions,
     deadline: Instant,
     progress: &WaitProgress,
-) -> Result<(hpc_compose::job::StatusSnapshot, bool)> {
+) -> Result<(hpc_compose::job::observations::StatusSnapshot, bool)> {
     loop {
         let snapshot =
             poll_smoke_status(record, options, progress, "waiting for the job to finish")?;
@@ -311,7 +311,10 @@ pub(super) fn wait_for_smoke_terminal_until(
         if Instant::now() >= deadline {
             return Ok((snapshot, true));
         }
-        sleep_with_progress(hpc_compose::job::logs_poll_interval(), progress)?;
+        sleep_with_progress(
+            hpc_compose::job::observations::logs_poll_interval(),
+            progress,
+        )?;
     }
 }
 
@@ -320,7 +323,7 @@ pub(super) fn wait_for_preemption_ready_until(
     options: &SchedulerOptions,
     deadline: Instant,
     progress: &WaitProgress,
-) -> Result<(hpc_compose::job::StatusSnapshot, bool, bool)> {
+) -> Result<(hpc_compose::job::observations::StatusSnapshot, bool, bool)> {
     loop {
         let snapshot = poll_smoke_status(
             record,
@@ -337,7 +340,10 @@ pub(super) fn wait_for_preemption_ready_until(
         if Instant::now() >= deadline {
             return Ok((snapshot, false, true));
         }
-        sleep_with_progress(hpc_compose::job::logs_poll_interval(), progress)?;
+        sleep_with_progress(
+            hpc_compose::job::observations::logs_poll_interval(),
+            progress,
+        )?;
     }
 }
 
@@ -346,7 +352,7 @@ pub(super) fn wait_for_preemption_attempt_until(
     options: &SchedulerOptions,
     deadline: Instant,
     progress: &WaitProgress,
-) -> Result<(hpc_compose::job::StatusSnapshot, bool, bool)> {
+) -> Result<(hpc_compose::job::observations::StatusSnapshot, bool, bool)> {
     loop {
         let snapshot = poll_smoke_status(
             record,
@@ -363,7 +369,10 @@ pub(super) fn wait_for_preemption_attempt_until(
         if Instant::now() >= deadline {
             return Ok((snapshot, false, true));
         }
-        sleep_with_progress(hpc_compose::job::logs_poll_interval(), progress)?;
+        sleep_with_progress(
+            hpc_compose::job::observations::logs_poll_interval(),
+            progress,
+        )?;
     }
 }
 
@@ -721,13 +730,7 @@ pub(crate) fn smoke_test(
         )?;
         let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
         let outcome = submit_prepared_slurm_submission(&context, &prepared, &progress)?;
-        let record = outcome
-            .tracked_submission
-            .as_ref()
-            .map(|(record, _)| record.clone())
-            .context(
-                "smoke test submission was not trackable; sbatch output did not include a job id",
-            )?;
+        let record = require_tracked_smoke_submission(outcome.tracked_submission.as_ref())?;
         (
             SubmissionBackend::Slurm,
             record,
@@ -851,7 +854,7 @@ struct SmokePhaseInputs<'a> {
 }
 
 struct SmokePhaseResult {
-    snapshot: hpc_compose::job::StatusSnapshot,
+    snapshot: hpc_compose::job::observations::StatusSnapshot,
     timed_out: bool,
     phases: Vec<SmokePhase>,
     preemption_summary: Option<PreemptionTestSummary>,
@@ -964,4 +967,100 @@ fn run_smoke_phases(inputs: SmokePhaseInputs<'_>) -> Result<SmokePhaseResult> {
         phases,
         preemption_summary,
     })
+}
+
+fn require_tracked_smoke_submission(
+    tracked_submission: Option<&super::submission::AcceptedJob>,
+) -> Result<SubmissionRecord> {
+    match tracked_submission {
+        Some(job) if job.persisted => Ok(job.record.clone()),
+        Some(job) => bail!(
+            "smoke test submission accepted job {}, but tracking metadata could not be written. Check `squeue -j {}` or cancel with `scancel {}` before resubmitting",
+            job.record.job_id,
+            job.record.job_id,
+            job.record.job_id
+        ),
+        None => bail!(
+            "smoke test submission was not trackable; sbatch output did not include a job id. Check `squeue --me` before resubmitting"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_record(job_id: &str) -> (tempfile::TempDir, SubmissionRecord) {
+        let test_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp/hpc-compose-tests");
+        fs::create_dir_all(&test_root).expect("test root");
+        let tmpdir = tempfile::Builder::new()
+            .prefix("smoke-tracked-")
+            .tempdir_in(&test_root)
+            .expect("tmpdir");
+        let compose = tmpdir.path().join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                concat!(
+                    "name: smoke-tracked\n",
+                    "x-slurm:\n",
+                    "  cache_dir: {}\n",
+                    "services:\n",
+                    "  app:\n",
+                    "    image: alpine:3.20\n",
+                    "    command: [echo, ok]\n",
+                ),
+                tmpdir.path().join("cache").display()
+            ),
+        )
+        .expect("compose");
+        let plan =
+            crate::commands::load::load_runtime_plan_from_path(&compose).expect("runtime plan");
+        let record = hpc_compose::job::repository::build_submission_record(
+            &compose,
+            tmpdir.path(),
+            &tmpdir.path().join("hpc-compose.sbatch"),
+            &plan,
+            job_id,
+        )
+        .expect("record");
+        (tmpdir, record)
+    }
+
+    #[test]
+    fn require_tracked_smoke_submission_distinguishes_missing_id_from_unpersisted_job() {
+        let missing_err = require_tracked_smoke_submission(None)
+            .expect_err("missing job id must error")
+            .to_string();
+        assert_eq!(
+            missing_err,
+            "smoke test submission was not trackable; sbatch output did not include a job id. Check `squeue --me` before resubmitting"
+        );
+
+        let (_tmpdir, record) = sample_record("424242");
+        let unpersisted = super::super::submission::AcceptedJob {
+            record: record.clone(),
+            persisted: false,
+        };
+        let unpersisted_err = require_tracked_smoke_submission(Some(&unpersisted))
+            .expect_err("unpersisted accepted job must error")
+            .to_string();
+        assert!(unpersisted_err.contains("424242"), "{unpersisted_err}");
+        assert!(
+            unpersisted_err.contains("squeue -j 424242"),
+            "{unpersisted_err}"
+        );
+        assert!(
+            unpersisted_err.contains("scancel 424242"),
+            "{unpersisted_err}"
+        );
+
+        let persisted = super::super::submission::AcceptedJob {
+            record,
+            persisted: true,
+        };
+        let ok = require_tracked_smoke_submission(Some(&persisted))
+            .expect("persisted accepted job must succeed");
+        assert_eq!(ok.job_id, "424242");
+    }
 }

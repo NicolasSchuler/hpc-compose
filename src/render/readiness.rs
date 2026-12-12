@@ -56,6 +56,34 @@ pub(super) fn render_readiness_helpers(out: &mut String) {
     out.push_str("  done\n");
     out.push_str("}\n\n");
 
+    out.push_str(
+        r#"service_log_prefix_fingerprint() {
+  local logfile=$1
+  local offset=$2
+  if [[ -n "$logfile" && -f "$logfile" && "$offset" =~ ^[0-9]+$ ]] && (( offset > 0 )); then
+    local fp
+    fp=$(set -o pipefail; head -c "$offset" "$logfile" 2>/dev/null | tail -c 64 | cksum) || fp=""
+    if [[ -n "$fp" ]]; then
+      printf '%s' "$fp"
+      return 0
+    fi
+  fi
+  return 0
+}
+
+record_service_log_start() {
+  local name=$1
+  local logfile=$2
+  : >> "$logfile" || return $?
+  local offset
+  offset=$(service_log_offset "$logfile")
+  SERVICE_LOG_START_OFFSETS["$name"]="$offset"
+  SERVICE_LOG_START_FINGERPRINTS["$name"]=$(service_log_prefix_fingerprint "$logfile" "$offset")
+}
+
+"#,
+    );
+
     out.push_str("wait_for_log() {\n");
     out.push_str("  local pid=$1\n");
     out.push_str("  local name=$2\n");
@@ -65,14 +93,49 @@ pub(super) fn render_readiness_helpers(out: &mut String) {
     out.push_str("  local start\n");
     out.push_str("  start=$(date +%s)\n");
     out.push_str("  reset_wait_helper_exit_state\n");
-    out.push_str("  until grep -E -q -- \"$pattern\" \"$logfile\" 2>/dev/null; do\n");
+    out.push_str(
+        r#"  local offset=${SERVICE_LOG_START_OFFSETS["$name"]:-}
+  if [[ ! "$offset" =~ ^[0-9]+$ ]]; then
+    echo "Could not determine log start for service '$name'" >&2
+    return 1
+  fi
+  local fingerprint=""
+  if [[ -n "${SERVICE_LOG_START_FINGERPRINTS[*]+x}" ]]; then
+    fingerprint=${SERVICE_LOG_START_FINGERPRINTS["$name"]:-}
+  fi
+  local exited size current_fingerprint
+  while true; do
+    # Check liveness first so a finished child gets one final log read.
+    exited=0
+    kill -0 "$pid" 2>/dev/null || exited=1
+    if (( offset > 0 )); then
+      size=$(service_log_offset "$logfile")
+      if [[ "$size" =~ ^[0-9]+$ ]]; then
+        if (( size < offset )); then
+          # A truncated log no longer contains the old launch prefix.
+          offset=0
+          fingerprint=""
+        elif [[ -n "$fingerprint" ]]; then
+          current_fingerprint=$(service_log_prefix_fingerprint "$logfile" "$offset")
+          if [[ -n "$current_fingerprint" && "$current_fingerprint" != "$fingerprint" ]]; then
+            # The log was truncated and rewritten past the old offset.
+            offset=0
+            fingerprint=""
+          fi
+        fi
+      fi
+    fi
+    if (( offset == 0 )); then
+      if grep -E -q -- "$pattern" "$logfile" 2>/dev/null; then return 0; fi
+    elif grep -E -q -- "$pattern" < <(tail -c "+$((offset + 1))" "$logfile" 2>/dev/null); then
+      return 0
+    fi
+"#,
+    );
     out.push_str("    if declare -F poll_wait_control >/dev/null 2>&1; then\n");
     out.push_str("      poll_wait_control \"$name\" \"$pid\" || return 1\n");
     out.push_str("    fi\n");
-    out.push_str("    if ! kill -0 \"$pid\" 2>/dev/null; then\n");
-    out.push_str("      if grep -E -q -- \"$pattern\" \"$logfile\" 2>/dev/null; then\n");
-    out.push_str("        return 0\n");
-    out.push_str("      fi\n");
+    out.push_str("    if (( exited )); then\n");
     out.push_str("      record_wait_helper_exit \"$pid\"\n");
     out.push_str("      return 1\n");
     out.push_str("    fi\n");

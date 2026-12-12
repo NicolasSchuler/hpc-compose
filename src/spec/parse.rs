@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use anyhow::{bail, ensure};
@@ -138,44 +139,98 @@ pub(super) fn load_raw_spec(path: &Path) -> Result<ComposeSpec> {
 pub(super) fn load_raw_specs_with_provenance(
     paths: &[PathBuf],
 ) -> Result<(ComposeSpec, OverlayProvenance)> {
-    ensure!(
-        !paths.is_empty(),
-        "at least one compose file path is required"
-    );
-    let mut provenance = OverlayProvenance::default();
-    let mut merged = load_merged_authoring_value(paths, Some(&mut provenance))?;
-    validate_root(&merged)?;
-    normalize_raw_spec(&mut merged)?;
-    let spec = deserialize_spec(&paths[0], merged)?;
-    Ok((spec, provenance))
+    LoadSession::default().parse(paths)
+}
+
+/// One cached document in a [`LoadSession`], keeping the caller-supplied
+/// path for diagnostics alongside the read snapshot.
+#[derive(Clone)]
+struct CachedDocument {
+    display_path: PathBuf,
+    contents: Result<Arc<str>, Arc<std::io::Error>>,
+}
+
+/// All documents used by one ordered stack, including shared extends targets.
+/// Keep the original text so lint can examine the same bytes as the parser.
+#[derive(Clone, Default)]
+pub(super) struct LoadSession {
+    loading: Vec<PathBuf>,
+    documents: BTreeMap<PathBuf, CachedDocument>,
+}
+
+impl LoadSession {
+    pub(super) fn parse(&mut self, paths: &[PathBuf]) -> Result<(ComposeSpec, OverlayProvenance)> {
+        ensure!(
+            !paths.is_empty(),
+            "at least one compose file path is required"
+        );
+        let mut provenance = OverlayProvenance::default();
+        let mut merged = load_merged_authoring_value(paths, Some(&mut provenance), self)?;
+        validate_root(&merged)?;
+        normalize_raw_spec(&mut merged)?;
+        let spec = deserialize_spec(&paths[0], merged)?;
+        Ok((spec, provenance))
+    }
+
+    /// A mutation based on an earlier preview must still target those bytes.
+    /// Read only for this check, never reparse or silently update a decision.
+    pub(super) fn verify_unchanged(&self) -> Result<()> {
+        for (identity, doc) in &self.documents {
+            let Ok(original) = &doc.contents else {
+                bail!("cannot verify Compose input {}", doc.display_path.display());
+            };
+            let current = fs::read(identity).with_context(|| {
+                format!(
+                    "failed to recheck Compose input {}",
+                    doc.display_path.display()
+                )
+            })?;
+            ensure!(
+                current == original.as_bytes(),
+                "Compose input {} changed after it was loaded. Rerun the command to review the updated configuration",
+                doc.display_path.display(),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn text(&mut self, path: &Path, is_root: bool) -> Result<Arc<str>> {
+        let identity = spec_identity(path);
+        self.documents
+            .entry(identity)
+            .or_insert_with(|| CachedDocument {
+                display_path: path.to_path_buf(),
+                contents: fs::read_to_string(path).map(Arc::from).map_err(Arc::new),
+            })
+            .contents
+            .clone()
+            .map_err(|source| -> anyhow::Error {
+                if is_root && source.kind() == std::io::ErrorKind::NotFound {
+                    return SpecError::SpecFileNotFound {
+                        path: path.to_path_buf(),
+                    }
+                    .into();
+                }
+                SpecError::LoadFailed {
+                    path: path.to_path_buf(),
+                    source: source.into(),
+                }
+                .into()
+            })
+    }
 }
 
 pub(super) fn load_raw_spec_from_str(path: &Path, raw: &str) -> Result<ComposeSpec> {
     load_raw_spec_with_root_text(path, Some(raw))
 }
 
-/// Resolves authoring inheritance before callers inspect referenced variables.
-/// Values remain uninterpolated so callers can report their selected sources.
-pub(super) fn load_resolved_authoring_value(path: &Path) -> Result<Value> {
-    load_resolved_authoring_values(std::slice::from_ref(&path.to_path_buf()))
-}
-
-/// Resolves authoring inheritance and left-to-right multi-file overlays without
-/// interpolating variables.
-pub(super) fn load_resolved_authoring_values(paths: &[PathBuf]) -> Result<Value> {
-    ensure!(
-        !paths.is_empty(),
-        "at least one compose file path is required"
-    );
-    load_merged_authoring_value(paths, None)
-}
-
 fn load_merged_authoring_value(
     paths: &[PathBuf],
     mut provenance: Option<&mut OverlayProvenance>,
+    session: &mut LoadSession,
 ) -> Result<Value> {
     let base_path = &paths[0];
-    let mut raw_base = load_resolved_value(base_path, &mut Vec::new(), None)?;
+    let mut raw_base = load_resolved_value(base_path, session)?;
     if paths.len() > 1 {
         normalize_overlay_document_aliases(&mut raw_base, base_path)?;
     }
@@ -184,7 +239,7 @@ fn load_merged_authoring_value(
         prov.record_tree("", &merged, base_path);
     }
     for overlay_path in &paths[1..] {
-        let mut overlay = load_resolved_value(overlay_path, &mut Vec::new(), None)?;
+        let mut overlay = load_resolved_value(overlay_path, session)?;
         normalize_overlay_document_aliases(&mut overlay, overlay_path)?;
         merged = merge_overlay_root(merged, overlay, overlay_path, provenance.as_deref_mut())?;
     }
@@ -297,8 +352,17 @@ pub(super) fn load_fuzz_raw_spec_from_str(raw: &str) -> Result<ComposeSpec> {
 }
 
 fn load_raw_spec_with_root_text(path: &Path, root_text: Option<&str>) -> Result<ComposeSpec> {
-    let mut stack = Vec::new();
-    let raw = load_resolved_value(path, &mut stack, root_text)?;
+    let mut session = LoadSession::default();
+    if let Some(raw) = root_text {
+        session.documents.insert(
+            spec_identity(path),
+            CachedDocument {
+                display_path: path.to_owned(),
+                contents: Ok(raw.into()),
+            },
+        );
+    }
+    let raw = load_resolved_value(path, &mut session)?;
     let mut value = strip_and_validate_tags(raw, "", path)?;
     validate_root(&value)?;
     normalize_raw_spec(&mut value)?;
@@ -326,77 +390,51 @@ fn deserialize_spec(path: &Path, value: Value) -> Result<ComposeSpec> {
     })
 }
 
-fn load_value(path: &Path, is_root: bool, root_text: Option<&str>) -> Result<Value> {
-    if is_root && let Some(raw) = root_text {
-        return serde_norway::from_str(raw)
-            .with_context(|| format!("failed to parse YAML at {}", path.display()));
-    }
-    let raw = fs::read_to_string(path).map_err(|source| -> anyhow::Error {
-        // A missing top-level spec is the most common first-run failure; point at
-        // creating compose.yaml / examples/. Missing `extends` targets keep the
-        // generic load error, since the authoring hint would be misleading there.
-        if is_root && source.kind() == std::io::ErrorKind::NotFound {
-            return SpecError::SpecFileNotFound {
-                path: path.to_path_buf(),
-            }
-            .into();
-        }
-        SpecError::LoadFailed {
-            path: path.to_path_buf(),
-            source: source.into(),
-        }
-        .into()
-    })?;
-    serde_norway::from_str(&raw)
-        .with_context(|| format!("failed to parse YAML at {}", path.display()))
-}
-
-fn load_resolved_value(
-    path: &Path,
-    stack: &mut Vec<PathBuf>,
-    root_text: Option<&str>,
-) -> Result<Value> {
+fn load_resolved_value(path: &Path, session: &mut LoadSession) -> Result<Value> {
     let identity = spec_identity(path);
-    if stack.contains(&identity) {
+    if session.loading.contains(&identity) {
         bail!(
             "extends cycle detected while loading {}; stack: {}",
             path.display(),
-            stack
+            session
+                .loading
                 .iter()
                 .map(|path| path.display().to_string())
                 .collect::<Vec<_>>()
                 .join(" -> ")
         );
     }
-    stack.push(identity);
+    session.loading.push(identity);
     let result = (|| {
-        // `stack` already holds this path's identity, so len == 1 is the root spec.
-        let mut value = load_value(path, stack.len() == 1, root_text)?;
-        resolve_top_level_extends(path, &mut value, stack)?;
+        let raw = session.text(path, session.loading.len() == 1)?;
+        let mut value = serde_norway::from_str(&raw)
+            .with_context(|| format!("failed to parse YAML at {}", path.display()))?;
+        resolve_top_level_extends(path, &mut value, session)?;
         normalize_steps_alias(&mut value)?;
-        resolve_service_extends(path, &mut value, stack)?;
+        resolve_service_extends(path, &mut value, session)?;
         Ok(value)
     })();
-    stack.pop();
+    session.loading.pop();
     result
 }
 
 fn spec_identity(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| {
-        if path.is_absolute() {
+        let absolute = if path.is_absolute() {
             path.to_path_buf()
         } else {
             std::env::current_dir()
                 .unwrap_or_else(|_| PathBuf::from("."))
                 .join(path)
-        }
+        };
+        crate::path_util::normalize_path(absolute)
     })
 }
 
 fn resolve_top_level_extends(
     path: &Path,
     value: &mut Value,
-    stack: &mut Vec<PathBuf>,
+    session: &mut LoadSession,
 ) -> Result<()> {
     let Some(root) = value.as_mapping_mut() else {
         return Ok(());
@@ -409,7 +447,7 @@ fn resolve_top_level_extends(
         bail!("root extends must be a file path string");
     };
     let base_path = resolve_extends_path(path, base_path);
-    let base = load_resolved_value(&base_path, stack, None)
+    let base = load_resolved_value(&base_path, session)
         .with_context(|| format!("failed to resolve root extends {}", base_path.display()))?;
     normalize_steps_alias(value)?;
     let child = std::mem::replace(value, Value::Mapping(Mapping::new()));
@@ -425,7 +463,11 @@ fn normalize_steps_alias(value: &mut Value) -> Result<()> {
     Ok(())
 }
 
-fn resolve_service_extends(path: &Path, value: &mut Value, stack: &mut Vec<PathBuf>) -> Result<()> {
+fn resolve_service_extends(
+    path: &Path,
+    value: &mut Value,
+    session: &mut LoadSession,
+) -> Result<()> {
     let Some(root) = value.as_mapping_mut() else {
         return Ok(());
     };
@@ -443,7 +485,7 @@ fn resolve_service_extends(path: &Path, value: &mut Value, stack: &mut Vec<PathB
         .map(ToString::to_string)
         .collect::<Vec<_>>();
     for name in names {
-        resolve_service_by_name(path, services, &name, stack, &mut marks)?;
+        resolve_service_by_name(path, services, &name, session, &mut marks)?;
     }
     Ok(())
 }
@@ -458,7 +500,7 @@ fn resolve_service_by_name(
     path: &Path,
     services: &mut Mapping,
     name: &str,
-    stack: &mut Vec<PathBuf>,
+    session: &mut LoadSession,
     marks: &mut std::collections::BTreeMap<String, ServiceMark>,
 ) -> Result<Value> {
     if matches!(marks.get(name), Some(ServiceMark::Permanent)) {
@@ -476,7 +518,7 @@ fn resolve_service_by_name(
         .cloned()
         .with_context(|| format!("service '{name}' not found while resolving extends"))?;
     marks.insert(name.to_string(), ServiceMark::Temporary);
-    let resolved = resolve_service_value(path, services, name, service, stack, marks)?;
+    let resolved = resolve_service_value(path, services, name, service, session, marks)?;
     services.insert(service_key, resolved.clone());
     marks.insert(name.to_string(), ServiceMark::Permanent);
     Ok(resolved)
@@ -487,7 +529,7 @@ fn resolve_service_value(
     services: &mut Mapping,
     service_name: &str,
     service: Value,
-    stack: &mut Vec<PathBuf>,
+    session: &mut LoadSession,
     marks: &mut std::collections::BTreeMap<String, ServiceMark>,
 ) -> Result<Value> {
     let Value::Mapping(mut child_mapping) = service else {
@@ -507,17 +549,16 @@ fn resolve_service_value(
     let reference = parse_service_extends(service_name, &raw_extends)?;
     let base = match reference {
         ServiceExtendsRef::SameFile { service } => {
-            resolve_service_by_name(path, services, &service, stack, marks)?
+            resolve_service_by_name(path, services, &service, session, marks)?
         }
         ServiceExtendsRef::External { file, service } => {
             let base_path = resolve_extends_path(path, &file);
-            let mut base_root =
-                load_resolved_value(&base_path, stack, None).with_context(|| {
-                    format!(
-                        "failed to resolve service '{service_name}' extends {}",
-                        base_path.display()
-                    )
-                })?;
+            let mut base_root = load_resolved_value(&base_path, session).with_context(|| {
+                format!(
+                    "failed to resolve service '{service_name}' extends {}",
+                    base_path.display()
+                )
+            })?;
             let base_services = base_root
                 .as_mapping_mut()
                 .and_then(|root| {
@@ -1278,6 +1319,10 @@ fn validate_module_list(scope: &str, value: &Value) -> Result<()> {
 mod extends_tests {
     use super::*;
 
+    fn load_resolved_authoring_value(path: &Path) -> Result<Value> {
+        load_merged_authoring_value(&[path.to_path_buf()], None, &mut LoadSession::default())
+    }
+
     fn resolved_image(path: &Path, service_name: &str) -> String {
         let value = load_resolved_authoring_value(path).expect("resolve spec");
         value["services"][service_name]["image"]
@@ -1576,5 +1621,54 @@ services:
         )
         .expect("dup");
         assert!(load_raw_specs_with_provenance(&[same_file_dup.clone(), overlay]).is_err());
+    }
+
+    #[test]
+    fn load_session_caches_documents_by_canonical_identity() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sub = dir.path().join("sub");
+        fs::create_dir_all(&sub).expect("create sub");
+
+        let common = dir.path().join("common.yaml");
+        let initial = "services:\n  base:\n    image: alpine:3.20\n";
+        fs::write(&common, initial).expect("write common");
+
+        let mut session = LoadSession::default();
+        let dot_path = dir.path().join("./common.yaml");
+        let parent_path = sub.join("../common.yaml");
+
+        let first = session.text(&dot_path, false).expect("first read");
+        assert_eq!(first.as_ref(), initial);
+
+        // Mutate the file on disk; reading through an alternate relative
+        // spelling must still return the cached snapshot for the same file.
+        let updated = "services:\n  base:\n    image: alpine:3.21\n";
+        fs::write(&common, updated).expect("update common");
+
+        let second = session.text(&parent_path, false).expect("cached read");
+        assert_eq!(second.as_ref(), initial);
+        assert_eq!(
+            session.documents.len(),
+            1,
+            "alternate spellings of the same file must share one cache entry"
+        );
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("common-link.yaml");
+            std::os::unix::fs::symlink(&common, &link).expect("symlink");
+            let via_link = session.text(&link, false).expect("symlink cached read");
+            assert_eq!(via_link.as_ref(), initial);
+            assert_eq!(session.documents.len(), 1);
+        }
+
+        // `verify_unchanged` must detect the on-disk edit and cite the display path.
+        let err = session
+            .verify_unchanged()
+            .expect_err("changed file must fail verification");
+        assert!(
+            format!("{err:#}").contains(&dot_path.display().to_string()),
+            "unexpected error: {err:#}"
+        );
     }
 }

@@ -16,17 +16,14 @@ use crate::time_util::parse_rfc3339_utc_unix;
 use crate::tracked_paths;
 
 use super::analytics::{parse_f64, parse_u64};
-use super::metadata_io::read_json_optional;
 use super::model::SubmissionRecord;
-use super::record::{
-    is_regular_file_within_boundary, path_within_boundary, runtime_job_root_for_record,
+use super::record::{path_within_boundary, runtime_job_root_for_record};
+use super::runtime_state::ServiceRuntimeStateFile;
+use super::sampler_protocol::{
+    CpuSampleRow, GpuDeviceSampleRow, RecordedTelemetry, SamplerMetaFile,
 };
-use super::runtime_state::{ServiceRuntimeStateFile, load_runtime_state_bounded};
-use super::sampler_protocol::{CpuSampleRow, GpuDeviceSampleRow, SamplerMetaFile};
 use super::telemetry::{
     CollectorCoverageScope, CoverageEvent, HostFacts, coverage_event_is_incomplete,
-    load_coverage_events_with_skips_bounded, load_host_facts_bounded,
-    metrics_dir_for_record_bounded,
 };
 
 /// Default GPU utilization threshold (percent) at or below which an observed
@@ -59,6 +56,23 @@ pub enum AllocationEvidence {
     PartialNodeScope,
 }
 
+/// Keep the measured node-time fraction intact for comparison thresholds.
+/// Only presentation code should round the resulting percentage.
+pub(super) fn coverage_ratio(observed: f64, uncovered: f64) -> Option<f64> {
+    let total = observed + uncovered;
+    (total > 0.0).then(|| (observed / total).clamp(0.0, 1.0))
+}
+
+/// Preserve the existing two-decimal matrix and CSV spelling when exact.
+/// Otherwise retain enough digits to recover the measured ratio.
+pub(crate) fn format_coverage_ratio(ratio: f64) -> String {
+    if round2(ratio) == ratio {
+        format!("{ratio:.2}")
+    } else {
+        ratio.to_string()
+    }
+}
+
 /// Formats a telemetry uptime percentage (`0.0..=100.0`) rounded **down**
 /// (floor) to one decimal place, capping at `99.9` whenever any unobserved
 /// duration (`unobserved_seconds > 0.0`) exists so a run with known gaps is
@@ -70,7 +84,7 @@ pub fn format_uptime_pct_floor(pct: f64, unobserved_seconds: f64) -> f64 {
     }
     let clamped = pct.clamp(0.0, 100.0);
     let floored = ((clamped * 10.0) + 1e-9).floor() / 10.0;
-    if unobserved_seconds > 0.0 && floored >= 100.0 {
+    if (unobserved_seconds > 0.0 || clamped < 100.0) && floored >= 100.0 {
         99.9
     } else {
         floored
@@ -179,84 +193,31 @@ pub struct RunTelemetrySummary {
     pub attempt_scope: Option<String>,
 }
 
-/// Computes a run-level telemetry summary from persisted `state.json` and
-/// `metrics/` files for a tracked record.
-#[must_use]
-pub fn summarize_run_telemetry(record: &SubmissionRecord) -> Option<RunTelemetrySummary> {
-    summarize_run_telemetry_bounded(record, None)
+#[derive(Default)]
+pub(super) struct RunRollup {
+    pub(super) summary: Option<RunTelemetrySummary>,
+    /// Unclipped bounds used for both Rust and browser integration.
+    pub(super) execution_span: Option<(u64, u64)>,
 }
 
-/// Computes a run-level telemetry summary bounded by an optional canonical archive root.
-#[must_use]
-pub(super) fn summarize_run_telemetry_bounded(
-    record: &SubmissionRecord,
-    archive_boundary: Option<&Path>,
-) -> Option<RunTelemetrySummary> {
-    let runtime_state = load_runtime_state_bounded(record, archive_boundary);
-    let host_facts = load_host_facts_bounded(record, archive_boundary);
-    build_run_telemetry_summary_bounded(
-        record,
-        runtime_state.as_ref(),
-        host_facts.as_ref(),
-        None,
-        None,
-        archive_boundary,
-    )
-}
-
-/// Computes a run-level telemetry summary reusing an already-loaded runtime
-/// state, host facts, and optional scheduler start/end timestamps.
-#[must_use]
-pub(super) fn build_run_telemetry_summary_bounded(
+pub(super) fn summarize_observations(
     record: &SubmissionRecord,
     runtime_state: Option<&ServiceRuntimeStateFile>,
     host_facts: Option<&HostFacts>,
-    scheduler_start_unix: Option<u64>,
-    scheduler_end_unix: Option<u64>,
+    scheduler_bounds: (Option<u64>, Option<u64>),
     archive_boundary: Option<&Path>,
-) -> Option<RunTelemetrySummary> {
-    build_run_telemetry_summary_bounded_in_window(
-        record,
-        runtime_state,
-        host_facts,
-        scheduler_start_unix,
-        scheduler_end_unix,
-        archive_boundary,
-        None,
-    )
-}
-
-/// Computes a run-level telemetry summary optionally clipped to an explicit
-/// `[start_unix, end_unix]` analysis window (`stats --window <start>..<end>`).
-#[must_use]
-pub(super) fn build_run_telemetry_summary_bounded_in_window(
-    record: &SubmissionRecord,
-    runtime_state: Option<&ServiceRuntimeStateFile>,
-    host_facts: Option<&HostFacts>,
-    scheduler_start_unix: Option<u64>,
-    scheduler_end_unix: Option<u64>,
-    archive_boundary: Option<&Path>,
-    window: Option<(u64, u64)>,
-) -> Option<RunTelemetrySummary> {
-    let metrics_dir = metrics_dir_for_record_bounded(record, archive_boundary);
-    let meta_path = metrics_dir.join("meta.json");
-    let meta = is_regular_file_within_boundary(&meta_path, archive_boundary)
-        .then(|| read_json_optional::<SamplerMetaFile>(&meta_path))
-        .flatten();
-    let (coverage_events, coverage_skipped) =
-        load_coverage_events_with_skips_bounded(record, archive_boundary);
-    let gpu_path = metrics_dir.join("gpu.jsonl");
-    let (gpu_rows, gpu_skipped) = if is_regular_file_within_boundary(&gpu_path, archive_boundary) {
-        read_jsonl::<GpuDeviceSampleRow>(&gpu_path)
-    } else {
-        (Vec::new(), 0)
-    };
-    let cpu_path = metrics_dir.join("cpu.jsonl");
-    let (cpu_rows, cpu_skipped) = if is_regular_file_within_boundary(&cpu_path, archive_boundary) {
-        read_jsonl::<CpuSampleRow>(&cpu_path)
-    } else {
-        (Vec::new(), 0)
-    };
+    view: &TelemetryView<'_>,
+    observed_until: Option<u64>,
+) -> RunRollup {
+    let samples = view.samples;
+    let window = view.window;
+    let RecordedTelemetry {
+        meta,
+        gpu_rows,
+        cpu_rows,
+        coverage_events,
+        ..
+    } = samples;
     let parsed_jsonl_lines = match window {
         None => gpu_rows.len() + cpu_rows.len() + coverage_events.len(),
         Some((w_start, w_end)) => {
@@ -282,22 +243,36 @@ pub(super) fn build_run_telemetry_summary_bounded_in_window(
                     .count()
         }
     };
-    let skipped_jsonl_lines = gpu_skipped + cpu_skipped + coverage_skipped;
+    let skipped_jsonl_lines = samples.skipped();
     let sampler_interval_seconds = meta.as_ref().map(|meta| meta.interval_seconds);
 
-    let (gpu_series, peak_gpu_memory_mib) = aggregate_gpu_ticks(&gpu_rows, window);
-    let cpu_series = aggregate_cpu_ticks(&cpu_rows);
+    let (gpu_series, peak_gpu_memory_mib) = aggregate_gpu_ticks(gpu_rows, window);
+    let cpu_series = aggregate_cpu_ticks(cpu_rows);
 
     let (queue_wait_seconds, time_to_ready_seconds, execution_span, job_end_unix) =
         derive_phase_timings(
             record,
             runtime_state,
             host_facts,
-            (scheduler_start_unix, scheduler_end_unix),
-            &coverage_events,
+            scheduler_bounds,
+            coverage_events,
             &gpu_series,
             &cpu_series,
         );
+    // A snapshot taken during execution has an observation cutoff, not a
+    // known terminal tail. Never infer completion from an individual service.
+    let execution_span = match (job_end_unix, observed_until, runtime_state) {
+        (None, Some(end), Some(state)) => state
+            .services
+            .iter()
+            .filter_map(|s| s.started_at)
+            .min()
+            .or(state.job_started_at)
+            .filter(|&start| start < end)
+            .map(|start| (start, end))
+            .or(execution_span),
+        _ => execution_span,
+    };
     let wall_seconds = match (execution_span, window) {
         (Some((started, finished)), None) => Some(finished.saturating_sub(started)),
         (Some((started, finished)), Some((w_start, w_end))) => {
@@ -315,11 +290,11 @@ pub(super) fn build_run_telemetry_summary_bounded_in_window(
         || time_to_ready_seconds.is_some()
         || wall_seconds.is_some();
     if !has_any_evidence {
-        return None;
+        return RunRollup::default();
     }
 
     let last_observed_ts = last_telemetry_timestamp_unix(
-        &coverage_events,
+        coverage_events,
         &gpu_series,
         &cpu_series,
         meta.as_ref(),
@@ -350,31 +325,13 @@ pub(super) fn build_run_telemetry_summary_bounded_in_window(
             None => (None, None, None),
         };
 
-    let (observed_seconds, uncovered_seconds, legacy_samples_stalled) = integrate_coverage(
-        &coverage_events,
-        meta.as_ref(),
-        &gpu_series,
-        &cpu_series,
-        wall_seconds,
-        window,
-    );
-    let total_coverage_window = observed_seconds + uncovered_seconds;
-    let coverage_ratio = if total_coverage_window > 0.0 {
-        let rounded = round2((observed_seconds / total_coverage_window).clamp(0.0, 1.0));
-        Some(if uncovered_seconds > 1e-9 && rounded >= 1.0 {
-            0.99
-        } else {
-            rounded
-        })
-    } else {
-        None
-    };
-
-    let cpu_util_pct = summarize_cpu_utilization(&cpu_rows, window);
+    let (observed_seconds, uncovered_seconds, legacy_samples_stalled) =
+        integrate_coverage(view, &gpu_series, &cpu_series, wall_seconds);
+    let cpu_util_pct = summarize_cpu_utilization(cpu_rows, window);
     let gpu_util_pct = summarize_series(&gpu_series, sampler_interval_seconds, window);
     let (idle_gpu_seconds, idle_gpu_basis, idle_samples_stalled) = compute_idle_gpu_seconds(
-        &gpu_rows,
-        &coverage_events,
+        gpu_rows,
+        coverage_events,
         DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT,
         sampler_interval_seconds,
         window,
@@ -385,25 +342,20 @@ pub(super) fn build_run_telemetry_summary_bounded_in_window(
         gpu_power_mean_w,
         gpu_energy_basis,
         power_samples_stalled,
-    ) = compute_gpu_energy(
-        &gpu_rows,
-        &coverage_events,
-        sampler_interval_seconds,
-        window,
-    );
+    ) = compute_gpu_energy(gpu_rows, coverage_events, sampler_interval_seconds, window);
     let allocation_evidence = classify_allocation_evidence_with_gaps(
-        &coverage_events,
-        &gpu_rows,
+        coverage_events,
+        gpu_rows,
         sampler_interval_seconds,
         idle_samples_stalled || power_samples_stalled || legacy_samples_stalled,
         (uncovered_seconds, unobserved_tail_seconds),
         window,
     );
 
-    Some(RunTelemetrySummary {
-        observed_seconds: round2(observed_seconds),
-        uncovered_seconds: round2(uncovered_seconds),
-        coverage_ratio,
+    let summary = Some(RunTelemetrySummary {
+        observed_seconds,
+        uncovered_seconds,
+        coverage_ratio: coverage_ratio(observed_seconds, uncovered_seconds),
         allocation_evidence,
         cpu_util_pct,
         gpu_util_pct,
@@ -425,7 +377,11 @@ pub(super) fn build_run_telemetry_summary_bounded_in_window(
         summarized_attempt,
         total_attempts,
         attempt_scope,
-    })
+    });
+    RunRollup {
+        summary,
+        execution_span,
+    }
 }
 
 fn clip_interval(start: u64, end: u64, window: Option<(u64, u64)>) -> Option<(u64, u64)> {
@@ -640,28 +596,6 @@ fn classify_allocation_evidence_with_gaps(
     } else {
         AllocationEvidence::Complete
     })
-}
-
-pub(super) fn read_jsonl<T: for<'de> Deserialize<'de>>(path: &Path) -> (Vec<T>, usize) {
-    if !is_regular_file_within_boundary(path, None) {
-        return (Vec::new(), 0);
-    }
-    let Ok(raw) = fs::read_to_string(path) else {
-        return (Vec::new(), 0);
-    };
-    let mut rows = Vec::new();
-    let mut skipped = 0usize;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<T>(trimmed) {
-            Ok(row) => rows.push(row),
-            Err(_) => skipped += 1,
-        }
-    }
-    (rows, skipped)
 }
 
 fn last_telemetry_timestamp_unix(
@@ -883,6 +817,28 @@ fn aggregate_cpu_ticks(rows: &[CpuSampleRow]) -> Vec<(u64, f64)> {
 
 type DerivedPhaseTimings = (Option<u64>, Option<u64>, Option<(u64, u64)>, Option<u64>);
 
+/// True when a service that declares a readiness probe never reported ready:
+/// it failed, was blocked or never started before its probe passed, so the
+/// run never reached the moment every service was ready.
+pub(super) fn readiness_never_completed(state: &ServiceRuntimeStateFile) -> bool {
+    state
+        .services
+        .iter()
+        .any(|service| service.readiness_configured == Some(true) && service.ready_at.is_none())
+}
+
+/// The moment every service that declares a readiness probe had reported
+/// ready: the latest `ready_at`. `None` while (or because) one of them never
+/// reported ready, so a failed or blocked startup is never stated as "ready
+/// after" the services that did come up. A service whose state does not say
+/// whether it declares a probe counts by its `ready_at` alone.
+pub(super) fn all_services_ready_at(state: &ServiceRuntimeStateFile) -> Option<u64> {
+    if readiness_never_completed(state) {
+        return None;
+    }
+    state.services.iter().filter_map(|s| s.ready_at).max()
+}
+
 fn derive_phase_timings(
     record: &SubmissionRecord,
     runtime_state: Option<&ServiceRuntimeStateFile>,
@@ -899,8 +855,7 @@ fn derive_phase_timings(
     let alloc_start = scheduler_start_unix
         .or_else(|| host_facts.and_then(|facts| facts.captured_at_unix))
         .or(min_started);
-    let max_ready =
-        runtime_state.and_then(|state| state.services.iter().filter_map(|s| s.ready_at).max());
+    let max_ready = runtime_state.and_then(all_services_ready_at);
     let max_service_finished = runtime_state.and_then(|state| {
         let all_finished =
             !state.services.is_empty() && state.services.iter().all(|s| s.finished_at.is_some());
@@ -1006,110 +961,161 @@ pub(super) fn credited_sample_pair(
     (start.saturating_add(credited), credited < stretch)
 }
 
-fn integrate_coverage(
+/// Whole-history samples plus the analysis interval. Run and phase
+/// summaries integrate exactly the same collector, including partial nodes,
+/// clipped edges, stalls and windows without any observations.
+pub(super) struct TelemetryView<'a> {
+    pub(super) samples: &'a RecordedTelemetry,
+    pub(super) window: Option<(u64, u64)>,
+    selected: Option<SelectedCoverage>,
+}
+
+impl<'a> TelemetryView<'a> {
+    pub(super) fn new(samples: &'a RecordedTelemetry, window: Option<(u64, u64)>) -> Self {
+        let interval = samples.meta.as_ref().map(|meta| meta.interval_seconds);
+        let selected = select_coverage(&samples.coverage_events, interval, window);
+        Self {
+            samples,
+            window,
+            selected,
+        }
+    }
+
+    pub(super) fn coverage_windows(&self) -> &[(u64, u64, f64)] {
+        self.selected
+            .as_ref()
+            .map_or(&[], |coverage| coverage.windows.as_slice())
+    }
+}
+
+struct SelectedCoverage {
+    observed: f64,
+    uncovered: f64,
+    is_gpu: bool,
+    windows: Vec<(u64, u64, f64)>,
+}
+
+fn select_coverage(
     coverage_events: &[CoverageEvent],
-    meta: Option<&SamplerMetaFile>,
+    sampler_interval_seconds: Option<u64>,
+    window: Option<(u64, u64)>,
+) -> Option<SelectedCoverage> {
+    let mut by_collector: BTreeMap<&str, Vec<&CoverageEvent>> = BTreeMap::new();
+    for event in coverage_events {
+        by_collector
+            .entry(event.collector.as_str())
+            .or_default()
+            .push(event);
+    }
+    let any_collector_observed = by_collector
+        .values()
+        .any(|evts| evts.iter().any(|e| e.observed_nodes > 0));
+    let mut best: Option<SelectedCoverage> = None;
+    for (collector, mut events) in by_collector {
+        let collector_observed = events.iter().any(|e| e.observed_nodes > 0);
+        // On CPU-only nodes using default collectors `[gpu, slurm, cpu]`,
+        // an unavailable GPU collector emits `observed_nodes: 0` ticks.
+        // Ignore collectors that never observed any node when another
+        // collector did capture real coverage.
+        if any_collector_observed && !collector_observed {
+            continue;
+        }
+        events.sort_by_key(|event| event.ts);
+        let mut windows = Vec::new();
+        let mut observed = 0.0;
+        let mut uncovered = 0.0;
+        for pair in events.windows(2) {
+            let left = pair[0];
+            let right = pair[1];
+            if right.ts <= left.ts {
+                continue;
+            }
+            let (credited_end, _) =
+                credited_sample_pair(left.ts, right.ts, sampler_interval_seconds);
+            let expected = left.expected_nodes.max(1) as f64;
+            let obs_nodes = (left.observed_nodes as f64).min(expected);
+            let frac = if !left.degraded && obs_nodes >= expected {
+                1.0
+            } else if obs_nodes <= 0.0 || left.scope == CollectorCoverageScope::Unknown {
+                0.0
+            } else {
+                (obs_nodes / expected).clamp(0.0, 1.0)
+            };
+            if let Some((a, b)) = clip_interval(left.ts, credited_end, window) {
+                windows.push((a, b, frac));
+                let dt = (b - a) as f64;
+                observed += dt * frac;
+                uncovered += dt * (1.0 - frac);
+            }
+            // A stalled sampler: nobody observed the rest of the stretch.
+            if let Some((a, b)) = clip_interval(credited_end, right.ts, window) {
+                windows.push((a, b, 0.0));
+                uncovered += (b - a) as f64;
+            }
+        }
+        let is_gpu = collector == "gpu";
+        let replace = match best.as_ref() {
+            None => true,
+            Some(previous) => {
+                let (best_obs, best_unc, best_gpu) =
+                    (previous.observed, previous.uncovered, previous.is_gpu);
+                let best_tot = best_obs + best_unc;
+                let cur_tot = observed + uncovered;
+                if best_tot > 0.0 && cur_tot <= 0.0 {
+                    false
+                } else if cur_tot > 0.0 && best_tot <= 0.0 {
+                    true
+                } else {
+                    let best_ratio = if best_tot > 0.0 {
+                        best_obs / best_tot
+                    } else {
+                        1.0
+                    };
+                    let cur_ratio = if cur_tot > 0.0 {
+                        observed / cur_tot
+                    } else {
+                        1.0
+                    };
+                    // Prefer the collector that reveals lower coverage (conservative);
+                    // break ties by preferring GPU if available, then longer span.
+                    cur_ratio < best_ratio - 1e-9
+                        || ((cur_ratio - best_ratio).abs() <= 1e-9
+                            && ((is_gpu && !best_gpu)
+                                || (is_gpu == best_gpu && cur_tot > best_tot)))
+                }
+            }
+        };
+        if replace {
+            best = Some(SelectedCoverage {
+                observed,
+                uncovered,
+                is_gpu,
+                windows,
+            });
+        }
+    }
+    best
+}
+
+fn integrate_coverage(
+    view: &TelemetryView<'_>,
     gpu_series: &[(u64, f64)],
     cpu_series: &[(u64, f64)],
     wall_seconds: Option<u64>,
-    window: Option<(u64, u64)>,
 ) -> (f64, f64, bool) {
-    let sampler_interval_seconds = meta.map(|meta| meta.interval_seconds);
-    if !coverage_events.is_empty() {
-        let mut by_collector: BTreeMap<&str, Vec<&CoverageEvent>> = BTreeMap::new();
-        for event in coverage_events {
-            by_collector
-                .entry(event.collector.as_str())
-                .or_default()
-                .push(event);
-        }
-        let any_collector_observed = by_collector
-            .values()
-            .any(|evts| evts.iter().any(|e| e.observed_nodes > 0));
-        let mut best: Option<(f64, f64, bool)> = None;
-        for (collector, mut events) in by_collector {
-            let collector_observed = events.iter().any(|e| e.observed_nodes > 0);
-            // On CPU-only nodes using default collectors `[gpu, slurm, cpu]`,
-            // an unavailable GPU collector emits `observed_nodes: 0` ticks.
-            // Ignore collectors that never observed any node when another
-            // collector did capture real coverage.
-            if any_collector_observed && !collector_observed {
-                continue;
-            }
-            events.sort_by_key(|event| event.ts);
-            let mut observed = 0.0;
-            let mut uncovered = 0.0;
-            for pair in events.windows(2) {
-                let left = pair[0];
-                let right = pair[1];
-                if right.ts <= left.ts {
-                    continue;
-                }
-                let (credited_end, _) =
-                    credited_sample_pair(left.ts, right.ts, sampler_interval_seconds);
-                let expected = left.expected_nodes.max(1) as f64;
-                let obs_nodes = (left.observed_nodes as f64).min(expected);
-                let frac = if !left.degraded && obs_nodes >= expected {
-                    1.0
-                } else if obs_nodes <= 0.0 || left.scope == CollectorCoverageScope::Unknown {
-                    0.0
-                } else {
-                    (obs_nodes / expected).clamp(0.0, 1.0)
-                };
-                if let Some((a, b)) = clip_interval(left.ts, credited_end, window) {
-                    let dt = (b - a) as f64;
-                    observed += dt * frac;
-                    uncovered += dt * (1.0 - frac);
-                }
-                // A stalled sampler: nobody observed the rest of the stretch.
-                if let Some((a, b)) = clip_interval(credited_end, right.ts, window) {
-                    uncovered += (b - a) as f64;
-                }
-            }
-            let is_gpu = collector == "gpu";
-            let replace = match best {
-                None => true,
-                Some((best_obs, best_unc, best_gpu)) => {
-                    let best_tot = best_obs + best_unc;
-                    let cur_tot = observed + uncovered;
-                    if best_tot > 0.0 && cur_tot <= 0.0 {
-                        false
-                    } else if cur_tot > 0.0 && best_tot <= 0.0 {
-                        true
-                    } else {
-                        let best_ratio = if best_tot > 0.0 {
-                            best_obs / best_tot
-                        } else {
-                            1.0
-                        };
-                        let cur_ratio = if cur_tot > 0.0 {
-                            observed / cur_tot
-                        } else {
-                            1.0
-                        };
-                        // Prefer the collector that reveals lower coverage (conservative);
-                        // break ties by preferring GPU if available, then longer span.
-                        cur_ratio < best_ratio - 1e-9
-                            || ((cur_ratio - best_ratio).abs() <= 1e-9
-                                && ((is_gpu && !best_gpu)
-                                    || (is_gpu == best_gpu && cur_tot > best_tot)))
-                    }
-                }
-            };
-            if replace {
-                best = Some((observed, uncovered, is_gpu));
+    let sampler_interval_seconds = view.samples.meta.as_ref().map(|meta| meta.interval_seconds);
+    let window = view.window;
+    if let Some(coverage) = &view.selected {
+        let observed = coverage.observed;
+        let mut uncovered = coverage.uncovered;
+        if let Some(wall) = wall_seconds {
+            let wall_f = wall as f64;
+            let accounted = observed + uncovered;
+            if wall_f > accounted {
+                uncovered += wall_f - accounted;
             }
         }
-        if let Some((observed, mut uncovered, _)) = best {
-            if let Some(wall) = wall_seconds {
-                let wall_f = wall as f64;
-                let accounted = observed + uncovered;
-                if wall_f > accounted {
-                    uncovered += wall_f - accounted;
-                }
-            }
-            return (observed, uncovered, false);
-        }
+        return (observed, uncovered, false);
     }
 
     // Fallback when `coverage.jsonl` is absent (legacy archives): apply the
@@ -1138,25 +1144,10 @@ fn integrate_coverage(
             legacy_stalled = true;
         }
     }
-    let frac = meta
-        .and_then(|m| {
-            let preferred = if !gpu_series.is_empty() { "gpu" } else { "cpu" };
-            m.collectors
-                .iter()
-                .find(|c| c.name == preferred)
-                .and_then(|c| c.coverage.as_ref())
-        })
-        .map_or(if credited_span > 0.0 { 1.0 } else { 0.0 }, |cov| {
-            let expected = cov.expected_nodes.max(1) as f64;
-            let obs = (cov.observed_nodes as f64).min(expected);
-            if !cov.degraded && obs >= expected {
-                1.0
-            } else if obs <= 0.0 {
-                0.0
-            } else {
-                (obs / expected).clamp(0.0, 1.0)
-            }
-        });
+    let frac = view
+        .samples
+        .legacy_coverage_fraction(!gpu_series.is_empty())
+        .unwrap_or(if credited_span > 0.0 { 1.0 } else { 0.0 });
     let observed = credited_span * frac;
     let mut uncovered = credited_span * (1.0 - frac) + stalled_span;
     if let Some(wall) = wall_seconds {
@@ -1291,6 +1282,13 @@ fn summarize_series(
     }
 
     if in_window_values.is_empty() && weighted.is_empty() {
+        return None;
+    }
+    // A window statistic is time-weighted: a window that no sampling
+    // interval reaches into (a telemetry gap, or a lone reading on its
+    // boundary) observed nothing and has no utilization, not the value of
+    // the reading that happens to sit on its edge.
+    if window.is_some() && total_weight <= 0.0 {
         return None;
     }
 
@@ -1707,6 +1705,7 @@ mod tests {
     use super::*;
     use crate::job::model::{SUBMISSION_SCHEMA_VERSION, SubmissionBackend, SubmissionKind};
     use crate::job::record::write_submission_record;
+    use crate::job::{MeasuredRun, load_runtime_state_bounded, summarize_run_telemetry};
 
     fn sample_record(tmpdir: &Path, job_id: &str, submitted_at: u64) -> SubmissionRecord {
         let compose = tmpdir.join("compose.yaml");
@@ -1807,7 +1806,7 @@ mod tests {
         assert_eq!(summary.wall_seconds, Some(40));
         assert_eq!(summary.observed_seconds, 35.0);
         assert_eq!(summary.uncovered_seconds, 5.0);
-        assert_eq!(summary.coverage_ratio, Some(0.88)); // 35/40 = 0.875 -> 0.88
+        assert_eq!(summary.coverage_ratio, Some(0.875));
         assert_eq!(summary.peak_gpu_memory_mib, Some(12000));
         assert_eq!(summary.idle_gpu_seconds, Some(15.0));
         assert!(
@@ -2519,7 +2518,7 @@ mod tests {
         // the hole accounts for 5 of its 600 s.
         assert_eq!(summary.observed_seconds, 25.0);
         assert_eq!(summary.uncovered_seconds, 595.0);
-        assert_eq!(summary.coverage_ratio, Some(0.04));
+        assert_eq!(summary.coverage_ratio, Some(25.0 / 620.0));
         // Every tick was complete, but nobody observed the stalled stretch,
         // so the run's totals are lower bounds once the interval is known.
         assert_eq!(
@@ -2686,7 +2685,7 @@ mod tests {
         // Telemetry uptime: five ticks account for 5 s each.
         assert_eq!(summary.observed_seconds, 25.0);
         assert_eq!(summary.uncovered_seconds, 595.0);
-        assert_eq!(summary.coverage_ratio, Some(0.04));
+        assert_eq!(summary.coverage_ratio, Some(25.0 / 620.0));
         // H1: GPU utilization weights the stalled stretch by one interval (5 s),
         // not the raw 600 s delta: (2*15 + 90*10) / 25 = 37.2%, p95 = 90.0%.
         let gpu_util = summary.gpu_util_pct.expect("gpu util");
@@ -2909,7 +2908,7 @@ mod tests {
         assert_eq!(stalled_phase.duration_seconds, 620.0);
         assert_eq!(stalled_phase.observed_seconds, 25.0);
         assert_eq!(stalled_phase.uncovered_seconds, 595.0);
-        assert_eq!(stalled_phase.coverage_ratio, Some(0.04));
+        assert_eq!(stalled_phase.coverage_ratio, Some(25.0 / 620.0));
         assert!(stalled_phase.degraded_coverage);
         assert_eq!(stalled_phase.gpu_energy_joules, Some(5600.0));
         assert_eq!(stalled_phase.idle_gpu_seconds, Some(15.0));
@@ -2947,9 +2946,16 @@ mod tests {
                 )
             });
         }
-        let meta = sampler_meta(5);
-        let with_interval = integrate_coverage(&events, Some(&meta), &[], &[], Some(45), None);
-        let without_interval = integrate_coverage(&events, None, &[], &[], Some(45), None);
+        let mut samples = RecordedTelemetry {
+            coverage_events: events,
+            meta: Some(sampler_meta(5)),
+            ..RecordedTelemetry::default()
+        };
+        let with_interval =
+            integrate_coverage(&TelemetryView::new(&samples, None), &[], &[], Some(45));
+        samples.meta = None;
+        let without_interval =
+            integrate_coverage(&TelemetryView::new(&samples, None), &[], &[], Some(45));
         assert_eq!(
             (with_interval.0.to_bits(), with_interval.1.to_bits()),
             (without_interval.0.to_bits(), without_interval.1.to_bits())
@@ -2985,9 +2991,57 @@ mod tests {
             complete_gpu_tick(1_765_100_100),
             complete_gpu_tick(1_765_100_105),
         ];
-        let meta = sampler_meta(5);
-        let integrated = integrate_coverage(&events, Some(&meta), &[], &[], None, None);
+        let samples = RecordedTelemetry {
+            coverage_events: events,
+            meta: Some(sampler_meta(5)),
+            ..RecordedTelemetry::default()
+        };
+        let integrated = integrate_coverage(&TelemetryView::new(&samples, None), &[], &[], None);
         assert_eq!((integrated.0, integrated.1), (7.5, 97.5));
+    }
+
+    #[test]
+    fn windowed_utilization_without_a_sampled_interval_in_the_window_is_withheld() {
+        // Readings at 0 s and 5 s, then a gap until 100 s: a window over the
+        // gap that ends on the 100 s reading saw no sampled interval.
+        let series = [(0, 80.0), (5, 80.0), (100, 50.0), (105, 50.0)];
+        assert_eq!(summarize_series(&series, Some(5), Some((20, 100))), None);
+        // The whole run and a window with sampled intervals keep their values.
+        assert!(summarize_series(&series, Some(5), None).is_some());
+        let around = summarize_series(&series, Some(5), Some((0, 5))).expect("sampled window");
+        assert_eq!(around.mean, Some(80.0));
+    }
+
+    #[test]
+    fn all_services_ready_waits_for_every_probed_service() {
+        use crate::job::runtime_state::ServiceRuntimeStateEntry;
+        let entry =
+            |name: &str, probe: Option<bool>, ready_at: Option<u64>| ServiceRuntimeStateEntry {
+                service_name: name.to_string(),
+                readiness_configured: probe,
+                ready_at,
+                ..ServiceRuntimeStateEntry::default()
+            };
+        let all_ready = ServiceRuntimeStateFile {
+            services: vec![
+                entry("cache", Some(true), Some(1_010)),
+                entry("inference", Some(true), Some(1_025)),
+                entry("benchmark", Some(false), None),
+            ],
+            ..ServiceRuntimeStateFile::default()
+        };
+        assert!(!readiness_never_completed(&all_ready));
+        assert_eq!(all_services_ready_at(&all_ready), Some(1_025));
+
+        let stuck = ServiceRuntimeStateFile {
+            services: vec![
+                entry("cache", Some(true), Some(1_010)),
+                entry("inference", Some(true), None),
+            ],
+            ..ServiceRuntimeStateFile::default()
+        };
+        assert!(readiness_never_completed(&stuck));
+        assert_eq!(all_services_ready_at(&stuck), None);
     }
 
     #[test]
@@ -3026,7 +3080,7 @@ mod tests {
     }
 
     #[test]
-    fn unobserved_tail_legacy_stall_coverage_ratio_cap_and_mig_fractional_ts() {
+    fn unobserved_tail_legacy_stall_exact_coverage_ratio_and_mig_fractional_ts() {
         // 1. 100 s run with only 0 s & 5 s healthy ticks MUST classify as LowerBound, not Complete.
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let rec_tail = write_stall_run(
@@ -3064,8 +3118,7 @@ mod tests {
             Some(AllocationEvidence::LowerBound)
         );
 
-        // 3. coverage_ratio never rounds < 1.0 up to 1.0 when uncovered_seconds > 0.0,
-        //    and format_uptime_pct_floor caps at 99.9 when unobserved > 0.
+        // 3. Preserve the measured ratio. Only the displayed percentage is capped.
         let rec_cap = write_stall_run(
             tmpdir.path(),
             "9203",
@@ -3080,7 +3133,7 @@ mod tests {
         let cap_summary = summarize_run_telemetry(&rec_cap).expect("cap summary");
         assert_eq!(cap_summary.observed_seconds, 999.0);
         assert_eq!(cap_summary.uncovered_seconds, 1.0);
-        assert_eq!(cap_summary.coverage_ratio, Some(0.99));
+        assert_eq!(cap_summary.coverage_ratio, Some(0.999));
         let mut no_ev_summary = cap_summary.clone();
         no_ev_summary.allocation_evidence = None;
         no_ev_summary.coverage_ratio = Some(1.0);
@@ -3147,18 +3200,10 @@ mod tests {
         )
         .expect("meta.json");
 
-        let runtime_state = load_runtime_state_bounded(&record, None);
         // Window [5, 15] straddles [0, 10] and [10, 20], ends BEFORE job_end (30).
-        let mid = build_run_telemetry_summary_bounded_in_window(
-            &record,
-            runtime_state.as_ref(),
-            None,
-            None,
-            None,
-            None,
-            Some((START + 5, START + 15)),
-        )
-        .expect("mid window");
+        let mid = MeasuredRun::load(&record, true, None, false, Some((START + 5, START + 15)))
+            .summary
+            .expect("mid window");
         assert_eq!(mid.wall_seconds, Some(10));
         assert_eq!(mid.observed_seconds, 10.0);
         assert_eq!(mid.uncovered_seconds, 0.0);
@@ -3173,16 +3218,9 @@ mod tests {
 
         // Window [15, 35] covers job_end (30): wall clips to [15, 30] = 15 s,
         // last_observed_ts = 20, effective end = 30 => unobserved_tail = 10 s.
-        let tail = build_run_telemetry_summary_bounded_in_window(
-            &record,
-            runtime_state.as_ref(),
-            None,
-            None,
-            None,
-            None,
-            Some((START + 15, START + 35)),
-        )
-        .expect("tail window");
+        let tail = MeasuredRun::load(&record, true, None, false, Some((START + 15, START + 35)))
+            .summary
+            .expect("tail window");
         assert_eq!(tail.wall_seconds, Some(15));
         assert_eq!(tail.unobserved_tail_seconds, Some(10));
         assert!(tail.unobserved_tail_known);

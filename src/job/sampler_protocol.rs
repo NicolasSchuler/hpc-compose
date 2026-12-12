@@ -8,17 +8,18 @@ use super::metadata_io::read_json;
 use super::model::SubmissionRecord;
 use super::record::is_regular_file_within_boundary;
 use super::telemetry::{
-    CollectorCoverageSummary, CollectorStatus, StepStats, collector_coverage_summaries,
-    load_coverage_events_bounded, metrics_dir_for_record_bounded, reconcile_coverage_with_events,
+    CollectorCoverageSummary, CollectorStatus, CoverageEvent, StepStats, append_telemetry_row,
+    collector_coverage_summaries, load_coverage_events_bounded, metrics_dir_for_record_bounded,
+    read_telemetry_jsonl, reconcile_coverage_with_events,
 };
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub(super) struct SamplerMetaFile {
     pub(super) interval_seconds: u64,
     pub(super) collectors: Vec<CollectorStatus>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub(crate) struct GpuDeviceSampleRow {
     pub(crate) sampled_at: String,
     #[serde(default)]
@@ -86,7 +87,7 @@ pub(super) struct GpuProcessSampleRow {
     pub(super) slurm_localid: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub(crate) struct CpuSampleRow {
     #[serde(default)]
     pub(crate) sampled_at: Option<String>,
@@ -100,7 +101,155 @@ pub(crate) struct CpuSampleRow {
     pub(super) loadavg_1m: Option<f64>,
 }
 
-#[derive(Debug, Deserialize)]
+/// One parse of the sampler data for a selected attempt. Keep the original
+/// rows so integrations can use samples on both sides of a display window.
+#[derive(Debug, Default)]
+pub(crate) struct RecordedTelemetry {
+    pub(super) meta: Option<SamplerMetaFile>,
+    pub(super) meta_error: Option<String>,
+    pub(crate) gpu_rows: Vec<GpuDeviceSampleRow>,
+    pub(crate) cpu_rows: Vec<CpuSampleRow>,
+    pub(crate) coverage_events: Vec<CoverageEvent>,
+    /// Full-history readers and the watch worker also consume step metrics.
+    /// Fleet status can defer them unless the watchdog needs memory evidence.
+    pub(super) slurm: Option<RecordedSlurm>,
+    pub(super) skipped_gpu: usize,
+    pub(super) skipped_cpu: usize,
+    pub(super) skipped_coverage: usize,
+}
+
+impl RecordedTelemetry {
+    pub(super) fn load(metrics_dir: &Path, boundary: Option<&Path>) -> Self {
+        let path = metrics_dir.join("meta.json");
+        let mut data = Self::default();
+        if is_regular_file_within_boundary(&path, boundary) {
+            match read_json(&path) {
+                Ok(meta) => data.meta = Some(meta),
+                Err(error) => {
+                    data.meta_error = Some(format!(
+                        "failed to parse metrics sampler metadata at {}: {error}",
+                        path.display()
+                    ))
+                }
+            }
+        }
+        (data.gpu_rows, data.skipped_gpu) =
+            read_telemetry_jsonl(&metrics_dir.join("gpu.jsonl"), boundary);
+        (data.cpu_rows, data.skipped_cpu) =
+            read_telemetry_jsonl(&metrics_dir.join("cpu.jsonl"), boundary);
+        (data.coverage_events, data.skipped_coverage) =
+            read_telemetry_jsonl(&metrics_dir.join("coverage.jsonl"), boundary);
+        let (rows, skipped) = read_telemetry_jsonl(&metrics_dir.join("slurm.jsonl"), boundary);
+        data.slurm = Some(RecordedSlurm { rows, skipped });
+        data.with_coverage()
+    }
+
+    /// Decode the bounded lines of a fleet poll with the same rules as full history.
+    pub(super) fn from_lines(
+        meta: Option<SamplerMetaFile>,
+        gpu: &[String],
+        cpu: &[String],
+        coverage: &[String],
+    ) -> Self {
+        let mut data = Self {
+            meta,
+            ..Self::default()
+        };
+        for line in gpu {
+            append_telemetry_row(line, &mut data.gpu_rows, &mut data.skipped_gpu);
+        }
+        for line in cpu {
+            append_telemetry_row(line, &mut data.cpu_rows, &mut data.skipped_cpu);
+        }
+        for line in coverage {
+            append_telemetry_row(line, &mut data.coverage_events, &mut data.skipped_coverage);
+        }
+        data.with_coverage()
+    }
+
+    fn with_coverage(mut self) -> Self {
+        if let Some(meta) = self.meta.as_mut() {
+            reconcile_coverage_with_events(&mut meta.collectors, &self.coverage_events);
+        }
+        self
+    }
+
+    pub(super) fn reconciled_collectors(&self) -> Vec<CollectorStatus> {
+        self.meta
+            .as_ref()
+            .map(|meta| meta.collectors.clone())
+            .unwrap_or_default()
+    }
+
+    /// Only actual collector metadata can determine this fraction. A status
+    /// view may add a placeholder for a legacy collector with unknown scope.
+    pub(crate) fn legacy_coverage_fraction(&self, has_gpu_util: bool) -> Option<f64> {
+        let preferred = if has_gpu_util { "gpu" } else { "cpu" };
+        let coverage = self
+            .meta
+            .as_ref()?
+            .collectors
+            .iter()
+            .find(|collector| collector.name == preferred)?
+            .coverage
+            .as_ref()?;
+        Some((coverage.observed_nodes as f64 / coverage.expected_nodes.max(1) as f64).min(1.0))
+    }
+
+    pub(super) fn latest_timestamp(&self) -> Option<u64> {
+        use crate::time_util::parse_rfc3339_utc_unix;
+        self.coverage_events
+            .iter()
+            .map(|event| event.ts)
+            .chain(
+                self.gpu_rows
+                    .iter()
+                    .filter_map(|row| parse_rfc3339_utc_unix(&row.sampled_at)),
+            )
+            .chain(
+                self.cpu_rows
+                    .iter()
+                    .filter_map(|row| parse_rfc3339_utc_unix(row.sampled_at.as_deref()?)),
+            )
+            .chain(
+                self.slurm
+                    .iter()
+                    .flat_map(|data| &data.rows)
+                    .filter_map(|row| parse_rfc3339_utc_unix(&row.sampled_at)),
+            )
+            .chain(
+                self.meta
+                    .iter()
+                    .flat_map(|meta| &meta.collectors)
+                    .filter_map(|collector| {
+                        parse_rfc3339_utc_unix(collector.last_sampled_at.as_deref()?)
+                    }),
+            )
+            .max()
+    }
+
+    pub(super) fn skipped(&self) -> usize {
+        self.skipped_gpu + self.skipped_cpu + self.skipped_coverage
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct RecordedSlurm {
+    pub(super) rows: Vec<SlurmSampleRow>,
+    pub(super) skipped: usize,
+}
+
+impl RecordedSlurm {
+    pub(super) fn from_lines(lines: &[String]) -> Self {
+        let mut data = Self::default();
+        for line in lines {
+            append_telemetry_row(line, &mut data.rows, &mut data.skipped);
+        }
+        data
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub(super) struct SlurmSampleRow {
     pub(super) sampled_at: String,
     pub(super) step_id: Option<String>,

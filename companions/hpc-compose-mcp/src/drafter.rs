@@ -2,8 +2,9 @@
 //! `x-slurm.phases` and `extract:` rules, plus atomic `<job_root>/annotations.jsonl`
 //! persistence.
 
-use std::fs::{self, OpenOptions};
-use std::io::{BufRead, Cursor, Write};
+use std::collections::BTreeSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Cursor, Write};
 use std::path::Path;
 use std::process::Command;
 
@@ -13,9 +14,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::numbers_by_ref::{EvidenceCitation, ProvenanceClass, ToolCallReceipt};
-use crate::policy::{validate_ident, verify_compiled_argv};
+use crate::policy::{MAX_EXTRACT_SCAN_BYTES, validate_ident, verify_compiled_argv};
 
 const REGEX_SIZE_LIMIT_BYTES: usize = 1 << 20;
+const MAX_PHASE_DRAFT_LINE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DraftCacheKey {
@@ -257,19 +259,55 @@ pub fn validate_portable_phase_ere(pattern: &str, field: &str) -> Result<()> {
     while i < len {
         let ch = chars[i];
         if in_bracket {
-            if ch == '[' && i + 1 < len && matches!(chars[i + 1], ':' | '.' | '=') {
-                // POSIX bracket class such as [:digit:] or [:space:].
-                let delim = chars[i + 1];
-                i += 2;
-                while i + 1 < len && !(chars[i] == delim && chars[i + 1] == ']') {
-                    i += 1;
+            if ch == '[' {
+                if i + 1 < len && chars[i + 1] == ':' {
+                    // POSIX bracket class such as [:digit:] or [:space:].
+                    let mut j = i + 2;
+                    while j + 1 < len && !(chars[j] == ':' && chars[j + 1] == ']') {
+                        j += 1;
+                    }
+                    if j + 1 >= len {
+                        bail!("{field} has an unclosed POSIX character class '[:...'");
+                    }
+                    let class_name: String = chars[i + 2..j].iter().collect();
+                    if !matches!(
+                        class_name.as_str(),
+                        "alnum"
+                            | "alpha"
+                            | "blank"
+                            | "cntrl"
+                            | "digit"
+                            | "graph"
+                            | "lower"
+                            | "print"
+                            | "punct"
+                            | "space"
+                            | "upper"
+                            | "xdigit"
+                    ) {
+                        bail!(
+                            "{field} uses POSIX character class '[:{class_name}:]' which is not a standard portable POSIX ERE class"
+                        );
+                    }
+                    i = j + 2;
+                    continue;
                 }
-                i = (i + 2).min(len);
-                continue;
+                bail!(
+                    "{field} uses nested '[' inside a character class '[...]' which differs between POSIX ERE (grep -E) and Rust regex; only POSIX '[:class:]' classes are allowed inside '[...]'"
+                );
             }
             if ch == '\\' {
                 bail!(
-                    "{field} uses '\\' inside bracket expression '[...]', which is literal in POSIX ERE (grep -E) but an escape in Rust regex"
+                    "{field} uses '\\' inside a character class '[...]' which is a literal backslash in POSIX ERE (grep -E) but an escape in Rust regex; place literal '-' at the start/end or use standard POSIX classes like '[:space:]'"
+                );
+            }
+            if i + 1 < len
+                && ((ch == '&' && chars[i + 1] == '&')
+                    || (ch == '-' && chars[i + 1] == '-')
+                    || (ch == '~' && chars[i + 1] == '~'))
+            {
+                bail!(
+                    "{field} uses '{ch}{ch}' inside a character class '[...]' which is a set operator in Rust regex but literal characters in POSIX ERE (grep -E)"
                 );
             }
             if ch == ']' && i > bracket_start {
@@ -361,9 +399,152 @@ pub struct PhaseDraftVerification {
     pub canonical_yaml: String,
 }
 
-/// Self-verifies drafted `x-slurm.phases` log triggers locally against `log_path`
-/// (optionally also delegating to `hpc-compose doctor phases --log-file <PATH>`
-/// when `compose_spec` and `hpc_compose_bin` are provided).
+/// Serialize a replacement overlay, so verification and later application
+/// both replace any phases from the base project without editing that file.
+fn phase_overlay(drafts: &[PhaseTriggerDraft], service: &str) -> Result<String> {
+    use serde_norway::value::{Tag, TaggedValue, Value};
+    let entries = drafts
+        .iter()
+        .map(|d| {
+            serde_json::json!({
+                "name": d.name,
+                "enter": {
+                    "type": "log",
+                    "service": service,
+                    "pattern": d.pattern.replace('$', "$$"),
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    let phases = Value::Tagged(Box::new(TaggedValue {
+        tag: Tag::new("!override"),
+        value: serde_norway::to_value(entries)?,
+    }));
+    let overlay = std::collections::BTreeMap::from([(
+        "x-slurm",
+        std::collections::BTreeMap::from([("phases", phases)]),
+    )]);
+    Ok(serde_norway::to_string(&overlay)?)
+}
+
+fn scan_phase_draft_log<R: BufRead>(
+    mut reader: R,
+    regexes: &[regex::bytes::Regex],
+    max_total_bytes: usize,
+    max_line_bytes: usize,
+) -> Result<Vec<Option<usize>>> {
+    let mut first_match: Vec<Option<usize>> = vec![None; regexes.len()];
+    let mut remaining_unmatched = regexes.len();
+    let mut total_read = 0usize;
+    let mut line_idx = 0usize;
+    let mut line_buf: Vec<u8> = Vec::new();
+    let mut line_overflowed = false;
+
+    while remaining_unmatched > 0 && total_read < max_total_bytes {
+        let available = match reader.fill_buf() {
+            Ok(slice) => slice,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err.into()),
+        };
+        if available.is_empty() {
+            break;
+        }
+        let budget = max_total_bytes - total_read;
+        let chunk = &available[..available.len().min(budget)];
+
+        let mut consumed = 0usize;
+        while consumed < chunk.len() && remaining_unmatched > 0 {
+            let rest = &chunk[consumed..];
+            if let Some(rel_term) = rest.iter().position(|&b| matches!(b, b'\n' | b'\r')) {
+                if !line_overflowed {
+                    let room = max_line_bytes.saturating_sub(line_buf.len());
+                    line_buf.extend_from_slice(&rest[..rel_term.min(room)]);
+                }
+                consumed += rel_term + 1;
+
+                if !line_buf.is_empty() && !line_buf.starts_with(b"[hpc-compose] ") {
+                    for (slot, re) in first_match.iter_mut().zip(regexes.iter()) {
+                        if slot.is_none() && re.is_match(&line_buf) {
+                            *slot = Some(line_idx);
+                            remaining_unmatched -= 1;
+                        }
+                    }
+                }
+                line_buf.clear();
+                line_overflowed = false;
+                line_idx += 1;
+            } else {
+                if !line_overflowed {
+                    let room = max_line_bytes.saturating_sub(line_buf.len());
+                    if rest.len() > room {
+                        line_buf.extend_from_slice(&rest[..room]);
+                        line_overflowed = true;
+                    } else {
+                        line_buf.extend_from_slice(rest);
+                    }
+                }
+                consumed += rest.len();
+            }
+        }
+
+        reader.consume(consumed);
+        total_read += consumed;
+    }
+
+    Ok(first_match)
+}
+
+fn doctor_confirms_draft(
+    bin: &str,
+    spec: &Path,
+    overlay: &str,
+    service: &str,
+    log: &Path,
+    expected: &[String],
+) -> Result<bool> {
+    let mut draft = tempfile::NamedTempFile::new()?;
+    draft.write_all(overlay.as_bytes())?;
+    draft.flush()?;
+    let argv = vec![
+        "doctor".into(),
+        "phases".into(),
+        "-f".into(),
+        spec.canonicalize()?.display().to_string(),
+        "-f".into(),
+        draft.path().display().to_string(),
+        "--service".into(),
+        service.to_string(),
+        "--log-file".into(),
+        log.canonicalize()?.display().to_string(),
+        "--format".into(),
+        "json".into(),
+    ];
+    verify_compiled_argv(&argv)?;
+    let Ok(result) = Command::new(bin).args(argv).output() else {
+        return Ok(false);
+    };
+    let Ok(report) = serde_json::from_slice::<serde_json::Value>(&result.stdout) else {
+        return Ok(false);
+    };
+    let Some(transitions) = report["transitions"].as_array() else {
+        return Ok(false);
+    };
+    let entered = transitions
+        .iter()
+        .filter(|t| t["event"] == "entered" && t["trigger_type"] == "log")
+        .map(|t| t["phase"].as_str().unwrap_or_default());
+    Ok(result.status.success()
+        && report["schema_version"] == 1
+        && report["ok"] == true
+        && report["service"] == service
+        && report["declared_log_phases"] == serde_json::json!(expected)
+        && report["unmatched_phases"] == serde_json::json!([])
+        && entered.eq(expected.iter().map(String::as_str)))
+}
+
+/// Check the proposed ordered log triggers and, when requested, ask
+/// `hpc-compose doctor phases` to validate the exact serialized draft over
+/// the supplied base spec. No project files are overwritten.
 pub fn verify_phases_draft(
     drafts: &[PhaseTriggerDraft],
     service: &str,
@@ -375,83 +556,86 @@ pub fn verify_phases_draft(
         bail!("phase draft list cannot be empty");
     }
     validate_ident("service", service)?;
-    let log_text = fs::read_to_string(log_path)
-        .with_context(|| format!("failed to read log {}", log_path.display()))?;
+    let mut names = BTreeSet::new();
+    for d in drafts {
+        if d.name.is_empty()
+            || d.name.len() > 64
+            || d.name == "unattributed"
+            || d.name.starts_with('-')
+            || !d
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            bail!(
+                "invalid phase name. Use at most 64 letters, digits, underscores or hyphens and avoid reserved names"
+            );
+        }
+        if !names.insert(&d.name) {
+            bail!("duplicate phase name '{}'", d.name);
+        }
+        validate_portable_phase_ere(&d.pattern, &format!("phase '{}' pattern", d.name))?;
+    }
+    let canonical_yaml = phase_overlay(drafts, service)?;
+    let regexes = drafts
+        .iter()
+        .map(|d| {
+            regex::bytes::RegexBuilder::new(&d.pattern)
+                .unicode(false)
+                .size_limit(REGEX_SIZE_LIMIT_BYTES)
+                .build()
+                .with_context(|| format!("invalid phase regex for '{}'", d.name))
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let file = File::open(log_path)
+        .with_context(|| format!("failed to open log {}", log_path.display()))?;
+    if !file.metadata()?.is_file() {
+        bail!("log path '{}' is not a regular file", log_path.display());
+    }
+    let first_matches = scan_phase_draft_log(
+        BufReader::new(file),
+        &regexes,
+        MAX_EXTRACT_SCAN_BYTES,
+        MAX_PHASE_DRAFT_LINE_BYTES,
+    )?;
 
     let mut matched = Vec::new();
     let mut last_line_seen = 0usize;
     let mut ordered = true;
-    for d in drafts {
-        validate_ident("phase name", &d.name)?;
-        validate_portable_phase_ere(&d.pattern, &format!("phase '{}' pattern", d.name))?;
-        let re = RegexBuilder::new(&d.pattern)
-            .size_limit(REGEX_SIZE_LIMIT_BYTES)
-            .build()
-            .with_context(|| format!("invalid phase regex '{}' for '{}'", d.pattern, d.name))?;
-        if let Some((idx, _)) = log_text
-            .lines()
-            .enumerate()
-            .find(|(_, line)| !line.starts_with("[hpc-compose] ") && re.is_match(line))
-        {
-            let line_no = idx + 1;
-            if line_no < last_line_seen {
+    for (d, first_idx) in drafts.iter().zip(first_matches) {
+        if let Some(idx) = first_idx {
+            if idx < last_line_seen {
                 ordered = false;
             }
-            last_line_seen = line_no;
+            last_line_seen = idx;
             matched.push(d.name.clone());
         }
     }
 
     let doctor_ok = match (hpc_compose_bin, compose_spec) {
-        (None, None) => true,
-        (Some(bin), Some(spec)) => {
-            let argv = vec![
-                "doctor".to_string(),
-                "phases".to_string(),
-                "-f".to_string(),
-                spec.display().to_string(),
-                "--service".to_string(),
-                service.to_string(),
-                "--log-file".to_string(),
-                log_path.display().to_string(),
-                "--format".to_string(),
-                "json".to_string(),
-            ];
-            verify_compiled_argv(&argv)?;
-            let mut ok = false;
-            if let Ok(o) = Command::new(bin).args(&argv).output()
-                && o.status.success()
-                && let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&o.stdout)
-                && parsed.get("ok").and_then(serde_json::Value::as_bool) == Some(true)
-            {
-                ok = true;
-            }
-            ok
-        }
+        (None, None) => None,
+        (Some(bin), Some(spec)) => Some(doctor_confirms_draft(
+            bin,
+            spec,
+            &canonical_yaml,
+            service,
+            log_path,
+            &matched,
+        )?),
         _ => bail!("doctor phases verification requires both hpc_compose_bin and compose_spec"),
     };
-
-    // Re-serialize canonically via serde_norway so no raw model comments can survive.
-    let yaml_value = serde_json::json!({
-        "x-slurm": {
-            "phases": drafts.iter().map(|d| serde_json::json!({
-                "name": d.name,
-                "enter": {
-                    "type": "log",
-                    "service": service,
-                    "pattern": d.pattern,
-                }
-            })).collect::<Vec<_>>()
-        }
-    });
-    let canonical_yaml = serde_norway::to_string(&yaml_value)?;
-    let verified = matched.len() == drafts.len() && ordered && doctor_ok;
+    let verified = matched.len() == drafts.len() && ordered && doctor_ok != Some(false);
+    let doctor_status = match doctor_ok {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "not_run",
+    };
     let summary = format!(
-        "matched {}/{} phases (ordered={}, doctor_phases_ok={})",
+        "matched {}/{} phases (ordered={}, doctor_phases_ok={doctor_status})",
         matched.len(),
         drafts.len(),
         ordered,
-        doctor_ok
     );
     Ok(PhaseDraftVerification {
         verified,
@@ -461,7 +645,6 @@ pub fn verify_phases_draft(
     })
 }
 
-/// Saves or loads a verified draft in `cache_dir` keyed by `(image_digest, command_sha256)`.
 pub fn save_cached_draft(cache_dir: &Path, key: &DraftCacheKey, yaml: &str) -> Result<()> {
     fs::create_dir_all(cache_dir)?;
     let path = cache_dir.join(format!("{}.yaml", key.file_stem()));
@@ -588,6 +771,7 @@ mod tests {
         for ok in [
             "^Loading weights",
             "^epoch[[:space:]]+[0-9]+$",
+            "[[:alnum:]][[:digit:]][[:xdigit:]]",
             r"step \([0-9]+\) done",
             "[^ ]+ ready",
         ] {
@@ -612,12 +796,112 @@ mod tests {
             r"[\]]",
             r"load.*?done",
             "line1\nline2",
+            "[[:word:]]+",
+            "[[:ascii:]]+",
+            "[[:digit",
+            "[[a-z]]",
+            "[a[.ch.]b]",
+            "[a[=e=]b]",
+            "[a-z&&[^bc]]",
+            "[a-z--[bc]]",
+            "[a-z~~[bc]]",
         ] {
             assert!(
                 validate_portable_phase_ere(bad, "pattern").is_err(),
                 "expected non-portable pattern {bad:?} to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn phase_overlay_escapes_dollar_signs_for_compose_interpolation() {
+        let drafts = vec![
+            PhaseTriggerDraft {
+                name: "var".into(),
+                pattern: "^step $VAR done$".into(),
+            },
+            PhaseTriggerDraft {
+                name: "braced".into(),
+                pattern: "^config ${VAR} loaded".into(),
+            },
+            PhaseTriggerDraft {
+                name: "doubled".into(),
+                pattern: "cost $$5".into(),
+            },
+        ];
+        let yaml = phase_overlay(&drafts, "trainer").unwrap();
+        let parsed: serde_norway::Value = serde_norway::from_str(&yaml).unwrap();
+        let phases = match &parsed["x-slurm"]["phases"] {
+            serde_norway::Value::Tagged(tagged) => tagged.value.as_sequence().unwrap(),
+            other => panic!("expected !override tagged sequence, got {other:?}"),
+        };
+        assert_eq!(phases[0]["enter"]["pattern"], "^step $$VAR done$$");
+        assert_eq!(phases[1]["enter"]["pattern"], "^config $${VAR} loaded");
+        assert_eq!(phases[2]["enter"]["pattern"], "cost $$$$5");
+    }
+
+    #[test]
+    fn phase_draft_log_scanner_streams_with_line_and_total_byte_caps() {
+        let regexes = vec![
+            regex::bytes::RegexBuilder::new("^start")
+                .unicode(false)
+                .build()
+                .unwrap(),
+            regex::bytes::RegexBuilder::new("^after_long")
+                .unicode(false)
+                .build()
+                .unwrap(),
+            regex::bytes::RegexBuilder::new("^beyond_cap")
+                .unicode(false)
+                .build()
+                .unwrap(),
+        ];
+
+        // Line 0 matches `start`, line 1 is a huge line exceeding `max_line_bytes`,
+        // line 2 matches `after_long`, and line 3 sits past `max_total_bytes`.
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"[hpc-compose] start\n");
+        payload.extend_from_slice(b"start\r\n");
+        payload.extend_from_slice(&[b'x'; 200]);
+        payload.push(b'\n');
+        payload.extend_from_slice(b"after_long\n");
+        let after_long_end = payload.len();
+        payload.extend_from_slice(&[b'y'; 200]);
+        payload.push(b'\n');
+        payload.extend_from_slice(b"beyond_cap\n");
+
+        let hits =
+            scan_phase_draft_log(Cursor::new(&payload), &regexes, after_long_end, 32).unwrap();
+        assert_eq!(hits[0], Some(1));
+        assert!(hits[1].is_some() && hits[1] > hits[0]);
+        assert_eq!(
+            hits[2], None,
+            "bytes past max_total_bytes must not be scanned"
+        );
+    }
+
+    #[test]
+    fn proposed_phases_reject_duplicates_invalid_names_and_unfinished_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("train.log");
+        fs::write(&log, "first\nlast").unwrap();
+        let draft = |name: &str, pattern: &str| PhaseTriggerDraft {
+            name: name.into(),
+            pattern: pattern.into(),
+        };
+        for name in ["unattributed", "invalid.name", "-invalid", &"a".repeat(65)] {
+            assert!(
+                verify_phases_draft(&[draft(name, "first")], "trainer", &log, None, None).is_err()
+            );
+        }
+        let dup = [draft("load", "first"), draft("load", "last")];
+        let error = verify_phases_draft(&dup, "trainer", &log, None, None).unwrap_err();
+        assert!(error.to_string().contains("duplicate phase"));
+        assert!(
+            !verify_phases_draft(&[draft("end", "last")], "trainer", &log, None, None)
+                .unwrap()
+                .verified
+        );
     }
 
     #[cfg(unix)]
@@ -667,13 +951,32 @@ mod tests {
         .unwrap();
         assert!(!res_false.verified);
 
-        // Fake doctor script asserting `--service trainer` and returning ok=true passes.
+        // A successful response for unrelated phases does not verify this draft.
         let good = tmp.path().join("fake-doctor-ok.sh");
-        fs::write(
-            &good,
-            "#!/bin/sh\ncase \"$*\" in\n  *\"--service trainer\"*) echo '{\"ok\":true}'; exit 0 ;;\n  *) echo '{\"ok\":false}'; exit 1 ;;\nesac\n",
-        )
-        .unwrap();
+        fs::write(&good, "#!/bin/sh\necho '{\"ok\":true}'\n").unwrap();
+        fs::set_permissions(&good, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            !verify_phases_draft(
+                &drafts,
+                "trainer",
+                &log_path,
+                Some(good.to_str().unwrap()),
+                Some(&spec_path)
+            )
+            .unwrap()
+            .verified
+        );
+
+        // Doctor must receive the generated file as a second -f. Check its
+        // contents independently of the local match result.
+        fs::write(&good, r#"#!/bin/sh
+set -eu
+[ "$3" = "-f" ] && [ "$5" = "-f" ] && [ "$4" != "$6" ]
+grep -Fq 'phases: !override' "$6"
+grep -Fq 'name: load' "$6"
+grep -Fq '^Eval done' "$6"
+echo '{"schema_version":1,"ok":true,"service":"trainer","declared_log_phases":["load","eval"],"unmatched_phases":[],"transitions":[{"event":"entered","trigger_type":"log","phase":"load"},{"event":"entered","trigger_type":"log","phase":"eval"}]}'
+"#).unwrap();
         fs::set_permissions(&good, fs::Permissions::from_mode(0o755)).unwrap();
         let res_ok = verify_phases_draft(
             &drafts,

@@ -119,10 +119,15 @@ fn write_sweep(proj: &Path, runs: &[SweepRun]) -> PathBuf {
             });
             coverage.push_str(&format!("{tick}\n"));
         }
-        let config = format!(
-            "name: sweep\nservices:\n  app:\n    image: busybox\n    environment:\n      TP_SIZE: \"{}\"\n",
-            run.tp_size
-        );
+        // An empty TP_SIZE is a run that does not set it at all.
+        let config = if run.tp_size.is_empty() {
+            "name: sweep\nservices:\n  app:\n    image: busybox\n".to_string()
+        } else {
+            format!(
+                "name: sweep\nservices:\n  app:\n    image: busybox\n    environment:\n      TP_SIZE: \"{}\"\n",
+                run.tp_size
+            )
+        };
         write_tracked_job_files(
             proj,
             &compose,
@@ -196,6 +201,104 @@ fn model_of(page: &str) -> Value {
     let payload: Value = serde_json::from_str(tag_body(page, "hpc-report-data")).expect("payload");
     assert_eq!(payload["mode"], "comparison");
     payload["model"].clone()
+}
+
+#[test]
+fn comparison_counts_runs_from_unrounded_node_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runs = [
+        SweepRun::new("60101", "1", 5000, 270, 50, 200),
+        SweepRun::new("60102", "1", 5000, 250, 50, 200),
+        SweepRun::new("60103", "2", 5000, 10, 50, 200),
+    ];
+    write_sweep(tmp.path(), &runs);
+    let model = model_of(&render_comparison(tmp.path(), &runs, "uptime"));
+    let coverage = model["diff_matrix_output"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["section"] == "evidence" && row["path"] == "coverage_ratio")
+        .expect("numeric evidence in the comparison matrix");
+    assert_eq!(coverage["values"], json!(["0.946", "0.95", "0.998"]));
+    for (index, ratio, counted) in [(0, 0.946, false), (1, 0.95, true), (2, 0.998, true)] {
+        let run = &model["run_inclusions"][index];
+        assert_eq!(run["coverage_ratio"], ratio);
+        assert_eq!(run["evidence"]["telemetry_uptime_ratio"], ratio);
+        assert_eq!(run["included_by_default"], counted);
+        assert_eq!(run["gpu_energy_evidence"], "lower_bound");
+        assert_eq!(
+            model["runs"][index]["sampling"]["telemetry_uptime_pct"],
+            ratio * 100.0
+        );
+    }
+    assert_eq!(
+        model["run_inclusions"][0]["exclusion_reasons"],
+        json!(["telemetry uptime 94.6 % is below the 95 % needed"])
+    );
+}
+
+#[test]
+fn browser_overlay_respects_sample_spans_and_gaps_on_long_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runs = [
+        SweepRun::new("60111", "1", 60, 0, 80, 200),
+        SweepRun::new("60112", "2", 60, 0, 80, 200),
+    ];
+    write_sweep(tmp.path(), &runs);
+    let page = render_comparison(tmp.path(), &runs, "long-overlay");
+    // Exercise the page's actual re-alignment code with known raw and reduced
+    // intervals. Check independently calculated values, not just Rust parity.
+    let script = r#"
+        function measure(count, stride, gap) {
+            const ticks = [];
+            const segment = (from, to) => {
+                for (let i = from; i < to; i += stride) {
+                    const n = Math.min(stride, to - i);
+                    const ts_unix = (i + Math.floor(n / 2)) * 5;
+                    const bucket = stride === 1 ? null : { start_unix: i * 5, end_unix: (i + n - 1) * 5 };
+                    ticks.push({ts_unix, bucket, gpu_util_mean_pct: 80, gpu_power_total_w: 200, vram_used_mib: 4096});
+                }
+            };
+            if (gap) {
+                segment(0, 30001);
+                ticks.push({ts_unix: 150010, cpu_util_mean_pct: gap === "gpu" ? 45 : null});
+                segment(30004, count);
+            } else {
+                segment(0, count);
+            }
+            const run = {job_id: "one", t0_unix: 0, t_end_unix: (count - 1) * 5, ticks, interval_seconds: 5};
+            if (gap === "gpu") {
+                run.coverage_windows = [{collector: "gpu", start_unix: 150010, end_unix: 150020, observed_fraction: 0}];
+            }
+            const overlay = globalThis.__hpcAlignOverlay({runs: [run], overlay: {sampler_interval_seconds: 5}}, "job_start", [true]);
+            const grid = overlay.grid_rel_s;
+            const trace = overlay.runs[0];
+            const missing = grid.filter((t, i) => trace.gpu_util_pct[i] !== 80
+                || trace.gpu_power_w[i] !== 200 || trace.vram_used_gib[i] !== 4);
+            return [overlay.resample_interval_seconds, grid.length, grid[grid.length - 1], missing];
+        }
+        console.log(JSON.stringify([measure(50000, 1, false), measure(50001, 12, false),
+            measure(60000, 15, false), measure(60000, 14, true), measure(60000, 14, "gpu")]));
+    "#;
+    let Some(js) = run_in_node(
+        "report_comparison::browser_overlay_respects_sample_spans_and_gaps_on_long_runs",
+        tmp.path(),
+        "long-overlay",
+        tag_body(&page, "hpc-report-app"),
+        script,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        js,
+        json!([
+            [63, 3970, 249995, []],
+            [63, 3970, 250000, []],
+            [75, 4001, 299995, []],
+            [75, 4002, 299995, [150010]],
+            [75, 4002, 299995, [150010]],
+        ])
+    );
 }
 
 /// Whether two JSON values state the same thing: numbers compared as `f64`
@@ -319,6 +422,23 @@ fn parity_shapes() -> Vec<ParityShape> {
             default_verdict: "confounded",
             left_out: "63007",
             reduced_verdict: "range_only",
+        },
+        // The TP_SIZE=1 runs on the older driver, and one TP_SIZE=2 run with
+        // a long unobserved tail: two fields confound, and the sentence names
+        // the hardware before the measurement.
+        ParityShape {
+            name: "driver_and_tail_confound_together",
+            runs: vec![
+                SweepRun::new("64101", "1", 603, 3, 41, 200).with_driver(OLD_DRIVER),
+                SweepRun::new("64102", "2", 452, 2, 65, 262),
+                SweepRun::new("64103", "1", 611, 1, 42, 206).with_driver(OLD_DRIVER),
+                SweepRun::new("64104", "2", 455, 15, 64, 266),
+                SweepRun::new("64105", "1", 597, 2, 40, 199).with_driver(OLD_DRIVER),
+                SweepRun::new("64106", "2", 458, 3, 66, 257),
+            ],
+            default_verdict: "confounded",
+            left_out: "64104",
+            reduced_verdict: "confounded",
         },
     ]
 }
@@ -516,6 +636,190 @@ fn parity_shapes_reach_the_verdicts_they_stand_for() {
         headline.contains(", but the unobserved tail also differs between the two groups, "),
         "{headline}"
     );
+
+    let both = &shapes[3];
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    write_sweep(tmp.path(), &both.runs);
+    let model = model_of(&render_comparison(tmp.path(), &both.runs, "both"));
+    let headline = model["verdict"]["headline"].as_str().unwrap();
+    assert!(
+        headline.contains(
+            ", but the GPU driver and the unobserved tail also differ between the two groups, "
+        ),
+        "{headline}"
+    );
+    assert_eq!(model["verdict"]["reasons"].as_array().unwrap().len(), 2);
+}
+
+/// The reference of every contrast is the lowest TP_SIZE with a counted run,
+/// whatever the order of the jobs and however many runs each level has, so
+/// leaving out a run of the reference level does not turn the comparison
+/// around. Each run's trace ends where the run ended, and a level mean spans
+/// only the time every counted run of the level has a sample. The page and
+/// `hpc-compose diff` agree on all of it.
+#[test]
+fn reference_level_stays_the_lowest_and_traces_end_with_their_runs_on_page_and_in_rust() {
+    let test_name = "report_comparison::reference_level_stays_the_lowest_and_traces_end_with_their_runs_on_page_and_in_rust";
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let proj = tmp.path();
+    let runs = [
+        SweepRun::new("65001", "2", 450, 0, 65, 262),
+        SweepRun::new("65002", "2", 460, 0, 66, 258),
+        SweepRun::new("65003", "2", 455, 0, 64, 266),
+        SweepRun::new("65004", "1", 600, 0, 41, 200),
+        SweepRun::new("65005", "1", 610, 0, 42, 204),
+        SweepRun::new("65006", "1", 550, 0, 40, 198),
+    ];
+    write_sweep(proj, &runs);
+    let page = render_comparison(proj, &runs, "all");
+    let model = model_of(&page);
+    let remaining: Vec<SweepRun> = runs
+        .iter()
+        .copied()
+        .filter(|r| r.job_id != "65004")
+        .collect();
+    let reduced_model = model_of(&render_comparison(proj, &remaining, "reduced"));
+    for (what, m) in [("default", &model), ("65004 left out", &reduced_model)] {
+        for contrast in m["contrasts"].as_array().unwrap() {
+            assert_eq!(
+                (&contrast["baseline_level"], &contrast["treatment_level"]),
+                (&json!("1"), &json!("2")),
+                "{what}: {contrast}"
+            );
+        }
+        let headline = m["verdict"]["headline"].as_str().unwrap();
+        assert!(
+            headline.contains("TP_SIZE=2") && !headline.contains("TP_SIZE=1 lowers"),
+            "{what}: {headline}"
+        );
+    }
+
+    // Traces end with their runs; a level mean ends with its shortest run.
+    let overlay = &model["overlay"];
+    let grid: Vec<f64> = overlay["grid_rel_s"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_f64().unwrap())
+        .collect();
+    let last_sample = |series: &Value| -> f64 {
+        let values = series.as_array().unwrap();
+        let at = values.iter().rposition(|v| !v.is_null()).expect("a sample");
+        grid[at]
+    };
+    for (trace, run) in overlay["runs"].as_array().unwrap().iter().zip(&runs) {
+        let end = last_sample(&trace["gpu_util_pct"]);
+        assert!(
+            end <= run.wall_s as f64 && end + 10.0 > run.wall_s as f64,
+            "{} ends at {end} s of {} s",
+            run.job_id,
+            run.wall_s
+        );
+    }
+    for (level, shortest) in [("1", 550.0), ("2", 450.0)] {
+        let mean = overlay["group_means"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["factor_level"] == level)
+            .expect("level mean");
+        let end = last_sample(&mean["gpu_util_pct"]);
+        assert!(
+            end <= shortest && end + 10.0 > shortest,
+            "TP_SIZE={level} mean ends at {end} s"
+        );
+    }
+
+    let script = format!(
+        "const model = {model};\n\
+         const counted = model.run_inclusions.map(r => r.included_by_default === true);\n\
+         const reduced = counted.slice();\n\
+         reduced[3] = false;\n\
+         const reducedOverlay = globalThis.__hpcAlignOverlay(model, model.overlay.anchor_label, reduced);\n\
+         console.log(JSON.stringify({{\n\
+           default_overlay: globalThis.__hpcAlignOverlay(model, model.overlay.anchor_label, counted),\n\
+           reduced_analysis: globalThis.__hpcAnalyzeComparison(model, reduced),\n\
+           reduced_grid: reducedOverlay.grid_rel_s,\n\
+           reduced_means: reducedOverlay.group_means\n\
+         }}));"
+    );
+    let Some(js) = run_in_node(
+        test_name,
+        proj,
+        "reference",
+        tag_body(&page, "hpc-report-app"),
+        &script,
+    ) else {
+        return;
+    };
+    assert_same("default overlay", &js["default_overlay"], overlay);
+    for part in ["verdict", "contrasts"] {
+        assert_same(
+            &format!("65004 left out: {part}"),
+            &js["reduced_analysis"][part],
+            &reduced_model[part],
+        );
+    }
+    assert_same(
+        "65004 left out: overlay grid",
+        &js["reduced_grid"],
+        &reduced_model["overlay"]["grid_rel_s"],
+    );
+    assert_same(
+        "65004 left out: level means",
+        &js["reduced_means"],
+        &reduced_model["overlay"]["group_means"],
+    );
+}
+
+/// A `--factor` that cannot split the runs is named with the reason, on the
+/// page as in `hpc-compose diff`, and never as "no factor selected".
+#[test]
+fn a_factor_one_run_does_not_set_is_named_with_the_reason_on_page_and_in_rust() {
+    let test_name = "report_comparison::a_factor_one_run_does_not_set_is_named_with_the_reason_on_page_and_in_rust";
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let proj = tmp.path();
+    let runs = [
+        SweepRun::new("66001", "1", 600, 0, 41, 200),
+        SweepRun::new("66002", "1", 605, 0, 42, 204),
+        SweepRun::new("66003", "", 610, 0, 40, 198),
+    ];
+    write_sweep(proj, &runs);
+    let page = render_comparison(proj, &runs, "missing");
+    let model = model_of(&page);
+    assert_eq!(model["verdict"]["id"], "no_factor");
+    assert_eq!(
+        model["verdict"]["headline"],
+        "The runs are described but not compared: --factor services.app.environment.TP_SIZE \
+         is not set in job 66003 and has one value in the other runs."
+    );
+    assert_eq!(
+        model["verdict"]["detail"],
+        "The one setting that differs is services.app.environment."
+    );
+    assert_eq!(
+        model["rejected_factor"],
+        json!({
+            "path": FACTOR,
+            "reason": "is not set in job 66003 and has one value in the other runs"
+        })
+    );
+
+    let script = format!(
+        "const model = {model};\n\
+         const counted = model.run_inclusions.map(r => r.included_by_default === true);\n\
+         console.log(JSON.stringify(globalThis.__hpcAnalyzeComparison(model, counted).verdict));"
+    );
+    let Some(js) = run_in_node(
+        test_name,
+        proj,
+        "missing",
+        tag_body(&page, "hpc-report-app"),
+        &script,
+    ) else {
+        return;
+    };
+    assert_same("verdict", &js, &model["verdict"]);
 }
 
 /// The per-run panels write a duration the way the page writes durations,
@@ -562,6 +866,45 @@ fn dot_panel_labels_write_durations_and_never_call_two_different_values_equal() 
             { "div": 60, "unit": "min" },
             { "div": 60, "unit": "GPU-min" },
             { "div": 3600, "unit": "GPU-h" }
+        ])
+    );
+}
+
+/// A run without the moment the telemetry is aligned at is named with the
+/// reason, never dropped without a word: a service that never reported
+/// ready, a run without any readiness, or a run without the phase.
+#[test]
+fn a_run_without_the_alignment_moment_is_named_with_the_reason() {
+    let test_name =
+        "report_comparison::a_run_without_the_alignment_moment_is_named_with_the_reason";
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let proj = tmp.path();
+    let runs = short_sweep();
+    write_sweep(proj, &runs);
+    let page = render_comparison(proj, &runs, "anchor");
+    let script = "const why = globalThis.__hpcAnchorMissingReason;\n\
+         const lane = (service, probe, ready) => ({ service, readiness_probe: probe, ready_rel_s: ready });\n\
+         const stuck = { service_lanes: [lane('inference', true, null), lane('inference', true, null), lane('proxy', true, 4), lane('bench', false, null)] };\n\
+         console.log(JSON.stringify([\n\
+           why(stuck, 'all_services_ready'),\n\
+           why({ service_lanes: [] }, 'all_services_ready'),\n\
+           why({ phase_bands: [] }, 'phase:active_run')\n\
+         ]));";
+    let Some(js) = run_in_node(
+        test_name,
+        proj,
+        "anchor",
+        tag_body(&page, "hpc-report-app"),
+        script,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        js,
+        json!([
+            "inference never reported ready",
+            "no service reported ready",
+            "no active_run phase"
         ])
     );
 }

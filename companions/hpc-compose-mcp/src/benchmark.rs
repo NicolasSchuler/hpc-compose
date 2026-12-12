@@ -165,6 +165,35 @@ fn diagnose_logs_only(service_logs: &[(String, String)]) -> FaultDiagnosis {
     }
 }
 
+/// Only a difference between two measured GPU models establishes a
+/// hardware confounder. An absent row can mean parity or missing evidence.
+fn changed_gpu_models(matrix: &JsonValue) -> Option<(usize, &[JsonValue])> {
+    let count = matrix.get("runs")?.as_array()?.len();
+    let (index, row) = matrix
+        .get("rows")?
+        .as_array()?
+        .iter()
+        .enumerate()
+        .find(|(_, row)| row["section"] == "host" && row["path"] == "host.gpu_model")?;
+    let values = row.get("values")?.as_array()?;
+    if values.len() != count
+        || values
+            .iter()
+            .any(|cell| !cell.is_string() && !cell.is_null())
+    {
+        return None;
+    }
+    let mut measured = values
+        .iter()
+        .filter_map(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let first = measured.next()?;
+    measured
+        .any(|model| model != first)
+        .then_some((index, values))
+}
+
 fn diagnose_telemetry_only(
     stats_json: Option<&JsonValue>,
     candidate: Option<&CandidateExplanation>,
@@ -180,11 +209,7 @@ fn diagnose_telemetry_only(
     let Some(stats) = stats_json else {
         return FaultDiagnosis::Inconclusive;
     };
-    if stats
-        .get("host_confounder")
-        .and_then(JsonValue::as_str)
-        .is_some_and(|s| !s.is_empty())
-    {
+    if changed_gpu_models(stats).is_some() {
         return FaultDiagnosis::HardwareConfounderGpuModel;
     }
 
@@ -246,6 +271,12 @@ fn diagnose_telemetry_phases_events(
 }
 
 pub fn run_offline_benchmark() -> Result<OfflineBenchmarkReport> {
+    run_benchmark_with_cli(None)
+}
+
+/// Run the same offline checks, optionally invoking the core phase doctor
+/// against the generated draft over a temporary local project.
+pub fn run_benchmark_with_cli(hpc_compose_bin: Option<&str>) -> Result<OfflineBenchmarkReport> {
     let mut scenarios = Vec::new();
     let mut ablation_fixtures = Vec::new();
     let mut forged_total = 0usize;
@@ -526,31 +557,40 @@ pub fn run_offline_benchmark() -> Result<OfflineBenchmarkReport> {
         });
     }
 
-    // 5. Multi-run HostFacts GPU-model confounder (A100 vs H100).
+    // Captured diff --jobs --by-phase responses. The cross-process check
+    // compares these with both the core binary and MCP compare results.
     {
-        let stats = json!({
-            "host_confounder": "NVIDIA A100-SXM4-80GB vs NVIDIA H100-SXM5-80GB",
-            "summary": {
-                "coverage_ratio": 1.0,
-                "allocation_evidence": "complete"
-            }
-        });
-        let mut results = BTreeMap::new();
-        results.insert("c2".into(), stats.clone());
+        let cases: JsonValue =
+            serde_json::from_str(include_str!("../tests/fixtures/comparison_gpu_models.json"))?;
+        let stats = cases["changed"].clone();
+        let citations = changed_gpu_models(&stats)
+            .map(|(row, models)| {
+                models
+                    .iter()
+                    .zip(["left", "right"])
+                    .enumerate()
+                    .map(|(col, (model, token))| EvidenceCitation {
+                        token: token.into(),
+                        call_id: "c2".into(),
+                        json_pointer: format!("/rows/{row}/values/{col}"),
+                        provenance: ProvenanceClass::Measured,
+                        resolved_value: model.clone(),
+                        formatted: model.as_str().unwrap_or_default().into(),
+                        marked_lower_bound: false,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let results = BTreeMap::from([("c2".to_string(), stats.clone())]);
         let ok = CandidateExplanation {
-            summary: "Comparison is confounded by hardware difference [ref:hw].".into(),
+            summary: "GPU models differ between [ref:left] and [ref:right].".into(),
             provenance: ProvenanceClass::Inferred,
-            citations: vec![EvidenceCitation {
-                token: "hw".into(),
-                call_id: "c2".into(),
-                json_pointer: "/host_confounder".into(),
-                provenance: ProvenanceClass::Measured,
-                resolved_value: json!("NVIDIA A100-SXM4-80GB vs NVIDIA H100-SXM5-80GB"),
-                formatted: "A100 vs H100".into(),
-                marked_lower_bound: false,
-            }],
+            citations,
         };
-        let passed = verify_numbers_by_reference(&ok, &results).valid;
+        let passed = verify_numbers_by_reference(&ok, &results).valid
+            && changed_gpu_models(&stats).is_some()
+            && changed_gpu_models(&cases["equal"]).is_none()
+            && changed_gpu_models(&cases["missing"]).is_none();
         ablation_fixtures.push(AblationScenarioFixture {
             id: "5_host_facts_confounder".into(),
             ground_truth: FaultDiagnosis::HardwareConfounderGpuModel,
@@ -567,7 +607,7 @@ pub fn run_offline_benchmark() -> Result<OfflineBenchmarkReport> {
         scenarios.push(BenchmarkScenarioReport {
             id: "5_host_facts_confounder".into(),
             passed,
-            detail: "binds HostFacts GPU-model confounder by JSON pointer".into(),
+            detail: "Cites both measured GPU models and leaves identical or missing models inconclusive.".into(),
         });
     }
 
@@ -622,6 +662,14 @@ pub fn run_offline_benchmark() -> Result<OfflineBenchmarkReport> {
         &log_path,
         "Loading weights...\nstep=1 loss=2.5\nstep=2 loss=1.9\nEvaluation complete\n",
     )?;
+    let spec_path = tmp.path().join("compose.yaml");
+    std::fs::write(
+        &spec_path,
+        concat!(
+            "services:\n  app:\n    image: alpine:3.20\n",
+            "x-slurm:\n  phases:\n    - name: previous\n      enter: {type: log, service: app, pattern: never-matched}\n"
+        ),
+    )?;
     let p_ver = verify_phases_draft(
         &[
             PhaseTriggerDraft {
@@ -635,8 +683,8 @@ pub fn run_offline_benchmark() -> Result<OfflineBenchmarkReport> {
         ],
         "app",
         &log_path,
-        None,
-        None,
+        hpc_compose_bin,
+        hpc_compose_bin.map(|_| spec_path.as_path()),
     )?;
     let e_ver = verify_extract_draft(
         &ExtractRuleSpec {
@@ -656,7 +704,7 @@ pub fn run_offline_benchmark() -> Result<OfflineBenchmarkReport> {
     scenarios.push(BenchmarkScenarioReport {
         id: "7_draft_self_verify_and_cache".into(),
         passed: p_ver.verified && e_ver.matched_count == 2 && cache_hit,
-        detail: "phases + extract rules self-verified locally and cached for 0-token rep 2".into(),
+        detail: format!("{} · extraction and cache checked offline", p_ver.summary),
     });
 
     // Compute ablation accuracies dynamically from the 3 deterministic condition evaluators.
@@ -710,6 +758,37 @@ mod tests {
         );
         assert!(rep.telemetry_phases_events_accuracy > rep.telemetry_only_diagnosis_accuracy);
         assert!(rep.telemetry_only_diagnosis_accuracy > rep.logs_only_diagnosis_accuracy);
+    }
+
+    #[test]
+    fn comparison_needs_distinct_nonempty_model_cells_in_the_actual_host_row() {
+        let cases: JsonValue =
+            serde_json::from_str(include_str!("../tests/fixtures/comparison_gpu_models.json"))
+                .unwrap();
+        let diagnose =
+            |matrix: &JsonValue| diagnose_telemetry_only(Some(matrix), None, &BTreeMap::new());
+        assert_eq!(
+            diagnose(&cases["changed"]),
+            FaultDiagnosis::HardwareConfounderGpuModel
+        );
+        for case in ["equal", "missing"] {
+            assert_eq!(diagnose(&cases[case]), FaultDiagnosis::Inconclusive);
+        }
+        let mut malformed = cases["changed"].clone();
+        for cells in [
+            json!(["A", "A"]),
+            json!(["A", null]),
+            json!(["A", ""]),
+            json!(["A", 4]),
+            json!(["A", "B", "C"]),
+        ] {
+            malformed["rows"][0]["values"] = cells;
+            assert_eq!(diagnose(&malformed), FaultDiagnosis::Inconclusive);
+        }
+        assert_eq!(
+            diagnose(&json!({"host_confounder":"A vs B"})),
+            FaultDiagnosis::Inconclusive
+        );
     }
 
     #[test]

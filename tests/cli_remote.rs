@@ -6,6 +6,7 @@
 //! that follow-ups forward the right delegated command line, and that a failing
 //! ssh surfaces an actionable error instead of a silent success.
 
+use hpc_compose::job::diagnosis::remote_comparison_yaml;
 use std::fs;
 
 use crate::support::*;
@@ -255,7 +256,7 @@ fn remote_followup_forwards_status_command() {
     // The delegated command line cd's into the stage dir and forwards `status`
     // with the stage-relative compose path and the verbatim --job-id.
     assert!(
-        ssh_recorded.contains("cd '.hpc-compose-remote/"),
+        ssh_recorded.contains("cd -- '.hpc-compose-remote/"),
         "follow-up should cd into the staged checkout; log:\n{ssh_recorded}"
     );
     assert!(
@@ -748,7 +749,7 @@ fn remote_diff_against_spec_compares_laptop_edits_without_rsync() {
             "batch_log": "/remote/stage/slurm-555.out",
             "batch_log_managed": false,
             "service_logs": {},
-            "config_snapshot_yaml": "name: compose\nx-slurm:\n  cache_dir: /shared/cache\n  time: 00:10:00\nservices:\n  app:\n    image: alpine:3.20\n    command:\n    - echo\n    - ok\n"
+            "comparison_yaml": remote_comparison_yaml("name: compose\nx-slurm:\n  cache_dir: /shared/cache\n  time: 00:10:00\nservices:\n  app:\n    image: alpine:3.20\n    command:\n    - echo\n    - ok\n").unwrap()
         }
     });
     write_ssh_rule(
@@ -797,6 +798,12 @@ fn remote_diff_against_spec_compares_laptop_edits_without_rsync() {
         "diff --remote --against-spec must NEVER rsync or clobber the remote stage"
     );
 
+    assert!(
+        fs::read_to_string(&ssh_log)
+            .unwrap()
+            .contains("'--for-spec-diff'")
+    );
+
     // Explicit failure when the remote record has no config snapshot.
     let no_snap_payload = serde_json::json!({
         "schema_version": 1,
@@ -813,7 +820,7 @@ fn remote_diff_against_spec_compares_laptop_edits_without_rsync() {
             "batch_log": "/remote/stage/slurm-556.out",
             "batch_log_managed": false,
             "service_logs": {},
-            "config_snapshot_yaml": null
+            "comparison_yaml": null
         }
     });
     write_ssh_rule(
@@ -903,7 +910,7 @@ fn remote_diff_against_spec_normalizes_implicit_cache_dir_and_catches_explicit_r
             "batch_log": "/remote/stage/slurm-558.out",
             "batch_log_managed": false,
             "service_logs": {},
-            "config_snapshot_yaml": remote_default_snapshot
+            "comparison_yaml": remote_comparison_yaml(&remote_default_snapshot).unwrap()
         }
     });
     write_ssh_rule(
@@ -966,7 +973,7 @@ fn remote_diff_against_spec_normalizes_implicit_cache_dir_and_catches_explicit_r
             "batch_log": "/remote/stage/slurm-559.out",
             "batch_log_managed": false,
             "service_logs": {},
-            "config_snapshot_yaml": remote_explicit_snapshot
+            "comparison_yaml": remote_comparison_yaml(&remote_explicit_snapshot).unwrap()
         }
     });
     write_ssh_rule(
@@ -1357,7 +1364,9 @@ esac
         "interactive shell --remote must allocate -t over ControlMaster: {exec_line}"
     );
     assert!(
-        exec_line.contains("'--service' 'app' '--' 'echo' 'hi'"),
+        exec_line.contains("'--service' 'app'")
+            && exec_line.contains("'--settings-file' '.hpc-compose/settings.toml'")
+            && exec_line.contains("'--' 'echo' 'hi'"),
         "trailing command must be forwarded verbatim: {exec_line}"
     );
 

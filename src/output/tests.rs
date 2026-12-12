@@ -4,12 +4,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::cache::observation::artifact_presence;
 use crate::commands::{run_command, run_command_with_file};
+use crate::spec::RuntimeBackend;
 use crate::tracked_paths::log_file_name_for_service;
 use hpc_compose::cache::{CacheEntryKind, CacheEntryManifest};
 use hpc_compose::cli::{
-    CacheCommands, Commands, HoldOnExit, OutputFormat, RemoteInstallMode, RuntimeLaunchArgs,
-    StatsOutputFormat, WatchMode,
+    AuthoringCommand, CacheCommands, Commands, HoldOnExit, LifecycleCommand, OutputFormat,
+    RemoteInstallMode, RuntimeLaunchArgs, StatsOutputFormat, SubmissionCommand, WatchMode,
 };
 use hpc_compose::job::{
     ArtifactExportReport, ArtifactManifest, BatchLogStatus, CleanupJobReport, CleanupReport,
@@ -433,8 +435,14 @@ fn run_diagnosis_names_who_cancelled_the_job_from_the_attributed_state() {
         failed: true,
         detail: Some("CANCELLED by 0".into()),
     };
-    let diagnosis =
-        diagnose_tracked_run(status.attributed_state(), &[], None).expect("cancel diagnosis");
+    let diagnosis = diagnose_tracked_run(
+        status.attributed_state(),
+        None,
+        None,
+        "777",
+        DiagnosisContext::Live(""),
+    )
+    .expect("cancel diagnosis");
     assert!(
         diagnosis.likely_cause.contains("cancelled by uid 0"),
         "{}",
@@ -446,7 +454,7 @@ fn run_diagnosis_names_who_cancelled_the_job_from_the_attributed_state() {
         &mut out,
         &StyleContext::plain(),
         status.attributed_state(),
-        &[],
+        None,
         None,
         "777",
         DiagnosisContext::Live(" -f compose.yaml"),
@@ -559,6 +567,18 @@ fn failed_service_hint_skips_services_stopped_on_purpose() {
     );
 }
 
+fn commit_prepared_image(service: &RuntimeService) {
+    let prepare = service.prepare.as_ref().expect("prepare");
+    crate::cache::upsert_prepared_manifest(
+        &service.runtime_image,
+        &service.name,
+        &service.source,
+        &crate::runtime_plan::prepared_image_cache_key(service, prepare, RuntimeBackend::Pyxis),
+        prepare,
+    )
+    .expect("prepared manifest");
+}
+
 #[test]
 fn runtime_cache_state_covers_prepare_and_local_paths() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
@@ -581,7 +601,7 @@ fn runtime_cache_state_covers_prepare_and_local_paths() {
         }),
     );
     assert_eq!(
-        reuse_expectation(&with_forced_prepare).label(),
+        reuse_expectation(&with_forced_prepare, RuntimeBackend::Pyxis).label(),
         "rebuild on prepare"
     );
 
@@ -597,7 +617,7 @@ fn runtime_cache_state_covers_prepare_and_local_paths() {
         }),
     );
     assert_eq!(
-        reuse_expectation(&forced_with_missing_artifact).label(),
+        reuse_expectation(&forced_with_missing_artifact, RuntimeBackend::Pyxis).label(),
         "rebuild on prepare"
     );
 
@@ -612,7 +632,11 @@ fn runtime_cache_state_covers_prepare_and_local_paths() {
             force_rebuild: false,
         }),
     );
-    assert_eq!(reuse_expectation(&with_cached_prepare).label(), "cache hit");
+    commit_prepared_image(&with_cached_prepare);
+    assert_eq!(
+        reuse_expectation(&with_cached_prepare, RuntimeBackend::Pyxis).label(),
+        "cache hit"
+    );
 
     let missing_prepare = runtime_service(
         ImageSource::Remote("docker://redis:7".into()),
@@ -625,7 +649,10 @@ fn runtime_cache_state_covers_prepare_and_local_paths() {
             force_rebuild: false,
         }),
     );
-    assert_eq!(reuse_expectation(&missing_prepare).label(), "cache miss");
+    assert_eq!(
+        reuse_expectation(&missing_prepare, RuntimeBackend::Pyxis).label(),
+        "cache miss"
+    );
 
     let prepared_local_with_missing_source = runtime_service(
         ImageSource::LocalSif(tmpdir.path().join("missing-source.sif")),
@@ -639,8 +666,8 @@ fn runtime_cache_state_covers_prepare_and_local_paths() {
         }),
     );
     assert_eq!(
-        reuse_expectation(&prepared_local_with_missing_source).label(),
-        "cache hit"
+        reuse_expectation(&prepared_local_with_missing_source, RuntimeBackend::Pyxis).label(),
+        "cache miss"
     );
 
     let local_present = runtime_service(
@@ -649,7 +676,7 @@ fn runtime_cache_state_covers_prepare_and_local_paths() {
         None,
     );
     assert_eq!(
-        reuse_expectation(&local_present).label(),
+        reuse_expectation(&local_present, RuntimeBackend::Pyxis).label(),
         "local image present"
     );
 
@@ -659,7 +686,7 @@ fn runtime_cache_state_covers_prepare_and_local_paths() {
         None,
     );
     assert_eq!(
-        reuse_expectation(&local_missing).label(),
+        reuse_expectation(&local_missing, RuntimeBackend::Pyxis).label(),
         "local image missing"
     );
 
@@ -669,7 +696,7 @@ fn runtime_cache_state_covers_prepare_and_local_paths() {
         None,
     );
     assert_eq!(
-        reuse_expectation(&local_sif_present).label(),
+        reuse_expectation(&local_sif_present, RuntimeBackend::Pyxis).label(),
         "local image present"
     );
 
@@ -679,7 +706,7 @@ fn runtime_cache_state_covers_prepare_and_local_paths() {
         None,
     );
     assert_eq!(
-        reuse_expectation(&local_sif_missing).label(),
+        reuse_expectation(&local_sif_missing, RuntimeBackend::Pyxis).label(),
         "local image missing"
     );
 
@@ -688,17 +715,37 @@ fn runtime_cache_state_covers_prepare_and_local_paths() {
         remote_sqsh.clone(),
         None,
     );
-    assert_eq!(reuse_expectation(&remote_present).label(), "cache hit");
+    assert_eq!(
+        reuse_expectation(&remote_present, RuntimeBackend::Pyxis).label(),
+        "cache miss"
+    );
+    crate::cache::upsert_base_manifest(
+        &remote_sqsh,
+        &remote_present.name,
+        &remote_present.source,
+        &crate::runtime_plan::base_image_cache_key(&remote_present),
+    )
+    .expect("base manifest");
+    assert_eq!(
+        reuse_expectation(&remote_present, RuntimeBackend::Pyxis).label(),
+        "cache hit"
+    );
 
     let remote_missing = runtime_service(
         ImageSource::Remote("docker://redis:7".into()),
         tmpdir.path().join("missing-remote.sqsh"),
         None,
     );
-    assert_eq!(reuse_expectation(&remote_missing).label(), "cache miss");
+    assert_eq!(
+        reuse_expectation(&remote_missing, RuntimeBackend::Pyxis).label(),
+        "cache miss"
+    );
 
     let host = runtime_service(ImageSource::Host, remote_sqsh, None);
-    assert_eq!(reuse_expectation(&host).label(), "host runtime");
+    assert_eq!(
+        reuse_expectation(&host, RuntimeBackend::Pyxis).label(),
+        "host runtime"
+    );
 }
 
 #[test]
@@ -857,8 +904,9 @@ fn print_helpers_cover_manifest_and_summary_paths() {
             },
         }],
     });
-    print_plan_inspect(&plan).expect("print plan inspect");
-    print_plan_inspect(&local_plan).expect("print local plan inspect");
+    print_plan_inspect(&PlanInspection::new(&plan, &BTreeSet::new())).expect("print plan inspect");
+    print_plan_inspect(&PlanInspection::new(&local_plan, &BTreeSet::new()))
+        .expect("print local plan inspect");
     print_cache_inspect(&report).expect("inspect");
     print_cache_inspect(&empty_report).expect("inspect filtered");
     print_prune_result(tmpdir.path(), &[]);
@@ -1529,6 +1577,25 @@ fn stats_phase_table_prints_durations_gpu_time_and_telemetry_uptime() {
         );
     }
 
+    // Keep percentages on the same side of the inclusion threshold while
+    // retaining enough digits to recover each raw ratio in CSV.
+    let mut fractional = report_with(5, 0.0);
+    fractional.phases[1].coverage_ratio = Some(0.998);
+    fractional.phases[2].coverage_ratio = Some(0.946);
+    let fractional = stats_snapshot_of(None, Some(fractional), None);
+    let phase_text = stats_text(&fractional, &StyleContext::plain());
+    assert!(
+        phase_text.contains("99.8%") && phase_text.contains("94.6%"),
+        "{phase_text}"
+    );
+    let mut precise_csv = Vec::new();
+    write_stats_snapshot_csv(&mut precise_csv, &fractional).unwrap();
+    let precise_csv = String::from_utf8(precise_csv).unwrap();
+    assert!(
+        precise_csv.contains("\"0.998\"") && precise_csv.contains("\"0.946\""),
+        "{precise_csv}"
+    );
+
     // The CSV form keeps the seconds and its header.
     let mut csv_out = Vec::new();
     write_stats_snapshot_csv(
@@ -2131,7 +2198,7 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
         &mut inspect_out,
         &StyleContext::plain(),
         &plan_model,
-        &plan,
+        &PlanInspection::new(&plan, &BTreeSet::new()),
         None,
     )
     .expect("inspect");
@@ -2258,18 +2325,29 @@ fn helper_functions_cover_remaining_formatting_paths() {
         }),
     );
     assert_eq!(
-        cache_rebuild_reason(&service).map(|reason| reason.label()),
-        Some("runtime cache artifact is missing")
+        cache_rebuild_reason(&service, reuse_expectation(&service, RuntimeBackend::Pyxis))
+            .map(|reason| reason.label()),
+        Some("runtime cache artifact is missing or uncommitted")
     );
     fs::write(&runtime_image, "x").expect("runtime");
-    assert_eq!(cache_rebuild_reason(&service), None);
+    commit_prepared_image(&service);
+    assert_eq!(
+        cache_rebuild_reason(&service, reuse_expectation(&service, RuntimeBackend::Pyxis)),
+        None
+    );
 
     let unprepared = runtime_service(
         ImageSource::Remote("docker://redis:7".into()),
         tmpdir.path().join("unprepared-missing.sqsh"),
         None,
     );
-    assert_eq!(cache_rebuild_reason(&unprepared), None);
+    assert_eq!(
+        cache_rebuild_reason(
+            &unprepared,
+            reuse_expectation(&unprepared, RuntimeBackend::Pyxis)
+        ),
+        None
+    );
 
     let forced = runtime_service(
         ImageSource::Remote("docker://redis:7".into()),
@@ -2283,7 +2361,8 @@ fn helper_functions_cover_remaining_formatting_paths() {
         }),
     );
     assert_eq!(
-        cache_rebuild_reason(&forced).map(|reason| reason.label()),
+        cache_rebuild_reason(&forced, reuse_expectation(&forced, RuntimeBackend::Pyxis))
+            .map(|reason| reason.label()),
         Some("prepare.mounts are present")
     );
 }
@@ -2517,7 +2596,12 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
         .expect("print status snapshot");
     print_stats_snapshot(&stats).expect("print stats snapshot");
     print_artifact_export_report(&artifact_report).expect("print artifact export report");
-    print_plan_inspect_verbose_with_profile(&plan, &runtime, None).expect("print verbose inspect");
+    print_plan_inspect_verbose_with_profile(
+        &plan,
+        &PlanInspection::new(&runtime, &BTreeSet::new()),
+        None,
+    )
+    .expect("print verbose inspect");
     print_job_inventory_scan(&scan, true, false).expect("print job inventory");
     print_cleanup_report(&cleanup, true).expect("print cleanup report");
 }
@@ -2551,39 +2635,39 @@ fn run_command_covers_success_and_error_arms() {
     );
 
     run_command_with_file(
-        Commands::Validate {
+        Commands::Authoring(AuthoringCommand::Validate {
             strict_env: false,
             format: None,
-        },
+        }),
         Some(compose.clone()),
     )
     .expect("validate");
     run_command_with_file(
-        Commands::Render {
+        Commands::Authoring(AuthoringCommand::Render {
             output: None,
             annotate: false,
             format: None,
-        },
+        }),
         Some(compose.clone()),
     )
     .expect("render stdout");
     let rendered = tmpdir.path().join("rendered.sbatch");
     run_command_with_file(
-        Commands::Render {
+        Commands::Authoring(AuthoringCommand::Render {
             output: Some(rendered.clone()),
             annotate: false,
             format: None,
-        },
+        }),
         Some(compose.clone()),
     )
     .expect("render file");
     assert!(rendered.exists());
     let render_err = run_command_with_file(
-        Commands::Render {
+        Commands::Authoring(AuthoringCommand::Render {
             output: Some(tmpdir.path().join("missing-parent/rendered.sbatch")),
             annotate: false,
             format: None,
-        },
+        }),
         Some(compose.clone()),
     )
     .expect_err("render write failure");
@@ -2594,7 +2678,7 @@ fn run_command_covers_success_and_error_arms() {
     );
 
     run_command_with_file(
-        Commands::Prepare {
+        Commands::Authoring(AuthoringCommand::Prepare {
             enroot_bin: enroot.display().to_string(),
             apptainer_bin: "apptainer".into(),
             singularity_bin: "singularity".into(),
@@ -2602,13 +2686,13 @@ fn run_command_covers_success_and_error_arms() {
             keep_failed_prep: false,
             force_rebuild: true,
             format: None,
-        },
+        }),
         Some(compose.clone()),
     )
     .expect("prepare");
 
     let err = run_command_with_file(
-        Commands::Preflight {
+        Commands::Authoring(AuthoringCommand::Preflight {
             strict: true,
             fs_probes: false,
             format: None,
@@ -2619,13 +2703,13 @@ fn run_command_covers_success_and_error_arms() {
             scancel_bin: "scancel".into(),
             srun_bin: srun.display().to_string(),
             scontrol_bin: "scontrol".into(),
-        },
+        }),
         Some(compose.clone()),
     )
     .expect_err("strict warnings");
     assert!(err.to_string().contains("preflight reported warnings"));
     run_command_with_file(
-        Commands::Preflight {
+        Commands::Authoring(AuthoringCommand::Preflight {
             strict: false,
             fs_probes: false,
             format: None,
@@ -2636,24 +2720,24 @@ fn run_command_covers_success_and_error_arms() {
             scancel_bin: "scancel".into(),
             srun_bin: srun.display().to_string(),
             scontrol_bin: "scontrol".into(),
-        },
+        }),
         Some(compose.clone()),
     )
     .expect("non-strict preflight");
 
     run_command_with_file(
-        Commands::Inspect {
+        Commands::Authoring(AuthoringCommand::Inspect {
             tree: false,
             dependencies: false,
             dependencies_format: hpc_compose::cli::DependencyOutputFormat::Text,
             format: None,
-        },
+        }),
         Some(compose.clone()),
     )
     .expect("inspect");
 
     let err = run_command_with_file(
-        Commands::Up {
+        Commands::Submission(SubmissionCommand::Up {
             launch: RuntimeLaunchArgs {
                 enroot_bin: enroot.display().to_string(),
                 apptainer_bin: "apptainer".into(),
@@ -2688,14 +2772,14 @@ fn run_command_covers_success_and_error_arms() {
             yes: false,
             remote: None,
             remote_install: RemoteInstallMode::Auto,
-        },
+        }),
         Some(compose.clone()),
     )
     .expect_err("sbatch fail");
     assert!(err.to_string().contains("sbatch failed"));
 
     run_command_with_file(
-        Commands::Up {
+        Commands::Submission(SubmissionCommand::Up {
             launch: RuntimeLaunchArgs {
                 enroot_bin: enroot.display().to_string(),
                 apptainer_bin: "apptainer".into(),
@@ -2730,12 +2814,12 @@ fn run_command_covers_success_and_error_arms() {
             yes: false,
             remote: None,
             remote_install: RemoteInstallMode::Auto,
-        },
+        }),
         Some(compose.clone()),
     )
     .expect("submit");
     run_command_with_file(
-        Commands::Up {
+        Commands::Submission(SubmissionCommand::Up {
             launch: RuntimeLaunchArgs {
                 enroot_bin: enroot.display().to_string(),
                 apptainer_bin: "apptainer".into(),
@@ -2770,37 +2854,37 @@ fn run_command_covers_success_and_error_arms() {
             yes: false,
             remote: None,
             remote_install: RemoteInstallMode::Auto,
-        },
+        }),
         Some(compose.clone()),
     )
     .expect("submit without id");
 
-    run_command(Commands::Cache {
+    run_command(Commands::Lifecycle(LifecycleCommand::Cache {
         command: CacheCommands::List {
             cache_dir: Some(cache_dir.clone()),
             format: None,
         },
-    })
+    }))
     .expect("cache list");
-    run_command(Commands::Cache {
+    run_command(Commands::Lifecycle(LifecycleCommand::Cache {
         command: CacheCommands::List {
             cache_dir: Some(empty_cache),
             format: None,
         },
-    })
+    }))
     .expect("cache list empty");
     run_command_with_file(
-        Commands::Cache {
+        Commands::Lifecycle(LifecycleCommand::Cache {
             command: CacheCommands::Inspect {
                 service: Some("app".into()),
                 format: None,
             },
-        },
+        }),
         Some(compose.clone()),
     )
     .expect("cache inspect");
     let err = run_command_with_file(
-        Commands::Cache {
+        Commands::Lifecycle(LifecycleCommand::Cache {
             command: CacheCommands::Prune {
                 cache_dir: Some(cache_dir.clone()),
                 age: None,
@@ -2809,13 +2893,13 @@ fn run_command_covers_success_and_error_arms() {
                 yes: false,
                 format: None,
             },
-        },
+        }),
         None,
     )
     .expect_err("missing file");
     assert!(err.to_string().contains("--all-unused requires -f/--file"));
     let err = run_command_with_file(
-        Commands::Cache {
+        Commands::Lifecycle(LifecycleCommand::Cache {
             command: CacheCommands::Prune {
                 cache_dir: Some(cache_dir.clone()),
                 age: Some(7),
@@ -2824,7 +2908,7 @@ fn run_command_covers_success_and_error_arms() {
                 yes: false,
                 format: None,
             },
-        },
+        }),
         Some(compose.clone()),
     )
     .expect_err("conflicting strategies");
@@ -2833,7 +2917,7 @@ fn run_command_covers_success_and_error_arms() {
             .contains("cache prune accepts only one strategy at a time")
     );
     run_command_with_file(
-        Commands::Cache {
+        Commands::Lifecycle(LifecycleCommand::Cache {
             command: CacheCommands::Prune {
                 cache_dir: Some(cache_dir),
                 age: Some(999),
@@ -2842,12 +2926,12 @@ fn run_command_covers_success_and_error_arms() {
                 yes: true,
                 format: None,
             },
-        },
+        }),
         None,
     )
     .expect("prune age");
     run_command_with_file(
-        Commands::Cache {
+        Commands::Lifecycle(LifecycleCommand::Cache {
             command: CacheCommands::Prune {
                 cache_dir: None,
                 age: None,
@@ -2856,7 +2940,7 @@ fn run_command_covers_success_and_error_arms() {
                 yes: true,
                 format: None,
             },
-        },
+        }),
         Some(compose.clone()),
     )
     .expect("prune all unused");
@@ -2865,7 +2949,7 @@ fn run_command_covers_success_and_error_arms() {
     // needs explicit confirmation (a typo would otherwise scancel a stranger's
     // job); without a terminal that is a usage error.
     let untracked = run_command_with_file(
-        Commands::Cancel {
+        Commands::Lifecycle(LifecycleCommand::Cancel {
             job_id: Some("12345".into()),
             scancel_bin: scancel_ok.display().to_string(),
             remote: hpc_compose::cli::RemoteArgs { remote: None },
@@ -2873,14 +2957,14 @@ fn run_command_covers_success_and_error_arms() {
             timeout: None,
             yes: false,
             format: None,
-        },
+        }),
         Some(compose.clone()),
     )
     .expect_err("untracked cancel requires --yes");
     assert!(untracked.to_string().contains("requires --yes"));
     assert_eq!(hpc_compose::exit::exit_code_for(&untracked), 2);
     run_command_with_file(
-        Commands::Cancel {
+        Commands::Lifecycle(LifecycleCommand::Cancel {
             job_id: Some("12345".into()),
             scancel_bin: scancel_ok.display().to_string(),
             remote: hpc_compose::cli::RemoteArgs { remote: None },
@@ -2888,12 +2972,12 @@ fn run_command_covers_success_and_error_arms() {
             timeout: None,
             yes: true,
             format: None,
-        },
+        }),
         Some(compose.clone()),
     )
     .expect("cancel ok");
     let cancel_err = run_command_with_file(
-        Commands::Cancel {
+        Commands::Lifecycle(LifecycleCommand::Cancel {
             job_id: Some("12345".into()),
             scancel_bin: scancel_fail.display().to_string(),
             remote: hpc_compose::cli::RemoteArgs { remote: None },
@@ -2901,7 +2985,7 @@ fn run_command_covers_success_and_error_arms() {
             timeout: None,
             yes: true,
             format: None,
-        },
+        }),
         Some(compose.clone()),
     )
     .expect_err("cancel fail");
@@ -3072,7 +3156,7 @@ services:
         &mut out,
         &StyleContext::for_test(false, true),
         &plan,
-        &runtime_plan,
+        &PlanInspection::new(&runtime_plan, &BTreeSet::new()),
     )
     .expect("tree");
     let text = String::from_utf8(out).expect("utf8");
@@ -3093,8 +3177,13 @@ services:
 
     // ASCII terminals get same-width connectors, so indentation is identical.
     let mut ascii = Vec::new();
-    write_plan_inspect_tree(&mut ascii, &StyleContext::plain(), &plan, &runtime_plan)
-        .expect("ascii tree");
+    write_plan_inspect_tree(
+        &mut ascii,
+        &StyleContext::plain(),
+        &plan,
+        &PlanInspection::new(&runtime_plan, &BTreeSet::new()),
+    )
+    .expect("ascii tree");
     let ascii = String::from_utf8(ascii).expect("utf8");
     assert!(
         ascii
@@ -3494,6 +3583,7 @@ fn archive_inspect_next_commands_omit_live_and_mutating_hints() {
     let ps_text = String::from_utf8(ps_out).expect("utf8");
     assert!(ps_text.contains("likely cause"), "{ps_text}");
     assert!(!ps_text.contains("next:"), "{ps_text}");
+    assert!(!ps_text.contains("hpc-compose up"), "{ps_text}");
 }
 
 #[test]
@@ -3503,14 +3593,19 @@ fn service_row_is_failed_ignores_cleanup_stop_reason_and_diagnosis_substitutes_j
     row.last_exit_code = Some(143);
     row.status = Some("stopped".into());
     row.stop_reason = Some("cleanup".into());
-    assert!(!service_row_is_failed(&row));
-    assert!(first_failed_service(std::slice::from_ref(&row)).is_none());
+    assert!(!row.is_failed());
+    assert!(ServiceLogStatus::first_failed(std::slice::from_ref(&row)).is_none());
 
     row.stop_reason = None;
+    row.status = Some("running".into());
+    assert!(
+        !row.is_failed(),
+        "active retry still has the prior exit code"
+    );
     row.status = Some("failed".into());
-    assert!(service_row_is_failed(&row));
+    assert!(row.is_failed());
     assert_eq!(
-        first_failed_service(std::slice::from_ref(&row)).map(|s| s.service_name.as_str()),
+        ServiceLogStatus::first_failed(std::slice::from_ref(&row)).map(|s| s.service_name.as_str()),
         Some("server")
     );
 
@@ -3779,7 +3874,12 @@ fn plan_inspect_reports_the_configured_runtime_backend() {
         )],
     };
     let mut out = Vec::new();
-    write_plan_inspect(&mut out, &StyleContext::plain(), &plan).expect("inspect");
+    write_plan_inspect(
+        &mut out,
+        &StyleContext::plain(),
+        &PlanInspection::new(&plan, &BTreeSet::new()),
+    )
+    .expect("inspect");
     let rendered = String::from_utf8(out).expect("utf8");
     assert_eq!(
         kv_value(&rendered, "runtime").as_deref(),

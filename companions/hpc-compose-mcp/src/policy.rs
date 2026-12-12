@@ -48,6 +48,7 @@ pub const COMPILED_OUT_FLAGS: &[&str] = &[
     "--run",
     "--fix",
     "--all-profiles",
+    "--for-spec-diff",
 ];
 
 pub const MAX_FLEET_JOBS: usize = 50;
@@ -61,12 +62,15 @@ pub const MAX_EXTRACT_SERIES_POINTS: usize = 2_000;
 pub const MAX_STDIO_LINE_BYTES: usize = 1024 * 1024;
 pub const MAX_SESSION_RECEIPTS: usize = 256;
 
+/// Slurm job and array IDs, or a locally generated timestamp and process ID.
+pub const JOB_ID_PATTERN: &str = r"^([0-9]+(_[0-9]+)?|local-[0-9]+-[0-9]+)$";
+
 static JOB_ID_RE: OnceLock<Regex> = OnceLock::new();
 static IDENT_RE: OnceLock<Regex> = OnceLock::new();
 static WINDOW_RE: OnceLock<Regex> = OnceLock::new();
 
 pub fn validate_job_id(id: &str) -> Result<&str> {
-    let re = JOB_ID_RE.get_or_init(|| Regex::new(r"^[0-9]+(_[0-9]+)?$").unwrap());
+    let re = JOB_ID_RE.get_or_init(|| Regex::new(JOB_ID_PATTERN).unwrap());
     if re.is_match(id) {
         Ok(id)
     } else {
@@ -352,6 +356,8 @@ mod tests {
         assert!(verify_compiled_argv(&["stats".into(), "--html".into(), "x.html".into()]).is_err());
         assert!(verify_compiled_argv(&["status".into(), "--submit".into()]).is_err());
         assert!(verify_compiled_argv(&["status".into(), "--out=foo".into()]).is_err());
+        assert!(verify_compiled_argv(&["status".into(), "--for-spec-diff".into()]).is_err());
+        assert!(verify_compiled_argv(&["diff".into(), "--for-spec-diff".into()]).is_err());
         assert!(verify_compiled_argv(&["status".into(), "-vv".into()]).is_err());
         assert!(verify_compiled_argv(&["status".into(), "-qv".into()]).is_err());
         assert!(verify_compiled_argv(&["status".into(), "-fy".into()]).is_err());

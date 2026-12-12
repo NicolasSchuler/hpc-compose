@@ -1,0 +1,896 @@
+import Foundation
+
+// MARK: One card per job
+
+/// The job cards of one snapshot folded into one card per job (one per
+/// `JobCardSnapshot.id`: settings profile, remote host, and job id, the key
+/// the poller deduplicates by).
+///
+/// The poller already lists each job once; this guards against a snapshot
+/// that does not (an older poller carrying a project's earlier cards
+/// forward, or two tracked projects listing one job). The card kept for a
+/// job is the one with the strongest evidence: a finished job over a running
+/// one (a job that ended never runs again), then the freshest observation,
+/// then the latest observation time, then the more urgent attention, then
+/// snapshot order. A job that cards of two different projects list is
+/// marked `targetAmbiguous`: which project submitted it is not known.
+public struct ReconciledJobs: Sendable, Equatable {
+    /// One card per job, in the order each job first appears.
+    public let jobs: [JobCardSnapshot]
+    /// Cards left out because another card described the same job.
+    public let droppedDuplicates: Int
+}
+
+public func reconcileJobCards(_ cards: [JobCardSnapshot]) -> ReconciledJobs {
+    var order: [String] = []
+    var best: [String: (card: JobCardSnapshot, offset: Int)] = [:]
+    var projects: [String: Set<String>] = [:]
+    for (offset, card) in cards.enumerated() {
+        let id = card.id
+        if let kept = best[id] {
+            if evidenceRank(card, offset: offset) > evidenceRank(kept.card, offset: kept.offset) {
+                best[id] = (card, offset)
+            }
+        } else {
+            order.append(id)
+            best[id] = (card, offset)
+        }
+        projects[id, default: []].insert("\(card.projectRoot)|\(card.projectComposeFile ?? "")")
+    }
+    let jobs = order.compactMap { id -> JobCardSnapshot? in
+        guard var card = best[id]?.card else { return nil }
+        if (projects[id]?.count ?? 0) > 1 { card.targetAmbiguous = true }
+        return card
+    }
+    return ReconciledJobs(jobs: jobs, droppedDuplicates: cards.count - order.count)
+}
+
+/// Larger is stronger evidence; see `ReconciledJobs`.
+private func evidenceRank(_ card: JobCardSnapshot, offset: Int) -> (Int, Int, UInt64, Int, Int) {
+    let freshness: Int = {
+        switch card.freshness {
+        case .live: return 3
+        case .stale: return 2
+        case .offline: return 1
+        case .authRequired: return 0
+        }
+    }()
+    return (card.terminal ? 1 : 0, freshness, card.observedAtUnix ?? 0, card.attention.urgency, -offset)
+}
+
+public extension VisualAttention {
+    /// Higher is more urgent (`action_required` highest, `none` lowest).
+    var urgency: Int {
+        switch self {
+        case .actionRequired: return 5
+        case .degraded: return 4
+        case .progressing: return 3
+        case .healthy: return 2
+        case .completed: return 1
+        case .none: return 0
+        }
+    }
+}
+
+/// Mirrors `reduce_fleet` in `snapshot.rs` over already reconciled cards: a
+/// finished job that was marked seen counts as nothing.
+public func fleetCounts(of jobs: [JobCardSnapshot], authRequiredClusters: Int) -> (VisualAttention, FleetCounts) {
+    var worst = VisualAttention.none
+    var actionRequired = 0, degraded = 0, progressing = 0, healthy = 0, completed = 0
+    for job in jobs {
+        let attention = job.terminal && job.seen == true ? .none : job.attention
+        if attention.urgency > worst.urgency { worst = attention }
+        switch attention {
+        case .actionRequired: actionRequired += 1
+        case .degraded: degraded += 1
+        case .progressing: progressing += 1
+        case .healthy: healthy += 1
+        case .completed: completed += 1
+        case .none: break
+        }
+    }
+    return (worst, FleetCounts(
+        actionRequired: actionRequired,
+        degraded: degraded,
+        progressing: progressing,
+        healthy: healthy,
+        completedUnseen: completed,
+        authRequiredClusters: authRequiredClusters
+    ))
+}
+
+// MARK: Lifecycle, location, and outcome
+
+/// Where a job is in its life, as far as the actions offered for it go.
+public enum JobLifecycle: Equatable, Sendable {
+    /// Waiting for an allocation; nothing of the job runs yet, so neither
+    /// does its supervisor.
+    case queued
+    case running
+    case finished
+}
+
+/// Scheduler states of a job that holds no running allocation yet
+/// (`is_queued_scheduler_state` in `snapshot.rs`).
+let queuedSchedulerStates: Set<String> = ["PENDING", "CONFIGURING"]
+
+/// Scheduler states of a finished job that ended well (`ended_in_failure`
+/// in `snapshot.rs` treats every other end as a failure).
+let successfulEndStates: Set<String> = ["COMPLETED", "CANCELLED"]
+
+public extension JobCardSnapshot {
+    /// `PENDING` of `PENDING (Resources)`: the scheduler state without
+    /// detail (its first word, like `scheduler_state_word` in `snapshot.rs`).
+    var schedulerStateName: String {
+        let word = schedulerState.split(whereSeparator: \.isWhitespace).first ?? ""
+        return String(word.prefix { $0.isLetter || $0 == "_" })
+    }
+
+    var lifecycle: JobLifecycle {
+        if terminal { return .finished }
+        return queuedSchedulerStates.contains(schedulerStateName) ? .queued : .running
+    }
+
+    /// The job runs on this machine (`hpc-compose up --local`), which has no
+    /// Slurm allocation to open a shell step in. Such jobs are tracked as
+    /// `local-<time>-<pid>`.
+    var isLocalBackend: Bool { jobId.hasPrefix("local-") && (remote ?? "").isEmpty }
+
+    /// Where the job runs: its settings profile, else its remote host; `nil`
+    /// for a job on this machine.
+    var clusterName: String? {
+        if let profile, !profile.isEmpty { return profile }
+        if let remote, !remote.isEmpty { return remote }
+        return nil
+    }
+
+    /// `haicore · researcher@login1.example.org`: the profile and the login
+    /// host the job is polled through, or `this machine`.
+    var locationLine: String {
+        var parts: [String] = []
+        if let profile, !profile.isEmpty { parts.append(profile) }
+        if let remote, !remote.isEmpty { parts.append(remote) }
+        if parts.isEmpty { parts.append(isLocalBackend ? "this machine (local)" : "local") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Why a queued job waits (`Resources`, `Priority`), read from the
+    /// headline the poller writes (`PENDING (Resources)` or
+    /// `PENDING · waiting for Resources`). `nil` unless queued.
+    var queueReason: String? {
+        guard lifecycle == .queued else { return nil }
+        var text = headline.trimmingCharacters(in: .whitespaces)
+        if text.uppercased().hasPrefix(schedulerStateName) {
+            text = String(text.dropFirst(schedulerStateName.count))
+        }
+        text = text.trimmingCharacters(in: CharacterSet(charactersIn: " ·:-"))
+        if text.hasPrefix("("), text.hasSuffix(")") { text = String(text.dropFirst().dropLast()) }
+        if text.lowercased().hasPrefix("waiting for ") { text = String(text.dropFirst("waiting for ".count)) }
+        text = text.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty || text.lowercased() == "none" ? nil : text
+    }
+
+    /// `Queued · waiting for Resources`, or `Queued` without a known reason.
+    var queueLine: String? {
+        guard lifecycle == .queued else { return nil }
+        return queueReason.map { "Queued · waiting for \($0)" } ?? "Queued"
+    }
+
+    /// The job finished and did not end well (`ended_in_failure` in
+    /// `snapshot.rs`): it has failure evidence, or it ended other than
+    /// `COMPLETED` or `CANCELLED`. Stays true after the failure was
+    /// acknowledged (marked seen), so its evidence is never hidden.
+    var hasFailedOutcome: Bool {
+        guard terminal else { return false }
+        return postMortem != nil || attention == .actionRequired || !successfulEndStates.contains(schedulerStateName)
+    }
+
+    /// A finished failure that was acknowledged: it no longer counts as an
+    /// alert, but it is still drawn and explained as a failure.
+    var isAcknowledgedFailure: Bool { hasFailedOutcome && attention != .actionRequired }
+}
+
+// MARK: Age of the telemetry readings
+
+/// When a telemetry collector last produced a reading.
+public enum ReadingTime: Equatable, Sendable {
+    /// A reading was taken at this time.
+    case at(UInt64)
+    /// No reading since this time: the history ending at the newest sample
+    /// of any collector holds none from this collector.
+    case before(UInt64)
+
+    public var unix: UInt64 {
+        switch self {
+        case .at(let unix), .before(let unix): return unix
+        }
+    }
+}
+
+public extension TelemetryBrief {
+    /// When the GPU collector last produced a reading: its own sample time
+    /// (`gpu_sampled_at_unix`), else inferred from the histories, else the
+    /// end of the histories (`sampled_at_unix` in `snapshot.rs` takes the
+    /// end directly; the inference is never later than it). `nil` without
+    /// any of them.
+    var gpuReadingTime: ReadingTime? {
+        gpuSampledAtUnix.map(ReadingTime.at) ?? readingTime(of: gpuUtilHistory)
+    }
+
+    /// When the CPU collector last produced a reading; see `gpuReadingTime`.
+    var cpuReadingTime: ReadingTime? {
+        cpuSampledAtUnix.map(ReadingTime.at) ?? readingTime(of: cpuUtilHistory)
+    }
+
+    /// Whether the GPU collector has a reading to age (`gpu_util_pct` or
+    /// `power_w`, as `is_reading_stale` in `snapshot.rs` checks).
+    var hasGpuReading: Bool { gpuUtilPct != nil || powerW != nil }
+
+    /// Whether the CPU collector has a reading to age (`cpu_util_pct`).
+    var hasCpuReading: Bool { cpuUtilPct != nil }
+
+    /// Age after which this job's readings are old: `base` (the snapshot's
+    /// `telemetry_stale_after_seconds`, 300 s from a poller without it), or
+    /// five history slots when the sampler is slower (`stale_after_seconds`
+    /// in `snapshot.rs`).
+    func staleAfterSeconds(base: UInt64? = nil) -> UInt64 {
+        let floor = base ?? defaultTelemetryStaleAfterSeconds
+        return max(floor, (historyIntervalSeconds ?? 0).saturatingMul(5))
+    }
+
+    /// Without a sample time of its own, a collector's last reading sits at
+    /// its last non-empty history slot: both histories end at the newest
+    /// sample of either collector (`history_end_unix`), one slot every
+    /// `history_interval_seconds`. `hpc-compose` sends no history for a
+    /// collector without a sample in the window of `utilizationHistorySlots`
+    /// slots before that end, so an empty history beside the other
+    /// collector's says that this one has been silent for at least the
+    /// whole window. Without slot spacing the end of the histories is all
+    /// that is known.
+    private func readingTime(of history: [UInt8?]) -> ReadingTime? {
+        guard let end = historyEndUnix else { return nil }
+        guard let interval = historyIntervalSeconds else { return .at(end) }
+        if let last = history.lastIndex(where: { $0 != nil }) {
+            return .at(end.saturatingSub(UInt64(history.count - 1 - last).saturatingMul(interval)))
+        }
+        guard !gpuUtilHistory.isEmpty || !cpuUtilHistory.isEmpty else { return .at(end) }
+        return .before(end.saturatingSub(UInt64(utilizationHistorySlots).saturatingMul(interval)))
+    }
+}
+
+/// `TELEMETRY_STALE_AFTER_SECONDS` in `snapshot.rs`: a reading older than
+/// five minutes is no longer current.
+public let defaultTelemetryStaleAfterSeconds: UInt64 = 300
+
+/// How current the telemetry of a running job is, per collector.
+public struct ReadingsAge: Equatable, Sendable {
+    /// The GPU reading is older than the job's threshold.
+    public let gpuExpired: Bool
+    /// The CPU reading is older than the job's threshold.
+    public let cpuExpired: Bool
+    /// When each collector last produced a reading; `nil` for a collector
+    /// without a reading.
+    public let gpu: ReadingTime?
+    public let cpu: ReadingTime?
+    /// The time the ages are taken at.
+    public let nowUnix: UInt64
+
+    /// Every collector the job reports is out of date.
+    public var allExpired: Bool {
+        (gpu == nil || gpuExpired) && (cpu == nil || cpuExpired) && (gpu != nil || cpu != nil)
+    }
+
+    /// `GPU 20s ago · CPU 14m ago`: the age of each collector's reading.
+    public var summary: String? {
+        let parts = [("GPU", gpu), ("CPU", cpu)].compactMap { metric, time in
+            time.map { "\(metric) \(readingAge($0, nowUnix: nowUnix))" }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+public extension JobCardSnapshot {
+    /// The age of this job's readings at `nowUnix`, per collector
+    /// (`is_reading_stale` in `snapshot.rs`): a collector counts only with a
+    /// reading, and is out of date once its own sample is older than
+    /// `TelemetryBrief.staleAfterSeconds(base: staleAfterSeconds)`. A fresh
+    /// CPU reading never makes an old GPU reading current, and the other way
+    /// round.
+    func readingsAge(nowUnix: UInt64, staleAfterSeconds: UInt64? = nil) -> ReadingsAge {
+        guard let telemetry else {
+            return ReadingsAge(gpuExpired: false, cpuExpired: false, gpu: nil, cpu: nil, nowUnix: nowUnix)
+        }
+        let threshold = telemetry.staleAfterSeconds(base: staleAfterSeconds)
+        func expired(_ time: ReadingTime?) -> Bool {
+            guard let time else { return false }
+            return nowUnix.saturatingSub(time.unix) > threshold
+        }
+        let gpu = telemetry.hasGpuReading ? telemetry.gpuReadingTime : nil
+        let cpu = telemetry.hasCpuReading ? telemetry.cpuReadingTime : nil
+        return ReadingsAge(gpuExpired: expired(gpu), cpuExpired: expired(cpu), gpu: gpu, cpu: cpu, nowUnix: nowUnix)
+    }
+}
+
+/// `2h`, `14m`, `45s`: a short age.
+public func shortAge(_ seconds: UInt64) -> String {
+    if seconds < 60 { return "\(seconds)s" }
+    if seconds < 3600 { return "\(seconds / 60)m" }
+    if seconds < 172_800 { return "\(seconds / 3600)h" }
+    return "\(seconds / 86_400)d"
+}
+
+/// `GPU last seen 2h ago`, or `no GPU reading in the last 15m` when the history
+/// only says that none arrived since a time.
+public func readingAgeLine(_ metric: String, _ time: ReadingTime, nowUnix: UInt64) -> String {
+    let age = shortAge(nowUnix.saturatingSub(time.unix))
+    switch time {
+    case .at: return "\(metric) last seen \(age) ago"
+    case .before: return "no \(metric) reading in the last \(age)"
+    }
+}
+
+/// `20s ago`, or `none in 15m` when the history only says that none arrived
+/// since a time.
+public func readingAge(_ time: ReadingTime, nowUnix: UInt64) -> String {
+    let age = shortAge(nowUnix.saturatingSub(time.unix))
+    switch time {
+    case .at: return "\(age) ago"
+    case .before: return "none in \(age)"
+    }
+}
+
+// MARK: Memory cell
+
+/// The caption and value of the card's GPU memory cell. From 10000 GiB on
+/// (where `158000/163840` would overflow the column) the value is given in
+/// TiB (`154/160` under `VRAM TiB`), so a job on hundreds of nodes fits the
+/// column like a single-node job does.
+public func memoryCell(usedGib: Double, totalGib: Double?) -> (caption: String, value: String) {
+    guard (totalGib ?? usedGib) >= 9999.5 else {
+        return ("VRAM GiB", formatGiBValue(used: usedGib, total: totalGib))
+    }
+    func tib(_ gib: Double) -> String {
+        let value = gib / 1024
+        return value >= 99.95 || value.rounded() == value
+            ? String(format: "%.0f", value)
+            : String(format: "%.1f", value)
+    }
+    return ("VRAM TiB", totalGib.map { "\(tib(usedGib))/\(tib($0))" } ?? tib(usedGib))
+}
+
+// MARK: Menu bar
+
+/// The short text right of the menu bar icon while the data about active
+/// jobs is not live: the age of the last update (`12m`) when delayed, `off`
+/// when offline. Live data, a needed sign-in (the key in the icon says it),
+/// and an idle fleet (polling rests while nothing runs) get none.
+public func menuBarSuffix(freshness: Freshness, ageSeconds: UInt64?, hasActiveJobs: Bool) -> String? {
+    guard hasActiveJobs else { return nil }
+    switch freshness {
+    case .live, .authRequired: return nil
+    case .stale: return ageSeconds.map(shortAge)
+    case .offline: return "off"
+    }
+}
+
+/// When the text of `menuBarSuffix` next changes for data `ageSeconds` old:
+/// at the next whole minute within the first hour, then at the next hour.
+public func secondsUntilAgeLabelChanges(ageSeconds: UInt64) -> UInt64 {
+    if ageSeconds < 3600 { return 60 - ageSeconds % 60 }
+    if ageSeconds < 172_800 { return 3600 - ageSeconds % 3600 }
+    return 86_400 - ageSeconds % 86_400
+}
+
+// MARK: Array jobs
+
+/// `("501", "9")` for the Slurm array task `501_9` (or `501_[10-63]` for
+/// the tasks still queued); `nil` for any other job id.
+public func arrayTaskParts(_ jobId: String) -> (parent: String, task: String)? {
+    guard let underscore = jobId.firstIndex(of: "_") else { return nil }
+    let parent = jobId[..<underscore]
+    let task = jobId[jobId.index(after: underscore)...]
+    guard !parent.isEmpty, parent.allSatisfy(\.isASCIIDigit), !task.isEmpty else { return nil }
+    let isRange = task.hasPrefix("[") && task.hasSuffix("]")
+    guard isRange || task.allSatisfy(\.isASCIIDigit) else { return nil }
+    return (String(parent), String(task))
+}
+
+extension Character {
+    var isASCIIDigit: Bool { isASCII && isNumber }
+}
+
+/// The tasks of one Slurm array on one cluster, as listed in the snapshot.
+public struct ArrayGroup: Identifiable, Sendable, Equatable {
+    /// `<cluster scope>/<array job id>`.
+    public let id: String
+    /// `501` of the tasks `501_0`, `501_1`, ….
+    public let parentId: String
+    /// Every task of the array in the snapshot: failures first, then by task.
+    public let tasks: [JobCardSnapshot]
+
+    public var displayName: String { tasks.first?.displayName ?? parentId }
+    public var locationLine: String { tasks.first?.locationLine ?? "" }
+
+    public var failed: [JobCardSnapshot] { tasks.filter { $0.hasFailedOutcome || ($0.attention == .actionRequired) } }
+    public var completedCount: Int { tasks.filter { $0.terminal && !$0.hasFailedOutcome }.count }
+    public var runningCount: Int { tasks.filter { $0.lifecycle == .running }.count }
+    public var queuedCount: Int { tasks.filter { $0.lifecycle == .queued }.count }
+
+    /// `9 completed · 1 failed · task 9 out of memory`: the task outcomes
+    /// in a fixed order, then what the first failure was.
+    public var summary: String {
+        var parts: [String] = []
+        if completedCount > 0 { parts.append("\(completedCount) completed") }
+        if !failed.isEmpty { parts.append("\(failed.count) failed") }
+        if runningCount > 0 { parts.append("\(runningCount) running") }
+        if queuedCount > 0 { parts.append("\(queuedCount) queued") }
+        if let first = failed.first, let task = arrayTaskParts(first.jobId)?.task {
+            let what = first.terminal
+                ? first.schedulerStateName.lowercased().replacingOccurrences(of: "_", with: " ")
+                : "needs action"
+            parts.append("task \(task) \(what)")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// The arrays among `jobs` with at least two tasks on one cluster, keyed by
+/// `ArrayGroup.id`.
+public func arrayGroups(_ jobs: [JobCardSnapshot]) -> [String: ArrayGroup] {
+    var members: [String: (parent: String, tasks: [JobCardSnapshot])] = [:]
+    for job in jobs {
+        guard let parts = arrayTaskParts(job.jobId) else { continue }
+        let key = arrayGroupKey(job, parent: parts.parent)
+        members[key, default: (parts.parent, [])].tasks.append(job)
+    }
+    var groups: [String: ArrayGroup] = [:]
+    for (key, member) in members where member.tasks.count > 1 {
+        let ordered = member.tasks.enumerated().sorted { a, b in
+            let fa = a.element.hasFailedOutcome || a.element.attention == .actionRequired
+            let fb = b.element.hasFailedOutcome || b.element.attention == .actionRequired
+            if fa != fb { return fa }
+            return taskOrder(a.element.jobId, a.offset) < taskOrder(b.element.jobId, b.offset)
+        }.map(\.element)
+        groups[key] = ArrayGroup(id: key, parentId: member.parent, tasks: ordered)
+    }
+    return groups
+}
+
+private func arrayGroupKey(_ job: JobCardSnapshot, parent: String) -> String {
+    "\(clusterScope(profile: job.profile, remote: job.remote))/\(parent)"
+}
+
+/// `ArrayGroup.id` of the array `job` is a task of; `nil` for other jobs.
+public func arrayGroupId(of job: JobCardSnapshot) -> String? {
+    arrayTaskParts(job.jobId).map { arrayGroupKey(job, parent: $0.parent) }
+}
+
+private func taskOrder(_ jobId: String, _ offset: Int) -> (Int, Int) {
+    (arrayTaskParts(jobId).flatMap { Int($0.task) } ?? Int.max, offset)
+}
+
+/// One entry of the job list: a job on its own, or the tasks of one array.
+public enum JobListEntry: Identifiable, Sendable, Equatable {
+    case job(JobCardSnapshot)
+    /// An array and the tasks of it that the current filter shows, in list
+    /// order.
+    case array(ArrayGroup, shown: [JobCardSnapshot])
+
+    public var id: String {
+        switch self {
+        case .job(let job): return job.id
+        case .array(let group, _): return "array|\(group.id)"
+        }
+    }
+}
+
+/// `shown` (already filtered and sorted) with the tasks of each array of
+/// `all` folded into one entry where the first of them appears.
+public func groupedJobList(_ shown: [JobCardSnapshot], all: [JobCardSnapshot]) -> [JobListEntry] {
+    let groups = arrayGroups(all)
+    var entries: [JobListEntry] = []
+    var slot: [String: Int] = [:]
+    var folded: [String: [JobCardSnapshot]] = [:]
+    for job in shown {
+        guard let parts = arrayTaskParts(job.jobId),
+              let group = groups[arrayGroupKey(job, parent: parts.parent)]
+        else {
+            entries.append(.job(job))
+            continue
+        }
+        if slot[group.id] == nil {
+            slot[group.id] = entries.count
+            entries.append(.array(group, shown: []))
+        }
+        folded[group.id, default: []].append(job)
+    }
+    for (id, index) in slot {
+        if case .array(let group, _) = entries[index] {
+            entries[index] = .array(group, shown: folded[id] ?? [])
+        }
+    }
+    return entries
+}
+
+/// Job transitions as the popover announces them: one per job, or one for
+/// all transitions of the tasks of one array, so a failed task is never
+/// hidden behind the completions of its siblings.
+public enum TransitionGroup: Equatable, Sendable {
+    case single(AlertTransition)
+    /// The array and its transitions; the array's state (`ArrayGroup.summary`,
+    /// `ArrayGroup.failed`) comes from the current cards.
+    case array(ArrayGroup, [AlertTransition])
+}
+
+/// `transitions` in order, with those of tasks of one array folded into one
+/// group where the first of them appears. A single transition of an array
+/// stays on its own unless the array has a failed task it does not report.
+public func groupTransitionsByArray(_ transitions: [AlertTransition], jobs: [JobCardSnapshot]) -> [TransitionGroup] {
+    let groups = arrayGroups(jobs)
+    var groupOf: [String: ArrayGroup] = [:]
+    for group in groups.values {
+        for task in group.tasks { groupOf[task.id] = group }
+    }
+    var result: [TransitionGroup] = []
+    var slot: [String: Int] = [:]
+    var members: [String: [AlertTransition]] = [:]
+    for transition in transitions {
+        guard let group = groupOf[transition.cardKey] else {
+            result.append(.single(transition))
+            continue
+        }
+        if slot[group.id] == nil {
+            slot[group.id] = result.count
+            result.append(.single(transition))
+        }
+        members[group.id, default: []].append(transition)
+    }
+    for (id, index) in slot {
+        guard let group = groups[id], let list = members[id] else { continue }
+        let firstFailure = group.failed.first
+        let reportsFailure = list.contains { $0.cardKey == firstFailure?.id && $0.kind == .failed }
+        if list.count == 1, firstFailure == nil || reportsFailure {
+            result[index] = .single(list[0])
+        } else {
+            result[index] = .array(group, list)
+        }
+    }
+    return result
+}
+
+// MARK: What can be done with a job
+
+/// Hand-offs that change a job (`JOB_CHANGING_ACTIONS` in `snapshot.rs`).
+public let jobChangingActions: Set<String> = ["restart", "cancel-graceful", "cancel-queued", "rerun", "down"]
+
+public extension JobCardSnapshot {
+    /// The hand-offs offered for the job, primary first: the poller's
+    /// `actions`, or for a snapshot without them the same rule the poller
+    /// applies (`job_actions` in `snapshot.rs`).
+    var offeredActions: [String] {
+        if let actions, !actions.isEmpty { return actions }
+        let current = freshness == .live && !isTargetAmbiguous
+        var offered: [String]
+        switch lifecycle {
+        case .finished:
+            offered = hasFailedOutcome ? ["debug", "logs", "status"] : ["status", "logs"]
+            if rerunFile != nil, !isTargetAmbiguous { offered.append("rerun") }
+        case .queued:
+            offered = ["watch", "status"]
+            if current { offered.append("cancel-queued") }
+        case .running:
+            offered = ["watch", "logs", "status"]
+            if current {
+                if !(remote == nil && jobId.hasPrefix("local-")) { offered.append("shell") }
+                offered += ["restart", "cancel-graceful"]
+            }
+        }
+        return offered
+    }
+}
+
+/// The actions offered for one job: the poller's `actions` for it, minus
+/// what example data, an ambiguous target, or data that is no longer live
+/// rules out.
+public struct JobActions: Equatable, Sendable {
+    /// The terminal hand-off of the primary button: `debug`, `status`,
+    /// `watch`, or `logs`.
+    public let primary: String
+    public let primaryTitle: String
+    public let primaryHelp: String
+    /// `nil` when logs can be opened; otherwise why not.
+    public let logsUnavailable: String?
+    /// Whether any hand-off (open, copy) is allowed at all.
+    public let handoffsAllowed: Bool
+    /// The action that changes the job at its stage, whether or not it is
+    /// offered right now (see `changeUnavailable`).
+    public let change: Change?
+
+    public enum Change: Equatable, Sendable {
+        /// Ask a running job's supervisor to stop services and end the job
+        /// (`cancel-graceful`: `hpc-compose cancel --graceful`).
+        case requestStop
+        /// Take a queued job out of the queue (`cancel-queued`:
+        /// `hpc-compose cancel`).
+        case withdraw
+        /// Submit the job's current files again (`rerun`).
+        case rerun
+
+        /// The hand-off name in `JobCardSnapshot.actions`.
+        public var action: String {
+            switch self {
+            case .requestStop: return "cancel-graceful"
+            case .withdraw: return "cancel-queued"
+            case .rerun: return "rerun"
+            }
+        }
+    }
+
+    /// `Request graceful stop…`, `Withdraw queued job…`, or `Rerun…`.
+    public var changeTitle: String? {
+        switch change {
+        case .requestStop: return "Request graceful stop…"
+        case .withdraw: return "Withdraw queued job…"
+        case .rerun: return "Rerun…"
+        case nil: return nil
+        }
+    }
+
+    /// `nil` when the change can be started; otherwise why not.
+    public let changeUnavailable: String?
+    public let changeHelp: String
+
+    /// Shell steps join a running service inside a Slurm allocation.
+    public let shellAllowed: Bool
+}
+
+/// `freshness` is the job's effective freshness (a dead poller makes a card
+/// written as live stale): nothing that changes or enters the job is offered
+/// unless it is live.
+public func jobActions(
+    for job: JobCardSnapshot,
+    freshness: Freshness? = nil,
+    exampleData: Bool = false
+) -> JobActions {
+    let lifecycle = job.lifecycle
+    let ambiguous = job.isTargetAmbiguous
+    let current = (freshness ?? job.freshness) == .live
+    var offered = job.offeredActions
+    if ambiguous {
+        offered.removeAll { jobChangingActions.contains($0) || $0 == "shell" }
+    } else if !current {
+        // A finished job can still be rerun; the live job cannot be entered
+        // or stopped on data that is no longer current.
+        offered.removeAll { $0 == "shell" || (jobChangingActions.contains($0) && $0 != "rerun") }
+    }
+    let remote = !(job.remote ?? "").isEmpty
+    let primary = offered.first { ["debug", "status", "watch", "logs"].contains($0) }
+        ?? (lifecycle == .finished ? "status" : "watch")
+    let (title, help): (String, String) = {
+        switch primary {
+        case "debug":
+            return ("Open Debug", "Open hpc-compose debug for job \(job.jobId) in Terminal")
+        case "status":
+            return ("Status", "Open hpc-compose status for job \(job.jobId) in Terminal")
+        case "logs":
+            return ("Logs", "Open the logs of job \(job.jobId) in Terminal")
+        default:
+            return remote
+                ? ("Watch", "Open the interactive hpc-compose watch view for job \(job.jobId) on \(job.remote ?? "the login node") in Terminal")
+                : ("Watch", "Open the interactive hpc-compose watch view for job \(job.jobId) in Terminal")
+        }
+    }()
+    // Example data offers nothing. A job whose project is ambiguous keeps
+    // the read-only hand-offs, but nothing that changes it or enters it:
+    // which project's files and services it runs is not known.
+    let blocked: String? = exampleData ? "Example data: actions are off" : nil
+    let change: JobActions.Change = {
+        switch lifecycle {
+        case .finished: return .rerun
+        case .running: return .requestStop
+        case .queued: return .withdraw
+        }
+    }()
+    let changeUnavailable: String? = {
+        if let blocked { return blocked }
+        if offered.contains(change.action) { return nil }
+        if ambiguous {
+            return "More than one tracked project lists job \(job.jobId); which one submitted it is not known"
+        }
+        if change == .rerun, job.rerunFile == nil {
+            return "The original application file could not be mapped to this project"
+        }
+        if !current, change != .rerun {
+            return "Job \(job.jobId) is not observed live right now; refresh first"
+        }
+        return "Not offered for job \(job.jobId)"
+    }()
+    let changeHelp: String = {
+        if let changeUnavailable { return changeUnavailable }
+        switch change {
+        case .rerun: return "Preview and submit the current contents of \(job.rerunFile ?? "the job's files") again"
+        case .requestStop: return "Ask the job's supervisor to stop its services and end job \(job.jobId)"
+        case .withdraw: return "Take queued job \(job.jobId) out of the queue (hpc-compose cancel)"
+        }
+    }()
+    let logsUnavailable: String? = {
+        if let blocked { return blocked }
+        if offered.contains("logs") { return nil }
+        return lifecycle == .queued ? "No logs before the job starts" : "Logs are not offered for job \(job.jobId)"
+    }()
+    return JobActions(
+        primary: primary,
+        primaryTitle: title,
+        primaryHelp: blocked ?? help,
+        logsUnavailable: logsUnavailable,
+        handoffsAllowed: blocked == nil,
+        change: change,
+        changeUnavailable: changeUnavailable,
+        changeHelp: changeHelp,
+        shellAllowed: blocked == nil && offered.contains("shell")
+    )
+}
+
+public extension JobActions {
+    /// Whether `service` of a job with these actions can get a shell step:
+    /// the job runs in a Slurm allocation and the service is up.
+    func canShell(_ service: ServiceBrief) -> Bool {
+        shellAllowed && ["running", "ready", "starting"].contains(service.status)
+    }
+}
+
+// MARK: Shell words
+
+/// `arg` as one shell word, like `quote_shell_arg` in `launcher.rs`.
+public func quoteShellArg(_ arg: String) -> String {
+    let plain = !arg.isEmpty && arg.unicodeScalars.allSatisfy { scalar in
+        scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || "/._-=:@".unicodeScalars.contains(scalar))
+    }
+    return plain ? arg : "'" + arg.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}
+
+/// Splits a shell command line into words: single and double quotes and
+/// backslash escapes are resolved; `&&` is a word of its own.
+public func shellWords(_ line: String) -> [String] {
+    var words: [String] = []
+    var current = ""
+    var inWord = false
+    var quote: Character?
+    var escaped = false
+    for ch in line {
+        if escaped {
+            current.append(ch)
+            escaped = false
+            inWord = true
+            continue
+        }
+        if let open = quote {
+            if ch == open {
+                quote = nil
+            } else if ch == "\\" && open == "\"" {
+                escaped = true
+            } else {
+                current.append(ch)
+            }
+            continue
+        }
+        switch ch {
+        case "'", "\"":
+            quote = ch
+            inWord = true
+        case "\\":
+            escaped = true
+        case " ", "\t", "\n":
+            if inWord { words.append(current) }
+            current = ""
+            inWord = false
+        default:
+            current.append(ch)
+            inWord = true
+        }
+    }
+    if inWord { words.append(current) }
+    return words
+}
+
+/// What a rerun preview (`hpc-compose-bar open --action rerun --dry-run`)
+/// will run: the folder it runs in, the Compose files in order (the primary
+/// file first, then the overrides), and the cluster.
+public struct RerunCommandSummary: Equatable, Sendable {
+    public let projectDir: String?
+    public let files: [String]
+    public let profile: String?
+    public let remote: String?
+    public let local: Bool
+
+    public init(command: String) {
+        let words = shellWords(command)
+        var dir: String?
+        var body = words[...]
+        if words.count >= 3, words[0] == "cd", words[2] == "&&" {
+            dir = words[1]
+            body = words[3...]
+        }
+        var files: [String] = []
+        var profile: String?
+        var remote: String?
+        var local = false
+        var iterator = body.makeIterator()
+        while let word = iterator.next() {
+            switch word {
+            case "-f", "--file": if let file = iterator.next() { files.append(file) }
+            case "--profile": profile = iterator.next()
+            case "--local": local = true
+            case "--remote": remote = ""
+            default:
+                if word.hasPrefix("--remote=") { remote = String(word.dropFirst("--remote=".count)) }
+                if word.hasPrefix("--profile=") { profile = String(word.dropFirst("--profile=".count)) }
+            }
+        }
+        projectDir = dir
+        self.files = files
+        self.profile = profile
+        self.remote = remote
+        self.local = local
+    }
+
+    /// `files` relative to `projectDir` where they lie inside it.
+    public var displayFiles: [String] {
+        guard let projectDir, !projectDir.isEmpty else { return files }
+        let prefix = projectDir.hasSuffix("/") ? projectDir : projectDir + "/"
+        return files.map { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : $0 }
+    }
+}
+
+/// Tracked-job commands of `hpc-compose` that take `--profile` and
+/// `--remote` (`RemoteArgs` in the core CLI).
+let trackedJobVerbs: Set<String> = ["status", "stats", "pull", "logs", "ps", "watch", "debug", "events", "diff"]
+
+/// The `Next` command of a failure as it must run for `job`: in the job's
+/// project folder and against its verified profile and login host, stripping
+/// any remote-supplied `--profile` or `--remote` flags so a copied command
+/// always reaches the same job as the card's own buttons. Commands that are
+/// not tracked-job commands of `hpc-compose` are returned unchanged.
+public func qualifiedNextCommand(_ command: String, for job: JobCardSnapshot) -> String {
+    let words = shellWords(command)
+    guard words.count >= 2, words[0] == "hpc-compose", trackedJobVerbs.contains(words[1]) else { return command }
+    var out: [String] = [words[0], words[1]]
+    var index = 2
+    while index < words.count {
+        let word = words[index]
+        if word == "--profile" || word == "--remote" {
+            index += 1
+            if index < words.count, !words[index].hasPrefix("-") {
+                index += 1
+            }
+            continue
+        }
+        if word.hasPrefix("--profile=") || word.hasPrefix("--remote=") {
+            index += 1
+            continue
+        }
+        out.append(word)
+        index += 1
+    }
+    if let profile = job.profile, !profile.isEmpty {
+        out += ["--profile", profile]
+    }
+    if let remote = job.remote, !remote.isEmpty {
+        out.append("--remote=\(remote)")
+    }
+    let line = out.map(quoteShellArg).joined(separator: " ")
+    guard !job.projectRoot.isEmpty, words.first != "cd" else { return line }
+    return "cd \(quoteShellArg(job.projectRoot)) && \(line)"
+}
+
+/// The launcher action (`hpc-compose-bar copy --action`) that produces the
+/// same command as a `Next` command for `job`, when there is one: the copy
+/// then takes the same route as the card's own Copy button.
+public func launcherAction(forNextCommand command: String, job: JobCardSnapshot) -> String? {
+    let words = shellWords(command)
+    guard words.count >= 2, words[0] == "hpc-compose", ["debug", "status", "watch"].contains(words[1]) else { return nil }
+    // Only `<verb> --job-id <this job>` with nothing else maps exactly.
+    let rest = Array(words.dropFirst(2))
+    guard rest == ["--job-id", job.jobId] else { return nil }
+    return words[1]
+}

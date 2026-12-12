@@ -1,6 +1,7 @@
 //! Configuration (`config.toml`) and tracked project registry (`projects.toml`)
 //! for `hpc-compose-bar`.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -126,10 +127,48 @@ pub struct TrackedProject {
     pub notify_email_configured: bool,
 }
 
+impl TrackedProject {
+    /// The configured Compose file, `None` when unset or blank.
+    #[must_use]
+    pub fn configured_compose_file(&self) -> Option<&str> {
+        self.compose_file
+            .as_deref()
+            .filter(|f| !f.trim().is_empty())
+    }
+
+    /// Identity of this project (root, Compose file, profile, remote host);
+    /// see [`crate::snapshot::project_identity_key`]. The alias is a display
+    /// name only and may repeat.
+    #[must_use]
+    pub fn identity_key(&self) -> String {
+        crate::snapshot::project_identity_key(
+            &self.project_root.display().to_string(),
+            self.configured_compose_file(),
+            self.profile.as_deref(),
+            self.remote.as_deref(),
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct ProjectsRegistry {
     #[serde(default)]
     pub projects: Vec<TrackedProject>,
+}
+
+impl ProjectsRegistry {
+    /// Aliases that more than one entry uses. Each entry is still tracked on
+    /// its own (by [`TrackedProject::identity_key`]); the alias only fails
+    /// to tell them apart in menus and alerts.
+    #[must_use]
+    pub fn duplicate_aliases(&self) -> BTreeSet<String> {
+        let mut seen = BTreeSet::new();
+        self.projects
+            .iter()
+            .filter(|p| !seen.insert(p.alias.as_str()))
+            .map(|p| p.alias.clone())
+            .collect()
+    }
 }
 
 pub fn default_state_dir() -> PathBuf {
@@ -232,6 +271,10 @@ pub fn load_config(dir: &Path) -> Result<BarConfig> {
     Ok(cfg)
 }
 
+/// Reads `projects.toml`. An entry identical to an earlier one (same root,
+/// Compose file, profile, and remote host) is dropped, since polling it
+/// twice can only list the same jobs twice; a warning on stderr names it.
+/// Entries that only share an alias are kept, with a warning to rename one.
 pub fn load_projects(dir: &Path) -> Result<ProjectsRegistry> {
     let path = dir.join("projects.toml");
     if !path.is_file() {
@@ -239,7 +282,28 @@ pub fn load_projects(dir: &Path) -> Result<ProjectsRegistry> {
     }
     let raw = fs::read_to_string(&path)
         .with_context(|| format!("failed to read projects {}", path.display()))?;
-    toml::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))
+    let mut registry: ProjectsRegistry =
+        toml::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))?;
+    let mut identities = BTreeSet::new();
+    registry.projects.retain(|project| {
+        let unique = identities.insert(project.identity_key());
+        if !unique {
+            eprintln!(
+                "hpc-compose-bar: {}: ignoring a second entry for project '{}' with the same project_root, compose_file, profile, and remote",
+                path.display(),
+                crate::sanitize::sanitize_remote_text(&project.alias)
+            );
+        }
+        unique
+    });
+    for alias in registry.duplicate_aliases() {
+        eprintln!(
+            "hpc-compose-bar: {}: alias '{}' names more than one project; each is tracked separately, but menus and alerts cannot tell them apart until one is renamed",
+            path.display(),
+            crate::sanitize::sanitize_remote_text(&alias)
+        );
+    }
+    Ok(registry)
 }
 
 #[cfg(test)]

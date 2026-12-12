@@ -532,6 +532,25 @@ fn workspace_release_refuses_while_tracked_records_live_under_it() {
     assert!(stderr.contains("down"), "got: {stderr}");
     assert_eq!(fixture.release_invocations(), 0);
     assert!(workspace_dir.is_dir(), "workspace must survive the refusal");
+
+    // The default runtime root follows submit_dir, independently of cache_dir.
+    let mut implicit = record;
+    implicit["submit_dir"] = serde_json::json!(workspace_dir.join("experiment"));
+    implicit["cache_dir"] = serde_json::json!(tmpdir.path().join("external-cache"));
+    fs::write(
+        jobs_dir.join("424242.json"),
+        serde_json::to_vec_pretty(&implicit).expect("record json"),
+    )
+    .expect("record with implicit runtime root");
+    let release = run_workspace(tmpdir.path(), &fixture, &["release", "--yes"]);
+    assert_failure(&release);
+    assert!(
+        stderr_text(&release).contains("424242"),
+        "{}",
+        stderr_text(&release)
+    );
+    assert_eq!(fixture.release_invocations(), 0);
+    assert!(workspace_dir.is_dir());
 }
 
 #[test]

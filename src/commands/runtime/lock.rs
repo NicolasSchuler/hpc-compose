@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use hpc_compose::job::{metadata_root_for, pid_is_running};
+use hpc_compose::job::{lifecycle::pid_is_running, repository::metadata_root_for};
 use sha2::{Digest, Sha256};
 
 #[derive(Debug)]

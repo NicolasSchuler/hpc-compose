@@ -250,8 +250,7 @@ pub fn append_annotation_jsonl(path: &Path, record: &JobAnnotationRecord) -> Res
 /// 4. Every citation's `formatted` display string must match its
 ///    `resolved_value` (within display rounding tolerance, allowing `x100`
 ///    percentages for ratio fields), must not inject extra unverified numbers,
-///    and must match the allocation-evidence lower-bound qualifier for
-///    allocation-wide totals.
+///    and must qualify totals for incompletely observed allocations and phases.
 /// 5. After stripping verified `[ref:<token>]` placeholders, **zero bare ASCII
 ///    digits (`0-9`)** may remain in `summary` for non-`Snooze`/non-`Note`
 ///    model-authored (`Inferred` / `Triage` / `DraftSpec`) entries.
@@ -295,6 +294,7 @@ pub fn verify_annotation_numbers_by_reference(
         let check_against_facts = is_facts_call
             || citation.json_pointer.starts_with("/summary/")
             || citation.json_pointer.starts_with("/phases/")
+            || citation.json_pointer.starts_with("/phase_summaries/")
             || citation.json_pointer.starts_with("/scheduler/");
         let Some(root) = facts_root else {
             dangling_refs.push(format!(
@@ -358,7 +358,7 @@ pub fn verify_annotation_numbers_by_reference(
         i += ch.len_utf8();
     }
 
-    // Scan remaining free prose for any bare ASCII digit sequence.
+    // Scan remaining free prose for any bare ASCII or Unicode numeric sequence.
     let enforce_digit_wall = matches!(
         record.kind,
         AnnotationKind::Triage | AnnotationKind::DraftSpec
@@ -366,20 +366,25 @@ pub fn verify_annotation_numbers_by_reference(
     if enforce_digit_wall {
         let mut cur = String::new();
         for ch in stripped.chars() {
-            if ch.is_ascii_digit() || (!cur.is_empty() && matches!(ch, '.' | ',' | '%' | '-' | '_'))
+            if ch.is_numeric()
+                || (!cur.is_empty() && matches!(ch, '.' | ',' | '%' | '-' | '_' | '\u{2212}'))
             {
                 cur.push(ch);
             } else if !cur.is_empty() {
-                let trimmed = cur.trim_end_matches(['.', ',', '-', '_']).to_string();
-                if trimmed.chars().any(|c| c.is_ascii_digit()) {
+                let trimmed = cur
+                    .trim_end_matches(['.', ',', '-', '_', '\u{2212}'])
+                    .to_string();
+                if trimmed.chars().any(char::is_numeric) {
                     unbound_numbers.push(trimmed);
                 }
                 cur.clear();
             }
         }
         if !cur.is_empty() {
-            let trimmed = cur.trim_end_matches(['.', ',', '-', '_']).to_string();
-            if trimmed.chars().any(|c| c.is_ascii_digit()) {
+            let trimmed = cur
+                .trim_end_matches(['.', ',', '-', '_', '\u{2212}'])
+                .to_string();
+            if trimmed.chars().any(char::is_numeric) {
                 unbound_numbers.push(trimmed);
             }
         }
@@ -406,66 +411,229 @@ fn json_values_match(actual: &JsonValue, cited: &JsonValue) -> bool {
 struct ParsedFormattedNumber {
     value: f64,
     decimals: usize,
-    followed_by_percent: bool,
+    exponent: Option<i32>,
+    mantissa: Option<f64>,
 }
 
-fn extract_formatted_numbers(text: &str) -> Vec<ParsedFormattedNumber> {
-    let bytes = text.as_bytes();
+fn extract_formatted_numbers(
+    text: &str,
+) -> std::result::Result<Vec<ParsedFormattedNumber>, String> {
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
     let mut out = Vec::new();
     let mut i = 0usize;
-    while i < bytes.len() {
-        let negative = bytes[i] == b'-'
-            && i + 1 < bytes.len()
-            && bytes[i + 1].is_ascii_digit()
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric());
-        if !bytes[i].is_ascii_digit() && !negative {
+    while i < len {
+        let ch = chars[i];
+        let is_unicode_minus = ch == '\u{2212}';
+        let is_ascii_sign = matches!(ch, '+' | '-');
+        let starts_number_after_sign = (is_unicode_minus || is_ascii_sign)
+            && ((i + 1 < len && chars[i + 1].is_ascii_digit())
+                || (i + 2 < len && chars[i + 1] == '.' && chars[i + 2].is_ascii_digit()))
+            && (is_unicode_minus
+                || i == 0
+                || (!chars[i - 1].is_ascii_alphanumeric()
+                    && chars[i - 1] != '.'
+                    && chars[i - 1] != '_'));
+        let is_leading_dot = ch == '.' && i + 1 < len && chars[i + 1].is_ascii_digit();
+        if !ch.is_ascii_digit() && !starts_number_after_sign && !is_leading_dot {
             i += 1;
             continue;
         }
+
         let start = i;
-        if negative {
+        let mut raw = String::new();
+        if starts_number_after_sign {
+            if is_unicode_minus || ch == '-' {
+                raw.push('-');
+            } else {
+                raw.push('+');
+            }
             i += 1;
         }
-        let mut saw_dot = false;
-        let mut decimals = 0usize;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if b.is_ascii_digit() {
-                if saw_dot {
-                    decimals += 1;
-                }
+
+        let mut saw_int_digit = false;
+        while i < len {
+            if chars[i].is_ascii_digit() {
+                raw.push(chars[i]);
+                saw_int_digit = true;
                 i += 1;
-            } else if b == b'.' && !saw_dot && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit()
+            } else if saw_int_digit
+                && chars[i] == ','
+                && i + 3 < len
+                && chars[i + 1].is_ascii_digit()
+                && chars[i + 2].is_ascii_digit()
+                && chars[i + 3].is_ascii_digit()
+                && (i + 4 >= len || !chars[i + 4].is_ascii_digit())
             {
-                saw_dot = true;
-                i += 1;
-            } else if b == b',' && !saw_dot && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit()
-            {
+                // Thousands separator `,ddd` (not followed by a 4th digit).
                 i += 1;
             } else {
                 break;
             }
         }
-        let raw_token = &text[start..i];
-        let cleaned = raw_token.replace(',', "");
-        if let Ok(value) = cleaned.parse::<f64>()
-            && value.is_finite()
-        {
-            let rest = text[i..].trim_start();
-            let followed_by_percent = rest.starts_with('%');
-            out.push(ParsedFormattedNumber {
-                value,
-                decimals,
-                followed_by_percent,
-            });
+
+        let mut decimals = 0usize;
+        if i + 1 < len && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
+            raw.push('.');
+            i += 1;
+            while i < len && chars[i].is_ascii_digit() {
+                raw.push(chars[i]);
+                decimals += 1;
+                i += 1;
+            }
         }
+
+        let mantissa_str = raw.clone();
+        let mut exponent = None;
+        let mut mantissa = None;
+        if i < len && matches!(chars[i], 'e' | 'E') {
+            let mut j = i + 1;
+            let mut exp_str = String::new();
+            if j < len && matches!(chars[j], '+' | '-' | '\u{2212}') {
+                exp_str.push(if chars[j] == '+' { '+' } else { '-' });
+                j += 1;
+            }
+            let exp_digit_start = j;
+            while j < len && chars[j].is_ascii_digit() {
+                exp_str.push(chars[j]);
+                j += 1;
+            }
+            if j > exp_digit_start {
+                let raw_span: String = chars[start..j].iter().collect();
+                let exp_val = exp_str
+                    .parse::<i32>()
+                    .map_err(|_| format!("numeric token '{raw_span}' has out-of-range exponent"))?;
+                let m_val = mantissa_str
+                    .parse::<f64>()
+                    .map_err(|_| format!("numeric token '{raw_span}' has invalid mantissa"))?;
+                if !m_val.is_finite() {
+                    return Err(format!(
+                        "numeric token '{raw_span}' has non-finite mantissa"
+                    ));
+                }
+                raw.push('e');
+                raw.push_str(&exp_str);
+                exponent = Some(exp_val);
+                mantissa = Some(m_val);
+                i = j;
+            }
+        }
+
+        let raw_span: String = chars[start..i].iter().collect();
+        let value = raw
+            .parse::<f64>()
+            .map_err(|_| format!("failed to parse numeric token '{raw_span}'"))?;
+        if !value.is_finite() {
+            return Err(format!("numeric token '{raw_span}' is not finite"));
+        }
+        out.push(ParsedFormattedNumber {
+            value,
+            decimals,
+            exponent,
+            mantissa,
+        });
     }
-    out
+    Ok(out)
 }
 
 fn is_ratio_pointer(pointer: &str) -> bool {
     let segment = pointer.rsplit('/').next().unwrap_or("");
-    segment.contains("ratio") || segment.ends_with("_fraction")
+    segment == "ratio"
+        || segment.ends_with("_ratio")
+        || segment.ends_with("_fraction")
+        || segment.ends_with("_rate")
+        || segment.ends_with("_accuracy")
+}
+
+fn is_phase_total_field(field: &str) -> bool {
+    matches!(
+        field,
+        "gpu_energy_wh"
+            | "gpu_energy_joules"
+            | "idle_gpu_seconds"
+            | "declared_idle_gpu_seconds"
+            | "undeclared_idle_gpu_seconds"
+    )
+}
+
+fn is_conservation_total_field(field: &str) -> bool {
+    matches!(
+        field,
+        "gpu_energy_wh_total"
+            | "main_track_gpu_energy_wh"
+            | "idle_gpu_seconds_total"
+            | "main_track_idle_gpu_seconds"
+            | "declared_idle_gpu_seconds_total"
+            | "undeclared_idle_gpu_seconds_total"
+    )
+}
+
+fn summary_is_partial(summary: &JsonValue) -> bool {
+    matches!(
+        summary["allocation_evidence"].as_str(),
+        Some("lower_bound" | "partial_node_scope")
+    ) || summary["supports_allocation_conclusions"] == false
+        || summary["uncovered_seconds"]
+            .as_f64()
+            .is_some_and(|s| s > 0.0)
+        || summary["coverage_ratio"].as_f64().is_some_and(|r| r < 1.0)
+}
+
+fn phase_row_is_partial(phase: &JsonValue) -> bool {
+    phase["degraded_coverage"] == true
+        || phase["unobserved"] == true
+        || phase["uncovered_seconds"].as_f64().is_some_and(|s| s > 0.0)
+        || phase["coverage_ratio"].as_f64().is_none_or(|r| r < 1.0)
+}
+
+fn phase_total_requires_lower_bound(pointer: &str, facts: &JsonValue) -> bool {
+    let segments: Vec<&str> = pointer.split('/').skip(1).collect();
+    match segments.as_slice() {
+        ["phases", "phases", idx, field] if !idx.is_empty() && is_phase_total_field(field) => {
+            let parent = format!("/phases/phases/{idx}");
+            let Some(phase) = facts.pointer(&parent) else {
+                return false;
+            };
+            summary_is_partial(&facts["summary"]) || phase_row_is_partial(phase)
+        }
+        ["phase_summaries", run, "phases", "phases", idx, field]
+            if !run.is_empty() && !idx.is_empty() && is_phase_total_field(field) =>
+        {
+            let parent = format!("/phase_summaries/{run}/phases/phases/{idx}");
+            let Some(phase) = facts.pointer(&parent) else {
+                return false;
+            };
+            summary_is_partial(&facts["summary"]) || phase_row_is_partial(phase)
+        }
+        ["phases", "conservation", field] if is_conservation_total_field(field) => {
+            let Some(phases_obj) = facts.pointer("/phases") else {
+                return false;
+            };
+            summary_is_partial(&facts["summary"])
+                || phases_obj["conservation"]["partial_coverage_residual_gpu_energy_wh"]
+                    .as_f64()
+                    .is_some_and(|r| r > 0.0)
+                || phases_obj["phases"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(phase_row_is_partial))
+        }
+        ["phase_summaries", run, "phases", "conservation", field]
+            if !run.is_empty() && is_conservation_total_field(field) =>
+        {
+            let report_ptr = format!("/phase_summaries/{run}/phases");
+            let Some(phases_obj) = facts.pointer(&report_ptr) else {
+                return false;
+            };
+            summary_is_partial(&facts["summary"])
+                || phases_obj["conservation"]["partial_coverage_residual_gpu_energy_wh"]
+                    .as_f64()
+                    .is_some_and(|r| r > 0.0)
+                || phases_obj["phases"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(phase_row_is_partial))
+        }
+        _ => false,
+    }
 }
 
 fn is_allocation_total_pointer(pointer: &str) -> bool {
@@ -491,7 +659,17 @@ fn validate_citation_formatted(
     if citation.formatted.trim().is_empty() {
         return Err("formatted display string is empty".to_string());
     }
-    let formatted_nums = extract_formatted_numbers(&citation.formatted);
+    if citation
+        .formatted
+        .chars()
+        .any(|ch| ch.is_numeric() && !ch.is_ascii_digit())
+    {
+        return Err(format!(
+            "formatted '{}' contains disallowed non-ASCII numeric characters",
+            citation.formatted
+        ));
+    }
+    let formatted_nums = extract_formatted_numbers(&citation.formatted)?;
 
     if let Some(resolved_num) = citation.resolved_value.as_f64() {
         if !resolved_num.is_finite() {
@@ -510,23 +688,84 @@ fn validate_citation_formatted(
             ));
         }
         let cited = formatted_nums[0];
-        let unit = 10_f64.powi(-(cited.decimals.min(9) as i32));
-        let direct_tol = (0.5 * unit).max(resolved_num.abs() * 1e-9) + 1e-9;
-        let direct_match = (cited.value - resolved_num).abs() <= direct_tol;
-
-        let pct_match = is_ratio_pointer(&citation.json_pointer) && cited.followed_by_percent && {
-            let scaled = resolved_num * 100.0;
-            let floor_tol = unit.max(scaled.abs() * 1e-9) + 1e-9;
-            let rounds_incomplete_to_100 = resolved_num < 1.0 && cited.value >= 100.0;
-            !rounds_incomplete_to_100 && (cited.value - scaled).abs() <= floor_tol
+        let is_ratio = is_ratio_pointer(&citation.json_pointer);
+        let display = citation.formatted.to_ascii_lowercase();
+        let percentage = is_ratio
+            && (display.contains('%') || display.contains("percent") || display.contains("pct"));
+        let target = if percentage {
+            resolved_num * 100.0
+        } else {
+            resolved_num
         };
-        if !direct_match && !pct_match {
+        let unit = if let Some(exp) = cited.exponent {
+            let mantissa = cited.mantissa.unwrap_or(0.0);
+            if !mantissa.is_finite() {
+                return Err(format!(
+                    "formatted '{}' has non-finite scientific mantissa",
+                    citation.formatted
+                ));
+            }
+            let decimals_i32 = i32::try_from(cited.decimals).map_err(|_| {
+                format!(
+                    "formatted '{}' has excessive fractional precision",
+                    citation.formatted
+                )
+            })?;
+            let ulp_exp = exp.checked_sub(decimals_i32).ok_or_else(|| {
+                format!(
+                    "formatted '{}' has overflowing scientific exponent",
+                    citation.formatted
+                )
+            })?;
+            let ulp = 10_f64.powi(ulp_exp);
+            if !ulp.is_finite() {
+                return Err(format!(
+                    "formatted '{}' has out-of-range scientific exponent",
+                    citation.formatted
+                ));
+            }
+            if mantissa == 0.0 {
+                if target != 0.0 {
+                    return Err(format!(
+                        "formatted '{}' has zero mantissa for non-zero value {}",
+                        citation.formatted, resolved_num
+                    ));
+                }
+                0.0
+            } else {
+                let abs_m = mantissa.abs();
+                if !(1.0..10.0).contains(&abs_m) {
+                    return Err(format!(
+                        "formatted '{}' must use normalized scientific notation",
+                        citation.formatted
+                    ));
+                }
+                ulp
+            }
+        } else {
+            10_f64.powi(-(cited.decimals.min(9) as i32))
+        };
+        let eps = 1e-6_f64.max(target.abs() * 1e-9);
+        let standard_ok = (cited.value - target).abs() <= 0.5 * unit + eps;
+        let floored_ok =
+            percentage && cited.value <= target + eps && (target - cited.value) < unit + eps;
+        let ratio_round_up_violation = (percentage && resolved_num < 1.0 && cited.value >= 100.0)
+            || (is_ratio && !percentage && resolved_num < 1.0 && cited.value >= 1.0);
+        if ratio_round_up_violation || !(standard_ok || floored_ok) {
             return Err(format!(
                 "formatted '{}' does not match resolved value {}",
                 citation.formatted, resolved_num
             ));
         }
 
+        if phase_total_requires_lower_bound(&citation.json_pointer, facts_root)
+            && !has_lower_bound_qualifier(&citation.formatted)
+        {
+            return Err(format!(
+                "formatted '{}' must carry a lower-bound qualifier for {}",
+                citation.formatted, citation.json_pointer
+            ));
+        }
         if is_allocation_total_pointer(&citation.json_pointer) {
             let has_lb = has_lower_bound_qualifier(&citation.formatted);
             match facts_root
@@ -559,7 +798,7 @@ fn validate_citation_formatted(
                         || facts_root
                             .pointer("/summary/coverage_ratio")
                             .and_then(JsonValue::as_f64)
-                            .is_some_and(|r| r < 0.999);
+                            .is_some_and(|r| r < 1.0);
                     if has_gaps && !has_lb {
                         return Err(format!(
                             "formatted '{}' must carry a lower-bound qualifier for gapped total {}",
@@ -579,20 +818,22 @@ fn validate_citation_formatted(
         return Ok(());
     }
 
-    // Non-numeric / null values must never smuggle unverified numbers inside `formatted`.
-    let allowed_nums = match &citation.resolved_value {
-        JsonValue::String(text) => extract_formatted_numbers(text),
-        _ => Vec::new(),
-    };
-    for cited in &formatted_nums {
-        let matched = allowed_nums
-            .iter()
-            .any(|allowed| (allowed.value - cited.value).abs() <= 1e-9);
-        if !matched {
-            return Err(format!(
-                "formatted '{}' injects unverified number {} for non-numeric value",
-                citation.formatted, cited.value
-            ));
+    // Non-numeric / null / object / array values must never smuggle unverified numbers inside `formatted`.
+    if !formatted_nums.is_empty() {
+        let allowed_nums = match &citation.resolved_value {
+            JsonValue::String(text) => extract_formatted_numbers(text).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        for cited in &formatted_nums {
+            let matched = allowed_nums
+                .iter()
+                .any(|allowed| (allowed.value - cited.value).abs() <= 1e-9);
+            if !matched {
+                return Err(format!(
+                    "formatted '{}' injects unverified number {} for non-numeric value",
+                    citation.formatted, cited.value
+                ));
+            }
         }
     }
     Ok(())
@@ -734,6 +975,32 @@ mod tests {
     }
 
     #[test]
+    fn citation_display_matches_mcp_conformance_cases() {
+        let cases: JsonValue = serde_json::from_str(include_str!(
+            "../../companions/hpc-compose-mcp/tests/fixtures/annotation_display.json"
+        ))
+        .unwrap();
+        let run_suite = |suite: &JsonValue| {
+            let facts = &suite["facts"];
+            for case in suite["cases"].as_array().unwrap() {
+                let mut record = sample_triage_record("Observed [ref:energy].");
+                let citation = &mut record.citations[0];
+                citation.json_pointer = case["pointer"].as_str().unwrap().to_string();
+                citation.resolved_value = facts.pointer(&citation.json_pointer).unwrap().clone();
+                citation.formatted = case["display"].as_str().unwrap().to_string();
+                let result = verify_annotation_numbers_by_reference(&record, Some(facts));
+                assert_eq!(
+                    result.valid,
+                    case["valid"].as_bool().unwrap(),
+                    "{case}: {result:?}"
+                );
+            }
+        };
+        run_suite(&cases);
+        run_suite(&cases["partial_node_scope"]);
+    }
+
+    #[test]
     fn citation_formatted_validation_rejects_fabricated_numbers_extra_numbers_and_bad_qualifiers() {
         let facts = serde_json::json!({
             "summary": {
@@ -831,5 +1098,276 @@ mod tests {
             formatted: "COMPLETED in 12.5s".to_string(),
         }];
         assert!(!verify_annotation_numbers_by_reference(&smuggle, Some(&facts)).valid);
+    }
+
+    #[test]
+    fn floored_percentages_non_percent_ratios_and_gapped_totals_are_enforced() {
+        let check_citation = |facts: &JsonValue, pointer: &str, formatted: &str| {
+            let mut rec = sample_triage_record("Observed [ref:val].");
+            rec.citations = vec![AnnotationCitation {
+                token: "val".to_string(),
+                call_id: "c1".to_string(),
+                json_pointer: pointer.to_string(),
+                provenance: ProvenanceClass::Measured,
+                resolved_value: facts.pointer(pointer).unwrap().clone(),
+                formatted: formatted.to_string(),
+            }];
+            verify_annotation_numbers_by_reference(&rec, Some(facts)).valid
+        };
+
+        let ratio_facts = serde_json::json!({
+            "summary": {
+                "coverage_ratio": 0.9999,
+                "idle_ratio": 0.998,
+                "full_ratio": 1.0
+            }
+        });
+        assert!(check_citation(
+            &ratio_facts,
+            "/summary/coverage_ratio",
+            "99.9%"
+        ));
+        assert!(!check_citation(
+            &ratio_facts,
+            "/summary/coverage_ratio",
+            "100.0%"
+        ));
+        assert!(!check_citation(
+            &ratio_facts,
+            "/summary/coverage_ratio",
+            "99.8%"
+        ));
+        assert!(check_citation(&ratio_facts, "/summary/idle_ratio", "99%"));
+        assert!(!check_citation(&ratio_facts, "/summary/idle_ratio", "100%"));
+        assert!(!check_citation(&ratio_facts, "/summary/idle_ratio", "98%"));
+        // Non-percent ratios below 1.0 must never round up to 1.0.
+        assert!(!check_citation(
+            &ratio_facts,
+            "/summary/coverage_ratio",
+            "1.0"
+        ));
+        assert!(check_citation(
+            &ratio_facts,
+            "/summary/coverage_ratio",
+            "0.9999"
+        ));
+        assert!(check_citation(&ratio_facts, "/summary/full_ratio", "1.0"));
+        assert!(check_citation(&ratio_facts, "/summary/full_ratio", "100%"));
+
+        // [JOB-05]: gapped allocation total with coverage_ratio = 0.9995 (< 1.0) requires lower bound.
+        let gapped_facts = serde_json::json!({
+            "summary": {
+                "gpu_energy_wh": 41.25,
+                "coverage_ratio": 0.9995
+            }
+        });
+        assert!(!check_citation(
+            &gapped_facts,
+            "/summary/gpu_energy_wh",
+            "41.25 Wh"
+        ));
+        assert!(check_citation(
+            &gapped_facts,
+            "/summary/gpu_energy_wh",
+            "≥ 41.25 Wh"
+        ));
+    }
+
+    #[test]
+    fn numeric_scanning_handles_leading_dots_unicode_minus_scientific_and_unicode_digits() {
+        let facts = serde_json::json!({
+            "summary": {
+                "half": 0.5,
+                "delta": -42.5,
+                "positive": 42.5,
+                "energy": 41.253,
+                "tiny": 0.000151,
+                "zero": 0.0,
+                "nested": { "secret": 12 }
+            },
+            "scheduler": {
+                "state": "COMPLETED"
+            }
+        });
+        let check = |pointer: &str, formatted: &str| {
+            let mut rec = sample_triage_record("Observed [ref:v].");
+            rec.citations = vec![AnnotationCitation {
+                token: "v".to_string(),
+                call_id: "c1".to_string(),
+                json_pointer: pointer.to_string(),
+                provenance: ProvenanceClass::Measured,
+                resolved_value: facts.pointer(pointer).unwrap().clone(),
+                formatted: formatted.to_string(),
+            }];
+            verify_annotation_numbers_by_reference(&rec, Some(&facts)).valid
+        };
+
+        // Leading-dot decimals are recognized and cannot be smuggled.
+        assert!(check("/summary/half", ".5"));
+        assert!(!check("/summary/energy", "41.25 Wh (.5)"));
+        assert!(!check("/scheduler/state", "COMPLETED .5s"));
+
+        // Unicode minus (U+2212) is parsed as negative, never silently dropped as positive.
+        assert!(check("/summary/delta", "\u{2212}42.5"));
+        assert!(!check("/summary/positive", "\u{2212}42.5"));
+
+        // Scientific notation: valid normalized forms pass; overflowing/zero-mantissa/denormalized fail.
+        assert!(check("/summary/energy", "4.13e1"));
+        assert!(check("/summary/tiny", "1.5e-4"));
+        assert!(check("/summary/zero", "0e0"));
+        assert!(!check("/summary/energy", "0e309"));
+        assert!(!check("/summary/zero", "0e309"));
+        assert!(!check("/summary/energy", "0e5"));
+        assert!(!check("/summary/energy", "41.25e0"));
+        assert!(!check("/summary/energy", "0.4125e2"));
+        assert!(!check("/summary/energy", "1e500"));
+        assert!(!check("/scheduler/state", "COMPLETED 1e500"));
+        let huge_int = format!("1{}", "0".repeat(309));
+        assert!(!check("/summary/energy", &huge_int));
+        assert!(!check("/scheduler/state", &format!("COMPLETED {huge_int}")));
+
+        // Non-ASCII Unicode digits/numeric characters are rejected in both prose and citations.
+        for bad_prose in [
+            "Observed ５０ Wh during warmup.",
+            "Observed ٥٠ Wh during warmup.",
+            "Observed ½ of GPU capacity.",
+            "Power density reached m².",
+        ] {
+            let mut rec = sample_triage_record(bad_prose);
+            rec.citations.clear();
+            let res = verify_annotation_numbers_by_reference(&rec, Some(&facts));
+            assert!(!res.valid, "expected prose '{bad_prose}' to fail");
+            assert!(
+                !res.unbound_numbers.is_empty(),
+                "expected unbound numeric capture for '{bad_prose}': {res:?}"
+            );
+        }
+        assert!(!check("/summary/half", "０.５"));
+        assert!(!check("/scheduler/state", "COMPLETED ５０"));
+        assert!(!check("/summary/nested", "value 12"));
+        assert!(!check("/summary/nested", "value ５"));
+    }
+
+    #[test]
+    fn phase_conservation_and_matrix_phase_summary_totals_enforce_lower_bound_on_partial_coverage()
+    {
+        let partial_facts = serde_json::json!({
+            "summary": {
+                "coverage_ratio": 1.0,
+                "allocation_evidence": "complete"
+            },
+            "phases": {
+                "phases": [
+                    { "coverage_ratio": 0.75, "gpu_energy_wh": 10.0 }
+                ],
+                "conservation": {
+                    "gpu_energy_wh_total": 12.0,
+                    "main_track_gpu_energy_wh": 10.0,
+                    "idle_gpu_seconds_total": 25.0,
+                    "main_track_idle_gpu_seconds": 20.0,
+                    "declared_idle_gpu_seconds_total": 15.0,
+                    "undeclared_idle_gpu_seconds_total": 5.0
+                }
+            },
+            "phase_summaries": [
+                {
+                    "job_id": "101",
+                    "phases": {
+                        "phases": [
+                            { "coverage_ratio": 0.6, "gpu_energy_wh": 8.0 },
+                            { "coverage_ratio": 1.0, "gpu_energy_wh": 4.0 }
+                        ]
+                    }
+                }
+            ]
+        });
+
+        let check = |facts: &JsonValue, pointer: &str, formatted: &str| {
+            let mut rec = sample_triage_record("Observed [ref:v].");
+            rec.citations = vec![AnnotationCitation {
+                token: "v".to_string(),
+                call_id: "c1".to_string(),
+                json_pointer: pointer.to_string(),
+                provenance: ProvenanceClass::Measured,
+                resolved_value: facts.pointer(pointer).unwrap().clone(),
+                formatted: formatted.to_string(),
+            }];
+            verify_annotation_numbers_by_reference(&rec, Some(facts)).valid
+        };
+
+        for (ptr, plain, lb) in [
+            (
+                "/phases/conservation/gpu_energy_wh_total",
+                "12 Wh",
+                "≥ 12 Wh",
+            ),
+            (
+                "/phases/conservation/main_track_gpu_energy_wh",
+                "10 Wh",
+                "≥ 10 Wh",
+            ),
+            (
+                "/phases/conservation/idle_gpu_seconds_total",
+                "25 s",
+                "≥ 25 s",
+            ),
+            (
+                "/phases/conservation/main_track_idle_gpu_seconds",
+                "20 s",
+                "≥ 20 s",
+            ),
+            (
+                "/phases/conservation/declared_idle_gpu_seconds_total",
+                "15 s",
+                "≥ 15 s",
+            ),
+            (
+                "/phases/conservation/undeclared_idle_gpu_seconds_total",
+                "5 s",
+                "≥ 5 s",
+            ),
+            (
+                "/phase_summaries/0/phases/phases/0/gpu_energy_wh",
+                "8 Wh",
+                "≥ 8 Wh",
+            ),
+        ] {
+            assert!(
+                !check(&partial_facts, ptr, plain),
+                "{ptr} without lower-bound qualifier must fail on partial coverage"
+            );
+            assert!(
+                check(&partial_facts, ptr, lb),
+                "{ptr} with lower-bound qualifier must pass on partial coverage"
+            );
+        }
+
+        // Complete matrix phase row passes without lower-bound qualifier.
+        assert!(check(
+            &partial_facts,
+            "/phase_summaries/0/phases/phases/1/gpu_energy_wh",
+            "4 Wh"
+        ));
+
+        // Complete single-run conservation passes without lower-bound qualifier.
+        let complete_facts = serde_json::json!({
+            "summary": {
+                "coverage_ratio": 1.0,
+                "allocation_evidence": "complete"
+            },
+            "phases": {
+                "phases": [
+                    { "coverage_ratio": 1.0, "gpu_energy_wh": 10.0 }
+                ],
+                "conservation": {
+                    "gpu_energy_wh_total": 10.0
+                }
+            }
+        });
+        assert!(check(
+            &complete_facts,
+            "/phases/conservation/gpu_energy_wh_total",
+            "10 Wh"
+        ));
     }
 }

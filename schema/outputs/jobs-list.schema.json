@@ -439,6 +439,15 @@
     "InventoryTelemetryBrief": {
       "description": "Latest sampler telemetry attached to `jobs list --with-status` entries, read\nfrom bounded tails of the local metrics files.",
       "properties": {
+        "cpu_sampled_at_unix": {
+          "description": "Unix time of the newest CPU sample tick that carried a utilization\nreading, the one `cpu_util_pct` was read from.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "cpu_util_history": {
           "description": "Mean host CPU utilization per slot, oldest first, with the slot width\nand end of `gpu_util_history` so the two line up. `null` marks a slot\nwithout a CPU reading.",
           "items": {
@@ -469,6 +478,15 @@
         "gpu_count": {
           "description": "Distinct physical GPUs that reported in the latest sample. A\nMIG-enabled board counts once, however many slices it has.",
           "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "gpu_sampled_at_unix": {
+          "description": "Unix time of the newest GPU sample tick, the one `gpu_util_pct`,\n`vram_used_mib`, `vram_total_mib`, `power_w`, `power_limit_w`, and\n`gpu_count` were read from. Each collector is dated on its own: a\nnewer CPU sample never makes these GPU readings more recent.",
+          "format": "uint64",
           "minimum": 0,
           "type": [
             "integer",

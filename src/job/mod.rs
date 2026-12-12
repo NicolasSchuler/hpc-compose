@@ -24,10 +24,13 @@ mod events;
 mod file_digest;
 mod history;
 mod logs;
+mod measurement;
 mod metadata_io;
 mod metrics_probe;
 mod model;
+mod observation;
 mod phases;
+mod polling;
 mod provenance;
 mod ps;
 mod record;
@@ -55,142 +58,202 @@ use sampler_protocol::step_from_slurm_sample_row;
 #[cfg(test)]
 use stats::{load_sampler_snapshot, parse_sstat_output, probe_step_stats};
 
-pub use accounting::{AccountingRow, AccountingSnapshot, AccountingSummary};
-pub use annotations::{
-    ANNOTATION_SCHEMA_VERSION, AnnotationCitation, AnnotationDraftArtifact, AnnotationKind,
-    AnnotationToolCallReceipt, AnnotationVerification, DraftArtifactKind, DraftCacheKey,
-    JobAnnotationRecord, ProvenanceClass, append_annotation_jsonl, load_annotations_jsonl,
-    verify_annotation_numbers_by_reference,
-};
-pub use artifacts::{
-    ArtifactBundleManifest, ArtifactEntryMetadata, ArtifactExportOptions, ArtifactExportReport,
-    ArtifactManifest, BundleExportReport, artifact_manifest_path_for_record,
-    artifact_payload_dir_for_record, artifacts_dir_for_record, export_artifacts,
-    resolve_export_dir,
-};
-pub use attention::{
-    AttentionFirstFailure, AttentionLevel, AttentionReason, AttentionSummary, EventCursor,
-    FreshnessLevel, FreshnessSummary, LIVE_STATE_STALE_AFTER_SECONDS,
-};
-pub use bundle::{
-    BUNDLE_EXPORT_POLICY_VERSION, BUNDLE_RECEIPT_SCHEMA_VERSION, BundleOmission,
-    BundleReportGenerator, JobBundleReceiptEntry, REDACTION_REPORT_SCHEMA_VERSION, RedactionReport,
-    RedactionSummary, RunBundleExportOptions, RunBundleExportReport, RunBundleReceipt,
-    RunBundleVerifyReport, build_bundle_tarball_no_clobber, export_run_bundle, verify_run_bundle,
-};
-pub use cleanup::{
-    CleanupJobReport, CleanupMode, CleanupReport, DeepCleanupDetails, OrphanRuntimeDirReport,
-    build_cleanup_report, build_deep_cleanup_report, run_cleanup_report, run_deep_cleanup_report,
-};
-pub(crate) use config_snapshot::effective_config_snapshot_yaml;
-pub use diff::{
-    JobDiffChange, JobDiffReport, JobDiffServiceStatus, JobDiffSide, JobMatrixReport, JobMatrixRow,
-    JobMatrixRun, JobMatrixRunPhases, SpecDiffOptions, SpecDiffReport, build_job_diff_report,
-    build_job_diff_report_with_archive_mode, build_job_matrix_report,
-    build_job_matrix_report_with_archive_mode, build_job_matrix_report_with_options,
-    build_spec_diff_report, build_spec_diff_report_with_options,
-};
-pub use events::{JobEvent, JobEventsQuery, JobEventsReport, load_job_events_bounded};
-pub use file_digest::sha256_bytes;
-pub(crate) use file_digest::sha256_file;
-pub use history::submission_history_advice;
-pub use logs::parse_compact_duration_for_flag;
-pub use logs::{
-    LogPrintOptions, NoopQueueWaitReporter, QueueWaitReporter, QueueWaitUpdate, WatchOutcome,
-    parse_log_since_duration, parse_queue_warn_after_duration, pending_queue_warning_message,
-    print_logs, queue_backoff_interval, queue_diagnostic_lines, selected_service_logs,
-    translate_pending_reason, wait_for_job_start, watch_submission,
-};
-pub(crate) use logs::{poll_interval as logs_poll_interval, tail_lines};
-pub use metrics_probe::{
-    MetricsProbeOptions, MetricsProbeReport, build_metrics_probe_report,
-    serialize_metrics_probe_report, validate_metrics_probe_options,
-};
-pub use model::{
-    JobLineage, LineageRelation, RequestedWalltime, SchedulerSource, SubmissionBackend,
-    SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
-};
-// Declared phases of a record, for the declared-idle windows `insight` derives.
-pub(crate) use phases::load_declared_phases_for_record;
-pub use phases::{
-    LivePhaseOverlayItem, LivePhaseStrip, LivePhaseStripItem, LivePhaseStripItemState,
-    PhaseConservationSummary, PhaseSourceKind, PhaseTelemetryReport, PhaseTelemetryRow,
-    build_phase_telemetry_report_bounded_in_window,
-};
-pub use provenance::{GitProvenance, JobProvenance, ResolvedImageDigest, collect_provenance};
-pub use ps::{
-    PsSnapshot, build_ps_snapshot, build_ps_snapshot_from_record, build_ps_snapshot_with_status,
-    ps_snapshot_from_status,
-};
-pub use record::{
-    InventoryFailureBrief, InventoryPatternFindingBrief, InventoryServiceBrief,
-    InventoryTelemetryBrief, JobInventoryEntry, JobInventoryScan,
-    active_job_runtime_dir_for_record, build_submission_record,
-    build_submission_record_with_backend, build_submission_record_with_backend_and_options,
-    build_submission_record_with_options, events_path_for_record, find_submission_record_in_repo,
-    is_regular_file_within_boundary, jobs_dir_for, latest_notebook_record_path_for,
-    latest_record_path_for, latest_run_record_path_for, load_submission_record,
-    load_submission_record_from_archive_root, load_submission_record_optional,
-    load_submission_records_from_archive_root, log_dir_for_record, metadata_root_for,
-    persist_submission_record, remove_submission_record, runtime_job_root_for_record,
-    scan_job_inventory, scan_job_records, state_path_for_record, write_submission_record,
-    write_submission_record_with_script_bytes,
-};
-pub use runtime_state::{
-    AssertionStatus, FailurePolicyMode, FirstFailure, LifecycleStage, ServiceRuntimeAssertionState,
-    ServiceRuntimeStateEntry, ServiceRuntimeStateFile, ServiceStatus, StopReason,
-    load_runtime_state, load_runtime_state_bounded, try_load_runtime_state,
-};
-pub use sampler_protocol::load_collector_coverage_summaries;
-pub(crate) use sampler_protocol::{CpuSampleRow, GpuDeviceSampleRow};
-pub(crate) use scheduler::pid_is_running;
-pub(crate) use scheduler::reconcile_scheduler_status;
-pub use scheduler::{
-    ArrayStatusSnapshot, ArrayTaskStatus, BatchLogStatus, JobState, PsServiceRow, QueueDiagnostics,
-    SchedulerOptions, SchedulerStatus, ServiceAssertionStatus, ServiceLogStatus, WalltimeProgress,
-    build_array_status_snapshot, format_walltime_duration, format_walltime_summary,
-    parse_scheduler_timestamp, probe_scheduler_status, probe_scheduler_status_many,
-    probe_scheduler_status_with_queue_diagnostics, resolve_job_start_unix,
-    runtime_state_is_terminal, scheduler_source_label, walltime_progress,
-    walltime_progress_percent,
-};
-pub(crate) use scheduler::{ScancelFailure, cancel_job};
-pub(crate) use stats::summarize_gpu_rows;
-pub use stats::{
-    CpuNodeSample, CpuSnapshot, CpuSummary, GpuDeviceSample, GpuNodeSummary, GpuProcessSample,
-    GpuSnapshot, SamplerSnapshot, ServiceGpuAttribution, SlurmSamplerSnapshot, StatsOptions,
-    StatsSnapshot, build_stats_snapshot, build_stats_snapshot_from_record,
-    build_stats_snapshot_from_record_bounded, build_stats_snapshot_with_status,
-    latest_service_gpu_attribution,
-};
-pub use status::{
-    StatusSnapshot, StatusVerificationCheck, StatusVerificationReport, build_status_snapshot,
-    build_status_snapshot_from_record, build_status_snapshot_with_array,
-    build_status_snapshot_with_status,
-};
-pub use telemetry::{
-    CollectorCoverage, CollectorCoverageScope, CollectorCoverageSummary, CollectorStatus,
-    CoverageEvent, HostFacts, HostGpuFact, StepStats, collector_coverage_summaries,
-    host_facts_path_for_record, load_coverage_events, load_host_facts, metrics_dir_for_record,
-    telemetry_coverage_warnings,
-};
-pub(crate) use telemetry::{
-    expected_nodes_for_record, expected_nodes_for_record_with_mode, load_coverage_events_bounded,
-    metrics_dir_for_record_bounded,
-};
-pub use telemetry_summary::{
-    AllocationEvidence, DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, RunTelemetrySummary,
-    UtilizationSummary, allocation_totals_evidence, format_uptime_pct_floor,
-    summarize_run_telemetry,
-};
-// `time_util` is private to the library crate, so the readable-duration
-// formatter is re-exported here for the binary's command modules.
+/// Build, persist and locate submission records and their provenance.
+pub mod repository {
+    pub(crate) use super::config_snapshot::effective_config_snapshot_yaml;
+    pub use super::file_digest::sha256_bytes;
+    pub(crate) use super::file_digest::sha256_file;
+    #[cfg(test)]
+    pub(crate) use super::file_digest::take_hash_reads;
+    pub use super::model::{
+        JobLineage, LineageRelation, RequestedWalltime, SchedulerSource, SubmissionBackend,
+        SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
+    };
+    pub use super::provenance::{
+        GitProvenance, JobProvenance, ResolvedImageDigest, collect_provenance,
+    };
+    pub use super::record::{
+        InventoryFailureBrief, InventoryPatternFindingBrief, InventoryServiceBrief,
+        InventoryTelemetryBrief, JobInventoryEntry, JobInventoryScan,
+        active_job_runtime_dir_for_record, build_submission_record,
+        build_submission_record_with_backend, build_submission_record_with_backend_and_options,
+        build_submission_record_with_options, events_path_for_record,
+        find_submission_record_in_repo, is_regular_file_within_boundary, jobs_dir_for,
+        latest_notebook_record_path_for, latest_record_path_for, latest_run_record_path_for,
+        load_submission_record, load_submission_record_from_archive_root,
+        load_submission_record_optional, load_submission_records_from_archive_root,
+        log_dir_for_record, metadata_root_for, persist_submission_record, remove_submission_record,
+        runtime_job_root_for_record, scan_job_inventory, scan_job_records, state_path_for_record,
+        write_submission_record, write_submission_record_with_script_bytes,
+    };
+    pub(crate) use super::record::{
+        find_submission_record_by_id, load_latest_submission_record, protected_image_paths,
+        scan_project_records,
+    };
+}
+
+/// Observe live or recorded job state, scheduler evidence, events and logs.
+pub mod observations {
+    pub use super::accounting::{AccountingRow, AccountingSnapshot, AccountingSummary};
+    pub use super::events::{JobEvent, JobEventsQuery, JobEventsReport, load_job_events_bounded};
+    pub use super::logs::parse_compact_duration_for_flag;
+    pub use super::logs::{
+        LogPrintOptions, NoopQueueWaitReporter, QueueWaitReporter, QueueWaitUpdate, WatchOutcome,
+        parse_log_since_duration, parse_queue_warn_after_duration, pending_queue_warning_message,
+        print_logs, queue_backoff_interval, queue_diagnostic_lines, selected_service_logs,
+        translate_pending_reason, wait_for_job_start, watch_submission,
+    };
+    pub(crate) use super::logs::{
+        poll_interval as logs_poll_interval, print_logs_with_archive_mode, tail_lines,
+    };
+    pub(crate) use super::observation::JobObservation;
+    pub(crate) use super::polling::{
+        FleetMetrics, MetricsTail, STATUS_GPU_HISTORY_LEN, history_slot_seconds,
+    };
+    #[cfg(test)]
+    pub(crate) use super::polling::{
+        STATUS_METRICS_TAIL_INITIAL_BYTES, STATUS_METRICS_TAIL_MAX_BYTES,
+        metrics_latest_tick_window_seconds, metrics_line_timestamp, metrics_tail_window_seconds,
+        read_metrics_tail,
+    };
+    pub(crate) use super::ps::build_ps_snapshot_from_observation;
+    pub use super::ps::{
+        PsSnapshot, build_ps_snapshot, build_ps_snapshot_from_record,
+        build_ps_snapshot_with_status, ps_snapshot_from_status,
+    };
+    pub use super::runtime_state::{
+        AssertionStatus, FailurePolicyMode, FirstFailure, LifecycleStage,
+        ServiceRuntimeAssertionState, ServiceRuntimeStateEntry, ServiceRuntimeStateFile,
+        ServiceStatus, StopReason, load_runtime_state, load_runtime_state_bounded,
+        try_load_runtime_state,
+    };
+    pub(crate) use super::scheduler::reconcile_scheduler_status;
+    pub use super::scheduler::{
+        ArrayStatusSnapshot, ArrayTaskStatus, BatchLogStatus, JobState, PsServiceRow,
+        QueueDiagnostics, SchedulerOptions, SchedulerStatus, ServiceAssertionStatus,
+        ServiceLogStatus, WalltimeProgress, build_array_status_snapshot, format_walltime_duration,
+        format_walltime_summary, parse_scheduler_timestamp, probe_scheduler_status,
+        probe_scheduler_status_many, probe_scheduler_status_with_queue_diagnostics,
+        resolve_job_start_unix, runtime_state_is_terminal, scheduler_source_label,
+        walltime_progress, walltime_progress_percent,
+    };
+    pub(crate) use super::status::build_inventory_snapshot;
+    pub use super::status::{
+        StatusSnapshot, StatusVerificationCheck, StatusVerificationReport, build_status_snapshot,
+        build_status_snapshot_from_record, build_status_snapshot_with_array,
+        build_status_snapshot_with_status,
+    };
+}
+
+/// Read sampler evidence, aggregate metrics and attribute measurements to phases.
+pub mod measurements {
+    pub(crate) use super::measurement::MeasuredRun;
+    pub use super::measurement::summarize_run_telemetry;
+    pub use super::metrics_probe::{
+        MetricsProbeOptions, MetricsProbeReport, build_metrics_probe_report,
+        serialize_metrics_probe_report, validate_metrics_probe_options,
+    };
+    // Declared phases of a record, for the declared-idle windows `insight` derives.
+    pub(crate) use super::phases::load_declared_phases_for_record;
+    pub use super::phases::{
+        LivePhaseOverlayItem, LivePhaseStrip, LivePhaseStripItem, LivePhaseStripItemState,
+        PhaseConservationSummary, PhaseSourceKind, PhaseTelemetryReport, PhaseTelemetryRow,
+        build_phase_telemetry_report_bounded_in_window,
+    };
+    pub use super::sampler_protocol::load_collector_coverage_summaries;
+    pub(crate) use super::sampler_protocol::{CpuSampleRow, GpuDeviceSampleRow, RecordedTelemetry};
+    pub use super::stats::{
+        CpuNodeSample, CpuSnapshot, CpuSummary, GpuDeviceSample, GpuNodeSummary, GpuProcessSample,
+        GpuSnapshot, SamplerSnapshot, ServiceGpuAttribution, SlurmSamplerSnapshot, StatsOptions,
+        StatsSnapshot, build_stats_snapshot, build_stats_snapshot_from_record,
+        build_stats_snapshot_from_record_bounded, build_stats_snapshot_with_status,
+        latest_service_gpu_attribution,
+    };
+    pub(crate) use super::stats::{
+        build_untracked_stats_snapshot, latest_service_gpu_attribution_from_rows,
+        live_stats_from_observation, stats_from_measurement, summarize_gpu_rows,
+    };
+    pub use super::telemetry::{
+        CollectorCoverage, CollectorCoverageScope, CollectorCoverageSummary, CollectorStatus,
+        CoverageEvent, HostFacts, HostGpuFact, StepStats, collector_coverage_summaries,
+        host_facts_path_for_record, load_coverage_events, load_host_facts, metrics_dir_for_record,
+        telemetry_coverage_warnings,
+    };
+    pub(crate) use super::telemetry::{expected_nodes_for_record, metrics_dir_for_record_bounded};
+    #[cfg(test)]
+    pub(crate) use super::telemetry::{read_telemetry_jsonl, telemetry_io};
+    pub use super::telemetry_summary::{
+        AllocationEvidence, DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, RunTelemetrySummary,
+        UtilizationSummary, allocation_totals_evidence, format_uptime_pct_floor,
+    };
+    // Shared MIG-slice check and sampler-stall rule for modules outside `job`.
+    pub(crate) use super::telemetry_summary::{
+        coverage_event_credited_seconds, format_coverage_ratio, is_mig_slice_row,
+    };
+}
+
+/// Interpret, verify and compare observed runs, including their first failure.
+pub mod diagnosis {
+    pub use super::attention::{
+        AttentionFirstFailure, AttentionLevel, AttentionReason, AttentionSummary, EventCursor,
+        FreshnessLevel, FreshnessSummary, LIVE_STATE_STALE_AFTER_SECONDS,
+    };
+    pub(crate) use super::diff::build_job_matrix_and_project;
+    pub use super::diff::{
+        JobDiffChange, JobDiffReport, JobDiffServiceStatus, JobDiffSide, JobMatrixReport,
+        JobMatrixRow, JobMatrixRun, JobMatrixRunPhases, SpecDiffOptions, SpecDiffReport,
+        build_job_diff_report, build_job_diff_report_with_archive_mode, build_job_matrix_report,
+        build_job_matrix_report_with_archive_mode, build_job_matrix_report_with_options,
+        build_spec_diff_report, build_spec_diff_report_with_options, remote_comparison_yaml,
+    };
+    pub use super::history::submission_history_advice;
+    pub(crate) use super::verify::build_status_snapshot_with_verification;
+    pub use super::verify::build_status_verification_report;
+    pub use super::watchdog::{
+        WatchdogClassification, WatchdogObservation, WatchdogResource, WatchdogSnapshot,
+        WatchdogStatus,
+    };
+}
+
+/// Cancel jobs and plan or execute cleanup of their tracked resources.
+pub mod lifecycle {
+    pub use super::cleanup::{
+        CleanupJobReport, CleanupMode, CleanupReport, DeepCleanupDetails, OrphanRuntimeDirReport,
+        build_cleanup_report, build_deep_cleanup_report, run_cleanup_report,
+        run_deep_cleanup_report,
+    };
+    pub(crate) use super::scheduler::pid_is_running;
+    pub(crate) use super::scheduler::{ScancelFailure, cancel_job};
+}
+
+/// Export and verify artifacts, annotated runs and portable archives.
+pub mod archives {
+    pub use super::annotations::{
+        ANNOTATION_SCHEMA_VERSION, AnnotationCitation, AnnotationDraftArtifact, AnnotationKind,
+        AnnotationToolCallReceipt, AnnotationVerification, DraftArtifactKind, DraftCacheKey,
+        JobAnnotationRecord, ProvenanceClass, append_annotation_jsonl, load_annotations_jsonl,
+        verify_annotation_numbers_by_reference,
+    };
+    pub use super::artifacts::{
+        ArtifactBundleManifest, ArtifactEntryMetadata, ArtifactExportOptions, ArtifactExportReport,
+        ArtifactManifest, BundleExportReport, artifact_manifest_path_for_record,
+        artifact_payload_dir_for_record, artifacts_dir_for_record, export_artifacts,
+        resolve_export_dir,
+    };
+    pub use super::bundle::{
+        BUNDLE_EXPORT_POLICY_VERSION, BUNDLE_RECEIPT_SCHEMA_VERSION, BundleOmission,
+        BundleReportGenerator, JobBundleReceiptEntry, REDACTION_REPORT_SCHEMA_VERSION,
+        RedactionReport, RedactionSummary, RunBundleExportOptions, RunBundleExportReport,
+        RunBundleReceipt, RunBundleVerifyReport, build_bundle_tarball_no_clobber,
+        export_run_bundle, verify_run_bundle,
+    };
+}
+
+// Keep the flat library surface for existing consumers. Application code
+// imports from the groups above, while job implementations use siblings.
 pub use crate::time_util::format_duration_human;
-// Shared MIG-slice check and sampler-stall rule for modules outside `job`.
-pub(crate) use telemetry_summary::{coverage_event_credited_seconds, is_mig_slice_row};
-pub use verify::build_status_verification_report;
-pub use watchdog::{
-    WatchdogClassification, WatchdogObservation, WatchdogResource, WatchdogSnapshot, WatchdogStatus,
+pub use {
+    archives::*, diagnosis::*, lifecycle::*, measurements::*, observations::*, repository::*,
 };
 
 #[cfg(test)]

@@ -8,12 +8,13 @@ use anyhow::{Result, bail};
 
 use super::options::{
     ENROOT_TEMP_DIR_ENV, NVIDIA_HOOK_DISABLED, PrepareOptions, PrepareReporter, enroot_data_dir,
-    enroot_env, enroot_scratch_dir, resolved_enroot_temp_dir, sif_cache_env, sif_sandbox_root_dir,
+    enroot_env, enroot_scratch_prefix, resolved_enroot_temp_dir, sif_cache_env,
+    sif_sandbox_root_dir,
 };
 use super::stream::{
     StreamCtx, is_missing_image_error, is_stale_handle_error, run_container_command,
 };
-use super::transaction::{create_cache_dirs, ensure_dir};
+use super::transaction::{create_cache_dirs, create_private_scratch_dir};
 use crate::domain::artifact_filename_token;
 use crate::planner::{ImageSource, PreparedImageSpec};
 use crate::runtime_plan::{RuntimePlan, RuntimeService, base_image_path_for_backend};
@@ -90,33 +91,29 @@ impl<'a> PyxisBackend<'a> {
             &options.enroot_bin,
             "Enroot is required for up/run; install it or pass a valid enroot binary path",
         )?;
-        // Use an hpc-compose-owned, per-process subdirectory of the resolved temp
+        create_cache_dirs(plan)?;
+        // Use an hpc-compose-owned, per-prepare subdirectory of the resolved temp
         // dir as ENROOT_TEMP_PATH so the stale-handle retry can clean it without ever
         // touching the user's other files (the resolved dir may be a shared location
         // like /tmp) or a concurrent run's in-flight extraction.
         let resolved_temp = resolved_enroot_temp_dir(plan, options);
-        let temp_dir = enroot_scratch_dir(&resolved_temp);
+        let temp_dir = create_private_scratch_dir(&enroot_scratch_prefix(&resolved_temp))?;
         // When the extraction scratch is redirected node-local (to dodge slow/ESTALE
         // shared-FS extraction), put the transient prepare rootfs (ENROOT_DATA_PATH,
         // where `enroot create` unsquashes the image) node-local alongside it so the
         // `unsquashfs` is fast too. The persistent layer cache stays on the shared cache.
         let data_dir = enroot_data_dir(&resolved_temp, &plan.cache_dir);
         let owns_data_dir = data_dir != plan.cache_dir.join("enroot/data");
+        let data_dir = if owns_data_dir {
+            create_private_scratch_dir(&data_dir).inspect_err(|_| {
+                // Initialization failed before Drop can take responsibility.
+                let _ = fs::remove_dir(&temp_dir);
+            })?
+        } else {
+            data_dir
+        };
         let disable_nvidia_hook = !options.effective_gpu_hook();
         let envs = enroot_env(&plan.cache_dir, &data_dir, &temp_dir, disable_nvidia_hook);
-        create_cache_dirs(plan)?;
-        ensure_dir(&temp_dir).map_err(|err| {
-            err.context(format!(
-                "failed to create enroot temporary scratch directory {}",
-                temp_dir.display()
-            ))
-        })?;
-        ensure_dir(&data_dir).map_err(|err| {
-            err.context(format!(
-                "failed to create enroot prepare rootfs directory {}",
-                data_dir.display()
-            ))
-        })?;
         Ok(Self {
             cache_dir: &plan.cache_dir,
             enroot_bin: &options.enroot_bin,
@@ -259,7 +256,7 @@ impl ContainerPrepareBackend for PyxisBackend<'_> {
 
     fn missing_local_image_error(&self, service: &RuntimeService, path: &Path) -> String {
         format!(
-            "service '{}' references local image '{}', but that file does not exist",
+            "service '{}' references local image '{}', but the path does not exist or is not a regular file",
             service.name,
             path.display()
         )
@@ -394,12 +391,6 @@ impl<'a> SifBackend<'a> {
         let resolved_temp = resolved_enroot_temp_dir(plan, options);
         let sandbox_root = sif_sandbox_root_dir(&resolved_temp, &plan.cache_dir);
         let owns_sandbox_root = sandbox_root != plan.cache_dir.join("prepared");
-        ensure_dir(&sandbox_root).map_err(|err| {
-            err.context(format!(
-                "failed to create SIF prepare sandbox directory {}",
-                sandbox_root.display()
-            ))
-        })?;
         let sif_env = sif_cache_env(plan, options);
         for (_, dir) in &sif_env {
             fs::create_dir_all(dir).map_err(|err| {
@@ -407,6 +398,11 @@ impl<'a> SifBackend<'a> {
                     .context(format!("failed to create Apptainer cache directory {dir}"))
             })?;
         }
+        let sandbox_root = if owns_sandbox_root {
+            create_private_scratch_dir(&sandbox_root)?
+        } else {
+            sandbox_root
+        };
         Ok(Self {
             cache_dir: &plan.cache_dir,
             backend: plan.runtime.backend,
@@ -534,7 +530,7 @@ impl ContainerPrepareBackend for SifBackend<'_> {
 
     fn missing_local_image_error(&self, service: &RuntimeService, path: &Path) -> String {
         format!(
-            "service '{}' references local SIF image '{}', but that file does not exist",
+            "service '{}' references local SIF image '{}', but the path does not exist or is not a regular file",
             service.name,
             path.display()
         )
@@ -757,9 +753,9 @@ fn enrich_prepare_mount_error(
 }
 
 /// Best-effort removal of leftover enroot extraction artifacts (e.g. `*/rootfs`
-/// trees from an interrupted import) inside hpc-compose's own per-process scratch
+/// trees from an interrupted import) inside hpc-compose's private scratch
 /// subdir. Callers MUST pass an hpc-compose-owned directory (see
-/// [`super::options::enroot_scratch_dir`]), never a user-shared path, because every entry is
+/// [`super::transaction::create_private_scratch_dir`]), never a user-shared path, because every entry is
 /// removed. Never fails the caller; the directory itself is preserved.
 fn clean_enroot_temp_dir(temp_dir: &Path) {
     let Ok(entries) = fs::read_dir(temp_dir) else {

@@ -6,11 +6,7 @@ use anyhow::{Context, Result, bail};
 use super::model::{ExecutionSpec, ImageSource, PreparedImageSpec};
 use crate::domain::{MountParts, split_mount_parts};
 use crate::spec::{CommandSpec, PrepareSpec, ResourceProfile, RuntimeBackend, SlurmConfig};
-use crate::tracked_paths::JOB_CONTAINER_DIR;
-
-/// Mount destinations that the runtime reserves for itself; user-declared
-/// volume mounts may not target any of these paths.
-const RESERVED_RUNTIME_MOUNT_DESTINATIONS: &[&str] = &[JOB_CONTAINER_DIR];
+use crate::tracked_paths::{JOB_CONTAINER_DIR, RESUME_CONTAINER_DIR};
 
 /// Applies resource-profile defaults to a Slurm config.
 ///
@@ -121,10 +117,7 @@ fn build_prepare_plan_with_home(
         bail!("service '{service_name}' uses {label} but does not define any prepare.commands");
     }
 
-    let mut mounts = Vec::with_capacity(prepare.mounts.len());
-    for mount in &prepare.mounts {
-        mounts.push(normalize_mount_with_home(mount, project_dir, home_dir)?);
-    }
+    let mounts = normalize_mounts(service_name, &prepare.mounts, project_dir, home_dir, &[])?;
 
     Ok(PreparedImageSpec {
         commands: prepare.commands,
@@ -212,34 +205,86 @@ fn looks_like_local_sif(value: &str) -> bool {
 
 #[cfg(test)]
 pub(super) fn normalize_mount(mount: &str, project_dir: &Path) -> Result<String> {
-    normalize_mount_with_home(mount, project_dir, None)
+    normalize_mount_with_home(mount, project_dir, None).map(|(_, spec)| spec)
 }
 
-pub(super) fn normalize_mount_with_home(
+fn normalize_mount_with_home(
     mount: &str,
     project_dir: &Path,
     home_dir: Option<&str>,
-) -> Result<String> {
+) -> Result<(String, String)> {
     let parsed = ParsedMount::parse(mount)?;
     let host_path = resolve_path_with_home(parsed.host, project_dir, home_dir)?;
-    Ok(match parsed.mode {
-        Some(mode) => format!("{}:{}:{mode}", host_path.display(), parsed.container),
-        None => format!("{}:{}", host_path.display(), parsed.container),
-    })
+    let container = normalize_mount_destination(parsed.container);
+    let spec = match parsed.mode {
+        Some(mode) => format!("{}:{container}:{mode}", host_path.display()),
+        None => format!("{}:{container}", host_path.display()),
+    };
+    Ok((container, spec))
 }
 
-pub(super) fn ensure_runtime_mount_destination_allowed(
+/// Container paths are lexical. Resolving symlinks on the submission host
+/// would inspect a different filesystem from the one inside the container.
+pub(crate) fn normalize_mount_destination(path: &str) -> String {
+    crate::path_util::normalize_path(PathBuf::from(path.trim()))
+        .display()
+        .to_string()
+}
+
+/// Keep generated job, resume and enabled scratch mounts unambiguous. Both
+/// batch and sibling launches use the same policy for explicit destinations.
+pub(crate) fn normalize_runtime_mounts<'a>(
     service_name: &str,
-    mount: &str,
-) -> Result<()> {
-    let parsed = ParsedMount::parse(mount)?;
-    if RESERVED_RUNTIME_MOUNT_DESTINATIONS.contains(&parsed.container) {
-        bail!(
-            "service '{service_name}' uses reserved runtime mount destination '{}'; that path is provided automatically for per-job shared state",
-            parsed.container
-        );
+    mounts: impl IntoIterator<Item = &'a String>,
+    project_dir: &Path,
+    home_dir: Option<&str>,
+    resume_enabled: bool,
+    scratch: Option<&str>,
+) -> Result<Vec<String>> {
+    let mut reserved = vec![JOB_CONTAINER_DIR];
+    if resume_enabled {
+        reserved.push(RESUME_CONTAINER_DIR);
     }
-    Ok(())
+    let normalized_scratch = scratch.map(normalize_mount_destination);
+    if let Some(destination) = normalized_scratch.as_deref() {
+        if reserved.contains(&destination) {
+            bail!(
+                "service '{service_name}' uses reserved runtime mount destination '{destination}' for x-slurm.scratch.mount"
+            );
+        }
+        reserved.push(destination);
+    }
+    normalize_mounts(service_name, mounts, project_dir, home_dir, &reserved)
+}
+
+fn normalize_mounts<'a>(
+    service_name: &str,
+    mounts: impl IntoIterator<Item = &'a String>,
+    project_dir: &Path,
+    home_dir: Option<&str>,
+    reserved: &[&str],
+) -> Result<Vec<String>> {
+    let mut normalized = Vec::new();
+    let mut destinations = BTreeMap::new();
+    for spec in mounts {
+        let (destination, mount) = normalize_mount_with_home(spec, project_dir, home_dir)?;
+        if reserved.contains(&destination.as_str()) {
+            bail!(
+                "service '{service_name}' uses reserved runtime mount destination '{destination}'; remove the explicit mount or choose a different destination"
+            );
+        }
+        if let Some(&index) = destinations.get(&destination) {
+            if normalized[index] != mount {
+                bail!(
+                    "service '{service_name}' has conflicting mounts at '{destination}'; use one source and access mode per container destination"
+                );
+            }
+        } else {
+            destinations.insert(destination, normalized.len());
+            normalized.push(mount);
+        }
+    }
+    Ok(normalized)
 }
 
 struct ParsedMount<'a> {

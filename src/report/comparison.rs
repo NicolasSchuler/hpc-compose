@@ -11,22 +11,26 @@
 //! both state the same numbers and the same sentence.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
 use std::fs;
 use std::path::Path;
 
 use anyhow::{Result, bail};
 use serde::Serialize;
 
-use crate::insight::run_telemetry::{round2, round4};
+use crate::insight::run_telemetry::{
+    AlignedTick, best_observed_fraction, coverage_at, round2, round4,
+};
 use crate::job::{
-    AllocationEvidence, JobMatrixReport, JobMatrixRow, SchedulerOptions,
-    build_job_matrix_report_with_options, load_submission_records_from_archive_root,
+    AllocationEvidence, JobMatrixReport, JobMatrixRow, SchedulerOptions, SubmissionRecord,
+    build_job_matrix_and_project, format_uptime_pct_floor,
+    load_submission_records_from_archive_root,
 };
 use crate::output::contract::DiffMatrixOutput;
 
 use super::series::{
-    ARCHIVE_ROOT_PLACEHOLDER, ReportSource, SingleRunReportModel, compute_dataset_sha256,
-    load_single_run_model_for_record, utc_date_and_clock,
+    ARCHIVE_ROOT_PLACEHOLDER, ReportDataset, ReportSource, SingleRunDetail, SingleRunReportModel,
+    single_run_from_measurement, utc_date_and_clock,
 };
 
 /// Smallest telemetry uptime (share of the run the sampler observed) a run
@@ -120,6 +124,8 @@ pub(crate) struct FactorMatrixRow {
 /// A setting other than the primary factor that differs among counted runs.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub(crate) struct ConfounderSummary {
+    /// Matrix section of the row, such as `host` or `config`.
+    pub(crate) section: String,
     pub(crate) path: String,
     pub(crate) plain_label: String,
     /// Values among counted runs, such as `88003 = H100 · others = A100`.
@@ -259,7 +265,8 @@ pub(crate) struct RunInclusionStatus {
     pub(crate) idle_gpu_seconds: Option<f64>,
     pub(crate) wall_seconds: Option<f64>,
     pub(crate) time_to_ready_s: Option<f64>,
-    /// Peak fleet VRAM in use (sum over GPUs) in GiB.
+    /// Peak fleet VRAM in use (sum over GPUs) in GiB; absent when the
+    /// allocation was never observed as a whole.
     pub(crate) peak_vram_gib: Option<f64>,
     pub(crate) evidence: RunMeasurementEvidence,
 }
@@ -306,16 +313,19 @@ pub(crate) struct AlignedOverlayRun {
     pub(crate) vram_used_gib: Vec<Option<f64>>,
 }
 
-/// Phase-aligned overlay grid resampled to the coarsest interval among counted
-/// runs.
+/// Phase-aligned overlay grid, with an explicit break at every recorded gap.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub(crate) struct PhaseAlignedOverlay {
     pub(crate) anchor_label: String,
     /// `job_start`, `all_services_ready`, then shared phases in declared order.
     pub(crate) available_anchors: Vec<String>,
+    /// Coarsest recording cadence among the counted runs.
+    pub(crate) sampler_interval_seconds: u64,
+    /// Actual grid spacing, which can be longer for large spans.
     pub(crate) resample_interval_seconds: u64,
     pub(crate) grid_rel_s: Vec<f64>,
-    /// Primary-factor levels in first-appearance order.
+    /// Primary-factor levels in reading order: by value when every level
+    /// is a plain number, otherwise by text.
     pub(crate) factor_levels: Vec<String>,
     pub(crate) runs: Vec<AlignedOverlayRun>,
     pub(crate) group_means: Vec<GroupMeanSeries>,
@@ -327,6 +337,26 @@ pub(crate) struct PhaseAlignedOverlay {
     /// aligned to job start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) missing_anchor_job_ids: Vec<String>,
+}
+
+/// A `--factor` path the reader asked for that cannot split the runs into
+/// levels, and why.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct RejectedFactor {
+    pub(crate) path: String,
+    /// Why, as a clause that follows the path, such as `has the same value
+    /// in every run`. Never quotes a value: config values can be secrets.
+    pub(crate) reason: String,
+}
+
+/// What a comparison without a primary factor tells the reader about how to
+/// get one: the settings that differ, and the requested path that was not
+/// usable.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct FactorHint<'a> {
+    /// Config and resource settings that differ across the runs.
+    pub(crate) candidates: &'a [String],
+    pub(crate) rejected: Option<&'a RejectedFactor>,
 }
 
 /// One metric the report compares, as the report page reads it.
@@ -369,6 +399,9 @@ pub(crate) struct ComparisonReportModel {
     /// Last segment of the selected factor's path, such as `TP_SIZE`.
     pub(crate) factor_name: Option<String>,
     pub(crate) candidate_factors: Vec<String>,
+    /// The `--factor` the reader passed when it cannot split the runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) rejected_factor: Option<RejectedFactor>,
     /// Uncontrolled confounder rows that differ among counted runs.
     pub(crate) confounder_count: usize,
     /// Matrix rows on which every run agrees.
@@ -427,35 +460,34 @@ pub(crate) fn load_comparison_model_from_archive(
         );
     }
     reject_duplicate_job_ids(job_ids)?;
+    let records = load_submission_records_from_archive_root(archive_root, job_ids)?;
+    comparison_from_records(archive_root, &records, requested_factor, source)
+}
+
+pub(super) fn comparison_from_records(
+    archive_root: &Path,
+    records: &[SubmissionRecord],
+    requested_factor: Option<&str>,
+    source: ReportSource<'_>,
+) -> Result<ComparisonReportModel> {
+    #[cfg(test)]
+    super::COMPARISON_MODELS.set(super::COMPARISON_MODELS.get() + 1);
     let (live, archive_label) = match source {
         ReportSource::Live => (true, ARCHIVE_ROOT_PLACEHOLDER),
         ReportSource::Archive(label) => (false, label),
     };
-    let records = load_submission_records_from_archive_root(archive_root, job_ids)?;
-    let options = SchedulerOptions {
-        squeue_bin: "squeue".to_string(),
-        sacct_bin: "sacct".to_string(),
-    };
-    let mut matrix = build_job_matrix_report_with_options(&records, &options, true, true);
-    // The matrix names nothing of the machine the report was rendered on: not
-    // the staging directory of a live report, not the place an archive sits.
-    let canonical_root =
-        fs::canonicalize(archive_root).unwrap_or_else(|_| archive_root.to_path_buf());
-    let mut read_roots = vec![canonical_root.as_path()];
-    if archive_root.is_absolute() {
-        read_roots.push(archive_root);
-    }
-    relabel_matrix_archive_root_paths(&mut matrix, &read_roots);
-
-    let mut runs = Vec::with_capacity(records.len());
-    for record in records {
-        runs.push(load_single_run_model_for_record(
-            archive_root,
-            record,
-            source,
-        )?);
-    }
-
+    let dataset = ReportDataset::load(archive_root, source)?;
+    let (mut matrix, reports) = build_job_matrix_and_project(
+        records,
+        &SchedulerOptions::default(),
+        true,
+        true,
+        |record, measurement| {
+            single_run_from_measurement(&dataset, record, measurement, SingleRunDetail::Comparison)
+        },
+    );
+    let runs = reports.into_iter().collect::<Result<Vec<_>>>()?;
+    relabel_matrix_archive_root_paths(&mut matrix, &dataset.read_roots());
     let mut notes = matrix.notes.clone();
 
     // Candidate independent factors are differing rows in `config` or `resources`.
@@ -466,6 +498,7 @@ pub(crate) fn load_comparison_model_from_archive(
         .map(|r| r.path.clone())
         .collect();
 
+    let mut rejected_factor = None;
     let selected_factor = if let Some(req) = requested_factor {
         if candidate_factors.iter().any(|path| path == req) {
             Some(req.to_string())
@@ -481,9 +514,12 @@ pub(crate) fn load_comparison_model_from_archive(
                  or resource setting"
             );
         } else {
-            notes.push(format!(
-                "requested --factor '{req}' does not differ across the selected runs"
-            ));
+            let reason = factor_rejection_reason(records, req, &candidate_factors);
+            notes.push(format!("requested --factor '{req}' {reason}"));
+            rejected_factor = Some(RejectedFactor {
+                path: req.to_string(),
+                reason,
+            });
             None
         }
     } else if candidate_factors.len() == 1 {
@@ -577,7 +613,7 @@ pub(crate) fn load_comparison_model_from_archive(
             time_to_ready_s: summary
                 .and_then(|s| s.time_to_ready_seconds)
                 .map(|s| s as f64),
-            peak_vram_gib: run.percentiles.vram_used_peak_gib,
+            peak_vram_gib: stated(totals.gpu_energy, run.percentiles.vram_used_peak_gib),
             evidence,
         });
     }
@@ -589,13 +625,16 @@ pub(crate) fn load_comparison_model_from_archive(
     let analysis = analyze_selection(
         &matrix.rows,
         selected_factor.as_deref(),
-        candidate_factors.len(),
+        FactorHint {
+            candidates: &candidate_factors,
+            rejected: rejected_factor.as_ref(),
+        },
         &run_inclusions,
         &selection,
     );
     let levels = FactorGroups::new(&run_inclusions, &selection).levels;
     let overlay = build_phase_aligned_overlay(&runs, &run_inclusions, &levels);
-    let dataset_sha256 = compute_dataset_sha256(archive_root);
+    let dataset_sha256 = dataset.dataset_sha256;
     let workload_name = workload_name(&runs);
     let run_date_range = run_date_range(&runs);
     let factor_name = selected_factor.as_deref().map(factor_short_name);
@@ -612,6 +651,7 @@ pub(crate) fn load_comparison_model_from_archive(
         selected_factor,
         factor_name,
         candidate_factors,
+        rejected_factor,
         confounder_count: analysis.confounder_count,
         identical_field_count: analysis.identical_field_count,
         excluded_only_field_count: analysis.excluded_only_field_count,
@@ -706,6 +746,103 @@ pub(crate) fn factor_short_name(path: &str) -> String {
     path.rsplit('.').next().unwrap_or(path).to_string()
 }
 
+/// Why the config path `path` cannot split `records` into factor levels, as
+/// a clause after "because it": it is set nowhere, has one value everywhere,
+/// is missing in some runs and the same in the rest, or is a group of
+/// settings whose fields differ. Values are never quoted, since a config
+/// value can be a secret.
+fn factor_rejection_reason(
+    records: &[SubmissionRecord],
+    path: &str,
+    candidates: &[String],
+) -> String {
+    let segments: Vec<&str> = path.split('.').collect();
+    let mut unset_in: Vec<&str> = Vec::new();
+    let mut values: BTreeSet<String> = BTreeSet::new();
+    for record in records {
+        let value = record
+            .config_snapshot_yaml
+            .as_deref()
+            .and_then(|raw| serde_norway::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|config| {
+                segments
+                    .iter()
+                    .try_fold(config, |node, key| node.get(*key).cloned())
+            })
+            .filter(|value| !value.is_null());
+        match value {
+            Some(value) => {
+                values.insert(value.to_string());
+            }
+            None => unset_in.push(record.job_id.as_str()),
+        }
+    }
+    let prefix = format!("{path}.");
+    let fields: Vec<&str> = candidates
+        .iter()
+        .filter(|c| c.starts_with(&prefix))
+        .map(String::as_str)
+        .collect();
+    if !fields.is_empty() {
+        return format!(
+            "is a group of settings; compare by one of its fields, such as {}",
+            fields[0]
+        );
+    }
+    if values.is_empty() {
+        return "is not set in any of the runs".to_string();
+    }
+    if unset_in.is_empty() {
+        return "has the same value in every run".to_string();
+    }
+    let listed = if unset_in.len() <= 3 {
+        join_and(&unset_in.iter().map(|id| id.to_string()).collect::<Vec<_>>())
+    } else {
+        format!(
+            "{}, {}, {} and {} more",
+            unset_in[0],
+            unset_in[1],
+            unset_in[2],
+            unset_in.len() - 3
+        )
+    };
+    format!(
+        "is not set in job{} {listed} and has one value in the other runs",
+        if unset_in.len() == 1 { "" } else { "s" }
+    )
+}
+
+/// `text` read as a plain decimal number (`4`, `-0.5`, `.5`, `2.`): the one
+/// spelling the report page reads the same way.
+fn plain_decimal(text: &str) -> Option<f64> {
+    let body = text.strip_prefix('-').unwrap_or(text);
+    let digits = body.chars().filter(char::is_ascii_digit).count();
+    let dots = body.chars().filter(|&c| c == '.').count();
+    if digits == 0 || dots > 1 || digits + dots != body.chars().count() {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Puts factor levels in reading order: by value when every level is a plain
+/// decimal number (`1, 2, 4, 8`), otherwise by text; equal values by text.
+/// The first level with a counted run is the reference of every contrast,
+/// so the order of `--jobs` never decides it, and leaving runs out changes it
+/// only when the reference level has no counted run left.
+pub(crate) fn sort_factor_levels(levels: &mut [String]) {
+    let numeric = levels.iter().all(|level| plain_decimal(level).is_some());
+    levels.sort_by(|a, b| {
+        let by_value = if numeric {
+            plain_decimal(a)
+                .unwrap_or_default()
+                .total_cmp(&plain_decimal(b).unwrap_or_default())
+        } else {
+            std::cmp::Ordering::Equal
+        };
+        by_value.then_with(|| a.cmp(b))
+    });
+}
+
 /// `value` with `decimals` places, halves rounded away from zero. The report
 /// page rounds the same way, so both state the same digits.
 pub(crate) fn fixed(value: f64, decimals: usize) -> String {
@@ -753,7 +890,7 @@ fn default_exclusion_reasons(facts: &InclusionFacts<'_>) -> Vec<String> {
     match facts.telemetry_uptime_ratio {
         Some(ratio) if ratio < DEFAULT_INCLUSION_MIN_COVERAGE => reasons.push(format!(
             "telemetry uptime {} % is below the {} % needed",
-            fixed(ratio * 100.0, 1),
+            fixed(format_uptime_pct_floor(ratio * 100.0, 0.0), 1),
             fixed(DEFAULT_INCLUSION_MIN_COVERAGE * 100.0, 0)
         )),
         Some(_) => {}
@@ -955,7 +1092,7 @@ fn summarize_included_values(
 
 /// Counted runs grouped by primary-factor level.
 struct FactorGroups<'a> {
-    /// Levels in first-appearance order across all runs (counted or not).
+    /// Levels of all runs (counted or not) in [`sort_factor_levels`] order.
     levels: Vec<String>,
     /// Counted runs of each level, aligned with `levels`.
     included: Vec<Vec<&'a RunInclusionStatus>>,
@@ -973,6 +1110,7 @@ impl<'a> FactorGroups<'a> {
                 levels.push(level.clone());
             }
         }
+        sort_factor_levels(&mut levels);
         let mut included = vec![Vec::new(); levels.len()];
         let mut included_idx = vec![Vec::new(); levels.len()];
         for (idx, inc) in inclusions.iter().enumerate() {
@@ -993,30 +1131,20 @@ impl<'a> FactorGroups<'a> {
         }
     }
 
-    /// Level with the most counted runs, if any has one; on a tie the level
-    /// whose first counted run comes first. Only counted runs decide, so
-    /// leaving a run out of the selection and rendering the report without
-    /// that run pick the same baseline.
+    /// The reference level of every contrast: the first level in reading
+    /// order with a counted run. Neither the order of `--jobs` nor how many
+    /// runs a level has decides it, so leaving one run out keeps the
+    /// reference unless no run of that level is left.
     fn baseline(&self) -> Option<usize> {
-        (0..self.levels.len())
-            .filter(|&pos| !self.included[pos].is_empty())
-            .max_by(|&a, &b| {
-                self.included[a]
-                    .len()
-                    .cmp(&self.included[b].len())
-                    .then_with(|| self.included_idx[b][0].cmp(&self.included_idx[a][0]))
-            })
+        (0..self.levels.len()).find(|&pos| !self.included[pos].is_empty())
     }
 
-    /// Levels with counted runs other than the baseline, ordered by their
-    /// first counted run.
+    /// Levels with counted runs after the reference, in reading order.
     fn treatments(&self) -> Vec<usize> {
         let baseline = self.baseline();
-        let mut treatments: Vec<usize> = (0..self.levels.len())
+        (0..self.levels.len())
             .filter(|&pos| Some(pos) != baseline && !self.included[pos].is_empty())
-            .collect();
-        treatments.sort_by_key(|&pos| self.included_idx[pos][0]);
-        treatments
+            .collect()
     }
 
     fn populated_level_count(&self) -> usize {
@@ -1127,8 +1255,8 @@ fn uptime_comparable(runs: &[&RunInclusionStatus]) -> std::result::Result<(), St
     if !uptime_spread_within_tolerance(low, high) {
         return Err(format!(
             "not comparable (telemetry uptime differs: {} … {} %)",
-            fixed(low * 100.0, 1),
-            fixed(high * 100.0, 1)
+            fixed(format_uptime_pct_floor(low * 100.0, 0.0), 1),
+            fixed(format_uptime_pct_floor(high * 100.0, 0.0), 1)
         ));
     }
     Ok(())
@@ -1431,14 +1559,19 @@ pub(crate) fn interval_phrase(c: &MetricContrast) -> Option<String> {
         _ => return None,
     };
     let (low, high) = (c.interval_low?, c.interval_high?);
-    let bounds = if c.unit == "%" {
-        format!("{} … {} pp", signed(low, 1), signed(high, 1))
+    let (low, high, unit) = if c.unit == "%" {
+        (signed(low, 1), signed(high, 1), "pp")
     } else if let (Some(low), Some(high)) = (c.interval_low_pct, c.interval_high_pct) {
-        format!("{} … {} %", signed(low, 1), signed(high, 1))
+        (signed(low, 1), signed(high, 1), "%")
     } else {
-        format!("{} … {} {}", signed(low, 2), signed(high, 2), c.unit)
+        (signed(low, 2), signed(high, 2), c.unit.as_str())
     };
-    Some(format!("{lead} {bounds}"))
+    // Bounds that read the same say that the runs did not vary, not that
+    // the difference is known exactly.
+    if low == high {
+        return Some(format!("{lead} {low} {unit} with no spread between runs"));
+    }
+    Some(format!("{lead} {low} … {high} {unit}"))
 }
 
 /// The runs a contrast lacks for a Welch 95 % interval, such as
@@ -1522,9 +1655,65 @@ fn excludes_zero(c: &MetricContrast) -> bool {
         && (c.interval_low.is_some_and(|lo| lo > 0.0) || c.interval_high.is_some_and(|hi| hi < 0.0))
 }
 
+/// How many confounders the verdict sentence names; its reasons list all.
+const NAMED_CONFOUNDERS: usize = 2;
+
+/// Reading order of confounders: the hardware and software the runs had, the
+/// resources they asked for, the workload settings, then provenance,
+/// telemetry collection, and outcomes, which follow from the rest.
+pub(crate) fn confounder_rank(section: &str) -> usize {
+    match section {
+        "host" => 0,
+        "resources" => 1,
+        "config" => 2,
+        "provenance" => 3,
+        "evidence" => 4,
+        "outcome" => 5,
+        _ => 6,
+    }
+}
+
+/// `a, b, c and 4 more`: at most three paths, then a count.
+fn listed_paths(paths: &[String]) -> String {
+    if paths.len() <= 3 {
+        join_and(paths)
+    } else {
+        format!("{} and {} more", paths[..3].join(", "), paths.len() - 3)
+    }
+}
+
+/// The verdict without a primary factor: the `--factor` the reader passed
+/// and why it cannot split the runs, or the settings to choose from.
+fn no_factor_verdict(hint: FactorHint<'_>) -> ComparisonVerdict {
+    let candidates = hint.candidates;
+    let headline = match hint.rejected {
+        Some(rejected) => format!(
+            "The runs are described but not compared: --factor {} {}.",
+            rejected.path, rejected.reason
+        ),
+        None => {
+            "No primary factor is selected, so the runs are described but not compared.".to_string()
+        }
+    };
+    let detail = match (candidates.len(), hint.rejected.is_some()) {
+        (0, _) => "No config or resource setting differs across the runs.".to_string(),
+        (1, _) => format!("The one setting that differs is {}.", candidates[0]),
+        (n, true) => format!(
+            "The {n} settings that differ are {}.",
+            listed_paths(candidates)
+        ),
+        (n, false) => format!(
+            "{n} config/resource settings differ ({}); choose one with --factor to compare its \
+             levels.",
+            listed_paths(candidates)
+        ),
+    };
+    verdict("no_factor", "inconclusive", headline, detail, Vec::new())
+}
+
 struct VerdictInputs<'a> {
     selected_factor: Option<&'a str>,
-    candidate_factor_count: usize,
+    factor_hint: FactorHint<'a>,
     inclusions: &'a [RunInclusionStatus],
     selection: &'a [bool],
     groups: &'a FactorGroups<'a>,
@@ -1585,22 +1774,7 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
         );
     }
     let Some(factor_path) = inputs.selected_factor else {
-        let detail = if inputs.candidate_factor_count == 0 {
-            "No config or resource setting differs across the runs.".to_string()
-        } else {
-            format!(
-                "{} config/resource settings differ; pass --factor <path> to compare their levels.",
-                inputs.candidate_factor_count
-            )
-        };
-        return verdict(
-            "no_factor",
-            "inconclusive",
-            "No primary factor is selected, so the runs are described but not compared."
-                .to_string(),
-            detail,
-            Vec::new(),
-        );
+        return no_factor_verdict(inputs.factor_hint);
     };
     let factor = factor_short_name(factor_path);
     if inputs.groups.populated_level_count() < 2 {
@@ -1671,13 +1845,15 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
             }
             _ => BTreeSet::new(),
         };
-        let between: Vec<&ConfounderSummary> = inputs
+        let mut between: Vec<&ConfounderSummary> = inputs
             .confounders
             .iter()
             .filter(|c| pair_confounder_paths.contains(c.path.as_str()))
             .collect();
+        between.sort_by_key(|c| confounder_rank(&c.section));
         let named: Vec<String> = between
             .iter()
+            .take(NAMED_CONFOUNDERS)
             .map(|c| {
                 // A plain label reads with an article; a raw path does not.
                 if c.plain_label == c.path {
@@ -1687,16 +1863,30 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
                 }
             })
             .collect();
-        let plain: Vec<String> = between.iter().map(|c| c.plain_label.clone()).collect();
+        let plain: Vec<String> = between
+            .iter()
+            .take(NAMED_CONFOUNDERS)
+            .map(|c| c.plain_label.clone())
+            .collect();
+        let unnamed = between.len() - named.len();
+        let (named_text, plain_text) = if unnamed == 0 {
+            (join_and(&named), join_and(&plain))
+        } else {
+            let others = format!(
+                "{unnamed} other recorded field{}",
+                if unnamed == 1 { "" } else { "s" }
+            );
+            (
+                format!("{} and {others}", named.join(", ")),
+                format!("{} and the {others} listed", plain.join(", ")),
+            )
+        };
         let scope = if first.interval_kind == "single_pair" {
             "in this one pair of runs"
         } else {
             "in these runs"
         };
-        let mut detail = format!(
-            "To attribute it, compare runs that share the same {}.",
-            join_and(&plain)
-        );
+        let mut detail = format!("To attribute it, compare runs that share the same {plain_text}.");
         if let Some(needed) = &needed {
             detail.push_str(&format!(" For a 95 % CI, also add {needed}."));
         }
@@ -1704,12 +1894,11 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
             "confounded",
             "confounded",
             format!(
-                "{} {scope}{}, but {} also differ{} between the two groups, so the {} cannot be \
-                 attributed to {factor} alone.",
+                "{} {scope}{}, but {named_text} also differ{} between the two groups, so the {} \
+                 cannot be attributed to {factor} alone.",
                 observed_difference(first, &factor),
                 certainty_parenthesis(first),
-                join_and(&named),
-                if named.len() == 1 { "s" } else { "" },
+                if between.len() == 1 { "s" } else { "" },
                 if difference_size(first).1 == 0 {
                     "result"
                 } else {
@@ -2043,10 +2232,15 @@ pub(crate) fn measurement_within_tolerance(path: &str, runs: &[&RunMeasurementEv
         "unobserved_tail_s" => runs.iter().all(|r| {
             r.unobserved_tail_seconds.is_some_and(|tail| {
                 tail == 0
-                    || r.sampler_interval_seconds
-                        .is_some_and(|dt| tail <= UNOBSERVED_TAIL_TOLERANCE_INTERVALS * dt)
+                    || r.sampler_interval_seconds.is_some_and(|dt| {
+                        u128::from(tail)
+                            <= u128::from(UNOBSERVED_TAIL_TOLERANCE_INTERVALS)
+                                .saturating_mul(u128::from(dt))
+                    })
                     || r.wall_seconds.is_some_and(|wall| {
-                        tail * 100 <= UNOBSERVED_TAIL_TOLERANCE_WALL_PERCENT * wall
+                        u128::from(tail).saturating_mul(100)
+                            <= u128::from(UNOBSERVED_TAIL_TOLERANCE_WALL_PERCENT)
+                                .saturating_mul(u128::from(wall))
                     })
             })
         }),
@@ -2054,7 +2248,9 @@ pub(crate) fn measurement_within_tolerance(path: &str, runs: &[&RunMeasurementEv
             r.skipped_jsonl_lines.is_some_and(|skipped| {
                 skipped == 0
                     || r.parsed_jsonl_lines.is_some_and(|parsed| {
-                        skipped * 1000 <= SKIPPED_LINES_TOLERANCE_PER_MILLE * parsed
+                        u128::from(skipped).saturating_mul(1000)
+                            <= u128::from(SKIPPED_LINES_TOLERANCE_PER_MILLE)
+                                .saturating_mul(u128::from(parsed))
                     })
             })
         }),
@@ -2085,10 +2281,10 @@ pub(crate) fn measurement_within_tolerance(path: &str, runs: &[&RunMeasurementEv
 }
 
 /// Whether two telemetry uptime ratios lie within
-/// [`TELEMETRY_UPTIME_SPREAD_TOLERANCE`], compared at 0.01 percentage points
-/// so that `1.00` and `0.95` are exactly on the limit.
+/// [`TELEMETRY_UPTIME_SPREAD_TOLERANCE`]. Allow for floating-point subtraction
+/// at the boundary, e.g. `1.00 - 0.95`.
 pub(crate) fn uptime_spread_within_tolerance(low: f64, high: f64) -> bool {
-    ((high - low) * 10_000.0).round() <= (TELEMETRY_UPTIME_SPREAD_TOLERANCE * 10_000.0).round()
+    high - low <= TELEMETRY_UPTIME_SPREAD_TOLERANCE + f64::EPSILON
 }
 
 /// Whether the time a collector missed part of the allocation (degraded
@@ -2105,7 +2301,11 @@ fn degraded_time_within_tolerance(
             .sampler_interval_seconds
             .zip(run.wall_seconds)
             .is_some_and(|(dt, wall)| {
-                ticks * dt * 100 <= DEGRADED_TIME_TOLERANCE_WALL_PERCENT * wall
+                u128::from(ticks)
+                    .saturating_mul(u128::from(dt))
+                    .saturating_mul(100)
+                    <= u128::from(DEGRADED_TIME_TOLERANCE_WALL_PERCENT)
+                        .saturating_mul(u128::from(wall))
             }),
     }
 }
@@ -2220,7 +2420,7 @@ pub(crate) struct SelectionAnalysis {
 pub(crate) fn analyze_selection(
     matrix_rows: &[JobMatrixRow],
     selected_factor: Option<&str>,
-    candidate_factor_count: usize,
+    factor_hint: FactorHint<'_>,
     inclusions: &[RunInclusionStatus],
     selection: &[bool],
 ) -> SelectionAnalysis {
@@ -2256,6 +2456,7 @@ pub(crate) fn analyze_selection(
     let confounders: Vec<ConfounderSummary> = confounder_rows
         .iter()
         .map(|row| ConfounderSummary {
+            section: row.section.clone(),
             path: row.path.clone(),
             plain_label: row.label.clone(),
             values_summary: summarize_included_values(&row.values, inclusions, selection),
@@ -2265,7 +2466,7 @@ pub(crate) fn analyze_selection(
     let contrasts = build_contrasts(inclusions, &groups, &confounder_rows);
     let verdict = build_verdict(&VerdictInputs {
         selected_factor,
-        candidate_factor_count,
+        factor_hint,
         inclusions,
         selection,
         groups: &groups,
@@ -2298,7 +2499,7 @@ pub(crate) fn analyze_selection(
 
 /// Aggregates of every compared metric over all counted runs
 /// (`all included runs`) and per factor level (`factor=<level>`, levels in
-/// first-appearance order).
+/// reading order).
 fn build_aggregates(inclusions: &[RunInclusionStatus], selection: &[bool]) -> Vec<MetricAggregate> {
     let counted = |idx: usize| selection.get(idx).copied().unwrap_or(false);
     let included: Vec<&RunInclusionStatus> = inclusions
@@ -2541,15 +2742,17 @@ fn default_anchor(phases: &[SharedPhase], included: &[bool]) -> String {
         .unwrap_or_else(|| "job_start".to_string())
 }
 
-/// Element-wise mean of the `Some` values of several equally long traces.
+/// Element-wise mean of several equally long traces, only where every trace
+/// has a value: a line labelled "mean of 3 runs" is the mean of three runs
+/// wherever it is drawn, and it ends where the shortest run ends.
 fn mean_trace(traces: &[&Vec<Option<f64>>], len: usize) -> Vec<Option<f64>> {
     (0..len)
         .map(|i| {
-            let values: Vec<f64> = traces
-                .iter()
-                .filter_map(|t| t.get(i).copied().flatten())
-                .collect();
-            (!values.is_empty()).then(|| round2(values.iter().sum::<f64>() / values.len() as f64))
+            let values: Option<Vec<f64>> =
+                traces.iter().map(|t| t.get(i).copied().flatten()).collect();
+            values
+                .filter(|values| !values.is_empty())
+                .map(|values| round2(values.iter().sum::<f64>() / values.len() as f64))
         })
         .collect()
 }
@@ -2588,6 +2791,33 @@ fn overlap_notes(runs: &[AlignedOverlayRun]) -> Vec<String> {
         }
     }
     notes
+}
+
+/// Find the closest observation in the sorted, disjoint sample intervals.
+/// A reduced point represents its whole bucket. Outside that span the same
+/// cadence limit as for raw observations applies, with ties going to the left.
+/// Nothing is carried past the end of the run.
+fn nearest_overlay_tick(run: &SingleRunReportModel, target: u64) -> Option<&AlignedTick> {
+    if target > run.t_end_unix {
+        return None;
+    }
+    if coverage_at(&run.coverage_windows, target)
+        .is_some_and(|w| w.collector == "gpu" && w.observed_fraction <= 0.0 && target < w.end_unix)
+    {
+        return None;
+    }
+    let ticks = &run.ticks;
+    let after = ticks.partition_point(|tick| tick.start_unix() <= target);
+    let before = after.checked_sub(1).and_then(|i| ticks.get(i));
+    let left = before.map(|tick| (target.saturating_sub(tick.end_unix()), tick));
+    let right = ticks
+        .get(after)
+        .map(|tick| (tick.start_unix() - target, tick));
+    left.into_iter()
+        .chain(right)
+        .min_by_key(|&(distance, _)| distance)
+        .filter(|&(distance, _)| distance <= run.interval_seconds)
+        .map(|(_, tick)| tick)
 }
 
 fn build_phase_aligned_overlay(
@@ -2630,18 +2860,45 @@ fn build_phase_aligned_overlay(
         .max()
         .unwrap_or(0);
 
-    // Spread the grid across the full duration even beyond 4,000 intervals,
-    // while keeping gap tolerance tied to measurement cadence (`coarsest_interval`).
-    let grid_step = if max_span_s > 4_000 * coarsest_interval {
-        max_span_s.div_ceil(4_000)
-    } else {
-        coarsest_interval
-    };
+    // Keep an explicit break even if an outage falls between grid points.
+    let grid_step = max_span_s.div_ceil(4_000).max(coarsest_interval);
     let steps = (max_span_s / grid_step) as usize;
-    let mut grid_rel_s: Vec<f64> = (0..=steps).map(|i| (i as u64 * grid_step) as f64).collect();
-    if grid_rel_s.last().copied().unwrap_or(0.0) < max_span_s as f64 {
-        grid_rel_s.push(max_span_s as f64);
+    let mut grid = (0..=steps)
+        .map(|i| i as u64 * grid_step)
+        .collect::<Vec<_>>();
+    grid.push(max_span_s);
+    for (run, &anchor) in runs.iter().zip(&anchors) {
+        let Some(anchor) = anchor else { continue };
+        let best_cov = best_observed_fraction(&run.coverage_windows);
+        let mut in_partial = false;
+        for tick in &run.ticks {
+            let partial = tick.has_partial_node_coverage(&run.coverage_windows, best_cov);
+            if (tick.is_gap_marker() || (partial && !in_partial))
+                && let Some(t) = tick.ts_unix.checked_sub(anchor)
+                && t <= max_span_s
+            {
+                grid.push(t);
+            }
+            in_partial = partial;
+        }
+        // A CPU collector can keep writing through a GPU outage. In that case
+        // there is no all-empty marker, so retain the first missed GPU tick.
+        let mut in_outage = false;
+        for window in &run.coverage_windows {
+            let missing = window.collector == "gpu" && window.observed_fraction <= 0.0;
+            if missing
+                && !in_outage
+                && let Some(t) = window.start_unix.checked_sub(anchor)
+                && t <= max_span_s
+            {
+                grid.push(t);
+            }
+            in_outage = missing;
+        }
     }
+    grid.sort_unstable();
+    grid.dedup();
+    let grid_rel_s: Vec<f64> = grid.into_iter().map(|t| t as f64).collect();
 
     let aligned_runs: Vec<AlignedOverlayRun> = runs
         .iter()
@@ -2653,13 +2910,8 @@ fn build_phase_aligned_overlay(
             let mut gpu_power = Vec::with_capacity(grid_rel_s.len());
             let mut vram = Vec::with_capacity(grid_rel_s.len());
             for &rel in &grid_rel_s {
-                let target_ts = anchor_unix + rel as u64;
-                // Find nearest sample within measurement cadence (never bridging gaps).
-                let nearest = run
-                    .ticks
-                    .iter()
-                    .filter(|t| t.ts_unix.abs_diff(target_ts) <= coarsest_interval)
-                    .min_by_key(|t| t.ts_unix.abs_diff(target_ts));
+                let target_ts = anchor_unix.saturating_add(rel as u64);
+                let nearest = nearest_overlay_tick(run, target_ts);
                 gpu_util.push(nearest.and_then(|t| t.gpu_util_mean_pct));
                 gpu_power.push(nearest.and_then(|t| t.gpu_power_total_w));
                 vram.push(
@@ -2710,7 +2962,8 @@ fn build_phase_aligned_overlay(
     PhaseAlignedOverlay {
         anchor_label,
         available_anchors,
-        resample_interval_seconds: coarsest_interval,
+        sampler_interval_seconds: coarsest_interval,
+        resample_interval_seconds: grid_step,
         grid_rel_s,
         factor_levels: factor_levels.to_vec(),
         runs: aligned_runs,
@@ -2720,7 +2973,7 @@ fn build_phase_aligned_overlay(
     }
 }
 
-fn resolve_anchor_unix(run: &SingleRunReportModel, anchor: &str) -> Option<u64> {
+pub(super) fn resolve_anchor_unix(run: &SingleRunReportModel, anchor: &str) -> Option<u64> {
     if anchor == "job_start" {
         return Some(run.t0_unix);
     }
@@ -2732,6 +2985,16 @@ fn resolve_anchor_unix(run: &SingleRunReportModel, anchor: &str) -> Option<u64> 
             .map(|band| band.start_unix);
     }
     if anchor == "all_services_ready" {
+        // A run in which a service with a readiness probe never reported
+        // ready has no such moment: it is left out of the overlay instead
+        // of being aligned on the services that did come up.
+        if run
+            .service_lanes
+            .iter()
+            .any(|lane| lane.readiness_probe == Some(true) && lane.ready_rel_s.is_none())
+        {
+            return None;
+        }
         return run
             .service_lanes
             .iter()
@@ -2823,6 +3086,20 @@ mod tests {
         }
     }
 
+    /// Two config settings that differ, as `--factor` hints.
+    fn two_candidates() -> FactorHint<'static> {
+        static PATHS: std::sync::LazyLock<[String; 2]> = std::sync::LazyLock::new(|| {
+            [
+                "services.app.environment.TP".to_string(),
+                "services.app.image".to_string(),
+            ]
+        });
+        FactorHint {
+            candidates: PATHS.as_slice(),
+            rejected: None,
+        }
+    }
+
     /// Analysis of the runs counted by default.
     fn analyze(
         factor: Option<&str>,
@@ -2830,7 +3107,7 @@ mod tests {
         rows: &[JobMatrixRow],
     ) -> SelectionAnalysis {
         let selection: Vec<bool> = inclusions.iter().map(|r| r.included_by_default).collect();
-        analyze_selection(rows, factor, 2, inclusions, &selection)
+        analyze_selection(rows, factor, two_candidates(), inclusions, &selection)
     }
 
     const TP: Option<&str> = Some("services.app.environment.TP");
@@ -2954,12 +3231,13 @@ mod tests {
             .iter()
             .find(|c| c.metric == "wall_seconds")
             .unwrap();
+        // The lowest level is the reference, although TP_SIZE=2 has more runs.
         assert_eq!(
             (wall.baseline_level.as_str(), wall.treatment_level.as_str()),
-            ("2", "1")
+            ("1", "2")
         );
-        assert_eq!((wall.n_base, wall.n_treat), (2, 1));
-        assert_eq!((wall.runs_to_add_base, wall.runs_to_add_treat), (1, 2));
+        assert_eq!((wall.n_base, wall.n_treat), (1, 2));
+        assert_eq!((wall.runs_to_add_base, wall.runs_to_add_treat), (2, 1));
         assert_eq!(wall.interval_kind, "pairwise_range");
         assert!(wall.confounded);
         assert_eq!(model.contrasts.len(), 6);
@@ -3070,6 +3348,16 @@ mod tests {
             (Some(0.0), Some(0.0))
         );
         assert_eq!(constant.hedges_g, None, "zero pooled variance");
+        // Identical runs give no interval to speak of, and the sentence says so.
+        assert_eq!(
+            interval_phrase(&constant).as_deref(),
+            Some("95 % CI 0.0 % with no spread between runs")
+        );
+        let shifted = metric_contrast(spec, ("a", &[4.0; 3]), ("b", &[3.0; 3]), false).unwrap();
+        assert_eq!(
+            interval_phrase(&shifted).as_deref(),
+            Some("95 % CI −25.0 % with no spread between runs")
+        );
 
         let range = metric_contrast(spec, ("a", &[10.0, 20.0]), ("b", &[12.0]), true).unwrap();
         assert_eq!(range.interval_kind, "pairwise_range");
@@ -3178,7 +3466,10 @@ mod tests {
             v.headline,
             "No primary factor is selected, so the runs are described but not compared."
         );
-        assert!(v.detail.contains("pass --factor"));
+        assert_eq!(
+            v.detail,
+            "2 config/resource settings differ (services.app.environment.TP and services.app.image); choose one with --factor to compare its levels."
+        );
 
         let same = [
             level_run("1", "1", 10.0, true),
@@ -3313,6 +3604,180 @@ mod tests {
     }
 
     #[test]
+    fn reference_level_is_the_lowest_counted_level_whatever_the_job_order_or_run_counts() {
+        let sorted = |levels: &[&str]| {
+            let mut levels: Vec<String> = levels.iter().map(|l| l.to_string()).collect();
+            sort_factor_levels(&mut levels);
+            levels
+        };
+        assert_eq!(sorted(&["8", "1", "10", "2"]), ["1", "2", "8", "10"]);
+        assert_eq!(sorted(&["b", "a", "10"]), ["10", "a", "b"]);
+        assert_eq!(
+            sorted(&["2.", "0.5", "-1", ".5"]),
+            ["-1", ".5", "0.5", "2."]
+        );
+        assert_eq!(sorted(&["1e3", "2"]), ["1e3", "2"], "not plain: by text");
+
+        // TP=2 comes first in the job list and has more runs; TP=1 is still
+        // the reference.
+        let runs = [
+            level_run("1", "2", 50.0, true),
+            level_run("2", "2", 52.0, true),
+            level_run("3", "2", 51.0, true),
+            level_run("4", "1", 100.0, true),
+            level_run("5", "1", 104.0, true),
+        ];
+        let pair = |selection: &[bool]| {
+            analyze_selection(&[], TP, two_candidates(), &runs, selection)
+                .contrasts
+                .first()
+                .map(|c| (c.baseline_level.clone(), c.treatment_level.clone()))
+        };
+        let one_vs_two = Some(("1".to_string(), "2".to_string()));
+        assert_eq!(pair(&[true; 5]), one_vs_two);
+        // Leaving runs out of either level keeps the reference.
+        assert_eq!(pair(&[true, true, true, true, false]), one_vs_two);
+        assert_eq!(pair(&[false, false, true, true, true]), one_vs_two);
+        // Without a counted TP=1 run nothing is compared.
+        assert_eq!(pair(&[true, true, true, false, false]), None);
+    }
+
+    #[test]
+    fn a_requested_factor_that_cannot_split_the_runs_is_named_with_the_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (id, tp) in [("94001", "1"), ("94002", "1"), ("94003", "2")] {
+            let mut run = FixtureRun::new(id);
+            run.tp_size = tp.to_string();
+            write_tracked_job(tmp.path(), &run);
+        }
+        let records = |ids: &[&str]| {
+            let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+            load_submission_records_from_archive_root(tmp.path(), &ids).unwrap()
+        };
+        let model = |records: &[SubmissionRecord], factor: &str| {
+            comparison_from_records(
+                tmp.path(),
+                records,
+                Some(factor),
+                ReportSource::Archive("bundle"),
+            )
+            .unwrap()
+        };
+        const TP_SIZE: &str = "services.app.environment.TP_SIZE";
+
+        // The second run sets no environment at all: only the group differs.
+        let mut unset = records(&["94001", "94002"]);
+        let config = unset[1].config_snapshot_yaml.take().unwrap();
+        unset[1].config_snapshot_yaml =
+            Some(config.replace("    environment:\n      TP_SIZE: \"1\"\n", ""));
+        let m = model(&unset, TP_SIZE);
+        assert_eq!(m.selected_factor, None);
+        assert_eq!(m.candidate_factors, ["services.app.environment"]);
+        let rejected = m.rejected_factor.as_ref().unwrap();
+        assert_eq!(rejected.path, TP_SIZE);
+        assert_eq!(
+            rejected.reason,
+            "is not set in job 94002 and has one value in the other runs"
+        );
+        assert_eq!(m.verdict.id, "no_factor");
+        assert_eq!(
+            m.verdict.headline,
+            "The runs are described but not compared: --factor services.app.environment.TP_SIZE \
+             is not set in job 94002 and has one value in the other runs."
+        );
+        assert_eq!(
+            m.verdict.detail,
+            "The one setting that differs is services.app.environment."
+        );
+        assert!(!m.verdict.detail.contains("--factor"));
+
+        // The same value everywhere, and a path no run sets.
+        let same = records(&["94001", "94002"]);
+        let m = model(&same, TP_SIZE);
+        assert_eq!(
+            m.rejected_factor.as_ref().unwrap().reason,
+            "has the same value in every run"
+        );
+        assert_eq!(
+            m.verdict.detail,
+            "No config or resource setting differs across the runs."
+        );
+        let m = model(&same, "services.app.environment.TP_SIZ");
+        assert_eq!(
+            m.rejected_factor.as_ref().unwrap().reason,
+            "is not set in any of the runs"
+        );
+
+        // A group of settings points at its differing field; a valid
+        // factor is not rejected.
+        let split = records(&["94001", "94003"]);
+        let m = model(&split, "services.app.environment");
+        assert_eq!(
+            m.rejected_factor.as_ref().unwrap().reason,
+            "is a group of settings; compare by one of its fields, such as \
+             services.app.environment.TP_SIZE"
+        );
+        let m = model(&split, TP_SIZE);
+        assert_eq!(m.selected_factor.as_deref(), Some(TP_SIZE));
+        assert!(m.rejected_factor.is_none());
+        let json = serde_json::to_value(&m).unwrap();
+        assert!(json.get("rejected_factor").is_none());
+    }
+
+    #[test]
+    fn verdict_with_many_confounders_names_two_and_lists_all_in_reading_order() {
+        // Outcome rows first in the matrix, then telemetry, settings,
+        // resources and hardware: the sentence names the hardware and the
+        // resources first, and the reasons keep every row.
+        let split = |a: &'static str, b: &'static str| [Some(a), Some(a), Some(b)];
+        let mut rows = Vec::new();
+        for i in 0..20 {
+            let path = format!("services.worker-{i:02}.status");
+            rows.push(matrix_row("outcome", &path, &split("COMPLETED", "FAILED")));
+        }
+        rows.push(matrix_row("evidence", "sampler", &split("5", "10")));
+        for i in 0..10 {
+            let path = format!("services.app.environment.OPT_{i}");
+            rows.push(matrix_row("config", &path, &split("a", "b")));
+        }
+        rows.push(matrix_row("host", "host.gpu_model", &split("A100", "H100")));
+        rows.push(matrix_row("resources", "x-slurm.gpus", &split("1", "4")));
+        let analysis = analyze(TP, &few(), &rows);
+        let v = &analysis.verdict;
+        assert_eq!(v.id, "confounded");
+        assert!(
+            v.headline.contains(
+                ", but the GPU model, x-slurm.gpus and 31 other recorded fields also differ \
+                 between the two groups, "
+            ),
+            "{}",
+            v.headline
+        );
+        assert!(v.headline.chars().count() < 300, "{}", v.headline);
+        assert!(
+            v.detail.starts_with(
+                "To attribute it, compare runs that share the same GPU model, x-slurm.gpus and \
+                 the 31 other recorded fields listed."
+            ),
+            "{}",
+            v.detail
+        );
+        assert_eq!(v.reasons.len(), 33);
+        assert!(v.reasons[0].starts_with("GPU model: "), "{:?}", v.reasons);
+        assert!(
+            v.reasons[1].starts_with("x-slurm.gpus: "),
+            "{:?}",
+            v.reasons
+        );
+        assert!(v.reasons[2].starts_with("OPT_0: "), "{:?}", v.reasons);
+        assert!(
+            v.reasons[32].starts_with("services.worker-19.status: "),
+            "{:?}",
+            v.reasons
+        );
+    }
+
+    #[test]
     fn verdict_names_a_confounder_once_and_never_calls_a_confounded_difference_significant() {
         // A setting that differs between the levels confounds them.
         let gpu = matrix_row(
@@ -3374,7 +3839,7 @@ mod tests {
         );
 
         // A raw spec path reads without an article; two confounders are
-        // joined in one sentence.
+        // joined in one sentence, hardware before workload settings.
         let image = matrix_row(
             "config",
             "services.app.image",
@@ -3388,7 +3853,7 @@ mod tests {
         let v = analyze(TP, &few(), &[image, kernel]).verdict;
         assert!(
             v.headline.contains(
-                ", but services.app.image and the kernel also differ between the two groups, "
+                ", but the kernel and services.app.image also differ between the two groups, "
             ),
             "{}",
             v.headline
@@ -3461,6 +3926,10 @@ mod tests {
             measurement_within_tolerance("coverage_ratio", &[&run(a), &run(b)])
         };
         assert!(within(Some(1.0), Some(0.95)), "exactly on the limit");
+        assert!(
+            !within(Some(1.0), Some(0.94999)),
+            "do not round across the limit"
+        );
         assert!(!within(Some(1.0), Some(0.9499)), "just beyond");
         assert!(within(Some(0.97), Some(0.99)));
         assert!(!within(Some(1.0), None), "unknown uptime");
@@ -3630,7 +4099,7 @@ mod tests {
         // Leaving that run out: the rest is within tolerance again, and the
         // row differs only through the run left out.
         let selection = [true, true, true, true, true, false];
-        let reduced = analyze_selection(&[long_tail], TP, 2, &runs, &selection);
+        let reduced = analyze_selection(&[long_tail], TP, two_candidates(), &runs, &selection);
         assert_eq!(reduced.factor_rows[0].role, FactorRole::MeasurementQuality);
         assert_eq!(reduced.confounder_count, 0);
         assert_eq!(reduced.verdict.id, "range_only");
@@ -3669,6 +4138,13 @@ mod tests {
             }),
             Vec::<String>::new(),
             "95 % is enough"
+        );
+        assert_eq!(
+            default_exclusion_reasons(&InclusionFacts {
+                telemetry_uptime_ratio: Some(0.9499),
+                ..facts
+            }),
+            ["telemetry uptime 94.9 % is below the 95 % needed"]
         );
         assert_eq!(
             default_exclusion_reasons(&InclusionFacts {
@@ -3874,6 +4350,10 @@ mod tests {
 
         // One node of two was never observed: left out, and no total stated.
         assert!(!half.included_by_default);
+        assert_eq!(
+            half.gpu_energy_evidence,
+            AllocationEvidence::PartialNodeScope
+        );
         assert_eq!(half.idle_gpu_evidence, AllocationEvidence::PartialNodeScope);
         assert!(
             half.exclusion_reasons
@@ -3881,7 +4361,11 @@ mod tests {
             "{:?}",
             half.exclusion_reasons
         );
+        assert_eq!(half.gpu_energy_wh, None);
         assert_eq!(half.idle_gpu_seconds, None);
+        assert_eq!(half.peak_vram_gib, None);
+        assert!(clean.peak_vram_gib.is_some());
+        assert!(gap.peak_vram_gib.is_some());
     }
 
     #[test]
@@ -4088,6 +4572,11 @@ mod tests {
         );
         assert_eq!(
             mean_trace(&[&vec![Some(1.0), None], &vec![Some(3.0), None]], 2),
+            [Some(2.0), None]
+        );
+        // A point one run lacks has no mean: "mean of 2 runs" is never one run.
+        assert_eq!(
+            mean_trace(&[&vec![Some(1.0), Some(5.0)], &vec![Some(3.0), None]], 2),
             [Some(2.0), None]
         );
     }
@@ -4429,6 +4918,169 @@ mod tests {
     }
 
     #[test]
+    fn long_overlay_preserves_every_observation_span_and_explicit_breaks() {
+        use crate::insight::run_telemetry::{RunTelemetryInput, derive_run_telemetry};
+        use crate::job::GpuDeviceSampleRow;
+
+        let tmp = tempfile::tempdir().unwrap();
+        write_tracked_job(tmp.path(), &FixtureRun::new("93999"));
+        let mut run = crate::report::series::load_single_run_model_from_archive_with_options(
+            tmp.path(),
+            Some("93999"),
+            "bundle",
+            false,
+        )
+        .unwrap();
+        run.phase_bands.clear();
+        let mut samples: Vec<GpuDeviceSampleRow> = (0..60_000)
+            .map(|i| {
+                let (date, clock) = utc_date_and_clock(FIXTURE_T0 + 5 * i);
+                serde_json::from_value(serde_json::json!({
+                    "sampled_at": format!("{date}T{clock}Z"),
+                    "node": "host", "index": "0", "utilization_gpu": "80",
+                    "power_draw_w": "200", "memory_used_mib": "4096"
+                }))
+                .unwrap()
+            })
+            .collect();
+        let mut render = |rows: &[GpuDeviceSampleRow], last_s| {
+            run.t_end_unix = FIXTURE_T0 + last_s;
+            let telemetry = derive_run_telemetry(&RunTelemetryInput {
+                gpu_rows: rows,
+                cpu_rows: &[],
+                coverage_events: &[],
+                t0_unix: FIXTURE_T0,
+                t_end_unix: run.t_end_unix,
+                interval_seconds: 5,
+                sampler_interval_seconds: Some(5),
+                coverage_ratio: None,
+                declared_idle_gpu_windows: &[],
+            });
+            run.ticks = telemetry.ticks;
+            let overlay = build_phase_aligned_overlay(
+                std::slice::from_ref(&run),
+                &[level_run("93999", "1", last_s as f64, true)],
+                &["1".into()],
+            );
+            (overlay, telemetry.percentiles)
+        };
+        for (count, spacing, points) in [(50_000, 63, 3970), (50_001, 63, 3970), (60_000, 75, 4001)]
+        {
+            let end = (count as u64 - 1) * 5;
+            let (overlay, _) = render(&samples[..count], end);
+            assert_eq!(overlay.sampler_interval_seconds, 5);
+            assert_eq!(overlay.resample_interval_seconds, spacing);
+            assert_eq!(overlay.grid_rel_s.len(), points);
+            assert_eq!(overlay.grid_rel_s.last(), Some(&(end as f64)));
+            let trace = &overlay.runs[0];
+            assert!(
+                trace.gpu_util_pct.iter().all(|v| *v == Some(80.0)),
+                "{count}"
+            );
+            assert!(trace.gpu_power_w.iter().all(|v| *v == Some(200.0)));
+            assert!(trace.vram_used_gib.iter().all(|v| *v == Some(4.0)));
+        }
+
+        // A single-sample spike survives aggregation. A 20 s break between
+        // observations falls entirely between two regular points on the grid.
+        samples[100].utilization_gpu = Some("100".into());
+        samples[100].power_draw_w = Some("500".into());
+        samples.drain(30_001..30_004);
+        let (overlay, metrics) = render(&samples, 299_995);
+        assert_eq!(metrics.gpu_peak, Some(100.0));
+        assert_eq!(metrics.power_peak, Some(500.0));
+        let gap = overlay
+            .grid_rel_s
+            .iter()
+            .position(|&t| t == 150_010.0)
+            .unwrap();
+        let trace = &overlay.runs[0];
+        assert_eq!(
+            &trace.gpu_util_pct[gap - 1..=gap + 1],
+            &[Some(80.0), None, Some(80.0)]
+        );
+        assert_eq!(trace.gpu_power_w[gap], None);
+        assert_eq!(trace.vram_used_gib[gap], None);
+
+        // A CPU measurement on the same tick removes the all-empty marker.
+        // The coverage event alone must preserve the GPU break.
+        let tick = run.ticks.iter_mut().find(|t| t.is_gap_marker()).unwrap();
+        tick.cpu_util_mean_pct = Some(45.0);
+        let mut outage = run.coverage_windows[0].clone();
+        outage.start_unix = FIXTURE_T0 + 150_010;
+        outage.end_unix = FIXTURE_T0 + 150_020;
+        outage.observed_fraction = 0.0;
+        run.coverage_windows = vec![outage];
+        let cpu_continues = build_phase_aligned_overlay(
+            &[run],
+            &[level_run("93999", "1", 299_995.0, true)],
+            &["1".into()],
+        );
+        assert_eq!(cpu_continues.grid_rel_s, overlay.grid_rel_s);
+        assert_eq!(cpu_continues.runs, overlay.runs);
+    }
+
+    #[test]
+    fn overlay_traces_stop_at_each_run_end_and_level_means_only_where_every_run_has_a_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        for id in ["93101", "93102"] {
+            write_tracked_job(tmp.path(), &FixtureRun::new(id));
+        }
+        let load = |id: &str| {
+            let mut run = crate::report::series::load_single_run_model_from_archive_with_options(
+                tmp.path(),
+                Some(id),
+                "bundle",
+                false,
+            )
+            .unwrap();
+            run.phase_bands.clear();
+            run
+        };
+        let long = load("93101");
+        let mut short = load("93102");
+        // The second run ends 30 s after it starts: its last sample is at
+        // +30 s, within one sampler interval of +35 s.
+        short.t_end_unix = short.t0_unix + 30;
+        let end = short.t_end_unix;
+        short.ticks.retain(|tick| tick.ts_unix <= end);
+        let overlay = build_phase_aligned_overlay(
+            &[long, short],
+            &[
+                level_run("93101", "1", 60.0, true),
+                level_run("93102", "1", 30.0, true),
+            ],
+            &["1".into()],
+        );
+        assert_eq!(overlay.anchor_label, "job_start");
+        let after_end: Vec<usize> = overlay
+            .grid_rel_s
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| **t > 30.0)
+            .map(|(i, _)| i)
+            .collect();
+        assert!(!after_end.is_empty());
+        let short_trace = &overlay.runs[1];
+        assert!(
+            after_end
+                .iter()
+                .all(|&i| short_trace.gpu_util_pct[i].is_none()
+                    && short_trace.gpu_power_w[i].is_none()
+                    && short_trace.vram_used_gib[i].is_none()),
+            "{:?}",
+            short_trace.gpu_util_pct
+        );
+        // The longer run goes on, but the mean of the level's two runs ends
+        // with the shorter one.
+        assert!(overlay.runs[0].gpu_util_pct[after_end[0]].is_some());
+        let mean = &overlay.group_means[0];
+        assert!(after_end.iter().all(|&i| mean.gpu_util_pct[i].is_none()));
+        let at_30 = overlay.grid_rel_s.iter().position(|&t| t == 30.0).unwrap();
+        assert!(mean.gpu_util_pct[at_30].is_some());
+    }
+
+    #[test]
     fn phase_aligned_overlay_excludes_runs_missing_anchor_filters_main_track_and_covers_long_spans()
     {
         let tmp = tempfile::tempdir().unwrap();
@@ -4499,5 +5151,196 @@ mod tests {
             "overlay truncated at {:?}",
             overlay.grid_rel_s.last()
         );
+    }
+
+    #[test]
+    fn unbucketed_50k_overlay_breaks_power_and_vram_across_short_partial_coverage_stretch() {
+        use crate::insight::run_telemetry::{RunTelemetryInput, derive_run_telemetry};
+        use crate::job::{CollectorCoverageScope, CoverageEvent, GpuDeviceSampleRow};
+
+        let tmp = tempfile::tempdir().unwrap();
+        write_tracked_job(tmp.path(), &FixtureRun::new("93998"));
+        let mut run = crate::report::series::load_single_run_model_from_archive_with_options(
+            tmp.path(),
+            Some("93998"),
+            "bundle",
+            false,
+        )
+        .unwrap();
+        run.phase_bands.clear();
+
+        let count: usize = 50_000;
+        let last_s = (count as u64 - 1) * 5;
+        let samples: Vec<GpuDeviceSampleRow> = (0..count as u64)
+            .map(|i| {
+                let (date, clock) = utc_date_and_clock(FIXTURE_T0 + 5 * i);
+                serde_json::from_value(serde_json::json!({
+                    "sampled_at": format!("{date}T{clock}Z"),
+                    "node": "host", "index": "0", "utilization_gpu": "80",
+                    "power_draw_w": "200", "memory_used_mib": "4096"
+                }))
+                .unwrap()
+            })
+            .collect();
+        // Regular grid spacing for 249,995 s is 63 s, so 63,000 s and 63,063 s
+        // are adjacent regular grid points. Place a 15 s partial-node stretch
+        // strictly between them at 63,020..=63,030 s.
+        let coverage_events: Vec<CoverageEvent> = (0..count as u64)
+            .map(|i| {
+                let rel = 5 * i;
+                let partial = (63_020..=63_030).contains(&rel);
+                CoverageEvent {
+                    ts: FIXTURE_T0 + rel,
+                    collector: "gpu".to_string(),
+                    scope: CollectorCoverageScope::Allocation,
+                    expected_nodes: 2,
+                    observed_nodes: if partial { 1 } else { 2 },
+                    degraded: partial,
+                    reason: None,
+                }
+            })
+            .collect();
+
+        run.t_end_unix = FIXTURE_T0 + last_s;
+        let telemetry = derive_run_telemetry(&RunTelemetryInput {
+            gpu_rows: &samples,
+            cpu_rows: &[],
+            coverage_events: &coverage_events,
+            t0_unix: FIXTURE_T0,
+            t_end_unix: run.t_end_unix,
+            interval_seconds: 5,
+            sampler_interval_seconds: Some(5),
+            coverage_ratio: None,
+            declared_idle_gpu_windows: &[],
+        });
+        assert!(
+            !telemetry.prebucketed,
+            "50,000 samples must stay unbucketed"
+        );
+        run.ticks = telemetry.ticks;
+        run.coverage_windows = telemetry.coverage_windows;
+
+        let overlay = build_phase_aligned_overlay(
+            &[run],
+            &[level_run("93998", "1", last_s as f64, true)],
+            &["1".into()],
+        );
+        assert_eq!(overlay.resample_interval_seconds, 63);
+        // Only the transition tick at 63,020 s is added to the 3,970 regular points.
+        assert_eq!(overlay.grid_rel_s.len(), 3971);
+        let at_break = overlay
+            .grid_rel_s
+            .iter()
+            .position(|&t| t == 63_020.0)
+            .expect("partial-coverage transition inserted into grid");
+        assert_eq!(overlay.grid_rel_s[at_break - 1], 63_000.0);
+        assert_eq!(overlay.grid_rel_s[at_break + 1], 63_063.0);
+        let trace = &overlay.runs[0];
+        assert_eq!(
+            &trace.gpu_util_pct[at_break - 1..=at_break + 1],
+            &[Some(80.0), Some(80.0), Some(80.0)]
+        );
+        assert_eq!(
+            &trace.gpu_power_w[at_break - 1..=at_break + 1],
+            &[Some(200.0), None, Some(200.0)]
+        );
+        assert_eq!(
+            &trace.vram_used_gib[at_break - 1..=at_break + 1],
+            &[Some(4.0), None, Some(4.0)]
+        );
+    }
+
+    #[test]
+    fn measurement_within_tolerance_handles_u64_max_without_overflow() {
+        let huge_tail_ok = RunMeasurementEvidence {
+            unobserved_tail_seconds: Some(u64::MAX),
+            sampler_interval_seconds: Some(u64::MAX),
+            wall_seconds: Some(u64::MAX),
+            ..clean_evidence()
+        };
+        assert!(measurement_within_tolerance(
+            "unobserved_tail_s",
+            &[&huge_tail_ok]
+        ));
+
+        let huge_tail_fail = RunMeasurementEvidence {
+            unobserved_tail_seconds: Some(u64::MAX),
+            sampler_interval_seconds: Some(1),
+            wall_seconds: Some(u64::MAX),
+            ..clean_evidence()
+        };
+        assert!(!measurement_within_tolerance(
+            "unobserved_tail_s",
+            &[&huge_tail_fail]
+        ));
+
+        let huge_skipped_fail = RunMeasurementEvidence {
+            skipped_jsonl_lines: Some(u64::MAX),
+            parsed_jsonl_lines: Some(u64::MAX),
+            ..clean_evidence()
+        };
+        assert!(!measurement_within_tolerance(
+            "skipped_jsonl_lines",
+            &[&huge_skipped_fail]
+        ));
+
+        let huge_degraded_fail = RunMeasurementEvidence {
+            sampler_interval_seconds: Some(u64::MAX),
+            wall_seconds: Some(u64::MAX),
+            collectors: vec![collector("gpu", 1, 1, true, Some(u64::MAX))],
+            ..clean_evidence()
+        };
+        assert!(!measurement_within_tolerance(
+            "gpu.degraded_ticks",
+            &[&huge_degraded_fail]
+        ));
+
+        let huge_wall_ok = RunMeasurementEvidence {
+            sampler_interval_seconds: Some(5),
+            wall_seconds: Some(u64::MAX),
+            collectors: vec![collector("gpu", 1, 1, true, Some(1))],
+            ..clean_evidence()
+        };
+        assert!(measurement_within_tolerance(
+            "gpu.degraded_ticks",
+            &[&huge_wall_ok]
+        ));
+    }
+
+    #[test]
+    fn comparison_model_omits_unrendered_single_run_payloads() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (id, tp) in [("94101", "1"), ("94102", "2")] {
+            let mut run = FixtureRun::new(id);
+            run.tp_size = tp.to_string();
+            write_tracked_job(tmp.path(), &run);
+        }
+        let ids = ["94101".to_string(), "94102".to_string()];
+        let model = load_comparison_model_from_archive(
+            tmp.path(),
+            &ids,
+            Some("services.app.environment.TP_SIZE"),
+            ReportSource::Archive("bundle"),
+        )
+        .unwrap();
+        assert_eq!(model.workload_name, "fixture-bench");
+        let serialized = serde_json::to_value(&model).unwrap();
+        for run in serialized["runs"].as_array().unwrap() {
+            for omitted in [
+                "integrator",
+                "log_excerpts",
+                "log_findings",
+                "device_heatmap",
+                "service_graph",
+                "diagnostics",
+            ] {
+                assert!(
+                    run.get(omitted).is_none(),
+                    "comparison run unexpectedly serialized `{omitted}`"
+                );
+            }
+            assert!(run["ticks"].as_array().is_some_and(|t| !t.is_empty()));
+            assert!(run["stats_output"]["summary"].is_object());
+        }
     }
 }

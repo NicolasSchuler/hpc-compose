@@ -222,23 +222,15 @@ pub fn resolve_enroot_temp_dir(
     }
 }
 
-/// The hpc-compose-owned, per-process scratch subdirectory inside the resolved
-/// temp dir, used as the actual `ENROOT_TEMP_PATH`. Keeping enroot's scratch in a
-/// directory we exclusively own means the stale-handle retry's cleanup never
-/// deletes the user's other files (the resolved dir may be a shared location
-/// such as `/tmp`) or a concurrent run's in-flight extraction.
-pub(super) fn enroot_scratch_dir(resolved_temp_dir: &Path) -> PathBuf {
+/// Prefix for the private directory allocated for each `ENROOT_TEMP_PATH`.
+/// The prefix itself may belong to a previous run.
+pub(super) fn enroot_scratch_prefix(resolved_temp_dir: &Path) -> PathBuf {
     resolved_temp_dir.join(format!("hpc-compose-enroot-{}", std::process::id()))
 }
 
-/// The prepare-time `ENROOT_DATA_PATH` — where `enroot create` unsquashes the
-/// transient prepare rootfs. When the extraction scratch has been redirected off
-/// the shared cache (the default `<cache_dir>/enroot/tmp`), the user opted into
-/// node-local storage to avoid slow/ESTALE-prone shared-FS extraction, so the
-/// rootfs is placed node-local alongside the scratch (in an hpc-compose-owned
-/// per-process subdir) and the `unsquashfs` is fast. Otherwise it stays on the
-/// persistent shared cache (`<cache_dir>/enroot/data`). The layer cache
-/// (`ENROOT_CACHE_PATH`) and the exported `.sqsh` always remain on the shared cache.
+/// The shared `ENROOT_DATA_PATH` or, for redirected scratch, the prefix for an
+/// exclusively allocated rootfs directory. This keeps unsquashing off the
+/// shared cache when requested. The layer cache and exported image stay shared.
 pub(super) fn enroot_data_dir(resolved_temp_dir: &Path, cache_dir: &Path) -> PathBuf {
     if resolved_temp_dir == cache_dir.join("enroot/tmp") {
         cache_dir.join("enroot/data")
@@ -249,8 +241,8 @@ pub(super) fn enroot_data_dir(resolved_temp_dir: &Path, cache_dir: &Path) -> Pat
 
 /// The prepare-time parent directory for Apptainer/Singularity `--sandbox`
 /// unpacks. Mirrors [`enroot_data_dir`]: defaults to `<cache_dir>/prepared` when
-/// scratch is not redirected, and moves to an hpc-compose-owned per-process
-/// subdirectory on the node-local scratch root when `enroot_temp_dir` is set so
+/// scratch is not redirected, and returns a private directory prefix under
+/// the node-local scratch root when `enroot_temp_dir` is set so
 /// unpacking/removing tens of thousands of rootfs files stays off shared storage.
 pub(super) fn sif_sandbox_root_dir(resolved_temp_dir: &Path, cache_dir: &Path) -> PathBuf {
     if resolved_temp_dir == cache_dir.join("enroot/tmp") {

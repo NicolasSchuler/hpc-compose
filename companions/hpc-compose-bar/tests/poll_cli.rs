@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -130,7 +130,7 @@ fn poll_json_prints_the_snapshot_with_the_alerts_the_poll_released() {
             "title": "demo failed",
             "body": "job failed · job 501",
             "urgent": true,
-            "job_card_key": "local/501",
+            "job_card_key": "|/501",
             "released_at_unix": printed["generated_at_unix"]
         })
     );
@@ -166,6 +166,208 @@ fn poll_json_prints_the_snapshot_with_the_alerts_the_poll_released() {
     assert_eq!(read_json(&snapshot_file)["banner_alerts"], json!([]));
 }
 
+/// A configuration with one local project, whose `hpc-compose` prints
+/// `payload.json`, and a shell hook that appends each alert to `hook.jsonl`.
+/// Returns (config dir, state dir, project root, hook log).
+fn local_project_with_hook(tmp: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    let config_dir = tmp.join("config");
+    let state_dir = tmp.join("state");
+    let project_root = tmp.join("project");
+    for dir in [&config_dir, &project_root] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let fake_hpc_compose = tmp.join("hpc-compose");
+    write_script(&fake_hpc_compose, "cat payload.json");
+    let hook = tmp.join("hook");
+    let hook_log = tmp.join("hook.jsonl");
+    write_script(
+        &hook,
+        &format!(
+            "cat >> '{}'; echo >> '{}'",
+            hook_log.display(),
+            hook_log.display()
+        ),
+    );
+    fs::write(
+        config_dir.join("config.toml"),
+        format!(
+            "hpc_compose_bin = {:?}\n\n[quiet_hours]\nenabled = false\nstart = \"22:00\"\nend = \"07:00\"\n\n[notifications]\nshell_hook = [{:?}]\n",
+            fake_hpc_compose.display().to_string(),
+            hook.display().to_string()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        config_dir.join("projects.toml"),
+        format!(
+            "[[projects]]\nalias = \"train\"\nproject_root = {:?}\n",
+            project_root.display().to_string()
+        ),
+    )
+    .unwrap();
+    (config_dir, state_dir, project_root, hook_log)
+}
+
+fn write_job_501(project_root: &Path, level: &str, state: &str, terminal: bool) {
+    let payload = json!({
+        "schema_version": 1,
+        "jobs": [{
+            "job_id": "501",
+            "scheduler_state": state,
+            "scheduler_terminal": terminal,
+            "attention": { "level": level, "headline": format!("trainer {level}") },
+            "freshness": { "state": "live" }
+        }]
+    });
+    fs::write(project_root.join("payload.json"), payload.to_string()).unwrap();
+}
+
+fn hook_lines(hook_log: &Path) -> usize {
+    fs::read_to_string(hook_log).map_or(0, |log| log.lines().count())
+}
+
+#[test]
+fn demo_poll_sets_real_state_aside_and_a_later_failure_is_still_alerted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (config_dir, state_dir, project_root, hook_log) = local_project_with_hook(tmp.path());
+    let snapshot_file = state_dir.join("snapshot.json");
+    let set_aside = state_dir.join("snapshot.before-demo.json");
+    let ledger = state_dir.join("notifications-ledger.jsonl");
+
+    write_job_501(&project_root, "running", "RUNNING", false);
+    let real: Value = serde_json::from_str(&poll(&config_dir, &state_dir, &["--json"])).unwrap();
+    assert!(real.get("demo").is_none(), "written only for example data");
+    let ledger_before = fs::read_to_string(&ledger).unwrap_or_default();
+
+    // Example data is shown, the real snapshot is set aside, and nothing is
+    // recorded as delivered.
+    let demo: Value =
+        serde_json::from_str(&poll(&config_dir, &state_dir, &["--demo", "--json"])).unwrap();
+    assert_eq!(demo["demo"], json!(true));
+    assert_eq!(read_json(&snapshot_file)["demo"], json!(true));
+    assert_eq!(read_json(&set_aside), real);
+    assert_eq!(
+        fs::read_to_string(&ledger).unwrap_or_default(),
+        ledger_before
+    );
+    assert_eq!(hook_lines(&hook_log), 0);
+
+    // Example jobs cannot be acknowledged or handed off.
+    let ack = run_bar(&config_dir, &state_dir, &["ack", "--job", "4242137"]);
+    assert!(!ack.status.success());
+    assert!(
+        String::from_utf8_lossy(&ack.stderr).contains("example data from `poll --demo`"),
+        "{}",
+        String::from_utf8_lossy(&ack.stderr)
+    );
+    let open = run_bar(
+        &config_dir,
+        &state_dir,
+        &[
+            "open",
+            "--dry-run",
+            "--job",
+            "4242137",
+            "--profile",
+            "haicore",
+            "--remote",
+            "researcher@haicore.example",
+            "--action",
+            "watch",
+        ],
+    );
+    assert!(
+        !open.status.success(),
+        "{}",
+        String::from_utf8_lossy(&open.stdout)
+    );
+    assert!(String::from_utf8_lossy(&open.stderr).contains("example data"));
+
+    // A second demo poll keeps the real snapshot, not the example one.
+    let _ = poll(&config_dir, &state_dir, &["--demo"]);
+    assert_eq!(read_json(&set_aside), real);
+
+    // The real job fails meanwhile: the next real poll compares with the
+    // real snapshot and alerts.
+    write_job_501(&project_root, "failed", "FAILED", true);
+    let after: Value = serde_json::from_str(&poll(
+        &config_dir,
+        &state_dir,
+        &["--json", "--no-desktop-notify"],
+    ))
+    .unwrap();
+    assert!(after.get("demo").is_none());
+    let alerts = after["banner_alerts"].as_array().unwrap();
+    assert_eq!(alerts.len(), 1, "{after}");
+    assert_eq!(alerts[0]["kind"], "job.failed");
+    assert_eq!(hook_lines(&hook_log), 1);
+    assert!(!set_aside.exists(), "the real snapshot is current again");
+}
+
+#[test]
+fn an_acknowledgment_covers_one_ended_attempt_and_a_requeued_failure_alerts_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (config_dir, state_dir, project_root, hook_log) = local_project_with_hook(tmp.path());
+    let poll_json = |flags: &[&str]| -> Value {
+        serde_json::from_str(&poll(&config_dir, &state_dir, flags)).unwrap()
+    };
+    let card = |snap: &Value| snap["jobs"][0].clone();
+
+    write_job_501(&project_root, "running", "RUNNING", false);
+    let _ = poll_json(&["--json"]);
+
+    // A running job has no outcome to acknowledge yet.
+    let early = run_bar(&config_dir, &state_dir, &["ack", "--job", "501"]);
+    assert!(!early.status.success());
+    assert!(
+        String::from_utf8_lossy(&early.stderr).contains("job 501 is still running"),
+        "{}",
+        String::from_utf8_lossy(&early.stderr)
+    );
+
+    write_job_501(&project_root, "failed", "FAILED", true);
+    let failed = poll_json(&["--json", "--no-desktop-notify"]);
+    let first_alert = failed["banner_alerts"][0]["id"].clone();
+    assert!(first_alert.is_string(), "{failed}");
+    assert_eq!(hook_lines(&hook_log), 1);
+
+    let ack = run_bar(&config_dir, &state_dir, &["ack", "--job", "501"]);
+    assert!(
+        ack.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ack.stderr)
+    );
+    let acknowledged = read_json(&state_dir.join("snapshot.json"));
+    assert_eq!(card(&acknowledged)["seen"], json!(true));
+    assert_eq!(card(&acknowledged)["attention"], json!("none"));
+    assert_eq!(
+        card(&poll_json(&["--json"]))["seen"],
+        json!(true),
+        "the acknowledgment holds while the job stays failed"
+    );
+
+    // Requeued: a new attempt nobody has seen.
+    write_job_501(&project_root, "running", "RUNNING", false);
+    let requeued = poll_json(&["--json"]);
+    assert_eq!(card(&requeued)["seen"], json!(false));
+
+    // Its failure is a new alert (a second later: alerts are dated to the
+    // second).
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    write_job_501(&project_root, "failed", "FAILED", true);
+    let failed_again = poll_json(&["--json", "--no-desktop-notify"]);
+    assert_eq!(card(&failed_again)["seen"], json!(false));
+    assert_eq!(card(&failed_again)["attention"], json!("action_required"));
+    let alerts = failed_again["banner_alerts"].as_array().unwrap();
+    assert!(
+        alerts
+            .iter()
+            .any(|a| a["kind"] == "job.failed" && a["id"] != first_alert),
+        "{alerts:?}"
+    );
+    assert_eq!(hook_lines(&hook_log), 2);
+}
+
 fn run_bar(config_dir: &Path, state_dir: &Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_hpc-compose-bar"))
         .arg("--config-dir")
@@ -178,13 +380,167 @@ fn run_bar(config_dir: &Path, state_dir: &Path, args: &[&str]) -> std::process::
 }
 
 #[test]
+fn rerun_preserves_selected_project_overlay_order_and_cluster_or_declines() {
+    use hpc_compose_bar::config::TrackedProject;
+    use hpc_compose_bar::fetch_guard::parse_jobs_list_payload;
+    use hpc_compose_bar::snapshot::SeenState;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("config");
+    let state_dir = tmp.path().join("state");
+    let project_root = tmp.path().join("project");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::create_dir_all(&project_root).unwrap();
+    let cli = tmp.path().join("hpc-compose");
+    write_script(&cli, "printf '%s\\n' \"$@\" > args.txt\ncat status.json");
+    fs::write(
+        config_dir.join("config.toml"),
+        format!("hpc_compose_bin = {cli:?}\n"),
+    )
+    .unwrap();
+    for file in [
+        "compose.yaml",
+        "train.yaml",
+        "site override.yaml",
+        "last.yaml",
+    ] {
+        fs::write(project_root.join(file), "services: {}\n").unwrap();
+    }
+
+    for remote in [None, Some("u@login.example")] {
+        let project = TrackedProject {
+            alias: "test".into(),
+            project_root: project_root.clone(),
+            compose_file: Some("compose.yaml".into()),
+            profile: Some("gpu".into()),
+            remote: remote.map(String::from),
+            notify_email_configured: false,
+        };
+        let dir = if remote.is_some() {
+            Path::new("/remote/staged")
+        } else {
+            project_root.as_path()
+        };
+        let mut record = json!({
+            "schema_version": 3, "job_id": "42", "kind": "main", "backend": "slurm",
+            "cluster_profile": "gpu", "submit_dir": dir, "compose_file": dir.join("train.yaml"),
+            "scheduler_terminal": true
+        });
+        let mut cards = Vec::new();
+        parse_jobs_list_payload(
+            &json!({"jobs": [record]}),
+            &project,
+            &SeenState::default(),
+            0,
+            &mut cards,
+        )
+        .unwrap();
+        let primary = cards[0].rerun_file.as_deref().unwrap();
+        assert_eq!(Path::new(primary), project_root.join("train.yaml"));
+        let mut args = vec![
+            "open",
+            "--action",
+            "rerun",
+            "--dry-run",
+            "--job",
+            "42",
+            "--profile",
+            "gpu",
+            "--project-root",
+            project_root.to_str().unwrap(),
+            "--compose-file",
+            primary,
+        ];
+        if let Some(host) = remote {
+            args.extend(["--remote", host]);
+        }
+        let run = |record: &Value, extra: &[&str]| {
+            fs::write(
+                project_root.join("status.json"),
+                json!({"schema_version": 1, "record": record}).to_string(),
+            )
+            .unwrap();
+            run_bar(&config_dir, &state_dir, &[args.as_slice(), extra].concat())
+        };
+        record["overlay_files"] = json!([dir.join("site override.yaml"), dir.join("last.yaml")]);
+        let preview = run(&record, &[]);
+        assert!(
+            preview.status.success(),
+            "{}",
+            String::from_utf8_lossy(&preview.stderr)
+        );
+        let text = String::from_utf8(preview.stdout).unwrap();
+        let root = project_root.display();
+        let suffix = remote.map_or_else(String::new, |host| format!(" --remote={host}"));
+        assert_eq!(
+            text.trim(),
+            format!(
+                "cd {root} && {} up -f {root}/train.yaml -f '{root}/site override.yaml' -f {root}/last.yaml --parent-job 42 --relation rerun --profile gpu{suffix}",
+                cli.display()
+            )
+        );
+        // The structured preview names the same command, the target, and
+        // the input files in the order they are passed.
+        let json_preview = run(&record, &["--json"]);
+        assert!(json_preview.status.success());
+        let preview: Value = serde_json::from_slice(&json_preview.stdout).unwrap();
+        assert_eq!(preview["command"], text.trim());
+        assert_eq!(preview["action"], "rerun");
+        assert_eq!(preview["mutating"], true);
+        assert_eq!(preview["job_id"], "42");
+        assert_eq!(preview["profile"], "gpu");
+        assert_eq!(preview["remote"], json!(remote));
+        assert_eq!(preview["project_root"], project_root.display().to_string());
+        assert_eq!(
+            preview["compose_files"],
+            json!([
+                project_root.join("train.yaml"),
+                project_root.join("site override.yaml"),
+                project_root.join("last.yaml")
+            ])
+        );
+        assert_eq!(preview["warnings"], json!([]));
+        let status_args = fs::read_to_string(project_root.join("args.txt")).unwrap();
+        assert!(status_args.starts_with("status\n--job-id\n42\n"));
+        assert!(status_args.contains(&format!("-f\n{primary}\n")));
+        assert_eq!(
+            status_args.contains("--remote=u@login.example"),
+            remote.is_some()
+        );
+        assert!(!status_args.contains("--yes"));
+
+        let mut changed = record.clone();
+        changed["overlay_files"] = json!([dir.join("last.yaml")]);
+        let stale = run(&changed, &["--expect-command", text.trim()]);
+        assert!(!stale.status.success());
+        assert!(String::from_utf8_lossy(&stale.stderr).contains("changed since preview"));
+        for (field, invalid) in [
+            ("job_id", json!("43")),
+            ("kind", json!("notebook")),
+            ("cluster_profile", json!("other")),
+            ("compose_file", json!(dir.join("compose.yaml"))),
+            ("overlay_files", json!([dir.join("missing.yaml")])),
+            ("overlay_files", json!([dir.join("../outside.yaml")])),
+        ] {
+            let mut changed = record.clone();
+            changed[field] = invalid;
+            let refused = run(&changed, &[]);
+            assert!(
+                !refused.status.success() && refused.stdout.is_empty(),
+                "{field}"
+            );
+        }
+    }
+}
+
+#[test]
 fn open_dry_run_and_copy_respect_remote_profile_rerun_restart_and_project_root() {
     let tmp = tempfile::tempdir().unwrap();
     let config_dir = tmp.path().join("config");
     let state_dir = tmp.path().join("state");
     fs::create_dir_all(&config_dir).unwrap();
 
-    // Rerun uses --parent-job + --relation rerun + --remote=<host> (single arg).
+    // Rerun without the original selection must never fall back to compose.yaml.
     let out = run_bar(
         &config_dir,
         &state_dir,
@@ -201,16 +557,8 @@ fn open_dry_run_and_copy_respect_remote_profile_rerun_restart_and_project_root()
             "u@login.example",
         ],
     );
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let line = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(
-        line.trim(),
-        "hpc-compose up --parent-job 4242137 --relation rerun --profile haicore --remote=u@login.example"
-    );
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--project-root"));
 
     // Local profile never adds --remote.
     let local = run_bar(
@@ -228,9 +576,39 @@ fn open_dry_run_and_copy_respect_remote_profile_rerun_restart_and_project_root()
         ],
     );
     assert!(local.status.success());
+    // Watch opens the full-screen view, also for a remote job (whose watch
+    // would otherwise fall back to line output).
     assert_eq!(
         String::from_utf8(local.stdout).unwrap().trim(),
-        "hpc-compose watch --job-id 4242137 --profile local-prof"
+        "hpc-compose watch --watch-mode tui --job-id 4242137 --profile local-prof"
+    );
+    // A profile without the project directory may resolve elsewhere: said.
+    assert!(
+        String::from_utf8_lossy(&local.stderr).contains("no --project-root: profile 'local-prof'"),
+        "{}",
+        String::from_utf8_lossy(&local.stderr)
+    );
+
+    // A queued job is withdrawn, not stopped through a supervisor that has
+    // not started: plain `cancel`, without `--graceful` or `--yes`.
+    let withdraw = run_bar(
+        &config_dir,
+        &state_dir,
+        &[
+            "open",
+            "--dry-run",
+            "--action",
+            "cancel-queued",
+            "--job",
+            "4242137",
+            "--remote",
+            "u@login.example",
+        ],
+    );
+    assert!(withdraw.status.success());
+    assert_eq!(
+        String::from_utf8(withdraw.stdout).unwrap().trim(),
+        "hpc-compose cancel --job-id 4242137 --remote=u@login.example"
     );
 
     // Restart puts `--` before positional service and dry-run quotes project-root.
@@ -294,7 +672,8 @@ fn open_dry_run_and_copy_respect_remote_profile_rerun_restart_and_project_root()
     );
     assert!(!bad.status.success());
 
-    // `copy` accepts --remote and --project-root and falls back to stdout when no clipboard tool is in PATH.
+    // `copy` accepts --remote and --project-root. Without a clipboard program
+    // it prints the command and fails instead of claiming a copy.
     let copy = Command::new(env!("CARGO_BIN_EXE_hpc-compose-bar"))
         .env("PATH", "")
         .arg("--config-dir")
@@ -314,14 +693,15 @@ fn open_dry_run_and_copy_respect_remote_profile_rerun_restart_and_project_root()
         ])
         .output()
         .unwrap();
-    assert!(
-        copy.status.success(),
-        "{}",
-        String::from_utf8_lossy(&copy.stderr)
-    );
+    assert_eq!(copy.status.code(), Some(1));
     assert_eq!(
         String::from_utf8(copy.stdout).unwrap().trim(),
-        "cd /tmp/proj && hpc-compose debug --job-id 4242137 --remote=u@login.example (clipboard: stdout)"
+        "cd /tmp/proj && hpc-compose debug --job-id 4242137 --remote=u@login.example"
+    );
+    assert!(
+        String::from_utf8_lossy(&copy.stderr).contains("not copied: no clipboard program"),
+        "{}",
+        String::from_utf8_lossy(&copy.stderr)
     );
 }
 
@@ -434,7 +814,7 @@ fn ack_and_snooze_are_cluster_qualified_and_suppress_non_urgent_alerts() {
     .unwrap();
     let banners = after_fail["banner_alerts"].as_array().unwrap();
     assert_eq!(banners.len(), 1, "{banners:?}");
-    assert_eq!(banners[0]["job_card_key"], "haicore/501");
+    assert_eq!(banners[0]["job_card_key"], "haicore|u@haicore.example/501");
     assert_eq!(banners[0]["kind"], "job.failed");
     assert_eq!(
         fs::read_to_string(&hook_log).unwrap().lines().count(),
@@ -446,7 +826,15 @@ fn ack_and_snooze_are_cluster_qualified_and_suppress_non_urgent_alerts() {
     let ack = run_bar(
         &config_dir,
         &state_dir,
-        &["ack", "--job", "501", "--profile", "haicore"],
+        &[
+            "ack",
+            "--job",
+            "501",
+            "--profile",
+            "haicore",
+            "--remote",
+            "u@haicore.example",
+        ],
     );
     assert!(
         ack.status.success(),
@@ -464,6 +852,82 @@ fn ack_and_snooze_are_cluster_qualified_and_suppress_non_urgent_alerts() {
     assert_eq!(remote_card["attention"], json!("none"));
     assert_eq!(local_card["seen"], json!(false));
     assert_eq!(local_card["attention"], json!("degraded"));
+}
+
+#[test]
+fn shared_profile_never_transfers_an_ack_or_snooze_to_another_host() {
+    use hpc_compose_bar::snapshot::{
+        demo_snapshot, load_seen_state, read_snapshot, write_snapshot_atomic,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("config");
+    let state_dir = tmp.path().join("state");
+    let job_root = tmp.path().join("job");
+    for dir in [&config_dir, &state_dir, &job_root] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let mut snapshot = demo_snapshot(1_000);
+    snapshot.demo = false;
+    let mut first = snapshot.jobs[0].clone();
+    first.job_id = "501".into();
+    first.profile = Some("gpu".into());
+    first.remote = Some("u@cluster-a".into());
+    let mut second = first.clone();
+    second.remote = Some("u@cluster-b".into());
+    snapshot.jobs = vec![first, second];
+    write_snapshot_atomic(&state_dir, &snapshot).unwrap();
+    fs::write(
+        state_dir.join("brain-state.json"),
+        json!({
+            "seen_terminal_jobs": ["gpu/501"],
+            "snoozed_jobs_until_unix": {"gpu/501": u64::MAX}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let legacy = load_seen_state(&state_dir);
+    assert!(legacy.seen_terminal_jobs.is_empty());
+    assert!(legacy.snoozed_jobs_until_unix.is_empty());
+    let incomplete = run_bar(
+        &config_dir,
+        &state_dir,
+        &["ack", "--job", "501", "--profile", "gpu"],
+    );
+    assert!(!incomplete.status.success());
+    assert!(String::from_utf8_lossy(&incomplete.stderr).contains("--remote"));
+    assert_eq!(read_snapshot(&state_dir).unwrap(), snapshot);
+    for action in ["ack", "snooze"] {
+        let mut args = vec![
+            action,
+            "--job",
+            "501",
+            "--profile",
+            "gpu",
+            "--remote",
+            "u@cluster-a",
+        ];
+        if action == "snooze" {
+            args.extend(["--job-root", job_root.to_str().unwrap(), "--minutes", "30"]);
+        }
+        let output = run_bar(&config_dir, &state_dir, &args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let saved = read_snapshot(&state_dir).unwrap();
+    assert!(saved.jobs[0].seen);
+    assert!(saved.jobs[0].snoozed_until_unix.is_some());
+    assert_eq!(saved.jobs[1], snapshot.jobs[1]);
+    let persisted = load_seen_state(&state_dir);
+    assert!(persisted.is_job_seen(Some("gpu"), Some("u@cluster-a"), "501"));
+    assert!(!persisted.is_job_seen(Some("gpu"), Some("u@cluster-b"), "501"));
+    assert_eq!(
+        persisted.snooze_until(Some("gpu"), Some("u@cluster-b"), "501", 0),
+        None
+    );
 }
 
 #[test]
@@ -559,4 +1023,102 @@ fn invalid_config_is_rejected_and_concurrent_polls_serialize_cleanly() {
     let final_snap = read_json(&state_dir.join("snapshot.json"));
     assert_eq!(final_snap["schema_version"], json!(1));
     assert_eq!(final_snap["jobs"][0]["job_id"], json!("901"));
+}
+
+#[test]
+fn rerun_accepts_relative_project_root_and_symlink_aliases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("config");
+    let state_dir = tmp.path().join("state");
+    let real_root = tmp.path().join("real-project");
+    let link_root = tmp.path().join("link-project");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::create_dir_all(&real_root).unwrap();
+    std::os::unix::fs::symlink(&real_root, &link_root).unwrap();
+
+    let cli = tmp.path().join("hpc-compose");
+    write_script(&cli, "cat status.json");
+    fs::write(
+        config_dir.join("config.toml"),
+        format!("hpc_compose_bin = {cli:?}\n"),
+    )
+    .unwrap();
+    let train = real_root.join("train.yaml");
+    fs::write(&train, "services: {}\n").unwrap();
+
+    let record = json!({
+        "schema_version": 3,
+        "job_id": "42",
+        "kind": "main",
+        "backend": "slurm",
+        "cluster_profile": "gpu",
+        "submit_dir": real_root,
+        "compose_file": train,
+        "overlay_files": [],
+        "scheduler_terminal": true
+    });
+    fs::write(
+        real_root.join("status.json"),
+        json!({"schema_version": 1, "record": record}).to_string(),
+    )
+    .unwrap();
+
+    // Relative `--project-root .` from inside the project directory.
+    let rel_out = Command::new(env!("CARGO_BIN_EXE_hpc-compose-bar"))
+        .current_dir(&real_root)
+        .args([
+            "--config-dir",
+            config_dir.to_str().unwrap(),
+            "--state-dir",
+            state_dir.to_str().unwrap(),
+            "open",
+            "--action",
+            "rerun",
+            "--dry-run",
+            "--job",
+            "42",
+            "--profile",
+            "gpu",
+            "--project-root",
+            ".",
+            "--compose-file",
+            train.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        rel_out.status.success(),
+        "relative --project-root . failed: {}",
+        String::from_utf8_lossy(&rel_out.stderr)
+    );
+
+    // Symlinked `--project-root` with real `--compose-file`, and vice versa.
+    let link_train = link_root.join("train.yaml");
+    for (root_arg, file_arg) in [(&link_root, &train), (&real_root, &link_train)] {
+        let out = run_bar(
+            &config_dir,
+            &state_dir,
+            &[
+                "open",
+                "--action",
+                "rerun",
+                "--dry-run",
+                "--job",
+                "42",
+                "--profile",
+                "gpu",
+                "--project-root",
+                root_arg.to_str().unwrap(),
+                "--compose-file",
+                file_arg.to_str().unwrap(),
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "symlink alias ({}, {}) failed: {}",
+            root_arg.display(),
+            file_arg.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }

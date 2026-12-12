@@ -25,6 +25,7 @@ pub use effective::{
 };
 pub use env::{EnvFileSpec, EnvironmentSpec, ModuleEnvSpec, SoftwareEnvConfig, SpackEnvSpec};
 pub use healthcheck::{HealthcheckDuration, HealthcheckSpec, HealthcheckTest, ReadinessSpec};
+pub(crate) use load::{ComposeInput, ResolvedSpec};
 pub use load::{
     missing_defaulted_variables, missing_defaulted_variables_many, referenced_variables,
     referenced_variables_many,

@@ -1639,6 +1639,7 @@ esac
 
 pub(crate) fn write_fake_watch_sbatch(
     tmpdir: &Path,
+    job_id: &str,
     squeue_state: &Path,
     sacct_state: &Path,
     terminal_state: &str,
@@ -1648,6 +1649,7 @@ pub(crate) fn write_fake_watch_sbatch(
     let gap_delay = if include_sacct_gap { "0.15" } else { "0" };
     write_fake_watch_sbatch_with_delays(
         tmpdir,
+        job_id,
         squeue_state,
         sacct_state,
         terminal_state,
@@ -1661,6 +1663,7 @@ pub(crate) fn write_fake_watch_sbatch(
 #[allow(clippy::too_many_arguments)]
 fn write_fake_watch_sbatch_with_delays(
     tmpdir: &Path,
+    job_id: &str,
     squeue_state: &Path,
     sacct_state: &Path,
     terminal_state: &str,
@@ -1669,8 +1672,8 @@ fn write_fake_watch_sbatch_with_delays(
     running_delay: &str,
     gap_delay: &str,
 ) -> PathBuf {
-    let path = tmpdir.join(format!("sbatch-{}", terminal_state.to_lowercase()));
-    let log_dir = tmpdir.join(".hpc-compose/12345/logs");
+    let path = tmpdir.join(format!("sbatch-{}-{job_id}", terminal_state.to_lowercase()));
+    let log_dir = tmpdir.join(format!(".hpc-compose/{job_id}/logs"));
     let service_log = log_dir.join(log_file_name_for_service("app"));
     write_script(
         &path,
@@ -1690,7 +1693,7 @@ rm -f '{}'
   sleep {}
   printf '{}\n' > '{}'
 ) >/dev/null 2>&1 &
-echo "Submitted batch job 12345"
+echo "Submitted batch job {job_id}"
 "#,
             log_dir.display(),
             squeue_state.display(),

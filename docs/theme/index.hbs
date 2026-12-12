@@ -65,16 +65,17 @@
     <body>
     <a href="#mdbook-content" class="visually-hidden focusable-skip">Skip to content</a>
     <div id="mdbook-help-container">
-        <div id="mdbook-help-popup">
-            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+        <div id="mdbook-help-popup" role="dialog" aria-modal="true" aria-labelledby="mdbook-help-title" tabindex="-1">
+            <h2 id="mdbook-help-title" class="mdbook-help-title">Keyboard shortcuts</h2>
             <div>
-                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters. While a table, code block, or form field has focus, the arrow keys scroll or edit it instead.</p>
                 {{#if search_enabled}}
                 <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
                 {{/if}}
                 <p>Press <kbd>?</kbd> to show this help</p>
                 <p>Press <kbd>Esc</kbd> to hide this help</p>
             </div>
+            <button type="button" id="mdbook-help-close" class="mdbook-help-close">Close</button>
         </div>
     </div>
     <div id="mdbook-body-container">
@@ -144,9 +145,14 @@
                 <div id="mdbook-menu-bar-hover-placeholder"></div>
                 <div id="mdbook-menu-bar" class="menu-bar sticky">
                     <div class="left-buttons">
-                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                        <button id="mdbook-sidebar-toggle" class="icon-button" type="button" title="Table of contents" aria-label="Table of contents" aria-controls="mdbook-sidebar" aria-expanded="false">
                             {{fa "solid" "bars"}}
-                        </label>
+                        </button>
+                        <noscript>
+                            <label class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Table of contents">
+                                {{fa "solid" "bars"}}<span class="visually-hidden">Table of contents</span>
+                            </label>
+                        </noscript>
                         <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
                             {{fa "solid" "paintbrush"}}
                         </button>
@@ -168,6 +174,7 @@
                     <h1 class="menu-title">{{ book_title }}</h1>
 
                     <div class="right-buttons">
+                        <span class="menu-wide-links">
                         {{#if print_enable}}
                         <a href="{{ path_to_root }}print.html" title="Print this book" aria-label="Print this book">
                             {{fa "solid" "print" "print-button"}}
@@ -183,7 +190,24 @@
                             {{fa "solid" "pencil" "git-edit-button"}}
                         </a>
                         {{/if}}
-
+                        </span>
+                        <!-- Phone widths: the same links behind one disclosure so the book title keeps its room. -->
+                        <details id="mdbook-more-menu" class="menu-more">
+                            <summary class="icon-button" title="More: print, repository, edit" aria-label="More: print, repository, edit">
+                                {{fa "solid" "ellipsis-vertical"}}
+                            </summary>
+                            <ul class="menu-more-list">
+                                {{#if print_enable}}
+                                <li><a href="{{ path_to_root }}print.html">Print this book</a></li>
+                                {{/if}}
+                                {{#if git_repository_url}}
+                                <li><a href="{{git_repository_url}}">Git repository</a></li>
+                                {{/if}}
+                                {{#if git_repository_edit_url}}
+                                <li><a href="{{git_repository_edit_url}}" rel="edit">Suggest an edit</a></li>
+                                {{/if}}
+                            </ul>
+                        </details>
                     </div>
                 </div>
 

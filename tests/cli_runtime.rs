@@ -1657,6 +1657,7 @@ services:
     fs::write(&sacct_state, "NONE\n").expect("sacct state");
     let sbatch = write_fake_watch_sbatch(
         tmpdir.path(),
+        "12345",
         &squeue_state,
         &sacct_state,
         "COMPLETED",
@@ -1694,6 +1695,7 @@ services:
     fs::write(&sacct_state, "NONE\n").expect("reset sacct state");
     let failed_sbatch = write_fake_watch_sbatch(
         tmpdir.path(),
+        "12346",
         &squeue_state,
         &sacct_state,
         "FAILED",
@@ -1718,6 +1720,7 @@ services:
     );
     assert_failure(&failed);
     let failed_text = format!("{}{}", stdout_text(&failed), stderr_text(&failed));
+    assert!(failed_text.contains("watching job 12346"));
     assert!(failed_text.contains("[app] boom"));
     assert!(failed_text.contains("FAILED"));
 }
@@ -2995,6 +2998,7 @@ fn watch_command_falls_back_to_line_mode_on_non_tty() {
     let sacct = write_fake_sacct(tmpdir.path(), &sacct_state);
     let sbatch = write_fake_watch_sbatch(
         tmpdir.path(),
+        "12345",
         &squeue_state,
         &sacct_state,
         "COMPLETED",
@@ -3634,6 +3638,7 @@ fn submit_watch_falls_back_when_ui_initialization_fails() {
     let sacct = write_fake_sacct(tmpdir.path(), &sacct_state);
     let sbatch = write_fake_watch_sbatch(
         tmpdir.path(),
+        "12345",
         &squeue_state,
         &sacct_state,
         "COMPLETED",
@@ -3831,8 +3836,8 @@ fn stats_command_reports_sacct_accounting_outputs() {
     fs::write(
         &accounting_output,
         "\
-12345|demo|COMPLETED|0:0|120|4|240|00:04:00|cpu=4,mem=8G,gres/gpu=2|cpu=4,mem=8G|512M|cpu=00:04:00,mem=512M|1|acct|normal|gpu|2026-01-01T00:00:00|2026-01-01T00:02:00
-12345.0|app|COMPLETED|0:0|100|4|200|00:03:20|cpu=4,mem=8G,gres/gpu=2|cpu=4,mem=8G|1G|cpu=00:03:20,mem=1G|1|acct|normal|gpu|2026-01-01T00:00:10|2026-01-01T00:01:50
+12345|demo|COMPLETED|0:0|120|4|480|00:01:00|cpu=4,mem=8G,gres/gpu=2|cpu=4,mem=8G|512M|cpu=00:01:00,mem=512M|1|acct|normal|gpu|2026-01-01T00:00:00|2026-01-01T00:02:00
+12345.0|app|COMPLETED|0:0|100|4|400|00:01:00|cpu=4,mem=8G,gres/gpu=2|cpu=4,mem=8G|1G|cpu=00:01:00,mem=1G|1|acct|normal|gpu|2026-01-01T00:00:10|2026-01-01T00:01:50
 ",
     )
     .expect("accounting output");
@@ -3881,6 +3886,7 @@ fn stats_command_reports_sacct_accounting_outputs() {
     for (key, value) in [
         ("source", "sacct"),
         ("allocated cpu hours", "0.13"),
+        ("total cpu hours", "0.02"),
         ("allocated gpu hours", "0.07"),
         ("max rss", "1.0 GiB"),
     ] {
@@ -3919,6 +3925,10 @@ fn stats_command_reports_sacct_accounting_outputs() {
     let cpu_hours = value["accounting"]["summary"]["allocated_cpu_hours"]
         .as_f64()
         .expect("allocated cpu hours");
+    let consumed = value["accounting"]["summary"]["total_cpu_hours"]
+        .as_f64()
+        .expect("consumed cpu hours");
+    assert!((consumed - 60.0 / 3600.0).abs() < 1e-10);
     assert!((cpu_hours - 0.133_333).abs() < 1e-6, "{cpu_hours}");
     assert_eq!(
         value["accounting"]["summary"]["max_rss_bytes"],
@@ -4381,6 +4391,7 @@ JobID|NTasks|AveCPU|AveRSS|MaxRSS|TRESUsageInAve
         Value::from("4242")
     );
     assert_eq!(value["steps"][0]["step_id"], Value::from("12345.0"));
+    assert_eq!(value["steps"][0]["gpu_count"], Value::Null);
     assert_eq!(value["steps"][0]["ave_cpu"], Value::from("00:00:11"));
     assert!(
         value["metrics_dir"]
@@ -5066,6 +5077,7 @@ services:
             "/bin/echo",
             "--",
             "one-off",
+            "opaque-positional-credential",
         ],
     );
     assert_success(&run);
@@ -5080,12 +5092,14 @@ services:
         .expect("latest run json");
     assert_eq!(record["kind"], Value::from("run"));
     assert_eq!(record["service_name"], Value::from("app"));
-    assert_eq!(
-        record["command_override"],
-        serde_json::json!(["/bin/echo", "--", "one-off"])
-    );
+    assert!(record["command_override"].is_null());
+    for name in ["latest-run.json", "jobs/12345.json"] {
+        let saved = fs::read_to_string(tmpdir.path().join(".hpc-compose").join(name)).unwrap();
+        assert!(!saved.contains("opaque-positional-credential"));
+    }
 
     let rendered = fs::read_to_string(&script_out).expect("rendered run script");
+    assert!(rendered.contains("opaque-positional-credential"));
     assert!(rendered.contains("hpc-compose:app"));
     assert!(!rendered.contains("hpc-compose:db"));
     assert_eq!(rendered.matches("  register_service ").count(), 1);
@@ -6347,28 +6361,35 @@ fn notebook_local_submits_and_tracks_then_bails_on_readiness_timeout() {
     if std::env::consts::OS != "linux" {
         return;
     }
+    for token in [None, Some("local-private-token")] {
+        assert_local_notebook_timeout_is_private(token);
+    }
+}
+
+fn assert_local_notebook_timeout_is_private(token: Option<&str>) {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let local_image = tmpdir.path().join("local.sqsh");
     fs::write(&local_image, "sqsh").expect("image");
     let enroot = write_fake_enroot(tmpdir.path());
 
-    let output = run_cli(
-        tmpdir.path(),
-        &[
-            "notebook",
-            "--kind",
-            "jupyter",
-            "--image",
-            local_image.to_str().expect("path"),
-            "--local",
-            "--skip-prepare",
-            "--no-preflight",
-            "--timeout",
-            "1s",
-            "--enroot-bin",
-            enroot.to_str().expect("path"),
-        ],
-    );
+    let mut args = vec![
+        "notebook",
+        "--kind",
+        "jupyter",
+        "--image",
+        local_image.to_str().expect("path"),
+        "--local",
+        "--skip-prepare",
+        "--no-preflight",
+        "--timeout",
+        "1s",
+        "--enroot-bin",
+        enroot.to_str().expect("path"),
+    ];
+    if let Some(token) = token {
+        args.extend(["--token", token]);
+    }
+    let output = run_cli(tmpdir.path(), &args);
     // Readiness cannot be reached, so the command fails.
     assert_failure(&output);
     let combined = format!("{}\n{}", stdout_text(&output), stderr_text(&output));
@@ -6385,6 +6406,29 @@ fn notebook_local_submits_and_tracks_then_bails_on_readiness_timeout() {
     assert_eq!(record["kind"], Value::from("notebook"));
     assert_eq!(record["backend"], Value::from("local"));
     assert_eq!(record["service_name"], Value::from("notebook"));
+    assert!(record["command_override"].is_null());
+    let launcher = fs::read_to_string(record["archived_script_path"].as_str().unwrap()).unwrap();
+    let generated = regex::Regex::new("[a-f0-9]{48}").unwrap();
+    let token = token.unwrap_or_else(|| {
+        let (_, arguments) = launcher
+            .split_once("--ServerApp.token")
+            .expect("token flag");
+        generated
+            .find(arguments)
+            .expect("generated notebook token")
+            .as_str()
+    });
+    assert!(launcher.contains(token));
+    assert!(!combined.contains(token));
+    assert!(!record.to_string().contains(token));
+    let job_id = record["job_id"].as_str().unwrap();
+    let saved = fs::read_to_string(
+        tmpdir
+            .path()
+            .join(format!(".hpc-compose/jobs/{job_id}.json")),
+    )
+    .unwrap();
+    assert!(!saved.contains(token));
 
     // `cancel` must stop the orphaned local supervisor and clean up.
     let cancel = run_cli(
@@ -7104,6 +7148,7 @@ fn submit_watch_covers_completed_and_failed_states() {
     let success_sacct = write_fake_sacct(tmpdir.path(), &success_sacct_state);
     let success_sbatch = write_fake_watch_sbatch(
         tmpdir.path(),
+        "12345",
         &success_squeue_state,
         &success_sacct_state,
         "COMPLETED",
@@ -7144,6 +7189,7 @@ fn submit_watch_covers_completed_and_failed_states() {
     let failure_sacct = write_fake_sacct(tmpdir.path(), &failure_sacct_state);
     let failure_sbatch = write_fake_watch_sbatch(
         tmpdir.path(),
+        "12346",
         &failure_squeue_state,
         &failure_sacct_state,
         "FAILED",
@@ -12830,6 +12876,12 @@ fn notebook_submit_args<'a>(
 
 #[test]
 fn notebook_format_json_keeps_stdout_a_single_json_document() {
+    for generated in [false, true] {
+        assert_notebook_connection_is_private(generated);
+    }
+}
+
+fn assert_notebook_connection_is_private(generated: bool) {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let root = tmpdir.path();
     let local_image = root.join("local.sqsh");
@@ -12848,6 +12900,10 @@ fn notebook_format_json_keeps_stdout_a_single_json_document() {
         squeue.to_str().expect("path"),
         sacct.to_str().expect("path"),
     );
+    if generated {
+        let token_flag = args.iter().position(|v| *v == "--token").unwrap();
+        args.drain(token_flag..=token_flag + 1);
+    }
     args.extend(["--format", "json"]);
     let output = run_cli(root, &args);
     assert_success(&output);
@@ -12856,6 +12912,30 @@ fn notebook_format_json_keeps_stdout_a_single_json_document() {
         panic!("stdout must be exactly one JSON document ({err}):\n{stdout}")
     });
     assert_eq!(payload["job_id"], Value::from("12345"));
+    let token = payload["url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("http://127.0.0.1:8888/lab?token=")
+        .unwrap();
+    if generated {
+        assert_eq!(token.len(), 48);
+        assert!(token.bytes().all(|c| c.is_ascii_hexdigit()));
+    } else {
+        assert_eq!(token, "testtoken");
+    }
+    assert!(!stderr_text(&output).contains(token));
+    for path in [
+        ".hpc-compose/jobs/12345.json",
+        ".hpc-compose/latest-notebook.json",
+    ] {
+        let saved = fs::read_to_string(root.join(path)).expect("notebook record");
+        assert!(!saved.contains(token), "token persisted in {path}");
+        let record: Value = serde_json::from_str(&saved).expect("record JSON");
+        assert!(record["command_override"].is_null());
+        let script = fs::read_to_string(record["archived_script_path"].as_str().expect("script"))
+            .expect("private launcher");
+        assert!(script.contains(token));
+    }
     // Follow-ups target this notebook's job, not whatever becomes latest.
     let next_commands = payload["next_commands"].as_array().expect("next_commands");
     assert_eq!(next_commands.len(), 2, "{payload}");
@@ -12872,6 +12952,56 @@ fn notebook_format_json_keeps_stdout_a_single_json_document() {
         !stderr.contains("waiting for job") && !stderr.contains("queue state:"),
         "--format json must not emit human queue progress: {stderr}"
     );
+}
+
+#[test]
+fn notebook_legacy_argv_is_private_during_status_and_stats_replay() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    write_latest_notebook_record(
+        root,
+        Some("command: jupyter --ServerApp.token=legacy-canary"),
+    );
+    let mut record: Value = serde_json::from_slice(
+        &fs::read(root.join(".hpc-compose/latest-notebook.json")).expect("read fixture"),
+    )
+    .expect("parse fixture");
+    record["command_override"] =
+        serde_json::json!(["jupyter", "lab", "--ServerApp.token", "legacy-canary"]);
+    record["provenance"] = serde_json::json!({
+        "tool_version": "fixture",
+        "image_refs": {"app":"old-legacy-canary"},
+        "staged_inputs": {"legacy-canary": "digest"}
+    });
+    let path = root.join("record.json");
+    for kind in ["notebook", "run", "main"] {
+        record["kind"] = serde_json::json!(kind);
+        let original = serde_json::to_vec(&record).unwrap();
+        fs::write(&path, &original).unwrap();
+        for command in ["status", "stats", "ps"] {
+            let output = run_cli(
+                root,
+                &[
+                    command,
+                    "--archive-root",
+                    root.to_str().unwrap(),
+                    "--job-id",
+                    "12345",
+                    "--format",
+                    "json",
+                ],
+            );
+            assert_success(&output);
+            assert!(!stdout_text(&output).contains("legacy-canary"), "{command}");
+            assert!(!stderr_text(&output).contains("legacy-canary"), "{command}");
+            let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(payload["record"]["job_id"], "12345");
+            assert!(payload["record"].get("command_override").is_none());
+            assert!(payload["record"].get("config_snapshot_yaml").is_none());
+            assert_eq!(payload["record"]["provenance"]["tool_version"], "fixture");
+        }
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
 }
 
 #[test]
@@ -14647,9 +14777,11 @@ services:
     assert_eq!(telemetry["history_interval_seconds"], 30);
     assert_eq!(telemetry["history_end_unix"], BASE_UNIX + 180);
     assert_eq!(telemetry["pattern_window_seconds"], 180);
+    assert_eq!(telemetry["cpu_sampled_at_unix"], BASE_UNIX + 180);
     assert_eq!(
         sorted_keys(telemetry),
         [
+            "cpu_sampled_at_unix",
             "cpu_util_history",
             "cpu_util_pct",
             "expected_nodes",
@@ -16261,4 +16393,963 @@ fn test_cli_runs_drop_exactly_the_environment_names_the_cli_treats_as_credential
     let end = start + domain[start..].find("];").expect("end of needle list");
     let cli_needles: Vec<&str> = domain[start..end].split('"').skip(1).step_by(2).collect();
     assert_eq!(cli_needles, SENSITIVE_ENV_NAME_NEEDLES);
+}
+
+#[test]
+fn scoped_selection_down_and_clean_never_target_a_sibling_compose_file() {
+    let tmp = tempfile::tempdir().expect("project");
+    let root = tmp.path();
+    let cache = safe_cache_dir();
+    let compose = write_prepare_compose(root, cache.path());
+    let sibling = root.join("sibling.yaml");
+    fs::copy(&compose, &sibling).expect("sibling spec");
+    let plan = runtime_plan(&compose);
+    for (spec, id, submitted) in [
+        (&compose, "70101", 1),
+        (&compose, "70102", 2),
+        (&sibling, "70103", 3),
+    ] {
+        let mut record =
+            build_submission_record(spec, root, &root.join("job.sh"), &plan, id).expect("record");
+        record.submitted_at = submitted;
+        write_submission_record(&record).expect("write record");
+    }
+
+    let clean = run_cli(
+        root,
+        &[
+            "clean",
+            "--all",
+            "--yes",
+            "-f",
+            "compose.yaml",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&clean);
+    let report: Value = serde_json::from_slice(&clean.stdout).expect("clean report");
+    assert_eq!(report["kept_job_ids"], serde_json::json!(["70102"]));
+    assert_eq!(report["removed_job_ids"], serde_json::json!(["70101"]));
+
+    let log = root.join("scancel.log");
+    let scancel = write_fake_scancel(root, &log, true);
+    let args = [
+        "down",
+        "-f",
+        "compose.yaml",
+        "--yes",
+        "--scancel-bin",
+        scancel.to_str().unwrap(),
+    ];
+    assert_success(&run_cli(root, &args));
+    assert_eq!(fs::read_to_string(&log).unwrap().trim(), "70102");
+    let missing = run_cli(root, &args);
+    assert_failure(&missing);
+    assert!(stderr_text(&missing).contains("no tracked submission metadata"));
+    assert_eq!(fs::read_to_string(&log).unwrap().trim(), "70102");
+    assert_eq!(
+        load_submission_record(&sibling, None).unwrap().job_id,
+        "70103"
+    );
+}
+
+#[test]
+fn scoped_selection_main_job_matches_across_status_stats_and_reports() {
+    let tmp = tempfile::tempdir().expect("project");
+    let root = tmp.path();
+    let cache = safe_cache_dir();
+    let compose = write_prepare_compose(root, cache.path());
+    let plan = runtime_plan(&compose);
+    let sibling = root.join("sibling.yaml");
+    fs::copy(&compose, &sibling).expect("sibling spec");
+    for (spec, id, submitted, kind) in [
+        (&compose, "70201", 1, SubmissionKind::Main),
+        (&compose, "70202", 2, SubmissionKind::Run),
+        (&compose, "70203", 3, SubmissionKind::Notebook),
+        (&sibling, "70204", 4, SubmissionKind::Main),
+    ] {
+        let mut record = build_submission_record_with_backend_and_options(
+            spec,
+            root,
+            &root.join("job.sh"),
+            &plan,
+            id,
+            SubmissionBackend::Local,
+            &SubmissionRecordBuildOptions {
+                kind,
+                config_snapshot_yaml: Some(
+                    "name: sample\nservices:\n  app:\n    image: busybox\n".into(),
+                ),
+                ..Default::default()
+            },
+        )
+        .expect("record");
+        record.submitted_at = submitted;
+        write_submission_record(&record).expect("write record");
+    }
+    for command in ["status", "ps", "stats"] {
+        let out = run_cli(root, &[command, "-f", "compose.yaml", "--format", "json"]);
+        assert_success(&out);
+        let response: Value = serde_json::from_slice(&out.stdout).expect("job output");
+        let id = if command == "stats" {
+            &response["job_id"]
+        } else {
+            &response["record"]["job_id"]
+        };
+        assert_eq!(id, "70201", "{command}");
+    }
+    let text = run_cli(root, &["stats", "-f", "compose.yaml", "--format", "text"]);
+    assert_success(&text);
+    assert!(stdout_text(&text).contains("70201"));
+    let report = run_cli(
+        root,
+        &[
+            "stats",
+            "-f",
+            "compose.yaml",
+            "--html",
+            "run.html",
+            "--svg",
+            "run.svg",
+        ],
+    );
+    assert_success(&report);
+    for path in ["run.html", "run.svg"] {
+        let rendered = fs::read_to_string(root.join(path)).expect("rendered report");
+        assert!(rendered.contains("Job 70201"), "{path}");
+    }
+    let explicit = run_cli(
+        root,
+        &[
+            "stats",
+            "-f",
+            "compose.yaml",
+            "--job-id",
+            "70203",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&explicit);
+    let response: Value = serde_json::from_slice(&explicit.stdout).expect("explicit stats");
+    assert_eq!(response["job_id"], "70203");
+}
+
+#[test]
+fn scoped_selection_offline_reports_do_not_probe_live_slurm() {
+    let tmp = tempfile::tempdir().expect("project");
+    let root = tmp.path();
+    let cache = safe_cache_dir();
+    let compose = write_prepare_compose(root, cache.path());
+    let record = build_submission_record(
+        &compose,
+        root,
+        &root.join("job.sh"),
+        &runtime_plan(&compose),
+        "70301",
+    )
+    .expect("tracked Slurm job");
+    write_submission_record(&record).expect("write Slurm record");
+    let calls = root.join("scheduler.calls");
+    let tool = write_failing_tool(root, "scheduler", &calls);
+    let tool = tool.to_str().unwrap();
+    let report = run_cli(
+        root,
+        &[
+            "stats",
+            "-f",
+            "compose.yaml",
+            "--squeue-bin",
+            tool,
+            "--sacct-bin",
+            tool,
+            "--sstat-bin",
+            tool,
+            "--html",
+            "run.html",
+            "--svg",
+            "run.svg",
+        ],
+    );
+    assert!(
+        !calls.exists(),
+        "unexpected scheduler calls: {:?}",
+        fs::read_to_string(calls)
+    );
+    assert_success(&report);
+    for path in ["run.html", "run.svg"] {
+        assert!(
+            fs::read_to_string(root.join(path))
+                .unwrap()
+                .contains("Job 70301")
+        );
+    }
+}
+
+#[test]
+fn scheduler_handoff_preserves_acknowledgement_and_reports_recovery_for_every_entry_point() {
+    for entry in ["up", "service", "image", "notebook"] {
+        for case in ["interrupted before", "interrupted after", "cannot persist"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let image = root.join("image.sqsh");
+            fs::write(&image, "image").unwrap();
+            let file = write_compose(
+                root,
+                "compose.yaml",
+                &format!(
+                    "services:\n  app:\n    image: {}\n    command: true-command\n",
+                    image.display()
+                ),
+            );
+            let sbatch = root.join("sbatch");
+            let action = match case {
+                "interrupted before" => "kill -INT $PPID\nexit 1",
+                "interrupted after" => "echo 'Submitted batch job 75493'\nkill -INT $PPID\nexit 1",
+                _ => "mkdir .hpc-compose/jobs/75493.json\necho 'Submitted batch job 75493'",
+            };
+            write_script(
+                &sbatch,
+                &format!(
+                    "#!/bin/bash\nset -eu\ntest -r \"${{!#}}\"\nprintf '%s' \"${{!#}}\" > passed-script\n{action}\n"
+                ),
+            );
+            let image = image.to_str().unwrap();
+            let mut args = match entry {
+                "up" => vec!["up", "--detach", "-f", file.to_str().unwrap()],
+                "service" => vec!["run", "-f", file.to_str().unwrap()],
+                "image" => vec!["run", "--image", image],
+                _ => vec![
+                    "notebook", "--image", image, "--kind", "jupyter", "--format", "json",
+                ],
+            };
+            args.extend([
+                "--no-preflight",
+                "--skip-prepare",
+                "--sbatch-bin",
+                sbatch.to_str().unwrap(),
+            ]);
+            match entry {
+                "service" => args.extend(["app", "--", "echo", "ok"]),
+                "image" => args.extend(["--", "echo", "ok"]),
+                _ => {}
+            }
+            let result = run_cli(root, &args);
+            let stderr = stderr_text(&result);
+            let label = format!("{entry} {case}: {stderr}");
+            let staged = fs::read_to_string(root.join("passed-script"))
+                .unwrap_or_else(|_| panic!("{label}"));
+            assert!(!Path::new(&staged).exists(), "{label}");
+            let record = root.join(".hpc-compose/jobs/75493.json");
+            if case.starts_with("interrupted") {
+                assert_eq!(result.status.code(), Some(130), "{label}");
+                if case == "interrupted before" {
+                    assert!(stderr.contains("squeue --me"), "{label}");
+                    assert!(!record.exists(), "{label}");
+                } else {
+                    assert!(record.is_file(), "{label}");
+                    assert!(
+                        stderr.contains("75493")
+                            && stderr.contains("watch")
+                            && stderr.contains("cancel"),
+                        "{label}"
+                    );
+                    assert!(
+                        root.join(".hpc-compose/jobs/75493.sbatch").is_file(),
+                        "{label}"
+                    );
+                }
+            } else {
+                assert!(
+                    stderr.contains("accepted job 75493") && stderr.contains("scancel 75493"),
+                    "{label}"
+                );
+                assert!(record.is_dir(), "{label}");
+                assert_eq!(result.status.success(), entry == "up", "{label}");
+            }
+        }
+    }
+}
+
+#[test]
+fn explicit_spec_comparison_input_contains_only_the_redacted_snapshot_and_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = write_compose(
+        root,
+        "compose.yaml",
+        "runtime:\n  backend: host\nservices:\n  app:\n    environment:\n      LABEL: ${secret}\n    command: date\nsecrets:\n  secret:\n    env: TEST_COMPARE_KEY\n",
+    );
+    let sbatch = write_fake_sbatch(root);
+    let submitted = run_cli_with_env(
+        root,
+        &[
+            "up",
+            "--detach",
+            "--skip-prepare",
+            "--no-preflight",
+            "--sbatch-bin",
+            sbatch.to_str().unwrap(),
+            "-f",
+            file.to_str().unwrap(),
+        ],
+        &[("TEST_COMPARE_KEY", "private-canary-181")],
+    );
+    assert_success(&submitted);
+    // A prior release could have left a literal under an ordinary label.
+    let path = root.join(".hpc-compose/jobs/12345.json");
+    let mut stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let snapshot = stored["config_snapshot_yaml"].as_str().unwrap();
+    stored["config_snapshot_yaml"] = snapshot.replace("date", "historical-canary-555").into();
+    assert!(
+        stored["config_snapshot_yaml"]
+            .as_str()
+            .unwrap()
+            .contains("historical-canary-555")
+    );
+    fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    let comparison = run_cli_with_env(
+        root,
+        &[
+            "status",
+            "-f",
+            file.to_str().unwrap(),
+            "--for-spec-diff",
+            "--job-id",
+            "12345",
+            "--format",
+            "json",
+        ],
+        &[("TEST_COMPARE_KEY", "changed-canary-666")],
+    );
+    assert_success(&comparison);
+    let json: Value = serde_json::from_slice(&comparison.stdout).unwrap();
+    let record = &json["record"];
+    assert_eq!(json.as_object().unwrap().len(), 1);
+    assert_eq!(record.as_object().unwrap().len(), 3);
+    assert_eq!(record["job_id"], "12345");
+    assert!(record["submitted_at"].is_number());
+    assert!(
+        record["comparison_yaml"]
+            .as_str()
+            .unwrap()
+            .contains("<redacted>")
+    );
+    assert!(!stdout_text(&comparison).contains("canary-"));
+}
+
+#[test]
+fn cancel_graceful_on_a_queued_job_explains_withdrawal_instead_of_waiting_for_a_supervisor() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let cache_root = safe_cache_dir();
+    let cache_dir = cache_root.path().to_path_buf();
+    let compose = write_compose(
+        root,
+        "compose.yaml",
+        &format!(
+            r#"
+name: queued-demo
+runtime:
+  backend: host
+x-slurm:
+  cache_dir: {cache}
+services:
+  worker:
+    command: ["sleep", "60"]
+"#,
+            cache = cache_dir.display(),
+        ),
+    );
+
+    // Tracked Slurm job 66201 is still waiting in the queue, so no
+    // supervisor runs that could act on a graceful stop request.
+    let jobs_dir = root.join(".hpc-compose/jobs");
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+    let record_str = serde_json::to_string_pretty(&serde_json::json!({
+        "schema_version": 3,
+        "backend": "slurm",
+        "kind": "main",
+        "job_id": "66201",
+        "submitted_at": 1_765_000_000u64,
+        "compose_file": compose.display().to_string(),
+        "submit_dir": root.display().to_string(),
+        "script_path": root.join("hpc-compose.sbatch").display().to_string(),
+        "cache_dir": cache_dir.display().to_string(),
+        "batch_log": root.join("slurm-66201.out").display().to_string(),
+        "batch_log_managed": false,
+        "service_logs": {
+            "worker": root.join(".hpc-compose/66201/logs/worker.log").display().to_string()
+        },
+    }))
+    .expect("record");
+    fs::write(jobs_dir.join("66201.json"), &record_str).expect("write job record");
+    fs::write(root.join(".hpc-compose/latest.json"), &record_str).expect("write latest");
+
+    // `cancel` has no --squeue-bin, so the scheduler fakes come first on PATH.
+    let bin_dir = root.join("bin");
+    fs::create_dir_all(&bin_dir).expect("bin dir");
+    let squeue_state = root.join("squeue.state");
+    let sacct_state = root.join("sacct.state");
+    fs::write(&squeue_state, "STATE=PENDING\nREASON=Priority\n").expect("squeue state");
+    fs::write(&sacct_state, "PENDING\n").expect("sacct state");
+    write_fake_squeue(&bin_dir, &squeue_state);
+    write_fake_sacct(&bin_dir, &sacct_state);
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let scancel_log = root.join("scancel.log");
+    let scancel = write_fake_scancel(root, &scancel_log, true);
+
+    for (verb, extra) in [("cancel", None), ("down", Some("--no-export"))] {
+        let mut args = vec![
+            verb,
+            "--graceful",
+            "--yes",
+            "-f",
+            compose.to_str().expect("path"),
+            "--job-id",
+            "66201",
+            "--scancel-bin",
+            scancel.to_str().expect("path"),
+        ];
+        args.extend(extra);
+        let started = std::time::Instant::now();
+        let output = run_cli_with_env(root, &args, &[("PATH", path.as_str())]);
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "{verb} --graceful on a queued job must not wait for a supervisor"
+        );
+        assert_failure(&output);
+        let stderr = stderr_text(&output);
+        assert!(
+            stderr.contains(
+                "job 66201 is still queued (PENDING): no supervisor runs yet to stop it gracefully"
+            ),
+            "{verb}: {stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("hpc-compose {verb}"))
+                && stderr.contains("--job-id 66201` (without --graceful)"),
+            "{verb} names the withdrawal command: {stderr}"
+        );
+        assert!(
+            !root.join(".hpc-compose/66201/control").exists(),
+            "{verb}: no graceful stop request may be written for a queued job"
+        );
+        assert!(
+            !scancel_log.exists(),
+            "{verb}: the queued job is not withdrawn without being asked"
+        );
+        assert!(
+            jobs_dir.join("66201.json").is_file(),
+            "{verb}: the tracked record is kept"
+        );
+    }
+}
+
+/// Writes a compose file with one local-image service per name, tracks a
+/// local job for it, and gives every service a non-empty log.
+fn tracked_job_with_service_logs(dir: &Path, job_id: &str, services: &[&str]) -> PathBuf {
+    let image = dir.join("local.sqsh");
+    fs::write(&image, "sqsh").expect("image");
+    let mut compose = format!(
+        "x-slurm:\n  cache_dir: {}\nservices:\n",
+        dir.join("cache").display()
+    );
+    for service in services {
+        compose.push_str(&format!(
+            "  {service}:\n    image: {}\n    command: /bin/true\n",
+            image.display()
+        ));
+    }
+    let compose = write_compose(dir, "compose.yaml", &compose);
+    let plan = runtime_plan(&compose);
+    let record = hpc_compose::job::build_submission_record_with_backend(
+        &compose,
+        dir,
+        &dir.join("local.sh"),
+        &plan,
+        job_id,
+        SubmissionBackend::Local,
+    )
+    .expect("record");
+    for (service, log_path) in &record.service_logs {
+        fs::create_dir_all(log_path.parent().expect("log parent")).expect("log dir");
+        fs::write(log_path, format!("{service} ready\n")).expect("log");
+    }
+    write_submission_record(&record).expect("write record");
+    compose
+}
+
+/// Environment variable that allows private tmux server tests to be skipped
+/// on a machine without tmux; it takes effect when set to `1`.
+const SKIP_TMUX_TESTS_ENV: &str = "HPC_COMPOSE_SKIP_TMUX_TESTS";
+
+/// A tmux server on a private socket inside the test directory, reached
+/// through a wrapper passed as `--tmux-bin`. The user's own tmux server is
+/// never contacted, and the server is stopped when the guard drops.
+#[derive(Debug)]
+struct PrivateTmuxServer {
+    wrapper: PathBuf,
+}
+
+impl PrivateTmuxServer {
+    fn start(test_name: &str, dir: &Path) -> Option<Self> {
+        let skip_allowed = std::env::var(SKIP_TMUX_TESTS_ENV).is_ok_and(|value| value == "1");
+        // Write directly to process stderr rather than `eprintln!`: the test
+        // harness suppresses macro output for passing tests, and a skipped
+        // check must remain visible.
+        Self::start_with("tmux", skip_allowed, &mut std::io::stderr(), test_name, dir)
+    }
+
+    fn start_with(
+        tmux_program: &str,
+        skip_allowed: bool,
+        skip_notice: &mut dyn Write,
+        test_name: &str,
+        dir: &Path,
+    ) -> Option<Self> {
+        match Command::new(tmux_program).arg("-V").output() {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => panic!(
+                "{test_name}: `{tmux_program} -V` failed (status {:?}): {}",
+                output.status.code(),
+                stderr_text(&output)
+            ),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if !skip_allowed {
+                    panic!(
+                        "tmux is required for the private tmux server tests: {test_name} runs \
+                         `{tmux_program}`, which was not found on PATH. Install tmux, or set \
+                         {SKIP_TMUX_TESTS_ENV}=1 to skip these tests on a machine without it."
+                    );
+                }
+                let _ = writeln!(
+                    skip_notice,
+                    "skipped {test_name}: tmux (`{tmux_program}`) is not installed and \
+                     {SKIP_TMUX_TESTS_ENV}=1 is set, so this private tmux server check did not run"
+                );
+                return None;
+            }
+            Err(err) => panic!("{test_name}: failed to start `{tmux_program}`: {err}"),
+        }
+        let socket = dir.join("tmux.sock");
+        let wrapper = dir.join("tmux-private");
+        write_script(
+            &wrapper,
+            &format!(
+                "#!/bin/sh\nunset TMUX\nexec {} -S {} -f /dev/null \"$@\"\n",
+                shell_quote(tmux_program),
+                shell_quote(socket.to_str().expect("socket path"))
+            ),
+        );
+        Some(Self { wrapper })
+    }
+
+    fn bin(&self) -> &str {
+        self.wrapper.to_str().expect("wrapper path")
+    }
+
+    fn query(&self, args: &[&str]) -> String {
+        let output = Command::new(&self.wrapper)
+            .args(args)
+            .output()
+            .expect("run private tmux");
+        assert!(
+            output.status.success(),
+            "private tmux query {:?} failed (status {:?}): {}",
+            args,
+            output.status.code(),
+            stderr_text(&output)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+}
+
+impl Drop for PrivateTmuxServer {
+    fn drop(&mut self) {
+        let _ = Command::new(&self.wrapper).arg("kill-server").output();
+    }
+}
+
+fn logs_tmux(cwd: &Path, compose: &Path, tmux_bin: &str, extra: &[&str]) -> std::process::Output {
+    let mut args = vec![
+        "logs",
+        "--tmux",
+        "-f",
+        compose.to_str().expect("compose path"),
+        "--tmux-bin",
+        tmux_bin,
+        "--no-attach",
+    ];
+    args.extend_from_slice(extra);
+    run_cli(cwd, &args)
+}
+
+#[test]
+fn logs_tmux_refuses_to_reuse_or_offer_to_stop_a_session_it_did_not_open() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let compose = tracked_job_with_service_logs(tmpdir.path(), "local-tmux-foreign", &["api"]);
+    // An unrelated session named `analysis` exists and carries no tag.
+    let calls_log = tmpdir.path().join("tmux-calls.log");
+    let tmux = tmpdir.path().join("tmux-foreign");
+    write_script(
+        &tmux,
+        &format!(
+            r#"#!/bin/bash
+printf '%s\n' "$*" >> '{}'
+case "${{1:-}}" in
+  -V) echo "tmux 3.4" ;;
+  has-session) [ "$3" = "=analysis" ] ;;
+esac
+"#,
+            calls_log.display()
+        ),
+    );
+    let output = logs_tmux(
+        tmpdir.path(),
+        &compose,
+        tmux.to_str().expect("tmux"),
+        &["--session", "analysis"],
+    );
+    assert_failure(&output);
+    let stderr = stderr_text(&output);
+    assert!(stderr.contains("was not opened by hpc-compose"), "{stderr}");
+    assert!(stderr.contains("--session analysis-2"), "{stderr}");
+    let printed = format!("{}{stderr}", stdout_text(&output));
+    assert!(!printed.contains("kill-session"), "{printed}");
+    let calls = fs::read_to_string(calls_log).expect("calls");
+    for forbidden in ["new-session", "split-window", "set-option", "kill-session"] {
+        assert!(!calls.contains(forbidden), "{forbidden} ran:\n{calls}");
+    }
+}
+
+#[test]
+fn logs_tmux_closes_a_partly_built_dashboard_when_a_pane_cannot_open() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let compose = tracked_job_with_service_logs(
+        tmpdir.path(),
+        "local-tmux-partial",
+        &["api", "cache", "worker"],
+    );
+    let calls_log = tmpdir.path().join("tmux-calls.log");
+    let tmux = tmpdir.path().join("tmux-no-space");
+    write_script(
+        &tmux,
+        &format!(
+            r#"#!/bin/bash
+printf '%s\n' "$*" >> '{}'
+case "${{1:-}}" in
+  -V) echo "tmux 3.4" ;;
+  has-session) exit 1 ;;
+  split-window) echo "no space for new pane" >&2; exit 1 ;;
+esac
+"#,
+            calls_log.display()
+        ),
+    );
+    let output = logs_tmux(tmpdir.path(), &compose, tmux.to_str().expect("tmux"), &[]);
+    assert_failure(&output);
+    let stderr = stderr_text(&output);
+    assert!(stderr.contains("partial session was closed"), "{stderr}");
+    assert!(stderr.contains("no space for new pane"), "{stderr}");
+    let calls = fs::read_to_string(calls_log).expect("calls");
+    assert!(
+        calls.contains("kill-session -t =hpc-compose-local-tmux-partial"),
+        "{calls}"
+    );
+}
+
+#[test]
+fn logs_tmux_reuses_only_an_identical_dashboard_on_a_private_server() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let Some(server) = PrivateTmuxServer::start(
+        "cli_runtime::logs_tmux_reuses_only_an_identical_dashboard_on_a_private_server",
+        tmpdir.path(),
+    ) else {
+        return;
+    };
+    let compose =
+        tracked_job_with_service_logs(tmpdir.path(), "local-tmux-reuse", &["cache", "inference"]);
+    let cwd = tmpdir.path();
+    let session = ["--session", "dash"];
+    let open = |extra: &[&str]| {
+        let mut args = session.to_vec();
+        args.extend_from_slice(extra);
+        logs_tmux(cwd, &compose, server.bin(), &args)
+    };
+    let titles = || {
+        server.query(&[
+            "list-panes",
+            "-s",
+            "-t",
+            "=dash",
+            "-F",
+            "#{pane_title}|#{pane_start_command}",
+        ])
+    };
+
+    let first = open(&["--service", "cache", "--lines", "3"]);
+    assert_success(&first);
+    let stdout = stdout_text(&first);
+    assert!(stdout.contains("tmux session: dash"), "{stdout}");
+    assert!(stdout.contains("kill-session -t '=dash'"), "{stdout}");
+    let shown = titles();
+    assert_eq!(shown.lines().count(), 1, "{shown}");
+    assert!(
+        shown.starts_with("cache (job local-tmux-reuse)|"),
+        "{shown}"
+    );
+    assert!(shown.contains("tail -n 3 -F"), "{shown}");
+
+    // A different service and tail length under the same name is refused and
+    // leaves the existing dashboard as it was.
+    let other = open(&["--service", "inference", "--lines", "9"]);
+    assert_failure(&other);
+    let stderr = stderr_text(&other);
+    assert!(
+        stderr.contains("already shows other logs (job local-tmux-reuse: cache; last 3 lines)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("this request is for job local-tmux-reuse: inference; last 9 lines"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("--session dash-2"), "{stderr}");
+    assert_eq!(titles(), shown);
+
+    // The identical request attaches to the same dashboard without new panes.
+    assert_success(&open(&["--service", "cache", "--lines", "3"]));
+    assert_eq!(titles(), shown);
+}
+
+#[test]
+fn logs_tmux_keeps_every_pane_usable_for_many_services_on_a_private_server() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let Some(server) = PrivateTmuxServer::start(
+        "cli_runtime::logs_tmux_keeps_every_pane_usable_for_many_services_on_a_private_server",
+        tmpdir.path(),
+    ) else {
+        return;
+    };
+    let services: Vec<String> = (1..=14).map(|n| format!("svc{n:02}")).collect();
+    let names: Vec<&str> = services.iter().map(String::as_str).collect();
+    let compose = tracked_job_with_service_logs(tmpdir.path(), "local-tmux-many", &names);
+    let cwd = tmpdir.path();
+    let session = "hpc-compose-local-tmux-many";
+
+    let output = logs_tmux(cwd, &compose, server.bin(), &[]);
+    assert_success(&output);
+    let panes = server.query(&[
+        "list-panes",
+        "-s",
+        "-t",
+        &format!("={session}"),
+        "-F",
+        "#{window_name}|#{pane_title}|#{pane_width}|#{pane_height}",
+    ]);
+    let rows: Vec<Vec<&str>> = panes
+        .lines()
+        .map(|line| line.split('|').collect())
+        .collect();
+    assert_eq!(rows.len(), 14, "{panes}");
+    let mut titled: Vec<&str> = rows.iter().map(|row| row[1]).collect();
+    titled.sort_unstable();
+    let expected: Vec<String> = services
+        .iter()
+        .map(|service| format!("{service} (job local-tmux-many)"))
+        .collect();
+    assert_eq!(titled, expected, "{panes}");
+    let mut per_window: BTreeMap<&str, usize> = BTreeMap::new();
+    for row in &rows {
+        *per_window.entry(row[0]).or_default() += 1;
+        let (width, height): (u32, u32) = (row[2].parse().unwrap(), row[3].parse().unwrap());
+        assert!(
+            width >= 20 && height >= 5,
+            "pane too small: {row:?}\n{panes}"
+        );
+    }
+    assert_eq!(
+        per_window,
+        BTreeMap::from([("logs", 6), ("logs-2", 6), ("logs-3", 2)]),
+        "{panes}"
+    );
+
+    // An identical request reuses the complete dashboard...
+    assert_success(&logs_tmux(cwd, &compose, server.bin(), &[]));
+    // ...but once a pane is closed it is reported as incomplete.
+    let first_pane = server.query(&[
+        "list-panes",
+        "-t",
+        &format!("={session}:logs"),
+        "-F",
+        "#{pane_id}",
+    ]);
+    server.query(&["kill-pane", "-t", first_pane.lines().next().expect("pane")]);
+    let incomplete = logs_tmux(cwd, &compose, server.bin(), &[]);
+    assert_failure(&incomplete);
+    let stderr = stderr_text(&incomplete);
+    assert!(stderr.contains("shows 13 of 14 log panes"), "{stderr}");
+}
+
+#[test]
+fn private_tmux_server_requires_explicit_skip_quotes_socket_and_checks_query_status() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let missing = "hpc-compose-test-tmux-that-is-not-installed";
+
+    let mut notice = Vec::new();
+    assert!(
+        PrivateTmuxServer::start_with(
+            missing,
+            true,
+            &mut notice,
+            "cli_runtime::sample_tmux_test",
+            tmpdir.path(),
+        )
+        .is_none(),
+        "a missing tmux program is skipped when skipping was explicitly requested"
+    );
+    let notice = String::from_utf8(notice).expect("utf8");
+    assert_eq!(notice.lines().count(), 1, "{notice}");
+    assert!(
+        notice.starts_with("skipped cli_runtime::sample_tmux_test: ")
+            && notice.contains("HPC_COMPOSE_SKIP_TMUX_TESTS=1")
+            && notice.ends_with('\n'),
+        "{notice}"
+    );
+
+    let mut notice_on_failure = Vec::new();
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        PrivateTmuxServer::start_with(
+            missing,
+            false,
+            &mut notice_on_failure,
+            "cli_runtime::sample_tmux_test",
+            tmpdir.path(),
+        )
+    }))
+    .expect_err("a missing tmux program fails the test when skipping was not requested");
+    assert!(notice_on_failure.is_empty());
+    let message = panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
+        .unwrap_or_default();
+    for expected in [
+        "tmux is required for the private tmux server tests",
+        "cli_runtime::sample_tmux_test",
+        "HPC_COMPOSE_SKIP_TMUX_TESTS=1",
+    ] {
+        assert!(message.contains(expected), "{expected}: {message}");
+    }
+    assert_eq!(SKIP_TMUX_TESTS_ENV, "HPC_COMPOSE_SKIP_TMUX_TESTS");
+
+    let quoted_dir = tmpdir.path().join("it's a socket dir");
+    fs::create_dir_all(&quoted_dir).expect("quoted dir");
+    let fake_tmux = quoted_dir.join("fake-tmux");
+    write_script(
+        &fake_tmux,
+        r#"#!/bin/sh
+if [ "${1:-}" = "-V" ]; then
+  echo "tmux 3.4"
+  exit 0
+fi
+if [ -n "${TMUX:-}" ]; then
+  echo "TMUX must be unset" >&2
+  exit 9
+fi
+if [ "${1:-}" = "-S" ]; then
+  sock="$2"
+  shift 2
+fi
+if [ "${1:-}" = "-f" ]; then
+  shift 2
+fi
+case "${1:-}" in
+  ok)
+    printf 'sock=%s\n' "$sock"
+    ;;
+  kill-server)
+    exit 0
+    ;;
+  fail)
+    echo "simulated tmux failure" >&2
+    exit 7
+    ;;
+esac
+"#,
+    );
+    let mut ignored_notice = Vec::new();
+    let server = PrivateTmuxServer::start_with(
+        fake_tmux.to_str().expect("fake tmux"),
+        false,
+        &mut ignored_notice,
+        "cli_runtime::fake_tmux_test",
+        &quoted_dir,
+    )
+    .expect("fake tmux server");
+    let wrapper_text = fs::read_to_string(&server.wrapper).expect("wrapper");
+    assert!(wrapper_text.contains("unset TMUX"), "{wrapper_text}");
+    let out = server.query(&["ok"]);
+    assert_eq!(
+        out.trim(),
+        format!("sock={}", quoted_dir.join("tmux.sock").display())
+    );
+    let query_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        server.query(&["fail"]);
+    }))
+    .expect_err("non-zero tmux query status must fail the test");
+    let query_msg = query_panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            query_panic
+                .downcast_ref::<&str>()
+                .map(|text| text.to_string())
+        })
+        .unwrap_or_default();
+    assert!(
+        query_msg.contains("simulated tmux failure"),
+        "expected stderr in panic message: {query_msg}"
+    );
+}
+
+#[test]
+fn write_fake_watch_sbatch_uses_distinct_scripts_per_job_id() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let squeue_state = tmpdir.path().join("squeue.state");
+    let sacct_state = tmpdir.path().join("sacct.state");
+    let first = write_fake_watch_sbatch(
+        tmpdir.path(),
+        "77001",
+        &squeue_state,
+        &sacct_state,
+        "COMPLETED",
+        "done 1",
+        false,
+    );
+    let second = write_fake_watch_sbatch(
+        tmpdir.path(),
+        "77002",
+        &squeue_state,
+        &sacct_state,
+        "COMPLETED",
+        "done 2",
+        false,
+    );
+    assert_ne!(first, second);
+    let first_body = fs::read_to_string(&first).expect("first sbatch");
+    let second_body = fs::read_to_string(&second).expect("second sbatch");
+    assert!(
+        first_body.contains("Submitted batch job 77001"),
+        "{first_body}"
+    );
+    assert!(
+        second_body.contains("Submitted batch job 77002"),
+        "{second_body}"
+    );
 }

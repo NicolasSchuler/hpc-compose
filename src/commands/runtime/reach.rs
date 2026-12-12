@@ -9,7 +9,7 @@
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::OutputFormat;
 use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::{SchedulerOptions, build_status_snapshot};
+use hpc_compose::job::observations::{SchedulerOptions, build_status_snapshot};
 
 use super::exec::current_hostname;
 use super::ssh_hint::{
@@ -96,7 +96,7 @@ pub(crate) fn reach(
 
     let tracked_context =
         super::debug::resolve_context_for_tracked_compose(&context, record.compose_files())?;
-    let plan = load::load_runtime_plan(load::LoadRequest::from_context(&tracked_context))?;
+    let plan = load::load_plan(load::LoadRequest::from_context(&tracked_context))?;
     if !plan.ordered_services.iter().any(|s| s.name == service) {
         let available: Vec<&str> = plan
             .ordered_services

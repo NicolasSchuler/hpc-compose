@@ -847,8 +847,7 @@ pub(crate) fn doctor_phases(
 ) -> Result<()> {
     let output_format = output::resolve_output_format(format);
     let plan = load::load_plan(load::LoadRequest::from_context(&context))?;
-    let runtime_plan = build_runtime_plan(&plan);
-    let phases = &runtime_plan.slurm.phases;
+    let phases = &plan.slurm.phases;
     if phases.is_empty() {
         bail!(
             "no x-slurm.phases are declared in {}; add x-slurm.phases entries before running `doctor phases`",
@@ -1228,7 +1227,7 @@ pub(crate) fn doctor_readiness(
     }
     let output_format = output::resolve_output_format(format);
     let plan = load::load_plan(load::LoadRequest::from_context(&context))?;
-    let runtime_plan = build_runtime_plan(&plan);
+    let runtime_plan = load::analysis_plan(&plan);
     let service = select_readiness_service(&runtime_plan, service_name.as_deref())?;
     let readiness = service
         .readiness
@@ -3726,6 +3725,7 @@ x-slurm:
             settings_base_dir: None,
             selected_profile: None,
             compose_file: resolved_path(&compose),
+            compose_input: None,
             compose_files: ResolvedValue {
                 value: vec![compose.clone()],
                 source: ValueSource::Cli,

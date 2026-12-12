@@ -69,6 +69,11 @@ public struct PostMortemSnapshot: Codable, Sendable, Equatable {
     public let exitCode: Int?
     public let likelyCause: String?
     public let fix: String?
+    /// `fix` resolved by the poller against the card's target (project
+    /// folder, `--profile`, `--remote`), shown and copied verbatim
+    /// (`fix_command` in `snapshot.rs`); `nil` from an older poller or when
+    /// `fix` is not an `hpc-compose` command.
+    public let fixCommand: String?
     public let phaseAtFailure: String?
     public let verifyVerdict: String?
     public let timeline: [PostMortemEventRow]
@@ -81,6 +86,7 @@ public struct PostMortemSnapshot: Codable, Sendable, Equatable {
         case exitCode = "exit_code"
         case likelyCause = "likely_cause"
         case fix
+        case fixCommand = "fix_command"
         case phaseAtFailure = "phase_at_failure"
         case verifyVerdict = "verify_verdict"
         case timeline
@@ -93,6 +99,7 @@ public struct PostMortemSnapshot: Codable, Sendable, Equatable {
         exitCode = try c.decodeIfPresent(Int.self, forKey: .exitCode)
         likelyCause = try c.decodeIfPresent(String.self, forKey: .likelyCause)
         fix = try c.decodeIfPresent(String.self, forKey: .fix)
+        fixCommand = c.lenient(String.self, forKey: .fixCommand).flatMap { $0.isEmpty ? nil : $0 }
         phaseAtFailure = try c.decodeIfPresent(String.self, forKey: .phaseAtFailure)
         verifyVerdict = try c.decodeIfPresent(String.self, forKey: .verifyVerdict)
         timeline = try c.decodeIfPresent([PostMortemEventRow].self, forKey: .timeline) ?? []
@@ -126,6 +133,11 @@ public struct TelemetryBrief: Codable, Sendable, Equatable {
     public let patternFindings: [PatternFindingBrief]
     /// Span of telemetry the findings were computed over; never 0.
     public let patternWindowSeconds: UInt64?
+    /// When the latest GPU reading was measured (`gpu_sampled_at_unix`);
+    /// `nil` from an older `hpc-compose`.
+    public let gpuSampledAtUnix: UInt64?
+    /// When the latest CPU reading was measured (`cpu_sampled_at_unix`).
+    public let cpuSampledAtUnix: UInt64?
 
     enum CodingKeys: String, CodingKey {
         case gpuUtilPct = "gpu_util_pct"
@@ -142,6 +154,8 @@ public struct TelemetryBrief: Codable, Sendable, Equatable {
         case cpuUtilHistory = "cpu_util_history"
         case patternFindings = "pattern_findings"
         case patternWindowSeconds = "pattern_window_seconds"
+        case gpuSampledAtUnix = "gpu_sampled_at_unix"
+        case cpuSampledAtUnix = "cpu_sampled_at_unix"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -160,6 +174,8 @@ public struct TelemetryBrief: Codable, Sendable, Equatable {
         cpuUtilHistory = c.lenient([UInt8?].self, forKey: .cpuUtilHistory) ?? []
         patternFindings = c.lenient(LossyArray<PatternFindingBrief>.self, forKey: .patternFindings)?.elements ?? []
         patternWindowSeconds = c.lenient(UInt64.self, forKey: .patternWindowSeconds).flatMap { $0 > 0 ? $0 : nil }
+        gpuSampledAtUnix = c.lenient(UInt64.self, forKey: .gpuSampledAtUnix)
+        cpuSampledAtUnix = c.lenient(UInt64.self, forKey: .cpuSampledAtUnix)
     }
 }
 
@@ -295,6 +311,10 @@ public struct ServiceBrief: Codable, Sendable, Equatable, Identifiable {
         ready || status == "running" || (status == "exited" && exitCode == 0)
     }
 
+    /// The service exited but its exit code is not known: neither a success
+    /// nor a failure.
+    public var exitedWithUnknownCode: Bool { status == "exited" && exitCode == nil }
+
     /// Whether the service has not started because a dependency is not ready:
     /// it names unmet dependencies and neither runs nor has exited.
     public var isWaitingOnDependencies: Bool {
@@ -385,7 +405,12 @@ public func serviceDependencyOrder(_ services: [ServiceBrief]) -> [ServiceTreeEn
     var emitted: Set<String> = []
     func emit(_ service: ServiceBrief, level: Int) {
         guard emitted.insert(service.name).inserted else { return }
-        let settled = knownDependencies(service).allSatisfy { byName[$0]?.isSettled ?? true }
+        // A dependency the snapshot lists as unmet (`waiting_on`, such as one
+        // that must complete first) is not settled even while it runs.
+        let unmet = Set(service.waitingOn)
+        let settled = knownDependencies(service).allSatisfy { name in
+            !unmet.contains(name) && (byName[name]?.isSettled ?? true)
+        }
         out.append(ServiceTreeEntry(service: service, depth: level, dependenciesSettled: settled))
         for child in children[service.name] ?? [] {
             emit(child, level: level + 1)
@@ -465,16 +490,13 @@ public struct AlertTransition: Codable, Sendable, Equatable, Identifiable {
     public var wantsBanner: Bool { kind != .ready && kind != .recovered }
 }
 
-/// Cluster scope of a job: `profile`, else `remote`, else `"local"`.
+/// Match the Rust poller's job_cluster_key with a delimiter excluded from
+/// both validated components. The same profile can target several hosts.
 func clusterScope(profile: String?, remote: String?) -> String {
-    if let profile, !profile.isEmpty { return profile }
-    if let remote, !remote.isEmpty { return remote }
-    return "local"
+    "\(profile ?? "")|\(remote ?? "")"
 }
 
-/// Key of a job's card: the profile (else remote host, else `local`) and the
-/// job ID. Mirrors `job_card_key` in `snapshot.rs`, which writes it into
-/// `BannerAlert.jobCardKey`.
+/// Matches the key written to BannerAlert.jobCardKey by snapshot.rs.
 func jobCardKey(profile: String?, remote: String? = nil, jobId: String) -> String {
     "\(clusterScope(profile: profile, remote: remote))/\(jobId)"
 }
@@ -679,14 +701,38 @@ struct LossyArray<Element: Decodable>: Decodable {
 }
 
 public struct JobCardSnapshot: Codable, Sendable, Identifiable, Equatable {
-    /// Job IDs only repeat across clusters, so profile (or remote host) is part of the key.
     public var id: String { jobCardKey(profile: profile, remote: remote, jobId: jobId) }
-    /// Cluster name for display and confirmation prompts: `profile`, else `remote`, else `"local"`.
-    public var clusterLabel: String { clusterScope(profile: profile, remote: remote) }
+    /// Include the host in prompts when two clusters share a settings profile.
+    public var clusterLabel: String {
+        if let profile, !profile.isEmpty {
+            if let remote, !remote.isEmpty { return "\(profile) (\(remote))" }
+            return profile
+        }
+        if let remote, !remote.isEmpty { return remote }
+        return "local"
+    }
     public let jobId: String
     public let displayName: String
     public let projectAlias: String
     public let projectRoot: String
+    /// The Compose file of the tracked project that produced the card, as
+    /// written in `projects.toml` (`project_compose_file`).
+    public let projectComposeFile: String?
+    /// More than one tracked project lists the job and none of them can be
+    /// told apart as its owner (`target_ambiguous`), so `projectRoot` may not
+    /// be the folder it was submitted from. Also set on decoding when an
+    /// older poller listed the job under two projects (`reconcileJobCards`).
+    /// Read it through `isTargetAmbiguous`.
+    public internal(set) var targetAmbiguous: Bool?
+    /// The project of this job configured Slurm mail
+    /// (`notify_email_configured`): configured, not a delivery guarantee.
+    public let notifyEmailConfigured: Bool?
+    /// The hand-offs the poller offers for the job, primary first (`actions`:
+    /// `watch`, `debug`, `logs`, `status`, `shell`, `restart`,
+    /// `cancel-graceful`, `cancel-queued`, `rerun`); `nil` from an older
+    /// poller (see `jobActions`).
+    public let actions: [String]?
+    public let rerunFile: String?
     public let profile: String?
     public let remote: String?
     public let schedulerState: String
@@ -720,6 +766,11 @@ public struct JobCardSnapshot: Codable, Sendable, Identifiable, Equatable {
         case displayName = "display_name"
         case projectAlias = "project_alias"
         case projectRoot = "project_root"
+        case projectComposeFile = "project_compose_file"
+        case targetAmbiguous = "target_ambiguous"
+        case notifyEmailConfigured = "notify_email_configured"
+        case actions
+        case rerunFile = "rerun_file"
         case profile
         case remote
         case schedulerState = "scheduler_state"
@@ -745,6 +796,9 @@ public struct JobCardSnapshot: Codable, Sendable, Identifiable, Equatable {
     }
 
     public var serviceRows: [ServiceBrief] { services ?? [] }
+
+    /// See `targetAmbiguous`.
+    public var isTargetAmbiguous: Bool { targetAmbiguous == true }
 
     /// Failed, or alive but degraded or in need of operator action.
     public var isAlert: Bool { attention == .actionRequired || attention == .degraded }
@@ -941,6 +995,15 @@ public struct ClusterSessionSnapshot: Codable, Sendable, Identifiable, Equatable
     public let deadlineBasis: String?
     public let notifyEmailConfigured: Bool
     public let note: String?
+    /// Root of the first tracked project polled through this session: the
+    /// folder a sign-in runs in, so a settings profile defined by that
+    /// project resolves (`project_root`); `nil` from an older poller.
+    public let projectRoot: String?
+    /// `deadlineUnix` is an estimate (the end of an assumed SSH
+    /// `ControlPersist` window after the last poll), not a measured expiry
+    /// (`deadline_is_estimate`). Absent or `false` when the deadline is the
+    /// configured keepalive cap.
+    public let deadlineIsEstimate: Bool?
 
     enum CodingKeys: String, CodingKey {
         case profile
@@ -951,6 +1014,8 @@ public struct ClusterSessionSnapshot: Codable, Sendable, Identifiable, Equatable
         case deadlineBasis = "deadline_basis"
         case notifyEmailConfigured = "notify_email_configured"
         case note
+        case projectRoot = "project_root"
+        case deadlineIsEstimate = "deadline_is_estimate"
     }
 
     /// `settings.toml` profile to pass as `--profile`, if any (mirrors
@@ -980,14 +1045,151 @@ public struct FleetCounts: Codable, Sendable, Equatable {
     }
 }
 
+/// What the snapshot as a whole can say about monitoring (`MonitoringState`
+/// in `snapshot.rs`), so an empty job list is never mistaken for an empty
+/// installation.
+public enum MonitoringState: String, Codable, Sendable, CaseIterable {
+    /// No poll has completed yet.
+    case firstSync = "first_sync"
+    /// `projects.toml` tracks no project.
+    case noProjects = "no_projects"
+    /// Every project was polled; at least one job is running or queued.
+    case active
+    /// Every project was polled and no job is running or queued.
+    case connectedIdle = "connected_idle"
+    /// Some projects were polled, others were skipped or failed.
+    case partial
+    /// No project was polled: the keepalive policy paused them all.
+    case paused
+    /// No project was polled: a cluster needs an interactive sign-in.
+    case authRequired = "auth_required"
+    /// No project was polled: `hpc-compose` failed or timed out.
+    case unreachable
+    /// No project was polled: `hpc-compose` output could not be read.
+    case unreadable
+    /// No project was polled: `projects.toml` entries are invalid.
+    case misconfigured
+
+    /// One line for a tooltip or a header, as `MonitoringState::summary`
+    /// in `snapshot.rs` words it.
+    public var summary: String {
+        switch self {
+        case .firstSync: return "waiting for the first poll"
+        case .noProjects: return "no projects tracked (add one to projects.toml)"
+        case .active: return "all projects updating"
+        case .connectedIdle: return "connected · no running jobs"
+        case .partial: return "some projects not updating"
+        case .paused: return "paused · refresh manually to see new jobs"
+        case .authRequired: return "sign-in needed"
+        case .unreachable: return "cannot reach hpc-compose · retrying"
+        case .unreadable: return "unreadable job records"
+        case .misconfigured: return "invalid projects.toml entry"
+        }
+    }
+
+    /// Every project was polled in the last poll.
+    public var everyProjectPolled: Bool { self == .active || self == .connectedIdle }
+}
+
+/// How one tracked project fared in the poll that wrote the snapshot
+/// (`ProjectPollState` in `snapshot.rs`).
+public enum ProjectPollState: String, Codable, Sendable, CaseIterable {
+    case live
+    /// The keepalive policy skipped it; new jobs appear after a refresh.
+    case paused
+    case authRequired = "auth_required"
+    case unreachable
+    case unreadable
+    case misconfigured
+
+    /// `sign-in needed`, `cannot reach hpc-compose`: the state in words.
+    public var words: String {
+        switch self {
+        case .live: return "updating"
+        case .paused: return "paused"
+        case .authRequired: return "sign-in needed"
+        case .unreachable: return "cannot reach hpc-compose"
+        case .unreadable: return "unreadable job records"
+        case .misconfigured: return "invalid projects.toml entry"
+        }
+    }
+}
+
+/// One tracked project of `projects.toml` as the last poll saw it
+/// (`ProjectStatusSnapshot` in `snapshot.rs`).
+public struct ProjectStatus: Codable, Sendable, Equatable {
+    public let alias: String
+    public let projectRoot: String
+    public let composeFile: String?
+    public let profile: String?
+    public let remote: String?
+    public let state: ProjectPollState
+    /// When `jobs list` last succeeded for the project; `nil` if never.
+    public let lastSuccessUnix: UInt64?
+    /// Whether the next automatic poll queries the project; `false` while
+    /// the keepalive policy pauses it (new jobs then need a refresh).
+    public let automaticPolling: Bool
+    /// Another entry of `projects.toml` has the same alias.
+    public let duplicateAlias: Bool
+    /// Why the project is not live (sanitized, at most 160 characters).
+    public let note: String?
+
+    enum CodingKeys: String, CodingKey {
+        case alias
+        case projectRoot = "project_root"
+        case composeFile = "compose_file"
+        case profile
+        case remote
+        case state
+        case lastSuccessUnix = "last_success_unix"
+        case automaticPolling = "automatic_polling"
+        case duplicateAlias = "duplicate_alias"
+        case note
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        alias = try c.decode(String.self, forKey: .alias)
+        projectRoot = try c.decode(String.self, forKey: .projectRoot)
+        composeFile = c.lenient(String.self, forKey: .composeFile)
+        profile = c.lenient(String.self, forKey: .profile)
+        remote = c.lenient(String.self, forKey: .remote)
+        state = try c.decode(ProjectPollState.self, forKey: .state)
+        lastSuccessUnix = c.lenient(UInt64.self, forKey: .lastSuccessUnix)
+        automaticPolling = c.lenient(Bool.self, forKey: .automaticPolling) ?? true
+        duplicateAlias = c.lenient(Bool.self, forKey: .duplicateAlias) ?? false
+        note = c.lenient(String.self, forKey: .note)
+    }
+
+    /// `ml-train`, or `ml-train (/work/ml)` when another project has the
+    /// same alias (`ml-train (/work/ml, gpu.yaml)` with a Compose file of
+    /// its own).
+    public var label: String {
+        guard duplicateAlias else { return alias }
+        return "\(alias) (\(([projectRoot] + [composeFile].compactMap { $0 }).joined(separator: ", ")))"
+    }
+
+    /// Where the project's jobs run: the profile, the login host, or this
+    /// machine.
+    public var placement: String {
+        if let profile, !profile.isEmpty { return profile }
+        if let remote, !remote.isEmpty { return remote }
+        return "this machine"
+    }
+}
+
 public struct BarSnapshot: Codable, Sendable, Equatable {
     public let schemaVersion: Int
     public let generatedAtUnix: UInt64
     public let pollIntervalSeconds: UInt64
     public let worstAttention: VisualAttention
     public let fleetFreshness: Freshness
+    /// Counts over `jobs`; recomputed here when the file listed a job twice.
     public let counts: FleetCounts
+    /// One card per job (see `reconcileJobCards`), in file order.
     public let jobs: [JobCardSnapshot]
+    /// Cards of the file left out because another card described the same job.
+    public let droppedDuplicateJobs: Int
     public let sessions: [ClusterSessionSnapshot]
     /// Recent alert transitions, newest first.
     public let transitions: [AlertTransition]
@@ -1002,6 +1204,21 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
     /// Earliest Unix timestamp at which a quiet-hours or flap-guard deferred
     /// alert can be released (`next_deferred_release_unix` in `snapshot.rs`).
     public let nextDeferredReleaseUnix: UInt64?
+    /// What monitoring can say as a whole; `nil` from an older poller.
+    public let monitoringState: MonitoringState?
+    /// Every tracked project with its poll state, in `projects.toml` order;
+    /// empty from an older poller.
+    public let projects: [ProjectStatus]
+    /// Newest successful `jobs list` of any project; `nil` if none ever
+    /// succeeded (or from an older poller).
+    public let lastSuccessUnix: UInt64?
+    /// Fabricated example data written by `hpc-compose-bar poll --demo`: no
+    /// job in it exists, so hand-offs and job control are off. The next
+    /// ordinary poll brings the user's own snapshot back.
+    public let demo: Bool
+    /// Age after which a collector's latest reading counts as old
+    /// (`telemetry_stale_after_seconds`); see `telemetryStaleAfterSeconds`.
+    public let telemetryStaleAfterSeconds: UInt64?
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
@@ -1016,6 +1233,11 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
         case sessionTransitions = "session_transitions"
         case bannerAlerts = "banner_alerts"
         case nextDeferredReleaseUnix = "next_deferred_release_unix"
+        case monitoringState = "monitoring_state"
+        case projects
+        case lastSuccessUnix = "last_success_unix"
+        case demo
+        case telemetryStaleAfterSeconds = "telemetry_stale_after_seconds"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1023,10 +1245,19 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
         schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
         generatedAtUnix = try c.decode(UInt64.self, forKey: .generatedAtUnix)
         pollIntervalSeconds = try c.decode(UInt64.self, forKey: .pollIntervalSeconds)
-        worstAttention = try c.decode(VisualAttention.self, forKey: .worstAttention)
         fleetFreshness = try c.decode(Freshness.self, forKey: .fleetFreshness)
-        counts = try c.decode(FleetCounts.self, forKey: .counts)
-        jobs = try c.decode([JobCardSnapshot].self, forKey: .jobs)
+        let fileCounts = try c.decode(FleetCounts.self, forKey: .counts)
+        let fileWorst = try c.decode(VisualAttention.self, forKey: .worstAttention)
+        // A job listed twice (a project's earlier cards carried forward, or
+        // two projects listing one job) is shown, counted, and acted on once.
+        let reconciled = reconcileJobCards(try c.decode([JobCardSnapshot].self, forKey: .jobs))
+        jobs = reconciled.jobs
+        droppedDuplicateJobs = reconciled.droppedDuplicates
+        if reconciled.droppedDuplicates > 0 {
+            (worstAttention, counts) = fleetCounts(of: jobs, authRequiredClusters: fileCounts.authRequiredClusters)
+        } else {
+            (worstAttention, counts) = (fileWorst, fileCounts)
+        }
         sessions = try c.decode([ClusterSessionSnapshot].self, forKey: .sessions)
         // Transitions are advisory: one this app does not understand (for
         // example a newer kind) is skipped on its own and never hides the
@@ -1046,6 +1277,14 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
             ? c.lenient(LossyArray<BannerAlert>.self, forKey: .bannerAlerts)?.elements ?? []
             : nil
         nextDeferredReleaseUnix = c.lenient(UInt64.self, forKey: .nextDeferredReleaseUnix)
+        // A state or project this version does not know is left out on its
+        // own; the jobs and the other projects still show.
+        monitoringState = c.lenient(MonitoringState.self, forKey: .monitoringState)
+        projects = c.lenient(LossyArray<ProjectStatus>.self, forKey: .projects)?.elements ?? []
+        lastSuccessUnix = c.lenient(UInt64.self, forKey: .lastSuccessUnix)
+        demo = c.lenient(Bool.self, forKey: .demo) ?? false
+        telemetryStaleAfterSeconds = c.lenient(UInt64.self, forKey: .telemetryStaleAfterSeconds)
+            .flatMap { $0 > 0 ? $0 : nil }
     }
 
     /// The native banners this snapshot calls for, oldest first, given the
@@ -1138,31 +1377,36 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
         return nowUnix.saturatingSub(generatedAtUnix) > maxAge
     }
 
+    /// Mirrors `effective_freshness` in `snapshot.rs`: a needed sign-in and
+    /// an offline fleet are kept as they are (an old snapshot never turns
+    /// Offline into the milder Delayed); any other fleet freshness becomes
+    /// `.stale` once the snapshot is older than two poll intervals.
     public func effectiveFreshness(
         nowUnix: UInt64,
         pollIntervalOverride: UInt64? = nil
     ) -> Freshness {
-        if fleetFreshness == .authRequired { return .authRequired }
+        if fleetFreshness == .authRequired || fleetFreshness == .offline { return fleetFreshness }
         if isStale(nowUnix: nowUnix, pollIntervalOverride: pollIntervalOverride) {
             return .stale
         }
         return fleetFreshness
     }
 
-    /// Effective freshness for one job card or cluster session: propagates a
-    /// dead poller (or offline snapshot) onto items recorded as `.live` while
-    /// keeping healthy clusters live when a different cluster needs sign-in.
+    /// Effective freshness for one job card or cluster session: an item
+    /// recorded as `.live` takes on an offline fleet, else a dead poller
+    /// (`.stale`), while healthy clusters stay live when a different cluster
+    /// needs a sign-in.
     public func effectiveItemFreshness(
         _ itemFreshness: Freshness,
         nowUnix: UInt64,
         pollIntervalOverride: UInt64? = nil
     ) -> Freshness {
         guard itemFreshness == .live else { return itemFreshness }
-        if isStale(nowUnix: nowUnix, pollIntervalOverride: pollIntervalOverride) {
-            return .stale
-        }
         if fleetFreshness == .offline {
             return .offline
+        }
+        if isStale(nowUnix: nowUnix, pollIntervalOverride: pollIntervalOverride) {
+            return .stale
         }
         return .live
     }
@@ -1206,6 +1450,207 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
         }.count
     }
 
+    /// Tracked projects polled through `session`, matched like
+    /// `activeJobs(on:)`: on `loginHost`, by settings profile when the session
+    /// has one, else profile-less projects on that host.
+    public func projects(on session: ClusterSessionSnapshot) -> [ProjectStatus] {
+        projects.filter { project in
+            guard project.remote == session.loginHost else { return false }
+            if let settingsProfile = session.settingsProfile {
+                return project.profile == settingsProfile
+            }
+            return project.profile == nil
+        }
+    }
+
+    /// How old the data behind this snapshot is (mirrors `fleet_data_age` in
+    /// `render_text.rs`): since the oldest observation among jobs not observed
+    /// live by the last poll, else since `lastSuccessUnix` (clamped to
+    /// `generatedAtUnix`), falling back to `generatedAtUnix` only when the
+    /// fleet is live or on legacy snapshots that do not record
+    /// `monitoringState`/`lastSuccessUnix`. Returns `nil` when no poll has
+    /// ever succeeded on a non-live modern snapshot.
+    public func fleetDataAge(nowUnix: UInt64) -> UInt64? {
+        if let oldestHollowJob = jobs
+            .filter({ $0.freshness.isHollow })
+            .compactMap(\.observedAtUnix)
+            .min()
+        {
+            return nowUnix.saturatingSub(oldestHollowJob)
+        }
+        if let lastSuccess = lastSuccessUnix {
+            return nowUnix.saturatingSub(min(lastSuccess, generatedAtUnix))
+        }
+        if fleetFreshness == .live || monitoringState == nil {
+            return nowUnix.saturatingSub(generatedAtUnix)
+        }
+        return nil
+    }
+
+    /// Seconds until the next freshness or menu-bar age-label change, or `nil`
+    /// when no wakeup is needed at rest. Schedules age-label ticks from
+    /// `fleetDataAge` immediately when `effectiveFreshness == .stale` and
+    /// avoids minute wakeups for `.offline` and `.authRequired`.
+    public func nextFreshnessTickDelay(
+        nowUnix: UInt64,
+        pollIntervalOverride: UInt64? = nil
+    ) -> UInt64? {
+        let effective = effectiveFreshness(nowUnix: nowUnix, pollIntervalOverride: pollIntervalOverride)
+        let deadline = staleDeadlineUnix(pollIntervalOverride: pollIntervalOverride)
+        let deadlineDelay: UInt64? = deadline > nowUnix ? deadline - nowUnix : nil
+        let hasLiveItems = jobs.contains { $0.freshness == .live }
+            || sessions.contains { $0.freshness == .live }
+        switch effective {
+        case .live:
+            return deadlineDelay
+        case .stale:
+            let ageDelay: UInt64? = jobs.contains { !$0.terminal }
+                ? fleetDataAge(nowUnix: nowUnix).map { secondsUntilAgeLabelChanges(ageSeconds: $0) }
+                : nil
+            let itemStaleDelay: UInt64? = hasLiveItems ? deadlineDelay : nil
+            switch (ageDelay, itemStaleDelay) {
+            case let (a?, b?): return min(a, b)
+            case let (a?, nil): return a
+            case let (nil, b?): return b
+            case (nil, nil): return nil
+            }
+        case .authRequired:
+            return hasLiveItems ? deadlineDelay : nil
+        case .offline:
+            return nil
+        }
+    }
+
+    /// Header freshness pill copy for `freshness` at `nowUnix`.
+    public func freshnessLabel(_ freshness: Freshness, nowUnix: UInt64) -> String {
+        let dataAge = fleetDataAge(nowUnix: nowUnix)
+        let ago: String? = dataAge.map { seconds in
+            seconds < 2 ? "just now" : "\(shortAge(seconds)) ago"
+        }
+        let agoOrNever = ago ?? "never updated"
+        // Without an active job this app polls only when the menu opens, so
+        // an old snapshot then means resting, not delayed.
+        let resting = freshness == .stale && !jobs.contains { !$0.terminal }
+        if freshness == .live || resting, let state = monitoringState {
+            let polled = projects.filter { $0.state == .live }.count
+            switch state {
+            case .active: break
+            case .connectedIdle: if resting { return "Idle · last poll \(agoOrNever)" }
+            case .partial: return "\(polled)/\(projects.count) projects updating · \(agoOrNever)"
+            case .paused: return "Paused · \(agoOrNever)"
+            case .unreachable: return "Unreachable · \(agoOrNever)"
+            case .unreadable: return "Unreadable records · \(agoOrNever)"
+            case .misconfigured: return "projects.toml invalid"
+            case .noProjects: return "No projects tracked"
+            case .firstSync: return "Waiting for the first poll"
+            case .authRequired: return signInSummary
+            }
+        }
+        switch freshness {
+        case .live: return "\(everySessionLive ? "Live" : liveSessionSummary) · \(agoOrNever)"
+        case .stale: return ago.map { "Delayed · \($0)" } ?? "Delayed · never updated"
+        case .offline:
+            guard lastSuccessUnix != nil || monitoringState == nil, let ago else {
+                return "Offline · never updated"
+            }
+            return "Offline · last update \(ago)"
+        case .authRequired: return signInSummary
+        }
+    }
+
+    /// Resolves the `--profile` and `--project-root` for signing into a
+    /// cluster session (`session`), or by `(displayProfile, loginHost)` from a
+    /// session transition toast. When a settings profile is present, only jobs
+    /// of that exact profile on `loginHost` match (never `job.profile == nil`);
+    /// legacy alias-based profile-less fallback runs only when the session
+    /// came from a legacy snapshot without `settingsProfile`.
+    public func signInTarget(
+        profile displayProfile: String,
+        loginHost: String,
+        session: ClusterSessionSnapshot? = nil
+    ) -> SignInTarget {
+        let matchedSession = session ?? sessions.first {
+            $0.profile == displayProfile && $0.loginHost == loginHost
+        }
+        let hasExplicitSettingsProfile = matchedSession?.settingsProfile != nil
+        let candidateProfile = matchedSession?.effectiveSettingsProfile
+            ?? (displayProfile != loginHost && !displayProfile.isEmpty ? displayProfile : nil)
+        let sessionRoot = matchedSession?.projectRoot.flatMap { $0.isEmpty ? nil : $0 }
+
+        if let profile = candidateProfile {
+            let profiledJobs = jobs.filter { $0.remote == loginHost && $0.profile == profile }
+            if !profiledJobs.isEmpty || hasExplicitSettingsProfile {
+                let root = sessionRoot ?? profiledJobs.first { !$0.projectRoot.isEmpty }?.projectRoot
+                return SignInTarget(profile: profile, projectRoot: root)
+            }
+            // Legacy snapshot without `settings_profile`: a profile-less remote
+            // project used its project alias as `session.profile`.
+            let legacyProfileless = jobs.filter {
+                $0.remote == loginHost && $0.profile == nil && $0.projectAlias == displayProfile
+            }
+            if !legacyProfileless.isEmpty {
+                let root = sessionRoot ?? legacyProfileless.first { !$0.projectRoot.isEmpty }?.projectRoot
+                return SignInTarget(profile: nil, projectRoot: root)
+            }
+            return SignInTarget(profile: profile, projectRoot: sessionRoot)
+        }
+        let profilelessJobs = jobs.filter { $0.remote == loginHost && $0.profile == nil }
+        let root = sessionRoot ?? profilelessJobs.first { !$0.projectRoot.isEmpty }?.projectRoot
+        return SignInTarget(profile: nil, projectRoot: root)
+    }
+
+    /// Project root to remember for `session`: the session's own `projectRoot`,
+    /// else the first matching job's `projectRoot` on `loginHost` (requiring
+    /// exact `job.profile == profile` when `effectiveSettingsProfile` is
+    /// non-nil, and `job.profile == nil` otherwise).
+    public func projectRoot(for session: ClusterSessionSnapshot) -> String? {
+        if let root = session.projectRoot, !root.isEmpty { return root }
+        if let profile = session.effectiveSettingsProfile {
+            return jobs.first {
+                $0.remote == session.loginHost && !$0.projectRoot.isEmpty && $0.profile == profile
+            }?.projectRoot
+        }
+        return jobs.first {
+            $0.remote == session.loginHost && !$0.projectRoot.isEmpty && $0.profile == nil
+        }?.projectRoot
+    }
+
+    /// Automatic polling of the session stopped by the keepalive policy (no
+    /// job runs there), as opposed to a cluster that could not be reached:
+    /// every project on it is paused. A snapshot without projects falls back
+    /// to the session's note.
+    public func isPaused(_ session: ClusterSessionSnapshot) -> Bool {
+        guard session.freshness != .live, session.freshness != .authRequired else { return false }
+        let tracked = projects(on: session)
+        if !tracked.isEmpty { return tracked.allSatisfy { $0.state == .paused } }
+        return (session.note ?? "").contains("paused")
+    }
+
+    /// `2 jobs not updating · Slurm mail configured for 1`: what a missing
+    /// sign-in means for the running jobs polled through `session`. A poller
+    /// that reports projects also says which jobs configured Slurm mail, so
+    /// the mail clause counts those; an older one only says that some project
+    /// on the cluster did (`ClusterSessionSnapshot.signInDetail`).
+    public func signInDetail(on session: ClusterSessionSnapshot) -> String {
+        let affected = jobs.filter { job in
+            guard !job.terminal, job.remote == session.loginHost else { return false }
+            if let settingsProfile = session.settingsProfile { return job.profile == settingsProfile }
+            return job.profile == nil || job.profile == session.profile
+        }
+        guard monitoringState != nil, !affected.isEmpty else {
+            return session.signInDetail(affectedJobs: affected.count)
+        }
+        let count = affected.count == 1 ? "1 job not updating" : "\(affected.count) jobs not updating"
+        let mail = affected.filter { $0.notifyEmailConfigured == true }.count
+        if mail == 0 { return count }
+        return mail == affected.count
+            ? "\(count) · Slurm mail configured"
+            : "\(count) · Slurm mail configured for \(mail)"
+    }
+
+    /// Projects that the last poll did not update, in `projects.toml` order.
+    public var projectsNotUpdating: [ProjectStatus] { projects.filter { $0.state != .live } }
+
     private var liveSessions: Int { sessions.filter { $0.freshness == .live }.count }
 
     /// Whether every cluster session is live. A cluster without running jobs
@@ -1225,18 +1670,52 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
     }
 }
 
+/// Resolved `--profile` and `--project-root` for signing into a cluster session.
+public struct SignInTarget: Equatable, Sendable {
+    public let profile: String?
+    public let projectRoot: String?
+
+    public init(profile: String?, projectRoot: String?) {
+        self.profile = profile
+        self.projectRoot = projectRoot
+    }
+}
+
 public extension ClusterSessionSnapshot {
     /// `horeka · sign-in needed`: title of the cluster's sign-in banner.
     var signInTitle: String { "\(profile) · sign-in needed" }
 
-    /// `2 jobs not updating · Slurm mail still active`: what the missing
+    /// `2 jobs not updating · Slurm mail configured`: what the missing
     /// sign-in means for the cluster's `affectedJobs` running jobs. The mail
-    /// clause appears only when Slurm mail is configured for the cluster and
-    /// a job could send any.
+    /// clause appears only when Slurm mail is configured for a project on the
+    /// cluster and a job could send any; it says nothing about delivery.
     func signInDetail(affectedJobs: Int) -> String {
         guard affectedJobs > 0 else { return "no running jobs affected" }
         let jobs = affectedJobs == 1 ? "1 job not updating" : "\(affectedJobs) jobs not updating"
-        return notifyEmailConfigured ? "\(jobs) · Slurm mail still active" : jobs
+        return notifyEmailConfigured ? "\(jobs) · Slurm mail configured" : jobs
+    }
+
+    /// Whether `deadlineUnix` is the poller's estimate of when the shared
+    /// SSH connection closes rather than the configured keepalive cap: as
+    /// `deadline_is_estimate` says, and always for a deadline of another
+    /// basis (only a keepalive cap is ever exact).
+    var isDeadlineEstimate: Bool { deadlineIsEstimate == true || deadlineBasis != "keepalive_cap" }
+
+    /// `SSH estimated 9m left` while `deadlineUnix` is the poller's estimate
+    /// of when the shared SSH connection closes (about ten minutes after the
+    /// last poll), `polling stops in 2h 14m` when it is the configured
+    /// keepalive cap. Never a measured expiry.
+    func connectionDeadline(nowUnix: UInt64) -> String? {
+        guard let deadline = deadlineUnix, deadline > nowUnix else { return nil }
+        let left = formatSessionCountdown(remainingSeconds: deadline - nowUnix)
+        return isDeadlineEstimate ? "SSH estimated \(left) left" : "polling stops in \(left)"
+    }
+
+    /// Tooltip for `connectionDeadline`.
+    var connectionDeadlineHelp: String {
+        isDeadlineEstimate
+            ? "Estimated: the shared SSH connection to \(loginHost) closes about 10 minutes after the last poll; not a measured ticket expiry"
+            : "Automatic polling of \(loginHost) stops when the configured keepalive cap ends"
     }
 }
 
@@ -1443,32 +1922,65 @@ public func formatGiB(used: Double, total: Double?) -> String {
     return "\(compact(used))/\(compact(total)) GiB"
 }
 
-/// Fleet-wide glance for the status item tooltip and the pet's speech bubble.
-/// GPU and power aggregate only live, fully observed active jobs, so a job
-/// with silent nodes never skews the fleet numbers. The GPU percentage is the
-/// mean over GPUs, not over jobs: each job counts with its GPU count (as one
-/// GPU while the count is unknown), so eight GPUs at 90 % and one at 10 %
-/// read 81 %.
+/// Fleet-wide glance for the status item tooltip, the fleet summary, and the
+/// pet's tooltip. GPU and power aggregate only live, fully observed running
+/// jobs whose GPU readings are current at poll time, so a job with silent
+/// nodes or a stalled GPU collector never skews the fleet numbers; how many
+/// jobs contributed is kept alongside. The GPU percentage is the mean over
+/// GPUs, not over jobs: each job counts with its GPU count (as one GPU while
+/// the count is unknown), so eight GPUs at 90 % and one at 10 % read 81 %.
 public struct FleetGlance: Equatable, Sendable {
+    /// Jobs that are not finished: running and queued.
     public let activeJobs: Int
+    public let runningJobs: Int
+    public let queuedJobs: Int
     public let degradedJobs: Int
     /// Jobs that need operator action (failed or blocked).
     public let alerts: Int
     public let gpuUtilPct: Double?
     public let powerW: Double?
-    /// Profiles of the clusters that run active jobs, sorted. The local
-    /// machine (jobs without a profile) is not a cluster.
+    /// Running jobs that report GPU telemetry, and how many of them the GPU
+    /// and power totals include.
+    public let gpuJobsReporting: Int
+    public let gpuJobsCounted: Int
+    /// GPUs behind `gpuUtilPct` (one per job whose GPU count is unknown).
+    public let gpusCounted: Int
+    /// Clusters that run active jobs, sorted: the settings profile, else the
+    /// remote host. This machine is not a cluster.
     public let activeClusters: [String]
-    /// Whether an active job runs on the local machine.
+    /// Whether an active job runs on this machine.
     public let hasLocalJobs: Bool
+    /// What monitoring can say as a whole (`BarSnapshot.monitoringState`).
+    public let monitoringState: MonitoringState?
 
-    public init(snapshot: BarSnapshot?) {
+    /// `nowUnix` (the snapshot's generation time by default) is the time
+    /// the readings' ages are taken at; with it, only jobs still live at
+    /// that time count (`pollIntervalOverride` as in `isStale`).
+    public init(snapshot: BarSnapshot?, nowUnix: UInt64? = nil, pollIntervalOverride: UInt64? = nil) {
         let jobs = snapshot?.jobs ?? []
         let active = jobs.filter { !$0.terminal }
         activeJobs = active.count
+        runningJobs = active.filter { $0.lifecycle == .running }.count
+        queuedJobs = active.filter { $0.lifecycle == .queued }.count
         degradedJobs = active.filter { $0.attention == .degraded }.count
         alerts = jobs.filter { $0.attention == .actionRequired }.count
-        let observed = active.filter { $0.isFullyObserved && $0.freshness == .live }
+        let now = max(nowUnix ?? 0, snapshot?.generatedAtUnix ?? 0)
+        let threshold = snapshot?.telemetryStaleAfterSeconds
+        let reporting = active.filter { $0.lifecycle == .running && $0.reportsGpuTelemetry }
+        // Live as of now: an offline fleet or a dead poller makes no job's
+        // readings current, whatever the job card was written as.
+        func liveNow(_ job: JobCardSnapshot) -> Bool {
+            guard let snapshot, let nowUnix else { return job.freshness == .live }
+            return snapshot.effectiveItemFreshness(
+                job.freshness,
+                nowUnix: nowUnix,
+                pollIntervalOverride: pollIntervalOverride
+            ) == .live
+        }
+        let observed = reporting.filter {
+            $0.isFullyObserved && liveNow($0)
+                && !$0.readingsAge(nowUnix: now, staleAfterSeconds: threshold).gpuExpired
+        }
         let gpus = observed.compactMap { job -> (pct: Double, count: Double)? in
             guard let pct = job.telemetry?.gpuUtilPct ?? job.gpuUtilPct else { return nil }
             return (pct, Double(job.telemetry?.gpuCount ?? 1))
@@ -1478,8 +1990,42 @@ public struct FleetGlance: Equatable, Sendable {
             : gpus.reduce(0) { $0 + $1.pct * $1.count } / gpus.reduce(0) { $0 + $1.count }
         let powers = observed.compactMap { $0.telemetry?.powerW }
         powerW = powers.isEmpty ? nil : powers.reduce(0, +)
-        activeClusters = Set(active.compactMap(\.profile)).sorted()
-        hasLocalJobs = active.contains { $0.profile == nil }
+        gpuJobsReporting = reporting.count
+        gpuJobsCounted = observed.count
+        gpusCounted = Int(gpus.reduce(0) { $0 + $1.count })
+        activeClusters = Set(active.compactMap(\.clusterName)).sorted()
+        hasLocalJobs = active.contains { $0.clusterName == nil }
+        monitoringState = snapshot?.monitoringState
+    }
+
+    /// Every project was polled in the last poll (or the poller does not
+    /// report its projects).
+    public var everyProjectPolled: Bool { monitoringState?.everyProjectPolled ?? true }
+
+    /// The monitoring state when it qualifies what the jobs say: some or all
+    /// projects did not update (`nil` while every project was polled).
+    private var monitoringCaveat: String? {
+        guard let monitoringState, !monitoringState.everyProjectPolled else { return nil }
+        return monitoringState.summary
+    }
+
+    /// `2 running · 1 queued`: the active jobs by life cycle; `no active
+    /// jobs` without any.
+    public var activeBreakdown: String {
+        guard activeJobs > 0 else { return "no active jobs" }
+        var parts: [String] = []
+        if runningJobs > 0 { parts.append("\(runningJobs) running") }
+        if queuedJobs > 0 { parts.append("\(queuedJobs) queued") }
+        let other = activeJobs - runningJobs - queuedJobs
+        if other > 0 { parts.append("\(other) other") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// `from 2 of 3 jobs`: shown when the GPU and power totals leave out a
+    /// running GPU job (silent nodes, old readings, or not observed live).
+    public var contributorNote: String? {
+        guard gpuJobsReporting > 0, gpuJobsCounted < gpuJobsReporting else { return nil }
+        return "from \(gpuJobsCounted) of \(gpuJobsReporting) jobs"
     }
 
     /// Where the active jobs run. A single cluster is named (`haicore`);
@@ -1500,43 +2046,53 @@ public struct FleetGlance: Equatable, Sendable {
         return parts
     }
 
-    /// `hpc-compose · 2 running (1 degraded) · 92% GPU · 1.14 kW · 1 alert`.
-    public func tooltip(freshness: Freshness) -> String {
+    /// `hpc-compose · 2 running (1 degraded) · 92% GPU · 1.14 kW · 1 alert`;
+    /// with queued jobs `3 active: 2 running · 1 queued`; GPU totals that
+    /// leave a job out say from how many (`… · 1.14 kW from 1 of 2 jobs`).
+    /// `lastUpdateAge` (seconds) is named while the data is not live.
+    public func tooltip(freshness: Freshness, lastUpdateAge: UInt64? = nil) -> String {
         var parts = ["hpc-compose"]
         if activeJobs == 0 {
             parts.append("no active jobs")
         } else {
-            parts.append(
-                degradedJobs > 0
-                    ? "\(activeJobs) running (\(degradedJobs) degraded)"
-                    : "\(activeJobs) running"
-            )
-            parts += utilizationParts
+            let jobs = runningJobs == activeJobs
+                ? "\(activeJobs) running"
+                : (runningJobs == 0 && queuedJobs == activeJobs
+                    ? "\(activeJobs) queued"
+                    : "\(activeJobs) active: \(activeBreakdown)")
+            parts.append(degradedJobs > 0 ? "\(jobs) (\(degradedJobs) degraded)" : jobs)
+            var utilization = utilizationParts
+            if let note = contributorNote, !utilization.isEmpty {
+                utilization[utilization.count - 1] += " \(note)"
+            }
+            parts += utilization
         }
         if alerts > 0 { parts.append(alerts == 1 ? "1 alert" : "\(alerts) alerts") }
+        if freshness == .live, let caveat = monitoringCaveat { parts.append(caveat) }
+        let age = lastUpdateAge.map { " (last update \(shortAge($0)) ago)" } ?? ""
         switch freshness {
         case .live: break
-        case .stale: parts.append("data delayed")
-        case .offline: parts.append("offline")
+        case .stale: parts.append("data delayed\(age)")
+        case .offline: parts.append("offline\(age)")
         case .authRequired: parts.append("sign-in needed")
         }
         return parts.joined(separator: " · ")
     }
 
-    /// `2 active on haicore · 92% GPU · 1.14 kW — click to inspect!`
-    /// (`7 active on 2 clusters + local · …`, `1 active, local only · …`).
+    /// `2 active on haicore · 92% GPU · 1.14 kW` (`7 active on 2 clusters +
+    /// local · …`, `1 active, local only · …`): the pet's tooltip.
     public var bubble: String {
         guard activeJobs > 0 else {
             if alerts > 0 {
-                return alerts == 1
-                    ? "1 job needs attention — click to inspect!"
-                    : "\(alerts) jobs need attention — click to inspect!"
+                return alerts == 1 ? "1 job needs attention" : "\(alerts) jobs need attention"
             }
-            return "All quiet — no active jobs. Zzz…"
+            // Quiet only when every project was polled; otherwise jobs there
+            // are unknown, not absent.
+            if let caveat = monitoringCaveat { return "No active jobs seen · \(caveat)" }
+            return "All quiet — no active jobs"
         }
         let place = activeClusters.isEmpty ? ", \(placement)" : " on \(placement)"
-        let head = (["\(activeJobs) active\(place)"] + utilizationParts).joined(separator: " · ")
-        return "\(head) — click to inspect!"
+        return (["\(activeJobs) active\(place)"] + utilizationParts).joined(separator: " · ")
     }
 }
 

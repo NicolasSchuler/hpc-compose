@@ -9,8 +9,11 @@ use hpc_compose::cli::CompletionValueKind;
 use hpc_compose::cluster::{discover_cluster_profile_path, load_cluster_profile};
 use hpc_compose::context::{BinaryOverrides, ResolvedContext};
 use hpc_compose::job::{
-    ArtifactManifest, SubmissionRecord, artifact_manifest_path_for_record,
-    find_submission_record_in_repo, load_submission_record_optional, scan_job_inventory,
+    archives::{ArtifactManifest, artifact_manifest_path_for_record},
+    repository::{
+        SubmissionRecord, find_submission_record_in_repo, load_submission_record_optional,
+        scan_job_inventory,
+    },
 };
 
 use super::{GlobalCommandOptions, resolve_command_context};
@@ -244,7 +247,7 @@ fn service_names_from_yaml(path: &Path) -> Result<Vec<(String, bool)>> {
 fn filtered_inventory(
     context: Option<&ResolvedContext>,
     file: Option<&PathBuf>,
-) -> Vec<hpc_compose::job::JobInventoryEntry> {
+) -> Vec<hpc_compose::job::repository::JobInventoryEntry> {
     let cwd = env::current_dir().ok();
     let scan_start = context
         .map(|context| context.cwd.clone())

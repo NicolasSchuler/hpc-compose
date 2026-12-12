@@ -43,9 +43,15 @@ pub struct CacheEntryManifest {
     pub cache_key: String,
     pub source_image: String,
     pub registry: Option<String>,
+    // Keep these arrays in the wire format for compatibility. Older sidecars
+    // contain executable text and resolved values. Drop them on every read so
+    // inspection, pruning and timestamp refresh cannot replay those values.
+    #[serde(deserialize_with = "discard_prepare_values")]
     pub prepare_commands: Vec<String>,
+    #[serde(deserialize_with = "discard_prepare_values")]
     pub prepare_env: Vec<String>,
     pub prepare_root: Option<bool>,
+    #[serde(deserialize_with = "discard_prepare_values")]
     pub prepare_mounts: Vec<String>,
     pub force_rebuild_due_to_mounts: bool,
     pub created_at: u64,
@@ -69,6 +75,14 @@ pub struct CacheEntryManifest {
     /// spec reference or resolved from the backend during import.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_digest: Option<String>,
+}
+
+fn discard_prepare_values<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    // Keep validating the legacy field type before trusting a commit marker.
+    Vec::<String>::deserialize(deserializer)?;
+    Ok(Vec::new())
 }
 
 /// Computes the streaming lowercase hex SHA-256 digest of a regular artifact
@@ -187,11 +201,6 @@ pub(crate) fn acquire_image_artifact_build_lock_with_wait_notice(
     .with_context(|| format!("failed to acquire image build lock {}", lock_path.display()))
 }
 
-/// Whether an image artifact and its sidecar form a committed cache entry for
-/// the requested kind/key.
-///
-/// A bare artifact file is never sufficient: external tools can create their
-/// output before failing, and a killed process may leave that output partial.
 /// Removes any existing sidecar manifest for `artifact_path` so an interrupted
 /// rebuild cannot leave a stale commit marker and old `content_digest` paired
 /// with newly published image bytes.
@@ -209,17 +218,17 @@ pub(crate) fn remove_manifest_if_exists(artifact_path: &Path) -> Result<()> {
     })
 }
 
-/// The manifest is written only after a staged artifact is atomically published,
-/// so the matching sidecar acts as the cache commit marker.
+/// A bare file can be a leftover from a failed build. Only a regular image and
+/// its matching, regular sidecar constitute a committed cache entry.
 pub(crate) fn image_artifact_is_committed(
     artifact_path: &Path,
     kind: CacheEntryKind,
     cache_key: &str,
 ) -> bool {
-    let Ok(metadata) = fs::symlink_metadata(artifact_path) else {
-        return false;
-    };
-    if !metadata.file_type().is_file() {
+    if !fs::symlink_metadata(artifact_path).is_ok_and(|metadata| metadata.is_file())
+        || !fs::symlink_metadata(manifest_path_for(artifact_path))
+            .is_ok_and(|metadata| metadata.is_file())
+    {
         return false;
     }
     matches!(
@@ -643,10 +652,12 @@ fn refresh_manifest_common(
 }
 
 fn refresh_prepare_metadata(manifest: &mut CacheEntryManifest, prepare: &PreparedImageSpec) {
-    manifest.prepare_commands = prepare.commands.clone();
-    manifest.prepare_env = prepare.env.iter().map(format_env_entry).collect();
+    // The recipe belongs to execution. Only its digest and these flags belong
+    // in the shared sidecar.
+    manifest.prepare_commands.clear();
+    manifest.prepare_env.clear();
     manifest.prepare_root = Some(prepare.root);
-    manifest.prepare_mounts = prepare.mounts.clone();
+    manifest.prepare_mounts.clear();
     manifest.force_rebuild_due_to_mounts = prepare.force_rebuild;
 }
 

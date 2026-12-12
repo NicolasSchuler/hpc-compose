@@ -1,0 +1,429 @@
+//! Shared visual elements, display strings and width-aware labels.
+
+use super::text::{fit_line, pad_line, truncate_cell, visible_width};
+use crate::term::StyleContext;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+/// Glyph set chosen once per frame: UTF-8 on capable terminals, ASCII
+/// otherwise.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Glyphs {
+    pub(super) vbar: &'static str,
+    pub(super) hbar: &'static str,
+    pub(super) select: &'static str,
+    pub(super) ok: &'static str,
+    pub(super) busy: &'static str,
+    pub(super) fail: &'static str,
+    pub(super) warn: &'static str,
+    pub(super) starting: &'static str,
+    pub(super) dot: &'static str,
+    pub(super) dash: &'static str,
+    pub(super) full: &'static str,
+    pub(super) empty: &'static str,
+    pub(super) more: &'static str,
+    /// Points back at items that did not fit before the shown ones.
+    pub(super) earlier: &'static str,
+    pub(super) times: &'static str,
+    pub(super) cursor: &'static str,
+    pub(super) ellipsis: &'static str,
+    pub(super) caret: &'static str,
+    pub(super) box_tl: &'static str,
+    pub(super) box_tr: &'static str,
+    pub(super) box_bl: &'static str,
+    pub(super) box_br: &'static str,
+    pub(super) active: &'static str,
+    pub(super) hatch: &'static str,
+    pub(super) ge: &'static str,
+    /// Marks an approximate statistic.
+    pub(super) approx: &'static str,
+    /// A value that is not stated (unknown, never zero).
+    pub(super) none: &'static str,
+    pub(super) ramp: [&'static str; 8],
+    round_tl: &'static str,
+    round_tr: &'static str,
+    round_bl: &'static str,
+    round_br: &'static str,
+    /// Partial coverage in the node track.
+    pub(super) shade: &'static str,
+    /// Data-state badges: live, delayed, final, archive replay.
+    pub(super) live: &'static str,
+    pub(super) delayed: &'static str,
+    pub(super) final_state: &'static str,
+    pub(super) replay: &'static str,
+    /// Waveforms use Braille cells; ASCII falls back to `ramp`.
+    pub(super) braille: bool,
+}
+
+impl Glyphs {
+    pub(super) fn for_style(style: &StyleContext) -> Self {
+        if style.unicode() {
+            Self {
+                vbar: "\u{2502}",
+                hbar: "\u{2500}",
+                select: "\u{25b8}",
+                ok: "\u{2713}",
+                busy: "\u{2026}",
+                fail: "\u{2717}",
+                warn: "\u{25b2}",
+                starting: "\u{25d0}",
+                dot: "\u{00b7}",
+                dash: "\u{2013}",
+                full: "\u{2588}",
+                empty: "\u{2591}",
+                more: "\u{203a}",
+                earlier: "\u{2039}",
+                times: "\u{00d7}",
+                cursor: "\u{25b6}",
+                ellipsis: "\u{2026}",
+                caret: "\u{258f}",
+                box_tl: "\u{250c}",
+                box_tr: "\u{2510}",
+                box_bl: "\u{2514}",
+                box_br: "\u{2518}",
+                active: "\u{25cf}",
+                hatch: "\u{2571}",
+                ge: "\u{2265}",
+                approx: "\u{2248}",
+                none: "\u{2014}",
+                ramp: [
+                    "\u{2581}", "\u{2582}", "\u{2583}", "\u{2584}", "\u{2585}", "\u{2586}",
+                    "\u{2587}", "\u{2588}",
+                ],
+                round_tl: "\u{256d}",
+                round_tr: "\u{256e}",
+                round_bl: "\u{2570}",
+                round_br: "\u{256f}",
+                shade: "\u{2592}",
+                live: "\u{25cf}",
+                delayed: "\u{25cb}",
+                final_state: "\u{25a0}",
+                replay: "\u{25b6}",
+                braille: true,
+            }
+        } else {
+            Self {
+                vbar: "|",
+                hbar: "-",
+                select: ">",
+                ok: "ok",
+                busy: "..",
+                fail: "!!",
+                warn: "!",
+                starting: "~",
+                dot: "-",
+                dash: "-",
+                full: "#",
+                empty: "-",
+                more: ">",
+                earlier: "<",
+                times: "x",
+                cursor: ">",
+                ellipsis: "...",
+                caret: "_",
+                box_tl: "+",
+                box_tr: "+",
+                box_bl: "+",
+                box_br: "+",
+                active: "*",
+                hatch: "/",
+                ge: ">=",
+                approx: "~",
+                none: "--",
+                ramp: ["_", ".", ":", "-", "=", "+", "*", "#"],
+                round_tl: "+",
+                round_tr: "+",
+                round_bl: "+",
+                round_br: "+",
+                shade: "=",
+                live: "*",
+                delayed: "o",
+                final_state: "#",
+                replay: ">",
+                braille: false,
+            }
+        }
+    }
+}
+
+/// Draws `content` inside a rounded frame of exactly `width` × `height`
+/// cells, with `title` (and an optional right-aligned label) in the top
+/// border. A focused panel gets a highlighted border.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn framed_panel(
+    title: &str,
+    right: &str,
+    content: Vec<String>,
+    width: usize,
+    height: usize,
+    focused: bool,
+    g: &Glyphs,
+    style: &StyleContext,
+) -> Vec<String> {
+    if height == 0 {
+        return Vec::new();
+    }
+    if height < 3 || width < 8 {
+        // No room for borders: a title row, then the content.
+        let mut rows = vec![fit_line(title, width)];
+        rows.extend(content.into_iter().map(|line| fit_line(&line, width)));
+        rows.truncate(height);
+        rows.resize_with(height, || pad_line("", width));
+        return rows;
+    }
+    let paint = |text: &str| {
+        if focused {
+            style.info(text)
+        } else {
+            style.muted(text)
+        }
+    };
+    let inner = width - 4;
+    // `╭─ ` + title + ` ` + fill + ` right ` + `─╮`
+    let available = width - 5;
+    let mut right_part = if right.is_empty() {
+        String::new()
+    } else {
+        format!(" {right} ")
+    };
+    let mut budget = available.saturating_sub(1 + visible_width(&right_part));
+    if budget < 4 {
+        right_part.clear();
+        budget = available.saturating_sub(1);
+    }
+    let title = ellipsize(title, budget, g);
+    let fill = available.saturating_sub(visible_width(&title) + 1 + visible_width(&right_part));
+    let mut rows = Vec::with_capacity(height);
+    rows.push(format!(
+        "{}{title} {}{right_part}{}",
+        paint(&format!("{}{} ", g.round_tl, g.hbar)),
+        paint(&g.hbar.repeat(fill)),
+        paint(&format!("{}{}", g.hbar, g.round_tr)),
+    ));
+    let side = paint(g.vbar);
+    for line in content.into_iter().take(height - 2) {
+        rows.push(format!("{side} {} {side}", fit_line(&line, inner)));
+    }
+    while rows.len() < height - 1 {
+        rows.push(format!("{side} {} {side}", pad_line("", inner)));
+    }
+    rows.push(paint(&format!(
+        "{}{}{}",
+        g.round_bl,
+        g.hbar.repeat(width - 2),
+        g.round_br
+    )));
+    rows
+}
+
+pub(super) fn hairline(width: usize, g: &Glyphs, style: &StyleContext) -> String {
+    style.muted(&g.hbar.repeat(width))
+}
+
+/// Places `right` flush right after `left`, truncating `left` first.
+pub(super) fn compose_left_right(left: &str, right: &str, width: usize) -> String {
+    let right_width = visible_width(right);
+    if right_width == 0 {
+        return fit_line(left, width);
+    }
+    if right_width + 12 > width {
+        return fit_line(left, width);
+    }
+    let left_budget = width - right_width - 1;
+    let left = fit_line(left, left_budget);
+    format!("{left} {right}")
+}
+
+/// Truncates to `width` cells, marking the cut with an ellipsis.
+pub(super) fn ellipsize(value: &str, width: usize, g: &Glyphs) -> String {
+    if visible_width(value) <= width {
+        return value.to_string();
+    }
+    let marker_width = UnicodeWidthStr::width(g.ellipsis);
+    if width <= marker_width {
+        return truncate_cell(value, width);
+    }
+    format!(
+        "{}{}",
+        truncate_cell(value, width - marker_width),
+        g.ellipsis
+    )
+}
+
+/// The last `cells` terminal cells of plain `value`, never splitting a
+/// grapheme.
+fn tail_cells(value: &str, cells: usize) -> &str {
+    let mut taken = 0usize;
+    let mut start = value.len();
+    for (offset, grapheme) in value.grapheme_indices(true).rev() {
+        let width = UnicodeWidthStr::width(grapheme);
+        if taken + width > cells {
+            break;
+        }
+        taken += width;
+        start = offset;
+    }
+    &value[start..]
+}
+
+/// Truncates plain `value` to `width` cells keeping its end, which is what
+/// tells node names apart (`…cn0312`).
+pub(super) fn ellipsize_start(value: &str, width: usize, g: &Glyphs) -> String {
+    if visible_width(value) <= width {
+        return value.to_string();
+    }
+    let marker_width = UnicodeWidthStr::width(g.ellipsis);
+    if width <= marker_width {
+        return tail_cells(value, width).to_string();
+    }
+    format!("{}{}", g.ellipsis, tail_cells(value, width - marker_width))
+}
+
+/// Truncates plain `value` to `width` cells in the middle, keeping its
+/// start and, with twice the room, its distinguishing end
+/// (`hpc-compose logs -f …/finetune/compose.yaml --service api`).
+pub(super) fn ellipsize_middle(value: &str, width: usize, g: &Glyphs) -> String {
+    if visible_width(value) <= width {
+        return value.to_string();
+    }
+    let marker_width = UnicodeWidthStr::width(g.ellipsis);
+    if width <= marker_width + 2 {
+        return ellipsize(value, width, g);
+    }
+    let room = width - marker_width;
+    let head = room / 3;
+    let tail = room - head;
+    format!(
+        "{}{}{}",
+        truncate_cell(value, head),
+        g.ellipsis,
+        tail_cells(value, tail)
+    )
+}
+
+/// Shortens a shell command to `width` cells by cutting its longest word
+/// (usually a path) in the middle, so options and the end of the path stay
+/// readable (`hpc-compose logs -f /private/va…/finetune/compose.yaml
+/// --job-id 4242137`); falls back to [`ellipsize_middle`] on the whole
+/// command when that word alone cannot absorb the cut.
+pub(super) fn ellipsize_command(command: &str, width: usize, g: &Glyphs) -> String {
+    let total = visible_width(command);
+    if total <= width {
+        return command.to_string();
+    }
+    let excess = total - width;
+    let longest = command
+        .split(' ')
+        .enumerate()
+        .max_by_key(|(_, word)| visible_width(word));
+    if let Some((index, word)) = longest {
+        let word_width = visible_width(word);
+        let marker = UnicodeWidthStr::width(g.ellipsis);
+        if word_width >= excess + marker + 8 {
+            let short = ellipsize_middle(word, word_width - excess, g);
+            return command
+                .split(' ')
+                .enumerate()
+                .map(|(position, part)| {
+                    if position == index {
+                        short.as_str()
+                    } else {
+                        part
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+    }
+    ellipsize_middle(command, width, g)
+}
+
+/// `603/640 GiB` of GPU memory, led by a warning glyph once at least 90% is
+/// in use: the glyph carries the state and its colour, the numbers stay
+/// plain.
+pub(super) fn memory_usage_text(
+    style: &StyleContext,
+    percent: u64,
+    text: &str,
+    g: &Glyphs,
+) -> String {
+    if percent >= 90 {
+        format!("{} {text}", style.danger(g.warn))
+    } else {
+        text.to_string()
+    }
+}
+
+pub(super) fn gauge_bar(percent: u64, cells: usize, g: &Glyphs) -> String {
+    let filled = ((percent.min(100) as usize * cells) + 50) / 100;
+    format!(
+        "{}{}",
+        g.full.repeat(filled.min(cells)),
+        g.empty.repeat(cells - filled.min(cells))
+    )
+}
+
+pub(super) fn mib_to_gib(mib: u64) -> u64 {
+    (mib + 512) / 1024
+}
+
+/// Joins priority-ordered segments up to `width` cells without slicing a
+/// segment mid-token; appends `g.ellipsis` when lower-priority segments are dropped.
+pub(super) fn fit_segments(
+    segments: &[String],
+    sep: &str,
+    width: usize,
+    g: &Glyphs,
+    style: &StyleContext,
+) -> String {
+    if segments.is_empty() || width == 0 {
+        return String::new();
+    }
+    let sep_w = visible_width(sep);
+    let ellipsis = style.muted(g.ellipsis);
+    let ellipsis_w = visible_width(&ellipsis);
+    let mut out = String::new();
+    let mut used = 0usize;
+    let mut dropped = false;
+    for (idx, seg) in segments.iter().enumerate() {
+        let seg_w = visible_width(seg);
+        if idx == 0 {
+            if seg_w <= width {
+                out.push_str(seg);
+                used = seg_w;
+            } else {
+                return ellipsize(seg, width, g);
+            }
+            continue;
+        }
+        let remaining_after = segments.len().saturating_sub(idx + 1);
+        let reserve = if remaining_after > 0 {
+            sep_w + ellipsis_w
+        } else {
+            0
+        };
+        if used + sep_w + seg_w + reserve <= width {
+            out.push_str(sep);
+            out.push_str(seg);
+            used += sep_w + seg_w;
+        } else {
+            dropped = true;
+            break;
+        }
+    }
+    if dropped && used + sep_w + ellipsis_w <= width {
+        out.push_str(sep);
+        out.push_str(&ellipsis);
+    }
+    out
+}
+
+/// Compact durations for narrow columns: `45s`, `12m05`, `3h04`, `2d03`.
+pub(super) fn format_compact_duration(seconds: u64) -> String {
+    match seconds {
+        0..=59 => format!("{seconds}s"),
+        60..=3_599 => format!("{}m{:02}", seconds / 60, seconds % 60),
+        3_600..=86_399 => format!("{}h{:02}", seconds / 3_600, (seconds % 3_600) / 60),
+        _ => format!("{}d{:02}", seconds / 86_400, (seconds % 86_400) / 3_600),
+    }
+}

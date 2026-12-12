@@ -340,6 +340,10 @@ jobs:
         run: |
           set -euo pipefail
           (cd companions/hpc-compose-bar/macos && swift build && swift run hpc-compose-bar-selftest)
+          cargo build --locked --bin hpc-compose
+          cargo build --locked --manifest-path companions/hpc-compose-bar/Cargo.toml
+          cargo build --locked --manifest-path companions/hpc-compose-mcp/Cargo.toml
+          python3 companions/tests/verify_cli_contracts.py
 
   linux-arm64-authoring:
     name: Linux arm64 Authoring
@@ -435,9 +439,10 @@ jobs:
           components: rustfmt, clippy
           rustflags: ""
           cache-workspaces: |
+            . -> target
             companions/hpc-compose-bar -> companions/hpc-compose-bar/target
             companions/hpc-compose-mcp -> companions/hpc-compose-mcp/target
-          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('companions/hpc-compose-bar/Cargo.lock', 'companions/hpc-compose-mcp/Cargo.lock') }}
+          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'companions/hpc-compose-bar/Cargo.lock', 'companions/hpc-compose-mcp/Cargo.lock') }}
           cache-bin: false
 
       - name: Install cargo-deny
@@ -465,6 +470,11 @@ jobs:
           cargo build --locked
           cargo test --locked
           cargo run --locked -- benchmark
+
+      - name: Check CLI and companion contracts
+        run: |
+          cargo build --locked --bin hpc-compose
+          python3 companions/tests/verify_cli_contracts.py
 
       - name: Run cargo-deny on companions
         shell: bash
@@ -725,7 +735,7 @@ jobs:
           # Gate core planner/runtime logic at a high bar, excluding presentation-only
           # CLI/UI surfaces. Complemented by the strict whole-crate floor below.
           cargo llvm-cov report --json --summary-only --locked \
-            --ignore-filename-regex 'commands/|output/mod\.rs|watch_ui\.rs|term\.rs|progress\.rs|manpages\.rs|main\.rs|cli/|job/model\.rs' \
+            --ignore-filename-regex 'commands/runtime/|output/mod\.rs|term\.rs|progress\.rs|manpages\.rs|main\.rs|cli/' \
             --fail-under-lines 92 \
             --fail-under-regions 91 \
             --fail-under-functions 88
@@ -733,12 +743,12 @@ jobs:
       - name: Enforce strict coverage gate (whole crate minus thin declarative shells)
         run: |
           # Honest floor for the surfaces the broad gate above excludes (the runtime
-          # command layer, watch_ui, output renderers, ...). Only the four thin
+          # command layer and output renderers). Only the two thin
           # declarative shells are excluded here, matching the justfile release-check
           # gate (kept in sync by tests/release_metadata.rs). Ratchet these thresholds
           # upward as coverage waves land so gains are locked in.
           cargo llvm-cov report --json --summary-only --locked \
-            --ignore-filename-regex '(^|/)commands/mod\.rs$|(^|/)cli/commands\.rs$|(^|/)main\.rs$|(^|/)job/model\.rs$' \
+            --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' \
             --fail-under-lines 87 \
             --fail-under-regions 87 \
             --fail-under-functions 85

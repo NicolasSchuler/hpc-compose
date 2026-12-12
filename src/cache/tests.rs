@@ -1158,9 +1158,21 @@ fn prune_reaps_empty_transient_scratch_dirs_without_touching_active_ones() {
     let cache = tmp.path().join("cache");
     let stale_enroot = cache.join("enroot/tmp/hpc-compose-enroot-999991");
     let stale_sif = cache.join("enroot/tmp/hpc-compose-sif-sandbox-999992");
+    let stale_data = cache.join("enroot/tmp/hpc-compose-enroot-data-999991");
     let active_enroot = cache.join("enroot/tmp/hpc-compose-enroot-999993");
+    let reserved = [
+        "hpc-compose-enroot-999991-1234-0",
+        "hpc-compose-enroot-data-999991-1234-1",
+        "hpc-compose-sif-sandbox-999991-1234-2",
+        "hpc-compose-enroot-custom",
+    ]
+    .map(|name| cache.join("enroot/tmp").join(name));
+    for path in &reserved {
+        fs::create_dir_all(path).expect("empty scratch");
+    }
     fs::create_dir_all(&stale_enroot).expect("stale enroot");
     fs::create_dir_all(&stale_sif).expect("stale sif");
+    fs::create_dir_all(&stale_data).expect("stale data");
     fs::create_dir_all(&active_enroot).expect("active enroot");
     fs::write(active_enroot.join("in-flight"), b"busy").expect("active marker");
 
@@ -1168,8 +1180,108 @@ fn prune_reaps_empty_transient_scratch_dirs_without_touching_active_ones() {
 
     assert!(!stale_enroot.exists(), "empty enroot scratch dir reaped");
     assert!(!stale_sif.exists(), "empty sif sandbox dir reaped");
+    assert!(!stale_data.exists(), "empty enroot data dir reaped");
+    for path in &reserved {
+        assert!(path.is_dir(), "reserved or unrelated directory {path:?}");
+    }
     assert!(
         active_enroot.join("in-flight").is_file(),
         "non-empty concurrent scratch dir must not be removed"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn tracked_image_purge_preserves_replaced_files_symlinks_and_directories() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache");
+    let images = cache.join("base");
+    fs::create_dir_all(&images).unwrap();
+    let key = "a".repeat(64);
+    let image = images.join("aaaaaaaaaaaaaaaa-demo.sqsh");
+    let outside = dir.path().join("input.sqsh");
+    fs::write(&image, "image").unwrap();
+    fs::write(&outside, "user").unwrap();
+    upsert_base_manifest(&image, "app", &ImageSource::Remote("demo".into()), &key).unwrap();
+    let plan = TrackedImagePurge::plan(&cache, std::slice::from_ref(&image), &[]).unwrap();
+    assert_eq!(plan.paths(), std::slice::from_ref(&image));
+    // A replacement root can contain byte-identical images and sidecars.
+    let original = dir.path().join("original");
+    let replacement = dir.path().join("replacement");
+    fs::create_dir_all(replacement.join("base")).unwrap();
+    for path in [&image, &manifest_path_for(&image)] {
+        fs::copy(path, replacement.join(path.strip_prefix(&cache).unwrap())).unwrap();
+    }
+    fs::rename(&cache, &original).unwrap();
+    symlink(&replacement, &cache).unwrap();
+    assert!(plan.execute(&[]).unwrap().is_empty());
+    assert!(image.is_file());
+    fs::remove_file(&cache).unwrap();
+    fs::rename(&original, &cache).unwrap();
+    fs::write(&image, "user").unwrap();
+    assert!(plan.execute(&[]).unwrap().is_empty());
+    assert_eq!(fs::read_to_string(&image).unwrap(), "user");
+    fs::remove_file(&image).unwrap();
+    symlink(&outside, &image).unwrap();
+    assert!(plan.execute(&[]).unwrap().is_empty());
+    assert!(image.is_symlink());
+    fs::remove_file(&image).unwrap();
+    fs::create_dir(&image).unwrap();
+    fs::write(image.join("payload"), "user").unwrap();
+    assert!(plan.execute(&[]).unwrap().is_empty());
+    assert!(image.join("payload").is_file());
+    assert!(outside.is_file());
+}
+
+#[test]
+fn stage_source_excludes_nested_generated_state_under_custom_hpc_compose_dir() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let work = tmp.path().join("work");
+    let cache = tmp.path().join("cache");
+
+    let write_rel = |rel: &str, body: &[u8]| {
+        let path = work.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("mkdir");
+        }
+        fs::write(path, body).expect("write");
+    };
+
+    write_rel("src/main.rs", b"fn main() {}");
+    write_rel(".hpc-compose/settings.toml", b"profile = \"dev\"\n");
+    write_rel(".hpc-compose/custom/notes.txt", b"authored");
+    write_rel(
+        ".hpc-compose/custom/.hpc-compose/settings.toml",
+        b"profile = \"nested\"\n",
+    );
+    write_rel(".hpc-compose/custom/.hpc-compose/jobs/123.json", b"{}");
+    write_rel(".hpc-compose/.hpc-compose/jobs/456.json", b"{}");
+    write_rel(".hpc-compose/custom/.hpc-compose/98765/state.json", b"{}");
+    write_rel(".hpc-compose/custom/.hpc-compose/latest.json", b"{}");
+
+    let snap = crate::cache::source::stage_source(&work, &cache).expect("stage");
+
+    for kept in [
+        "src/main.rs",
+        ".hpc-compose/settings.toml",
+        ".hpc-compose/custom/notes.txt",
+        ".hpc-compose/custom/.hpc-compose/settings.toml",
+    ] {
+        assert!(
+            snap.dir.join(kept).is_file(),
+            "authored path '{kept}' should be kept in snapshot"
+        );
+    }
+    for excluded in [
+        ".hpc-compose/custom/.hpc-compose/jobs/123.json",
+        ".hpc-compose/.hpc-compose/jobs/456.json",
+        ".hpc-compose/custom/.hpc-compose/98765/state.json",
+        ".hpc-compose/custom/.hpc-compose/latest.json",
+    ] {
+        assert!(
+            !snap.dir.join(excluded).exists(),
+            "nested generated path '{excluded}' must be excluded from snapshot"
+        );
+    }
 }

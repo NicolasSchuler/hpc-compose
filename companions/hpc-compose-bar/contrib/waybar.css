@@ -1,7 +1,15 @@
 /* GTK3 CSS for Waybar custom/hpc-compose module.
- * Uses WCAG 2.1 AA / Machado-2009 CVD-verified colors from schema/design-tokens.json.
+ * Uses WCAG 2.1 AA / Machado-2009 CVD-verified colors from schema/design-tokens.json
+ * (dark theme neutrals).
+ * The module sets its own background with its text color, so the pair keeps
+ * its contrast on any panel, light or dark: primary text 15.6:1, muted text
+ * 5.9:1, and every border color at least 4.4:1 on the surface. To follow the panel's colors instead, delete
+ * both `color` and `background-color` lines and the muted `color` overrides.
  * Two-edge encoding: bottom border = AttentionLevel, top border = FreshnessLevel.
+ * The glyphs keep their shapes as data ages; the text says how old (`5m old`,
+ * `offline`).
  */
+@define-color hpc_surface  #1C1C1E;
 @define-color hpc_text     #F5F5F7;
 @define-color hpc_muted    #98989D;
 @define-color hpc_action   #D55E00;
@@ -12,6 +20,7 @@
 #custom-hpc-compose {
   font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
   color: @hpc_text;
+  background-color: @hpc_surface;
   padding: 0 8px;
   border-top: 2px solid transparent;
   border-bottom: 2px solid transparent;
@@ -23,3 +32,4 @@
 #custom-hpc-compose.stale,
 #custom-hpc-compose.offline         { color: @hpc_muted; border-bottom-style: dashed; }
 #custom-hpc-compose.auth_required   { color: @hpc_muted; border-top-color: @hpc_auth; }
+#custom-hpc-compose.demo            { color: @hpc_muted; border-top-style: dotted; }

@@ -12,6 +12,20 @@
   </div>
 </div>
 
+## Test Your Cluster With One Small Job
+
+Every path starts with the same smoke test: submit the one-service
+`minimal-batch` spec once and read its log. It succeeded when `hpc-compose
+status` reports `COMPLETED` and the log of its `app` service,
+`.hpc-compose/<job-id>/logs/app.log`, shows:
+
+```text
+[app] Hello from Slurm!
+```
+
+The [Quickstart](quickstart.md) walks through it on your site, one checked step
+at a time.
+
 ## Choose Your Path
 
 <section class="journey-grid" aria-label="Choose a workload journey">
@@ -43,6 +57,18 @@ All three paths use the same safety boundary:
    small `minimal-batch` run, regardless of the eventual workload shape.
 3. [Examples](examples.md) owns workload selection and adaptation; [Operate a
    Real Cluster Run](runbook.md) owns repeat operations after the smoke succeeds.
+
+## After the First Run
+
+- Watch a running job live: [Watch UI](runtime-observability.md#watch-ui).
+- Find out why a run failed: [Worked Failure Recovery](failure-recovery.md) and
+  [Troubleshoot a Failed Run](troubleshooting.md).
+- Compare replicate runs:
+  [N-way comparison](runtime-observability.md#n-way-comparison-matrix--offline-htmlsvg-reports).
+- Hand a finished run to someone else as a verified archive:
+  [Artifacts and Resume](artifacts-and-resume.md#provenance-lineage-and-publish-safe-run-bundles).
+- Keep an eye on jobs from the menu bar or a status line:
+  [Menu Bar and Status Line Companion](menu-bar-companion.md).
 
 ## The Mental Model
 

@@ -1,0 +1,400 @@
+//! Render log rows, match indicators and scroll position.
+
+use super::footer::estimated_start_label;
+use super::input::{LogViewMode, PaneFocus};
+use super::logs::{count_log_matches, line_matches_query, log_line_at};
+use super::model::{LogViewport, WatchFrameModel, job_is_queued};
+use super::services::pane_title;
+use super::text::{
+    ANSI_RESET_ALL, fit_line, highlight_matches, pad_line, sanitize_plain_text, skip_cells,
+    strip_ansi, truncate_cell, visible_width, wrap_cells,
+};
+use super::widgets::{Glyphs, framed_panel};
+use crate::insight::files::{LogSeverity, log_severity};
+use crate::job::observations::{PsServiceRow, format_walltime_duration, translate_pending_reason};
+use std::borrow::Cow;
+use unicode_width::UnicodeWidthStr;
+
+/// One display row of the log pane.
+struct DisplayRow<'a> {
+    line: usize,
+    text: Cow<'a, str>,
+    first: bool,
+    wrapped: bool,
+}
+
+/// Renders the log pane. `framed` puts the title in a rounded border;
+/// otherwise the title takes the first row.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_logs_pane(
+    m: &WatchFrameModel<'_>,
+    selected: Option<&PsServiceRow>,
+    g: &Glyphs,
+    width: usize,
+    height: usize,
+    rail: bool,
+    framed: bool,
+) -> (Vec<String>, LogViewport) {
+    let style = &m.style;
+    if height == 0 {
+        return (Vec::new(), LogViewport::default());
+    }
+    let framed = framed && height >= 3 && width >= 8;
+    let (content_width, rows_available) = if framed {
+        (width - 4, height - 2)
+    } else {
+        (width, height - 1)
+    };
+    let total_lines = m.log_lines.len() + m.log_partials.len();
+    let gutter = if rail { 2 } else { 0 };
+    let text_width = content_width.saturating_sub(gutter).max(1);
+
+    let mut body = Vec::with_capacity(rows_available);
+    // Some line is cut at the pane edge: the title offers `w wrap`.
+    let mut clipped = false;
+    let mut view = LogViewport {
+        visible_rows: rows_available,
+        text_width,
+        ..LogViewport::default()
+    };
+    if total_lines == 0 {
+        if job_is_queued(&m.snapshot.scheduler) {
+            body = queued_panel_lines(m, g)
+                .into_iter()
+                .map(|line| fit_line(&line, content_width))
+                .collect();
+        } else {
+            body.push(fit_line(
+                &style.muted(&empty_log_message(
+                    m.log_view_mode,
+                    selected,
+                    m.archive_mode,
+                )),
+                content_width,
+            ));
+        }
+    } else {
+        let rows = log_display_rows(m, text_width);
+        clipped = !m.log_wrap
+            && rows
+                .iter()
+                .any(|row| visible_width(&strip_ansi(&row.text)) > text_width);
+        view.total_rows = rows.len();
+        let visible = rows_available.min(rows.len());
+        let start = paused_start_row(m, &rows, visible, view.max_scroll());
+        view.scroll = rows.len() - visible - start;
+        if visible > 0 {
+            view.first_line = rows[start].line;
+            view.first_row = rows[..start]
+                .iter()
+                .rev()
+                .take_while(|row| row.line == view.first_line)
+                .count();
+            view.end_line = rows[start + visible - 1].line + 1;
+        }
+        let matching = |index: usize| {
+            m.log_query.is_some_and(|query| {
+                line_matches_query(log_line_at(m.log_lines, m.log_partials, index), query)
+            })
+        };
+        for row in &rows[start..start + visible] {
+            body.push(render_log_row(
+                m,
+                row,
+                matching(row.line),
+                rail,
+                text_width,
+                content_width,
+                g,
+            ));
+        }
+    }
+    body.truncate(rows_available);
+    body.resize_with(rows_available, || pad_line("", content_width));
+
+    let title = log_pane_title(m, selected, g, &view, total_lines, clipped, width);
+    if framed {
+        let focused = m.focus == PaneFocus::Logs;
+        return (
+            framed_panel(&title, "", body, width, height, focused, g, style),
+            view,
+        );
+    }
+    let mut rows = vec![fit_line(&title, width)];
+    rows.extend(body);
+    (rows, view)
+}
+
+/// First display row of the pane. Following shows the end. Paused, the
+/// anchored record stays on top whatever the pane size or wrapping (an
+/// explicit scroll clears the anchor and counts rows from the end), and the
+/// cursor line, if any, is kept on screen.
+fn paused_start_row(
+    m: &WatchFrameModel<'_>,
+    rows: &[DisplayRow<'_>],
+    visible: usize,
+    max_scroll: usize,
+) -> usize {
+    let last_start = rows.len() - visible;
+    if m.follow_logs {
+        return last_start;
+    }
+    let Some(anchor) = m.log_anchor else {
+        return last_start - m.log_scroll.min(max_scroll);
+    };
+    let first_row_of = |line: usize| {
+        rows.iter()
+            .position(|row| row.line >= line)
+            .unwrap_or(rows.len())
+    };
+    let line_start = first_row_of(anchor.line);
+    let line_rows = rows[line_start..]
+        .iter()
+        .take_while(|row| row.line == anchor.line)
+        .count();
+    let mut start = line_start + anchor.row.min(line_rows.saturating_sub(1));
+    if let Some(cursor) = m.log_cursor {
+        let cursor_row = first_row_of(cursor);
+        if cursor_row >= start + visible.max(1) {
+            start = cursor_row + 1 - visible.max(1);
+        } else if cursor_row < start {
+            start = cursor_row;
+        }
+    }
+    start.min(last_start)
+}
+
+fn log_display_rows<'a>(m: &'a WatchFrameModel<'_>, text_width: usize) -> Vec<DisplayRow<'a>> {
+    let mut rows = Vec::with_capacity(m.log_lines.len() + m.log_partials.len());
+    for (index, line) in m.log_lines.iter().chain(m.log_partials).enumerate() {
+        if m.log_wrap {
+            let plain = strip_ansi(line);
+            for (segment_index, segment) in wrap_cells(&plain, text_width).into_iter().enumerate() {
+                rows.push(DisplayRow {
+                    line: index,
+                    text: Cow::Owned(segment),
+                    first: segment_index == 0,
+                    wrapped: true,
+                });
+            }
+        } else {
+            rows.push(DisplayRow {
+                line: index,
+                text: Cow::Borrowed(line.as_str()),
+                first: true,
+                wrapped: false,
+            });
+        }
+    }
+    rows
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_log_row(
+    m: &WatchFrameModel<'_>,
+    row: &DisplayRow<'_>,
+    is_match: bool,
+    rail: bool,
+    text_width: usize,
+    width: usize,
+    g: &Glyphs,
+) -> String {
+    let style = &m.style;
+    let plain = strip_ansi(&row.text);
+    let severity = if row.first {
+        let full_line = log_line_at(m.log_lines, m.log_partials, row.line);
+        log_severity(skip_cells(&strip_ansi(full_line), m.log_prefix_cells))
+    } else {
+        None
+    };
+    let is_cursor = row.first && m.log_cursor == Some(row.line);
+    let query = m.log_query.filter(|query| !query.is_empty());
+
+    let content: String = if let Some(highlighted) =
+        query.and_then(|query| highlight_matches(&plain, query, style))
+    {
+        highlighted
+    } else if row.text.contains('\x1b') && style.color() {
+        format!("{}{ANSI_RESET_ALL}", row.text)
+    } else if !rail {
+        match severity {
+            Some(LogSeverity::Error) => style.danger(&plain),
+            Some(LogSeverity::Warn) => style.warning(&plain),
+            None => plain.to_string(),
+        }
+    } else {
+        plain.to_string()
+    };
+    let content = if !row.wrapped && visible_width(&plain) > text_width {
+        let marker_width = UnicodeWidthStr::width(g.more);
+        format!(
+            "{}{}",
+            truncate_cell(&content, text_width.saturating_sub(marker_width)),
+            style.muted(g.more)
+        )
+    } else {
+        content
+    };
+    if !rail {
+        return fit_line(&content, width);
+    }
+    let marker = if is_cursor {
+        style.info(g.cursor)
+    } else if is_match && row.first {
+        style.info("/")
+    } else {
+        match severity {
+            Some(LogSeverity::Error) => style.danger("E"),
+            Some(LogSeverity::Warn) => style.warning("W"),
+            None => " ".to_string(),
+        }
+    };
+    fit_line(&format!("{marker} {content}"), width)
+}
+
+fn log_pane_title(
+    m: &WatchFrameModel<'_>,
+    selected: Option<&PsServiceRow>,
+    g: &Glyphs,
+    view: &LogViewport,
+    total_lines: usize,
+    clipped: bool,
+    width: usize,
+) -> String {
+    let style = &m.style;
+    let name = match m.log_view_mode {
+        LogViewMode::All => "all services".to_string(),
+        LogViewMode::Selected => selected
+            .map(|service| sanitize_plain_text(&service.service_name).into_owned())
+            .unwrap_or_else(|| "-".to_string()),
+    };
+    let title = pane_title(
+        style,
+        &format!("Logs {} {name}", g.dot),
+        m.focus == PaneFocus::Logs,
+    );
+    let mut parts = vec![title];
+    // A replay's log never grows: its bottom is the end of the recording,
+    // not a live tail being followed.
+    parts.push(match (m.archive_mode, m.follow_logs) {
+        (true, true) => style.muted("END OF RECORDED LOG"),
+        (true, false) => style.warning("SCROLLED"),
+        (false, true) => style.success("FOLLOW"),
+        (false, false) => style.warning("PAUSED"),
+    });
+    // Each poll appends what every log gained since the last one, service
+    // by service: adjacent merged lines need not be in time order.
+    let order_note = parts.len();
+    if m.log_view_mode == LogViewMode::All {
+        parts.push(style.muted(MERGED_ORDER_NOTE));
+    }
+    if !m.follow_logs && m.unseen_while_paused > 0 {
+        parts.push(style.warning(&format!("+{} new", m.unseen_while_paused)));
+    }
+    if m.log_wrap {
+        parts.push("WRAP".to_string());
+    } else if clipped {
+        parts.push(style.muted("w wrap"));
+    }
+    if total_lines > 0 && view.end_line > view.first_line {
+        parts.push(style.muted(&format!(
+            "lines {}{}{} of {total_lines}",
+            view.first_line + 1,
+            g.dash,
+            view.end_line
+        )));
+    }
+    if let Some(query) = m.log_query.filter(|query| !query.is_empty()) {
+        let count =
+            count_log_matches(m.log_lines, query) + count_log_matches(m.log_partials, query);
+        parts.push(style.info(&format!(
+            "/{} {count} match{}",
+            sanitize_plain_text(query),
+            if count == 1 { "" } else { "es" }
+        )));
+    }
+    if m.mouse_enabled {
+        parts.push(style.muted("MOUSE"));
+    }
+    // A pane too narrow for the whole note keeps its short form, or none
+    // rather than a cut `not …`; the parts after it are cut first.
+    let frame_cells = 6;
+    let fits =
+        |parts: &[String]| visible_width(&parts[..=order_note].join("  ")) + frame_cells <= width;
+    if m.log_view_mode == LogViewMode::All && !fits(&parts) {
+        parts[order_note] = style.muted(MERGED_ORDER_NOTE_SHORT);
+        if !fits(&parts) {
+            parts.remove(order_note);
+        }
+    }
+    parts.join("  ")
+}
+
+const MERGED_ORDER_NOTE: &str = "arrival order, not time-sorted";
+const MERGED_ORDER_NOTE_SHORT: &str = "not time-sorted";
+
+fn queued_panel_lines(m: &WatchFrameModel<'_>, g: &Glyphs) -> Vec<String> {
+    let style = &m.style;
+    let mut lines = vec![
+        String::new(),
+        format!(
+            "  {} {} job has not started",
+            style.warning(&style.heading("QUEUED")),
+            g.dot
+        ),
+    ];
+    let queue = m.snapshot.queue_diagnostics.as_ref();
+    if let Some(reason) = queue.and_then(|queue| queue.pending_reason.as_deref()) {
+        let explanation = translate_pending_reason(reason)
+            .map(|text| format!(" {} {text}", g.dash))
+            .unwrap_or_default();
+        lines.push(format!(
+            "  {}  {}{explanation}",
+            style.muted("reason"),
+            sanitize_plain_text(reason),
+        ));
+    }
+    if let Some(start) = queue.and_then(|queue| queue.start_time.as_deref()) {
+        lines.push(format!(
+            "  {}    {}",
+            style.muted("est."),
+            estimated_start_label(&sanitize_plain_text(start), m.now)
+        ));
+    }
+    let submitted = m.snapshot.record.submitted_at;
+    if submitted > 0 && m.now >= submitted {
+        lines.push(format!(
+            "  {}  {}",
+            style.muted("waited"),
+            format_walltime_duration(m.now - submitted)
+        ));
+    }
+    lines.push(String::new());
+    lines.push(style.muted("  logs appear when the job starts"));
+    lines
+}
+
+/// What an empty log pane says. A replay never promises output to come:
+/// a log missing from the bundle was not recorded or was left out of it.
+fn empty_log_message(mode: LogViewMode, selected: Option<&PsServiceRow>, archive: bool) -> String {
+    match (mode, archive) {
+        (LogViewMode::All, false) => "no service log lines yet".to_string(),
+        (LogViewMode::All, true) => "no service log lines in this bundle".to_string(),
+        (LogViewMode::Selected, _) => match selected {
+            // Not recorded, or left out when the bundle was packed.
+            Some(service) if !service.present && archive => format!(
+                "no log for {} in this bundle",
+                sanitize_plain_text(&service.service_name)
+            ),
+            Some(service) if !service.present => {
+                format!(
+                    "waiting for {} to write its log",
+                    sanitize_plain_text(&service.service_name)
+                )
+            }
+            Some(_) if archive => "the recorded log is empty".to_string(),
+            Some(_) => "no log lines yet".to_string(),
+            None => "no service selected".to_string(),
+        },
+    }
+}

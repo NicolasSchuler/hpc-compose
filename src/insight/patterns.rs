@@ -1058,8 +1058,10 @@ fn detect_telemetry_gaps(context: &Context<'_>) -> Option<PatternFinding> {
                     format_run_offset(largest.0, context.span())
                 ),
             ),
+            // Share of the run with samples from at least one node; the
+            // report's telemetry uptime is node-time, a different measure.
             (
-                "uptime".to_string(),
+                "time with any samples".to_string(),
                 format!("{:.0}%", (1.0 - share) * 100.0),
             ),
         ],
@@ -1069,7 +1071,7 @@ fn detect_telemetry_gaps(context: &Context<'_>) -> Option<PatternFinding> {
 /// An offset into the run as a clock reading, `+35:00`, or `+1:05:00` in a
 /// run of an hour or more: the form every surface uses for a window of the
 /// run.
-fn format_run_offset(rel_s: f64, span_s: f64) -> String {
+pub(crate) fn format_run_offset(rel_s: f64, span_s: f64) -> String {
     let total = rel_s.max(0.0).round() as u64;
     if span_s >= 3600.0 {
         format!(

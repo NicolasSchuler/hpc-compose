@@ -7,7 +7,7 @@
 //! layer rather than the output module.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Result;
 use hpc_compose::cluster::ClusterProfile;
@@ -15,31 +15,81 @@ use hpc_compose::context::{ResolvedContext, ResourceProfile};
 use hpc_compose::planner::{Plan, PlanOptions, build_plan_with_options};
 use hpc_compose::prepare::PrepareOptions;
 use hpc_compose::runtime_plan::{RuntimePlan, build_runtime_plan};
-use hpc_compose::spec::{ComposeSpec, EffectiveComposeConfig, OverlayProvenance};
+use hpc_compose::spec::{
+    ComposeInput, ComposeSpec, EffectiveComposeConfig, OverlayProvenance, ResolvedSpec,
+};
 
 #[derive(Clone)]
 pub(crate) struct LoadRequest<'a> {
-    pub(crate) paths: Vec<PathBuf>,
-    pub(crate) vars: &'a BTreeMap<String, String>,
-    pub(crate) cache_dir_default: Option<&'a Path>,
-    pub(crate) resource_profiles: &'a BTreeMap<String, ResourceProfile>,
+    input: ComposeInput,
+    vars: &'a BTreeMap<String, String>,
+    cache_dir_default: Option<&'a Path>,
+    resource_profiles: &'a BTreeMap<String, ResourceProfile>,
 }
 
 impl<'a> LoadRequest<'a> {
     pub(crate) fn from_context(context: &'a ResolvedContext) -> Self {
+        let paths = context.effective_compose_files();
+        let input = context
+            .compose_input
+            .as_ref()
+            .filter(|input| input.paths() == paths)
+            .cloned()
+            .unwrap_or_else(|| ComposeInput::capture(&paths));
+        Self::with_input(context, input)
+    }
+
+    fn with_input(context: &'a ResolvedContext, input: ComposeInput) -> Self {
         Self {
-            paths: context.effective_compose_files(),
+            input,
             vars: &context.interpolation_vars,
             cache_dir_default: Some(&context.cache_dir.value),
             resource_profiles: &context.resource_profiles,
         }
     }
 
-    pub(crate) fn primary_path(&self) -> &Path {
-        self.paths
-            .first()
-            .map(PathBuf::as_path)
-            .unwrap_or_else(|| Path::new("compose.yaml"))
+    pub(crate) fn reload(context: &'a ResolvedContext) -> Self {
+        Self::with_input(
+            context,
+            ComposeInput::capture(&context.effective_compose_files()),
+        )
+    }
+
+    pub(crate) fn verify_unchanged(&self) -> Result<()> {
+        self.input.verify_unchanged()
+    }
+
+    pub(crate) fn resolve_spec(&self) -> Result<ResolvedSpec> {
+        self.input.resolve(self.vars)
+    }
+
+    pub(crate) fn referenced_variables(&self) -> std::collections::BTreeSet<String> {
+        self.input.referenced_variables(self.vars)
+    }
+
+    /// Build the plan only after interpolating and applying any overrides.
+    /// The planner applies resource defaults and checks the final geometry.
+    fn resolve_with_overrides(
+        self,
+        apply: impl FnOnce(&mut crate::spec::SlurmConfig),
+    ) -> Result<(ResolvedSpec, Plan)> {
+        let resolved = self.resolve_spec()?;
+        let mut executable = resolved.spec.clone();
+        apply(&mut executable.slurm);
+        let plan = build_plan_with_options(
+            &self.input.paths()[0],
+            executable,
+            PlanOptions {
+                cache_dir_default: self.cache_dir_default.map(Path::to_path_buf),
+                resource_profiles: self.resource_profiles.clone(),
+                ..PlanOptions::default()
+            },
+        )?;
+        Ok((resolved, plan))
+    }
+
+    pub(crate) fn resolve(self) -> Result<(ResolvedSpec, Plan)> {
+        self.resolve_with_overrides(|_| {})
     }
 }
 
@@ -92,35 +142,21 @@ pub(crate) fn load_runtime_plan_from_path(path: &Path) -> Result<RuntimePlan> {
     Ok(build_runtime_plan(&plan))
 }
 
-fn load_spec_and_plan_with_provenance(
-    request: &LoadRequest<'_>,
-) -> Result<(ComposeSpec, Plan, OverlayProvenance)> {
-    let (spec, provenance) = ComposeSpec::load_many_with_provenance(&request.paths, request.vars)?;
-    let plan = build_plan_with_options(
-        request.primary_path(),
-        spec.clone(),
-        PlanOptions {
-            cache_dir_default: request.cache_dir_default.map(Path::to_path_buf),
-            resource_profiles: request.resource_profiles.clone(),
-            ..PlanOptions::default()
-        },
-    )?;
-    Ok((spec, plan, provenance))
-}
-
-fn load_spec_and_plan(request: LoadRequest<'_>) -> Result<(ComposeSpec, Plan)> {
-    let (spec, plan, _) = load_spec_and_plan_with_provenance(&request)?;
-    Ok((spec, plan))
+/// Static checks inspect service definitions and allocation metadata only.
+/// Do not open local images or recursively fingerprint preparation mounts.
+/// Keep this projection out of rendering, cache inspection and execution.
+pub(crate) fn analysis_plan(plan: &Plan) -> RuntimePlan {
+    crate::runtime_plan::build_runtime_plan_with_fingerprinter(plan, |_| String::new())
 }
 
 pub(crate) fn load_plan_with_provenance(
     request: LoadRequest<'_>,
 ) -> Result<(Plan, OverlayProvenance)> {
-    let (_, plan, provenance) = load_spec_and_plan_with_provenance(&request)?;
-    Ok((plan, provenance))
+    let (resolved, plan) = request.resolve()?;
+    Ok((plan, resolved.provenance))
 }
 
-fn effective_config_from_spec_and_plan(
+pub(crate) fn effective_config_from_spec_and_plan(
     mut spec: ComposeSpec,
     plan: &Plan,
 ) -> Result<EffectiveComposeConfig> {
@@ -134,7 +170,7 @@ fn effective_config_from_spec_and_plan(
 }
 
 pub(crate) fn load_plan(request: LoadRequest<'_>) -> Result<Plan> {
-    let (_, plan) = load_spec_and_plan(request)?;
+    let (_, plan) = request.resolve()?;
     Ok(plan)
 }
 
@@ -143,29 +179,32 @@ pub(crate) fn load_runtime_plan(request: LoadRequest<'_>) -> Result<RuntimePlan>
     Ok(build_runtime_plan(&plan))
 }
 
-pub(crate) fn load_plan_and_runtime(request: LoadRequest<'_>) -> Result<(Plan, RuntimePlan)> {
-    let plan = load_plan(request)?;
-    let runtime_plan = build_runtime_plan(&plan);
-    Ok((plan, runtime_plan))
-}
-
 pub(crate) fn load_effective_config(request: LoadRequest<'_>) -> Result<EffectiveComposeConfig> {
-    let (spec, plan) = load_spec_and_plan(request)?;
-    effective_config_from_spec_and_plan(spec, &plan)
+    let (resolved, plan) = request.resolve()?;
+    effective_config_from_spec_and_plan(resolved.spec, &plan)
 }
 
 pub(crate) fn load_effective_config_with_spec_cache_dir(
     request: LoadRequest<'_>,
 ) -> Result<(EffectiveComposeConfig, Option<String>)> {
-    let (spec, plan) = load_spec_and_plan(request)?;
-    let explicit_cache_dir = spec.slurm.cache_dir.clone();
-    let effective = effective_config_from_spec_and_plan(spec, &plan)?;
+    let (resolved, plan) = request.resolve()?;
+    let explicit_cache_dir = resolved.spec.slurm.cache_dir.clone();
+    let effective = effective_config_from_spec_and_plan(resolved.spec, &plan)?;
     Ok((effective, explicit_cache_dir))
 }
 
 pub(crate) fn load_submission_inputs(request: LoadRequest<'_>) -> Result<LoadedSubmission> {
-    let (spec, plan) = load_spec_and_plan(request)?;
-    let effective_config = effective_config_from_spec_and_plan(spec, &plan)?;
+    load_submission_with_overrides(request, |_| {})
+}
+
+/// Apply invocation-specific settings once, before deriving either the
+/// persisted effective configuration or the executable runtime plan.
+pub(crate) fn load_submission_with_overrides(
+    request: LoadRequest<'_>,
+    apply: impl FnOnce(&mut crate::spec::SlurmConfig),
+) -> Result<LoadedSubmission> {
+    let (resolved, plan) = request.resolve_with_overrides(apply)?;
+    let effective_config = effective_config_from_spec_and_plan(resolved.spec, &plan)?;
     let runtime_plan = build_runtime_plan(&plan);
     Ok(LoadedSubmission {
         effective_config,
@@ -224,4 +263,157 @@ pub(crate) fn run_preflight_checks_reporting_fs_probes(
     reporter: &dyn crate::preflight::FsProbeReporter,
 ) -> crate::diagnostics::Report {
     run_preflight_with_static_reporting(plan, options, options.require_submit_tools, reporter)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::context::{ResolveRequest, resolve_with_compose_files};
+
+    #[test]
+    fn static_checks_do_not_depend_on_the_contents_of_local_images_or_build_mounts() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let compose = root.join("compose.yaml");
+        let image = root.join("base.sqsh");
+        let mount = root.join("input");
+        fs::write(
+            &compose,
+            r#"
+services:
+  app:
+    image: ./base.sqsh
+    command: echo hello
+    x-runtime:
+      prepare:
+        commands: [echo]
+        mounts: ["./input:/input:ro"]
+"#,
+        )
+        .unwrap();
+        fs::write(&image, "first image").unwrap();
+        fs::write(&mount, "first input").unwrap();
+        let plan = load_plan_from_path(&compose).unwrap();
+        let diagnostic = analysis_plan(&plan).ordered_services[0]
+            .runtime_image
+            .clone();
+        let first = build_runtime_plan(&plan).ordered_services[0]
+            .runtime_image
+            .clone();
+        fs::write(&image, "different image").unwrap();
+        let second = build_runtime_plan(&plan).ordered_services[0]
+            .runtime_image
+            .clone();
+        assert_ne!(first, second);
+        assert_eq!(
+            diagnostic,
+            analysis_plan(&plan).ordered_services[0].runtime_image
+        );
+        fs::write(&mount, "different input").unwrap();
+        assert_ne!(
+            second,
+            build_runtime_plan(&plan).ordered_services[0].runtime_image
+        );
+        assert_eq!(
+            diagnostic,
+            analysis_plan(&plan).ordered_services[0].runtime_image
+        );
+    }
+
+    #[test]
+    fn one_overlay_read_feeds_secrets_provenance_variables_and_the_execution_request() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let base = root.join("compose.yaml");
+        let overlay = root.join("overlay.yaml");
+        let template = root.join("template.yaml");
+        let primary = "extends: template.yaml\nservices:\n  app:\n    image: alpine:3.20\n";
+        fs::write(&base, primary).unwrap();
+        fs::write(&template, "services:\n  app:\n    command: echo hello\n").unwrap();
+        fs::write(root.join("secret"), "a-private-input").unwrap();
+        fs::write(
+            &overlay,
+            r#"
+secrets:
+  MESSAGE: {file: secret}
+services:
+  app:
+    environment:
+      VALUE: ${MESSAGE}
+      DEFAULT: ${HPC_TEST_UNUSED_CAPTURE:-fallback}
+"#,
+        )
+        .unwrap();
+        let context = resolve_with_compose_files(
+            &ResolveRequest {
+                cwd: root.to_owned(),
+                ..Default::default()
+            },
+            &[base.clone(), overlay.clone()],
+        )
+        .unwrap();
+        for path in [&base, &template, &overlay] {
+            fs::write(path, "services: [").unwrap();
+        }
+        let request = LoadRequest::from_context(&context);
+        assert!(request.verify_unchanged().is_err());
+        let (resolved, plan) = request.clone().resolve().unwrap();
+        assert_eq!(resolved.primary_text.as_ref(), primary);
+        assert!(resolved.referenced.contains("MESSAGE"));
+        assert!(
+            resolved
+                .missing_defaults
+                .contains("HPC_TEST_UNUSED_CAPTURE")
+        );
+        assert_eq!(
+            resolved
+                .provenance
+                .source_file_for("services.app.environment.VALUE"),
+            Some(overlay.as_path())
+        );
+        assert!(context.secret_values().contains("a-private-input"));
+        assert!(
+            plan.ordered_services[0]
+                .environment
+                .contains(&("VALUE".into(), "a-private-input".into()))
+        );
+        let submission = load_submission_with_overrides(request.clone(), |slurm| {
+            slurm.time = Some("00:02:00".into())
+        })
+        .unwrap();
+        assert_eq!(
+            submission.effective_config.slurm.time,
+            submission.runtime_plan.slurm.time
+        );
+        assert!(load_effective_config(request).unwrap().slurm.time.is_none());
+        assert!(LoadRequest::reload(&context).resolve().is_err());
+    }
+
+    #[test]
+    fn malformed_overlay_preserves_original_diagnostics_until_a_fresh_load() {
+        let temp = tempfile::tempdir().unwrap();
+        let compose = temp.path().join("compose.yaml");
+        fs::write(&compose, "services: [").unwrap();
+        let context = resolve_with_compose_files(
+            &ResolveRequest {
+                cwd: temp.path().to_owned(),
+                ..Default::default()
+            },
+            std::slice::from_ref(&compose),
+        )
+        .unwrap();
+        fs::write(&compose, "services:\n  app:\n    image: alpine:3.20\n").unwrap();
+        let error = load_plan(LoadRequest::from_context(&context)).expect_err("original YAML");
+        assert!(format!("{error:#}").contains("failed to parse YAML"));
+        assert_eq!(crate::exit::exit_code_for(&error), 2);
+        let request = LoadRequest::reload(&context);
+        assert!(load_plan(request.clone()).is_ok());
+        let invalid =
+            load_submission_with_overrides(request, |slurm| slurm.time = Some("1h".into()));
+        let error = invalid.err().expect("invalid override");
+        assert_eq!(crate::exit::exit_code_for(&error), 2);
+        assert!(error.to_string().contains("Slurm time"));
+    }
 }

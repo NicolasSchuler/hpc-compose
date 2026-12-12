@@ -26,7 +26,27 @@ pub(super) fn sha256_reader(mut reader: impl Read) -> std::io::Result<String> {
 
 pub(crate) fn sha256_file(path: &Path) -> Result<String> {
     let file = File::open(path).context(format!("failed to open {}", path.display()))?;
-    sha256_reader(file).context(format!("failed to read {}", path.display()))
+    let result = sha256_reader(&file).context(format!("failed to read {}", path.display()));
+    #[cfg(test)]
+    {
+        use std::io::Seek;
+        if let Ok(bytes) = (&file).stream_position() {
+            HASH_READS.with_borrow_mut(|reads| reads.push((path.to_owned(), bytes)));
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+thread_local! {
+    static HASH_READS: std::cell::RefCell<Vec<(std::path::PathBuf, u64)>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+
+#[cfg(test)]
+pub(crate) fn take_hash_reads() -> Vec<(std::path::PathBuf, u64)> {
+    HASH_READS.take()
 }
 
 #[cfg(test)]

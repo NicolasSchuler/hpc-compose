@@ -1,4 +1,109 @@
-use super::*;
+use super::actions::{
+    base64_encode, command_hint_for_key, osc52_sequence, request_service_restart, restart_supported,
+};
+use super::app::{
+    exit_log_tail_lines, exit_target_lines, exit_text_lines, run_watch_ui, run_watch_ui_loop,
+    startup_interrupt_outcome, switch_config,
+};
+use super::charts::{
+    floor_percent, floor_uptime_percent, render_telemetry_digest, telemetry_nodes_text,
+};
+use super::display::FrameRenderer;
+use super::footer::footer_status;
+use super::frame::{render_watch_frame, render_watch_frame_model};
+use super::header::{data_state_badge, factual_service_counts, headline_segments, liveness_text};
+use super::input::{
+    BandMode, ConfirmAction, ConfirmKey, CopyKey, InputMode, LogViewMode, PaneFocus, PickerKey,
+    SearchKey, TelemetryWindow, WatchEventSource, WatchHoldState, WatchInput, WatchKey,
+    apply_watch_key, map_key_event, map_mouse_event,
+};
+use super::jobs::{
+    ListedJob, ListedJobState, WatchObservation, archive_job_ids, discover_job_list, discover_jobs,
+    switchable_jobs,
+};
+use super::liveness::{LivenessBadge, LivenessState, SourceLiveness, short_probe_reason};
+use super::logs::{
+    ALL_LOGS_ORDER_MARKER, AllLogs, DEFAULT_LOG_RING_CAPACITY, LogRestart, LogRing, LogTail,
+    MAX_PENDING_LOG_BYTES, MAX_SEED_BYTES, TailRead, compact_pending, count_log_matches,
+    distinct_service_labels, read_log_suffix, seed_log_tail,
+};
+use super::model::{LogViewport, WatchFrameModel, WatchModel};
+use super::overlays::{collector_status_lines, help_entries, segment_lines};
+use super::preferences::{
+    METRICS_REFRESH_INTERVAL, QuitAction, RefreshCadence, ServiceSort, WatchPrefs,
+    env_refresh_interval_opt,
+};
+use super::sampler::{SamplerFileCursor, SamplerFileRead, SamplerTail, read_sampler_lines};
+use super::selection::{
+    effective_services, filtered_services, initial_selected_index, preserve_selected_index,
+    service_triage_rank,
+};
+use super::services::{
+    NODE_COLUMN_MAX_WIDTH, NODE_COLUMN_MIN_WIDTH, gpu_node_lines, node_column_width,
+    readiness_label, render_service_detail, table_columns,
+};
+use super::session::{
+    EXIT_LOG_TAIL_LINES, ExitLogTail, ExitTargets, InputEffect, MOUSE_SCROLL_ROWS, WatchLoopConfig,
+    WatchLoopResult, WatchSession, order_services_topologically, should_hold_on_exit,
+};
+use super::telemetry::{
+    FinishedRun, LiveRunStats, LiveSeries, TELEMETRY_RING_CAPACITY, TelemetryTickSample,
+    TickDevice, WatchTelemetry, WatchTerminalSummary, aggregate_gpu_nodes, collector_warnings,
+    finished_run_from_loaded, finished_run_history, fleet_gpu_util_from_devices,
+    format_bytes_compact, live_chart_origin, live_pattern_findings, live_uptime, live_uptime_for,
+    load_finished_run, merge_tick_samples, parse_slurm_memory, push_telemetry_sample,
+    telemetry_history_interval, watch_telemetry_from_stats,
+};
+#[cfg(unix)]
+use super::terminal::clear_interrupt_bit;
+#[cfg(unix)]
+use super::terminal::exit_request;
+#[cfg(unix)]
+use super::terminal::exit_status_for_signal;
+#[cfg(unix)]
+use super::terminal::signal_bit;
+#[cfg(unix)]
+use super::terminal::signal_from_mask;
+use super::terminal::{
+    DEFAULT_HEIGHT, DEFAULT_WIDTH, PagerOutcome, TERMINAL_RESTORE_ARMED, TerminalGuard,
+    WatchTerminatedBySignal, fallback_terminal_size, finish_post_entry_result,
+    force_watch_ui_from_value, hand_terminal_to_pager, hand_terminal_to_pager_with_signal_check,
+    is_post_entry_watch_error, pager_command, parse_terminal_env_size, watch_ui_available,
+};
+use super::text::{
+    ANSI_RESET_ALL, MAX_LOG_LINE_CHARS, ansi_escape_len, fit_line, highlight_matches, pad_line,
+    sanitize_log_line, sanitize_plain_text, skip_cells, strip_ansi, truncate_cell, visible_width,
+    wrap_cells,
+};
+use super::widgets::{Glyphs, ellipsize_command, format_compact_duration, memory_usage_text};
+use super::worker::{
+    DrainedWorker, ProbeEvent, WatchWorker, WatchWorkerMsg, WorkerConfig, WorkerScheduler,
+    WorkerSignals, drain_worker_channel, drain_worker_messages, metrics_refresh_due, probe_failure,
+    run_watch_worker, stats_may_have_run_sstat,
+};
+use crate::insight::files::{JobFilesInventory, LogSeverity, log_severity};
+use crate::insight::run_telemetry::{
+    CoverageWindow, PhaseInterval, RunTelemetryHeadline, load_run_telemetry, percentile_linear,
+};
+use crate::insight::service_graph::{ServiceGraph, build_service_graph};
+use crate::job::measurements::{
+    AllocationEvidence, CollectorCoverageSummary, DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT,
+    GpuDeviceSampleRow, GpuNodeSummary, StatsOptions, StatsSnapshot, UtilizationSummary,
+    metrics_dir_for_record,
+};
+use crate::job::observations::{
+    JobState, PsServiceRow, PsSnapshot, QueueDiagnostics, SchedulerOptions, SchedulerStatus,
+    WalltimeProgress, WatchOutcome, build_ps_snapshot_with_status,
+};
+use crate::job::repository::{
+    SchedulerSource, SubmissionBackend, SubmissionRecord, runtime_job_root_for_record,
+};
+use crate::output::HintContext;
+use crate::term::StyleContext;
+use crate::time_util::parse_rfc3339_utc_unix;
+use anyhow::Result;
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
+use hpc_compose::cli::HoldOnExit;
 use hpc_compose::job::{
     CollectorCoverage, CollectorCoverageScope, CollectorStatus, CpuNodeSample, CpuSnapshot,
     CpuSummary, RequestedWalltime, SamplerSnapshot, SlurmSamplerSnapshot, StepStats,
@@ -7,8 +112,14 @@ use hpc_compose::job::{
     write_submission_record,
 };
 use hpc_compose::spec::WatchdogAction;
+use std::borrow::Cow;
 use std::cell::RefCell;
+use std::ffi::OsStr;
 use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------------------
 // Test plumbing shared with the production module
@@ -126,7 +237,7 @@ impl WatchEventSource for ScriptedEvents {
         Ok(Some(
             self.events
                 .pop_front()
-                .unwrap_or(WatchInput::Normal(WatchKey::Quit)),
+                .unwrap_or(WatchInput::Normal(WatchKey::Interrupt)),
         ))
     }
 }
@@ -301,6 +412,7 @@ fn sample_watch_model() -> WatchModel {
         log_prefix_cells: 0,
         follow_logs: true,
         log_scroll: 0,
+        log_anchor: None,
         log_view_mode: LogViewMode::Selected,
         hold_state: None,
         telemetry: None,
@@ -326,12 +438,14 @@ fn sample_watch_model() -> WatchModel {
         sort_mode: ServiceSort::Spec,
         notice: None,
         error_banner: None,
+        state_age_seconds: None,
         show_detail: false,
         focus: PaneFocus::Services,
         zoomed: false,
         mouse_enabled: false,
         unseen_while_paused: 0,
         log_cursor: None,
+        log_copy: None,
         liveness: Some(LivenessBadge {
             label: "squeue",
             state: LivenessState::Ok { age_seconds: 2 },
@@ -342,10 +456,13 @@ fn sample_watch_model() -> WatchModel {
         style: plain_style(),
         service_graph: None,
         jobs: Vec::new(),
+        jobs_total: 0,
         job_picker_index: 0,
         show_dag: false,
         show_files: false,
         files: None,
+        overlay_scroll: 0,
+        live_run_stats: None,
     }
 }
 
@@ -471,8 +588,7 @@ impl WatchHarness {
                 &record,
                 &options,
                 WatchLoopConfig {
-                    initial_snapshot: self.snapshot,
-                    initial_telemetry: None,
+                    initial: WatchObservation::live(self.snapshot),
                     initial_service: initial_service.as_deref(),
                     lines: self.lines,
                     hold_on_exit: self.hold_on_exit,
@@ -480,6 +596,7 @@ impl WatchHarness {
                     style: plain_style(),
                     service_graph: self.service_graph,
                     jobs: self.jobs,
+                    jobs_total: 0,
                 },
                 &mut events,
             )
@@ -491,8 +608,7 @@ fn session_for<'r>(record: &'r SubmissionRecord, snapshot: PsSnapshot) -> WatchS
     WatchSession::new(
         record,
         WatchLoopConfig {
-            initial_snapshot: snapshot,
-            initial_telemetry: None,
+            initial: WatchObservation::live(snapshot),
             initial_service: None,
             lines: 200,
             hold_on_exit: HoldOnExit::Always,
@@ -500,16 +616,8 @@ fn session_for<'r>(record: &'r SubmissionRecord, snapshot: PsSnapshot) -> WatchS
             style: plain_style(),
             service_graph: None,
             jobs: Vec::new(),
+            jobs_total: 0,
         },
-        StatsOptions {
-            scheduler: missing_scheduler_options(),
-            sstat_bin: "sstat".to_string(),
-            accounting: false,
-            summary: false,
-            by_phase: false,
-            window: None,
-        },
-        Arc::new(AtomicBool::new(false)),
     )
     .expect("session")
 }
@@ -859,7 +967,12 @@ fn all_view_merges_services_in_arrival_order_with_padded_prefixes() {
     let style = plain_style();
 
     let mut all = AllLogs::build(&snapshot.services, 50, &style);
-    assert_eq!(all.ring.lines(), ["[api]    a1", "[worker] w1"]);
+    // Seeded history is grouped per service; a marker says where arrival
+    // order starts.
+    assert_eq!(
+        all.ring.lines(),
+        ["[api]    a1", "[worker] w1", ALL_LOGS_ORDER_MARKER]
+    );
     assert_eq!(all.prefix_cells(), 9);
     assert!(all.tracks(&snapshot.services));
 
@@ -869,7 +982,13 @@ fn all_view_merges_services_in_arrival_order_with_padded_prefixes() {
     let update = all.poll(&style);
     assert_eq!(
         all.ring.lines(),
-        ["[api]    a1", "[worker] w1", "[worker] w2", "[api]    a2"]
+        [
+            "[api]    a1",
+            "[worker] w1",
+            ALL_LOGS_ORDER_MARKER,
+            "[worker] w2",
+            "[api]    a2"
+        ]
     );
     assert_eq!(update.new_lines, 1);
     assert_eq!(all.partials, vec!["[api]    api progress 5%"]);
@@ -910,7 +1029,7 @@ fn paused_view_stays_anchored_and_counts_new_lines() {
     assert_eq!(session.unseen_while_paused, 3);
 
     let badge = session.badge(Instant::now());
-    let frame = session.frame(120, 30, 1_000, None, &badge);
+    let frame = render_watch_frame_model(&session.frame_model(1_000, None, &badge), 120, 30);
     let lines = canonical_frame_lines(&frame.text);
     let title = &lines[anchor_line(&lines, "Logs · api")];
     assert!(title.contains("PAUSED  +3 new"), "{title}");
@@ -934,7 +1053,7 @@ fn control_chords_never_fire_plain_letter_actions() {
     let normal_mode = |code, modifiers| map_key_event(key(code, modifiers), InputMode::Normal);
     assert_eq!(
         normal_mode(KeyCode::Char('c'), KeyModifiers::CONTROL),
-        Some(normal(WatchKey::Quit))
+        Some(normal(WatchKey::Interrupt))
     );
     assert_eq!(
         normal_mode(KeyCode::Char('l'), KeyModifiers::CONTROL),
@@ -1813,7 +1932,7 @@ fn restart_writes_a_request_for_local_and_slurm_jobs() {
     ]);
     assert_eq!(
         run.result.state.notice.as_deref(),
-        Some("restart requested: api")
+        Some("restart requested: api (job 12345)")
     );
     let restart_dir = runtime_job_root_for_record(&record)
         .join("control")
@@ -1829,7 +1948,7 @@ fn restart_writes_a_request_for_local_and_slurm_jobs() {
     ]);
     assert_eq!(
         run_dev.result.state.notice.as_deref(),
-        Some("restart requested: api")
+        Some("restart requested: api (job 12345)")
     );
     assert_eq!(
         fs::read_dir(dev_control_dir.join("restart"))
@@ -1849,7 +1968,7 @@ fn restart_writes_a_request_for_local_and_slurm_jobs() {
     ]);
     assert_eq!(
         run_slurm.result.state.notice.as_deref(),
-        Some("restart requested: api")
+        Some("restart requested: api (job 12345)")
     );
     let slurm_restart_dir = runtime_job_root_for_record(&slurm_record)
         .join("control")
@@ -2300,11 +2419,11 @@ fn worker_errors_keep_the_last_state_and_raise_a_banner() {
         LivenessState::Failed { .. }
     ));
     let badge = session.badge(now);
-    let frame = session.frame(120, 30, 1_000, None, &badge);
+    let frame = render_watch_frame_model(&session.frame_model(1_000, None, &badge), 120, 30);
     let lines = canonical_frame_lines(&frame.text);
     assert!(
         lines[28].contains(
-            "status refresh failed: state.json is unreadable · showing last known state · R retry"
+            "status refresh failed: state.json is unreadable · showing state from 0s ago · R retry"
         ),
         "{lines:#?}"
     );
@@ -2727,7 +2846,8 @@ fn tiny_terminals_say_how_much_room_is_needed() {
     assert!(frame.contains("need 20x7"), "{frame}");
     assert!(frame.contains("have 19x7"), "{frame}");
     assert!(render_watch_frame(&model, 40, 5).contains("need 20x7, have 40x5"));
-    assert!(frame.contains("q quit | resize"));
+    // The hint names what `q` does in this session.
+    assert!(frame.contains("q detach | resize"), "{frame}");
     assert!(render_watch_frame(&model, 20, 6).contains("terminal too small"));
     assert!(!render_watch_frame(&model, 20, 7).contains("terminal too small"));
     let one_row = render_watch_frame(&model, 40, 1);
@@ -2772,8 +2892,8 @@ fn colored_frames_highlight_the_selection_and_reset_log_colors() {
         .find(|line| line.contains("red"))
         .expect("log row");
     assert!(log_row.contains(ANSI_RESET_ALL), "log color never bleeds");
-    // The focused pane title is cyan instead of bracketed.
-    assert!(!frame.contains("[Services]"));
+    // The focused pane title is bracketed; cyan only reinforces it.
+    assert!(strip_ansi(&frame).contains("[Services]"));
 }
 
 #[test]
@@ -3060,9 +3180,10 @@ fn detail_view_replaces_the_body() {
 
 #[test]
 fn render_service_detail_surfaces_table_omitted_fields() {
-    let snapshot = sample_snapshot();
+    let model = sample_watch_model();
+    let frame_model = WatchFrameModel::from(&model);
     let detail =
-        render_service_detail(&snapshot.services[0], &[], false, &plain_style(), 80, 40).join("\n");
+        render_service_detail(&frame_model, &model.snapshot.services[0], 80, 40).join("\n");
     let visible = strip_ansi_for_snapshot(&detail);
     assert!(visible.contains("[ api ]"));
     assert!(visible.contains("pid         4242"));
@@ -3071,9 +3192,9 @@ fn render_service_detail_surfaces_table_omitted_fields() {
     assert!(visible.contains("restarts    1/3"));
     assert!(visible.contains("Esc/Enter back"));
 
-    let mut combining = snapshot.services[0].clone();
+    let mut combining = model.snapshot.services[0].clone();
     combining.step_name = Some("e\u{301}-step".into());
-    let detail = render_service_detail(&combining, &[], false, &plain_style(), 80, 40).join("\n");
+    let detail = render_service_detail(&frame_model, &combining, 80, 40).join("\n");
     assert!(detail.contains("step        e\u{301}-step"));
 }
 
@@ -3381,12 +3502,6 @@ fn frame_renderer_tracks_rows_and_handles_resize() {
     assert_eq!(renderer.last_size, Some((2, 2)));
 }
 
-#[test]
-fn restore_terminal_best_effort_is_idempotent() {
-    restore_terminal_best_effort();
-    restore_terminal_best_effort();
-}
-
 /// Writes a two-service local job under `root` whose runtime state reports
 /// `job_status`, returning its submission record.
 fn write_local_watch_job(
@@ -3574,7 +3689,10 @@ fn confirm_modal_requires_y_only_and_readonly_blocks_mutations() {
         normal(WatchKey::Restart),
         WatchInput::Confirm(ConfirmKey::Cancel),
     ]);
-    assert_eq!(cancelled.result.state.notice.as_deref(), Some("cancelled"));
+    assert_eq!(
+        cancelled.result.state.notice.as_deref(),
+        Some("Restart dismissed. No request sent.")
+    );
     assert!(!restart_dir.exists());
 
     // `c` followed by `y` writes control/stop.request (graceful stop, never scancel).
@@ -4236,6 +4354,79 @@ fn finished_job_with_telemetry(root: &Path) -> SubmissionRecord {
 }
 
 #[test]
+fn archive_session_freezes_time_and_telemetry_at_the_recorded_end_without_a_worker() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let root = fs::canonicalize(tmp.path()).expect("canonical tmpdir");
+    let record = finished_job_with_telemetry(&root);
+    let mut prefs = test_prefs();
+    prefs.archive_mode = true;
+    prefs.archive_root = Some(root);
+    let options = missing_scheduler_options();
+    let initial = WatchObservation::load(&record, &prefs, &options).expect("archived observation");
+    let finished_at = parse_rfc3339_utc_unix("2026-12-10T10:10:00Z").expect("end");
+    assert_eq!(initial.archive_time, Some(finished_at));
+    assert_eq!(
+        initial
+            .telemetry
+            .as_ref()
+            .and_then(|t| t.sample_age_seconds),
+        Some(5)
+    );
+    assert_eq!(
+        initial
+            .finished_run
+            .as_ref()
+            .expect("chart history")
+            .t_end_unix,
+        finished_at
+    );
+    assert!(
+        WatchWorker::start(&initial.snapshot, &prefs, &options)
+            .expect("offline")
+            .is_none()
+    );
+    let mut session = WatchSession::new(
+        &record,
+        WatchLoopConfig {
+            initial,
+            initial_service: None,
+            lines: 20,
+            hold_on_exit: HoldOnExit::Always,
+            prefs,
+            style: plain_style(),
+            service_graph: None,
+            jobs: Vec::new(),
+            jobs_total: 0,
+        },
+    )
+    .expect("archive session");
+    assert_eq!(session.observation_time(), finished_at);
+    assert_eq!(
+        session.handle_input(normal(WatchKey::Refresh)),
+        InputEffect::None
+    );
+    assert!(
+        session
+            .notice
+            .as_deref()
+            .is_some_and(|s| s.contains("archive replay"))
+    );
+    assert_eq!(session.observation_time(), finished_at);
+}
+
+#[test]
+fn live_session_requests_a_refresh_without_accessing_the_scheduler() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmpdir.path());
+    let record = snapshot.record.clone();
+    let mut session = session_for(&record, snapshot);
+    assert_eq!(
+        session.handle_input(normal(WatchKey::Refresh)),
+        InputEffect::Refresh
+    );
+}
+
+#[test]
 fn finished_run_header_and_overlay_state_the_shared_headline() {
     let tmp = tempfile::tempdir().expect("tmpdir");
     // The run summary only reads files inside the submit directory, so the
@@ -4440,6 +4631,7 @@ fn listed(record: &SubmissionRecord, job_id: &str, name: &str, state: ListedJobS
         },
         name: name.into(),
         state,
+        state_at_unix: None,
     }
 }
 
@@ -4471,7 +4663,7 @@ fn jobs_strip_lists_tracked_jobs_and_keeps_the_watched_one_visible() {
         ),
         "{strip}"
     );
-    assert!(strip.ends_with("< > switch · J all"), "{strip}");
+    assert!(strip.ends_with("< > switch · J recent"), "{strip}");
     let footer = lines.last().cloned().unwrap_or_default();
     assert!(footer.starts_with("< > job  "), "{footer}");
     assert!(
@@ -4688,7 +4880,9 @@ fn job_picker_opens_on_the_watched_job_and_switches_on_enter() {
     ]);
     assert_eq!(run.result.state.job_id, target_id);
     assert!(
-        run.frames.iter().any(|frame| frame.contains(" Jobs (2) ")),
+        run.frames
+            .iter()
+            .any(|frame| frame.contains(" Recent jobs (2) ")),
         "the picker overlay was shown"
     );
 
@@ -4721,7 +4915,7 @@ fn job_picker_overlay_marks_the_cursor_and_the_watched_job() {
     let frame = render_watch_frame(&model, 120, 30);
     assert_frame_fits(&frame, 120, 30);
     let lines = canonical_frame_lines(&frame);
-    let top = anchor_line(&lines, " Jobs (3) ");
+    let top = anchor_line(&lines, " Recent jobs (3) ");
     let rows = lines[top + 1..top + 4]
         .iter()
         .map(|line| line.trim().trim_matches('|').trim().to_string())
@@ -4878,10 +5072,10 @@ fn services_panel_shows_dependency_connectors_readiness_and_the_job_ending_servi
     let frame = render_watch_frame(&model, 160, 40);
     assert_frame_fits(&frame, 160, 40);
     let lines = canonical_frame_lines(&frame);
-    let header = anchor_line(&lines, "STATE  SERVICE AFTER");
+    let header = anchor_line(&lines, "STATE  SERVICE NEEDS");
     assert_eq!(
         panel_cells(&lines[header])[0],
-        "   STATE  SERVICE AFTER  READY       NODE    UP    RST   EXT"
+        "   STATE  SERVICE NEEDS  READY       NODE    UP    RST   EXT"
     );
     // Service rows start with the selection marker and the row number.
     let row = |name: &str| {
@@ -4896,10 +5090,10 @@ fn services_panel_shows_dependency_connectors_readiness_and_the_job_ending_servi
             .unwrap_or_default()
     };
     assert!(row("db").contains("tcp:5432 \u{2713}"), "{}", row("db"));
-    assert!(row("api").contains("\u{2550}\u{25b6} db"), "{}", row("api"));
+    assert!(row("api").contains("db \u{2550}\u{25b6}"), "{}", row("api"));
     assert!(row("api").contains("http:8000 \u{2713}"), "{}", row("api"));
     assert!(
-        row("worker").contains("\u{2500}\u{25b6} api"),
+        row("worker").contains("api \u{2500}\u{25b6}"),
         "{}",
         row("worker")
     );
@@ -4909,7 +5103,7 @@ fn services_panel_shows_dependency_connectors_readiness_and_the_job_ending_servi
     let mut ascii = graph_model();
     ascii.style = StyleContext::plain();
     let text = canonical_frame_lines(&render_watch_frame(&ascii, 160, 40)).join("\n");
-    assert!(text.contains("=> db") && text.contains("-> api"), "{text}");
+    assert!(text.contains("db =>") && text.contains("api ->"), "{text}");
 
     // Narrow panes drop the least useful columns first.
     let columns = table_columns(
@@ -4941,7 +5135,7 @@ fn services_follow_dependency_order_and_completed_edges_use_the_dotted_connector
     model.snapshot.services = services;
     model.service_graph = Some(graph);
     let text = canonical_frame_lines(&render_watch_frame(&model, 160, 40)).join("\n");
-    assert!(text.contains("\u{2504}\u{25b6} prep"), "{text}");
+    assert!(text.contains("prep \u{2504}\u{25b6}"), "{text}");
 }
 
 #[test]
@@ -5129,7 +5323,7 @@ fn files_drawer_lists_sizes_digests_errors_and_commands() {
 }
 
 #[test]
-fn files_drawer_groups_artifacts_by_bundle_and_counts_what_does_not_fit() {
+fn files_drawer_groups_artifacts_by_bundle_and_scrolls_to_every_file() {
     let mut model = sample_watch_model();
     model.show_files = true;
     let mut entries = Vec::new();
@@ -5165,15 +5359,36 @@ fn files_drawer_groups_artifacts_by_bundle_and_counts_what_does_not_fit() {
         truncated: false,
         quick_commands: Vec::new(),
     });
-    let frame = render_watch_frame(&model, 120, 44);
-    assert_frame_fits(&frame, 120, 44);
-    let lines = canonical_frame_lines(&frame);
-    let top = anchor_line(&lines, "Files, Artifacts & Logs · job 12345");
-    let cells = lines[top + 1..]
-        .iter()
-        .take_while(|line| !line.starts_with('+') && !line.starts_with('\u{2570}'))
-        .map(|line| panel_cells(line)[0].trim_end().to_string())
-        .collect::<Vec<_>>();
+    // The drawer scrolls instead of folding files into `+N more`: gather
+    // its rows page by page until nothing is below.
+    let mut cells: Vec<String> = Vec::new();
+    let mut scroll = 0;
+    loop {
+        model.overlay_scroll = scroll;
+        let frame = render_watch_frame(&model, 120, 44);
+        assert_frame_fits(&frame, 120, 44);
+        let lines = canonical_frame_lines(&frame);
+        let top = anchor_line(&lines, "Files, Artifacts & Logs · job 12345");
+        let page = lines[top + 1..]
+            .iter()
+            .take_while(|line| !line.starts_with('+') && !line.starts_with('\u{2570}'))
+            .map(|line| panel_cells(line)[0].trim_end().to_string())
+            .collect::<Vec<_>>();
+        let more_below = page.iter().any(|cell| cell.contains("more below"));
+        for cell in page {
+            if !cell.contains("more below")
+                && !cell.contains("more above")
+                && !cells.contains(&cell)
+            {
+                cells.push(cell);
+            }
+        }
+        if !more_below {
+            break;
+        }
+        scroll += 5;
+        assert!(scroll < 200, "the drawer reaches its end");
+    }
     let headers = cells
         .iter()
         .filter(|cell| !cell.starts_with(' '))
@@ -5190,7 +5405,6 @@ fn files_drawer_groups_artifacts_by_bundle_and_counts_what_does_not_fit() {
         ],
         "{cells:#?}"
     );
-    // Every group shows its first file; a cut group says how many more.
     let group = |title: &str| {
         let start = cells
             .iter()
@@ -5202,23 +5416,18 @@ fn files_drawer_groups_artifacts_by_bundle_and_counts_what_does_not_fit() {
             .cloned()
             .collect::<Vec<_>>()
     };
+    // Every listed file is reachable.
     let logs = group("Logs");
-    assert!(
-        logs[0].starts_with("  .hpc-compose/12345/logs/svc0.log"),
-        "{logs:?}"
-    );
-    let more = logs.last().expect("more row");
-    assert!(
-        more.starts_with("  +") && more.ends_with(" more"),
-        "{logs:?}"
-    );
-    let shown = logs.len() - 1;
-    assert_eq!(more.trim(), format!("+{} more", 6 - shown));
-    // The 21 artifact files beyond the listing cap count in the last
-    // artifact group.
+    assert_eq!(logs.len(), 6, "{logs:?}");
+    assert!(logs[5].starts_with("  .hpc-compose/12345/logs/svc5.log"));
+    assert_eq!(group("Artifacts · checkpoints").len(), 5);
+    // The 21 artifact files beyond the listing cap are counted, in words.
     let loose = group("Artifacts · not in a bundle");
     assert!(loose[0].starts_with("  results/loose.txt"), "{loose:?}");
-    assert_eq!(loose.last().map(|cell| cell.trim()), Some("+21 more"));
+    assert_eq!(
+        loose.last().map(|cell| cell.trim()),
+        Some("+21 not listed by the inventory")
+    );
     assert!(group("Batch script")[0].starts_with("  job.sbatch"));
 }
 
@@ -5259,14 +5468,15 @@ fn copy_menu_keys_copy_commands_and_the_selected_log_line() {
             .is_some_and(|hint| hint.ends_with("--tarball"))
     );
 
-    // `y y` copies the newest log line without color and keeps the hint.
+    // `y y` copies the newest log line without color and keeps the hint;
+    // the notice names which line it was.
     let run = copy(vec![
         normal(WatchKey::Yank),
         WatchInput::Copy(CopyKey::LogLine),
     ]);
     assert_eq!(
         run.result.state.notice.as_deref(),
-        Some("sent log line to clipboard (OSC 52)")
+        Some("sent latest line to clipboard (OSC 52)")
     );
     assert_eq!(run.result.command_hint, None);
 
@@ -5274,7 +5484,9 @@ fn copy_menu_keys_copy_commands_and_the_selected_log_line() {
         normal(WatchKey::Yank),
         WatchInput::Copy(CopyKey::Cancel),
     ]);
-    assert_eq!(run.result.state.notice.as_deref(), Some("cancelled"));
+    // Closing the copy menu is quiet: no notice that could read as a job
+    // outcome.
+    assert_eq!(run.result.state.notice, None);
     assert_eq!(run.result.command_hint, None);
 
     // Archive replay cannot pull or open a shell on the cluster.
@@ -5314,7 +5526,8 @@ fn copy_menu_overlay_previews_every_command() {
     assert!(row(4).starts_with("s stats      hpc-compose stats "));
     assert!(row(5).starts_with("d debug      hpc-compose debug "));
     assert!(row(6).starts_with("h shell      hpc-compose shell "));
-    assert_eq!(row(7), "y log line   step 9 loss 0.1");
+    // The log row names the line it copies.
+    assert_eq!(row(7), "y latest line step 9 loss 0.1");
     assert_eq!(row(9), "copies via OSC 52 · Esc cancels");
     assert!(
         lines
@@ -5322,8 +5535,8 @@ fn copy_menu_overlay_previews_every_command() {
             .is_some_and(|line| line.starts_with("l logs  a artifacts  p pull"))
     );
 
-    // An archive replay shows the live-only commands dimmed and marked;
-    // the commands that work offline stay as they are.
+    // An archive replay lists only the commands that work offline, as its
+    // footer and help do.
     let mut archive = model.clone();
     archive.archive_mode = true;
     let lines = canonical_frame_lines(&render_watch_frame(&archive, 120, 30));
@@ -5340,38 +5553,19 @@ fn copy_menu_overlay_previews_every_command() {
         "{}",
         row(1)
     );
-    for (offset, label) in [
-        (2, "a artifacts "),
-        (3, "p pull      "),
-        (6, "h shell     "),
-    ] {
-        assert!(
-            row(offset).starts_with(&format!("{label} (live only) hpc-compose ")),
-            "{}",
-            row(offset)
-        );
-    }
-    // The footer lists only the keys that copy something offline.
+    assert!(row(2).starts_with("s stats      hpc-compose stats "));
+    assert!(row(3).starts_with("d debug      hpc-compose debug "));
+    assert_eq!(row(4), "y latest line step 9 loss 0.1");
+    let text = lines.join("\n");
+    assert!(
+        !text.contains("live only") && !text.contains("p pull"),
+        "{text}"
+    );
+    // The footer lists the same keys.
     let footer = lines.last().cloned().unwrap_or_default();
     assert!(
         footer.starts_with("l logs  s stats  d debug  y log line  Esc cancel"),
         "{footer}"
-    );
-    let colored = render_watch_frame(
-        &WatchModel {
-            style: StyleContext::for_test(true, true),
-            ..archive.clone()
-        },
-        120,
-        30,
-    );
-    let pull = colored
-        .lines()
-        .find(|line| strip_ansi(line).contains("p pull"))
-        .expect("pull row");
-    assert!(
-        pull.contains("\x1b[2m"),
-        "live-only rows are dimmed: {pull:?}"
     );
 }
 
@@ -6378,6 +6572,101 @@ fn collector_reasons_wrap_under_their_status_instead_of_running_off_the_box() {
 }
 
 #[test]
+fn live_cpu_coverage_ignores_an_unavailable_gpu_collector_but_keeps_real_outages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let record = write_local_watch_job(tmp.path(), "RUNNING", None);
+    let metrics = runtime_job_root_for_record(&record).join("attempts/0/metrics");
+    fs::create_dir_all(&metrics).unwrap();
+    let start = parse_rfc3339_utc_unix("2026-12-10T10:00:00Z").unwrap();
+    let mut coverage = String::new();
+    let mut cpu = Vec::new();
+    for offset in [0, 5, 10] {
+        for (collector, observed) in [("gpu", 0), ("cpu", 1)] {
+            coverage.push_str(&format!(
+                "{{\"ts\":{},\"collector\":\"{collector}\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":{observed}}}\n",
+                start + offset
+            ));
+        }
+        // A coverage-only positive CPU event must not create a phantom gap.
+        if offset < 10 {
+            cpu.extend_from_slice(format!(
+                "{{\"sampled_at\":\"2026-12-10T10:00:{offset:02}Z\",\"node\":\"n1\",\"cpu_util_pct\":45}}\n"
+            ).as_bytes());
+        }
+        if offset == 0 {
+            // Lossy conversion of invalid UTF-8 would turn this into a valid
+            // row and contaminate the CPU average.
+            cpu.extend_from_slice(b"{\"sampled_at\":\"2026-12-10T10:00:00Z\",\"node\":\"\xff\",\"cpu_util_pct\":99}\n");
+        }
+    }
+    fs::write(metrics.join("coverage.jsonl"), &coverage).unwrap();
+    fs::write(metrics.join("cpu.jsonl"), cpu).unwrap();
+    let mut tail = SamplerTail::new(record.clone());
+    let ticks = tail.poll(false);
+    assert_eq!(ticks.len(), 2);
+    assert!(
+        ticks
+            .iter()
+            .all(|t| t.cpu_util_pct == Some(45.0) && !t.is_partial())
+    );
+    assert_eq!(live_uptime(&ticks, 5).unwrap().percent, 100.0);
+    assert!(tail.poll(false).is_empty());
+
+    let collector = |name: &str, observed| CollectorCoverageSummary {
+        collector: name.into(),
+        coverage: CollectorCoverage {
+            scope: CollectorCoverageScope::Allocation,
+            expected_nodes: 1,
+            observed_nodes: observed,
+            degraded: observed == 0,
+            currently_degraded: None,
+            degraded_ticks: None,
+            reason: None,
+        },
+    };
+    let mut model = sample_watch_model();
+    model.telemetry_history = ticks;
+    model.telemetry = Some(WatchTelemetry {
+        collector_coverages: vec![collector("gpu", 0), collector("cpu", 1)],
+        cpu_util_pct: Some(45.0),
+        ..WatchTelemetry::default()
+    });
+    model.snapshot.job_started_at_unix = Some(start);
+    model.now = start + 5;
+    let nodes = |model: &WatchModel| {
+        telemetry_nodes_text(
+            &WatchFrameModel::from(model),
+            &Glyphs::for_style(&plain_style()),
+        )
+    };
+    assert_eq!(nodes(&model), "1/1 · telemetry uptime 100%");
+    assert!(
+        !model
+            .telemetry
+            .as_ref()
+            .unwrap()
+            .to_tick_sample()
+            .is_partial()
+    );
+
+    // The identical CPU stream must not mask a GPU outage in a GPU job.
+    fs::write(metrics.join("gpu.jsonl"), "{\"sampled_at\":\"2026-12-10T10:00:00Z\",\"node\":\"n1\",\"index\":\"0\",\"utilization_gpu\":\"80\"}\n").unwrap();
+    let coverage = coverage.replacen("\"observed_nodes\":0", "\"observed_nodes\":1", 1);
+    fs::write(
+        metrics.join("coverage.jsonl"),
+        coverage
+            .lines()
+            .take(4)
+            .map(|line| format!("{line}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    model.telemetry_history = SamplerTail::new(record).poll(false);
+    assert_eq!(model.telemetry_history[1].nodes_reporting, 0);
+    assert_eq!(nodes(&model), "0/1 · telemetry uptime 50%");
+}
+
+#[test]
 fn sampler_tail_coalesces_staggered_ticks_skips_phantom_coverage_and_bounds_lag() {
     let tmp = tempfile::tempdir().expect("tmpdir");
     let record = write_local_watch_job(tmp.path(), "RUNNING", None);
@@ -7148,10 +7437,12 @@ fn watch_dag_navigation_overlay_exclusivity_confirm_recheck_log_partials_and_fin
     session.pending_confirm_service = Some("api".into());
     session.input_mode = InputMode::Confirm(ConfirmAction::RestartService);
     session.snapshot.scheduler.terminal = true;
+    // The prompt was on screen in full.
+    session.after_render(None, true, None);
     session.handle_confirm_key(ConfirmAction::RestartService, ConfirmKey::Yes);
     assert_eq!(
         session.notice.as_deref(),
-        Some("restart: job already terminal")
+        Some("restart: job already terminal; no request sent")
     );
 
     // 4. `footer_status` in `InputMode::LogSearch` counts matches in `log_partials`.
@@ -7162,7 +7453,7 @@ fn watch_dag_navigation_overlay_exclusivity_confirm_recheck_log_partials_and_fin
     model.log_lines = vec!["one hit".into()];
     model.log_partials = vec!["partial hit".into()];
     let g = Glyphs::for_style(&plain_style());
-    let status = footer_status(&WatchFrameModel::from(&model), &g).expect("status");
+    let status = footer_status(&WatchFrameModel::from(&model), &g, 200).expect("status");
     assert!(status.contains("2 matching lines"), "{status}");
 
     // 5. `help_entries` gates `q exit`, `R`, and `r`/`c` on archive/hold/terminal.
@@ -7181,12 +7472,15 @@ fn watch_dag_navigation_overlay_exclusivity_confirm_recheck_log_partials_and_fin
     assert!(!held_entries.iter().any(|&(k, _)| k == "r" || k == "c"));
 
     // 6. `render_service_detail` respects `queued` and uses `format_duration_human`.
-    let mut svc = sample_snapshot().services[0].clone();
+    let mut queued_model = sample_watch_model();
+    queued_model.snapshot.scheduler.state = "PENDING".into();
+    let mut svc = queued_model.snapshot.services[0].clone();
     svc.status = None;
     svc.healthy = None;
     svc.completed_successfully = None;
     svc.duration_seconds = Some(3_900);
-    let detail = render_service_detail(&svc, &[], true, &plain_style(), 80, 40).join("\n");
+    let detail =
+        render_service_detail(&WatchFrameModel::from(&queued_model), &svc, 80, 40).join("\n");
     assert!(detail.contains("[ api ]  QUEUED"), "{detail}");
     assert!(detail.contains("duration    1h 05m"), "{detail}");
 
@@ -7250,4 +7544,1943 @@ fn log_and_sampler_readers_skip_fifos_without_blocking() {
         }
         SamplerFileRead::Restart => panic!("FIFO should be skipped, not restarted"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// UI review regressions: mutating actions, data honesty, navigation
+// ---------------------------------------------------------------------------
+
+fn test_badge() -> LivenessBadge {
+    LivenessBadge {
+        label: "state",
+        state: LivenessState::Ok { age_seconds: 1 },
+        data_age_seconds: Some(1),
+    }
+}
+
+/// One step of a scripted session that can resize the fake terminal.
+enum Step {
+    Key(WatchInput),
+    Resize(usize, usize),
+    /// A tick without input, so the loop draws the current size.
+    Idle,
+}
+
+/// Scripted input that resizes the fake display between keys. A resize
+/// takes effect right before the next step, like a terminal resized just
+/// before a key arrives; the loop must notice it before handling the key.
+struct ResizingEvents {
+    steps: std::collections::VecDeque<Step>,
+}
+
+impl WatchEventSource for ResizingEvents {
+    fn poll_event(&mut self, _timeout: Duration, _mode: InputMode) -> Result<Option<WatchInput>> {
+        loop {
+            match self.steps.pop_front() {
+                Some(Step::Resize(width, height)) => {
+                    WATCH_TEST_DISPLAY.with(|display| {
+                        if let Some(display) = display.borrow_mut().as_mut() {
+                            display.size = (width, height);
+                        }
+                    });
+                }
+                Some(Step::Idle) => return Ok(None),
+                Some(Step::Key(input)) => return Ok(Some(input)),
+                None => return Ok(Some(WatchInput::Normal(WatchKey::Interrupt))),
+            }
+        }
+    }
+}
+
+/// Runs the watch loop on `snapshot` from `size` through `steps`.
+fn run_with_steps(
+    snapshot: PsSnapshot,
+    size: (usize, usize),
+    prefs: WatchPrefs,
+    steps: Vec<Step>,
+) -> LoopRun {
+    let record = snapshot.record.clone();
+    let options = missing_scheduler_options();
+    let mut events = ResizingEvents {
+        steps: steps.into(),
+    };
+    let (result, frames) = with_watch_test_display(size, || {
+        run_watch_ui_loop(
+            &record,
+            &options,
+            WatchLoopConfig {
+                initial: WatchObservation::live(snapshot),
+                initial_service: None,
+                lines: 200,
+                hold_on_exit: HoldOnExit::Always,
+                prefs,
+                style: plain_style(),
+                service_graph: None,
+                jobs: Vec::new(),
+                jobs_total: 0,
+            },
+            &mut events,
+        )
+    });
+    LoopRun {
+        result: result.expect("watch loop runs"),
+        frames,
+    }
+}
+
+/// Every request file under the job's control directories.
+fn control_requests(record: &SubmissionRecord) -> Vec<PathBuf> {
+    let root = runtime_job_root_for_record(record);
+    let mut found = Vec::new();
+    for dir in ["control", "dev-control"] {
+        let mut pending = vec![root.join(dir)];
+        while let Some(path) = pending.pop() {
+            let Ok(entries) = fs::read_dir(&path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// A local snapshot whose services have long sibling names, in a private
+/// temporary job root (never a real control directory).
+fn long_named_snapshot(root: &Path) -> PsSnapshot {
+    let mut snapshot = local_snapshot(root);
+    let names = [
+        "distributed-evaluation-worker-a",
+        "distributed-evaluation-worker-b",
+    ];
+    for (service, name) in snapshot.services.iter_mut().zip(names) {
+        service.service_name = name.to_string();
+        service.path = snapshot.log_dir.join(format!("{name}.log"));
+        service.log_path = Some(service.path.clone());
+    }
+    snapshot
+}
+
+#[test]
+fn mutating_shortcuts_cannot_be_armed_below_the_usable_size() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmpdir.path());
+    let record = snapshot.record.clone();
+    for key in [WatchKey::Restart, WatchKey::GracefulCancel] {
+        let run = run_with_steps(
+            snapshot.clone(),
+            (18, 6),
+            test_prefs(),
+            vec![
+                Step::Key(normal(key)),
+                Step::Key(WatchInput::Confirm(ConfirmKey::Yes)),
+            ],
+        );
+        assert_eq!(run.result.state.input_mode, InputMode::Normal);
+        let notice = run.result.state.notice.clone().unwrap_or_default();
+        assert!(notice.contains("enlarge the terminal first"), "{notice}");
+        let frame = run.last_frame_text();
+        assert!(!frame.contains("y restart"), "{frame}");
+    }
+    assert!(control_requests(&record).is_empty());
+}
+
+#[test]
+fn shrinking_the_terminal_dismisses_an_open_confirmation_without_sending() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmpdir.path());
+    let record = snapshot.record.clone();
+    for (key, what) in [
+        (WatchKey::Restart, "Restart"),
+        (WatchKey::GracefulCancel, "Stop"),
+    ] {
+        // The resize lands right before `y`, with no frame drawn between.
+        let run = run_with_steps(
+            snapshot.clone(),
+            (80, 24),
+            test_prefs(),
+            vec![
+                Step::Key(normal(key)),
+                Step::Resize(18, 6),
+                Step::Key(WatchInput::Confirm(ConfirmKey::Yes)),
+                Step::Resize(80, 24),
+                Step::Key(WatchInput::Confirm(ConfirmKey::Yes)),
+            ],
+        );
+        assert_eq!(
+            run.result.state.notice.as_deref(),
+            Some(format!("{what} dismissed (terminal too small). No request sent.").as_str())
+        );
+        assert_eq!(run.result.state.input_mode, InputMode::Normal);
+    }
+    assert!(control_requests(&record).is_empty());
+}
+
+#[test]
+fn confirmation_shows_the_whole_target_or_is_dismissed() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let mut snapshot = long_named_snapshot(tmpdir.path());
+    snapshot.record.job_id = "123456789012".into();
+    let service = snapshot.services[0].service_name.clone();
+    let record = snapshot.record.clone();
+    for size in [(20, 7), (40, 12), (80, 24), (120, 36)] {
+        let run = run_with_steps(
+            snapshot.clone(),
+            size,
+            test_prefs(),
+            vec![Step::Key(normal(WatchKey::Restart)), Step::Idle],
+        );
+        let frame = run.last_frame();
+        assert_frame_fits(run.frames.last().expect("frame"), size.0, size.1);
+        if run.result.state.input_mode == InputMode::Confirm(ConfirmAction::RestartService) {
+            // Shown: the service and the job are on screen in full, whether
+            // on one row or wrapped over several.
+            let joined = frame
+                .iter()
+                .map(|line| line.trim_matches(|c: char| c == '|' || c.is_whitespace()))
+                .collect::<String>();
+            assert!(joined.contains(&service), "{size:?}: {frame:#?}");
+            assert!(joined.contains("123456789012"), "{size:?}: {frame:#?}");
+            assert!(frame.iter().any(|line| line.contains("y restart")));
+        } else {
+            let notice = run.result.state.notice.clone().unwrap_or_default();
+            assert!(notice.contains("No request sent"), "{size:?}: {notice}");
+        }
+    }
+    assert!(control_requests(&record).is_empty());
+}
+
+#[test]
+fn confirmation_rechecks_the_job_before_sending() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmpdir.path());
+    let record = snapshot.record.clone();
+    let mut session = session_for(&record, snapshot);
+    session.handle_key(WatchKey::Restart);
+    assert_eq!(
+        session.input_mode,
+        InputMode::Confirm(ConfirmAction::RestartService)
+    );
+    session.after_render(None, true, None);
+    // The job finished after the prompt opened.
+    let state_path = state_path_for_record(&record);
+    fs::create_dir_all(state_path.parent().expect("state dir")).expect("state dir");
+    fs::write(&state_path, r#"{"job_finished_at": 1000, "services": []}"#).expect("state");
+    session.handle_confirm_key(ConfirmAction::RestartService, ConfirmKey::Yes);
+    assert_eq!(
+        session.notice.as_deref(),
+        Some("restart: job already terminal; no request sent")
+    );
+    assert!(control_requests(&record).is_empty());
+}
+
+#[test]
+fn confirm_footer_names_only_the_prompt_keys() {
+    let mut model = sample_watch_model();
+    model.input_mode = InputMode::Confirm(ConfirmAction::GracefulCancel);
+    let g = Glyphs::for_style(&model.style);
+    let status = footer_status(&WatchFrameModel::from(&model), &g, 120).expect("status");
+    let status = strip_ansi(&status);
+    assert!(status.contains("graceful stop: sent only on y"), "{status}");
+    assert!(!status.contains("q quit"), "{status}");
+    // The key row names the prompt's keys, never `q quit`.
+    let frame = render_watch_frame(&model, 120, 30);
+    let keys = frame.lines().last().unwrap_or_default();
+    assert!(
+        keys.contains("n/Esc cancel") && !keys.contains("q quit"),
+        "{keys}"
+    );
+}
+
+#[test]
+fn declining_a_prompt_or_closing_copy_never_says_cancelled() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmpdir.path());
+    let record = snapshot.record.clone();
+    let run = WatchHarness::new(snapshot.clone()).run([
+        normal(WatchKey::GracefulCancel),
+        WatchInput::Confirm(ConfirmKey::Cancel),
+    ]);
+    assert_eq!(
+        run.result.state.notice.as_deref(),
+        Some("Stop dismissed. No request sent.")
+    );
+    let run = WatchHarness::new(snapshot.clone()).run([
+        normal(WatchKey::Restart),
+        WatchInput::Confirm(ConfirmKey::Cancel),
+    ]);
+    assert_eq!(
+        run.result.state.notice.as_deref(),
+        Some("Restart dismissed. No request sent.")
+    );
+    // Copy closes quietly, and a dismissal notice does not outlive the next
+    // operation.
+    let run = WatchHarness::new(snapshot).run([
+        normal(WatchKey::Restart),
+        WatchInput::Confirm(ConfirmKey::Cancel),
+        normal(WatchKey::Yank),
+        WatchInput::Copy(CopyKey::Cancel),
+    ]);
+    assert_eq!(run.result.state.notice, None);
+    assert!(control_requests(&record).is_empty());
+}
+
+#[test]
+fn dev_quit_at_the_smallest_size_says_it_stops_the_job() {
+    let mut prefs = test_prefs();
+    prefs.quit_action = QuitAction::StopJob;
+    let run = run_with_steps(sample_snapshot(), (18, 6), prefs.clone(), vec![Step::Idle]);
+    let frame = run.last_frame_text();
+    assert!(frame.contains("q stops job"), "{frame}");
+    let run = run_with_steps(sample_snapshot(), (18, 6), test_prefs(), vec![Step::Idle]);
+    assert!(run.last_frame_text().contains("q detach"));
+
+    // Narrower than the warning, `q` waits for a resize; Ctrl-C still leaves.
+    let snapshot = sample_snapshot();
+    let record = snapshot.record.clone();
+    let mut prefs = test_prefs();
+    prefs.quit_action = QuitAction::StopJob;
+    let mut session = WatchSession::new(
+        &record,
+        WatchLoopConfig {
+            initial: WatchObservation::live(snapshot),
+            initial_service: None,
+            lines: 200,
+            hold_on_exit: HoldOnExit::Always,
+            prefs,
+            style: plain_style(),
+            service_graph: None,
+            jobs: Vec::new(),
+            jobs_total: 0,
+        },
+    )
+    .expect("session");
+    session.note_terminal_size(10, 6);
+    assert!(matches!(
+        session.handle_key(WatchKey::Quit),
+        InputEffect::None
+    ));
+    assert!(matches!(
+        session.handle_key(WatchKey::Interrupt),
+        InputEffect::Exit(_)
+    ));
+    session.note_terminal_size(18, 6);
+    assert!(matches!(
+        session.handle_key(WatchKey::Quit),
+        InputEffect::Exit(_)
+    ));
+}
+
+/// Raw ticks alternating idle and saturated GPU readings, one per 5 s.
+fn alternating_ticks(count: usize) -> Vec<TelemetryTickSample> {
+    (0..count)
+        .map(|index| TelemetryTickSample {
+            at: Some(1_000 + 5 * index as u64),
+            gpu_util_pct: Some(if index % 2 == 0 { 0.0 } else { 100.0 }),
+            nodes_reporting: if index % 3 == 0 { 1 } else { 2 },
+            nodes_expected: 2,
+            ..TelemetryTickSample::default()
+        })
+        .collect()
+}
+
+#[test]
+fn live_whole_run_statistics_do_not_change_when_the_chart_compacts() {
+    for count in [239, 240, 241, 242, 479, 480, 481, 482] {
+        let ticks = alternating_ticks(count);
+        let mut history = Vec::new();
+        let mut stats = LiveRunStats::default();
+        for tick in &ticks {
+            stats.push(tick);
+            push_telemetry_sample(&mut history, tick.clone());
+        }
+        stats.refresh();
+        let raw = ticks
+            .iter()
+            .filter_map(|tick| tick.gpu_util_pct)
+            .collect::<Vec<_>>();
+        let (mean, p95, peak) = stats.summary(LiveSeries::GpuUtil);
+        let raw_mean = raw.iter().sum::<f64>() / raw.len() as f64;
+        assert!((mean.expect("mean") - raw_mean).abs() < 1e-9, "{count}");
+        assert_eq!(p95, percentile_linear(&raw, 95.0), "{count}");
+        assert_eq!(peak, Some(100.0));
+        assert!(!stats.approximate());
+
+        // Uptime counts the missing node's share per tick, merged or not.
+        let raw_uptime = live_uptime_for(&ticks, 5, None, None, 0).expect("raw uptime");
+        let interval = telemetry_history_interval(&history, Some(5));
+        let merged = live_uptime_for(&history, interval, None, None, 0).expect("merged uptime");
+        assert!(
+            (raw_uptime.percent - merged.percent).abs() < 0.5,
+            "{count}: raw {} merged {}",
+            raw_uptime.percent,
+            merged.percent
+        );
+    }
+}
+
+#[test]
+fn log_follow_survives_replacement_and_truncation() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let path = tmpdir.path().join("svc.log");
+    let replace = |contents: &str| {
+        let staged = tmpdir.path().join("svc.log.new");
+        fs::write(&staged, contents).expect("staged");
+        fs::rename(&staged, &path).expect("rename over");
+    };
+    fs::write(&path, "a1\na2\n").expect("write");
+    let mut tail = LogTail::new(path.clone());
+    assert_eq!(tail.poll().expect("poll").lines, vec!["a1", "a2"]);
+
+    // Same size, different file: the new lines are read, not skipped.
+    replace("b1\nb2\n");
+    let read = tail.poll().expect("poll");
+    assert_eq!(read.restarted, Some(LogRestart::Replaced));
+    assert_eq!(read.lines, vec!["b1", "b2"]);
+
+    // Larger replacement with an unterminated tail.
+    replace("c1\nc2\nc3\npart");
+    let read = tail.poll().expect("poll");
+    assert_eq!(read.restarted, Some(LogRestart::Replaced));
+    assert_eq!(read.lines, vec!["c1", "c2", "c3"]);
+    assert_eq!(read.partial.as_deref(), Some("part"));
+
+    // Shorter replacement drops the old partial line.
+    replace("d1\n");
+    let read = tail.poll().expect("poll");
+    assert_eq!(read.restarted, Some(LogRestart::Replaced));
+    assert_eq!(read.lines, vec!["d1"]);
+    assert_eq!(read.partial, None);
+
+    // Truncated in place.
+    fs::write(&path, "").expect("truncate");
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, b"e1\n"))
+        .expect("append");
+    let read = tail.poll().expect("poll");
+    assert!(read.restarted.is_some());
+    assert_eq!(read.lines, vec!["e1"]);
+
+    // Missing, then back.
+    fs::remove_file(&path).expect("remove");
+    let read = tail.poll().expect("poll missing");
+    assert!(read.lines.is_empty());
+    fs::write(&path, "f1\n").expect("rewrite");
+    let read = tail.poll().expect("poll");
+    assert_eq!(read.restarted, Some(LogRestart::Replaced));
+    assert_eq!(read.lines, vec!["f1"]);
+
+    // Plain appends do not restart.
+    append_log(&path, "f2\n");
+    let read = tail.poll().expect("poll");
+    assert_eq!(read.restarted, None);
+    assert_eq!(read.lines, vec!["f2"]);
+}
+
+#[test]
+fn service_log_marks_where_a_replaced_file_starts() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmpdir.path());
+    let path = write_log(&snapshot, "api", "old1\nold2\n");
+    let record = snapshot.record.clone();
+    let mut session = session_for(&record, snapshot);
+    let staged = path.with_extension("new");
+    fs::write(&staged, "new1\nnew2\n").expect("staged");
+    fs::rename(&staged, &path).expect("rename");
+    session.tail_logs();
+    let badge = test_badge();
+    let model = session.frame_model(1_000, None, &badge);
+    let lines = model
+        .log_lines
+        .iter()
+        .map(|line| strip_ansi(line))
+        .collect::<Vec<_>>();
+    let marker = lines
+        .iter()
+        .position(|line| line.contains("log file replaced"))
+        .expect("marker");
+    assert_eq!(lines[marker + 1..], ["new1", "new2"]);
+}
+
+#[test]
+fn an_unreadable_state_read_keeps_the_last_snapshot_and_blocks_actions() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmpdir.path());
+    let record = snapshot.record.clone();
+    let mut session = session_for(&record, snapshot.clone());
+    let before = session.snapshot.services.clone();
+    let now = Instant::now();
+    session.apply_worker(
+        DrainedWorker {
+            snapshot: Some(Err("state.json could not be read: EOF".into())),
+            telemetry: None,
+            probes: Vec::new(),
+        },
+        now,
+    );
+    assert_eq!(session.snapshot.services.len(), before.len());
+    assert_eq!(
+        session.snapshot.services[0].status, before[0].status,
+        "the last good rows stay"
+    );
+    session.note_terminal_size(120, 36);
+    session.handle_key(WatchKey::Restart);
+    assert_eq!(session.input_mode, InputMode::Normal);
+    assert_eq!(
+        session.notice.as_deref(),
+        Some("restart unavailable: job state cannot be read right now")
+    );
+    let badge = test_badge();
+    let model = session.frame_model(1_000, None, &badge);
+    assert!(model.state_age_seconds.is_some());
+    let frame = canonical_frame_lines(&render_watch_frame_model(&model, 120, 36).text).join("\n");
+    assert!(frame.contains("state.json could not be read"), "{frame}");
+    assert!(frame.contains("showing state from"), "{frame}");
+    assert_eq!(
+        frame.matches("state.json could not be read").count(),
+        1,
+        "the reason is stated once: {frame}"
+    );
+
+    // Recovery clears the error and the age.
+    session.apply_worker(
+        DrainedWorker {
+            snapshot: Some(Ok(Box::new(snapshot))),
+            telemetry: None,
+            probes: Vec::new(),
+        },
+        now,
+    );
+    let badge = test_badge();
+    let model = session.frame_model(1_000, None, &badge);
+    assert_eq!(model.state_age_seconds, None);
+    assert!(control_requests(&record).is_empty());
+}
+
+#[test]
+fn a_corrupt_state_file_is_reported_without_a_terminal_warning() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmpdir.path());
+    let record = snapshot.record.clone();
+    let state_path = state_path_for_record(&record);
+    fs::create_dir_all(state_path.parent().expect("state dir")).expect("state dir");
+    fs::write(&state_path, "{\"services\": [").expect("partial write");
+    let muted =
+        crate::job::observations::ServiceRuntimeStateFile::mute_read_warnings_on_this_thread();
+    let observation = crate::job::observations::JobObservation::for_polling(&record, 1_000);
+    assert!(observation.runtime_state().is_none());
+    let failure = muted.take_read_failure().expect("the read failure is kept");
+    assert!(!failure.is_empty());
+    // Taken once; a later good read reports nothing.
+    assert_eq!(muted.take_read_failure(), None);
+    fs::write(&state_path, r#"{"services": []}"#).expect("complete write");
+    let _ = crate::job::observations::JobObservation::for_polling(&record, 1_000);
+    assert_eq!(muted.take_read_failure(), None);
+}
+
+#[test]
+fn live_badge_states_collector_age_apart_from_scheduler_age() {
+    let mut model = sample_watch_model();
+    model.telemetry = Some(WatchTelemetry {
+        sampled_at: Some(model.now - 30),
+        sample_age_seconds: Some(30),
+        interval_seconds: Some(5),
+        ..WatchTelemetry::default()
+    });
+    let badge = strip_ansi(&data_state_badge(
+        &WatchFrameModel::from(&model),
+        &Glyphs::for_style(&model.style),
+    ))
+    .into_owned();
+    assert!(badge.contains("metrics 30s old"), "{badge}");
+    assert!(!badge.contains("updated"), "{badge}");
+}
+
+#[test]
+fn selection_survives_an_empty_filter_and_overlay_movement() {
+    let mut snapshot = sample_snapshot();
+    snapshot
+        .services
+        .push(service_fixture("inference", "running"));
+    let selected = snapshot.services[1].service_name.clone();
+    let run = WatchHarness::new(snapshot.clone()).run(
+        [
+            vec![normal(WatchKey::Down), normal(WatchKey::Search)],
+            typed("zzz"),
+            vec![search(SearchKey::Submit), normal(WatchKey::Escape)],
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        run.result.state.selected_service.as_deref(),
+        Some(selected.as_str())
+    );
+
+    for overlay in [
+        WatchKey::Help,
+        WatchKey::ToggleEvidence,
+        WatchKey::ToggleFiles,
+    ] {
+        let run = WatchHarness::new(snapshot.clone()).run([
+            normal(WatchKey::Down),
+            normal(overlay),
+            normal(WatchKey::Down),
+            normal(WatchKey::Down),
+            normal(WatchKey::Last),
+            normal(WatchKey::SelectNumber(1)),
+            normal(WatchKey::Escape),
+        ]);
+        assert_eq!(
+            run.result.state.selected_service.as_deref(),
+            Some(selected.as_str()),
+            "{overlay:?}"
+        );
+    }
+}
+
+#[test]
+fn an_explicit_service_stays_selected_when_the_job_fails() {
+    let mut snapshot = sample_snapshot();
+    snapshot.scheduler.state = "FAILED".into();
+    snapshot.scheduler.terminal = true;
+    snapshot.scheduler.failed = true;
+    snapshot.services[1].status = Some("failed".into());
+    snapshot.services[1].last_exit_code = Some(1);
+    let healthy = snapshot.services[0].service_name.clone();
+    let mut harness = WatchHarness::new(snapshot);
+    harness.initial_service = Some(healthy.clone());
+    let run = harness.run([normal(WatchKey::Refresh)]);
+    assert_eq!(
+        run.result.state.selected_service.as_deref(),
+        Some(healthy.as_str())
+    );
+}
+
+#[test]
+fn help_scrolls_to_its_last_binding_at_80x24() {
+    let mut model = sample_watch_model();
+    model.show_help = true;
+    let entries = help_entries(&WatchFrameModel::from(&model));
+    let last_key = entries.last().expect("entries").0;
+    for height in [12, 24] {
+        let mut reached = false;
+        for scroll in 0..entries.len() * 2 {
+            model.overlay_scroll = scroll;
+            let frame = render_watch_frame_model(&WatchFrameModel::from(&model), 80, height);
+            let text = canonical_frame_lines(&frame.text).join("\n");
+            assert!(!text.contains("resize taller"), "{text}");
+            if text.contains(last_key) && text.contains("drag") {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "the last help entry is reachable at 80x{height}");
+    }
+}
+
+#[test]
+fn job_picker_says_how_many_recent_jobs_it_lists() {
+    let mut model = sample_watch_model();
+    let job = |id: &str| ListedJob {
+        record: {
+            let mut record = model.snapshot.record.clone();
+            record.job_id = id.into();
+            record
+        },
+        name: "train".into(),
+        state: ListedJobState::Running,
+        state_at_unix: None,
+    };
+    model.jobs = (0..12)
+        .map(|index| job(&format!("9000{index:02}")))
+        .collect();
+    model.jobs_total = 23;
+    model.input_mode = InputMode::JobPicker;
+    let frame = render_watch_frame(&model, 100, 30);
+    assert!(frame.contains("Recent jobs · 12 of 23"), "{frame}");
+    assert!(
+        frame.contains("all tracked jobs: hpc-compose jobs list"),
+        "{frame}"
+    );
+}
+
+#[test]
+fn merged_log_labels_keep_long_sibling_names_apart() {
+    let g = Glyphs::for_style(&plain_style());
+    let names = [
+        "distributed-evaluation-worker-a",
+        "distributed-evaluation-worker-b",
+        "api",
+    ];
+    let labels = distinct_service_labels(&names, 16, &g);
+    assert_eq!(labels.len(), 3);
+    assert_ne!(labels[0], labels[1]);
+    assert!(
+        labels[0].ends_with('a') && labels[1].ends_with('b'),
+        "{labels:?}"
+    );
+    assert_eq!(labels[2], "api");
+    assert!(labels.iter().all(|label| visible_width(label) <= 16));
+}
+
+#[test]
+fn archive_help_and_copy_list_only_working_keys() {
+    let mut model = sample_watch_model();
+    model.archive_mode = true;
+    model.readonly = true;
+    let entries = help_entries(&WatchFrameModel::from(&model));
+    assert!(
+        entries
+            .iter()
+            .all(|(key, _)| !key.split_whitespace().any(|key| key == "X")),
+        "{entries:?}"
+    );
+    model.input_mode = InputMode::CopyMenu;
+    let frame = render_watch_frame(&model, 120, 30);
+    assert!(!frame.contains("live only"), "{frame}");
+    assert!(!frame.contains(" pull "), "{frame}");
+}
+
+#[test]
+fn replay_log_pane_never_promises_more_output() {
+    let mut model = sample_watch_model();
+    model.archive_mode = true;
+    model.readonly = true;
+    model.snapshot.services[0].present = false;
+    let frame = render_watch_frame(&model, 120, 30);
+    assert!(frame.contains("END OF RECORDED LOG"), "{frame}");
+    assert!(!frame.contains("FOLLOW"), "{frame}");
+    assert!(!frame.contains("waiting for"), "{frame}");
+}
+
+#[test]
+fn exit_text_names_the_job_each_line_is_about() {
+    let result = WatchLoopResult {
+        outcome: WatchOutcome::Interrupted(sample_snapshot().scheduler),
+        command_hint: Some("hpc-compose stats --job-id 82003".into()),
+        hint_job: Some("82003".into()),
+        exit_tail: None,
+        targets: Some(ExitTargets {
+            last_viewed: "82003".into(),
+            invoked: "82001".into(),
+        }),
+        state: WatchHarness::new(sample_snapshot()).run([]).result.state,
+    };
+    let lines = exit_target_lines(&result);
+    assert_eq!(
+        lines[0],
+        "next command (job 82003): hpc-compose stats --job-id 82003"
+    );
+    assert!(
+        lines[1].starts_with("Originally invoked: job 82001"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_failed_job_does_not_show_unstarted_services_as_run() {
+    let mut model = sample_watch_model();
+    model.snapshot.scheduler.state = "FAILED".into();
+    model.snapshot.scheduler.terminal = true;
+    model.snapshot.scheduler.failed = true;
+    for service in &mut model.snapshot.services {
+        service.status = Some("unknown".into());
+        service.started_at = None;
+        service.ready_at = None;
+        service.finished_at = None;
+        service.launcher_pid = None;
+        service.last_exit_code = None;
+        service.healthy = None;
+        service.completed_successfully = None;
+    }
+    let frame = render_watch_frame(&model, 120, 36);
+    assert!(frame.contains("NOTRUN"), "{frame}");
+    assert!(frame.contains("2 not started"), "{frame}");
+
+    // A dependent left unstarted by a service that ran and failed is NOTRUN;
+    // the phase strip stops at the phase the job failed in.
+    model.snapshot.services[0].status = Some("failed".into());
+    model.snapshot.services[0].started_at = Some(900);
+    model.snapshot.services[0].last_exit_code = Some(137);
+    model.snapshot.services[1].status = Some("failed".into());
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 36));
+    assert!(row_in(&lines, "api").contains("FAIL"), "{lines:#?}");
+    assert!(row_in(&lines, "worker").contains("NOTRUN"), "{lines:#?}");
+    let phase = &lines[anchor_line(&lines, "PHASE ")];
+    assert!(phase.contains("\u{2717}"), "{phase}");
+    assert!(!phase.contains("\u{2713} teardown"), "{phase}");
+
+    // A service whose own launch failed, with nothing else failing, keeps
+    // its failure.
+    model.snapshot.services[0].status = Some("unknown".into());
+    model.snapshot.services[0].started_at = None;
+    model.snapshot.services[0].last_exit_code = None;
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 36));
+    assert!(row_in(&lines, "worker").contains("FAIL"), "{lines:#?}");
+}
+
+/// The services-table row of `name` in a rendered frame.
+fn row_in(lines: &[String], name: &str) -> String {
+    lines
+        .iter()
+        .filter(|line| line.starts_with("| "))
+        .map(|line| panel_cells(line)[0].clone())
+        .find(|cell| {
+            cell.chars()
+                .nth(1)
+                .is_some_and(|ch| ch.is_ascii_digit() || ch == '▸')
+                && cell.contains(&format!(" {name} "))
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_focused_pane_is_bracketed_with_and_without_colour() {
+    for colour in [false, true] {
+        let style = StyleContext::for_test(colour, true);
+        let title = strip_ansi(&super::services::pane_title(&style, "Logs", true)).into_owned();
+        assert_eq!(title, "[Logs]");
+    }
+}
+
+/// First line number of the log pane's "lines A–B of N" title.
+fn first_log_line_shown(frame: &str) -> Option<usize> {
+    let rest = &frame[frame.find("lines ")? + "lines ".len()..];
+    rest.split('\u{2013}').next()?.parse().ok()
+}
+
+#[test]
+fn inspecting_a_service_keeps_the_paused_log_position_and_copy_target() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let keys = [
+        normal(WatchKey::Home),
+        normal(WatchKey::ShowDetail),
+        normal(WatchKey::Escape),
+    ];
+    for (width, height) in [(80, 24), (120, 36)] {
+        let mut harness = paging_harness(tmpdir.path());
+        harness.size = (width, height);
+        let run = harness.run(keys);
+        let frame = run.last_frame_text();
+        assert!(frame.contains("PAUSED"), "{width}x{height}:\n{frame}");
+        assert_eq!(
+            first_log_line_shown(&frame),
+            Some(1),
+            "{width}x{height}: details must not move the paused view:\n{frame}"
+        );
+        assert!(frame.contains("line 000"), "{frame}");
+
+        // The copy menu offers a line that is on screen, never the tail.
+        let mut harness = paging_harness(tmpdir.path());
+        harness.size = (width, height);
+        let mut keys = keys.to_vec();
+        keys.push(normal(WatchKey::Yank));
+        let run = harness.run(keys);
+        let frame = run.last_frame_text();
+        let row = frame
+            .lines()
+            .find(|line| line.contains("last line on screen"))
+            .unwrap_or_else(|| panic!("copy row names its line:\n{frame}"));
+        let copied: usize = row[row.find("line 0").expect("preview") + 5..][..3]
+            .parse()
+            .expect("line number");
+        assert!(
+            copied < 30,
+            "{width}x{height}: copies line {copied}:\n{frame}"
+        );
+        assert!(!frame.contains("line 099"), "{frame}");
+    }
+}
+
+#[test]
+fn a_paused_log_keeps_its_top_line_through_resize_and_rewrap() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = completed(local_snapshot(tmpdir.path()));
+    let long: String = (0..100)
+        .map(|index| format!("line {index:03} {}\n", "x".repeat(90)))
+        .collect();
+    write_log(&snapshot, "api", &long);
+    let steps = vec![
+        Step::Key(normal(WatchKey::PageUp)),
+        Step::Key(normal(WatchKey::PageUp)),
+        Step::Idle,
+        Step::Resize(80, 24),
+        Step::Idle,
+        Step::Key(normal(WatchKey::ToggleWrap)),
+        Step::Resize(120, 36),
+        Step::Idle,
+        Step::Resize(40, 12),
+        Step::Idle,
+        Step::Key(normal(WatchKey::ToggleWrap)),
+        Step::Resize(120, 30),
+        Step::Idle,
+    ];
+    let run = run_with_steps(snapshot, (120, 30), test_prefs(), steps);
+    // The record on the first log row (the title's range is cut at 40
+    // columns, so read the row itself).
+    let tops: Vec<Option<usize>> = run
+        .frames
+        .iter()
+        .map(|frame| {
+            let lines = canonical_frame_lines(frame);
+            let title = lines.iter().position(|line| line.contains("Logs \u{b7}"))?;
+            let row = &lines[title + 1];
+            row[row.find("line ")? + 5..][..3].parse().ok()
+        })
+        .collect();
+    // Frames: initial, two pages up, then the paused view at each size.
+    let anchored = tops[2].expect("paused view shows its lines");
+    assert!(anchored > 1 && anchored < 80, "{tops:?}");
+    for (index, top) in tops.iter().enumerate().skip(3) {
+        assert_eq!(*top, Some(anchored), "frame {index}: {tops:?}");
+    }
+    assert!(!run.result.state.follow_logs);
+    assert!(run.result.state.log_wrap == test_prefs().wrap);
+}
+
+#[test]
+fn job_picker_says_how_old_other_jobs_states_are() {
+    let mut model = sample_watch_model();
+    let current = model.snapshot.record.clone();
+    let mut sibling = listed(&current, "90001", "train", ListedJobState::Running);
+    sibling.state_at_unix = Some(model.now - 180);
+    let mut unread = listed(&current, "90002", "eval", ListedJobState::Unknown);
+    unread.state_at_unix = Some(model.now - 60);
+    let mut watched = listed(&current, &current.job_id, "demo", ListedJobState::Running);
+    watched.state_at_unix = Some(model.now - 600);
+    model.jobs = vec![watched, sibling, unread];
+    model.input_mode = InputMode::JobPicker;
+    let frame = render_watch_frame(&model, 100, 30);
+    let row = |id: &str| {
+        frame
+            .lines()
+            .find(|line| line.contains(id) && !line.starts_with("JOBS"))
+            .unwrap_or_else(|| panic!("row {id}:\n{frame}"))
+            .to_string()
+    };
+    assert!(row("90001").contains("running   as of 3m ago"), "{frame}");
+    assert!(!row("90002").contains("as of"), "{frame}");
+    let watched_row = row(&format!("{} demo  running", current.job_id));
+    assert!(watched_row.contains("watching"), "{frame}");
+    assert!(!watched_row.contains("as of"), "{frame}");
+}
+
+#[test]
+fn merged_logs_say_they_are_not_time_sorted() {
+    let mut model = sample_watch_model();
+    model.log_view_mode = LogViewMode::All;
+    model.log_lines = vec!["[api]    a1".into(), "[worker] w1".into()];
+    for (width, height) in [(80, 24), (120, 36)] {
+        let frame = render_watch_frame(&model, width, height);
+        assert!(
+            frame.contains("arrival order, not time-sorted"),
+            "{width}x{height}:\n{frame}"
+        );
+    }
+    // A narrow pane keeps the short form.
+    model.log_lines = (0..30).map(|index| format!("[api] step {index}")).collect();
+    let frame = render_watch_frame(&model, 64, 20);
+    assert!(frame.contains("not time-sorted"), "{frame}");
+    model.log_view_mode = LogViewMode::Selected;
+    assert!(!render_watch_frame(&model, 120, 36).contains("not time-sorted"));
+}
+
+#[test]
+fn help_spells_out_the_abbreviated_table_columns() {
+    for archive in [false, true] {
+        let mut model = sample_watch_model();
+        model.archive_mode = archive;
+        let entries = help_entries(&WatchFrameModel::from(&model));
+        let (_, meaning) = entries
+            .iter()
+            .find(|(key, _)| *key == "RST EXT")
+            .expect("help names the RST and EXT columns");
+        assert!(meaning.contains("restarts") && meaning.contains("exit code"));
+        model.show_help = true;
+        let frame = render_watch_frame(&model, 120, 36);
+        assert!(frame.contains("last exit code"), "{frame}");
+    }
+}
+
+/// The telemetry model with three services, two of them long siblings.
+fn long_named_telemetry_model() -> WatchModel {
+    let mut model = telemetry_model();
+    let template = model.snapshot.services[1].clone();
+    model.snapshot.services.push(template);
+    let names = [
+        "distributed-evaluation-worker-a",
+        "distributed-evaluation-reporter",
+        "inference-gateway",
+    ];
+    for (service, name) in model.snapshot.services.iter_mut().zip(names) {
+        service.service_name = name.to_string();
+    }
+    model.log_lines = (0..60).map(|index| format!("step {index:03}")).collect();
+    model
+}
+
+#[test]
+fn compact_layout_condenses_telemetry_to_one_row_and_keeps_the_log() {
+    let mut model = long_named_telemetry_model();
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 80, 24));
+    let digest = lines
+        .iter()
+        .find(|line| line.starts_with("TELEMETRY"))
+        .unwrap_or_else(|| panic!("a telemetry row at 80x24:\n{}", lines.join("\n")));
+    assert!(digest.contains("GPU p95 90%"), "{digest}");
+    assert!(digest.contains("telemetry uptime"), "{digest}");
+    assert!(digest.ends_with("P graphs"), "{digest}");
+    assert!(!lines.iter().any(|line| line.contains("Telemetry ·")));
+    let log_rows = lines
+        .iter()
+        .skip_while(|line| !line.contains("Logs ·"))
+        .skip(1)
+        .take_while(|line| line.starts_with('|'))
+        .count();
+    assert!(log_rows >= 9, "{log_rows} log rows:\n{}", lines.join("\n"));
+
+    // `P` forces the panel instead; with it off, neither shows.
+    model.band_mode = BandMode::On;
+    let text = render_watch_frame(&model, 80, 24);
+    assert!(
+        text.contains("Telemetry ·") && !text.contains("TELEMETRY "),
+        "{text}"
+    );
+    model.band_mode = BandMode::Off;
+    let text = render_watch_frame(&model, 80, 24);
+    assert!(
+        !text.contains("Telemetry ·") && !text.contains("TELEMETRY "),
+        "{text}"
+    );
+    // Where the panel fits, it replaces the row.
+    model.band_mode = BandMode::Auto;
+    let text = render_watch_frame(&model, 120, 36);
+    assert!(
+        text.contains("Telemetry ·") && !text.contains("TELEMETRY "),
+        "{text}"
+    );
+}
+
+#[test]
+fn long_service_names_shrink_before_node_and_up_columns_drop() {
+    let model = long_named_telemetry_model();
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 36));
+    let header = lines
+        .iter()
+        .find(|line| line.contains("STATE  SERVICE"))
+        .expect("table header");
+    assert!(
+        header.contains(" NODE ") && header.contains(" UP "),
+        "{header}"
+    );
+    let shown = ["worker-a", "reporter", "gateway"]
+        .iter()
+        .map(|end| {
+            lines
+                .iter()
+                .find(|line| line.starts_with("| ") && line.contains(end))
+                .unwrap_or_else(|| panic!("row ending {end}:\n{}", lines.join("\n")))
+                .clone()
+        })
+        .collect::<Vec<_>>();
+    assert!(shown[0].contains("node001"), "{shown:?}");
+}
+
+#[test]
+fn manual_scroll_after_error_jump_stays_put_across_redraws() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = completed(local_snapshot(tmpdir.path()));
+    let mut contents = String::new();
+    for index in 0..100 {
+        if index == 10 || index == 95 {
+            contents.push_str(&format!("ERROR: failure at line {index:03}\n"));
+        } else {
+            contents.push_str(&format!("line {index:03}\n"));
+        }
+    }
+    write_log(&snapshot, "api", &contents);
+    let record = snapshot.record.clone();
+    let mut session = session_for(&record, snapshot);
+    let badge = test_badge();
+
+    // Draw initial frame so log viewport geometry is populated.
+    let f1 = render_watch_frame_model(&session.frame_model(1_000, None, &badge), 120, 30);
+    session.after_render(f1.log_view, f1.confirm_shown, f1.overlay_scroll);
+
+    // Jump to the latest error (line 95), draw, then PageUp away from it.
+    session.handle_input(normal(WatchKey::ErrorOlder));
+    assert_eq!(
+        session.frame_model(1_000, None, &badge).log_cursor,
+        Some(95)
+    );
+    let f2 = render_watch_frame_model(&session.frame_model(1_000, None, &badge), 120, 30);
+    session.after_render(f2.log_view, f2.confirm_shown, f2.overlay_scroll);
+
+    session.handle_input(normal(WatchKey::PageUp));
+    assert_eq!(session.frame_model(1_000, None, &badge).log_cursor, None);
+    let f3 = render_watch_frame_model(&session.frame_model(1_000, None, &badge), 120, 30);
+    session.after_render(f3.log_view, f3.confirm_shown, f3.overlay_scroll);
+    let scrolled_first = f3.log_view.expect("log view").first_line;
+    assert!(
+        scrolled_first < 70,
+        "expected PageUp above error: {scrolled_first}"
+    );
+
+    // A second redraw (e.g. next 1s clock tick) must not snap back to the error.
+    let f4 = render_watch_frame_model(&session.frame_model(1_001, None, &badge), 120, 30);
+    session.after_render(f4.log_view, f4.confirm_shown, f4.overlay_scroll);
+    assert_eq!(f4.log_view.expect("log view").first_line, scrolled_first);
+
+    // Jumping to the earlier error (line 10) and scrolling newer also clears the cursor
+    // and stays put on the next redraw.
+    session.handle_input(normal(WatchKey::ErrorOlder));
+    assert_eq!(
+        session.frame_model(1_001, None, &badge).log_cursor,
+        Some(10)
+    );
+    let f5 = render_watch_frame_model(&session.frame_model(1_001, None, &badge), 120, 30);
+    session.after_render(f5.log_view, f5.confirm_shown, f5.overlay_scroll);
+
+    session.handle_input(normal(WatchKey::PageDown));
+    assert_eq!(session.frame_model(1_001, None, &badge).log_cursor, None);
+    let f6 = render_watch_frame_model(&session.frame_model(1_001, None, &badge), 120, 30);
+    session.after_render(f6.log_view, f6.confirm_shown, f6.overlay_scroll);
+    let newer_first = f6.log_view.expect("log view").first_line;
+    assert!(
+        newer_first > 10,
+        "expected PageDown past line 10: {newer_first}"
+    );
+
+    let f7 = render_watch_frame_model(&session.frame_model(1_002, None, &badge), 120, 30);
+    session.after_render(f7.log_view, f7.confirm_shown, f7.overlay_scroll);
+    assert_eq!(f7.log_view.expect("log view").first_line, newer_first);
+}
+
+#[test]
+fn exit_target_lines_sanitizes_untrusted_command_hints() {
+    let base_state = WatchHarness::new(sample_snapshot()).run([]).result.state;
+    let payload =
+        "hpc-compose logs --job-id 42 --service 'evil\x1b]52;c;YQ==\x07\x1b[31m\u{202e}x'";
+    let switched = WatchLoopResult {
+        outcome: WatchOutcome::Interrupted(sample_snapshot().scheduler),
+        command_hint: Some(payload.into()),
+        hint_job: Some("42\x1b[2J".into()),
+        exit_tail: None,
+        targets: Some(ExitTargets {
+            last_viewed: "42".into(),
+            invoked: "41\x1b[0m".into(),
+        }),
+        state: base_state.clone(),
+    };
+    let switched_lines = exit_target_lines(&switched);
+    assert_eq!(switched_lines.len(), 2);
+    for line in &switched_lines {
+        assert!(!line.contains('\x1b'), "raw ESC leaked: {line:?}");
+        assert!(!line.contains('\x07'), "raw BEL leaked: {line:?}");
+        assert!(
+            !line.contains('\u{202e}'),
+            "raw bidi control leaked: {line:?}"
+        );
+    }
+    assert!(switched_lines[0].starts_with("next command (job 42): "));
+
+    let direct = WatchLoopResult {
+        outcome: WatchOutcome::Interrupted(sample_snapshot().scheduler),
+        command_hint: Some(payload.into()),
+        hint_job: None,
+        exit_tail: None,
+        targets: None,
+        state: base_state,
+    };
+    let direct_lines = exit_target_lines(&direct);
+    assert_eq!(direct_lines.len(), 1);
+    assert!(!direct_lines[0].contains('\x1b'), "{direct_lines:?}");
+    assert!(!direct_lines[0].contains('\x07'), "{direct_lines:?}");
+    assert!(!direct_lines[0].contains('\u{202e}'), "{direct_lines:?}");
+    assert!(direct_lines[0].starts_with("next command: "));
+}
+
+#[test]
+fn transient_telemetry_error_preserves_prior_telemetry_and_terminal_summary() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmpdir.path());
+    let record = snapshot.record.clone();
+    let mut session = session_for(&record, snapshot);
+    let now = Instant::now();
+    let badge = test_badge();
+
+    let good = WatchTelemetry {
+        cpu_util_pct: Some(62.0),
+        max_rss_bytes: Some(4 * 1024 * 1024 * 1024),
+        terminal_summary: Some(WatchTerminalSummary {
+            gpu_energy_wh: Some(123.0),
+            gpu_idle_seconds: Some(45),
+            ..WatchTerminalSummary::default()
+        }),
+        ..WatchTelemetry::default()
+    };
+    assert!(session.apply_worker(
+        DrainedWorker {
+            snapshot: None,
+            telemetry: Some(Some(Box::new(good.clone()))),
+            probes: Vec::new(),
+        },
+        now,
+    ));
+    // An empty telemetry refresh must not wipe prior good telemetry or its
+    // latched terminal summary.
+    assert!(!session.apply_worker(
+        DrainedWorker {
+            snapshot: None,
+            telemetry: Some(None),
+            probes: Vec::new(),
+        },
+        now,
+    ));
+    assert_eq!(
+        session.frame_model(1_000, None, &badge).telemetry,
+        Some(&good)
+    );
+
+    // In `run_watch_worker`, a failing `sstat` returns `Err(...)` from
+    // `live_stats_from_observation` and must not emit `WatchWorkerMsg::Telemetry(None)`.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let failing_sstat = tmpdir.path().join("fake-sstat-fail.sh");
+        fs::write(
+            &failing_sstat,
+            "#!/bin/sh\necho 'sstat failed' >&2\nexit 1\n",
+        )
+        .expect("write fake sstat");
+        let mut perms = fs::metadata(&failing_sstat).expect("meta").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&failing_sstat, perms).expect("chmod");
+
+        let mut slurm_record = sample_snapshot().record;
+        slurm_record.submit_dir = tmpdir.path().to_path_buf();
+        slurm_record.compose_file = tmpdir.path().join("compose.yaml");
+        slurm_record.runtime_root = Some(tmpdir.path().join("runtime"));
+        let (tx, rx) = mpsc::channel();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let signals = WorkerSignals {
+            shutdown: Arc::clone(&shutdown),
+            refresh: Arc::new(AtomicBool::new(false)),
+            paused: Arc::new(AtomicBool::new(false)),
+        };
+        let config = WorkerConfig {
+            record: slurm_record,
+            stats_options: StatsOptions {
+                scheduler: missing_scheduler_options(),
+                sstat_bin: failing_sstat.display().to_string(),
+                accounting: false,
+                summary: false,
+                by_phase: false,
+                window: None,
+            },
+            cadence: RefreshCadence::from_prefs(&WatchPrefs {
+                data_refresh: Some(Duration::from_millis(50)),
+                ..WatchPrefs::default()
+            }),
+            metrics_refresh: Duration::from_millis(10),
+            initial_scheduler: status("RUNNING", SchedulerSource::Squeue),
+            initial_queue: None,
+        };
+        let worker = std::thread::spawn(move || run_watch_worker(config, tx, signals));
+        let mut saw_telemetry = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(WatchWorkerMsg::Telemetry(_)) => saw_telemetry = true,
+                Ok(WatchWorkerMsg::Snapshot(_)) => break,
+                Ok(WatchWorkerMsg::Probe(_)) => {}
+                Err(_) => {}
+            }
+        }
+        shutdown.store(true, Ordering::SeqCst);
+        worker.join().expect("worker exits");
+        while let Ok(msg) = rx.try_recv() {
+            if matches!(msg, WatchWorkerMsg::Telemetry(_)) {
+                saw_telemetry = true;
+            }
+        }
+        assert!(
+            !saw_telemetry,
+            "failed sstat telemetry probe must not send WatchWorkerMsg::Telemetry(None)"
+        );
+    }
+}
+
+#[test]
+fn gpu_outage_while_cpu_reports_full_coverage_survives_history_compaction() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let record = write_local_watch_job_as(tmp.path(), "local-gpu-outage", "RUNNING", None);
+    let metrics = metrics_dir_for_record(&record);
+    fs::create_dir_all(&metrics).expect("metrics dir");
+    fs::write(
+        metrics.join("meta.json"),
+        r#"{"interval_seconds":5,"collectors":[]}"#,
+    )
+    .expect("meta.json");
+
+    let start = parse_rfc3339_utc_unix("2026-12-10T10:00:00Z").expect("start");
+    let total_ticks = TELEMETRY_RING_CAPACITY + 20;
+    let healthy_ticks = TELEMETRY_RING_CAPACITY + 5; // odd boundary so compaction pairs healthy + outage
+    let outage_ticks = total_ticks - healthy_ticks;
+    let mut gpu_lines = String::new();
+    let mut cpu_lines = String::new();
+    let mut cov_lines = String::new();
+    for idx in 0..total_ticks {
+        let offset = (idx as u64) * 5;
+        let ts = start + offset;
+        let ts_str = format!("2026-12-10T10:{:02}:{:02}Z", offset / 60, offset % 60);
+        for node in ["n1", "n2"] {
+            cpu_lines.push_str(&format!(
+                "{{\"sampled_at\":\"{ts_str}\",\"node\":\"{node}\",\"cpu_util_pct\":40.0}}\n"
+            ));
+        }
+        cov_lines.push_str(&format!(
+            "{{\"ts\":{ts},\"collector\":\"cpu\",\"scope\":\"allocation\",\"expected_nodes\":2,\"observed_nodes\":2}}\n"
+        ));
+        if idx < healthy_ticks {
+            for node in ["n1", "n2"] {
+                gpu_lines.push_str(&format!(
+                    "{{\"sampled_at\":\"{ts_str}\",\"node\":\"{node}\",\"index\":\"0\",\"utilization_gpu\":\"75\"}}\n"
+                ));
+            }
+            cov_lines.push_str(&format!(
+                "{{\"ts\":{ts},\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":2,\"observed_nodes\":2}}\n"
+            ));
+        }
+    }
+    fs::write(metrics.join("gpu.jsonl"), gpu_lines).expect("gpu.jsonl");
+    fs::write(metrics.join("cpu.jsonl"), cpu_lines).expect("cpu.jsonl");
+    fs::write(metrics.join("coverage.jsonl"), cov_lines).expect("coverage.jsonl");
+
+    let ticks = SamplerTail::new(record).poll(true);
+    assert_eq!(ticks.len(), total_ticks);
+    for tick in &ticks[healthy_ticks..] {
+        assert!(tick.gpu_util_pct.is_none());
+        assert!(tick.cpu_util_pct.is_some());
+        assert_eq!(tick.nodes_reporting, 0);
+        assert_eq!(tick.nodes_expected, 2);
+        assert!(tick.degraded_or_missing);
+        assert!((tick.missing_node_ticks() - 1.0).abs() < 1e-6);
+    }
+    let raw_uptime = live_uptime(&ticks, 5).expect("raw uptime");
+    assert_eq!(raw_uptime.missing_seconds, (outage_ticks as u64) * 5);
+    assert!(raw_uptime.percent < 100.0);
+
+    let mut history = Vec::new();
+    for tick in ticks {
+        push_telemetry_sample(&mut history, tick);
+    }
+    assert!(history.len() <= TELEMETRY_RING_CAPACITY);
+    let boundary_bucket = &history[healthy_ticks / 2];
+    assert!(boundary_bucket.degraded_or_missing);
+    assert_eq!(boundary_bucket.nodes_reporting, 0);
+    assert!((boundary_bucket.missing_node_ticks() - 1.0).abs() < 1e-6);
+
+    let compacted_interval = telemetry_history_interval(&history, Some(5));
+    let compacted_uptime = live_uptime(&history, compacted_interval).expect("compacted uptime");
+    assert_eq!(compacted_uptime.missing_seconds, raw_uptime.missing_seconds);
+    assert!(compacted_uptime.percent < 100.0);
+
+    // Without coverage.jsonl, CPU rows alone must not be counted as GPU coverage once GPU is primary.
+    let tmp_no_cov = tempfile::tempdir().expect("tmp_no_cov");
+    let no_cov_record =
+        write_local_watch_job_as(tmp_no_cov.path(), "local-gpu-no-cov", "RUNNING", None);
+    let no_cov_metrics = metrics_dir_for_record(&no_cov_record);
+    fs::create_dir_all(&no_cov_metrics).expect("metrics");
+    fs::write(
+        no_cov_metrics.join("gpu.jsonl"),
+        concat!(
+            "{\"sampled_at\":\"2026-12-10T10:00:00Z\",\"node\":\"n1\",\"index\":\"0\",\"utilization_gpu\":\"80\"}\n",
+            "{\"sampled_at\":\"2026-12-10T10:00:00Z\",\"node\":\"n2\",\"index\":\"0\",\"utilization_gpu\":\"80\"}\n",
+        ),
+    )
+    .expect("gpu.jsonl");
+    fs::write(
+        no_cov_metrics.join("cpu.jsonl"),
+        concat!(
+            "{\"sampled_at\":\"2026-12-10T10:00:00Z\",\"node\":\"n1\",\"cpu_util_pct\":20.0}\n",
+            "{\"sampled_at\":\"2026-12-10T10:00:00Z\",\"node\":\"n2\",\"cpu_util_pct\":20.0}\n",
+            "{\"sampled_at\":\"2026-12-10T10:00:05Z\",\"node\":\"n1\",\"cpu_util_pct\":25.0}\n",
+            "{\"sampled_at\":\"2026-12-10T10:00:05Z\",\"node\":\"n2\",\"cpu_util_pct\":25.0}\n",
+        ),
+    )
+    .expect("cpu.jsonl");
+    let no_cov_ticks = SamplerTail::new(no_cov_record).poll(true);
+    assert_eq!(no_cov_ticks.len(), 2);
+    assert_eq!(no_cov_ticks[1].nodes_reporting, 0);
+    assert_eq!(no_cov_ticks[1].nodes_expected, 2);
+    assert!(no_cov_ticks[1].degraded_or_missing);
+    assert!((no_cov_ticks[1].missing_node_ticks() - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn corrupt_state_file_surfaces_status_error_in_archive_replay_and_job_switch() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let root = fs::canonicalize(tmp.path()).expect("canonical root");
+    let good = write_local_watch_job_as(&root, "local-good", "COMPLETED", None);
+    let corrupt = write_local_watch_job_as(&root, "local-corrupt", "COMPLETED", None);
+    fs::write(state_path_for_record(&corrupt), "{\"services\": [").expect("corrupt state.json");
+
+    // Archive replay captures the state.json failure and surfaces it in WatchSession.status_error.
+    let mut archive_prefs = test_prefs();
+    archive_prefs.archive_mode = true;
+    archive_prefs.archive_root = Some(root.clone());
+    let options = missing_scheduler_options();
+    let initial = WatchObservation::load(&corrupt, &archive_prefs, &options).expect("archive load");
+    assert!(
+        initial
+            .state_error
+            .as_deref()
+            .is_some_and(|err| err.contains("state.json could not be read")),
+        "{:?}",
+        initial.state_error
+    );
+    let archive_session = WatchSession::new(
+        &corrupt,
+        WatchLoopConfig {
+            initial,
+            initial_service: None,
+            lines: 20,
+            hold_on_exit: HoldOnExit::Always,
+            prefs: archive_prefs.clone(),
+            style: plain_style(),
+            service_graph: None,
+            jobs: Vec::new(),
+            jobs_total: 0,
+        },
+    )
+    .expect("archive session");
+    assert!(
+        archive_session
+            .status_error
+            .as_deref()
+            .is_some_and(|err| err.contains("state.json could not be read")),
+        "{:?}",
+        archive_session.status_error
+    );
+    let badge = test_badge();
+    let frame =
+        render_watch_frame_model(&archive_session.frame_model(1_000, None, &badge), 120, 30);
+    assert!(
+        canonical_frame_lines(&frame.text)
+            .join("\n")
+            .contains("state.json could not be read")
+    );
+
+    // Switching from a healthy job to a job with corrupt state.json surfaces the error.
+    let good_obs = WatchObservation::load(&good, &archive_prefs, &options).expect("good load");
+    assert_eq!(good_obs.state_error, None);
+    let archive_jobs = {
+        let _muted =
+            crate::job::observations::ServiceRuntimeStateFile::mute_read_warnings_on_this_thread();
+        discover_jobs(&good, Some(&root))
+    };
+    let good_session = WatchSession::new(
+        &good,
+        WatchLoopConfig {
+            initial: good_obs,
+            initial_service: None,
+            lines: 20,
+            hold_on_exit: HoldOnExit::Always,
+            prefs: archive_prefs,
+            style: plain_style(),
+            service_graph: None,
+            jobs: archive_jobs,
+            jobs_total: 2,
+        },
+    )
+    .expect("good session");
+    let switched_cfg = switch_config(&good_session, &corrupt, &options).expect("switch config");
+    assert!(
+        switched_cfg
+            .initial
+            .state_error
+            .as_deref()
+            .is_some_and(|err| err.contains("state.json could not be read")),
+        "{:?}",
+        switched_cfg.initial.state_error
+    );
+    let switched_session = WatchSession::new(&corrupt, switched_cfg).expect("switched session");
+    assert!(
+        switched_session
+            .status_error
+            .as_deref()
+            .is_some_and(|err| err.contains("state.json could not be read"))
+    );
+}
+
+#[test]
+fn discover_job_list_does_not_double_count_oldest_current_job() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).expect("project dir");
+    let mut records = Vec::new();
+    for index in 0..15usize {
+        let mut record = write_local_watch_job_as(
+            &project,
+            &format!("local-tracked-{index:02}"),
+            "COMPLETED",
+            None,
+        );
+        record.submitted_at = 1_000 + index as u64;
+        let canonical = project
+            .join(".hpc-compose/jobs")
+            .join(format!("{}.json", record.job_id));
+        fs::write(
+            &canonical,
+            serde_json::to_vec_pretty(&record).expect("serialize record"),
+        )
+        .expect("update submission record timestamp");
+        records.push(record);
+    }
+    let oldest = &records[0];
+    let (jobs, total) = discover_job_list(oldest, None);
+    assert_eq!(jobs.len(), 12);
+    assert_eq!(
+        total, 15,
+        "existing oldest current job must not be double-counted"
+    );
+    assert_eq!(jobs[0].record.job_id, oldest.job_id);
+
+    // A current record not present among the 15 on-disk records does increment total.
+    let mut untracked = oldest.clone();
+    untracked.job_id = "local-untracked-99".into();
+    let (jobs_with_untracked, total_with_untracked) = discover_job_list(&untracked, None);
+    assert_eq!(jobs_with_untracked.len(), 12);
+    assert_eq!(total_with_untracked, 16);
+    assert_eq!(jobs_with_untracked[0].record.job_id, untracked.job_id);
+}
+
+#[test]
+fn switch_config_refreshes_listed_job_state_and_timestamp() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let job_a = write_local_watch_job_as(tmp.path(), "local-ts-a", "COMPLETED", None);
+    let job_b = write_local_watch_job_as(tmp.path(), "local-ts-b", "RUNNING", None);
+    let state_b = state_path_for_record(&job_b);
+    fs::write(
+        &state_b,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "backend": SubmissionBackend::Local,
+            "job_status": "RUNNING",
+            "updated_at_unix": 1_000,
+            "services": []
+        }))
+        .expect("initial state"),
+    )
+    .expect("write initial state");
+
+    let options = missing_scheduler_options();
+    let prefs = test_prefs();
+    let initial = WatchObservation::load(&job_a, &prefs, &options).expect("load job_a");
+    let jobs = discover_jobs(&job_a, None);
+    let session = WatchSession::new(
+        &job_a,
+        WatchLoopConfig {
+            initial,
+            initial_service: None,
+            lines: 20,
+            hold_on_exit: HoldOnExit::Always,
+            prefs,
+            style: plain_style(),
+            service_graph: None,
+            jobs,
+            jobs_total: 2,
+        },
+    )
+    .expect("session");
+    let before = session
+        .jobs
+        .iter()
+        .find(|job| job.record.job_id == job_b.job_id)
+        .expect("job_b listed");
+    assert_eq!(before.state, ListedJobState::Running);
+    assert_eq!(before.state_at_unix, Some(1_000));
+
+    // Update job_b's state.json on disk and switch via switch_config.
+    fs::write(
+        &state_b,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "backend": SubmissionBackend::Local,
+            "job_status": "COMPLETED",
+            "job_exit_code": 0,
+            "updated_at_unix": 1_600,
+            "services": []
+        }))
+        .expect("updated state"),
+    )
+    .expect("write updated state");
+    let switched = switch_config(&session, &job_b, &options).expect("switch_config");
+    let after = switched
+        .jobs
+        .iter()
+        .find(|job| job.record.job_id == job_b.job_id)
+        .expect("job_b refreshed");
+    assert_eq!(after.state, ListedJobState::Completed);
+    assert_eq!(after.state_at_unix, Some(1_600));
+}
+
+#[test]
+fn service_detail_shows_notrun_for_unstarted_service_in_failed_job() {
+    let mut model = sample_watch_model();
+    model.snapshot.scheduler.state = "FAILED".into();
+    model.snapshot.scheduler.terminal = true;
+    model.snapshot.scheduler.failed = true;
+    model.snapshot.services[0].status = Some("failed".into());
+    model.snapshot.services[0].started_at = Some(900);
+    model.snapshot.services[0].last_exit_code = Some(137);
+    model.snapshot.services[1].status = Some("failed".into());
+    model.snapshot.services[1].started_at = None;
+    model.snapshot.services[1].ready_at = None;
+    model.snapshot.services[1].finished_at = None;
+    model.snapshot.services[1].launcher_pid = None;
+    model.snapshot.services[1].last_exit_code = None;
+    model.snapshot.services[1].healthy = None;
+    model.snapshot.services[1].completed_successfully = None;
+    model.selected_index = 1;
+    model.show_detail = true;
+
+    let direct = render_service_detail(
+        &WatchFrameModel::from(&model),
+        &model.snapshot.services[1],
+        80,
+        30,
+    )
+    .join("\n");
+    assert!(direct.contains("[ worker ]  NOTRUN"), "{direct}");
+    assert!(!direct.contains("[ worker ]  FAIL"), "{direct}");
+
+    for (width, height) in [(100, 24), (80, 10)] {
+        let frame = canonical_frame_lines(&render_watch_frame(&model, width, height)).join("\n");
+        assert!(
+            frame.contains("[ worker ]  NOTRUN"),
+            "{width}x{height}:\n{frame}"
+        );
+    }
+}
+
+#[test]
+fn sub_half_second_unobserved_time_never_claims_no_gaps_or_complete() {
+    let plain = plain_style();
+    let g = Glyphs::for_style(&plain);
+
+    // 1. Finished-run headline_segments with 0.25s unobserved time.
+    let headline = RunTelemetryHeadline {
+        telemetry_uptime_pct: Some(99.95),
+        largest_gap_s: 0.0,
+        unobserved_seconds: Some(0.25),
+        interval_seconds: 1,
+        sample_count: 100,
+        observed_nodes: 4,
+        expected_nodes: 4,
+        allocation_evidence: Some(AllocationEvidence::LowerBound),
+    };
+    let segments = headline_segments(&headline, &g);
+    assert!(
+        segments.contains(&"telemetry uptime 99%".to_string()),
+        "{segments:?}"
+    );
+    assert!(
+        segments.contains(&"<1s unobserved".to_string()),
+        "{segments:?}"
+    );
+    assert!(!segments.contains(&"no gaps".to_string()), "{segments:?}");
+
+    // 2. Live evidence overlay with 0.25s partial-node missing time (1s tick, 3/4 nodes).
+    let mut live_model = sample_watch_model();
+    live_model.now = 1_009;
+    live_model.telemetry = Some(WatchTelemetry {
+        interval_seconds: Some(1),
+        expected_nodes: 4,
+        ..WatchTelemetry::default()
+    });
+    live_model.telemetry_history = (0..10u64)
+        .map(|offset| TelemetryTickSample {
+            at: Some(1_000 + offset),
+            gpu_util_pct: Some(70.0),
+            cpu_util_pct: Some(30.0),
+            nodes_reporting: if offset == 5 { 3 } else { 4 },
+            nodes_expected: 4,
+            ..TelemetryTickSample::default()
+        })
+        .collect();
+    let uptime = live_uptime(&live_model.telemetry_history, 1).expect("live uptime");
+    assert_eq!(uptime.missing_seconds, 0);
+    assert!(uptime.percent < 100.0, "{uptime:?}");
+
+    live_model.show_evidence = true;
+    let evidence_text = canonical_frame_lines(&render_watch_frame(&live_model, 140, 40)).join("\n");
+    assert!(evidence_text.contains("<1s unobserved"), "{evidence_text}");
+    assert!(!evidence_text.contains("no gaps"), "{evidence_text}");
+
+    // 3. Telemetry digest warns on sub-0.5s missing time (live and finished) and
+    //    when reporting < expected on a live run.
+    let colored = StyleContext::for_test(true, true);
+    let colored_g = Glyphs::for_style(&colored);
+    live_model.style = colored;
+    live_model.show_evidence = false;
+    let live_fm = WatchFrameModel::from(&live_model);
+    let live_nodes = telemetry_nodes_text(&live_fm, &colored_g);
+    assert_ne!(colored.warning(&live_nodes), live_nodes);
+    let live_digest = render_telemetry_digest(&live_fm, &colored_g, 100);
+    assert!(
+        live_digest.contains(&colored.warning(&live_nodes)),
+        "sub-0.5s live missing time must be warned: {live_digest:?}"
+    );
+
+    // Live run with 100% uptime but reporting < expected must also warn.
+    let mut partial_nodes_model = sample_watch_model();
+    partial_nodes_model.style = colored;
+    partial_nodes_model.now = 1_005;
+    partial_nodes_model.telemetry_history = vec![TelemetryTickSample {
+        at: Some(1_005),
+        gpu_util_pct: Some(70.0),
+        cpu_util_pct: Some(30.0),
+        nodes_reporting: 2,
+        nodes_expected: 2,
+        ..TelemetryTickSample::default()
+    }];
+    partial_nodes_model.telemetry = Some(WatchTelemetry {
+        interval_seconds: Some(5),
+        expected_nodes: 2,
+        collector_coverages: vec![CollectorCoverageSummary {
+            collector: "gpu".into(),
+            coverage: CollectorCoverage {
+                scope: CollectorCoverageScope::Allocation,
+                expected_nodes: 2,
+                observed_nodes: 1,
+                degraded: true,
+                currently_degraded: Some(true),
+                degraded_ticks: Some(1),
+                reason: None,
+            },
+        }],
+        ..WatchTelemetry::default()
+    });
+    let pn_fm = WatchFrameModel::from(&partial_nodes_model);
+    let pn_nodes = telemetry_nodes_text(&pn_fm, &colored_g);
+    let pn_digest = render_telemetry_digest(&pn_fm, &colored_g, 100);
+    assert!(
+        pn_digest.contains(&colored.warning(&pn_nodes)),
+        "reporting < expected must be warned: {pn_digest:?}"
+    );
+
+    // Finished run with unobserved = 0.25s must warn even if headline pct is 100.0.
+    let mut finished_model = sample_watch_model();
+    finished_model.style = colored;
+    finished_model.finished = Some(FinishedRun {
+        headline: RunTelemetryHeadline {
+            telemetry_uptime_pct: Some(100.0),
+            largest_gap_s: 0.0,
+            unobserved_seconds: Some(0.25),
+            interval_seconds: 1,
+            sample_count: 100,
+            observed_nodes: 4,
+            expected_nodes: 4,
+            allocation_evidence: Some(AllocationEvidence::LowerBound),
+        },
+        findings: Vec::new(),
+        pattern_interval_seconds: 1,
+        gpu_util: None,
+        cpu_util: None,
+        energy_wh: None,
+        energy_evidence: AllocationEvidence::LowerBound,
+        idle_gpu_seconds: None,
+        idle_evidence: AllocationEvidence::LowerBound,
+        partial_stretches: Vec::new(),
+        coverage_windows: Vec::new(),
+        wall_seconds: Some(100),
+        t0_unix: 1_000,
+        t_end_unix: 1_100,
+        ticks: Vec::new(),
+    });
+    let fin_fm = WatchFrameModel::from(&finished_model);
+    let fin_nodes = telemetry_nodes_text(&fin_fm, &colored_g);
+    let fin_digest = render_telemetry_digest(&fin_fm, &colored_g, 100);
+    assert!(
+        fin_digest.contains(&colored.warning(&fin_nodes)),
+        "finished run with 0.25s unobserved must be warned: {fin_digest:?}"
+    );
+}
+
+#[test]
+fn centered_overlay_titles_fit_box_width_at_width_28() {
+    let g = Glyphs::for_style(&plain_style());
+
+    let mut evidence_model = sample_watch_model();
+    evidence_model.show_evidence = true;
+    let evidence_frame = render_watch_frame(&evidence_model, 28, 16);
+    assert_frame_fits(&evidence_frame, 28, 16);
+    let evidence_lines = canonical_frame_lines(&evidence_frame);
+    let ev_top = evidence_lines
+        .iter()
+        .find(|line| line.contains(g.box_tl))
+        .expect("evidence top border");
+    let ev_bottom = evidence_lines
+        .iter()
+        .find(|line| line.contains(g.box_bl))
+        .expect("evidence bottom border");
+    assert!(
+        ev_top.contains(g.box_tr),
+        "top-right corner preserved: {ev_top:?}"
+    );
+    assert_eq!(
+        visible_width(ev_top.trim_end()),
+        visible_width(ev_bottom.trim_end()),
+        "top and bottom borders match width: {ev_top:?} vs {ev_bottom:?}"
+    );
+
+    let mut picker_model = sample_watch_model();
+    let base_record = picker_model.snapshot.record.clone();
+    picker_model.jobs = (0..12)
+        .map(|index| {
+            listed(
+                &base_record,
+                &format!("9000{index:02}"),
+                "train",
+                ListedJobState::Running,
+            )
+        })
+        .collect();
+    picker_model.jobs_total = 23;
+    picker_model.input_mode = InputMode::JobPicker;
+    let picker_frame = render_watch_frame(&picker_model, 28, 16);
+    assert_frame_fits(&picker_frame, 28, 16);
+    let picker_lines = canonical_frame_lines(&picker_frame);
+    let pk_top = picker_lines
+        .iter()
+        .find(|line| line.contains(g.box_tl))
+        .expect("picker top border");
+    let pk_bottom = picker_lines
+        .iter()
+        .find(|line| line.contains(g.box_bl))
+        .expect("picker bottom border");
+    assert!(
+        pk_top.contains(g.box_tr),
+        "top-right corner preserved: {pk_top:?}"
+    );
+    assert_eq!(
+        visible_width(pk_top.trim_end()),
+        visible_width(pk_bottom.trim_end()),
+        "top and bottom borders match width: {pk_top:?} vs {pk_bottom:?}"
+    );
+}
+
+#[test]
+fn log_tail_compacts_large_carriage_return_burst_before_size_cap() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let path = tmpdir.path().join("progress.log");
+    let mut burst = String::new();
+    for step in 0..4_000 {
+        burst.push_str(&format!("downloading {step:04}/4000 [########]\r"));
+    }
+    burst.push_str("downloading 4000/4000 [done]");
+    assert!(burst.len() > MAX_PENDING_LOG_BYTES);
+    fs::write(&path, &burst).expect("write progress burst");
+
+    let mut tail = LogTail::new(path);
+    let read = tail.poll().expect("poll burst");
+    assert!(
+        read.lines.is_empty(),
+        "CR-overwritten progress burst must stay live instead of committing: {:?}",
+        read.lines
+    );
+    assert_eq!(
+        read.partial.as_deref(),
+        Some("downloading 4000/4000 [done]")
+    );
+    assert!(tail.pending.len() < 64, "pending buffer was compacted");
+}
+
+#[test]
+fn exit_text_skips_last_viewed_without_log_lines_and_keeps_hint_job_after_switching_back() {
+    let base_state = WatchHarness::new(sample_snapshot()).run([]).result.state;
+    let empty_tail_result = WatchLoopResult {
+        outcome: WatchOutcome::Interrupted(sample_snapshot().scheduler),
+        command_hint: None,
+        hint_job: None,
+        exit_tail: Some(ExitLogTail {
+            service: "api".into(),
+            lines: Vec::new(),
+        }),
+        targets: Some(ExitTargets {
+            last_viewed: "job-b".into(),
+            invoked: "job-a".into(),
+        }),
+        state: base_state,
+    };
+    let lines = exit_text_lines(&empty_tail_result, &plain_style());
+    assert!(
+        !lines.iter().any(|line| line.contains("Last viewed:")),
+        "empty exit tail must not print orphan Last viewed line: {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("Originally invoked: job job-a")),
+        "{lines:?}"
+    );
+
+    // Switching A -> B (copy hint on B) -> A -> quit keeps `(job B)` on `next command`.
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let (first, snapshot, jobs) = two_tracked_jobs(tmpdir.path());
+    let other = jobs
+        .iter()
+        .find(|job| job.record.job_id != first.job_id)
+        .map(|job| job.record.job_id.clone())
+        .expect("second job");
+
+    let mut harness = WatchHarness::new(snapshot);
+    harness.jobs = jobs;
+    let run = harness.run([
+        normal(WatchKey::NextJob),
+        normal(WatchKey::StatsHint),
+        normal(WatchKey::PrevJob),
+    ]);
+    assert_eq!(run.result.state.job_id, first.job_id);
+    assert_eq!(run.result.targets, None);
+    assert_eq!(run.result.hint_job.as_deref(), Some(other.as_str()));
+    assert!(
+        run.result.exit_tail.is_none(),
+        "empty log files produce no exit_tail"
+    );
+    let target_lines = exit_target_lines(&run.result);
+    assert_eq!(target_lines.len(), 1, "{target_lines:?}");
+    assert!(
+        target_lines[0].starts_with(&format!("next command (job {other}): ")),
+        "{target_lines:?}"
+    );
+}
+
+#[test]
+fn ctrl_u_only_clears_in_search_modes() {
+    let ctrl_u = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    assert_eq!(
+        map_key_event(ctrl_u, InputMode::Search),
+        Some(search(SearchKey::Clear))
+    );
+    assert_eq!(
+        map_key_event(ctrl_u, InputMode::LogSearch),
+        Some(search(SearchKey::Clear))
+    );
+    assert_eq!(map_key_event(ctrl_u, InputMode::Normal), None);
+    assert_eq!(
+        map_key_event(ctrl_u, InputMode::Confirm(ConfirmAction::RestartService)),
+        None
+    );
+    assert_eq!(map_key_event(ctrl_u, InputMode::CopyMenu), None);
+    assert_eq!(map_key_event(ctrl_u, InputMode::JobPicker), None);
 }

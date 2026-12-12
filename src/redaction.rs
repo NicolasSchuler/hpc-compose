@@ -54,6 +54,16 @@ pub(crate) fn name_matched_secret_values<'a>(
         .collect()
 }
 
+/// Include credentials interpolated from the environment under an ordinary
+/// key when persisting diagnostics or preparing data for publication.
+pub(crate) fn diagnostic_secret_values(
+    context: &crate::context::ResolvedContext,
+) -> BTreeSet<String> {
+    let mut values = context.secret_values();
+    values.extend(name_matched_secret_values(&context.interpolation_vars));
+    values
+}
+
 /// Returns `true` when a value with *name* and optional *source* must be
 /// redacted. A [`ValueSource::Secret`] is always sensitive regardless of name.
 #[must_use]
@@ -76,17 +86,18 @@ pub(crate) fn redact_value(
     if show_values {
         return value.to_string();
     }
-    if is_sensitive(name, source) || secret_values.contains(value) {
+    if is_sensitive(name, source) {
         REDACTED_PLACEHOLDER.to_string()
     } else {
-        value.to_string()
+        redact_secret_value(value, secret_values)
     }
 }
 
 /// Redacts sensitive values in a service `environment` map. A value is
 /// redacted when its key matches the sensitive-name heuristic, or when the
-/// value exactly matches a known resolved secret value (so
-/// `TOKEN: ${hf_token}` is hidden even when the key is benign).
+/// value equals or embeds a known resolved secret value (so
+/// `TOKEN: ${hf_token}` and `DATABASE_URL: postgres://u:${db_pass}@db/prod`
+/// are hidden even when the key is benign).
 #[must_use]
 pub(crate) fn redact_env_map(
     map: &BTreeMap<String, String>,
@@ -443,6 +454,7 @@ pub(crate) enum RedactKind {
     Qos,
     Reservation,
     ClusterProfile,
+    StagedInput,
 }
 
 impl RedactKind {
@@ -454,6 +466,7 @@ impl RedactKind {
             Self::Qos => "qos",
             Self::Reservation => "reservation",
             Self::ClusterProfile => "cluster_profile",
+            Self::StagedInput => "input",
         }
     }
 }
@@ -483,18 +496,29 @@ pub struct RedactionSummary {
 /// Pure, deterministic redactor and pseudonymizer shared across all jobs in a
 /// single `jobs export` invocation so multi-run comparisons (`diff --jobs`)
 /// preserve node and GPU identity without leaking cluster-identifying values.
+///
+/// Two invariants keep the mapping one-to-one even when the input already
+/// contains alias-shaped names (a site whose hosts are called `node-01`, or a
+/// sealed bundle exported again through `--archive-root`):
+///
+/// - an alias never equals a raw name of any kind that was reserved with
+///   [`Self::reserve_raw_name`] or registered earlier, and never repeats;
+/// - the free-text scrub ([`Self::scrub_text`]) only rewrites raw input. Callers
+///   must not pass already-aliased fields through it, and the values that its
+///   own `#SBATCH` rules replace are never rewritten a second time.
 #[derive(Debug, Default)]
 pub(crate) struct PublishRedactor {
     hostnames: BTreeMap<String, String>,
     host_counter: usize,
-    used_host_pseudonyms: BTreeSet<String>,
     gpu_uuids: BTreeMap<String, String>,
     mig_counter: usize,
     gpu_counter: usize,
-    used_gpu_pseudonyms: BTreeSet<String>,
     identifiers: BTreeMap<(RedactKind, String), String>,
     identifier_counters: BTreeMap<RedactKind, usize>,
-    used_identifier_pseudonyms: BTreeMap<RedactKind, BTreeSet<String>>,
+    /// Every raw hostname, GPU UUID and site identifier seen or reserved.
+    raw_names: BTreeSet<String>,
+    /// Every alias handed out, across all categories.
+    aliases: BTreeSet<String>,
     sensitive_path_roots: BTreeSet<String>,
     paths_scrubbed: usize,
     secret_values_scrubbed: usize,
@@ -549,6 +573,34 @@ impl PublishRedactor {
         self.sensitive_path_roots.insert(trimmed.to_string());
     }
 
+    /// Reserves a raw hostname, GPU UUID or site identifier present in the
+    /// export input so no alias handed out later can equal it. Reserving
+    /// assigns no alias and changes no counts.
+    pub(crate) fn reserve_raw_name(&mut self, raw: &str) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            self.raw_names.insert(trimmed.to_string());
+        }
+    }
+
+    /// Reserves every host of a Slurm hostlist expression (see
+    /// [`Self::reserve_raw_name`]).
+    pub(crate) fn reserve_raw_nodelist(&mut self, raw: &str) {
+        let hosts = expand_slurm_hostlist(raw.trim());
+        if hosts.is_empty() {
+            self.reserve_raw_name(raw);
+        }
+        for host in hosts {
+            self.reserve_raw_name(&host);
+        }
+    }
+
+    /// Whether `candidate` may become a new alias: it is neither a raw name
+    /// in the input nor an alias already handed out.
+    fn alias_is_free(&self, candidate: &str) -> bool {
+        !self.raw_names.contains(candidate) && !self.aliases.contains(candidate)
+    }
+
     /// Deterministically maps a hostname to `node-01`, `node-02`, ... without
     /// ever mapping two distinct raw hostnames to the same pseudonym.
     pub(crate) fn pseudonymize_hostname(&mut self, raw: &str) -> String {
@@ -559,17 +611,15 @@ impl PublishRedactor {
         if let Some(existing) = self.hostnames.get(trimmed) {
             return existing.clone();
         }
+        self.raw_names.insert(trimmed.to_string());
         let pseudonym = loop {
             self.host_counter += 1;
             let candidate = format!("node-{:02}", self.host_counter);
-            if candidate != trimmed
-                && !self.used_host_pseudonyms.contains(&candidate)
-                && !self.hostnames.contains_key(&candidate)
-            {
+            if self.alias_is_free(&candidate) {
                 break candidate;
             }
         };
-        self.used_host_pseudonyms.insert(pseudonym.clone());
+        self.aliases.insert(pseudonym.clone());
         self.hostnames
             .insert(trimmed.to_string(), pseudonym.clone());
         self.rules_applied.insert("hostname_pseudonymization");
@@ -606,6 +656,7 @@ impl PublishRedactor {
             return existing.clone();
         }
         let is_mig = trimmed.to_ascii_lowercase().starts_with("mig-");
+        self.raw_names.insert(trimmed.to_string());
         let pseudonym = loop {
             let candidate = if is_mig {
                 self.mig_counter += 1;
@@ -614,14 +665,11 @@ impl PublishRedactor {
                 self.gpu_counter += 1;
                 format!("gpu-{:02}", self.gpu_counter)
             };
-            if candidate != trimmed
-                && !self.used_gpu_pseudonyms.contains(&candidate)
-                && !self.gpu_uuids.contains_key(&candidate)
-            {
+            if self.alias_is_free(&candidate) {
                 break candidate;
             }
         };
-        self.used_gpu_pseudonyms.insert(pseudonym.clone());
+        self.aliases.insert(pseudonym.clone());
         self.gpu_uuids
             .insert(trimmed.to_string(), pseudonym.clone());
         self.rules_applied.insert("gpu_uuid_pseudonymization");
@@ -639,19 +687,17 @@ impl PublishRedactor {
         if let Some(existing) = self.identifiers.get(&key) {
             return existing.clone();
         }
-        let used = self.used_identifier_pseudonyms.entry(kind).or_default();
-        let counter = self.identifier_counters.entry(kind).or_insert(0);
+        self.raw_names.insert(trimmed.to_string());
+        let mut counter = self.identifier_counters.get(&kind).copied().unwrap_or(0);
         let pseudonym = loop {
-            *counter += 1;
-            let candidate = format!("{}-{:02}", kind.key(), *counter);
-            if candidate != trimmed
-                && !used.contains(&candidate)
-                && !self.identifiers.contains_key(&(kind, candidate.clone()))
-            {
-                used.insert(candidate.clone());
+            counter += 1;
+            let candidate = format!("{}-{:02}", kind.key(), counter);
+            if self.alias_is_free(&candidate) {
                 break candidate;
             }
         };
+        self.identifier_counters.insert(kind, counter);
+        self.aliases.insert(pseudonym.clone());
         self.identifiers.insert(key, pseudonym.clone());
         self.rules_applied
             .insert("site_identifier_pseudonymization");
@@ -665,42 +711,6 @@ impl PublishRedactor {
             self.rules_applied.insert("host_path_scrubbing");
         }
         replacement.to_string()
-    }
-
-    /// Scrubs a command argv slice pairwise so two-token sensitive CLI flags
-    /// (such as `["--ServerApp.token", "<hex>"]` or `["--password", "secret"]`)
-    /// redact their following value token as well as inline `--flag=value` forms.
-    pub(crate) fn scrub_command_argv(
-        &mut self,
-        argv: &[String],
-        known_secrets: &BTreeSet<String>,
-    ) -> Vec<String> {
-        let mut out = Vec::with_capacity(argv.len());
-        let mut redact_next = false;
-        for arg in argv {
-            if redact_next {
-                self.credential_patterns_scrubbed += 1;
-                self.rules_applied.insert("cli_credential_flag_scrubbing");
-                out.push(REDACTED_PLACEHOLDER.to_string());
-                redact_next = false;
-                continue;
-            }
-            if let Some((flag, _val)) = arg.split_once('=')
-                && is_sensitive_cli_flag(flag)
-            {
-                self.credential_patterns_scrubbed += 1;
-                self.rules_applied.insert("cli_credential_flag_scrubbing");
-                out.push(format!("{flag}={REDACTED_PLACEHOLDER}"));
-                continue;
-            }
-            if is_sensitive_cli_flag(arg) {
-                redact_next = true;
-                out.push(arg.clone());
-                continue;
-            }
-            out.push(self.scrub_text(arg, known_secrets).0);
-        }
-        out
     }
 
     /// Scrubs known secret values, credential patterns, `#SBATCH` site
@@ -841,7 +851,18 @@ impl PublishRedactor {
         }
         if !exact_replacements.is_empty() {
             exact_replacements.sort_by_key(|(raw, _, _)| std::cmp::Reverse(raw.len()));
-            let (replaced, hit_rules) = replace_tokens_single_pass(&out, &exact_replacements);
+            // The `#SBATCH` values rewritten in step 2 are already aliases or
+            // placeholders; a raw name that happens to equal one of them must
+            // not map it a second time.
+            let mut rewritten_directive_values: Vec<std::ops::Range<usize>> =
+                sbatch_directive_regexes()
+                    .iter()
+                    .flat_map(|(_, re)| re.captures_iter(&out))
+                    .filter_map(|caps| caps.get(2).map(|value| value.range()))
+                    .collect();
+            rewritten_directive_values.sort_by_key(|range| range.start);
+            let (replaced, hit_rules) =
+                replace_tokens_single_pass(&out, &exact_replacements, &rewritten_directive_values);
             if !hit_rules.is_empty() {
                 out = replaced;
                 changes += hit_rules.len();
@@ -855,11 +876,13 @@ impl PublishRedactor {
     }
 
     pub(crate) fn summary(&self) -> RedactionSummary {
+        // Count distinct raw identifiers, not counter positions: a counter
+        // also advances past candidates that were skipped as reserved.
         let mut identifiers_pseudonymized = BTreeMap::new();
-        for (kind, count) in &self.identifier_counters {
-            if *count > 0 {
-                identifiers_pseudonymized.insert(kind.key().to_string(), *count);
-            }
+        for (kind, _) in self.identifiers.keys() {
+            *identifiers_pseudonymized
+                .entry(kind.key().to_string())
+                .or_insert(0) += 1;
         }
         RedactionSummary {
             hostnames_pseudonymized: self.hostnames.len(),
@@ -1005,15 +1028,29 @@ fn is_token_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 
+/// Replaces whole-token occurrences of each raw value in one left-to-right pass.
+/// `protected` byte ranges (sorted by start, on char boundaries) are copied
+/// verbatim and no replacement may overlap them.
 fn replace_tokens_single_pass(
     haystack: &str,
     replacements: &[(String, String, &'static str)],
+    protected: &[std::ops::Range<usize>],
 ) -> (String, Vec<&'static str>) {
     let bytes = haystack.as_bytes();
     let mut out = String::with_capacity(haystack.len());
     let mut hit_rules = Vec::new();
+    let mut spans = protected.iter().peekable();
     let mut i = 0;
     while i < bytes.len() {
+        while spans.next_if(|span| span.end <= i).is_some() {}
+        if let Some(span) = spans.peek()
+            && span.start <= i
+        {
+            out.push_str(&haystack[i..span.end]);
+            i = span.end;
+            continue;
+        }
+        let limit = spans.peek().map_or(bytes.len(), |span| span.start);
         let prev_ok = i == 0 || !is_token_ident_byte(bytes[i - 1]);
         let mut matched = false;
         if prev_ok {
@@ -1022,7 +1059,7 @@ fn replace_tokens_single_pass(
                 if rest.starts_with(raw.as_str()) {
                     let end = i + raw.len();
                     let next_ok = end == bytes.len() || !is_token_ident_byte(bytes[end]);
-                    if next_ok {
+                    if next_ok && end <= limit {
                         out.push_str(pseudo);
                         hit_rules.push(*rule);
                         i = end;
@@ -1154,6 +1191,7 @@ fn sbatch_directive_regexes() -> &'static [(SbatchDirectiveAction, Regex)] {
 fn credential_regexes() -> &'static [(&'static str, Regex, &'static str)] {
     static RULES: OnceLock<Vec<(&'static str, Regex, &'static str)>> = OnceLock::new();
     RULES.get_or_init(|| {
+        const CLI_FLAG_NAMES: &str = "token|password|passwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|client[-_]?secret|bearer[-_]?token";
         vec![
             (
                 "huggingface_token_scrubbing",
@@ -1189,25 +1227,41 @@ fn credential_regexes() -> &'static [(&'static str, Regex, &'static str)] {
             ),
             (
                 "cli_credential_flag_scrubbing",
-                Regex::new(
-                    r#"(?i)('?--(?:[A-Za-z0-9_.-]*\.)?(?:token|password|passwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|client[-_]?secret))(=)([^'"\s]+)"#,
-                )
+                Regex::new(&format!(
+                    r#"(?i)'(--(?:[A-Za-z0-9_.-]*\.)?(?:{CLI_FLAG_NAMES})=)(?:[^']|'\\''|'"'"')*'"#,
+                ))
+                .expect("cli single-quoted eq credential regex"),
+                "'$1<redacted>'",
+            ),
+            (
+                "cli_credential_flag_scrubbing",
+                Regex::new(&format!(
+                    r#"(?i)"(--(?:[A-Za-z0-9_.-]*\.)?(?:{CLI_FLAG_NAMES})=)(?:[^"\\]|\\.)*""#,
+                ))
+                .expect("cli double-quoted eq credential regex"),
+                "\"$1<redacted>\"",
+            ),
+            (
+                "cli_credential_flag_scrubbing",
+                Regex::new(&format!(
+                    r#"(?mi)(^|[^'"A-Za-z0-9_-])(--(?:[A-Za-z0-9_.-]*\.)?(?:{CLI_FLAG_NAMES})=)(?:'(?:[^']|'\\''|'"'"')*'|"(?:[^"\\]|\\.)*"|[^\s'"`]+)"#,
+                ))
                 .expect("cli eq credential regex"),
                 "$1$2<redacted>",
             ),
             (
                 "cli_credential_flag_scrubbing",
-                Regex::new(
-                    r#"(?i)('--(?:[A-Za-z0-9_.-]*\.)?(?:token|password|passwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|client[-_]?secret)'\s+)'[^']*'"#,
-                )
+                Regex::new(&format!(
+                    r#"(?i)('--(?:[A-Za-z0-9_.-]*\.)?(?:{CLI_FLAG_NAMES})'\s+)'(?:[^']|'\\''|'"'"')*'"#,
+                ))
                 .expect("cli single-quoted pair credential regex"),
                 "$1'<redacted>'",
             ),
             (
                 "cli_credential_flag_scrubbing",
-                Regex::new(
-                    r#"(?i)(--(?:[A-Za-z0-9_.-]*\.)?(?:token|password|passwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|client[-_]?secret)\s+)('[^']*'|"[^"]*"|[^\s"'`]+)"#,
-                )
+                Regex::new(&format!(
+                    r#"(?i)(--(?:[A-Za-z0-9_.-]*\.)?(?:{CLI_FLAG_NAMES})\s+)(?:'(?:[^']|'\\''|'"'"')*'|"(?:[^"\\]|\\.)*"|[^\s"'`]+)"#,
+                ))
                 .expect("cli space pair credential regex"),
                 "$1<redacted>",
             ),
@@ -1222,21 +1276,21 @@ fn sensitive_env_assignment_regexes() -> &'static [(Regex, &'static str)] {
         vec![
             (
                 Regex::new(&format!(
-                    r#"(?i)'([A-Za-z0-9_]*(?:{NEEDLES})[A-Za-z0-9_]*)=([^']*)'"#
+                    r#"(?i)'([A-Za-z0-9_]*(?:{NEEDLES})[A-Za-z0-9_]*)=(?:[^']|'\\''|'"'"')*'"#
                 ))
                 .expect("single-quoted sensitive env regex"),
                 "'$1=<redacted>'",
             ),
             (
                 Regex::new(&format!(
-                    r#"(?i)"([A-Za-z0-9_]*(?:{NEEDLES})[A-Za-z0-9_]*)=([^"]*)""#
+                    r#"(?i)"([A-Za-z0-9_]*(?:{NEEDLES})[A-Za-z0-9_]*)=(?:[^"\\]|\\.)*""#
                 ))
                 .expect("double-quoted sensitive env regex"),
                 "\"$1=<redacted>\"",
             ),
             (
                 Regex::new(&format!(
-                    r#"(?mi)\b([A-Za-z0-9_]*(?:{NEEDLES})[A-Za-z0-9_]*)=('[^']*'|"[^"]*"|[^\s"'`]+)"#
+                    r#"(?mi)\b([A-Za-z0-9_]*(?:{NEEDLES})[A-Za-z0-9_]*)=(?:'(?:[^']|'\\''|'"'"')*'|"(?:[^"\\]|\\.)*"|[^\s"'`]+)"#
                 ))
                 .expect("unquoted sensitive env regex"),
                 "$1=<redacted>",
@@ -1542,6 +1596,70 @@ mod tests {
     }
 
     #[test]
+    fn aliases_skip_every_reserved_raw_name_so_scrubbing_an_alias_never_remaps_it() {
+        // A sealed bundle exported again: its raw names are earlier aliases.
+        let mut r = PublishRedactor::new();
+        for raw in ["node-01", "node-02", "gpu-01", "gpu-02", "account-01"] {
+            r.reserve_raw_name(raw);
+        }
+        let hosts = [
+            r.pseudonymize_hostname("node-01"),
+            r.pseudonymize_hostname("node-02"),
+        ];
+        let gpus = [
+            r.pseudonymize_gpu_uuid("gpu-01"),
+            r.pseudonymize_gpu_uuid("gpu-02"),
+        ];
+        let account = r.pseudonymize_identifier(RedactKind::Account, "account-01");
+        assert_eq!(hosts, ["node-03".to_string(), "node-04".to_string()]);
+        assert_eq!(gpus, ["gpu-03".to_string(), "gpu-04".to_string()]);
+        assert_eq!(account, "account-02");
+        // No alias equals any raw name, so the free-text scrub leaves every
+        // alias alone while it still maps the raw names in free text.
+        for alias in hosts.iter().chain(&gpus).chain([&account]) {
+            assert_eq!(r.scrub_text(alias, &BTreeSet::new()).0, *alias);
+        }
+        assert_eq!(
+            r.scrub_text("node-01 node-02 gpu-02", &BTreeSet::new()).0,
+            "node-03 node-04 gpu-04"
+        );
+        assert_eq!(
+            r.summary().identifiers_pseudonymized.get("account"),
+            Some(&1)
+        );
+    }
+
+    #[test]
+    fn gpu_aliases_never_equal_a_hostname_that_looks_like_a_gpu_alias() {
+        // GPU nodes named `gpu-01`/`gpu-02` must not share text with the GPU
+        // UUID aliases, or scrubbing a GPU row would turn a device into a host.
+        let mut r = PublishRedactor::new();
+        for raw in ["gpu-01", "gpu-02", "GPU-aaaa-1111", "GPU-bbbb-2222"] {
+            r.reserve_raw_name(raw);
+        }
+        let uuid = r.pseudonymize_gpu_uuid("GPU-aaaa-1111");
+        let host = r.pseudonymize_hostname("gpu-01");
+        assert_eq!(uuid, "gpu-03");
+        assert_eq!(host, "node-01");
+        assert_eq!(r.scrub_text(&uuid, &BTreeSet::new()).0, uuid);
+    }
+
+    #[test]
+    fn sbatch_values_rewritten_in_one_scrub_are_not_rewritten_again() {
+        // `cn05` gets alias `node-01` before a later directive names a real host
+        // called `node-01`; the first directive must keep its alias.
+        let mut r = PublishRedactor::new();
+        let (scrubbed, _) = r.scrub_text(
+            "#SBATCH --nodelist=cn05\n#SBATCH --exclude=node-01\nssh node-01\n",
+            &BTreeSet::new(),
+        );
+        assert_eq!(
+            scrubbed,
+            "#SBATCH --nodelist=node-01\n#SBATCH --exclude=node-02\nssh node-02\n"
+        );
+    }
+
+    #[test]
     fn publish_redactor_redacts_short_exact_secrets_and_never_corrupts_placeholder() {
         let mut r = PublishRedactor::new();
         let secrets = BTreeSet::from([
@@ -1552,19 +1670,13 @@ mod tests {
             REDACTED_PLACEHOLDER.to_string(),
         ]);
 
-        // Exact 1..3 char secret matches on whole string and argv tokens.
+        // Exact 1..3 char secret matches on whole strings.
         assert_eq!(r.scrub_text("123", &secrets), ("<redacted>".to_string(), 1));
         assert_eq!(
             r.scrub_text("pin=123", &secrets),
             ("pin=123".to_string(), 0),
             "short secrets must not blindly substring-redact freeform text"
         );
-        let argv = vec!["unlock".to_string(), "123".to_string(), "ok".to_string()];
-        assert_eq!(
-            r.scrub_command_argv(&argv, &secrets),
-            vec!["unlock", "<redacted>", "ok"]
-        );
-
         // Single-pass replacement never turns `<redacted>` into `<<redacted>>`
         // even when `"redacted"` or `"acted"` is in `known_secrets`.
         let (scrubbed, hits) = r.scrub_text("a=supersecret b=redacted c=<redacted>", &secrets);
@@ -1575,5 +1687,155 @@ mod tests {
         let (again, again_hits) = r.scrub_text(&scrubbed, &secrets);
         assert_eq!(again, scrubbed);
         assert_eq!(again_hits, 0);
+    }
+
+    #[test]
+    fn redact_value_env_map_and_runtime_plan_scrub_embedded_secrets_in_ordinary_vars() {
+        use std::path::PathBuf;
+
+        use hpc_compose::planner::{ImageSource, PreparedImageSpec, ServicePlacement};
+        use hpc_compose::runtime_plan::RuntimeService;
+        use hpc_compose::spec::{
+            RuntimeConfig, ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig,
+        };
+
+        let secret_values = BTreeSet::from(["db-pass-9876".to_string(), "pin".to_string()]);
+        let dsn = "postgres://u:db-pass-9876@db/prod";
+
+        assert_eq!(
+            redact_value("DATABASE_URL", dsn, None, &secret_values, false),
+            "postgres://u:<redacted>@db/prod"
+        );
+        assert_eq!(
+            redact_value("DATABASE_URL", dsn, None, &secret_values, true),
+            dsn
+        );
+        // Short secrets still redact on exact match without over-redacting substrings.
+        assert_eq!(
+            redact_value("CODE", "pin", None, &secret_values, false),
+            "<redacted>"
+        );
+        assert_eq!(
+            redact_value("NOTE", "spinner", None, &secret_values, false),
+            "spinner"
+        );
+
+        let map = BTreeMap::from([
+            ("DATABASE_URL".to_string(), dsn.to_string()),
+            ("MODEL".to_string(), "llama".to_string()),
+        ]);
+        let redacted_map = redact_env_map(&map, &secret_values, false);
+        assert_eq!(
+            redacted_map["DATABASE_URL"],
+            "postgres://u:<redacted>@db/prod"
+        );
+        assert_eq!(redacted_map["MODEL"], "llama");
+
+        let plan = RuntimePlan {
+            name: "demo".to_string(),
+            cache_dir: PathBuf::from("/shared/cache"),
+            runtime: RuntimeConfig::default(),
+            slurm: SlurmConfig::default(),
+            ordered_services: vec![RuntimeService {
+                name: "app".to_string(),
+                runtime_image: PathBuf::from("/shared/cache/app.sqsh"),
+                execution: ExecutionSpec::Shell("echo ok".to_string()),
+                environment: vec![("DATABASE_URL".to_string(), dsn.to_string())],
+                volumes: Vec::new(),
+                working_dir: None,
+                depends_on: Vec::new(),
+                readiness: None,
+                assertions: None,
+                failure_policy: ServiceFailurePolicy::default(),
+                placement: ServicePlacement::default(),
+                slurm: ServiceSlurmConfig::default(),
+                prepare: Some(PreparedImageSpec {
+                    commands: vec!["echo prep".to_string()],
+                    mounts: Vec::new(),
+                    env: vec![("ENDPOINT".to_string(), dsn.to_string())],
+                    root: true,
+                    force_rebuild: false,
+                }),
+                source: ImageSource::Remote("docker://alpine:3.20".to_string()),
+            }],
+        };
+
+        let redacted_plan = redacted_runtime_plan(&plan, &secret_values, false);
+        let svc = &redacted_plan.ordered_services[0];
+        assert_eq!(
+            svc.environment,
+            vec![(
+                "DATABASE_URL".to_string(),
+                "postgres://u:<redacted>@db/prod".to_string()
+            )]
+        );
+        assert_eq!(
+            svc.prepare.as_ref().expect("prepare").env,
+            vec![(
+                "ENDPOINT".to_string(),
+                "postgres://u:<redacted>@db/prod".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn publish_redactor_scrubs_escaped_quoted_env_assignments_and_quoted_cli_flags() {
+        let mut r = PublishRedactor::new();
+        let raw = concat!(
+            "export DB_PASSWORD='p'\\''ass-frag' OTHER='keep'\n",
+            "export API_SECRET='a'\"'\"'b-secret' TAIL='ok'\n",
+            "DB_PASSWORD=\"foo\\\"bar-frag\" NEXT=\"ok\"\n",
+            "env 'DB_PASSWORD=p'\\''ass-env2' \"AUTH_TOKEN=hdr\\\"val-env2\"\n",
+            "tool --api-key=\"secret123\" --access-key='secret456'\n",
+            "tool --api-key=\"foo\\\"bar-cli\" --access-key='p'\\''ass-cli'\n",
+            "tool '--api-key=quoted secret'\\''s tail-cli'\n",
+            "tool --bearer-token=bearer-eq-1 --bearer_token \"bearer sp\\\"2\" --bearer-token='bearer'\\''3'\n",
+        );
+        let (scrubbed, hits) = r.scrub_text(raw, &BTreeSet::new());
+        assert!(hits > 0);
+        for forbidden in [
+            "ass-frag",
+            "b-secret",
+            "foo",
+            "bar-frag",
+            "ass-env2",
+            "hdr",
+            "val-env2",
+            "secret123",
+            "secret456",
+            "bar-cli",
+            "ass-cli",
+            "quoted secret",
+            "tail-cli",
+            "bearer-eq-1",
+            "bearer sp",
+            "bearer'\\''3",
+        ] {
+            assert!(
+                !scrubbed.contains(forbidden),
+                "leaked '{forbidden}' in:\n{scrubbed}"
+            );
+        }
+        assert!(scrubbed.contains("OTHER='keep'"), "{scrubbed}");
+        assert!(scrubbed.contains("TAIL='ok'"), "{scrubbed}");
+        assert!(scrubbed.contains("NEXT=\"ok\""), "{scrubbed}");
+        assert!(
+            scrubbed.contains("env 'DB_PASSWORD=<redacted>' \"AUTH_TOKEN=<redacted>\""),
+            "{scrubbed}"
+        );
+        assert!(
+            scrubbed.contains("tool --api-key=<redacted> --access-key=<redacted>"),
+            "{scrubbed}"
+        );
+        assert!(
+            scrubbed.contains("tool '--api-key=<redacted>'"),
+            "{scrubbed}"
+        );
+        assert!(
+            scrubbed.contains(
+                "tool --bearer-token=<redacted> --bearer_token <redacted> --bearer-token=<redacted>"
+            ),
+            "{scrubbed}"
+        );
     }
 }

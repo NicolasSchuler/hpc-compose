@@ -2254,7 +2254,7 @@ fn inspect_and_preflight_commands_cover_dev_workflow() {
     assert_success(&verbose_inspect);
     assert_eq!(
         kv_value(&stdout_text(&verbose_inspect), "reuse policy").as_deref(),
-        Some("reuse prepared image when the cached artifact exists")
+        Some("reuse prepared image when the cached artifact is committed")
     );
 
     let preflight = run_cli(
@@ -2570,6 +2570,120 @@ services:
         payload["variables"]["API_TOKEN"],
         Value::from("super-secret-token")
     );
+}
+
+#[test]
+fn config_variables_reports_only_selected_submit_host_inputs() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache_root = safe_cache_dir();
+    let compose = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        r#"
+x-slurm:
+  cache_dir: ${CACHE_DIR}
+  scratch:
+    base: ${SCRATCH_ROOT}/${SLURM_JOB_ID}
+    mount: /scratch
+  setup: ['echo ${SETUP_ONLY:=default}']
+services:
+  app:
+    image: alpine:3.20
+    command: [echo, "$ARGUMENT"]
+    environment:
+      SELECTED: "${PRIMARY:-${UNUSED_FALLBACK}}"
+    x-runtime:
+      prepare:
+        commands: ['echo $PREPARE_ONLY']
+        env: {INPUT: "${PREPARE_INPUT}"}
+    x-slurm:
+      prologue: echo $PROLOGUE_ONLY
+      epilogue:
+        script: echo $EPILOGUE_ONLY
+      hooks:
+        - on: restart
+          script: echo $HOOK_ONLY
+  other:
+    image: alpine:3.20
+    x-enroot:
+      prepare:
+        commands: ['echo ${ALIAS_ONLY:=default}']
+"#,
+    );
+    let cache_dir = cache_root.path().to_str().expect("cache path");
+    let output = run_cli_with_env(
+        tmpdir.path(),
+        &[
+            "config",
+            "-f",
+            compose.to_str().expect("path"),
+            "--variables",
+            "--format",
+            "json",
+        ],
+        &[
+            ("CACHE_DIR", cache_dir),
+            ("SCRATCH_ROOT", "/shared/data"),
+            ("SLURM_JOB_ID", "42"),
+            ("ARGUMENT", "hello"),
+            ("PRIMARY", "selected"),
+            ("UNUSED_FALLBACK", "unused"),
+            ("PREPARE_INPUT", "source"),
+            ("SETUP_ONLY", "unused"),
+            ("PREPARE_ONLY", "unused"),
+            ("PROLOGUE_ONLY", "unused"),
+            ("EPILOGUE_ONLY", "unused"),
+            ("HOOK_ONLY", "unused"),
+            ("ALIAS_ONLY", "unused"),
+        ],
+    );
+    assert_success(&output);
+    let payload: Value = serde_json::from_str(&stdout_text(&output)).expect("variables json");
+    assert_eq!(
+        payload["variables"],
+        serde_json::json!({
+            "CACHE_DIR": cache_dir,
+            "SCRATCH_ROOT": "/shared/data",
+            "ARGUMENT": "hello",
+            "PRIMARY": "selected",
+            "PREPARE_INPUT": "source",
+        })
+    );
+}
+
+#[test]
+fn config_variables_preserves_interpolation_and_authoring_diagnostics() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    for (field, expected) in [
+        (
+            "working_dir: 'é${BROKEN'",
+            "unterminated variable expression",
+        ),
+        (
+            "working_dir: '${REQUIRED_DIR:?choose a directory}'",
+            "choose a directory",
+        ),
+        ("command: [echo, 123]", "services.app.command[1]"),
+    ] {
+        let compose = write_compose(
+            tmpdir.path(),
+            "compose.yaml",
+            &format!("services:\n  app:\n    image: alpine:3.20\n    {field}\n"),
+        );
+        let output = run_cli_with_env(
+            tmpdir.path(),
+            &[
+                "config",
+                "-f",
+                compose.to_str().expect("path"),
+                "--variables",
+            ],
+            &[("REQUIRED_DIR", "")],
+        );
+        assert_failure(&output);
+        let diagnostic = stderr_text(&output);
+        assert!(diagnostic.contains(expected), "{field}: {diagnostic}");
+    }
 }
 
 #[test]
@@ -5619,4 +5733,145 @@ services:
     );
     assert_success(&doc_text_out);
     assert!(stdout_text(&doc_text_out).contains("checkpoint_flush [io]"));
+}
+
+#[test]
+fn submission_overrides_drive_history_diff_and_resume_without_changing_authored_settings() {
+    use hpc_compose::job::{load_submission_record, state_path_for_record};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let local_image = root.join("image.sqsh");
+    fs::write(&local_image, "test image").unwrap();
+    let compose = write_compose(
+        root,
+        "compose.yaml",
+        &format!(
+            "x-slurm:\n  cache_dir: {}\n  resume:\n    path: {}\n  metrics:\n    enabled: true\n    interval_seconds: 7\nservices:\n  app:\n    image: {}\n    command: echo hello\n",
+            root.join("cache").display(),
+            root.join("resume").display(),
+            local_image.display()
+        ),
+    );
+    let sbatch = root.join("fake-sbatch");
+    write_script(
+        &sbatch,
+        r#"#!/bin/sh
+set -eu
+id=12345
+if test -f invoked; then id=12346; fi
+echo "$id" >> invoked
+echo "Submitted batch job $id"
+"#,
+    );
+    let submit = |extra: &[&str]| {
+        let mut args = vec![
+            "up",
+            "--detach",
+            "--skip-prepare",
+            "--no-preflight",
+            "--sbatch-bin",
+            sbatch.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        run_cli(root, &args)
+    };
+    assert_success(&submit(&["--metrics-interval", "12"]));
+    let first = load_submission_record(&compose, Some("12345")).unwrap();
+    let config: Value =
+        serde_norway::from_str(first.config_snapshot_yaml.as_deref().unwrap()).unwrap();
+    assert_eq!(config["x-slurm"]["metrics"]["interval_seconds"], 12);
+    let script = fs::read_to_string(first.archived_script_path.as_ref().unwrap()).unwrap();
+    assert!(script.contains("METRICS_INTERVAL_SECONDS=12"));
+    let state = state_path_for_record(&first);
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    fs::write(state, r#"{"job_status":"FAILED","services":[]}"#).unwrap();
+
+    let unchanged = submit(&["--metrics-interval", "12", "--resume-diff-only"]);
+    assert_success(&unchanged);
+    assert!(stdout_text(&unchanged).contains("no changes"));
+    let retry = submit(&["--metrics-interval", "12", "--dry-run"]);
+    assert_success(&retry);
+    assert!(
+        stderr_text(&retry).contains("unchanged configuration (job 12345)"),
+        "{}",
+        stderr_text(&retry)
+    );
+
+    let drift = submit(&["--no-metrics"]);
+    assert_failure(&drift);
+    assert!(
+        stderr_text(&drift).contains("resume config drift"),
+        "{}",
+        stderr_text(&drift)
+    );
+    assert_eq!(fs::read_to_string(root.join("invoked")).unwrap(), "12345\n");
+    let changed = submit(&["--no-metrics", "--allow-resume-changes"]);
+    assert_success(&changed);
+    assert!(!stderr_text(&changed).contains("unchanged configuration"));
+    let second = load_submission_record(&compose, Some("12346")).unwrap();
+    let config: Value =
+        serde_norway::from_str(second.config_snapshot_yaml.as_deref().unwrap()).unwrap();
+    assert_eq!(config["x-slurm"]["metrics"]["enabled"], false);
+    assert_eq!(config["x-slurm"]["metrics"]["interval_seconds"], 7);
+
+    let state_file = root.join("scheduler-state");
+    fs::write(&state_file, "NONE\n").unwrap();
+    let squeue = write_fake_squeue(root, &state_file);
+    let sacct = write_fake_sacct(root, &state_file);
+    let diff = run_cli(
+        root,
+        &[
+            "diff",
+            "12345",
+            "12346",
+            "--format",
+            "json",
+            "--squeue-bin",
+            squeue.to_str().unwrap(),
+            "--sacct-bin",
+            sacct.to_str().unwrap(),
+        ],
+    );
+    assert_success(&diff);
+    let payload: Value = serde_json::from_slice(&diff.stdout).unwrap();
+    let changes = payload["config_changes"].as_array().unwrap();
+    for (field, left, right) in [
+        ("enabled", "true", "false"),
+        ("interval_seconds", "12", "7"),
+    ] {
+        assert!(
+            changes.iter().any(|entry| {
+                entry["path"] == format!("x-slurm.metrics.{field}")
+                    && entry["left"] == left
+                    && entry["right"] == right
+            }),
+            "{changes:?}"
+        );
+    }
+    let current = run_cli(
+        root,
+        &[
+            "diff",
+            "--against-spec",
+            "--job-id",
+            "12345",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&current);
+    let payload: Value = serde_json::from_slice(&current.stdout).unwrap();
+    assert!(
+        payload["config_changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| {
+                entry["path"] == "x-slurm.metrics.interval_seconds"
+                    && entry["left"] == "12"
+                    && entry["right"] == "7"
+            }),
+        "{payload}"
+    );
 }

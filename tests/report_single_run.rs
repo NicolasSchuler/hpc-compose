@@ -129,6 +129,12 @@ fn write_tracked_job(
     sampler_interval: Option<u64>,
 ) {
     let sampler_meta = sampler_interval.map(|interval| {
+        if telemetry.coverage.is_empty() {
+            return json!({
+                "interval_seconds": interval,
+                "collectors": [{"name": "gpu", "enabled": true, "available": true}]
+            });
+        }
         let coverage = json!({
             "scope": "allocation", "expected_nodes": 2, "observed_nodes": 2,
             "degraded": false, "notes": []
@@ -373,6 +379,8 @@ fn parity_cases() -> Vec<ParityCase> {
         )
     };
     let mut one_node = fleet().fleet_ticks(every_five_seconds(), never, |s| (20..=30).contains(&s));
+    let mut legacy = fleet().fleet_ticks(every_five_seconds(), never, never);
+    legacy.coverage.clear();
     for step in every_five_seconds() {
         one_node.tick(step, "cpu", "allocation", 2, 2);
     }
@@ -456,13 +464,13 @@ fn parity_cases() -> Vec<ParityCase> {
         // 5600 J = 1.5556 Wh over 25 device-seconds (224 W); idle 5 + 5 + 5 s;
         // GPU util weighted over the five 5 s credited stretches:
         // (2*15 + 90*10) / 25 = 37.2%, p95 = 90.0%.
-        // five ticks observed 5 s each of the 620 s (25 / 620 = 0.04).
+        // five ticks observed 5 s each of the 620 s.
         // Window +5 s..+615 s (clipped wall = 610 s): 800 + 1000 + 1750 = 3550 J
         // = 0.9861 Wh over 15 device-seconds (236.67 W); idle 5 + 5 s;
         // GPU util weighted over [5,10], [10,15], [610,615]:
         // (2*10 + 90*5) / 15 = 31.33%, p95 = 90.0%;
         // three ticks observed 15 s, and the other 595 s of the 610 s window
-        // were not observed (15 / 610 = 0.02).
+        // were not observed.
         ParityCase {
             window: (5, 615),
             expected_whole: &[
@@ -474,7 +482,7 @@ fn parity_cases() -> Vec<ParityCase> {
                 ("/gpu_util_pct/p95", 90.0),
                 ("/observed_seconds", 25.0),
                 ("/uncovered_seconds", 595.0),
-                ("/coverage_ratio", 0.04),
+                ("/coverage_ratio", 25.0 / 620.0),
             ],
             expected_windowed: &[
                 ("/gpu_energy_joules", 3550.0),
@@ -485,7 +493,7 @@ fn parity_cases() -> Vec<ParityCase> {
                 ("/gpu_util_pct/p95", 90.0),
                 ("/observed_seconds", 15.0),
                 ("/uncovered_seconds", 595.0),
-                ("/coverage_ratio", 0.02),
+                ("/coverage_ratio", 15.0 / 610.0),
             ],
             ..case(
                 "stall counted as one interval, computed by hand",
@@ -575,6 +583,17 @@ fn parity_cases() -> Vec<ParityCase> {
                 "straddling non-tick-aligned window",
                 "88016",
                 fleet().fleet_ticks(every_five_seconds(), never, never),
+                0.0,
+            )
+        },
+        ParityCase {
+            window: (2, 12),
+            expected_whole: &[("/observed_seconds", 60.0), ("/coverage_ratio", 1.0)],
+            expected_windowed: &[("/observed_seconds", 10.0), ("/coverage_ratio", 1.0)],
+            ..case(
+                "legacy sampler with neither coverage events nor a recorded coverage fraction",
+                "88017",
+                legacy,
                 0.0,
             )
         },
@@ -1387,114 +1406,11 @@ fn browser_parity_helper_runs_the_script_or_fails_unless_skipping_was_asked_for(
     assert_eq!(SKIP_NODE_TESTS_ENV, "HPC_COMPOSE_SKIP_NODE_TESTS");
 }
 
-/// Regression test for B7: clicking a verified `[ref:...]` citation targeting
-/// a KPI tile highlights the tile, and clicking one targeting a row inside the
-/// hidden `#hpc-table-view` reveals `#hpc-table-view`, sets `aria-pressed`,
-/// updates `#hpc-toggle-table` text to `"Hide table view"`, and never throws
-/// `ReferenceError: tableHost is not defined`.
-#[test]
-fn citation_click_highlights_kpi_and_reveals_hidden_table_view_without_reference_error() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
-    let proj = tmp.path();
-    let compose = write_compose(
-        proj,
-        "compose.yaml",
-        "name: cite-dom\nservices:\n  app:\n    image: busybox\n",
-    );
-    let telemetry = RunTelemetry::default().fleet_ticks(every_five_seconds(), |_| false, |_| false);
-    write_tracked_job(proj, &compose, "88070", &telemetry, Some(5));
-
-    // Read the exact facts JSON so our annotation citations pass Numbers-by-Reference.
-    let stats_out = run_cli(
-        proj,
-        &[
-            "--offline",
-            "stats",
-            "--archive-root",
-            proj.to_str().unwrap(),
-            "--job-id",
-            "88070",
-            "--summary",
-            "--by-phase",
-            "--format",
-            "json",
-        ],
-    );
-    assert_success(&stats_out);
-    let stats_json: Value = serde_json::from_str(&stdout_text(&stats_out)).expect("stats json");
-    let wall_val = stats_json
-        .pointer("/summary/wall_seconds")
-        .expect("wall")
-        .clone();
-    let phase0_dur = stats_json
-        .pointer("/phases/phases/0/duration_seconds")
-        .expect("phase 0 duration")
-        .clone();
-
-    let annotation = json!({
-        "schema_version": 1,
-        "id": "ann-b7",
-        "created_at_unix": T0 + 70,
-        "author": "hpc-compose-mcp",
-        "kind": "triage",
-        "summary": "Observed run duration [ref:wall] with first phase lasting [ref:phase_dur].",
-        "provenance": "inferred",
-        "citations": [
-            {
-                "token": "wall",
-                "call_id": "stats",
-                "json_pointer": "/summary/wall_seconds",
-                "provenance": "measured",
-                "resolved_value": wall_val,
-                "formatted": format!("{}s", wall_val.as_u64().unwrap_or(60))
-            },
-            {
-                "token": "phase_dur",
-                "call_id": "stats",
-                "json_pointer": "/phases/phases/0/duration_seconds",
-                "provenance": "measured",
-                "resolved_value": phase0_dur,
-                "formatted": format!("{:.0}s", phase0_dur.as_f64().unwrap_or(0.0))
-            }
-        ],
-        "tool_calls": []
-    });
-    fs::write(
-        proj.join(".hpc-compose/88070/annotations.jsonl"),
-        format!("{annotation}\n"),
-    )
-    .expect("write annotations.jsonl");
-
-    let html_path = proj.join("report-88070-ann.html");
-    let out = run_cli(
-        proj,
-        &[
-            "--offline",
-            "stats",
-            "--archive-root",
-            proj.to_str().unwrap(),
-            "--job-id",
-            "88070",
-            "--include-annotations",
-            "--html",
-            html_path.to_str().unwrap(),
-        ],
-    );
-    assert_success(&out);
-    let html = fs::read_to_string(&html_path).expect("read report html");
-    let payload_text = tag_body(&html, "hpc-report-data");
-    let payload: Value = serde_json::from_str(payload_text).expect("payload");
-    assert_eq!(
-        payload["model"]["annotations"][0]["verification"]["valid"],
-        json!(true),
-        "annotation must pass Numbers-by-Reference verification: {}",
-        payload["model"]["annotations"]
-    );
-
-    let app_js = tag_body(&html, "hpc-report-app");
-    let payload_literal = serde_json::to_string(payload_text).expect("escape payload string");
-    let script_path = proj.join("cite-dom-test.js");
-    let test_js = format!(
+/// A minimal DOM for running the report page in Node.js: the elements of
+/// the report shell, `getElementById`, class selectors and click listeners.
+/// `walk(node, pred, out)` and `textOf(node)` help a test read the result.
+fn page_dom_prelude(payload_literal: &str) -> String {
+    format!(
         r#"const PAYLOAD_TEXT = {payload_literal};
 const byId = new Map();
 function makeClassList(node) {{
@@ -1646,6 +1562,123 @@ globalThis.document = {{
   addEventListener() {{}}
 }};
 
+function textOf(node) {{
+  return node.textContent == null ? "" : String(node.textContent);
+}}
+"#
+    )
+}
+
+/// Regression test for B7: clicking a verified `[ref:...]` citation targeting
+/// a KPI tile highlights the tile, and clicking one targeting a row inside the
+/// hidden `#hpc-table-view` reveals `#hpc-table-view`, sets `aria-pressed`,
+/// updates `#hpc-toggle-table` text to `"Hide table view"`, and never throws
+/// `ReferenceError: tableHost is not defined`.
+#[test]
+fn citation_click_highlights_kpi_and_reveals_hidden_table_view_without_reference_error() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let proj = tmp.path();
+    let compose = write_compose(
+        proj,
+        "compose.yaml",
+        "name: cite-dom\nservices:\n  app:\n    image: busybox\n",
+    );
+    let telemetry = RunTelemetry::default().fleet_ticks(every_five_seconds(), |_| false, |_| false);
+    write_tracked_job(proj, &compose, "88070", &telemetry, Some(5));
+
+    // Read the exact facts JSON so our annotation citations pass Numbers-by-Reference.
+    let stats_out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "--archive-root",
+            proj.to_str().unwrap(),
+            "--job-id",
+            "88070",
+            "--summary",
+            "--by-phase",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&stats_out);
+    let stats_json: Value = serde_json::from_str(&stdout_text(&stats_out)).expect("stats json");
+    let wall_val = stats_json
+        .pointer("/summary/wall_seconds")
+        .expect("wall")
+        .clone();
+    let phase0_dur = stats_json
+        .pointer("/phases/phases/0/duration_seconds")
+        .expect("phase 0 duration")
+        .clone();
+
+    let annotation = json!({
+        "schema_version": 1,
+        "id": "ann-b7",
+        "created_at_unix": T0 + 70,
+        "author": "hpc-compose-mcp",
+        "kind": "triage",
+        "summary": "Observed run duration [ref:wall] with first phase lasting [ref:phase_dur].",
+        "provenance": "inferred",
+        "citations": [
+            {
+                "token": "wall",
+                "call_id": "stats",
+                "json_pointer": "/summary/wall_seconds",
+                "provenance": "measured",
+                "resolved_value": wall_val,
+                "formatted": format!("{}s", wall_val.as_u64().unwrap_or(60))
+            },
+            {
+                "token": "phase_dur",
+                "call_id": "stats",
+                "json_pointer": "/phases/phases/0/duration_seconds",
+                "provenance": "measured",
+                "resolved_value": phase0_dur,
+                "formatted": format!("{:.0}s", phase0_dur.as_f64().unwrap_or(0.0))
+            }
+        ],
+        "tool_calls": []
+    });
+    fs::write(
+        proj.join(".hpc-compose/88070/annotations.jsonl"),
+        format!("{annotation}\n"),
+    )
+    .expect("write annotations.jsonl");
+
+    let html_path = proj.join("report-88070-ann.html");
+    let out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "--archive-root",
+            proj.to_str().unwrap(),
+            "--job-id",
+            "88070",
+            "--include-annotations",
+            "--html",
+            html_path.to_str().unwrap(),
+        ],
+    );
+    assert_success(&out);
+    let html = fs::read_to_string(&html_path).expect("read report html");
+    let payload_text = tag_body(&html, "hpc-report-data");
+    let payload: Value = serde_json::from_str(payload_text).expect("payload");
+    assert_eq!(
+        payload["model"]["annotations"][0]["verification"]["valid"],
+        json!(true),
+        "annotation must pass Numbers-by-Reference verification: {}",
+        payload["model"]["annotations"]
+    );
+
+    let app_js = tag_body(&html, "hpc-report-app");
+    let payload_literal = serde_json::to_string(payload_text).expect("escape payload string");
+    let script_path = proj.join("cite-dom-test.js");
+    let prelude = page_dom_prelude(&payload_literal);
+    let test_js = format!(
+        r#"{prelude}
 {app_js}
 
 const cites = document.querySelectorAll(".cite");
@@ -1764,4 +1797,169 @@ fn browser_integrator_classifies_window_level_allocation_evidence() {
     assert_eq!(js["clean"], json!("complete"), "{js}");
     assert_eq!(js["crossing"], json!("lower_bound"), "{js}");
     assert_eq!(js["partial_only"], json!("partial_node_scope"), "{js}");
+}
+
+/// A window that lies inside a telemetry gap and ends on the first reading
+/// after it saw no sampled interval: neither `stats --window` nor the page's
+/// selection statistics may give it a GPU utilization (the reading on its
+/// edge would otherwise become its mean).
+#[test]
+fn window_inside_a_telemetry_gap_has_no_gpu_utilization_in_stats_or_page() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let proj = tmp.path();
+    let compose = write_compose(
+        proj,
+        "compose.yaml",
+        "name: gap\nservices:\n  app:\n    image: busybox\n",
+    );
+    write_tracked_job(
+        proj,
+        &compose,
+        "88072",
+        &one_gpu_ten_minute_stall(),
+        Some(5),
+    );
+    let windowed = stats_summary(proj, "88072", Some((T0 + 100, T0 + 610)));
+    assert!(windowed["gpu_util_pct"].is_null(), "{windowed}");
+    assert_eq!(
+        windowed["observed_seconds"].as_f64(),
+        Some(0.0),
+        "{windowed}"
+    );
+    // The whole run keeps its utilization.
+    let whole = stats_summary(proj, "88072", None);
+    assert!(whole["gpu_util_pct"]["mean"].is_number(), "{whole}");
+
+    let (_, html) = render_report(proj, "88072");
+    let payload: Value = serde_json::from_str(tag_body(&html, "hpc-report-data")).expect("payload");
+    let script = format!(
+        "const model = {model};\n\
+         const input = globalThis.__hpcDecodeIntegratorInput(model);\n\
+         const summary = model.stats_output.summary;\n\
+         const run = window => globalThis.__hpcIntegrateRun(input.samples, input.events, {{\n\
+           idleThresholdPct: summary.idle_gpu_threshold_pct,\n\
+           samplerIntervalSeconds: input.samplerIntervalSeconds,\n\
+           wallSeconds: summary.wall_seconds,\n\
+           executionSpanRelS: input.executionSpanRelS,\n\
+           names: input.names,\n\
+           supportsAllocationConclusions: model.supports_allocation_conclusions !== false,\n\
+           window\n\
+         }});\n\
+         console.log(JSON.stringify({{ gap: run([100, 610]), whole: run(null) }}));",
+        model = payload["model"],
+    );
+    let Some(js) = run_in_node(
+        "report_single_run::window_inside_a_telemetry_gap_has_no_gpu_utilization_in_stats_or_page",
+        proj,
+        "gap-88072",
+        tag_body(&html, "hpc-report-app"),
+        &script,
+    ) else {
+        return;
+    };
+    assert!(js["gap"]["gpu_util_pct"].is_null(), "{js}");
+    assert_eq!(js["gap"]["observed_seconds"].as_f64(), Some(0.0), "{js}");
+    assert!(js["whole"]["gpu_util_pct"]["mean"].is_number(), "{js}");
+}
+
+/// A run whose service failed before becoming ready, so that the service
+/// waiting on it never started: the page states both before any telemetry,
+/// draws no lane for the service that never ran, withholds "all ready" and
+/// lists both ahead of the telemetry findings.
+#[test]
+fn page_names_the_failed_and_the_never_started_service_and_draws_no_lane_for_it() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let proj = tmp.path();
+    let config = "name: blocked\nservices:\n  cache:\n    image: busybox\n  inference:\n    image: busybox\n    depends_on:\n      cache:\n        condition: service_started\n  benchmark:\n    image: busybox\n    depends_on:\n      inference:\n        condition: service_started\n";
+    let compose = write_compose(proj, "compose.yaml", config);
+    let telemetry = RunTelemetry::default().fleet_ticks(every_five_seconds(), |_| false, |_| false);
+    write_tracked_job_files(
+        proj,
+        &compose,
+        &TrackedJobFiles {
+            job_id: "88073",
+            started_at: T0,
+            finished_at: T0 + telemetry.last_step,
+            completed: false,
+            config_snapshot_yaml: config,
+            gpu_jsonl: &telemetry.gpu,
+            coverage_jsonl: &telemetry.coverage,
+            sampler_meta: Some(json!({
+                "interval_seconds": 5,
+                "collectors": [{"name": "gpu", "enabled": true, "available": true}]
+            })),
+            host: None,
+        },
+    );
+    let state = json!({
+        "state_schema_version": 1,
+        "job_status": "failed",
+        "job_started_at": T0,
+        "job_finished_at": T0 + telemetry.last_step,
+        "services": [
+            {"service_name": "cache", "started_at": T0, "ready_at": T0 + 5,
+             "finished_at": T0 + 60, "readiness_configured": true, "healthy": true,
+             "completed_successfully": true, "last_exit_code": 0},
+            {"service_name": "inference", "started_at": T0 + 5, "finished_at": T0 + 40,
+             "readiness_configured": true, "healthy": false, "last_exit_code": 137},
+            {"service_name": "benchmark", "readiness_configured": false}
+        ]
+    });
+    fs::write(
+        proj.join(".hpc-compose/88073/state.json"),
+        state.to_string(),
+    )
+    .expect("state.json");
+    let (_, html) = render_report(proj, "88073");
+    let payload_text = tag_body(&html, "hpc-report-data");
+    let payload_literal = serde_json::to_string(payload_text).expect("escape payload string");
+    let script_path = proj.join("blocked-dom-test.js");
+    let test_js = format!(
+        r#"{prelude}
+{app_js}
+const byClass = c => {{ const out = []; walk(body, n => n.classList && n.classList.contains(c), out); return out; }};
+console.log(JSON.stringify({{
+  verdict: textOf(document.getElementById("hpc-verdict")),
+  kpi: textOf(document.getElementById("hpc-kpi-strip")),
+  emptyLanes: byClass("gantt-track-empty").length,
+  lanes: byClass("gantt-track").length,
+  diagnostics: byClass("diag").map(textOf)
+}}));
+"#,
+        prelude = page_dom_prelude(&payload_literal),
+        app_js = tag_body(&html, "hpc-report-app"),
+    );
+    fs::write(&script_path, test_js).expect("write blocked-dom-test.js");
+    let Some(output) = run_node_script(
+        "report_single_run::page_names_the_failed_and_the_never_started_service_and_draws_no_lane_for_it",
+        &script_path,
+    ) else {
+        return;
+    };
+    assert_success(&output);
+    let result: Value = serde_json::from_str(&stdout_text(&output)).expect("node json");
+    let verdict = result["verdict"].as_str().unwrap_or_default();
+    assert!(
+        verdict.contains("inference failed (exit 137), benchmark never started; GPUs"),
+        "{result}"
+    );
+    assert!(
+        result["kpi"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("never all ready"),
+        "{result}"
+    );
+    assert_eq!(result["lanes"], json!(3), "{result}");
+    assert_eq!(result["emptyLanes"], json!(1), "{result}");
+    // The services lead the diagnostics, ahead of the telemetry findings.
+    let diagnostics = &result["diagnostics"];
+    let text = |i: usize| diagnostics[i].as_str().unwrap_or_default().to_string();
+    assert!(text(0).contains("inference failed · exit 137"), "{result}");
+    assert!(
+        text(0).contains("which alone does not establish a cause"),
+        "{result}"
+    );
+    assert!(text(1).contains("benchmark never started"), "{result}");
+    assert!(text(1).contains("It waited on inference"), "{result}");
 }

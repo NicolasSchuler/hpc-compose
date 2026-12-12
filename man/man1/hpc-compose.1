@@ -44,6 +44,12 @@ Validate and preview a static execution plan. See hpc\-compose\-plan(1).
 \fBdoctor\fR
 Check cluster readiness and tool availability. See hpc\-compose\-doctor(1).
 .TP
+\fBcontext\fR
+Print resolved project\-local settings context. See hpc\-compose\-context(1).
+.TP
+\fBcompletions\fR
+Generate shell completions. See hpc\-compose\-completions(1).
+.TP
 \fBup\fR
 Submit, watch, and stream logs in one command. See hpc\-compose\-up(1).
 .TP
@@ -56,23 +62,14 @@ Run a local hot\-reload development loop. See hpc\-compose\-dev(1).
 \fBalloc\fR
 Open an interactive Slurm allocation for iterative service runs. See hpc\-compose\-alloc(1).
 .TP
+\fBrun\fR
+Run a one\-off command in one service environment. See hpc\-compose\-run(1).
+.TP
 \fBstatus\fR
 Show tracked scheduler state and log locations. See hpc\-compose\-status(1).
 .TP
 \fBevents\fR
 Read append\-only supervisor lifecycle events. See hpc\-compose\-events(1).
-.TP
-\fBstats\fR
-Show tracked runtime metrics and step stats. See hpc\-compose\-stats(1).
-.TP
-\fBdiff\fR
-Compare two tracked job submissions. See hpc\-compose\-diff(1).
-.TP
-\fBartifacts\fR
-Export tracked artifact bundles after a run. See hpc\-compose\-artifacts(1).
-.TP
-\fBpull\fR
-Resolve a tracked artifact bundle and print an rsync line. See hpc\-compose\-pull(1).
 .TP
 \fBlogs\fR
 Print tracked service logs or open a tmux pane dashboard. See hpc\-compose\-logs(1).
@@ -86,6 +83,18 @@ Watch a tracked job in a live terminal UI. See hpc\-compose\-watch(1).
 \fBdebug\fR
 Diagnose the latest tracked run. See hpc\-compose\-debug(1).
 .TP
+\fBstats\fR
+Show tracked runtime metrics and step stats. See hpc\-compose\-stats(1).
+.TP
+\fBdiff\fR
+Compare two tracked job submissions. See hpc\-compose\-diff(1).
+.TP
+\fBjobs\fR
+List tracked jobs under the current repo tree. See hpc\-compose\-jobs(1).
+.TP
+\fBartifacts\fR
+Export tracked artifact bundles after a run. See hpc\-compose\-artifacts(1).
+.TP
 \fBrestart\fR
 Restart one or more running services inside an active allocation. See hpc\-compose\-restart(1).
 .TP
@@ -95,35 +104,26 @@ Stop a tracked job but keep its metadata and logs. See hpc\-compose\-cancel(1).
 \fBdown\fR
 Stop a tracked job, export artifacts, and remove tracked state. See hpc\-compose\-down(1).
 .TP
-\fBremote\fR
-Inspect, open, or close remote ControlMaster SSH sessions. See hpc\-compose\-remote(1).
-.TP
-\fBrun\fR
-Run a one\-off command in one service environment. See hpc\-compose\-run(1).
-.TP
-\fBshell\fR
-Open an interactive shell in a Slurm container or alongside a running service. See hpc\-compose\-shell(1).
-.TP
 \fBcache\fR
 Inspect and prune cached image artifacts. See hpc\-compose\-cache(1).
-.TP
-\fBworkspace\fR
-Manage the expiring scratch workspace (hpc\-workspace ws_* tools). See hpc\-compose\-workspace(1).
-.TP
-\fBjobs\fR
-List tracked jobs under the current repo tree. See hpc\-compose\-jobs(1).
 .TP
 \fBclean\fR
 Remove old tracked job directories. See hpc\-compose\-clean(1).
 .TP
-\fBcontext\fR
-Print resolved project\-local settings context. See hpc\-compose\-context(1).
+\fBworkspace\fR
+Manage the expiring scratch workspace (hpc\-workspace ws_* tools). See hpc\-compose\-workspace(1).
+.TP
+\fBpull\fR
+Resolve a tracked artifact bundle and print an rsync line. See hpc\-compose\-pull(1).
+.TP
+\fBremote\fR
+Inspect, open, or close remote ControlMaster SSH sessions. See hpc\-compose\-remote(1).
+.TP
+\fBshell\fR
+Open an interactive shell in a Slurm container or alongside a running service. See hpc\-compose\-shell(1).
 .TP
 \fBreach\fR
 Print the SSH tunnel to reach a tracked service from a laptop. See hpc\-compose\-reach(1).
-.TP
-\fBcompletions\fR
-Generate shell completions. See hpc\-compose\-completions(1).
 .TP
 \fBnotebook\fR
 Launch a tracked JupyterLab or VS Code notebook server. See hpc\-compose\-notebook(1).

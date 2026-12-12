@@ -7,6 +7,7 @@ use super::shared_fs_probe::{
     FsProbeReporter, SharedFsProbeSlurmArgs, run_shared_fs_probe, shared_fs_probe_targets,
 };
 use super::tools::check_binary;
+use crate::cache::observation::runtime_image_ready;
 use crate::diagnostics::{Item, Level, Report};
 use crate::domain::{MountParts, split_mount_parts};
 use crate::path_util::{cache_path_policy_issue, is_node_local_path, runtime_root_policy_issue};
@@ -138,7 +139,7 @@ pub(super) fn check_local_and_mount_paths(report: &mut Report, plan: &RuntimePla
             ImageSource::Remote(_) | ImageSource::Host => None,
         };
         if let Some((path, label, ext)) = local_image {
-            if path.exists() && path.is_file() {
+            if path.is_file() {
                 report.items.push(Item {
                     level: Level::Ok,
                     contextual: false,
@@ -154,7 +155,7 @@ pub(super) fn check_local_and_mount_paths(report: &mut Report, plan: &RuntimePla
                     level: Level::Error,
                     contextual: false,
                     message: format!(
-                        "{label} for service '{}' does not exist: {}",
+                        "{label} for service '{}' does not exist or is not a regular file: {}",
                         service.name,
                         path.display()
                     ),
@@ -411,7 +412,7 @@ pub(super) fn check_skip_prepare_readiness(report: &mut Report, plan: &RuntimePl
         if !requires_cached_runtime {
             continue;
         }
-        if service.runtime_image.exists() {
+        if runtime_image_ready(service, plan.runtime.backend) {
             report.items.push(Item {
                 level: Level::Ok,
                 contextual: false,
@@ -428,14 +429,14 @@ pub(super) fn check_skip_prepare_readiness(report: &mut Report, plan: &RuntimePl
                 contextual: false,
                 message: format!(
                     "skip-prepare requested, but the runtime image for service '{}' has not been \
-                     prepared yet: {}",
+                     prepared yet or has no matching cache manifest: {}",
                     service.name,
                     service.runtime_image.display()
                 ),
                 remediation: Some(
-                    "This is expected on a first run: --skip-prepare reuses an already-built image \
-                     cache and builds nothing. Run `hpc-compose up` (or `hpc-compose prepare`) once \
-                     without --skip-prepare to import/build it, then --skip-prepare can reuse it."
+                    "Run `hpc-compose up` or `hpc-compose prepare` without --skip-prepare to \
+                     build a regular image file and its matching manifest. A failed rebuild \
+                     can leave an image file without a valid manifest."
                         .to_string(),
                 ),
             });

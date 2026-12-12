@@ -22,11 +22,12 @@ static REMOTE_HOST_RE: OnceLock<Regex> = OnceLock::new();
 static REMOTE_IPV6_RE: OnceLock<Regex> = OnceLock::new();
 
 pub fn validate_job_id(job_id: &str) -> Result<&str> {
-    let re = JOB_ID_RE.get_or_init(|| Regex::new(r"^[0-9]+(_[0-9]+)?$").unwrap());
+    let re =
+        JOB_ID_RE.get_or_init(|| Regex::new(r"^([0-9]+(_[0-9]+)?|local-[0-9]+-[0-9]+)$").unwrap());
     if re.is_match(job_id) {
         Ok(job_id)
     } else {
-        bail!("invalid Slurm job ID '{job_id}': must match ^[0-9]+(_[0-9]+)?$")
+        bail!("invalid job ID '{job_id}': expected a Slurm ID or local-<timestamp>-<pid>")
     }
 }
 
@@ -87,11 +88,19 @@ pub fn validate_remote_host(value: &str) -> Result<&str> {
 /// U+061C. They are format characters, not control characters, and can make
 /// text display in a different order than it is stored (`gnp.exe` shown as
 /// `exe.png`).
-fn is_bidi_control(ch: char) -> bool {
+#[must_use]
+pub fn is_bidi_control(ch: char) -> bool {
     matches!(
         ch,
         '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
     )
+}
+
+/// Whether `text` contains any of the 12 Unicode bidirectional control
+/// characters (see [`is_bidi_control`]).
+#[must_use]
+pub fn contains_bidi_control(text: &str) -> bool {
+    text.chars().any(is_bidi_control)
 }
 
 /// Sanitizes untrusted remote strings (job names, headlines, error messages)
@@ -122,10 +131,11 @@ pub fn sanitize_remote_text(raw: &str) -> String {
 }
 
 /// Escapes neutral text for a SwiftBar menu line, where `|` separates the
-/// title from its parameters (`bash=`, `param1=`, ...): `|` becomes `¦`.
+/// title from its parameters (`bash=`, `param1=`, ...) and newlines start a
+/// new menu line: `|` becomes `¦`, and `\r` / `\n` become spaces.
 #[must_use]
 pub fn escape_swiftbar_text(text: &str) -> String {
-    text.replace('|', "¦")
+    text.replace('|', "¦").replace(['\r', '\n'], " ")
 }
 
 /// Escapes neutral text that starts a SwiftBar menu line (after the line's
@@ -192,6 +202,8 @@ mod tests {
     fn validates_job_ids_and_rejects_shell_injection() {
         assert!(validate_job_id("4242137").is_ok());
         assert!(validate_job_id("4242137_12").is_ok());
+        assert!(validate_job_id("local-1708510200-321").is_ok());
+        assert!(validate_job_id("local-1708510200-321/other").is_err());
         assert!(validate_job_id("4242137; rm -rf /").is_err());
         assert!(validate_job_id("../etc/passwd").is_err());
         assert!(validate_safe_ident("profile", "haicore_a100-1.0").is_ok());
@@ -319,6 +331,21 @@ mod tests {
             "existing entities stay literal"
         );
         assert_eq!(escape_swiftbar_text("plain"), "plain");
+        assert_eq!(
+            escape_swiftbar_text("line1\nline2\rline3 | bash=rm"),
+            "line1 line2 line3 ¦ bash=rm"
+        );
+        for control in [
+            '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}',
+            '\u{2068}', '\u{2069}', '\u{200E}', '\u{200F}', '\u{061C}',
+        ] {
+            assert!(
+                contains_bidi_control(&format!("a{control}b")),
+                "U+{:04X}",
+                u32::from(control)
+            );
+        }
+        assert!(!contains_bidi_control("plain text 👨\u{200D}👩"));
 
         // Ellipsize first, then escape: no entity is cut in half.
         let escaped = escape_pango_markup(&middle_ellipsis(&"&".repeat(24), 9, false));

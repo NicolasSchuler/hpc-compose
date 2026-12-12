@@ -1,0 +1,198 @@
+{
+  "changed": {
+    "schema_version": 1,
+    "runs": [
+      {
+        "job_id": "5001",
+        "submitted_at": 1730000000,
+        "compose_file": "train.yaml",
+        "backend": "slurm",
+        "kind": "main",
+        "scheduler_state": "COMPLETED",
+        "scheduler_failed": false
+      },
+      {
+        "job_id": "5002",
+        "submitted_at": 1730000000,
+        "compose_file": "train.yaml",
+        "backend": "slurm",
+        "kind": "main",
+        "scheduler_state": "COMPLETED",
+        "scheduler_failed": false
+      }
+    ],
+    "rows": [
+      {
+        "section": "host",
+        "path": "host.gpu_model",
+        "values": [
+          "NVIDIA A100-SXM4-80GB",
+          "NVIDIA H100-SXM5-80GB"
+        ]
+      }
+    ],
+    "phase_summaries": [
+      {
+        "job_id": "5001",
+        "phases": {
+          "source": "canonical_builtin",
+          "sampler_interval_seconds": 5,
+          "phases": [],
+          "conservation": {
+            "main_track_duration_seconds": 0.0,
+            "unattributed_duration_seconds": 0.0,
+            "conserved_within_tolerance": true
+          }
+        }
+      },
+      {
+        "job_id": "5002",
+        "phases": {
+          "source": "canonical_builtin",
+          "sampler_interval_seconds": 5,
+          "phases": [],
+          "conservation": {
+            "main_track_duration_seconds": 0.0,
+            "unattributed_duration_seconds": 0.0,
+            "conserved_within_tolerance": true
+          }
+        }
+      }
+    ],
+    "notes": [
+      "config snapshot unavailable for job 5001",
+      "config snapshot unavailable for job 5002",
+      "hardware confounder detected across compared runs (host.gpu_model)"
+    ]
+  },
+  "equal": {
+    "schema_version": 1,
+    "runs": [
+      {
+        "job_id": "5001",
+        "submitted_at": 1730000000,
+        "compose_file": "train.yaml",
+        "backend": "slurm",
+        "kind": "main",
+        "scheduler_state": "COMPLETED",
+        "scheduler_failed": false
+      },
+      {
+        "job_id": "5003",
+        "submitted_at": 1730000000,
+        "compose_file": "train.yaml",
+        "backend": "slurm",
+        "kind": "main",
+        "scheduler_state": "COMPLETED",
+        "scheduler_failed": false
+      }
+    ],
+    "rows": [],
+    "phase_summaries": [
+      {
+        "job_id": "5001",
+        "phases": {
+          "source": "canonical_builtin",
+          "sampler_interval_seconds": 5,
+          "phases": [],
+          "conservation": {
+            "main_track_duration_seconds": 0.0,
+            "unattributed_duration_seconds": 0.0,
+            "conserved_within_tolerance": true
+          }
+        }
+      },
+      {
+        "job_id": "5003",
+        "phases": {
+          "source": "canonical_builtin",
+          "sampler_interval_seconds": 5,
+          "phases": [],
+          "conservation": {
+            "main_track_duration_seconds": 0.0,
+            "unattributed_duration_seconds": 0.0,
+            "conserved_within_tolerance": true
+          }
+        }
+      }
+    ],
+    "notes": [
+      "config snapshot unavailable for job 5001",
+      "config snapshot unavailable for job 5003"
+    ]
+  },
+  "missing": {
+    "schema_version": 1,
+    "runs": [
+      {
+        "job_id": "5001",
+        "submitted_at": 1730000000,
+        "compose_file": "train.yaml",
+        "backend": "slurm",
+        "kind": "main",
+        "scheduler_state": "COMPLETED",
+        "scheduler_failed": false
+      },
+      {
+        "job_id": "5004",
+        "submitted_at": 1730000000,
+        "compose_file": "train.yaml",
+        "backend": "slurm",
+        "kind": "main",
+        "scheduler_state": "COMPLETED",
+        "scheduler_failed": false
+      }
+    ],
+    "rows": [
+      {
+        "section": "host",
+        "path": "host.gpu_model",
+        "values": [
+          "NVIDIA A100-SXM4-80GB",
+          null
+        ]
+      },
+      {
+        "section": "host",
+        "path": "host.gpu_count",
+        "values": [
+          "1",
+          null
+        ]
+      }
+    ],
+    "phase_summaries": [
+      {
+        "job_id": "5001",
+        "phases": {
+          "source": "canonical_builtin",
+          "sampler_interval_seconds": 5,
+          "phases": [],
+          "conservation": {
+            "main_track_duration_seconds": 0.0,
+            "unattributed_duration_seconds": 0.0,
+            "conserved_within_tolerance": true
+          }
+        }
+      },
+      {
+        "job_id": "5004",
+        "phases": {
+          "source": "canonical_builtin",
+          "sampler_interval_seconds": 5,
+          "phases": [],
+          "conservation": {
+            "main_track_duration_seconds": 0.0,
+            "unattributed_duration_seconds": 0.0,
+            "conserved_within_tolerance": true
+          }
+        }
+      }
+    ],
+    "notes": [
+      "config snapshot unavailable for job 5001",
+      "config snapshot unavailable for job 5004",
+      "host facts missing on one or more compared runs; hardware parity unverified (host.gpu_model, host.gpu_count)"
+    ]
+  }
+}

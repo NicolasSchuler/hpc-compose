@@ -337,6 +337,90 @@ services:
 }
 
 #[test]
+fn parallelism_uses_the_node_count_after_resource_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join(".hpc-compose")).unwrap();
+    let settings = root.join(".hpc-compose/settings.toml");
+    let run = |node_setting: &str, nodes: &str, tensor: u32| {
+        fs::write(
+            &settings,
+            format!("version = 1\n[resource_profiles.gpu]\npartition = \"gpu\"\n{node_setting}\n"),
+        )
+        .unwrap();
+        let compose = write_compose(
+            root,
+            "parallel.yaml",
+            &format!(
+                "x-slurm:\n  resources: gpu\n  {nodes}\n  gpus_per_node: 4\n  parallelism: {{tensor: {tensor}, pipeline: 2}}\nservices:\n  app:\n    image: alpine:3.20\n    command: /bin/true\n"
+            ),
+        );
+        run_cli(root, &["validate", "-f", compose.to_str().unwrap()])
+    };
+    assert_success(&run("nodes = 2", "", 4));
+    assert_success(&run("nodes = 1", "nodes: 2", 4));
+    for args in [("nodes = 2", "", 2), ("", "", 4), ("nodes = 2", "", 0)] {
+        let output = run(args.0, args.1, args.2);
+        assert_eq!(output.status.code(), Some(2), "{}", stderr_text(&output));
+        assert!(
+            stderr_text(&output).contains("parallelism"),
+            "{}",
+            stderr_text(&output)
+        );
+    }
+}
+
+#[test]
+fn context_resolves_custom_runtime_roots_against_submit_directory() {
+    let dir = safe_cache_dir();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let specs_dir = root.join("specs");
+    fs::create_dir_all(&specs_dir).unwrap();
+    let absolute = root.join("absolute");
+    let cases = [
+        (
+            "relative",
+            root.join("relative").join("{job_id}"),
+            Some(specs_dir.join("relative").join("{job_id}")),
+        ),
+        (absolute.to_str().unwrap(), absolute.join("{job_id}"), None),
+    ];
+    for (configured, expected, compose_relative) in cases {
+        let compose = write_compose(
+            &specs_dir,
+            "compose.yaml",
+            &format!(
+                "services:\n  app:\n    image: alpine:3.20\nx-slurm:\n  runtime_root: {configured}\n  cache_dir: {}\n",
+                root.join("cache").display()
+            ),
+        );
+        let out = run_cli(
+            &root,
+            &[
+                "context",
+                "-f",
+                compose.to_str().unwrap(),
+                "--format",
+                "json",
+            ],
+        );
+        assert_success(&out);
+        let payload: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(payload["compose_load_error"], Value::Null, "{payload}");
+        assert_eq!(
+            payload["runtime_paths"]["runtime_job_root_pattern"],
+            serde_json::json!(expected)
+        );
+        if let Some(forbidden) = compose_relative {
+            assert_ne!(
+                payload["runtime_paths"]["runtime_job_root_pattern"],
+                serde_json::json!(forbidden)
+            );
+        }
+    }
+}
+
+#[test]
 fn context_json_scopes_and_redacts_interpolation_vars_by_default() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let cache_root = safe_cache_dir();

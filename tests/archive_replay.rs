@@ -35,6 +35,384 @@ fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     out
 }
 
+fn write_replay_record(root: &Path, snapshot: Option<String>) -> PathBuf {
+    let records = root.join(".hpc-compose/jobs");
+    let job_root = root.join(".hpc-compose/6001");
+    fs::create_dir_all(&records).expect("records");
+    fs::create_dir_all(&job_root).expect("runtime");
+    let record = serde_json::json!({
+        "schema_version": 3, "job_id": "6001", "submitted_at": 1_765_100_000,
+        "compose_file": "/old/compose.yaml", "submit_dir": "/old",
+        "script_path": "/old/job.sh", "cache_dir": "/old/cache",
+        "batch_log": "/old/job.out", "service_logs": {"app": "/old/app.log"},
+        "config_snapshot_yaml": snapshot
+    });
+    fs::write(records.join("6001.json"), record.to_string()).expect("record");
+    job_root
+}
+
+fn replay_snapshot(cwd: &Path, root: &Path, command: &str) -> Value {
+    let mut args = vec![
+        command,
+        "--archive-root",
+        root.to_str().unwrap(),
+        "--job-id",
+        "6001",
+        "--format",
+        "json",
+    ];
+    if command == "status" {
+        args.push("--verify");
+    }
+    let output = run_cli(cwd, &args);
+    assert_success(&output);
+    serde_json::from_slice(&output.stdout).expect("snapshot")
+}
+
+fn verification_status<'a>(snapshot: &'a Value, id: &str) -> &'a str {
+    snapshot["verification"]["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|check| check["id"] == id)
+        .expect("check")["status"]
+        .as_str()
+        .expect("status")
+}
+
+#[test]
+fn archive_verification_rejects_external_state_attempts_and_artifact_manifest() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cwd = tmp.path();
+    let external = cwd.join("outside/attempts/0");
+    fs::create_dir_all(&external).unwrap();
+    let state = r#"{"job_status":"COMPLETED","attempt":0,"services":[]}"#;
+    fs::write(external.join("state.json"), state).unwrap();
+    for layout in ["state", "attempt-state", "attempts", "manifest"] {
+        let root = cwd.join(layout);
+        let job = write_replay_record(&root, None);
+        match layout {
+            "state" => symlink(external.join("state.json"), job.join("state.json")).unwrap(),
+            "attempt-state" => {
+                fs::create_dir_all(job.join("attempts/0")).unwrap();
+                symlink(
+                    external.join("state.json"),
+                    job.join("attempts/0/state.json"),
+                )
+                .unwrap();
+            }
+            "attempts" => symlink(external.parent().unwrap(), job.join("attempts")).unwrap(),
+            "manifest" => {
+                fs::write(job.join("state.json"), state).unwrap();
+                fs::create_dir_all(job.join("artifacts/payload")).unwrap();
+                symlink(
+                    external.join("state.json"),
+                    job.join("artifacts/manifest.json"),
+                )
+                .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let before = snapshot_tree(&root);
+        let snapshot = replay_snapshot(cwd, &root, "status");
+        if layout == "manifest" {
+            assert_eq!(
+                verification_status(&snapshot, "artifacts-manifest"),
+                "warning"
+            );
+        } else {
+            assert_eq!(snapshot["scheduler"]["state"], "unknown", "{layout}");
+            for id in ["state-json-health", "checkpoint-history"] {
+                assert_ne!(
+                    verification_status(&snapshot, id),
+                    "passed",
+                    "{layout} {id}"
+                );
+            }
+        }
+        assert_eq!(snapshot_tree(&root), before);
+    }
+}
+
+#[test]
+fn archive_observation_freezes_restart_windows_and_watchdog_at_latest_evidence() {
+    const START: u64 = 1_765_100_000;
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path();
+    let compose = cwd.join("input.yaml");
+    fs::write(
+        &compose,
+        concat!(
+            "services:\n  app:\n    image: alpine:3.20\n    command: ['true']\n",
+            "x-slurm:\n  watchdog:\n    enabled: true\n    grace_period_seconds: 60\n"
+        ),
+    )
+    .unwrap();
+    let spec = hpc_compose::spec::ComposeSpec::load(&compose).unwrap();
+    let config = spec
+        .effective_config(&cwd.join("cache"), &BTreeMap::new())
+        .unwrap();
+    let root = cwd.join("relocated");
+    let job = write_replay_record(&root, Some(serde_norway::to_string(&config).unwrap()));
+    let state = serde_json::json!({
+        "job_status": "RUNNING", "job_started_at": START, "updated_at_unix": START + 40,
+        "services": [
+            {"service_name": "prep", "finished_at": START + 10},
+            {"service_name": "app", "started_at": START, "window_seconds": 30,
+             "restart_failure_timestamps": [START + 5, START + 35]}
+        ]
+    });
+    fs::write(job.join("state.json"), state.to_string()).unwrap();
+    fs::create_dir(job.join("logs")).unwrap();
+    let log = fs::File::create(job.join("logs/app.log")).unwrap();
+    std::io::Write::write_all(&mut &log, b"archived message\n").unwrap();
+    log.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(START + 30))
+        .unwrap();
+    let before = snapshot_tree(&root);
+    let status = replay_snapshot(cwd, &root, "status");
+    let stats = replay_snapshot(cwd, &root, "stats");
+    assert_eq!(status["freshness"]["observed_at_unix"], START + 40);
+    assert_eq!(status["services"][0]["restart_failures_in_window"], 1);
+    assert_eq!(status["services"][0]["updated_age_seconds"], 10);
+    assert_eq!(status["services"][0]["duration_seconds"], 40);
+    assert_eq!(
+        status["watchdog"]["message"],
+        "watchdog grace period active (40/60s)"
+    );
+    assert_eq!(status["watchdog"], stats["watchdog"]);
+    for (since, included) in [("11s", true), ("9s", false)] {
+        let output = run_cli(
+            cwd,
+            &[
+                "logs",
+                "--archive-root",
+                root.to_str().unwrap(),
+                "--since",
+                since,
+            ],
+        );
+        assert_success(&output);
+        assert_eq!(stdout_text(&output).contains("archived message"), included);
+    }
+    assert_eq!(status, replay_snapshot(cwd, &root, "status"));
+    assert_eq!(snapshot_tree(&root), before);
+}
+
+#[test]
+fn archive_observation_uses_contained_sampler_tail_until_job_finishes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path();
+    let root = cwd.join("relocated");
+    let job = write_replay_record(&root, None);
+    let metrics = job.join("metrics");
+    fs::create_dir(&metrics).unwrap();
+    fs::write(
+        metrics.join("coverage.jsonl"),
+        "{\"ts\":1765100045}\n{\"ts\":",
+    )
+    .unwrap();
+    fs::write(
+        cwd.join("later.jsonl"),
+        "{\"sampled_at\":\"2026-01-01T00:00:00Z\"}\n",
+    )
+    .unwrap();
+    symlink(cwd.join("later.jsonl"), metrics.join("gpu.jsonl")).unwrap();
+    let observed =
+        || replay_snapshot(cwd, &root, "status")["freshness"]["observed_at_unix"].clone();
+    assert_eq!(observed(), 1_765_100_045);
+    fs::write(
+        job.join("events.jsonl"),
+        "{\"seq\":1,\"ts_unix\":1765100040,\"attempt\":0,\"kind\":\"job.finished\"}\n",
+    )
+    .unwrap();
+    assert_eq!(observed(), 1_765_100_040);
+}
+
+#[test]
+fn archive_observation_tracks_past_restarts_without_advancing_to_the_backoff_deadline() {
+    const START: u64 = 1_765_100_000;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("archive");
+    let job = write_replay_record(&root, None);
+    let mut state = serde_json::json!({
+        "job_status": "RUNNING", "updated_at_unix": START + 5,
+        "services": [{"service_name": "app", "started_at": START, "backoff_until_unix": START + 400}]
+    });
+    for (field, value, expected) in [
+        (
+            "first_failure_at",
+            serde_json::json!(START + 10),
+            START + 10,
+        ),
+        (
+            "last_restarted_at",
+            serde_json::json!(START + 20),
+            START + 20,
+        ),
+        ("last_started_at", serde_json::json!(START + 30), START + 30),
+        (
+            "restart_failure_timestamps",
+            serde_json::json!([START + 10, START + 40]),
+            START + 40,
+        ),
+    ] {
+        state["services"][0][field] = value;
+        fs::write(job.join("state.json"), state.to_string()).unwrap();
+        let status = replay_snapshot(tmp.path(), &root, "status");
+        assert_eq!(status["freshness"]["observed_at_unix"], expected, "{field}");
+    }
+}
+
+#[test]
+fn diagnosis_preserves_first_failure_through_successful_retry_across_commands() {
+    use hpc_compose::job::{
+        SchedulerOptions, build_job_diff_report_with_archive_mode,
+        build_job_matrix_report_with_archive_mode, load_submission_record_from_archive_root,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("archive");
+    let job = write_replay_record(&root, None);
+    let path = root.join(".hpc-compose/jobs/6001.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["service_logs"] = serde_json::json!({"alpha":"/old/alpha.log","zeta":"/old/zeta.log"});
+    fs::write(&path, record.to_string()).unwrap();
+    let state = serde_json::json!({
+        "job_status": "COMPLETED", "job_exit_code": 0, "job_finished_at": 200,
+        "services": [
+            {"service_name":"alpha", "first_failure_exit_code":13, "first_failure_at":150, "last_exit_code":0, "completed_successfully":true},
+            {"service_name":"zeta", "first_failure_exit_code":17, "first_failure_at":125, "first_failure_node":"n7", "first_failure_rank":"2", "last_exit_code":0, "completed_successfully":true, "restart_count":1}
+        ]
+    });
+    fs::write(job.join("state.json"), state.to_string()).unwrap();
+    let status = replay_snapshot(tmp.path(), &root, "status");
+    let stats = replay_snapshot(tmp.path(), &root, "stats");
+    let expected =
+        serde_json::json!({"service":"zeta","exit_code":17,"at_unix":125,"node":"n7","rank":"2"});
+    assert_eq!(status["attention"]["level"], "completed");
+    assert_eq!(status["attention"]["first_failure"], expected);
+    assert_eq!(stats["first_failure"], expected);
+    let left = load_submission_record_from_archive_root(&root, Some("6001")).unwrap();
+    let mut right = left.clone();
+    right.job_id = "6002".into();
+    let options = SchedulerOptions::default();
+    let diff = build_job_diff_report_with_archive_mode(&left, &right, &options, true);
+    assert_eq!(
+        serde_json::to_value(diff.left.first_failure).unwrap(),
+        expected
+    );
+    assert!(diff.right.first_failure.is_none());
+    let matrix = build_job_matrix_report_with_archive_mode(&[left, right], &options, true);
+    for (field, value) in [
+        ("first_failure.service", "zeta"),
+        ("first_failure.exit_code", "17"),
+    ] {
+        let row = matrix
+            .rows
+            .iter()
+            .find(|row| row.path == field)
+            .expect("outcome row");
+        assert_eq!(row.values, [Some(value.to_owned()), None]);
+    }
+}
+
+#[test]
+fn diagnosis_recommends_the_earliest_still_failed_service() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("archive");
+    let job = write_replay_record(&root, None);
+    let path = root.join(".hpc-compose/jobs/6001.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["service_logs"] = serde_json::json!({
+        "alpha":"/old/alpha.log", "recovered":"/old/recovered.log", "zeta":"/old/zeta.log"
+    });
+    fs::write(&path, record.to_string()).unwrap();
+    for (retry_failed_at, zeta_finished, first) in [(180, 155, "zeta"), (80, 120, "recovered")] {
+        let state = serde_json::json!({
+            "job_status": "FAILED", "job_exit_code": 127, "job_finished_at": 200,
+            "services": [
+                {"service_name":"alpha", "first_failure_exit_code":137, "first_failure_at":140, "last_exit_code":137, "finished_at":140},
+                {"service_name":"recovered", "first_failure_exit_code":139, "first_failure_at":retry_failed_at, "last_exit_code":0, "completed_successfully":true, "finished_at":190},
+                {"service_name":"zeta", "first_failure_exit_code":127, "first_failure_at":100, "last_exit_code":127, "finished_at":zeta_finished}
+            ]
+        });
+        fs::write(job.join("state.json"), state.to_string()).unwrap();
+        let debug = replay_snapshot(tmp.path(), &root, "debug");
+        assert_eq!(
+            debug["status"]["attention"]["first_failure"]["service"],
+            first
+        );
+        assert_eq!(
+            debug["status"]["attention"]["headline"],
+            "service 'zeta' failed"
+        );
+        assert_eq!(debug["summary"]["failed_service"], "zeta");
+        assert_eq!(debug["summary"]["exit_code"], 127);
+        let next = debug["summary"]["next_command"].as_str().unwrap();
+        assert!(
+            next.starts_with("hpc-compose logs --archive-root "),
+            "{next}"
+        );
+        assert!(next.contains("--job-id 6001 --service zeta"), "{next}");
+        let text = run_cli(
+            tmp.path(),
+            &[
+                "status",
+                "--archive-root",
+                root.to_str().unwrap(),
+                "--job-id",
+                "6001",
+                "--format",
+                "text",
+            ],
+        );
+        assert_success(&text);
+        let message = stdout_text(&text);
+        assert!(
+            message.contains("service command was not found (exit 127)"),
+            "{message}"
+        );
+        assert!(message.contains("--service zeta"), "{message}");
+    }
+}
+
+#[test]
+fn debug_archive_guidance_stays_offline_when_a_live_job_would_be_resubmitted_or_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("my archive");
+    let job = write_replay_record(&root, None);
+    fs::write(
+        job.join("state.json"),
+        r#"{"job_status":"NODE_FAIL","services":[]}"#,
+    )
+    .unwrap();
+    let snapshot = replay_snapshot(tmp.path(), &root, "debug");
+    let next = snapshot["summary"]["next_command"].as_str().unwrap();
+    assert!(
+        next.starts_with("hpc-compose events --archive-root '"),
+        "{next}"
+    );
+    assert!(next.ends_with("my archive' --job-id 6001"), "{next}");
+    assert!(
+        !snapshot["summary"]["fix"]
+            .as_str()
+            .unwrap()
+            .contains("hpc-compose up")
+    );
+    let absent = replay_snapshot(tmp.path(), &tmp.path().join("absent"), "debug");
+    let next = absent["summary"]["next_command"].as_str().unwrap();
+    assert!(
+        next.starts_with("hpc-compose status --archive-root "),
+        "{next}"
+    );
+    assert!(
+        !absent["recommendation"]
+            .as_str()
+            .unwrap()
+            .contains("hpc-compose up")
+    );
+}
+
 #[test]
 fn archive_replay_handles_moved_resumed_transient_coverage_archive_read_only() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
@@ -427,6 +805,7 @@ fn archive_replay_handles_moved_resumed_transient_coverage_archive_read_only() {
         &[
             "status",
             "--array",
+            "--verify",
             "--archive-root",
             archive_arg,
             "--job-id",
@@ -444,6 +823,10 @@ fn archive_replay_handles_moved_resumed_transient_coverage_archive_read_only() {
     assert_eq!(status_json["scheduler"]["state"], "COMPLETED");
     assert_eq!(status_json["attempt"], 1);
     assert_eq!(status_json["is_resume"], true);
+    assert_eq!(
+        verification_status(&status_json, "state-json-health"),
+        "passed"
+    );
     let vllm_status = status_json["services"]
         .as_array()
         .expect("services")
@@ -997,6 +1380,126 @@ fn jobs_export_produces_publish_safe_replayable_bundle_with_checksums_rocrate_an
 }
 
 #[test]
+fn jobs_export_after_rotation_never_republishes_legacy_execution_material() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let project = root.join("original");
+    fs::create_dir(&project).unwrap();
+    let image = project.join("app.sqsh");
+    fs::write(&image, "fake image").unwrap();
+    let old = "original-material-4819";
+    let rotated = "replacement-material-9084";
+    let private = project.join("material.txt");
+    fs::write(&private, old).unwrap();
+    let spec = write_compose(
+        &project,
+        "compose.yaml",
+        &format!(
+            "secrets:\n  material:\n    file: material.txt\nx-slurm:\n  cache_dir: {}\n  nodes: 1\nservices:\n  app:\n    image: {}\n    command: ['echo', '${{material}}']\n    environment:\n      LABEL: ${{material}}\n",
+            project.join("cache").display(),
+            image.display()
+        ),
+    );
+    let sbatch = project.join("sbatch");
+    write_script(&sbatch, "#!/bin/sh\necho 'Submitted batch job 8250'\n");
+    assert_success(&run_cli(
+        &project,
+        &[
+            "up",
+            "-f",
+            spec.to_str().unwrap(),
+            "--detach",
+            "--skip-prepare",
+            "--no-preflight",
+            "--sbatch-bin",
+            sbatch.to_str().unwrap(),
+        ],
+    ));
+    let jobs = project.join(".hpc-compose/jobs");
+    let launcher = fs::read_to_string(jobs.join("8250.sbatch")).unwrap();
+    assert!(launcher.contains(old));
+    let path = jobs.join("8250.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(!record.to_string().contains(old));
+    let digest = record["script_sha256"].clone();
+    assert!(digest.is_string());
+    fs::write(&private, rotated).unwrap();
+
+    // Older launch records may have neither redaction markers nor a
+    // sensitive-looking key. Recreate that shape before moving the archive.
+    let snapshot = record["config_snapshot_yaml"]
+        .as_str()
+        .unwrap()
+        .replace("<redacted>", old);
+    assert!(snapshot.contains(old));
+    record["config_snapshot_yaml"] = snapshot.into();
+    record["command_override"] = serde_json::json!(["echo", old]);
+    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let raw = root.join("relocated");
+    fs::create_dir(&raw).unwrap();
+    fs::rename(project.join(".hpc-compose"), raw.join(".hpc-compose")).unwrap();
+    let original = snapshot_tree(&raw);
+    let mut source = raw.clone();
+    for pass in ["exported", "re-exported"] {
+        let out = root.join(pass);
+        let result = run_cli(
+            root,
+            &[
+                "jobs",
+                "export",
+                "--offline",
+                "--archive-root",
+                source.to_str().unwrap(),
+                "--job-id",
+                "8250",
+                "--out",
+                out.to_str().unwrap(),
+                "--ro-crate",
+                "--report",
+                "--format",
+                "json",
+            ],
+        );
+        assert_success(&result);
+        assert!(out.join("report.html").is_file());
+        assert!(!out.join(".hpc-compose/jobs/8250.sbatch").exists());
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let receipt = &report["export"]["receipt"];
+        assert_eq!(receipt["replay_verified"], true);
+        assert_eq!(receipt["jobs"][0]["submitted_script_source_sha256"], digest);
+        assert!(
+            receipt["omissions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| {
+                    entry["category"] == "submitted_script" && entry["reason"].is_string()
+                })
+        );
+        let exported: Value =
+            serde_json::from_slice(&fs::read(out.join(".hpc-compose/jobs/8250.json")).unwrap())
+                .unwrap();
+        let config: Value =
+            serde_norway::from_str(exported["config_snapshot_yaml"].as_str().unwrap()).unwrap();
+        assert_eq!(config["x-slurm"]["nodes"], 1);
+        assert!(config["services"]["app"].get("environment").is_none());
+        assert!(config["services"]["app"].get("command").is_none());
+        for (rel, bytes) in snapshot_tree(&out) {
+            for value in [old, rotated] {
+                assert!(
+                    !String::from_utf8_lossy(&bytes).contains(value),
+                    "credential in {pass}/{rel:?}"
+                );
+                assert!(!rel.to_string_lossy().contains(value));
+                assert!(!stdout_text(&result).contains(value));
+            }
+        }
+        source = out;
+    }
+    assert_eq!(snapshot_tree(&raw), original);
+}
+
+#[test]
 fn jobs_export_by_job_id_scrubs_secrets_declared_only_in_tracked_overlay() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let root = tmpdir.path();
@@ -1182,4 +1685,297 @@ fn jobs_export_keeps_everyday_values_that_equal_a_short_session_variable() {
         fs::read_to_string(out_dir.join(".hpc-compose/8202/logs/app.log")).expect("exported log");
     assert!(exported_log.contains("tp=1"), "{exported_log}");
     assert!(exported_log.contains("label=<redacted>"), "{exported_log}");
+}
+
+/// Writes a finished two-node GPU job under `root/.hpc-compose`: two devices
+/// per host, a distinct CPU core count and GPU power per host so host identity
+/// can be traced through an export, plus `state.json`, `host.json` and events
+/// that name both hosts.
+fn write_two_node_gpu_job(root: &Path, job_id: &str, hosts: [&str; 2]) {
+    let records = root.join(".hpc-compose/jobs");
+    let job_root = root.join(".hpc-compose").join(job_id);
+    fs::create_dir_all(&records).expect("records");
+    fs::create_dir_all(job_root.join("metrics")).expect("metrics");
+    let record = serde_json::json!({
+        "schema_version": 3, "backend": "slurm", "kind": "main",
+        "job_id": job_id, "submitted_at": 1_797_068_900u64,
+        "compose_file": "/old/compose.yaml", "submit_dir": "/old",
+        "script_path": "/old/job.sbatch", "cache_dir": "/old/cache",
+        "batch_log": "/old/job.out", "service_logs": {"app": "/old/app.log"},
+        "config_snapshot_yaml": "name: two-node\nslurm:\n  nodes: 2\n  account: account-01\n  partition: partition-02\n  gpus_per_node: 2\n"
+    });
+    fs::write(records.join(format!("{job_id}.json")), record.to_string()).expect("record");
+    let nodelist = hosts.join(",");
+    fs::write(
+        job_root.join("host.json"),
+        serde_json::json!({
+            "schema_version": 1, "captured_at_unix": 1_797_068_990u64,
+            "nodelist": nodelist, "node_count": 2, "primary_node": hosts[0],
+            "kernel": "6.8.0", "arch": "x86_64"
+        })
+        .to_string(),
+    )
+    .expect("host.json");
+    fs::write(
+        job_root.join("state.json"),
+        serde_json::json!({
+            "backend": "slurm", "job_status": "FAILED", "job_exit_code": 137,
+            "services": [{
+                "service_name": "app", "started_at": 1_797_069_000u64,
+                "finished_at": 1_797_069_020u64, "nodelist": nodelist,
+                "completed_successfully": false, "last_exit_code": 137,
+                "first_failure_node": hosts[1]
+            }]
+        })
+        .to_string(),
+    )
+    .expect("state.json");
+    let events = [
+        (1, "job.started", None),
+        (2, "service.started", Some(hosts[0])),
+        (3, "service.started", Some(hosts[1])),
+        (4, "job.finished", None),
+    ]
+    .map(|(seq, kind, node)| {
+        let mut event = serde_json::json!({
+            "seq": seq, "ts_unix": 1_797_069_000u64 + seq, "attempt": 0, "kind": kind
+        });
+        if let Some(node) = node {
+            event["node"] = node.into();
+        }
+        format!("{event}\n")
+    })
+    .concat();
+    fs::write(job_root.join("events.jsonl"), events).expect("events");
+    fs::write(
+        job_root.join("metrics/meta.json"),
+        r#"{"interval_seconds": 10, "collectors": [{"name": "gpu", "enabled": true, "available": true}]}"#,
+    )
+    .expect("meta");
+    let mut gpu = String::new();
+    let mut cpu = String::new();
+    for second in [0, 10, 20] {
+        let sampled_at = format!("2026-12-12T10:00:{second:02}Z");
+        for (host_index, host) in hosts.iter().enumerate() {
+            cpu.push_str(&format!(
+                "{}\n",
+                serde_json::json!({
+                    "sampled_at": sampled_at, "node": host,
+                    "cpu_util_pct": 50.0, "core_count": 48 + 16 * host_index
+                })
+            ));
+            for device in 0..2 {
+                gpu.push_str(&format!(
+                    "{}\n",
+                    serde_json::json!({
+                        "sampled_at": sampled_at, "node": host, "index": device.to_string(),
+                        "uuid": format!("GPU-{host_index}-{device}"),
+                        "utilization_gpu": "50", "memory_used_mib": "1000",
+                        "power_draw_w": format!("{}", 100 * (2 * host_index + device + 1))
+                    })
+                ));
+            }
+        }
+    }
+    fs::write(job_root.join("metrics/gpu.jsonl"), gpu).expect("gpu");
+    fs::write(job_root.join("metrics/cpu.jsonl"), cpu).expect("cpu");
+}
+
+fn read_jsonl(path: &Path) -> Vec<Value> {
+    fs::read_to_string(path)
+        .unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("jsonl row"))
+        .collect()
+}
+
+fn gpu_energy_joules(cwd: &Path, archive_root: &Path, job_id: &str) -> f64 {
+    let output = run_cli(
+        cwd,
+        &[
+            "stats",
+            "--offline",
+            "--archive-root",
+            archive_root.to_str().expect("archive root"),
+            "--job-id",
+            job_id,
+            "--summary",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&output);
+    let stats: Value = serde_json::from_slice(&output.stdout).expect("stats json");
+    stats["summary"]["gpu_energy_joules"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("no GPU energy for {}: {stats}", archive_root.display()))
+}
+
+/// Host identity of one exported (or raw) archive, traced through every file
+/// that names a host: `(host with 48 cores, host with 64 cores)`.
+fn assert_two_distinct_hosts_survive(archive_root: &Path, job_id: &str) -> (String, String) {
+    let job_root = archive_root.join(".hpc-compose").join(job_id);
+    let label = archive_root.display();
+    let mut cores_by_host: BTreeMap<String, u64> = BTreeMap::new();
+    for row in read_jsonl(&job_root.join("metrics/cpu.jsonl")) {
+        let host = row["node"].as_str().expect("cpu node").to_string();
+        let cores = row["core_count"].as_u64().expect("core count");
+        assert_eq!(
+            *cores_by_host.entry(host.clone()).or_insert(cores),
+            cores,
+            "{label}: CPU rows of two hosts merged into {host}"
+        );
+    }
+    assert_eq!(
+        cores_by_host.len(),
+        2,
+        "{label}: CPU hosts {cores_by_host:?}"
+    );
+    let host_with = |cores: u64| {
+        cores_by_host
+            .iter()
+            .find(|(_, c)| **c == cores)
+            .map(|(host, _)| host.clone())
+            .unwrap_or_else(|| panic!("{label}: no host with {cores} cores"))
+    };
+    let (first, second) = (host_with(48), host_with(64));
+    let hosts: std::collections::BTreeSet<String> = [first.clone(), second.clone()].into();
+
+    // GPU rows: two devices per host, each (host, index) one stable UUID, and
+    // the per-host power proves rows did not move to the other host.
+    let mut devices: BTreeMap<(String, String), std::collections::BTreeSet<String>> =
+        BTreeMap::new();
+    let mut uuids = std::collections::BTreeSet::new();
+    for row in read_jsonl(&job_root.join("metrics/gpu.jsonl")) {
+        let host = row["node"].as_str().expect("gpu node").to_string();
+        let index = row["index"].as_str().expect("gpu index").to_string();
+        let uuid = row["uuid"].as_str().expect("gpu uuid").to_string();
+        let power: u64 = row["power_draw_w"]
+            .as_str()
+            .expect("power")
+            .parse()
+            .expect("numeric power");
+        let expected_host = if power <= 200 { &first } else { &second };
+        assert_eq!(&host, expected_host, "{label}: GPU row moved hosts: {row}");
+        uuids.insert(uuid.clone());
+        devices.entry((host, index)).or_default().insert(uuid);
+    }
+    assert_eq!(
+        uuids.len(),
+        4,
+        "{label}: distinct GPU identifiers {uuids:?}"
+    );
+    assert_eq!(devices.len(), 4, "{label}: (host, index) pairs {devices:?}");
+    for (device, ids) in &devices {
+        assert_eq!(ids.len(), 1, "{label}: {device:?} has identifiers {ids:?}");
+    }
+
+    let host_json: Value =
+        serde_json::from_str(&fs::read_to_string(job_root.join("host.json")).expect("host.json"))
+            .expect("host json");
+    let listed = |value: &Value| -> std::collections::BTreeSet<String> {
+        value
+            .as_str()
+            .expect("nodelist")
+            .split(',')
+            .map(str::to_string)
+            .collect()
+    };
+    assert_eq!(listed(&host_json["nodelist"]), hosts, "{label}: host.json");
+    assert_eq!(
+        host_json["primary_node"],
+        first.as_str(),
+        "{label}: host.json"
+    );
+
+    let state: Value =
+        serde_json::from_str(&fs::read_to_string(job_root.join("state.json")).expect("state"))
+            .expect("state json");
+    let service = &state["services"][0];
+    assert_eq!(listed(&service["nodelist"]), hosts, "{label}: state.json");
+    assert_eq!(
+        service["first_failure_node"],
+        second.as_str(),
+        "{label}: state.json"
+    );
+
+    let event_hosts: Vec<String> = read_jsonl(&job_root.join("events.jsonl"))
+        .iter()
+        .filter_map(|event| event["node"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        event_hosts,
+        [first.clone(), second.clone()],
+        "{label}: events"
+    );
+    (first, second)
+}
+
+#[test]
+fn export_keeps_distinct_hosts_and_devices_when_raw_names_look_like_aliases() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let cwd = tmp.path();
+    for (case, hosts) in [
+        ("alias-shaped", ["node-01", "node-02"]),
+        ("mixed", ["cn0104", "node-01"]),
+        ("site-names", ["cn0104", "cn0105"]),
+    ] {
+        let raw = cwd.join(format!("{case}-raw"));
+        let job_id = "76009";
+        write_two_node_gpu_job(&raw, job_id, hosts);
+        let raw_hosts = assert_two_distinct_hosts_survive(&raw, job_id);
+        assert_eq!(raw_hosts, (hosts[0].to_string(), hosts[1].to_string()));
+        let raw_energy = gpu_energy_joules(cwd, &raw, job_id);
+        assert_eq!(raw_energy, 20_000.0, "{case}: fixture energy");
+
+        // Export the raw run, then export the sealed bundle again.
+        let mut source = raw;
+        let mut source_hosts = raw_hosts;
+        for pass in ["exported", "re-exported"] {
+            let out = cwd.join(format!("{case}-{pass}"));
+            let export = run_cli(
+                cwd,
+                &[
+                    "jobs",
+                    "export",
+                    "--offline",
+                    "--archive-root",
+                    source.to_str().expect("source"),
+                    "--job-id",
+                    job_id,
+                    "--out",
+                    out.to_str().expect("out"),
+                    "--format",
+                    "json",
+                ],
+            );
+            assert_success(&export);
+            let (first, second) = assert_two_distinct_hosts_survive(&out, job_id);
+            // No alias equals a hostname of this pass's input.
+            for alias in [&first, &second] {
+                assert!(
+                    *alias != source_hosts.0 && *alias != source_hosts.1,
+                    "{case} {pass}: input hostname {alias} was published ({source_hosts:?})"
+                );
+            }
+            assert_eq!(
+                gpu_energy_joules(cwd, &out, job_id),
+                raw_energy,
+                "{case} {pass}: GPU energy changed"
+            );
+            let verify = run_cli(
+                cwd,
+                &[
+                    "jobs",
+                    "export",
+                    "--offline",
+                    "--verify",
+                    out.to_str().expect("out"),
+                ],
+            );
+            assert_success(&verify);
+            source = out;
+            source_hosts = (first, second);
+        }
+    }
 }

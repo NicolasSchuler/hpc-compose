@@ -13,27 +13,25 @@ use serde::{Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 use crate::insight::files::{
-    JobFilesInventory, LogSeverity, build_job_files_inventory_with, log_severity,
+    JobFilesInventory, LogSeverity, build_job_files_inventory_with_digests, log_severity,
     strip_ansi_sequences,
 };
 use crate::insight::patterns::{
-    DeviceActiveMean, IMBALANCE_LAG_PP, PatternFinding, device_on_node,
+    DeviceActiveMean, IMBALANCE_LAG_PP, PatternFinding, device_on_node, format_run_offset,
 };
 use crate::insight::run_telemetry::{
-    AlignedTick, CoverageWindow, DeviceSeries, FleetCapacity, LoadedRunTelemetry, MigBoard,
-    PhaseInterval, RunTelemetry, SamplingSummary, best_observed_fraction,
-    load_run_telemetry_in_window, percentile_linear, round2, tick_has_partial_node_coverage,
-    window_is_partial,
+    AlignedTick, CoverageWindow, DeviceSeries, LoadedRunTelemetry, MetricPercentiles, MigBoard,
+    PhaseInterval, SamplingSummary, best_observed_fraction, percentile_linear, round2,
+    run_telemetry_from_measurement, window_is_partial,
 };
 use crate::insight::service_graph::{ServiceGraph, build_service_graph_bounded};
 use crate::job::{
     AllocationEvidence, AnnotationVerification, CoverageEvent, DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT,
-    GpuDeviceSampleRow, JobAnnotationRecord, JobEvent, PhaseSourceKind, RunTelemetrySummary,
-    ServiceRuntimeStateFile, StatsSnapshot, SubmissionRecord, allocation_totals_evidence,
-    format_uptime_pct_floor, is_mig_slice_row, is_regular_file_within_boundary,
-    load_annotations_jsonl, load_coverage_events_bounded, load_submission_record_from_archive_root,
-    log_dir_for_record, metrics_dir_for_record_bounded, sha256_file,
-    verify_annotation_numbers_by_reference,
+    GpuDeviceSampleRow, JobAnnotationRecord, JobEvent, MeasuredRun, PhaseSourceKind,
+    RecordedTelemetry, RunTelemetrySummary, ServiceRuntimeStateFile, StatsSnapshot,
+    SubmissionRecord, allocation_totals_evidence, format_uptime_pct_floor, is_mig_slice_row,
+    load_annotations_jsonl, load_submission_record_from_archive_root, log_dir_for_record,
+    sha256_file, verify_annotation_numbers_by_reference,
 };
 use crate::output::contract::StatsOutput;
 use crate::shell_quote::quote_if_needed_for_display;
@@ -382,26 +380,6 @@ pub(crate) struct VerifiedAnnotationView {
     pub(crate) verification: AnnotationVerification,
 }
 
-/// Distribution summaries of the plotted fleet series plus device capacities.
-#[derive(Debug, Clone, Default, Serialize, PartialEq)]
-pub(crate) struct MetricPercentiles {
-    pub(crate) gpu_p50: Option<f64>,
-    pub(crate) gpu_p95: Option<f64>,
-    pub(crate) gpu_peak: Option<f64>,
-    /// Peak fleet VRAM in use (sum over GPUs) in GiB.
-    pub(crate) vram_used_peak_gib: Option<f64>,
-    /// Fleet VRAM capacity (sum over GPUs) in GiB.
-    pub(crate) vram_total_gib: Option<f64>,
-    pub(crate) power_p50: Option<f64>,
-    pub(crate) power_p95: Option<f64>,
-    pub(crate) power_peak: Option<f64>,
-    /// Fleet board power limit (sum over GPUs) in watts.
-    pub(crate) power_limit_w: Option<f64>,
-    pub(crate) cpu_p50: Option<f64>,
-    pub(crate) cpu_p95: Option<f64>,
-    pub(crate) cpu_peak: Option<f64>,
-}
-
 /// One node × GPU row of the utilization heatmap.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub(crate) struct DeviceHeatmapRow {
@@ -445,6 +423,11 @@ pub(crate) struct SingleRunReportModel {
     /// The report was rendered from the tracked job itself, not from an
     /// archive: its commands omit `--archive-root`.
     pub(crate) live: bool,
+    /// File name (no directory) of the compose file the job was submitted
+    /// with: the commands of a live report find the job only from that
+    /// project, so the report says which one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) compose_file_name: Option<String>,
     pub(crate) dataset_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) bundle_sha256sums_digest: Option<String>,
@@ -454,6 +437,16 @@ pub(crate) struct SingleRunReportModel {
     /// if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) analysis_window_unix: Option<(u64, u64)>,
+    /// First and last recorded fact of the whole run when an analysis window
+    /// narrows the report to part of it: every time the report states is
+    /// relative to the start of the run, not of the window, so `+00:50`
+    /// means the same moment with and without `--window`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) run_span_unix: Option<(u64, u64)>,
+    /// Wall time of the whole job when an analysis window narrows the
+    /// report: `wall_seconds` is then the part of it inside the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) job_wall_seconds: Option<f64>,
     /// When the run happened and how long it took, such as `2026-12-10 ·
     /// 01:50:18–02:45:27 UTC · 55m 09s`: the stretch `wall_seconds` measures
     /// when the job's start and end were recorded, see [`RunTimeWindow`].
@@ -474,9 +467,12 @@ pub(crate) struct SingleRunReportModel {
     pub(crate) wall_seconds: Option<f64>,
     pub(crate) sampling: SamplingSummary,
     pub(crate) percentiles: MetricPercentiles,
+    #[serde(skip_serializing_if = "service_graph_is_empty")]
     pub(crate) service_graph: ServiceGraph,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) device_heatmap: Vec<DeviceHeatmapRow>,
     /// Telemetry pattern findings, most severe first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) diagnostics: Vec<PatternFinding>,
     pub(crate) files_inventory: JobFilesInventory,
     pub(crate) stats_output: StatsOutput,
@@ -485,6 +481,7 @@ pub(crate) struct SingleRunReportModel {
     /// break instead of a dip.
     pub(crate) ticks: Vec<AlignedTick>,
     /// Raw samples and coverage events for the page's own run integration.
+    #[serde(skip_serializing_if = "integrator_input_is_empty")]
     pub(crate) integrator: IntegratorInput,
     pub(crate) coverage_windows: Vec<CoverageWindow>,
     /// Merged stretches in which only some nodes reported.
@@ -495,11 +492,41 @@ pub(crate) struct SingleRunReportModel {
     pub(crate) phase_bands: Vec<ReportPhaseBand>,
     pub(crate) service_lanes: Vec<ReportServiceLane>,
     pub(crate) events: Vec<JobEvent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) log_excerpts: Vec<ReportLogExcerpt>,
     /// Warning and error lines per log, for logs exported with the bundle.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) log_findings: Vec<ReportLogFindings>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) annotations: Vec<VerifiedAnnotationView>,
+}
+
+fn service_graph_is_empty(graph: &ServiceGraph) -> bool {
+    graph.nodes.is_empty()
+        && graph.edges.is_empty()
+        && !graph.cycle_broken
+        && graph.job_name.is_none()
+}
+
+fn integrator_input_is_empty(input: &IntegratorInput) -> bool {
+    input.sampler_interval_seconds.is_none()
+        && input.names.is_empty()
+        && input.gpu_samples.is_empty()
+        && input.coverage_events.is_empty()
+        && input.execution_span_rel_s.is_none()
+        && input.cpu_sample_rel_s.is_none()
+        && input.legacy_coverage_fraction.is_none()
+}
+
+/// How much of [`SingleRunReportModel`] to populate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SingleRunDetail {
+    /// Complete single-run report model for `stats --html/--svg`.
+    Full { include_annotations: bool },
+    /// Lean run payload for multi-run comparisons: omits unrendered single-run
+    /// payloads (`integrator`, `log_excerpts`, `log_findings`, `device_heatmap`,
+    /// `service_graph`, `diagnostics`) and avoids scanning archive logs.
+    Comparison,
 }
 
 /// Loads a [`SingleRunReportModel`] strictly read-only from `archive_root`,
@@ -532,66 +559,104 @@ pub(crate) fn load_single_run_model_from_archive_with_options_in_window(
     let record = load_submission_record_from_archive_root(archive_root, job_id)?;
     load_single_run_model_for_record_with_options(
         archive_root,
-        record,
+        &record,
         ReportSource::from_archive_label(archive_label),
         include_annotations,
         window,
     )
 }
 
-/// Loads the [`SingleRunReportModel`] of an archive replay, optionally clipped
-/// to an explicit `[start_unix, end_unix]` analysis window.
-pub(crate) fn load_single_run_replay_model_in_window(
+/// Immutable identifiers of the input archive. A comparison and all of its
+/// nested reports share the same traversal, labels and checksum file.
+pub(super) struct ReportDataset<'a> {
+    pub(super) canonical_root: PathBuf,
+    pub(super) source: ReportSource<'a>,
+    pub(super) archive_root: &'a Path,
+    pub(super) dataset_sha256: String,
+    digests: BTreeMap<PathBuf, String>,
+    bundle_sha256sums_digest: Option<String>,
+}
+
+impl<'a> ReportDataset<'a> {
+    pub(super) fn load(archive_root: &'a Path, source: ReportSource<'a>) -> Result<Self> {
+        let canonical_root = fs::canonicalize(archive_root)?;
+        let (dataset_sha256, digests) = compute_dataset_digests(&canonical_root);
+        let bundle_sha256sums_digest = if source.is_live() {
+            None
+        } else {
+            confined_file(&canonical_root.join("SHA256SUMS"), &canonical_root)
+                .and_then(|sums| sha256_file(&sums).ok())
+        };
+        Ok(Self {
+            canonical_root,
+            source,
+            archive_root,
+            dataset_sha256,
+            digests,
+            bundle_sha256sums_digest,
+        })
+    }
+
+    pub(super) fn read_roots(&self) -> Vec<&Path> {
+        let mut roots = vec![self.canonical_root.as_path()];
+        if self.archive_root.is_absolute() && self.archive_root != self.canonical_root {
+            roots.push(self.archive_root);
+        }
+        roots
+    }
+}
+
+pub(super) fn load_single_run_model_for_record_with_options(
     archive_root: &Path,
-    job_id: Option<&str>,
+    record: &SubmissionRecord,
+    source: ReportSource<'_>,
     include_annotations: bool,
     window: Option<(u64, u64)>,
 ) -> Result<SingleRunReportModel> {
-    let record = load_submission_record_from_archive_root(archive_root, job_id)?;
-    load_single_run_model_for_record_with_options(
-        archive_root,
+    let dataset = ReportDataset::load(archive_root, source)?;
+    let measurement = MeasuredRun::load(record, true, Some(&dataset.canonical_root), true, window);
+    single_run_from_measurement(
+        &dataset,
         record,
-        ReportSource::Archive(replay_archive_label(archive_root)),
-        include_annotations,
-        window,
+        measurement,
+        SingleRunDetail::Full {
+            include_annotations,
+        },
     )
 }
 
-/// Loads a [`SingleRunReportModel`] for an already-loaded archive `record`.
-/// `source` says whether the commands the model carries reach the run as a
-/// tracked job or through an archive.
-pub(crate) fn load_single_run_model_for_record(
-    archive_root: &Path,
-    record: SubmissionRecord,
-    source: ReportSource<'_>,
+pub(super) fn single_run_from_measurement(
+    dataset: &ReportDataset<'_>,
+    record: &SubmissionRecord,
+    measurement: MeasuredRun,
+    detail: SingleRunDetail,
 ) -> Result<SingleRunReportModel> {
-    load_single_run_model_for_record_with_options(archive_root, record, source, false, None)
-}
-
-fn load_single_run_model_for_record_with_options(
-    archive_root: &Path,
-    record: SubmissionRecord,
-    source: ReportSource<'_>,
-    include_annotations: bool,
-    window: Option<(u64, u64)>,
-) -> Result<SingleRunReportModel> {
-    let canonical_root =
-        fs::canonicalize(archive_root).unwrap_or_else(|_| archive_root.to_path_buf());
+    let full_detail = matches!(detail, SingleRunDetail::Full { .. });
+    let include_annotations = matches!(
+        detail,
+        SingleRunDetail::Full {
+            include_annotations: true
+        }
+    );
+    #[cfg(test)]
+    super::RUN_MODELS.set(super::RUN_MODELS.get() + 1);
+    let canonical_root = dataset.canonical_root.as_path();
+    let source = dataset.source;
     let live = source.is_live();
-    let loaded: LoadedRunTelemetry =
-        load_run_telemetry_in_window(&record, Some(&canonical_root), window)?;
+    let window = measurement.window;
+    let loaded: LoadedRunTelemetry = run_telemetry_from_measurement(record, measurement)?;
     let mut snapshot = loaded.snapshot;
-    let gpu_rows = loaded.gpu_rows;
-    let coverage_events = loaded.coverage_events;
+    let coverage_events = &loaded.display.coverage_events;
     let events = loaded.events;
     let runtime_state = loaded.runtime_state;
     let t0_unix = loaded.t0_unix;
     let t_end_unix = loaded.t_end_unix;
+    let run_span_unix = loaded.run_span_unix;
+    let execution_span = loaded.execution_span;
     let interval_seconds = loaded.interval_seconds;
     let sampler_interval_seconds = loaded.sampler_interval_seconds;
     let expected_nodes_u32 = loaded.expected_nodes;
     let phase_intervals = loaded.phase_intervals;
-    let peak_vram_used_mib = loaded.peak_vram_used_mib;
     let telemetry = loaded.telemetry;
     let expected_nodes = expected_nodes_u32 as usize;
     let supports_allocation_conclusions = snapshot
@@ -610,62 +675,42 @@ fn load_single_run_model_for_record_with_options(
 
     let totals_evidence =
         totals_evidence(snapshot.summary.as_ref(), supports_allocation_conclusions);
-    // When rendering a `--window` report, `load_run_telemetry_in_window`
-    // retains only rows inside the window for display. Feed the browser
-    // integrator the unclipped rows so straddling boundary intervals match
-    // `stats --window` during the page self-check and brush selection.
-    let (integrator_gpu_rows, integrator_coverage_events) = if window.is_some() {
-        let full_cov = load_coverage_events_bounded(&record, Some(&canonical_root));
-        let metrics_dir = metrics_dir_for_record_bounded(&record, Some(&canonical_root));
-        let gpu_path = metrics_dir.join("gpu.jsonl");
-        let full_gpu = if is_regular_file_within_boundary(&gpu_path, Some(&canonical_root)) {
-            fs::read_to_string(&gpu_path)
-                .ok()
-                .map(|raw| {
-                    raw.lines()
-                        .filter_map(|line| {
-                            serde_json::from_str::<GpuDeviceSampleRow>(line.trim()).ok()
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        (full_gpu, full_cov)
+    // Keep samples on both sides of clipped intervals for the browser's
+    // boundary integration and self-check, including legacy CPU histories.
+    let integrator = if full_detail {
+        let full = loaded.full_samples.as_ref().unwrap_or(&loaded.display);
+        let mut integrator = build_integrator_input(
+            &full.gpu_rows,
+            &full.coverage_events,
+            t0_unix,
+            sampler_interval_seconds,
+        );
+        populate_integrator_context(&mut integrator, full, loaded.execution_span, t0_unix);
+        integrator
     } else {
-        (gpu_rows, coverage_events.clone())
+        IntegratorInput::default()
     };
-    let mut integrator = build_integrator_input(
-        &integrator_gpu_rows,
-        &integrator_coverage_events,
-        t0_unix,
-        sampler_interval_seconds,
-    );
-    populate_integrator_context(
-        &mut integrator,
-        &snapshot,
-        runtime_state.as_ref(),
-        &integrator_gpu_rows,
-        &integrator_coverage_events,
-        &telemetry,
-        t0_unix,
-    );
     let partial_telemetry =
-        build_partial_telemetry_spans(&telemetry.coverage_windows, &coverage_events);
-    let mut ticks = telemetry.ticks;
-    break_fleet_sums_in_partial_windows(&mut ticks, &telemetry.coverage_windows);
+        build_partial_telemetry_spans(&telemetry.coverage_windows, coverage_events);
+    let ticks = telemetry.ticks;
     let cpu_telemetry_gaps = build_cpu_telemetry_gaps(
         &telemetry.cpu_coverage_windows,
-        &coverage_events,
+        coverage_events,
         &ticks,
         telemetry.pattern_interval_seconds,
     );
     let phase_bands = build_phase_bands(&snapshot, &phase_intervals, t0_unix, t_end_unix);
     let service_lanes = build_service_lanes(runtime_state.as_ref(), t0_unix, t_end_unix);
-    let log_excerpts =
-        build_log_excerpts(&record, runtime_state.as_ref(), &canonical_root, &events);
-    let log_findings = build_log_findings(&record, &canonical_root);
+    let log_excerpts = if full_detail {
+        build_log_excerpts(record, runtime_state.as_ref(), canonical_root, &events)
+    } else {
+        Vec::new()
+    };
+    let log_findings = if full_detail {
+        build_log_findings(record, canonical_root)
+    } else {
+        Vec::new()
+    };
 
     let mut known_services: BTreeSet<String> = service_lanes
         .iter()
@@ -673,59 +718,83 @@ fn load_single_run_model_for_record_with_options(
         .collect();
     known_services.extend(record.service_logs.keys().cloned());
     let known_services: Vec<String> = known_services.into_iter().collect();
-    let service_graph =
-        build_service_graph_bounded(&record, &known_services, Some(&canonical_root));
-    let display_name = report_display_name(&service_graph, &record);
+    let built_graph = build_service_graph_bounded(record, &known_services, Some(canonical_root));
+    let display_name = report_display_name(&built_graph, record);
+    let service_graph = if full_detail {
+        built_graph
+    } else {
+        ServiceGraph::default()
+    };
     let wall_seconds = report_wall_seconds(&snapshot, t0_unix, t_end_unix);
     let run_time = run_time_window(runtime_state.as_ref(), wall_seconds, t0_unix, t_end_unix);
-    let percentiles =
-        build_metric_percentiles(&ticks, &telemetry.fleet_capacity, peak_vram_used_mib);
-    let mut device_heatmap = build_device_heatmap(
-        &telemetry.device_series,
-        &telemetry.device_active_means,
-        &telemetry.coverage_windows,
-        t0_unix,
-        t_end_unix,
-        interval_seconds,
-        &telemetry.findings,
-    );
-    mark_mig_boards(
-        &mut device_heatmap,
-        &telemetry.device_series,
-        &telemetry.mig_boards,
-    );
+    // A window narrows the numbers, never what the job was: its own start,
+    // end and wall time stay as they were recorded.
+    let job_ended = runtime_state.as_ref().is_some_and(|state| {
+        state.job_finished_at.is_some()
+            || (!state.services.is_empty()
+                && state
+                    .services
+                    .iter()
+                    .all(|service| service.finished_at.is_some()))
+    });
+    let window_view = window.map(|_| WindowView {
+        run_start_unix: run_span_unix.0,
+        start_unix: t0_unix,
+        end_unix: t_end_unix,
+        run_span_s: run_span_unix.1.saturating_sub(run_span_unix.0) as f64,
+    });
+    let job_span = execution_span.filter(|(start, end)| job_ended && end > start);
+    let job_wall_seconds = window
+        .and(job_span)
+        .map(|(start, end)| end.saturating_sub(start) as f64);
+    let device_heatmap = if full_detail {
+        let mut device_heatmap = build_device_heatmap(
+            &telemetry.device_series,
+            &telemetry.device_active_means,
+            &telemetry.coverage_windows,
+            t0_unix,
+            t_end_unix,
+            interval_seconds,
+            &telemetry.findings,
+        );
+        mark_mig_boards(
+            &mut device_heatmap,
+            &telemetry.device_series,
+            &telemetry.mig_boards,
+        );
+        device_heatmap
+    } else {
+        Vec::new()
+    };
     // `shell` joins a running service, so it is only offered while the job runs.
     let shell_service = (!snapshot.scheduler.terminal)
         .then(|| known_services.first().map(String::as_str))
         .flatten();
-    let files_inventory =
-        build_report_files_inventory(&record, &canonical_root, source, shell_service, window);
+    let files_inventory = build_report_files_inventory(record, dataset, shell_service, window);
     let verdict_sentence = build_verdict_sentence(
         &snapshot,
-        wall_seconds,
+        VerdictScope {
+            wall_seconds: if window.is_some() {
+                job_wall_seconds
+            } else {
+                wall_seconds
+            },
+            window: window_view.as_ref(),
+            lanes: &service_lanes,
+        },
         &telemetry.sampling,
         &telemetry.findings,
         totals_evidence.gpu_energy,
     );
-
-    let dataset_sha256 = compute_dataset_sha256(&canonical_root);
-    // The export a live report is rendered from is thrown away once the
-    // report is written: its `SHA256SUMS` covers export-time data nobody can
-    // check again, so a live report states no bundle digest.
-    let bundle_sha256sums_digest = if live {
-        None
+    let diagnostics = if full_detail {
+        telemetry.findings
     } else {
-        confined_file(&canonical_root.join("SHA256SUMS"), &canonical_root)
-            .and_then(|sums| sha256_file(&sums).ok())
+        Vec::new()
     };
-    // The embedded copy of the run's record names nothing of the machine the
-    // report was rendered on: not the staging directory of a live report, not
-    // the place an archive was unpacked to.
-    let mut read_roots = vec![canonical_root.as_path()];
-    if archive_root.is_absolute() {
-        read_roots.push(archive_root);
-    }
-    relabel_archive_root_paths(&mut snapshot, &read_roots);
+
+    let dataset_sha256 = dataset.dataset_sha256.clone();
+    let bundle_sha256sums_digest = dataset.bundle_sha256sums_digest.clone();
+    relabel_archive_root_paths(&mut snapshot, &dataset.read_roots());
 
     let job_id = record.job_id.clone();
     let stats_output = StatsOutput::new(snapshot);
@@ -737,7 +806,7 @@ fn load_single_run_model_for_record_with_options(
         let facts_json = serde_json::to_value(&stats_output).ok();
         let (records, _) = ann_path
             .parent()
-            .and_then(|job_dir| confined_dir(job_dir, &canonical_root))
+            .and_then(|job_dir| confined_dir(job_dir, canonical_root))
             .and_then(|job_dir| confined_file(&ann_path, &job_dir))
             .and_then(|path| load_annotations_jsonl(&path).ok())
             .unwrap_or_default();
@@ -756,11 +825,15 @@ fn load_single_run_model_for_record_with_options(
         Vec::new()
     };
 
-    let time_label = match window {
-        Some((w_start, w_end)) => format!(
-            "{} · --window {w_start}..{w_end}",
-            run_time_label(w_start, w_end)
-        ),
+    let time_label = match &window_view {
+        Some(view) => {
+            let (job_start, job_end) = job_span.unwrap_or(run_span_unix);
+            format!(
+                "{} · window {}",
+                run_time_label(job_start, job_end),
+                view.label()
+            )
+        }
         None => run_time_label(run_time.start_unix, run_time.end_unix),
     };
 
@@ -771,11 +844,19 @@ fn load_single_run_model_for_record_with_options(
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
         archive_label: source.archive_label().to_string(),
         live,
+        compose_file_name: record
+            .compose_file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .map(str::to_string),
         dataset_sha256,
         bundle_sha256sums_digest,
         t0_unix,
         t_end_unix,
         analysis_window_unix: window,
+        run_span_unix: window.map(|_| run_span_unix),
+        job_wall_seconds,
         run_time_label: time_label,
         run_time_basis: run_time.basis,
         interval_seconds,
@@ -787,10 +868,10 @@ fn load_single_run_model_for_record_with_options(
         raw_tick_count: telemetry.raw_tick_count,
         wall_seconds,
         sampling: telemetry.sampling,
-        percentiles,
+        percentiles: telemetry.percentiles,
         service_graph,
         device_heatmap,
-        diagnostics: telemetry.findings,
+        diagnostics,
         files_inventory,
         stats_output,
         ticks,
@@ -880,7 +961,10 @@ pub(crate) fn run_time_window(
                 .all(|service| service.finished_at.is_some());
         let job_ended = state.job_finished_at.is_some() || every_service_finished;
         let wall = wall_seconds.filter(|wall| job_ended && wall.is_finite() && *wall > 0.0)?;
-        Some((start, start + wall.round() as u64))
+        // A selected window can begin after the first service launch.
+        // Its duration is already clipped by the run summary.
+        let start = start.max(t0_unix);
+        Some((start, start.saturating_add(wall.round() as u64)))
     });
     match recorded {
         Some((start_unix, end_unix)) => RunTimeWindow {
@@ -1022,62 +1106,10 @@ fn build_integrator_input(
 /// time and evaluates legacy archives identically to `stats --summary`.
 fn populate_integrator_context(
     integrator: &mut IntegratorInput,
-    snapshot: &StatsSnapshot,
-    runtime_state: Option<&ServiceRuntimeStateFile>,
-    gpu_rows: &[GpuDeviceSampleRow],
-    coverage_events: &[CoverageEvent],
-    telemetry: &RunTelemetry,
+    samples: &RecordedTelemetry,
+    execution_span: Option<(u64, u64)>,
     t0_unix: u64,
 ) {
-    let min_started =
-        runtime_state.and_then(|state| state.services.iter().filter_map(|s| s.started_at).min());
-    let max_service_finished = runtime_state.and_then(|state| {
-        let all_finished =
-            !state.services.is_empty() && state.services.iter().all(|s| s.finished_at.is_some());
-        all_finished
-            .then(|| state.services.iter().filter_map(|s| s.finished_at).max())
-            .flatten()
-    });
-    let job_end_unix = [
-        runtime_state.and_then(|state| state.job_finished_at),
-        max_service_finished,
-    ]
-    .into_iter()
-    .flatten()
-    .max();
-    let execution_span = match (min_started, job_end_unix) {
-        (Some(started), Some(finished)) => Some((started, finished)),
-        _ => {
-            let mut min_ts: Option<u64> = None;
-            let mut max_ts: Option<u64> = None;
-            for ts in coverage_events
-                .iter()
-                .map(|e| e.ts)
-                .chain(gpu_rows.iter().filter_map(|r| {
-                    let ts = parse_rfc3339_utc_unix(&r.sampled_at)?;
-                    r.utilization_gpu
-                        .as_deref()
-                        .and_then(|s| s.trim().parse::<f64>().ok())
-                        .is_some_and(f64::is_finite)
-                        .then_some(ts)
-                }))
-                .chain(
-                    telemetry
-                        .ticks
-                        .iter()
-                        .filter(|t| t.cpu_util_mean_pct.is_some())
-                        .map(|t| t.ts_unix),
-                )
-            {
-                min_ts = Some(min_ts.map_or(ts, |curr| curr.min(ts)));
-                max_ts = Some(max_ts.map_or(ts, |curr| curr.max(ts)));
-            }
-            match (min_ts, max_ts) {
-                (Some(lo), Some(hi)) if hi > lo => Some((lo, hi)),
-                _ => None,
-            }
-        }
-    };
     integrator.execution_span_rel_s = execution_span.map(|(started, finished)| {
         [
             started as i64 - t0_unix as i64,
@@ -1085,46 +1117,27 @@ fn populate_integrator_context(
         ]
     });
 
-    if coverage_events.is_empty() {
-        if !telemetry.prebucketed {
-            let mut cpu_rel: Vec<i64> = telemetry
-                .ticks
-                .iter()
-                .filter(|t| t.cpu_util_mean_pct.is_some())
-                .map(|t| t.ts_unix as i64 - t0_unix as i64)
-                .collect();
-            cpu_rel.sort_unstable();
-            cpu_rel.dedup();
-            if !cpu_rel.is_empty() {
-                integrator.cpu_sample_rel_s = Some(cpu_rel);
-            }
+    if samples.coverage_events.is_empty() {
+        let mut cpu_rel: Vec<i64> = samples
+            .cpu_rows
+            .iter()
+            .filter(|row| row.cpu_util_pct.is_some_and(f64::is_finite))
+            .filter_map(|row| parse_rfc3339_utc_unix(row.sampled_at.as_deref()?))
+            .map(|ts| ts as i64 - t0_unix as i64)
+            .collect();
+        cpu_rel.sort_unstable();
+        cpu_rel.dedup();
+        if !cpu_rel.is_empty() {
+            integrator.cpu_sample_rel_s = Some(cpu_rel);
         }
-        let has_gpu_util = gpu_rows.iter().any(|r| {
+        let has_gpu_util = samples.gpu_rows.iter().any(|r| {
             parse_rfc3339_utc_unix(&r.sampled_at).is_some()
                 && r.utilization_gpu
                     .as_deref()
                     .and_then(|s| s.trim().parse::<f64>().ok())
                     .is_some_and(f64::is_finite)
         });
-        let preferred = if has_gpu_util { "gpu" } else { "cpu" };
-        integrator.legacy_coverage_fraction = snapshot.sampler.as_ref().and_then(|sampler| {
-            sampler
-                .collectors
-                .iter()
-                .find(|c| c.name == preferred)
-                .and_then(|c| c.coverage.as_ref())
-                .map(|cov| {
-                    let expected = cov.expected_nodes.max(1) as f64;
-                    let obs = (cov.observed_nodes as f64).min(expected);
-                    if !cov.degraded && obs >= expected {
-                        1.0
-                    } else if obs <= 0.0 {
-                        0.0
-                    } else {
-                        (obs / expected).clamp(0.0, 1.0)
-                    }
-                })
-        });
+        integrator.legacy_coverage_fraction = samples.legacy_coverage_fraction(has_gpu_util);
     }
 }
 
@@ -1232,23 +1245,6 @@ fn build_cpu_telemetry_gaps(
     ChartTelemetryGaps {
         outages,
         partial: Vec::new(),
-    }
-}
-
-/// Drops the fleet sums (VRAM in use, board power) of every tick in a
-/// partially covered window: a sum over fewer nodes is not the fleet's value,
-/// and drawn as one it reads as a dip. Utilization stays, as the mean and
-/// spread of the GPUs that did report.
-fn break_fleet_sums_in_partial_windows(
-    ticks: &mut [AlignedTick],
-    coverage_windows: &[CoverageWindow],
-) {
-    let best = best_observed_fraction(coverage_windows);
-    for tick in ticks {
-        if tick_has_partial_node_coverage(coverage_windows, best, tick.ts_unix) {
-            tick.vram_used_mib = None;
-            tick.gpu_power_total_w = None;
-        }
     }
 }
 
@@ -1396,6 +1392,15 @@ fn build_phase_bands(
     bands
 }
 
+/// Status of a service lane that never started: nothing of it is drawn.
+pub(crate) const LANE_NOT_STARTED: &str = "not_started";
+
+/// One lane per service of the runtime state. Times are seconds after
+/// `t0_unix` and keep their sign: under an analysis window a service that
+/// started or became ready before the window has a negative offset, so its
+/// readiness is stated as before the window instead of at its start. A
+/// service with no recorded start, readiness, end or exit code never
+/// started ([`LANE_NOT_STARTED`]) and gets an empty lane.
 fn build_service_lanes(
     runtime_state: Option<&ServiceRuntimeStateFile>,
     t0_unix: u64,
@@ -1404,11 +1409,19 @@ fn build_service_lanes(
     let Some(st) = runtime_state else {
         return Vec::new();
     };
+    let rel = |unix: u64| unix as f64 - t0_unix as f64;
     let mut lanes = Vec::new();
     for svc in &st.services {
-        let start = svc.started_at.unwrap_or(t0_unix).max(t0_unix);
+        let never_started = svc.started_at.is_none()
+            && svc.ready_at.is_none()
+            && svc.finished_at.is_none()
+            && svc.last_exit_code.is_none()
+            && svc.healthy != Some(true);
+        let start = svc.started_at.unwrap_or(t0_unix);
         let end = svc.finished_at.unwrap_or(t_end_unix).max(start);
-        let status = if svc.completed_successfully == Some(true) {
+        let status = if never_started {
+            LANE_NOT_STARTED
+        } else if svc.completed_successfully == Some(true) {
             "exited"
         } else if svc.last_exit_code.is_some_and(|c| c != 0) {
             "failed"
@@ -1419,12 +1432,18 @@ fn build_service_lanes(
         } else {
             "running"
         };
+        let (start_rel_s, end_rel_s) = if never_started {
+            let end = rel(t_end_unix);
+            (end, end)
+        } else {
+            (rel(start), rel(end))
+        };
         lanes.push(ReportServiceLane {
             service: svc.service_name.clone(),
             status: status.to_string(),
-            start_rel_s: start.saturating_sub(t0_unix) as f64,
-            ready_rel_s: svc.ready_at.map(|r| r.saturating_sub(t0_unix) as f64),
-            end_rel_s: end.saturating_sub(t0_unix) as f64,
+            start_rel_s,
+            ready_rel_s: svc.ready_at.map(rel),
+            end_rel_s,
             exit_code: svc.last_exit_code,
             restart_count: svc.restart_count.unwrap_or(0),
             readiness_probe: svc.readiness_configured,
@@ -1766,48 +1785,6 @@ fn report_wall_seconds(snapshot: &StatsSnapshot, t0_unix: u64, t_end_unix: u64) 
         .or_else(|| (t_end_unix > t0_unix).then(|| (t_end_unix - t0_unix) as f64))
 }
 
-fn build_metric_percentiles(
-    ticks: &[AlignedTick],
-    capacity: &BTreeMap<u64, FleetCapacity>,
-    peak_vram_used_mib: Option<f64>,
-) -> MetricPercentiles {
-    let gpu: Vec<f64> = ticks.iter().filter_map(|t| t.gpu_util_mean_pct).collect();
-    let power: Vec<f64> = ticks.iter().filter_map(|t| t.gpu_power_total_w).collect();
-    let cpu: Vec<f64> = ticks.iter().filter_map(|t| t.cpu_util_mean_pct).collect();
-    let peak = |values: &[f64]| values.iter().copied().reduce(f64::max).map(round2);
-    let pct = |values: &[f64], p: f64| percentile_linear(values, p).map(round2);
-    let gib = |mib: f64| round2(mib / 1024.0);
-    MetricPercentiles {
-        gpu_p50: pct(&gpu, 50.0),
-        gpu_p95: pct(&gpu, 95.0),
-        gpu_peak: peak(&gpu),
-        vram_used_peak_gib: peak_vram_used_mib
-            .or_else(|| {
-                ticks
-                    .iter()
-                    .filter_map(|t| t.vram_used_mib)
-                    .reduce(f64::max)
-            })
-            .map(gib),
-        vram_total_gib: capacity
-            .values()
-            .filter_map(|c| c.vram_total_mib)
-            .reduce(f64::max)
-            .map(gib),
-        power_p50: pct(&power, 50.0),
-        power_p95: pct(&power, 95.0),
-        power_peak: peak(&power),
-        power_limit_w: capacity
-            .values()
-            .filter_map(|c| c.power_limit_w)
-            .reduce(f64::max)
-            .map(round2),
-        cpu_p50: pct(&cpu, 50.0),
-        cpu_p95: pct(&cpu, 95.0),
-        cpu_peak: peak(&cpu),
-    }
-}
-
 /// One heatmap row per device series, in the order of `series`. The mean,
 /// the p95 and the below-median lagging test come from `active_means`, the
 /// per-device statistics the uneven-GPU-utilization finding is built on, so
@@ -2000,11 +1977,12 @@ fn heatmap_device_label(node: &str, name: &str) -> String {
 /// (whose ephemeral export directory no longer exists).
 fn build_report_files_inventory(
     record: &SubmissionRecord,
-    canonical_root: &Path,
-    source: ReportSource<'_>,
+    dataset: &ReportDataset<'_>,
     shell_service: Option<&str>,
     window: Option<(u64, u64)>,
 ) -> JobFilesInventory {
+    let canonical_root = dataset.canonical_root.as_path();
+    let source = dataset.source;
     let live = source.is_live();
     let archive_label = source.archive_label();
     let job = quote_if_needed_for_display(&record.job_id);
@@ -2020,8 +1998,13 @@ fn build_report_files_inventory(
         parts.extend(extra.iter().cloned());
         parts.join(" ")
     };
-    let mut inventory =
-        build_job_files_inventory_with(record, Some(canonical_root), Some(archive_label), &format);
+    let mut inventory = build_job_files_inventory_with_digests(
+        record,
+        Some(canonical_root),
+        Some(archive_label),
+        &format,
+        Some(&dataset.digests),
+    );
     if live {
         // Plain shell commands such as `tail` name paths inside the
         // ephemeral export, which is gone once the report is written.
@@ -2037,8 +2020,18 @@ fn build_report_files_inventory(
     }
     inventory.quick_commands =
         report_quick_commands_in_window(&record.job_id, source, shell_service, window);
+    // An archive without logs cannot show any: offer no command that reads
+    // them, the files section says the logs were left out.
+    if !live && !inventory.entries.iter().any(|entry| entry.kind == "log") {
+        inventory
+            .quick_commands
+            .retain(|(label, _)| label != QUICK_COMMAND_VIEW_LOGS);
+    }
     inventory
 }
+
+/// Label of the quick command that prints the run's logs.
+const QUICK_COMMAND_VIEW_LOGS: &str = "View logs";
 
 /// Copyable commands for the report's quick-access bar. Archive reports only
 /// list subcommands that accept `--archive-root`.
@@ -2064,7 +2057,7 @@ fn report_quick_commands_in_window(
     let mut commands: Vec<(&str, String)> = Vec::new();
     if source.is_live() {
         commands.push((
-            "View logs",
+            QUICK_COMMAND_VIEW_LOGS,
             format!("hpc-compose logs --job-id {job} --lines 200"),
         ));
         commands.push((
@@ -2091,7 +2084,7 @@ fn report_quick_commands_in_window(
         let scoped = |subcommand: &str, extra: &str| {
             format!("hpc-compose {subcommand} --archive-root {root} --job-id {job}{extra}")
         };
-        commands.push(("View logs", scoped("logs", " --lines 200")));
+        commands.push((QUICK_COMMAND_VIEW_LOGS, scoped("logs", " --lines 200")));
         commands.push(("Verify archive", scoped("status", " --verify")));
         commands.push((
             "Stats",
@@ -2106,13 +2099,85 @@ fn report_quick_commands_in_window(
         .collect()
 }
 
+/// Where an analysis window sits in the whole run.
+struct WindowView {
+    /// First recorded fact of the whole run: `+00:00` of its time axis.
+    run_start_unix: u64,
+    start_unix: u64,
+    end_unix: u64,
+    /// Length of the whole run, which decides the clock format.
+    run_span_s: f64,
+}
+
+impl WindowView {
+    /// `+00:50–+02:40 (1m 50s)`: the window in the run's own time, with its
+    /// length.
+    fn label(&self) -> String {
+        let from = self.start_unix.saturating_sub(self.run_start_unix) as f64;
+        let to = self.end_unix.saturating_sub(self.run_start_unix) as f64;
+        format!(
+            "{}–{} ({})",
+            format_run_offset(from, self.run_span_s),
+            format_run_offset(to, self.run_span_s),
+            format_duration_short((to - from).max(0.0))
+        )
+    }
+}
+
+/// What the verdict sentence states besides the telemetry: the wall time of
+/// the whole job, the analysis window the numbers come from, and the
+/// services that failed or never started.
+struct VerdictScope<'a> {
+    /// Wall time of the whole job, never of a window.
+    wall_seconds: Option<f64>,
+    window: Option<&'a WindowView>,
+    lanes: &'a [ReportServiceLane],
+}
+
+/// `inference failed (exit 137)`, `benchmark never started`: the services
+/// that did not run to their end, failures first, at most three named. An
+/// exit code is stated as recorded; it does not establish a cause.
+fn service_outcome_clause(lanes: &[ReportServiceLane], job_ended: bool) -> Option<String> {
+    const NAMED: usize = 3;
+    let mut parts: Vec<String> = lanes
+        .iter()
+        .filter(|lane| lane.status == "failed")
+        .map(|lane| match lane.exit_code {
+            Some(code) => format!("{} failed (exit {code})", lane.service),
+            None => format!("{} failed", lane.service),
+        })
+        .collect();
+    let not_started = if job_ended {
+        "never started"
+    } else {
+        "not started yet"
+    };
+    parts.extend(
+        lanes
+            .iter()
+            .filter(|lane| lane.status == LANE_NOT_STARTED)
+            .map(|lane| format!("{} {not_started}", lane.service)),
+    );
+    if parts.is_empty() {
+        return None;
+    }
+    let more = parts.len().saturating_sub(NAMED);
+    parts.truncate(NAMED);
+    let mut clause = parts.join(", ");
+    if more > 0 {
+        clause.push_str(&format!(" and {more} more"));
+    }
+    Some(clause)
+}
+
 fn build_verdict_sentence(
     snapshot: &StatsSnapshot,
-    wall_seconds: Option<f64>,
+    scope: VerdictScope<'_>,
     sampling: &SamplingSummary,
     diagnostics: &[PatternFinding],
     energy_evidence: AllocationEvidence,
 ) -> String {
+    let wall_seconds = scope.wall_seconds;
     let scheduler = &snapshot.scheduler;
     let state = scheduler.state.trim().to_ascii_uppercase();
     let (verb, preposition) = if state.starts_with("TIMEOUT") {
@@ -2130,12 +2195,23 @@ fn build_verdict_sentence(
     {
         ("Running", "for")
     } else {
-        ("Ran", "for")
+        // No scheduler or supervisor state says how the job ended.
+        ("Job state unknown; observed", "for")
     };
     let mut sentence = match wall_seconds {
         Some(seconds) => format!("{verb} {preposition} {}", format_duration_short(seconds)),
         None => verb.to_string(),
     };
+    // A service that failed or never started comes before any telemetry
+    // statement: a clean telemetry check says nothing about it.
+    if let Some(clause) = service_outcome_clause(scope.lanes, scheduler.terminal) {
+        sentence.push_str("; ");
+        sentence.push_str(&clause);
+    }
+    let in_window = scope
+        .window
+        .map(|view| format!("in the window {}, ", view.label()))
+        .unwrap_or_default();
 
     let summary = snapshot.summary.as_ref();
     let gpu = summary.and_then(|s| s.gpu_util_pct.as_ref());
@@ -2157,19 +2233,28 @@ fn build_verdict_sentence(
         };
         format!("{bound}{}", format_energy_wh(wh))
     });
+    // Nothing sampled means nothing to assess: no "no anomalies" claim.
+    let sampled = sampling.sample_count > 0;
     match (gpu.and_then(|g| g.mean), energy_text) {
         (Some(mean), energy_text) => {
-            sentence.push_str(&format!("; {gpus} averaged {mean:.0}%"));
+            // The run summary's mean and p95 are time-weighted; the charts'
+            // percentiles are of the samples, so the label says which.
+            sentence.push_str(&format!("; {in_window}{gpus} averaged {mean:.0}%"));
             if let Some(p95) = gpu.and_then(|g| g.p95) {
-                sentence.push_str(&format!(" (p95 {p95:.0}%)"));
+                sentence.push_str(&format!(" (time-weighted p95 {p95:.0}%)"));
             }
             if let Some(energy_text) = energy_text {
                 sentence.push_str(&format!(" and used {energy_text}"));
             }
         }
-        (None, Some(energy_text)) => sentence.push_str(&format!("; {gpus} used {energy_text}")),
+        (None, Some(energy_text)) => {
+            sentence.push_str(&format!("; {in_window}{gpus} used {energy_text}"));
+        }
+        (None, None) if !sampled => {
+            sentence.push_str(&format!("; {in_window}no telemetry was recorded to assess"));
+        }
         (None, None) => {
-            sentence.push_str("; no GPU telemetry was recorded");
+            sentence.push_str(&format!("; {in_window}no GPU telemetry was recorded"));
             if let Some(cpu) = summary
                 .and_then(|s| s.cpu_util_pct.as_ref())
                 .and_then(|c| c.mean)
@@ -2179,6 +2264,10 @@ fn build_verdict_sentence(
         }
     }
 
+    if !sampled && diagnostics.is_empty() {
+        sentence.push('.');
+        return sentence;
+    }
     if let Some(finding) = diagnostics.first() {
         let evidence: Vec<String> = finding
             .evidence
@@ -2214,7 +2303,9 @@ fn build_verdict_sentence(
             sentence.push_str("; no telemetry anomalies detected");
         }
     } else {
-        sentence.push_str("; no telemetry anomalies detected");
+        // Samples without coverage records: nothing says how much of the
+        // run they cover.
+        sentence.push_str("; no telemetry anomalies in the recorded samples");
     }
     sentence.push('.');
     sentence
@@ -2259,7 +2350,9 @@ const FLAT_ARCHIVE_EXCLUDED_ROOT_FILES: &[&str] = &[
 /// `archive_root` (or directly under `archive_root` for flat archives where
 /// `.hpc-compose/` is absent), ignoring export-generated metadata and
 /// rejecting symlinks (including a symlinked `.hpc-compose` root).
-pub(crate) fn compute_dataset_sha256(archive_root: &Path) -> String {
+fn compute_dataset_digests(archive_root: &Path) -> (String, BTreeMap<PathBuf, String>) {
+    #[cfg(test)]
+    super::DATASET_TRAVERSALS.set(super::DATASET_TRAVERSALS.get() + 1);
     let meta_root = archive_root.join(tracked_paths::METADATA_DIR_NAME);
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     match fs::symlink_metadata(&meta_root) {
@@ -2279,15 +2372,22 @@ pub(crate) fn compute_dataset_sha256(archive_root: &Path) -> String {
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
     let mut hasher = Sha256::new();
+    let mut digests = BTreeMap::new();
     for (rel, path) in files {
         hasher.update(rel.as_bytes());
         hasher.update(b"\0");
         if let Ok(digest) = sha256_file(&path) {
             hasher.update(digest.as_bytes());
+            digests.insert(path, digest);
         }
         hasher.update(b"\n");
     }
-    hex::encode(hasher.finalize())
+    (hex::encode(hasher.finalize()), digests)
+}
+
+#[cfg(test)]
+fn compute_dataset_sha256(archive_root: &Path) -> String {
+    compute_dataset_digests(archive_root).0
 }
 
 fn collect_files_sorted(
@@ -2440,6 +2540,214 @@ mod tests {
     }
 
     use crate::report::test_fixtures::{FIXTURE_T0, FixtureRun, write_tracked_job};
+
+    #[test]
+    fn damaged_telemetry_rows_preserve_valid_neighbours_in_every_recorded_view() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_tracked_job(root, &FixtureRun::new("77998"));
+        let load = |window| {
+            load_single_run_model_from_archive_with_options_in_window(
+                root,
+                Some("77998"),
+                "bundle",
+                false,
+                window,
+            )
+            .unwrap()
+        };
+        let window = Some((FIXTURE_T0 + 2, FIXTURE_T0 + 58));
+        let full = load(None);
+        let clipped = load(window);
+        let metrics = root.join(".hpc-compose/77998/metrics");
+        for name in ["gpu.jsonl", "cpu.jsonl", "coverage.jsonl"] {
+            let path = metrics.join(name);
+            let mut rows = fs::read(&path).unwrap();
+            let next_line = rows.iter().position(|&b| b == b'\n').unwrap() + 1;
+            rows.splice(next_line..next_line, [0xff, b'\n', b'\n']);
+            rows.extend_from_slice(b"{\"truncated\":");
+            fs::write(path, rows).unwrap();
+        }
+        for (clean, damaged) in [(full, load(None)), (clipped, load(window))] {
+            let mut expected = clean.stats_output.inner.summary.unwrap();
+            expected.skipped_jsonl_lines = 6;
+            assert_eq!(damaged.stats_output.inner.summary, Some(expected));
+            let sampler = damaged.stats_output.inner.sampler.unwrap();
+            assert!(sampler.gpu.is_some());
+            assert!(sampler.cpu.is_some());
+            assert_eq!(
+                damaged.stats_output.inner.phases,
+                clean.stats_output.inner.phases
+            );
+            assert_eq!(damaged.ticks, clean.ticks);
+            assert_eq!(damaged.integrator, clean.integrator);
+        }
+        let record = load_submission_record_from_archive_root(root, Some("77998")).unwrap();
+        let measured = MeasuredRun::load(&record, true, Some(root), true, None);
+        // All projections use the same observed data, even if a writer
+        // replaces the inputs between collection and presentation.
+        let before = load(None);
+        for file in ["cpu.jsonl", "gpu.jsonl", "coverage.jsonl", "meta.json"] {
+            fs::write(metrics.join(file), "").unwrap();
+        }
+        fs::write(metrics.parent().unwrap().join("events.jsonl"), "").unwrap();
+        fs::write(metrics.parent().unwrap().join("state.json"), "").unwrap();
+        let loaded = run_telemetry_from_measurement(&record, measured).unwrap();
+        assert_eq!(loaded.snapshot.summary, before.stats_output.inner.summary);
+        assert_eq!(loaded.snapshot.phases, before.stats_output.inner.phases);
+        assert_eq!(loaded.telemetry.ticks, before.ticks);
+        assert_eq!(loaded.events.len(), 5);
+        assert_eq!(loaded.runtime_state.as_ref().unwrap().services.len(), 2);
+        let nodes = loaded.cpu_nodes_by_tick();
+        assert_eq!(nodes.len(), 13);
+        assert_eq!(nodes[12], [("node-01".to_string(), 45.0)]);
+    }
+
+    #[test]
+    fn clipped_run_and_phase_uptime_select_the_same_collector_inside_the_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut run = FixtureRun::new("77996");
+        run.with_outage = true;
+        write_tracked_job(root, &run);
+        let path = root.join(".hpc-compose/77996/metrics/coverage.jsonl");
+        let mut coverage = fs::read_to_string(&path).unwrap();
+        // The GPU outage dominates the full minute. Only the CPU misses
+        // node-time in the first phase, including both clipped edges.
+        for offset in (0..=60).step_by(5) {
+            let partial = offset < 15;
+            let node_count = if partial { 1 } else { 2 };
+            coverage.push_str(&format!(
+                "{}\n",
+                serde_json::json!({
+                    "ts": FIXTURE_T0 + offset, "collector":"cpu", "scope":"allocation",
+                    "expected_nodes":2, "observed_nodes":node_count, "degraded":partial
+                })
+            ));
+        }
+        fs::write(path, coverage).unwrap();
+        let load = |window| {
+            load_single_run_model_from_archive_with_options_in_window(
+                root,
+                Some("77996"),
+                "bundle",
+                false,
+                window,
+            )
+            .unwrap()
+            .stats_output
+            .inner
+        };
+        let full = load(None);
+        assert_eq!(full.summary.unwrap().observed_seconds, 40.0);
+        assert_eq!(
+            full.phases
+                .unwrap()
+                .phases
+                .iter()
+                .find(|row| row.name == "model_load")
+                .unwrap()
+                .coverage_ratio,
+            Some(1.0)
+        );
+        let clipped = load(Some((FIXTURE_T0 + 1, FIXTURE_T0 + 14)));
+        let summary = clipped.summary.unwrap();
+        assert_eq!(summary.observed_seconds, 6.5);
+        assert_eq!(summary.coverage_ratio, Some(0.5));
+        assert_eq!(
+            clipped
+                .phases
+                .unwrap()
+                .phases
+                .iter()
+                .find(|row| row.name == "model_load")
+                .unwrap()
+                .coverage_ratio,
+            summary.coverage_ratio
+        );
+    }
+
+    #[test]
+    fn relocated_open_archive_uses_latest_observation_across_overlapping_services() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let original = tmp.path().join("first");
+        let relocated = tmp.path().join("second");
+        write_tracked_job(&original, &FixtureRun::new("77997"));
+        let job_dir = original.join(".hpc-compose/77997");
+        let state_path = job_dir.join("state.json");
+        let mut state: serde_json::Value =
+            serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+        state["job_status"] = "running".into();
+        state["lifecycle_stage"] = "running".into();
+        state["updated_at_unix"] = (FIXTURE_T0 + 90).into();
+        state["job_finished_at"] = serde_json::Value::Null;
+        state["services"][0]["finished_at"] = (FIXTURE_T0 + 20).into();
+        state["services"][1]["finished_at"] = serde_json::Value::Null;
+        state["services"][1]["completed_successfully"] = false.into();
+        state["services"][1]["last_exit_code"] = serde_json::Value::Null;
+        fs::write(&state_path, state.to_string()).unwrap();
+        let events_path = job_dir.join("events.jsonl");
+        let events = fs::read_to_string(&events_path).unwrap();
+        fs::write(
+            events_path,
+            events.lines().take(4).collect::<Vec<_>>().join("\n"),
+        )
+        .unwrap();
+        let render = |root: &Path| {
+            let model = load_single_run_model_from_archive_with_options(
+                root,
+                Some("77997"),
+                replay_archive_label(root),
+                false,
+            )
+            .unwrap();
+            assert_eq!(model.t_end_unix, FIXTURE_T0 + 90);
+            assert_eq!(model.integrator.execution_span_rel_s, Some([0, 90]));
+            let summary = model.stats_output.inner.summary.as_ref().unwrap();
+            assert_eq!(summary.wall_seconds, Some(90));
+            assert_eq!(summary.observed_seconds, 60.0);
+            assert_eq!(summary.uncovered_seconds, 30.0);
+            assert!(!summary.unobserved_tail_known);
+            let phases = &model.stats_output.inner.phases.as_ref().unwrap().phases;
+            let eval = phases.iter().find(|phase| phase.name == "eval").unwrap();
+            assert_eq!(eval.duration_seconds, 75.0);
+            let command = "hpc-compose stats --archive-root '<archive-root>' --job-id 77997";
+            (
+                crate::report::html::render_single_run_html(&model, command),
+                crate::report::svg::render_single_run_svg(&model, command),
+            )
+        };
+        let first = render(&original);
+        fs::rename(&original, &relocated).unwrap();
+        let state = fs::File::open(relocated.join(".hpc-compose/77997/state.json")).unwrap();
+        state
+            .set_modified(UNIX_EPOCH + Duration::from_secs(FIXTURE_T0 + 86_400 * 730))
+            .unwrap();
+        let second = render(&relocated);
+        if first.0 != second.0 {
+            let diff_at = first
+                .0
+                .bytes()
+                .zip(second.0.bytes())
+                .position(|(a, b)| a != b)
+                .unwrap_or_else(|| first.0.len().min(second.0.len()));
+            let start = first.0.floor_char_boundary(diff_at.saturating_sub(80));
+            let first_end = first
+                .0
+                .ceil_char_boundary((diff_at + 120).min(first.0.len()));
+            let second_end = second
+                .0
+                .ceil_char_boundary((diff_at + 120).min(second.0.len()));
+            panic!(
+                "relocation changed report HTML at byte {diff_at}:\nfirst:  {:?}\nsecond: {:?}",
+                &first.0[start..first_end],
+                &second.0[start..second_end]
+            );
+        }
+        assert!(first.1 == second.1, "relocation changed report SVG");
+    }
 
     fn load_fixture(run: &FixtureRun, label: &str) -> (tempfile::TempDir, SingleRunReportModel) {
         let tmp = tempfile::tempdir().unwrap();
@@ -2634,16 +2942,23 @@ mod tests {
         };
         let base = model.stats_output.inner.clone();
         let complete_class = AllocationEvidence::Complete;
-        let complete = build_verdict_sentence(&base, Some(65.0), &sampling, &[], complete_class);
+        let whole_job = |wall_seconds| VerdictScope {
+            wall_seconds,
+            window: None,
+            lanes: &[],
+        };
+        let complete =
+            build_verdict_sentence(&base, whole_job(Some(65.0)), &sampling, &[], complete_class);
         assert!(complete.starts_with("Completed in 1m 05s; GPUs averaged"));
         assert!(complete.ends_with("; no telemetry anomalies detected."));
+        assert!(complete.contains("(time-weighted p95 "), "{complete}");
         assert!(!complete.contains('≥'));
 
         // The energy is stated by its evidence class: as a lower bound, or as
         // what the observed GPUs used when no total can be stated.
         let bound = build_verdict_sentence(
             &base,
-            Some(65.0),
+            whole_job(Some(65.0)),
             &sampling,
             &[],
             AllocationEvidence::LowerBound,
@@ -2652,7 +2967,7 @@ mod tests {
         assert!(bound.contains(" and used ≥"), "{bound}");
         let observed_only = build_verdict_sentence(
             &base,
-            Some(65.0),
+            whole_job(Some(65.0)),
             &sampling,
             &[],
             AllocationEvidence::PartialNodeScope,
@@ -2667,14 +2982,20 @@ mod tests {
         timeout.scheduler.state = "TIMEOUT".to_string();
         timeout.scheduler.failed = true;
         assert!(
-            build_verdict_sentence(&timeout, Some(7200.0), &sampling, &[], complete_class)
-                .starts_with("Timed out after 2h")
+            build_verdict_sentence(
+                &timeout,
+                whole_job(Some(7200.0)),
+                &sampling,
+                &[],
+                complete_class
+            )
+            .starts_with("Timed out after 2h")
         );
 
         let mut cancelled = base.clone();
         cancelled.scheduler.state = "CANCELLED by 42".to_string();
         assert!(
-            build_verdict_sentence(&cancelled, None, &sampling, &[], complete_class)
+            build_verdict_sentence(&cancelled, whole_job(None), &sampling, &[], complete_class)
                 .starts_with("Cancelled;")
         );
 
@@ -2683,16 +3004,28 @@ mod tests {
         running.scheduler.terminal = false;
         running.scheduler.failed = false;
         assert!(
-            build_verdict_sentence(&running, Some(42.0), &sampling, &[], complete_class)
-                .starts_with("Running for 42s")
+            build_verdict_sentence(
+                &running,
+                whole_job(Some(42.0)),
+                &sampling,
+                &[],
+                complete_class
+            )
+            .starts_with("Running for 42s")
         );
 
         let mut unknown = base.clone();
         unknown.scheduler.state = "UNKNOWN".to_string();
         unknown.scheduler.failed = false;
         assert!(
-            build_verdict_sentence(&unknown, Some(5.0), &sampling, &[], complete_class)
-                .starts_with("Ran for 5s")
+            build_verdict_sentence(
+                &unknown,
+                whole_job(Some(5.0)),
+                &sampling,
+                &[],
+                complete_class
+            )
+            .starts_with("Job state unknown; observed for 5s")
         );
 
         let mut cpu_only = base.clone();
@@ -2706,7 +3039,8 @@ mod tests {
             ..sampling.clone()
         };
         let lower_bound = AllocationEvidence::LowerBound;
-        let text = build_verdict_sentence(&cpu_only, Some(60.0), &partial, &[], lower_bound);
+        let text =
+            build_verdict_sentence(&cpu_only, whole_job(Some(60.0)), &partial, &[], lower_bound);
         assert!(
             text.contains("; no GPU telemetry was recorded (CPU averaged 45%)"),
             "{text}"
@@ -2732,7 +3066,7 @@ mod tests {
         };
         let text = build_verdict_sentence(
             &energy_only,
-            Some(60.0),
+            whole_job(Some(60.0)),
             &partial,
             std::slice::from_ref(&finding),
             lower_bound,
@@ -2741,12 +3075,239 @@ mod tests {
         assert!(text.ends_with("; top issue: Periodic GPU utilization dips (period 20s)."));
         let text = build_verdict_sentence(
             &energy_only,
-            Some(60.0),
+            whole_job(Some(60.0)),
             &partial,
             &[finding],
             AllocationEvidence::PartialNodeScope,
         );
         assert!(text.contains("; observed GPUs used 1.25 kWh"), "{text}");
+    }
+
+    fn lane(service: &str, status: &str, exit_code: Option<i32>) -> ReportServiceLane {
+        ReportServiceLane {
+            service: service.to_string(),
+            status: status.to_string(),
+            start_rel_s: 0.0,
+            ready_rel_s: None,
+            end_rel_s: 60.0,
+            exit_code,
+            restart_count: 0,
+            readiness_probe: Some(true),
+        }
+    }
+
+    #[test]
+    fn windowed_model_keeps_the_job_wall_time_and_the_run_clock() {
+        let run = FixtureRun::new("77112");
+        let tmp = tempfile::tempdir().unwrap();
+        write_tracked_job(tmp.path(), &run);
+        let whole = load_single_run_model_from_archive_with_options(
+            tmp.path(),
+            Some("77112"),
+            "bundle",
+            false,
+        )
+        .unwrap();
+        assert_eq!(whole.run_span_unix, None);
+        assert_eq!(whole.job_wall_seconds, None);
+        let window = (FIXTURE_T0 + 20, FIXTURE_T0 + 40);
+        let model = load_single_run_model_from_archive_with_options_in_window(
+            tmp.path(),
+            Some("77112"),
+            "bundle",
+            false,
+            Some(window),
+        )
+        .unwrap();
+        assert_eq!(model.t0_unix, window.0);
+        let (run_start, _) = model.run_span_unix.expect("run span under a window");
+        assert!(run_start <= FIXTURE_T0, "{run_start}");
+        assert_eq!(model.job_wall_seconds, whole.wall_seconds);
+        // The label names the job's own span and then the window, in the
+        // run's clock.
+        assert!(
+            model
+                .run_time_label
+                .contains(" · window +00:20–+00:40 (20s)"),
+            "{}",
+            model.run_time_label
+        );
+        assert!(
+            model
+                .verdict_sentence
+                .contains("in the window +00:20–+00:40 (20s)"),
+            "{}",
+            model.verdict_sentence
+        );
+    }
+
+    #[test]
+    fn archive_without_logs_offers_no_command_to_view_them() {
+        let run = FixtureRun::new("77111");
+        let tmp = tempfile::tempdir().unwrap();
+        write_tracked_job(tmp.path(), &run);
+        let labels = |model: &SingleRunReportModel| -> Vec<String> {
+            model
+                .files_inventory
+                .quick_commands
+                .iter()
+                .map(|(label, _)| label.clone())
+                .collect()
+        };
+        let load = || {
+            load_single_run_model_from_archive_with_options(
+                tmp.path(),
+                Some("77111"),
+                "bundle",
+                false,
+            )
+            .unwrap()
+        };
+        assert!(labels(&load()).iter().any(|l| l == QUICK_COMMAND_VIEW_LOGS));
+        std::fs::remove_dir_all(tmp.path().join(".hpc-compose/77111/logs")).unwrap();
+        let without = labels(&load());
+        assert!(
+            !without.iter().any(|l| l == QUICK_COMMAND_VIEW_LOGS),
+            "{without:?}"
+        );
+        assert!(without.iter().any(|l| l == "Stats"), "{without:?}");
+    }
+
+    #[test]
+    fn verdict_names_failed_and_never_started_services_before_telemetry() {
+        let (_tmp, model) = load_fixture(&FixtureRun::new("77003"), "bundle");
+        let sampling = SamplingSummary {
+            telemetry_uptime_pct: Some(100.0),
+            ..model.sampling.clone()
+        };
+        let mut failed = model.stats_output.inner.clone();
+        failed.scheduler.state = "FAILED".to_string();
+        failed.scheduler.failed = true;
+        let lanes = [
+            lane("cache", "exited", Some(0)),
+            lane("inference", "failed", Some(137)),
+            lane("benchmark", LANE_NOT_STARTED, None),
+        ];
+        let text = build_verdict_sentence(
+            &failed,
+            VerdictScope {
+                wall_seconds: Some(300.0),
+                window: None,
+                lanes: &lanes,
+            },
+            &sampling,
+            &[],
+            AllocationEvidence::Complete,
+        );
+        assert!(
+            text.starts_with(
+                "Failed after 5m; inference failed (exit 137), benchmark never started; GPUs"
+            ),
+            "{text}"
+        );
+
+        // Past three services the rest are counted, not named.
+        let many: Vec<ReportServiceLane> = (0..5)
+            .map(|i| lane(&format!("worker{i}"), "failed", Some(1)))
+            .collect();
+        let clause = service_outcome_clause(&many, true).expect("clause");
+        assert!(clause.ends_with("and 2 more"), "{clause}");
+        assert_eq!(clause.matches("failed (exit 1)").count(), 3, "{clause}");
+        // A job still running has services that have not started yet.
+        let waiting = [lane("benchmark", LANE_NOT_STARTED, None)];
+        assert_eq!(
+            service_outcome_clause(&waiting, false).as_deref(),
+            Some("benchmark not started yet")
+        );
+    }
+
+    #[test]
+    fn windowed_verdict_keeps_the_job_wall_time_and_names_the_window() {
+        let (_tmp, model) = load_fixture(&FixtureRun::new("77003"), "bundle");
+        let sampling = SamplingSummary {
+            telemetry_uptime_pct: Some(100.0),
+            ..model.sampling.clone()
+        };
+        let view = WindowView {
+            run_start_unix: 1_000,
+            start_unix: 1_050,
+            end_unix: 1_160,
+            run_span_s: 300.0,
+        };
+        assert_eq!(view.label(), "+00:50–+02:40 (1m 50s)");
+        let text = build_verdict_sentence(
+            &model.stats_output.inner,
+            VerdictScope {
+                wall_seconds: Some(300.0),
+                window: Some(&view),
+                lanes: &[],
+            },
+            &sampling,
+            &[],
+            AllocationEvidence::Complete,
+        );
+        assert!(
+            text.starts_with("Completed in 5m; in the window +00:50–+02:40 (1m 50s), GPUs"),
+            "{text}"
+        );
+        assert!(!text.contains("Completed in 1m 50s"), "{text}");
+    }
+
+    #[test]
+    fn verdict_without_samples_claims_no_absence_of_anomalies() {
+        let (_tmp, model) = load_fixture(&FixtureRun::new("77003"), "bundle");
+        let mut snapshot = model.stats_output.inner.clone();
+        snapshot.summary = None;
+        let empty = SamplingSummary {
+            sample_count: 0,
+            telemetry_uptime_pct: None,
+            ..model.sampling.clone()
+        };
+        let text = build_verdict_sentence(
+            &snapshot,
+            VerdictScope {
+                wall_seconds: Some(300.0),
+                window: None,
+                lanes: &[],
+            },
+            &empty,
+            &[],
+            AllocationEvidence::Complete,
+        );
+        assert!(
+            text.ends_with("no telemetry was recorded to assess."),
+            "{text}"
+        );
+        assert!(!text.contains("anomalies"), "{text}");
+    }
+
+    #[test]
+    fn service_without_any_recorded_start_gets_an_empty_not_started_lane() {
+        let state = ServiceRuntimeStateFile {
+            services: vec![
+                crate::job::ServiceRuntimeStateEntry {
+                    service_name: "inference".to_string(),
+                    started_at: Some(1_010),
+                    finished_at: Some(1_200),
+                    last_exit_code: Some(137),
+                    readiness_configured: Some(true),
+                    ..Default::default()
+                },
+                crate::job::ServiceRuntimeStateEntry {
+                    service_name: "benchmark".to_string(),
+                    readiness_configured: Some(false),
+                    ..Default::default()
+                },
+            ],
+            ..ServiceRuntimeStateFile::default()
+        };
+        // An analysis window from 1_050: the start before it keeps its sign.
+        let lanes = build_service_lanes(Some(&state), 1_050, 1_160);
+        assert_eq!(lanes[0].status, "failed");
+        assert_eq!(lanes[0].start_rel_s, -40.0);
+        assert_eq!(lanes[0].ready_rel_s, None);
+        assert_eq!(lanes[1].status, LANE_NOT_STARTED);
+        assert_eq!(lanes[1].start_rel_s, lanes[1].end_rel_s);
     }
 
     #[test]
@@ -2975,6 +3536,10 @@ mod tests {
         assert_eq!(
             run_time_window(Some(&state(None, Some(1080))), Some(77.0), 1000, 1100),
             job(1003, 1080)
+        );
+        assert_eq!(
+            run_time_window(Some(&state(Some(1090), None)), Some(15.0), 1045, 1060),
+            job(1045, 1060)
         );
         // Still running, no wall time, or no runtime state at all.
         assert_eq!(
@@ -3659,7 +4224,7 @@ mod tests {
         let summary = model.stats_output.inner.summary.as_ref().unwrap();
         assert_eq!(model.sampling.largest_gap_s, 25.0);
         assert_eq!(summary.uncovered_seconds, 25.0);
-        assert_eq!(summary.coverage_ratio, Some(0.58));
+        assert_eq!(summary.coverage_ratio, Some(35.0 / 60.0));
         let stalled_windows: Vec<(f64, f64, f64)> = model
             .coverage_windows
             .iter()
@@ -4056,7 +4621,11 @@ mod tests {
         };
         let sentence = build_verdict_sentence(
             &snap,
-            Some(60.0),
+            VerdictScope {
+                wall_seconds: Some(60.0),
+                window: None,
+                lanes: &[],
+            },
             &partial,
             &[],
             AllocationEvidence::LowerBound,
@@ -4107,24 +4676,6 @@ mod tests {
         assert_eq!(bands[1].gpu_energy_wh, None);
         assert!(!bands[0].overrun, "20s <= 25s warn_after");
         assert!(bands[1].overrun, "30s > 25s warn_after");
-    }
-
-    #[test]
-    fn metric_percentiles_uses_full_resolution_peak_vram_over_prebucketed_ticks() {
-        let ticks = vec![AlignedTick {
-            ts_unix: FIXTURE_T0,
-            rel_s: 0.0,
-            gpu_util_mean_pct: Some(50.0),
-            gpu_util_min_pct: None,
-            gpu_util_max_pct: None,
-            gpu_power_total_w: Some(200.0),
-            vram_used_mib: Some(4096.0),
-            cpu_util_mean_pct: Some(25.0),
-        }];
-        let pcts = build_metric_percentiles(&ticks, &BTreeMap::new(), Some(10_240.0));
-        assert_eq!(pcts.vram_used_peak_gib, Some(10.0));
-        let fallback = build_metric_percentiles(&ticks, &BTreeMap::new(), None);
-        assert_eq!(fallback.vram_used_peak_gib, Some(4.0));
     }
 
     #[test]

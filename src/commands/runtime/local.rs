@@ -9,11 +9,16 @@ use anyhow::{Context, Result, bail};
 use hpc_compose::cli::OutputFormat;
 use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
-    FailurePolicyMode, LifecycleStage, ServiceRuntimeStateEntry, ServiceRuntimeStateFile,
-    SubmissionBackend, SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
-    build_submission_record_with_backend_and_options, remove_submission_record,
-    runtime_job_root_for_record, runtime_state_is_terminal, sha256_bytes, state_path_for_record,
-    try_load_runtime_state, write_submission_record_with_script_bytes,
+    observations::{
+        FailurePolicyMode, LifecycleStage, ServiceRuntimeStateEntry, ServiceRuntimeStateFile,
+        runtime_state_is_terminal, try_load_runtime_state,
+    },
+    repository::{
+        SubmissionBackend, SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
+        build_submission_record_with_backend_and_options, remove_submission_record,
+        runtime_job_root_for_record, sha256_bytes, state_path_for_record,
+        write_submission_record_with_script_bytes,
+    },
 };
 use hpc_compose::planner::ServicePlacementMode;
 use hpc_compose::preflight::Options as PreflightOptions;
@@ -263,132 +268,201 @@ pub(super) fn kill_pid_if_running(pid: u32) -> Result<bool> {
     }
 }
 
-/// What a recorded local supervisor PID refers to right now. PIDs are recycled,
-/// so a stale state file can name an unrelated process; `cancel`/`down` must
-/// only signal a process that is still running the recorded launcher script.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum LocalSupervisorProcess {
-    /// No process with this PID exists.
+/// A stale supervisor PID can name an unrelated process. Never include
+/// another process's argv in diagnostics, since it may contain credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalSupervisorProcess {
     NotRunning,
-    /// The PID is running the recorded launcher script.
     Ours,
-    /// The PID belongs to a different program; carries its command line.
-    Unrelated(String),
-    /// The command line could not be inspected (no `/proc`, no `ps`); the
-    /// caller keeps the previous behavior and signals the PID.
+    Unrelated,
     Unknown,
 }
 
-/// Classifies `pid` against the launcher scripts recorded for a local job by
-/// reading `/proc/<pid>/cmdline` (Linux) or `ps -p <pid> -o command=`.
-pub(super) fn inspect_local_supervisor(pid: u32, script_paths: &[&Path]) -> LocalSupervisorProcess {
-    if !crate::job::pid_is_running(pid) {
+fn inspect_local_supervisor(
+    pid: u32,
+    record: &SubmissionRecord,
+    job_started_at: Option<u64>,
+) -> LocalSupervisorProcess {
+    if !local_supervisor_still_alive(pid) {
         return LocalSupervisorProcess::NotRunning;
     }
     let command_line = match read_process_command_line(pid) {
-        ProcessCommandLine::Gone => return LocalSupervisorProcess::NotRunning,
+        ProcessCommandLine::Unavailable if !local_supervisor_still_alive(pid) => {
+            return LocalSupervisorProcess::NotRunning;
+        }
         ProcessCommandLine::Unavailable => return LocalSupervisorProcess::Unknown,
+        #[cfg(unix)]
+        ProcessCommandLine::Bytes(bytes) => bytes,
+        #[cfg(not(unix))]
         ProcessCommandLine::Line(line) => line,
     };
-    if script_paths
-        .iter()
-        .any(|script_path| command_line_runs_script(&command_line, script_path))
+    let script = record
+        .archived_script_path
+        .as_deref()
+        .unwrap_or(&record.script_path);
+    #[cfg(unix)]
+    let runs_script = command_line_bytes_runs_script(&command_line, script);
+    #[cfg(not(unix))]
+    let runs_script = command_line_runs_script(&command_line, script);
+    // The launcher is spawned between submission and the first state write.
+    // Allow one second for rounding in the kernel boot-time clock.
+    if !runs_script
+        || process_start_epoch(pid).is_some_and(|start| {
+            start.saturating_add(1) < record.submitted_at
+                || job_started_at.is_some_and(|end| start > end.saturating_add(1))
+        })
     {
-        LocalSupervisorProcess::Ours
+        LocalSupervisorProcess::Unrelated
     } else {
-        LocalSupervisorProcess::Unrelated(command_line)
+        LocalSupervisorProcess::Ours
     }
 }
 
-/// The scripts a local supervisor may have been launched from: the sealed
-/// archive copy when the record has one (what launches run today), and the
-/// rendered script that records without an archive copy were launched from.
-fn local_launch_scripts(record: &SubmissionRecord) -> Vec<&Path> {
-    record
-        .archived_script_path
-        .as_deref()
-        .into_iter()
-        .chain(std::iter::once(record.script_path.as_path()))
-        .collect()
+/// Linux procfs records field 22 in ticks since boot. Older records and
+/// systems without procfs still require the exact command match.
+#[cfg(unix)]
+fn process_start_epoch(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, after_comm) = stat.rsplit_once(')')?;
+    let ticks = after_comm.split_whitespace().nth(19)?.parse::<u64>().ok()?;
+    let system = fs::read_to_string("/proc/stat").ok()?;
+    let boot = system
+        .lines()
+        .find_map(|line| line.strip_prefix("btime "))?
+        .parse::<u64>()
+        .ok()?;
+    // SAFETY: sysconf receives a constant selector and uses no pointers.
+    let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+    boot.checked_add(ticks.checked_div(hz)?)
+}
+
+#[cfg(not(unix))]
+fn process_start_epoch(_: u32) -> Option<u64> {
+    None
 }
 
 enum ProcessCommandLine {
-    Gone,
     Unavailable,
+    #[cfg(unix)]
+    Bytes(Vec<u8>),
+    #[cfg(not(unix))]
     Line(String),
 }
 
 fn read_process_command_line(pid: u32) -> ProcessCommandLine {
-    match fs::read(format!("/proc/{pid}/cmdline")) {
-        Ok(raw) if !raw.is_empty() => {
-            let line = raw
-                .split(|byte| *byte == 0)
-                .filter(|part| !part.is_empty())
-                .map(|part| String::from_utf8_lossy(part).into_owned())
-                .collect::<Vec<_>>()
-                .join(" ");
-            return ProcessCommandLine::Line(line);
-        }
-        // An empty cmdline is a zombie or kernel thread; fall through to ps.
-        Ok(_) => {}
-        Err(err)
-            if err.kind() == std::io::ErrorKind::NotFound && Path::new("/proc/self").exists() =>
-        {
-            return ProcessCommandLine::Gone;
-        }
-        Err(_) => {}
-    }
-    match Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "command="])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
+    // Preserve argv boundaries. Joining with spaces would allow a script
+    // followed by another argument to impersonate a path containing spaces.
+    #[cfg(unix)]
     {
-        Ok(output) if output.status.success() => {
-            let line = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if line.is_empty() {
+        if let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) {
+            return if raw.is_empty() {
                 ProcessCommandLine::Unavailable
             } else {
-                ProcessCommandLine::Line(line)
-            }
+                ProcessCommandLine::Bytes(raw)
+            };
         }
-        // `ps -p` exits non-zero when the PID does not exist.
-        Ok(_) => ProcessCommandLine::Gone,
-        Err(_) => ProcessCommandLine::Unavailable,
+        match Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "command="])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            Ok(output) if output.status.success() => {
+                let mut raw = output.stdout;
+                while raw.last() == Some(&b'\n') {
+                    raw.pop();
+                }
+                if raw.iter().any(|b| !b.is_ascii_whitespace()) {
+                    ProcessCommandLine::Bytes(raw)
+                } else {
+                    ProcessCommandLine::Unavailable
+                }
+            }
+            _ => ProcessCommandLine::Unavailable,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) {
+            return match String::from_utf8(raw) {
+                Ok(line) if !line.is_empty() => ProcessCommandLine::Line(line),
+                _ => ProcessCommandLine::Unavailable,
+            };
+        }
+        match Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "command="])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            Ok(output) if output.status.success() => match String::from_utf8(output.stdout) {
+                Ok(line) if !line.trim().is_empty() => {
+                    ProcessCommandLine::Line(line.trim_end_matches('\n').to_owned())
+                }
+                _ => ProcessCommandLine::Unavailable,
+            },
+            _ => ProcessCommandLine::Unavailable,
+        }
     }
 }
 
-/// The supervisor is spawned as `bash <script>`, so its command line starts
-/// with a shell interpreter and passes the launcher script as an argument.
-/// Matching the interpreter prevents mistaking an unrelated process such as
-/// `tail -f <script>` or an editor for the supervisor after PID reuse.
+/// We launch exactly `bash <script>`. On Unix, match raw OS bytes directly so
+/// non-UTF-8 unrelated processes are never misclassified as `Unavailable` and
+/// non-UTF-8 `script_path` values are matched accurately.
+#[cfg(unix)]
+fn command_line_bytes_runs_script(command_line: &[u8], script_path: &Path) -> bool {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    if !script_path.is_absolute() {
+        return false;
+    }
+    let script = script_path.as_os_str().as_bytes();
+    let invocation = if command_line.contains(&0) {
+        let trimmed = command_line.strip_suffix(b"\0").unwrap_or(command_line);
+        let mut parts = trimmed.split(|&b| b == 0);
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(program), Some(argument), None) => Some((program, argument)),
+            _ => None,
+        }
+    } else {
+        command_line
+            .iter()
+            .position(|&b| b == b' ')
+            .map(|idx| (&command_line[..idx], &command_line[idx + 1..]))
+    };
+    invocation.is_some_and(|(program, argument)| {
+        Path::new(OsStr::from_bytes(program))
+            .file_name()
+            .is_some_and(|name| name == OsStr::new("bash"))
+            && argument == script
+    })
+}
+
+#[cfg(all(test, unix))]
 fn command_line_runs_script(command_line: &str, script_path: &Path) -> bool {
-    let mut parts = command_line.split_whitespace();
-    let Some(argv0) = parts.next() else {
+    command_line_bytes_runs_script(command_line.as_bytes(), script_path)
+}
+
+/// We launch exactly `bash <script>`. The ps fallback supplies a flat string,
+/// so compare the entire remainder after the interpreter to the recorded path.
+#[cfg(not(unix))]
+fn command_line_runs_script(command_line: &str, script_path: &Path) -> bool {
+    let Some(script) = script_path.to_str().filter(|_| script_path.is_absolute()) else {
         return false;
     };
-    let interpreter = Path::new(argv0)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(argv0)
-        .trim_start_matches('-');
-    if !matches!(interpreter, "bash" | "sh" | "dash" | "zsh") {
-        return false;
-    }
-    let full = script_path.to_string_lossy();
-    let basename = script_path.file_name().map(|name| name.to_string_lossy());
-    if !full.is_empty() && command_line[argv0.len()..].contains(full.as_ref()) {
-        return true;
-    }
-    parts.any(|arg| {
-        if !full.is_empty() && arg == full.as_ref() {
-            return true;
-        }
-        basename.as_deref().is_some_and(|name| {
-            !name.is_empty()
-                && (arg == name
-                    || Path::new(arg).file_name().and_then(|file| file.to_str()) == Some(name))
-        })
+    let invocation = if command_line.contains('\0') {
+        command_line
+            .strip_suffix('\0')
+            .and_then(|line| line.split_once('\0'))
+    } else {
+        command_line.split_once(' ')
+    };
+    invocation.is_some_and(|(program, argument)| {
+        Path::new(program)
+            .file_name()
+            .is_some_and(|name| name == "bash")
+            && argument == script
     })
 }
 
@@ -468,8 +542,12 @@ pub(super) fn print_tracked_submission(
     .context("failed to write submission output")
 }
 
-pub(super) fn read_local_supervisor_pid(record: &SubmissionRecord) -> Result<Option<u32>> {
-    Ok(try_load_runtime_state(record)?.and_then(|state| state.supervisor_pid))
+pub(super) fn active_local_supervisor(
+    record: &SubmissionRecord,
+) -> Result<Option<(u32, Option<u64>)>> {
+    Ok(try_load_runtime_state(record)?
+        .filter(|state| !runtime_state_is_terminal(state))
+        .and_then(|state| Some((state.supervisor_pid?, state.job_started_at))))
 }
 
 /// Stops a recorded local supervisor, returning whether a signal was sent.
@@ -477,24 +555,35 @@ pub(super) fn read_local_supervisor_pid(record: &SubmissionRecord) -> Result<Opt
 /// recorded PID that now runs a different program (PID reuse) is left alone.
 /// `json` suppresses the PID-reuse warning so JSON stdout stays clean.
 pub(super) fn stop_local_supervisor(record: &SubmissionRecord, json: bool) -> Result<bool> {
-    if local_runtime_state_is_terminal(record)? {
-        return Ok(false);
-    }
-    let Some(pid) = read_local_supervisor_pid(record)? else {
+    let Some((pid, started_at)) = active_local_supervisor(record)? else {
         return Ok(false);
     };
-    match inspect_local_supervisor(pid, &local_launch_scripts(record)) {
+    let identity = inspect_local_supervisor(pid, record, started_at);
+    stop_inspected_supervisor(record, pid, identity, json)
+}
+
+fn stop_inspected_supervisor(
+    record: &SubmissionRecord,
+    pid: u32,
+    identity: LocalSupervisorProcess,
+    json: bool,
+) -> Result<bool> {
+    match identity {
         LocalSupervisorProcess::NotRunning => Ok(false),
-        LocalSupervisorProcess::Unrelated(command_line) => {
+        LocalSupervisorProcess::Unrelated => {
             if !json {
                 hpc_compose::diagnostics::warn(format!(
-                    "recorded supervisor pid {pid} for local job {} now runs an unrelated process ({command_line}); not signaling it",
+                    "recorded supervisor pid {pid} for local job {} now runs an unrelated process, leaving it untouched",
                     record.job_id
                 ));
             }
             Ok(false)
         }
-        LocalSupervisorProcess::Ours | LocalSupervisorProcess::Unknown => {
+        LocalSupervisorProcess::Unknown => bail!(
+            "cannot verify supervisor pid {pid} for local job {}, refusing to signal it or remove tracking. Check process inspection permissions and retry",
+            record.job_id
+        ),
+        LocalSupervisorProcess::Ours => {
             let signalled = kill_pid_if_running(pid)
                 .with_context(|| format!("failed to cancel local job {}", record.job_id))?;
             if signalled {
@@ -518,7 +607,7 @@ fn local_supervisor_still_alive(pid: u32) -> bool {
     if pid > 0 && pid <= i32::MAX as u32 && process_is_zombie(pid) {
         return false;
     }
-    crate::job::pid_is_running(pid)
+    crate::job::lifecycle::pid_is_running(pid)
 }
 
 #[cfg(unix)]
@@ -633,13 +722,17 @@ where
         effective_config,
         runtime_plan,
     } = load::load_submission_inputs(load::LoadRequest::from_context(context))?;
-    let effective_config_yaml =
-        crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
+    let effective_config_yaml = crate::job::repository::effective_config_snapshot_yaml(
+        &effective_config,
+        &crate::redaction::diagnostic_secret_values(context),
+    )?;
     precheck(&runtime_plan)?;
     let submit_dir = env::current_dir().context("failed to determine submit working directory")?;
     let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
     ensure_local_submit_supported(&runtime_plan)?;
     warn_local_ignored_scheduler_settings(&runtime_plan);
+    let script_path =
+        script_out.unwrap_or_else(|| crate::path_util::default_local_script_path(&file));
     let mut record_options = SubmissionRecordBuildOptions {
         kind: SubmissionKind::Main,
         service_name: None,
@@ -648,7 +741,7 @@ where
         slurm_array: runtime_plan.slurm.array.clone(),
         config_snapshot_yaml: Some(effective_config_yaml),
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
-        provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+        provenance: collect_submit_provenance(&context.cwd, &runtime_plan, &script_path),
         script_sha256: None,
         lineage: super::resolve_submission_lineage(
             &context.cwd,
@@ -736,8 +829,6 @@ where
             &local_render_options(context, &runtime_plan, dev_reload),
         )
     })?;
-    let script_path =
-        script_out.unwrap_or_else(|| crate::path_util::default_local_script_path(&file));
     let script_bytes = script.into_bytes();
     record_options.script_sha256 = Some(sha256_bytes(&script_bytes));
     crate::secure_io::write_atomic(&script_path, &script_bytes, true).with_context(|| {
@@ -846,15 +937,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn command_line_match_accepts_full_path_or_file_name_of_the_script() {
+    fn supervisor_matches_only_the_exact_recorded_launcher() {
         let script = Path::new("/work/.hpc-compose/jobs/local-1.sbatch");
         assert!(command_line_runs_script(
             "bash /work/.hpc-compose/jobs/local-1.sbatch",
             script
         ));
-        assert!(command_line_runs_script(
+        for other in [
             "bash .hpc-compose/jobs/local-1.sbatch",
-            script
+            "bash /other/local-1.sbatch",
+            "bash -c /work/.hpc-compose/jobs/local-1.sbatch",
+            "bash /work/.hpc-compose/jobs/local-1.sbatch.bak",
+            "bash /other/script /work/.hpc-compose/jobs/local-1.sbatch",
+        ] {
+            assert!(!command_line_runs_script(other, script), "{other}");
+        }
+        let spaced = Path::new("/work/with spaces/script.sh");
+        assert!(command_line_runs_script(
+            "bash\0/work/with spaces/script.sh\0",
+            spaced
+        ));
+        assert!(command_line_runs_script(
+            "bash /work/with spaces/script.sh",
+            spaced
+        ));
+        assert!(!command_line_runs_script(
+            "bash\0/work/with\0spaces/script.sh\0",
+            spaced
         ));
         assert!(!command_line_runs_script(
             "bash /work/hpc-compose.local.sh",
@@ -886,7 +995,7 @@ mod tests {
         )
         .expect("compose");
         let plan = load::load_runtime_plan_from_path(&compose).expect("runtime plan");
-        let mut record = hpc_compose::job::build_submission_record(
+        let mut record = hpc_compose::job::repository::build_submission_record(
             &compose,
             tmpdir.path(),
             &tmpdir.path().join("hpc-compose.local.sh"),
@@ -911,6 +1020,19 @@ mod tests {
             format!(r#"{{"job_status":"RUNNING","supervisor_pid":{supervisor_pid}}}"#),
         )
         .expect("state");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unavailable_inspection_refuses_cancellation_and_retains_tracking() {
+        let (_temp, record, archived) = local_record_with_archived_script("exit 0");
+        write_running_state(&record, u32::MAX);
+        let err =
+            stop_inspected_supervisor(&record, u32::MAX, LocalSupervisorProcess::Unknown, true)
+                .unwrap_err();
+        assert!(err.to_string().contains("cannot verify supervisor"));
+        assert!(archived.is_file());
+        assert!(!local_runtime_state_is_terminal(&record).unwrap());
     }
 
     /// `cancel` and `down` must recognize a supervisor that was launched from
@@ -992,7 +1114,7 @@ mod tests {
             "/bin/bash /tmp/project/.hpc-compose/jobs/local-1.sbatch",
             script
         ));
-        assert!(command_line_runs_script("bash local-1.sbatch", script));
+        assert!(!command_line_runs_script("bash local-1.sbatch", script));
         assert!(!command_line_runs_script(
             "tail -f /tmp/project/.hpc-compose/jobs/local-1.sbatch",
             script
@@ -1037,5 +1159,62 @@ mod tests {
         unsafe {
             libc::waitpid(pid as libc::pid_t, &mut status, 0);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_line_bytes_runs_script_handles_non_utf8_paths_and_unrelated_argv() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let non_utf8_script = Path::new(OsStr::from_bytes(b"/work/dir-\xff/local-1.sbatch"));
+        assert!(command_line_bytes_runs_script(
+            b"/bin/bash\0/work/dir-\xff/local-1.sbatch\0",
+            non_utf8_script,
+        ));
+        assert!(command_line_bytes_runs_script(
+            b"bash /work/dir-\xff/local-1.sbatch",
+            non_utf8_script,
+        ));
+        assert!(!command_line_bytes_runs_script(
+            b"/bin/bash\0/work/dir-\xfe/local-1.sbatch\0",
+            non_utf8_script,
+        ));
+        assert!(!command_line_bytes_runs_script(
+            b"/bin/bash\0/work/dir-\xff/local-1.sbatch\0extra\0",
+            non_utf8_script,
+        ));
+        assert!(!command_line_bytes_runs_script(
+            b"/usr/bin/python3\0/data/\xff\xfe/train.py\0",
+            Path::new("/work/.hpc-compose/jobs/local-1.sbatch"),
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inspect_local_supervisor_treats_unreaped_zombie_child_as_not_running() {
+        let (_tmpdir, record, _archived) = local_record_with_archived_script("exit 0\n");
+        let mut child = Command::new("sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn short-lived child");
+        let pid = child.id();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !process_is_zombie(pid) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            process_is_zombie(pid),
+            "exited unreaped child should be a zombie"
+        );
+        assert_eq!(
+            inspect_local_supervisor(pid, &record, None),
+            LocalSupervisorProcess::NotRunning
+        );
+        let _ = child.wait();
     }
 }

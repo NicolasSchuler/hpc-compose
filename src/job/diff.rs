@@ -5,25 +5,21 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::metadata_io::read_json_optional;
+use super::measurement::MeasuredRun;
 use super::model::{SubmissionBackend, SubmissionKind, SubmissionRecord};
-use super::phases::{PhaseTelemetryReport, build_phase_telemetry_report_bounded};
+use super::phases::PhaseTelemetryReport;
 use super::provenance::JobProvenance;
-use super::record::is_regular_file_within_boundary;
-use super::runtime_state::{FirstFailure, load_runtime_state_bounded};
-use super::sampler_protocol::SamplerMetaFile;
+use super::runtime_state::FirstFailure;
 use super::scheduler::{
-    PsServiceRow, QueueDiagnostics, SchedulerOptions, SchedulerStatus, probe_scheduler_status_many,
+    QueueDiagnostics, SchedulerOptions, SchedulerStatus, probe_scheduler_status_many,
 };
 use super::status::{
-    StatusSnapshot, build_status_snapshot_from_record, build_status_snapshot_with_status,
+    StatusSnapshot, build_status_snapshot_from_observation, build_status_snapshot_from_record,
 };
 use super::telemetry::{
-    CollectorCoverageSummary, HostFacts, collector_coverage_summaries,
-    expected_nodes_for_record_with_mode, load_coverage_events_bounded, load_host_facts_bounded,
-    metrics_dir_for_record_bounded, reconcile_coverage_with_events,
+    CollectorCoverageSummary, HostFacts, collector_coverage_summaries, load_host_facts_bounded,
 };
-use super::telemetry_summary::{RunTelemetrySummary, summarize_run_telemetry_bounded};
+use super::telemetry_summary::{RunTelemetrySummary, format_coverage_ratio};
 
 /// Compact comparison between two tracked job submissions.
 #[allow(missing_docs)]
@@ -159,8 +155,7 @@ pub fn build_spec_diff_report_with_options(
                 .to_string(),
         );
     }
-    let mut config_changes = Vec::new();
-    diff_json_values("", &snapshot, &current, &mut config_changes);
+    let config_changes = config_changes(&snapshot, &current);
     let resource_changes = resource_changes(&snapshot, &current);
     if snapshot_yaml.contains(crate::redaction::REDACTED_PLACEHOLDER)
         || current_yaml.contains(crate::redaction::REDACTED_PLACEHOLDER)
@@ -431,23 +426,14 @@ pub fn build_job_diff_report_with_archive_mode(
         batch_scheduler_probes(&[left, right], options)
     };
     let load_status = |record: &SubmissionRecord| {
-        if archive_mode {
-            build_status_snapshot_from_record(
-                record.clone(),
-                options,
-                false,
-                probes.get(&record.job_id).cloned(),
-                true,
-                true,
-            )
-        } else {
-            build_status_snapshot_with_status(
-                &record.compose_file,
-                Some(&record.job_id),
-                options,
-                probes.get(&record.job_id).cloned(),
-            )
-        }
+        build_status_snapshot_from_record(
+            record.clone(),
+            options,
+            false,
+            probes.get(&record.job_id).cloned(),
+            true,
+            archive_mode,
+        )
     };
     let left_status = match load_status(left) {
         Ok(snapshot) => Some(snapshot),
@@ -475,11 +461,7 @@ pub fn build_job_diff_report_with_archive_mode(
         _ => Vec::new(),
     };
     let config_changes = match (left_config.as_ref(), right_config.as_ref()) {
-        (Some(left_config), Some(right_config)) => {
-            let mut changes = Vec::new();
-            diff_json_values("", left_config, right_config, &mut changes);
-            changes
-        }
+        (Some(left_config), Some(right_config)) => config_changes(left_config, right_config),
         _ => Vec::new(),
     };
 
@@ -536,6 +518,18 @@ pub fn build_job_matrix_report_with_options(
     archive_mode: bool,
     by_phase: bool,
 ) -> JobMatrixReport {
+    build_job_matrix_and_project(records, options, archive_mode, by_phase, |_, _| ()).0
+}
+
+/// Hand off the same observation to a caller that needs additional views
+/// such as chart series. Consume each history before loading the next run.
+pub(crate) fn build_job_matrix_and_project<T>(
+    records: &[SubmissionRecord],
+    options: &SchedulerOptions,
+    archive_mode: bool,
+    by_phase: bool,
+    mut project: impl FnMut(&SubmissionRecord, MeasuredRun) -> T,
+) -> (JobMatrixReport, Vec<T>) {
     let mut notes = Vec::new();
 
     // Project each record into the same per-side view the pairwise diff uses,
@@ -549,24 +543,21 @@ pub fn build_job_matrix_report_with_options(
     };
     let mut sides = Vec::with_capacity(records.len());
     let mut configs = Vec::with_capacity(records.len());
+    let mut summaries = Vec::with_capacity(records.len());
+    let mut phase_reports = Vec::with_capacity(records.len());
+    let mut coverage = Vec::with_capacity(records.len());
+    let mut host_facts = Vec::with_capacity(records.len());
+    let mut projections = Vec::with_capacity(records.len());
     for record in records {
-        let status_result = if archive_mode {
-            build_status_snapshot_from_record(
-                record.clone(),
-                options,
-                false,
-                probes.get(&record.job_id).cloned(),
-                true,
-                true,
-            )
-        } else {
-            build_status_snapshot_with_status(
-                &record.compose_file,
-                Some(&record.job_id),
-                options,
-                probes.get(&record.job_id).cloned(),
-            )
-        };
+        let boundary = archive_mode.then_some(record.submit_dir.as_path());
+        let run = MeasuredRun::load(record, archive_mode, boundary, by_phase, None);
+        let status_result = build_status_snapshot_from_observation(
+            record.clone(),
+            options,
+            probes.get(&record.job_id).cloned(),
+            &run.observation,
+            &run.samples,
+        );
         let status = match status_result {
             Ok(snapshot) => Some(snapshot),
             Err(err) => {
@@ -579,44 +570,23 @@ pub fn build_job_matrix_report_with_options(
         };
         sides.push(diff_side(record, status.as_ref()));
         configs.push(parse_config_snapshot(record, &mut notes));
+        summaries.push(run.summary.clone());
+        phase_reports.push(run.phases.clone());
+        host_facts.push(run.host_facts.clone());
+        coverage.push(measured_coverage(&run));
+        projections.push(project(record, run));
     }
 
     let mut rows = Vec::new();
     matrix_outcome_rows(&sides, &mut rows);
     matrix_provenance_rows(records, &mut rows);
-    matrix_host_rows(records, archive_mode, &mut rows, &mut notes);
+    matrix_host_rows(&host_facts, &mut rows, &mut notes);
     matrix_resource_rows(&configs, &mut rows);
     matrix_config_rows(&configs, &mut rows);
-    let summaries: Vec<Option<RunTelemetrySummary>> = records
-        .iter()
-        .map(|rec| {
-            let boundary = archive_boundary_for_record(rec, archive_mode);
-            summarize_run_telemetry_bounded(rec, boundary.as_deref())
-        })
-        .collect();
-    let evidence = matrix_evidence_rows(records, &summaries, archive_mode, &mut rows, &mut notes);
+    let evidence = matrix_evidence_rows(records, &summaries, coverage, &mut rows, &mut notes);
     matrix_metrics_rows(&summaries, &mut rows);
-
     let mut phase_summaries = Vec::new();
     if by_phase {
-        let phase_reports: Vec<Option<PhaseTelemetryReport>> = records
-            .iter()
-            .enumerate()
-            .map(|(idx, rec)| {
-                let boundary = archive_boundary_for_record(rec, archive_mode);
-                let runtime_state = load_runtime_state_bounded(rec, boundary.as_deref());
-                let host_facts = load_host_facts_bounded(rec, boundary.as_deref());
-                build_phase_telemetry_report_bounded(
-                    rec,
-                    runtime_state.as_ref(),
-                    host_facts.as_ref(),
-                    (None, None),
-                    summaries[idx].as_ref(),
-                    boundary.as_deref(),
-                    archive_mode,
-                )
-            })
-            .collect();
         matrix_phase_rows(&phase_reports, &mut rows);
         for (rec, report) in records.iter().zip(phase_reports) {
             if let Some(phases) = report {
@@ -635,13 +605,16 @@ pub fn build_job_matrix_report_with_options(
         notes.push("jobs were built from different commits".to_string());
     }
 
-    JobMatrixReport {
-        runs: sides.iter().map(matrix_run_from_side).collect(),
-        rows,
-        phase_summaries,
-        notes,
-        evidence,
-    }
+    (
+        JobMatrixReport {
+            runs: sides.iter().map(matrix_run_from_side).collect(),
+            rows,
+            phase_summaries,
+            notes,
+            evidence,
+        },
+        projections,
+    )
 }
 
 fn clean_zero(v: f64) -> f64 {
@@ -689,7 +662,7 @@ fn matrix_phase_rows(phase_reports: &[Option<PhaseTelemetryReport>], rows: &mut 
                 .map(|r| {
                     find_phase(r, name)
                         .and_then(|p| p.coverage_ratio)
-                        .map(|v| format!("{:.2}", clean_zero(v)))
+                        .map(format_coverage_ratio)
                 })
                 .collect(),
         );
@@ -773,10 +746,13 @@ fn push_matrix_row_if_different(
     rows: &mut Vec<JobMatrixRow>,
     section: &str,
     path: String,
-    values: Vec<Option<String>>,
+    mut values: Vec<Option<String>>,
 ) {
     if collapse_identical(&values) {
         return;
+    }
+    if section == "provenance" {
+        mask_private_cells(&mut values, |label| public_provenance_value(&path, label));
     }
     rows.push(JobMatrixRow {
         section: section.to_string(),
@@ -960,17 +936,16 @@ fn host_changes(
 }
 
 fn matrix_host_rows(
-    records: &[SubmissionRecord],
-    archive_mode: bool,
+    facts: &[Option<HostFacts>],
     rows: &mut Vec<JobMatrixRow>,
     notes: &mut Vec<String>,
 ) {
-    let host_maps: Vec<Option<BTreeMap<&'static str, Option<String>>>> = records
+    let host_maps: Vec<Option<BTreeMap<&'static str, Option<String>>>> = facts
         .iter()
-        .map(|rec| {
-            let boundary = archive_boundary_for_record(rec, archive_mode);
-            load_host_facts_bounded(rec, boundary.as_deref())
-                .map(|facts| normalized_host_fields(&facts).into_iter().collect())
+        .map(|facts| {
+            facts
+                .as_ref()
+                .map(|facts| normalized_host_fields(facts).into_iter().collect())
         })
         .collect();
     if host_maps.iter().all(Option::is_none) {
@@ -1032,28 +1007,15 @@ fn matrix_host_rows(
 
 /// Collector coverage of one run, the node count it is judged against, and
 /// the sampling interval of the sampler (`None` without sampler metadata).
-fn load_collector_coverages_for_record(
-    record: &SubmissionRecord,
-    archive_boundary: Option<&Path>,
-) -> (Vec<CollectorCoverageSummary>, u32, Option<u64>) {
-    let expected_nodes = expected_nodes_for_record_with_mode(
-        &record.compose_file,
-        record,
-        archive_boundary.is_some(),
-    );
-    let metrics_dir = metrics_dir_for_record_bounded(record, archive_boundary);
-    let meta_path = metrics_dir.join("meta.json");
-    let Some(mut meta) = is_regular_file_within_boundary(&meta_path, archive_boundary)
-        .then(|| read_json_optional::<SamplerMetaFile>(&meta_path))
-        .flatten()
-    else {
-        return (Vec::new(), expected_nodes, None);
+type MatrixCoverage = (Vec<CollectorCoverageSummary>, u32, Option<u64>);
+
+fn measured_coverage(run: &MeasuredRun) -> MatrixCoverage {
+    let Some(meta) = &run.samples.meta else {
+        return (Vec::new(), run.expected_nodes, None);
     };
-    let coverage_events = load_coverage_events_bounded(record, archive_boundary);
-    reconcile_coverage_with_events(&mut meta.collectors, &coverage_events);
     (
-        collector_coverage_summaries(&meta.collectors, expected_nodes),
-        expected_nodes,
+        collector_coverage_summaries(&meta.collectors, run.expected_nodes),
+        run.expected_nodes,
         (meta.interval_seconds > 0).then_some(meta.interval_seconds),
     )
 }
@@ -1063,17 +1025,10 @@ fn load_collector_coverages_for_record(
 fn matrix_evidence_rows(
     records: &[SubmissionRecord],
     summaries: &[Option<RunTelemetrySummary>],
-    archive_mode: bool,
+    loaded: Vec<MatrixCoverage>,
     rows: &mut Vec<JobMatrixRow>,
     notes: &mut Vec<String>,
 ) -> Vec<JobMatrixRunEvidence> {
-    let loaded: Vec<(Vec<CollectorCoverageSummary>, u32, Option<u64>)> = records
-        .iter()
-        .map(|rec| {
-            let boundary = archive_boundary_for_record(rec, archive_mode);
-            load_collector_coverages_for_record(rec, boundary.as_deref())
-        })
-        .collect();
     let evidence: Vec<JobMatrixRunEvidence> = loaded
         .iter()
         .zip(summaries)
@@ -1121,7 +1076,7 @@ fn matrix_evidence_rows(
         .map(|s| {
             s.as_ref()
                 .and_then(|m| m.coverage_ratio)
-                .map(|r| format!("{:.2}", clean_zero(r)))
+                .map(format_coverage_ratio)
         })
         .collect();
     push_matrix_row_if_any_present(rows, "evidence", "coverage_ratio", coverage_ratios.clone());
@@ -1586,11 +1541,11 @@ fn matrix_provenance_rows(records: &[SubmissionRecord], rows: &mut Vec<JobMatrix
         .flatten()
         .flat_map(|prov| prov.staged_inputs.keys().cloned())
         .collect::<BTreeSet<_>>();
-    for uri in staged_keys {
+    for (index, uri) in staged_keys.into_iter().enumerate() {
         push_matrix_row_if_different(
             rows,
             "provenance",
-            format!("provenance.staged_inputs.{uri}"),
+            format!("provenance.staged_inputs.input-{}", index + 1),
             provenances
                 .iter()
                 .map(|prov| prov.and_then(|prov| prov.staged_inputs.get(&uri).cloned()))
@@ -1622,12 +1577,7 @@ fn matrix_provenance_rows(records: &[SubmissionRecord], rows: &mut Vec<JobMatrix
 /// could not be parsed contribute `None` cells.
 fn matrix_resource_rows(configs: &[Option<Value>], rows: &mut Vec<JobMatrixRow>) {
     for path in RESOURCE_FIELDS {
-        push_matrix_row_if_different(
-            rows,
-            "resources",
-            path.join("."),
-            project_path_across(configs, path),
-        );
+        push_config_row("resources", configs, path, rows);
     }
     let service_names = configs
         .iter()
@@ -1638,12 +1588,7 @@ fn matrix_resource_rows(configs: &[Option<Value>], rows: &mut Vec<JobMatrixRow>)
         for field_path in SERVICE_RESOURCE_FIELDS {
             let mut full_path = vec!["services", service_name.as_str()];
             full_path.extend(field_path.iter().copied());
-            push_matrix_row_if_different(
-                rows,
-                "resources",
-                full_path.join("."),
-                project_path_across(configs, &full_path),
-            );
+            push_config_row("resources", configs, &full_path, rows);
         }
     }
 }
@@ -1677,12 +1622,7 @@ fn matrix_config_rows(configs: &[Option<Value>], rows: &mut Vec<JobMatrixRow>) {
             continue;
         }
         let segment_refs: Vec<&str> = segments.iter().map(String::as_str).collect();
-        push_matrix_row_if_different(
-            rows,
-            "config",
-            path,
-            project_path_across(configs, &segment_refs),
-        );
+        push_config_row("config", configs, &segment_refs, rows);
     }
 }
 
@@ -1724,10 +1664,15 @@ fn collect_diff_json_paths(
     }
 }
 
-/// Projects a JSON path across each record's optional config, producing one cell
-/// per record (`None` when the config is missing or the path is absent).
-fn project_path_across(configs: &[Option<Value>], path: &[&str]) -> Vec<Option<String>> {
-    configs
+/// Compare private values before projecting them. Equal values share a
+/// per-field label so grouping in a comparison report remains meaningful.
+fn push_config_row(
+    section: &str,
+    configs: &[Option<Value>],
+    path: &[&str],
+    rows: &mut Vec<JobMatrixRow>,
+) {
+    let mut values: Vec<_> = configs
         .iter()
         .map(|config| {
             config
@@ -1735,7 +1680,26 @@ fn project_path_across(configs: &[Option<Value>], path: &[&str]) -> Vec<Option<S
                 .and_then(|config| get_path(config, path))
                 .map(value_label)
         })
-        .collect()
+        .collect();
+    mask_private_cells(&mut values, |label| public_config_value(path, label));
+    push_matrix_row_if_different(rows, section, path.join("."), values);
+}
+
+fn mask_private_cells(values: &mut [Option<String>], visible: impl Fn(&str) -> bool) {
+    let mut labels = BTreeMap::new();
+    for cell in values.iter_mut().flatten() {
+        if !visible(cell) {
+            let next = labels.len() + 1;
+            let index = labels.entry(std::mem::take(cell)).or_insert(next);
+            *cell = format!("<redacted {index}>");
+        }
+    }
+}
+
+fn public_provenance_value(path: &str, value: &str) -> bool {
+    path != "provenance.git.branch"
+        && (!path.starts_with("provenance.image_refs.")
+            || super::model::public_image_reference(value))
 }
 
 /// Builds value-level differences between the two records' pinned provenance:
@@ -1837,10 +1801,10 @@ fn provenance_changes(left: &SubmissionRecord, right: &SubmissionRecord) -> Vec<
     if let Some(prov) = right_prov {
         staged_keys.extend(prov.staged_inputs.keys().map(String::as_str));
     }
-    for uri in staged_keys {
+    for (index, uri) in staged_keys.into_iter().enumerate() {
         push_change_if_different(
             &mut changes,
-            &format!("provenance.staged_inputs.{uri}"),
+            &format!("provenance.staged_inputs.input-{}", index + 1),
             left_prov.and_then(|prov| prov.staged_inputs.get(uri).cloned()),
             right_prov.and_then(|prov| prov.staged_inputs.get(uri).cloned()),
         );
@@ -1861,7 +1825,9 @@ fn provenance_changes(left: &SubmissionRecord, right: &SubmissionRecord) -> Vec<
 }
 
 fn diff_side(record: &SubmissionRecord, status: Option<&StatusSnapshot>) -> JobDiffSide {
-    let first_failure = status.and_then(|status| first_failure_from_services(&status.services));
+    let first_failure = status
+        .and_then(|status| status.attention.first_failure.as_ref())
+        .and_then(FirstFailure::from_attention);
     let services = status
         .map(|status| {
             status
@@ -1885,27 +1851,18 @@ fn diff_side(record: &SubmissionRecord, status: Option<&StatusSnapshot>) -> JobD
         scheduler_failed: status.map(|status| status.scheduler.failed),
         first_failure,
         services,
-        provenance: record.provenance.clone(),
+        provenance: record.provenance.as_ref().map(|p| JobProvenance {
+            tool_version: p.tool_version.clone(),
+            git: p.git.clone().map(|mut git| {
+                git.branch = None;
+                git
+            }),
+            image_refs: BTreeMap::new(),
+            image_digests: p.image_digests.clone(),
+            staged_inputs: BTreeMap::new(),
+            source_content_hash: p.source_content_hash.clone(),
+        }),
     }
-}
-
-/// The first service that failed on its own. A service the supervisor stopped
-/// on purpose carries a `stop_reason` and a signal exit code without having
-/// failed, so it is skipped.
-fn first_failure_from_services(services: &[PsServiceRow]) -> Option<FirstFailure> {
-    services.iter().find_map(|service| {
-        if service.stop_reason.is_some() {
-            return None;
-        }
-        Some(FirstFailure {
-            service: service.service_name.clone(),
-            exit_code: service.last_exit_code?,
-            at_unix: None,
-            node: None,
-            rank: None,
-        })
-        .filter(|failure| failure.exit_code != 0)
-    })
 }
 
 fn outcome_changes(left: &JobDiffSide, right: &JobDiffSide) -> Vec<JobDiffChange> {
@@ -2005,9 +1962,9 @@ fn parse_config_snapshot(record: &SubmissionRecord, notes: &mut Vec<String>) -> 
     };
     match serde_norway::from_str::<Value>(raw) {
         Ok(value) => Some(value),
-        Err(err) => {
+        Err(_) => {
             notes.push(format!(
-                "config snapshot for job {} could not be parsed: {err}",
+                "config snapshot for job {} could not be parsed",
                 record.job_id
             ));
             None
@@ -2020,7 +1977,7 @@ fn resource_changes(left: &Value, right: &Value) -> Vec<JobDiffChange> {
     for path in RESOURCE_FIELDS {
         push_value_change_if_different(
             &mut changes,
-            &path.join("."),
+            path,
             get_path(left, path),
             get_path(right, path),
         );
@@ -2036,7 +1993,7 @@ fn resource_changes(left: &Value, right: &Value) -> Vec<JobDiffChange> {
             full_path.extend(field_path.iter().copied());
             push_value_change_if_different(
                 &mut changes,
-                &full_path.join("."),
+                &full_path,
                 get_path(left, &full_path),
                 get_path(right, &full_path),
             );
@@ -2053,47 +2010,72 @@ fn service_names(value: &Value) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-fn diff_json_values(path: &str, left: &Value, right: &Value, changes: &mut Vec<JobDiffChange>) {
-    if left == right {
-        return;
+/// Use the same path traversal as the matrix, including dotted service names.
+/// A whole added or removed service can contain a private environment.
+fn config_changes(left: &Value, right: &Value) -> Vec<JobDiffChange> {
+    let mut paths = BTreeMap::new();
+    collect_diff_json_paths(left, right, &mut Vec::new(), &mut paths);
+    let mut changes = Vec::new();
+    for segments in paths.values() {
+        let path: Vec<_> = segments.iter().map(String::as_str).collect();
+        push_value_change_if_different(
+            &mut changes,
+            &path,
+            get_path(left, &path),
+            get_path(right, &path),
+        );
     }
-    match (left, right) {
-        (Value::Object(left_map), Value::Object(right_map)) => {
-            let keys = left_map
-                .keys()
-                .chain(right_map.keys())
-                .cloned()
-                .collect::<BTreeSet<_>>();
-            for key in keys {
-                let child_path = if path.is_empty() {
-                    key.clone()
-                } else {
-                    format!("{path}.{key}")
-                };
-                match (left_map.get(&key), right_map.get(&key)) {
-                    (Some(left_child), Some(right_child)) => {
-                        diff_json_values(&child_path, left_child, right_child, changes);
-                    }
-                    (Some(left_child), None) => changes.push(JobDiffChange {
-                        path: child_path,
-                        left: Some(value_label(left_child)),
-                        right: None,
-                    }),
-                    (None, Some(right_child)) => changes.push(JobDiffChange {
-                        path: child_path,
-                        left: None,
-                        right: Some(value_label(right_child)),
-                    }),
-                    (None, None) => {}
-                }
+    changes
+}
+
+/// Expose resource settings and numeric experiment controls. A legacy record
+/// may hold a credential in an unremarkable field such as environment.LABEL.
+fn public_config_value(path: &[&str], value: &str) -> bool {
+    match path {
+        ["services", _, "environment", key] => super::model::public_numeric_setting(key, value),
+        ["services", _, "image"] => super::model::public_image_reference(value),
+        ["services", _, "command"] => false,
+        ["services", _, "x-slurm" | "slurm", "placement", ..] => true,
+        ["services", _, tail @ ..] => SERVICE_RESOURCE_FIELDS.contains(&tail),
+        ["name"] | ["runtime", "gpu"] => true,
+        [
+            "x-slurm" | "slurm",
+            "metrics" | "watchdog" | "signal",
+            _,
+            ..,
+        ] => true,
+        ["slurm", key] => RESOURCE_FIELDS.contains(&["x-slurm", key].as_slice()),
+        _ => RESOURCE_FIELDS.contains(&path),
+    }
+}
+
+/// Prepare an effective configuration for the private SSH comparison protocol.
+/// Both peers project the same values. Keep the cache path for cross-host
+/// normalization and compare private leaves by digest so a legacy command or
+/// environment value never crosses the wire in plaintext. Keep this payload
+/// inside the comparison process, as digests disclose equality.
+pub fn remote_comparison_yaml(snapshot: &str) -> Result<String> {
+    fn project<'a>(value: &'a mut Value, path: &mut Vec<&'a str>) -> Result<()> {
+        if let Value::Object(map) = value {
+            for (key, child) in map {
+                path.push(key);
+                project(child, path)?;
+                path.pop();
             }
+        } else if path.as_slice() != ["x-slurm", "cache_dir"]
+            && value.as_str() != Some(crate::redaction::REDACTED_PLACEHOLDER)
+            && !public_config_value(path, &value_label(value))
+        {
+            let digest = super::file_digest::sha256_bytes(&serde_json::to_vec(value)?);
+            *value = Value::String(format!("#private-{digest}"));
         }
-        _ => changes.push(JobDiffChange {
-            path: path.to_string(),
-            left: Some(value_label(left)),
-            right: Some(value_label(right)),
-        }),
+        Ok(())
     }
+
+    let mut value: Value = serde_norway::from_str(snapshot)
+        .map_err(|_| anyhow::anyhow!("could not parse configuration for remote comparison"))?;
+    project(&mut value, &mut Vec::new())?;
+    Ok(serde_norway::to_string(&value)?)
 }
 
 fn get_path<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
@@ -2106,17 +2088,25 @@ fn get_path<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
 
 fn push_value_change_if_different(
     changes: &mut Vec<JobDiffChange>,
-    path: &str,
+    path: &[&str],
     left: Option<&Value>,
     right: Option<&Value>,
 ) {
     if left == right {
         return;
     }
+    let project = |value: &Value| {
+        let label = value_label(value);
+        if public_config_value(path, &label) {
+            label
+        } else {
+            crate::redaction::REDACTED_PLACEHOLDER.to_owned()
+        }
+    };
     changes.push(JobDiffChange {
-        path: path.to_string(),
-        left: left.map(value_label),
-        right: right.map(value_label),
+        path: path.join("."),
+        left: left.map(project),
+        right: right.map(project),
     });
 }
 
@@ -2129,10 +2119,17 @@ fn push_change_if_different(
     if left == right {
         return;
     }
+    let project = |value: String| {
+        if public_provenance_value(path, &value) {
+            value
+        } else {
+            crate::redaction::REDACTED_PLACEHOLDER.to_owned()
+        }
+    };
     changes.push(JobDiffChange {
         path: path.to_string(),
-        left,
-        right,
+        left: left.map(project),
+        right: right.map(project),
     });
 }
 
@@ -2213,6 +2210,26 @@ mod tests {
     }
 
     #[test]
+    fn remote_comparison_detects_private_changes_without_returning_their_values() {
+        let config = "services:\n  app:\n    command: [echo, private-canary]\n    environment:\n      LABEL: private-canary\n";
+        let left = remote_comparison_yaml(config).unwrap();
+        let right =
+            remote_comparison_yaml(&config.replace("private-canary", "other-canary")).unwrap();
+        assert!(!left.contains("private-canary"));
+        let report =
+            build_spec_diff_report("123", 1, Path::new("compose.yaml"), &left, &right).unwrap();
+        assert_eq!(report.config_changes.len(), 2);
+        let output = serde_json::to_string(&report).unwrap();
+        assert!(!output.contains("canary"));
+        assert!(!output.contains("#private-"));
+        assert!(
+            !build_spec_diff_report("123", 1, Path::new("compose.yaml"), &left, &left)
+                .unwrap()
+                .has_changes()
+        );
+    }
+
+    #[test]
     fn provenance_changes_reports_tool_git_and_image_deltas() {
         let tmp = tempfile::tempdir().expect("tmp");
         let mut left = local_diff_record(tmp.path(), "1", "name: x");
@@ -2263,6 +2280,80 @@ mod tests {
                 .iter()
                 .any(|change| change.path == "provenance.tool_version")
         );
+    }
+
+    #[test]
+    fn comparisons_keep_legacy_private_values_out_of_changes_and_matrix_cells() {
+        let project = tempfile::tempdir().unwrap();
+        let config = |secret: &str| {
+            format!(
+                concat!(
+                    "slurm:\n  mem: 64G\nservices:\n  api.worker:\n",
+                    "    command: [train, {}]\n    entrypoint: {}\n",
+                    "    environment:\n      LABEL: {}\n      TP_SIZE: 2\n",
+                ),
+                secret, secret, secret
+            )
+        };
+        let first = config("private-canary-alpha");
+        let second = config("private-canary-beta");
+        let mut left = local_diff_record(project.path(), "111", &first);
+        let right = local_diff_record(project.path(), "222", &second);
+        left.provenance = Some(JobProvenance {
+            tool_version: "test".into(),
+            git: Some(GitProvenance {
+                sha: "abc".into(),
+                dirty: false,
+                branch: Some("private-canary".into()),
+            }),
+            image_refs: BTreeMap::from([(
+                "app".into(),
+                "docker://private-canary@registry/app".into(),
+            )]),
+            image_digests: BTreeMap::new(),
+            staged_inputs: BTreeMap::from([("hf://private-canary".into(), "digest".into())]),
+            source_content_hash: None,
+        });
+        for record in [&left, &right] {
+            write_local_diff_record(
+                record,
+                r#"{"backend":"local","job_status":"COMPLETED","services":[]}"#,
+            );
+        }
+        let pair = build_job_diff_report(&left, &right, &SchedulerOptions::default());
+        let current =
+            build_spec_diff_report("111", 0, Path::new("compose.yaml"), &first, &second).unwrap();
+        let removed =
+            build_spec_diff_report("111", 0, Path::new("compose.yaml"), &first, "services: {}")
+                .unwrap();
+        let matrix =
+            build_job_matrix_report(&[left.clone(), right, left], &SchedulerOptions::default());
+        for data in [
+            serde_json::to_string(&pair),
+            serde_json::to_string(&current),
+            serde_json::to_string(&removed),
+            serde_json::to_string(&matrix),
+        ] {
+            assert!(!data.unwrap().contains("private-canary"));
+        }
+        assert_eq!(current.config_changes, pair.config_changes);
+        for field in ["command", "entrypoint", "environment.LABEL"] {
+            let path = format!("services.api.worker.{field}");
+            assert!(
+                current
+                    .config_changes
+                    .iter()
+                    .any(|entry| entry.path == path)
+            );
+            let row = row_for(&matrix, &path).unwrap();
+            assert_ne!(row.values[0], row.values[1]);
+            assert_eq!(row.values[0], row.values[2]);
+        }
+        assert!(public_config_value(&["slurm", "mem"], "64G"));
+        assert!(!public_config_value(
+            &["services", "app", "environment", "TP_SIZE"],
+            "private-canary"
+        ));
     }
 
     #[test]
@@ -2386,14 +2477,14 @@ mod tests {
     fn diff_resource_changes_reports_added_and_removed_services() {
         let left = serde_json::json!({
             "services": {
-                "app": {"image": "app.sqsh"},
-                "sidecar": {"image": "sidecar.sqsh"}
+                "app": {"image": "app:1"},
+                "sidecar": {"image": "sidecar:1"}
             }
         });
         let right = serde_json::json!({
             "services": {
-                "app": {"image": "app.sqsh"},
-                "worker": {"image": "worker.sqsh"}
+                "app": {"image": "app:1"},
+                "worker": {"image": "worker:1"}
             }
         });
 
@@ -2401,17 +2492,17 @@ mod tests {
         assert!(changes.iter().any(|change| {
             change.path == "services.worker.image"
                 && change.left.is_none()
-                && change.right.as_deref() == Some("worker.sqsh")
+                && change.right.as_deref() == Some("worker:1")
         }));
         assert!(changes.iter().any(|change| {
             change.path == "services.sidecar.image"
-                && change.left.as_deref() == Some("sidecar.sqsh")
+                && change.left.as_deref() == Some("sidecar:1")
                 && change.right.is_none()
         }));
     }
 
     #[test]
-    fn diff_status_unavailable_still_reports_snapshot_resource_changes() {
+    fn diff_uses_resolved_records_when_metadata_and_scheduler_are_unavailable() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let mut left = local_diff_record(
             tmpdir.path(),
@@ -2440,18 +2531,12 @@ mod tests {
             },
         );
 
-        assert!(
-            report
-                .notes
-                .iter()
-                .any(|note| note.contains("status unavailable for job 111"))
-        );
-        assert!(
-            report
-                .notes
-                .iter()
-                .any(|note| note.contains("status unavailable for job 222"))
-        );
+        // The caller already supplied both records. No second metadata lookup
+        // should discard the per-service state when jobs/*.json is absent.
+        assert!(report.left.scheduler_state.is_some());
+        assert!(report.right.scheduler_state.is_some());
+        assert_eq!(report.left.services[0].service_name, "app");
+        assert_eq!(report.right.services[0].service_name, "app");
         assert!(
             report
                 .resource_changes
@@ -2489,7 +2574,7 @@ mod tests {
             .enumerate()
             .map(|(index, job_id)| {
                 let time = format!("00:1{index}:00");
-                let image = format!("app-{index}.sqsh");
+                let image = format!("app:{index}");
                 let record = local_diff_record(
                     tmpdir.path(),
                     job_id,
@@ -2531,9 +2616,9 @@ mod tests {
         assert_eq!(
             image_row.values,
             vec![
-                Some("app-0.sqsh".to_string()),
-                Some("app-1.sqsh".to_string()),
-                Some("app-2.sqsh".to_string()),
+                Some("app:0".to_string()),
+                Some("app:1".to_string()),
+                Some("app:2".to_string()),
             ]
         );
 
@@ -3075,5 +3160,99 @@ mod tests {
             "expected missing host facts note in pairwise diff: {:?}",
             pair.notes
         );
+    }
+
+    #[test]
+    fn remote_comparison_and_spec_diff_keep_service_placement_leaves_public() {
+        let left_yaml = concat!(
+            "x-slurm:\n",
+            "  nodes: 4\n",
+            "services:\n",
+            "  worker:\n",
+            "    image: docker://nvcr.io/nvidia/pytorch:24.08-py3\n",
+            "    x-slurm:\n",
+            "      placement:\n",
+            "        node_range: \"0-1\"\n",
+            "        node_count: 2\n",
+            "        allow_overlap: false\n",
+            "  legacy:\n",
+            "    image: ubuntu:24.04\n",
+            "    slurm:\n",
+            "      placement:\n",
+            "        share_with: worker\n",
+        );
+        let right_yaml = concat!(
+            "x-slurm:\n",
+            "  nodes: 4\n",
+            "services:\n",
+            "  worker:\n",
+            "    image: docker://nvcr.io/nvidia/pytorch:24.08-py3\n",
+            "    x-slurm:\n",
+            "      placement:\n",
+            "        node_range: \"0-2\"\n",
+            "        node_count: 3\n",
+            "        allow_overlap: true\n",
+            "  legacy:\n",
+            "    image: ubuntu:24.04\n",
+            "    slurm:\n",
+            "      placement:\n",
+            "        share_with: trainer\n",
+        );
+
+        let left_projected = remote_comparison_yaml(left_yaml).expect("left remote yaml");
+        let right_projected = remote_comparison_yaml(right_yaml).expect("right remote yaml");
+        assert!(
+            !left_projected.contains("#private-"),
+            "placement leaves must stay public: {left_projected}"
+        );
+        assert!(
+            !right_projected.contains("#private-"),
+            "placement leaves must stay public: {right_projected}"
+        );
+
+        let report = build_spec_diff_report(
+            "501",
+            1_700_000_000,
+            Path::new("compose.yaml"),
+            &left_projected,
+            &right_projected,
+        )
+        .expect("spec diff report");
+        let serialized = serde_json::to_string(&report).expect("serialize report");
+        assert!(
+            !serialized.contains("#private-"),
+            "report must not contain hashed placement values: {serialized}"
+        );
+        assert!(report.config_changes.iter().any(|change| {
+            change.path == "services.worker.x-slurm.placement.node_count"
+                && change.left.as_deref() == Some("2")
+                && change.right.as_deref() == Some("3")
+        }));
+        assert!(report.config_changes.iter().any(|change| {
+            change.path == "services.worker.x-slurm.placement.node_range"
+                && change.left.as_deref() == Some("0-1")
+                && change.right.as_deref() == Some("0-2")
+        }));
+        assert!(report.config_changes.iter().any(|change| {
+            change.path == "services.worker.x-slurm.placement.allow_overlap"
+                && change.left.as_deref() == Some("false")
+                && change.right.as_deref() == Some("true")
+        }));
+        assert!(report.config_changes.iter().any(|change| {
+            change.path == "services.legacy.slurm.placement.share_with"
+                && change.left.as_deref() == Some("worker")
+                && change.right.as_deref() == Some("trainer")
+        }));
+        assert!(report.resource_changes.iter().any(|change| {
+            change.path == "services.worker.x-slurm.placement"
+                && change
+                    .left
+                    .as_deref()
+                    .is_some_and(|v| v.contains("\"node_count\":2"))
+                && change
+                    .right
+                    .as_deref()
+                    .is_some_and(|v| v.contains("\"node_count\":3"))
+        }));
     }
 }

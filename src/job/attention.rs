@@ -194,10 +194,7 @@ pub(crate) struct AttentionServiceInput<'a> {
     pub(crate) readiness_configured: bool,
     pub(crate) last_exit_code: Option<i32>,
     pub(crate) assertion_failed: bool,
-    pub(crate) first_failure_at: Option<u64>,
     pub(crate) first_failure_exit_code: Option<i32>,
-    pub(crate) first_failure_node: Option<&'a str>,
-    pub(crate) first_failure_rank: Option<&'a str>,
     pub(crate) backoff_until_unix: Option<u64>,
 }
 
@@ -236,6 +233,7 @@ pub(crate) struct AttentionInput<'a> {
     pub(crate) observed_at_unix: u64,
     pub(crate) cursor: Option<EventCursor>,
     pub(crate) services: Vec<AttentionServiceInput<'a>>,
+    pub(crate) first_failure: Option<AttentionFirstFailure>,
     pub(crate) coverage: Vec<AttentionCoverageInput<'a>>,
     pub(crate) watchdog: Option<AttentionWatchdogInput<'a>>,
     pub(crate) phase_overruns: Vec<(String, String, u64, Option<u64>)>,
@@ -277,27 +275,6 @@ pub(crate) fn derive_attention_and_freshness(
     input: &AttentionInput<'_>,
 ) -> (AttentionSummary, FreshnessSummary) {
     let mut reasons: Vec<AttentionReason> = Vec::new();
-
-    // 1. Chronological first failure across services with recorded
-    //    service-level failure evidence (so prelaunch cancellation or
-    //    scheduler-only projection never fabricates an alphabetically first
-    //    failing service).
-    let first_failure = input
-        .services
-        .iter()
-        .filter(|svc| {
-            svc.first_failure_exit_code.is_some()
-                || svc.first_failure_at.is_some()
-                || (svc.status == "failed" && svc.last_exit_code.is_some_and(|code| code != 0))
-        })
-        .min_by_key(|svc| (svc.first_failure_at.unwrap_or(u64::MAX), svc.name))
-        .map(|svc| AttentionFirstFailure {
-            service: svc.name.to_string(),
-            at_unix: svc.first_failure_at,
-            exit_code: svc.first_failure_exit_code.or(svc.last_exit_code),
-            node: svc.first_failure_node.map(str::to_string),
-            rank: svc.first_failure_rank.map(str::to_string),
-        });
 
     let mut has_failed_service = false;
     let mut has_assertion_failure = false;
@@ -639,7 +616,7 @@ pub(crate) fn derive_attention_and_freshness(
         level,
         headline,
         reasons,
-        first_failure,
+        first_failure: input.first_failure.clone(),
     };
     let freshness = FreshnessSummary {
         state: freshness_state,
@@ -667,16 +644,14 @@ mod tests {
             archive_mode: false,
             observed_at_unix: 1_700_000_120,
             cursor: Some(EventCursor { attempt: 0, seq: 5 }),
+            first_failure: None,
             services: vec![AttentionServiceInput {
                 name: "server",
                 status: "ready",
                 readiness_configured: true,
                 last_exit_code: None,
                 assertion_failed: false,
-                first_failure_at: None,
                 first_failure_exit_code: None,
-                first_failure_node: None,
-                first_failure_rank: None,
                 backoff_until_unix: None,
             }],
             coverage: Vec::new(),
@@ -992,11 +967,18 @@ mod tests {
     }
 
     #[test]
-    fn terminal_failure_records_chronological_first_failure() {
+    fn terminal_failure_preserves_diagnosis() {
         let mut input = base_input();
         input.scheduler_state = "FAILED";
         input.scheduler_terminal = true;
         input.scheduler_failed = true;
+        input.first_failure = Some(AttentionFirstFailure {
+            service: "server".into(),
+            exit_code: Some(1),
+            at_unix: Some(1_700_000_150),
+            node: Some("node01".into()),
+            rank: Some("0".into()),
+        });
         input.services = vec![
             AttentionServiceInput {
                 name: "client",
@@ -1004,10 +986,7 @@ mod tests {
                 readiness_configured: false,
                 last_exit_code: Some(137),
                 assertion_failed: false,
-                first_failure_at: Some(1_700_000_200),
                 first_failure_exit_code: Some(137),
-                first_failure_node: Some("node02"),
-                first_failure_rank: None,
                 backoff_until_unix: None,
             },
             AttentionServiceInput {
@@ -1016,10 +995,7 @@ mod tests {
                 readiness_configured: true,
                 last_exit_code: Some(1),
                 assertion_failed: false,
-                first_failure_at: Some(1_700_000_150),
                 first_failure_exit_code: Some(1),
-                first_failure_node: Some("node01"),
-                first_failure_rank: Some("0"),
                 backoff_until_unix: None,
             },
         ];
@@ -1088,10 +1064,7 @@ mod tests {
                 readiness_configured: false,
                 last_exit_code: None,
                 assertion_failed: false,
-                first_failure_at: None,
                 first_failure_exit_code: None,
-                first_failure_node: None,
-                first_failure_rank: None,
                 backoff_until_unix: None,
             },
             AttentionServiceInput {
@@ -1100,10 +1073,7 @@ mod tests {
                 readiness_configured: false,
                 last_exit_code: None,
                 assertion_failed: false,
-                first_failure_at: None,
                 first_failure_exit_code: None,
-                first_failure_node: None,
-                first_failure_rank: None,
                 backoff_until_unix: None,
             },
         ];

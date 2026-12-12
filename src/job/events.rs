@@ -7,7 +7,7 @@
 //! the service's log file.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -148,6 +148,21 @@ pub fn load_job_events_bounded(
     query: &JobEventsQuery,
     archive_boundary: Option<&Path>,
 ) -> Result<JobEventsReport> {
+    load_events(record, query, archive_boundary, None)
+}
+
+/// Poll just the latest section of the event stream. A leading partial
+/// record is discarded before reading the cursor or deriving phase activity.
+pub(super) fn load_polled_events(record: &SubmissionRecord, bytes: u64) -> Result<JobEventsReport> {
+    load_events(record, &JobEventsQuery::default(), None, Some(bytes))
+}
+
+fn load_events(
+    record: &SubmissionRecord,
+    query: &JobEventsQuery,
+    archive_boundary: Option<&Path>,
+    tail_bytes: Option<u64>,
+) -> Result<JobEventsReport> {
     let (events_path, filter_attempt) = if let Some(attempt) = query.attempt {
         if let Some(attempt_path) =
             attempt_events_path_for_record_bounded(record, attempt, archive_boundary)
@@ -199,9 +214,19 @@ pub fn load_job_events_bounded(
         });
     }
 
-    let file = File::open(&events_path)
+    let mut file = File::open(&events_path)
         .with_context(|| format!("failed to open {}", events_path.display()))?;
-    let reader = BufReader::new(file);
+    let start = if let Some(budget) = tail_bytes {
+        let start = file.metadata()?.len().saturating_sub(budget);
+        file.seek(SeekFrom::Start(start))?;
+        start
+    } else {
+        0
+    };
+    let mut reader = BufReader::new(file.take(tail_bytes.unwrap_or(u64::MAX)));
+    if start > 0 {
+        reader.skip_until(b'\n')?;
+    }
 
     let mut latest_seq: u64 = 0;
     let mut latest_attempt: Option<u32> = filter_attempt;
@@ -209,13 +234,12 @@ pub fn load_job_events_bounded(
     let mut skipped_jsonl_lines: usize = 0;
     let mut matched: Vec<JobEvent> = Vec::new();
 
-    for line in reader.lines() {
+    for line in reader.by_ref().split(b'\n') {
         let line = line.with_context(|| format!("failed to read {}", events_path.display()))?;
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        match serde_json::from_str::<JobEvent>(trimmed) {
+        match serde_json::from_slice::<JobEvent>(&line) {
             Ok(event) => {
                 parsed_jsonl_lines += 1;
                 if let Some(target_attempt) = filter_attempt
@@ -262,7 +286,11 @@ pub fn load_job_events_bounded(
         }
     }
 
-    let mut truncated = false;
+    #[cfg(test)]
+    if let Some(budget) = tail_bytes {
+        super::polling::track_read(&events_path, budget - reader.get_ref().limit(), true);
+    }
+    let mut truncated = start > 0;
     if let Some(limit) = query.limit
         && matched.len() > limit
     {

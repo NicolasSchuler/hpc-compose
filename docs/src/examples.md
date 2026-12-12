@@ -16,7 +16,7 @@ These four examples are the intended conversion funnel.
 
 - Demonstrates: one service, no dependencies, no image prepare step
 - Expected prerequisites: selected runtime backend plus ordinary Slurm resources
-- Success signal: the service log (`hello.log`) prints `Hello from Slurm!`
+- Success signal: `hpc-compose logs --service app` prints `[app] Hello from Slurm!` from the `app` service log, `.hpc-compose/<job-id>/logs/app.log`
 
 ### `app-redis-worker.yaml`
 

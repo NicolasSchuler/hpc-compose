@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::NotebookCommands;
 use hpc_compose::domain::is_ascii_identifier;
-use hpc_compose::job::{SubmissionKind, SubmissionRecord};
+use hpc_compose::job::repository::{SubmissionKind, SubmissionRecord};
 use serde_norway::{Mapping, Value};
 
 const NOTEBOOK_CONTAINER_DIR: &str = "/hpc-compose/notebook-promote";

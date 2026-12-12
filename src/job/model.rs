@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -76,7 +76,162 @@ pub struct SubmissionRecord {
     pub cluster_profile: Option<String>,
 }
 
+/// Numeric tuning parameters that can be compared across archived runs.
+/// Legacy snapshots do not mark which values originated from secrets.
+pub(super) fn public_numeric_setting(name: &str, value: &str) -> bool {
+    match name {
+        "TP_SIZE" | "BATCH_SIZE" | "OMP_NUM_THREADS" => value.parse::<u32>().is_ok_and(|n| n > 0),
+        "LEARNING_RATE" => value
+            .parse::<f64>()
+            .is_ok_and(|n| n.is_finite() && n >= 0.0),
+        _ => false,
+    }
+}
+
+/// Ordinary names and pinned images are useful comparison evidence. Keep
+/// remote credentials, query strings and local machine paths private.
+pub(super) fn public_image_reference(value: &str) -> bool {
+    let name = if let Some((name, digest)) = value.split_once("@sha256:") {
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        name
+    } else {
+        value
+    };
+    if name.is_empty()
+        || name.contains('@')
+        || value.contains(char::is_whitespace)
+        || value.contains(['?', '#', '{', '[', '\\'])
+        || ["/", "./", "../", "~/"]
+            .iter()
+            .any(|prefix| value.starts_with(prefix))
+    {
+        return false;
+    }
+    let without_scheme = if let Some((scheme, rest)) = name.split_once("://") {
+        if !matches!(scheme, "docker" | "dockerd" | "podman") || rest.is_empty() {
+            return false;
+        }
+        rest
+    } else {
+        name
+    };
+    if without_scheme.contains("://")
+        || without_scheme.starts_with('/')
+        || without_scheme.split('/').any(|seg| seg == "..")
+    {
+        return false;
+    }
+    let lower = without_scheme.to_ascii_lowercase();
+    ![".sqsh", ".squashfs", ".sif"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+/// Submission metadata for CLI observations and embedded reports. Adding a
+/// field to the private record never expands a public response or schema.
+#[derive(Serialize, schemars::JsonSchema)]
+pub(super) struct PublicSubmission<'a> {
+    schema_version: u32,
+    backend: SubmissionBackend,
+    kind: SubmissionKind,
+    job_id: &'a str,
+    submitted_at: u64,
+    compose_file: &'a Path,
+    #[serde(default, skip_serializing_if = "<[PathBuf]>::is_empty")]
+    overlay_files: &'a [PathBuf],
+    submit_dir: &'a Path,
+    script_path: &'a Path,
+    cache_dir: &'a Path,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runtime_root: Option<&'a Path>,
+    batch_log: &'a Path,
+    #[serde(default, skip_serializing_if = "is_false")]
+    batch_log_managed: bool,
+    service_logs: &'a BTreeMap<String, PathBuf>,
+    service_name: Option<&'a str>,
+    requested_walltime: Option<&'a RequestedWalltime>,
+    slurm_array: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    script_sha256: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archived_script_path: Option<&'a Path>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lineage: Option<&'a JobLineage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cluster_profile: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provenance: Option<PublicProvenance<'a>>,
+}
+
+/// Omit user-supplied image references, staged input URIs and Git branch text.
+#[derive(Serialize, schemars::JsonSchema)]
+struct PublicProvenance<'a> {
+    tool_version: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    git: Option<PublicGit<'a>>,
+    image_digests: &'a BTreeMap<String, super::provenance::ResolvedImageDigest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_content_hash: Option<&'a str>,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+struct PublicGit<'a> {
+    sha: &'a str,
+    dirty: bool,
+}
+
 impl SubmissionRecord {
+    fn observation(&self) -> PublicSubmission<'_> {
+        PublicSubmission {
+            schema_version: self.schema_version,
+            backend: self.backend,
+            kind: self.kind,
+            job_id: &self.job_id,
+            submitted_at: self.submitted_at,
+            compose_file: &self.compose_file,
+            overlay_files: &self.overlay_files,
+            submit_dir: &self.submit_dir,
+            script_path: &self.script_path,
+            cache_dir: &self.cache_dir,
+            runtime_root: self.runtime_root.as_deref(),
+            batch_log: &self.batch_log,
+            batch_log_managed: self.batch_log_managed,
+            service_logs: &self.service_logs,
+            service_name: self.service_name.as_deref(),
+            requested_walltime: self.requested_walltime.as_ref(),
+            slurm_array: self.slurm_array.as_deref(),
+            script_sha256: self.script_sha256.as_deref(),
+            archived_script_path: self.archived_script_path.as_deref(),
+            lineage: self.lineage.as_ref(),
+            cluster_profile: self.cluster_profile.as_deref(),
+            provenance: self.provenance.as_ref().map(|p| PublicProvenance {
+                tool_version: &p.tool_version,
+                git: p.git.as_ref().map(|git| PublicGit {
+                    sha: &git.sha,
+                    dirty: git.dirty,
+                }),
+                image_digests: &p.image_digests,
+                source_content_hash: p.source_content_hash.as_deref(),
+            }),
+        }
+    }
+
+    pub(super) fn serialize_observation<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        self.observation().serialize(serializer)
+    }
+
+    pub(super) fn serialize_optional_observation<S: serde::Serializer>(
+        record: &Option<Self>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        record.as_ref().map(Self::observation).serialize(serializer)
+    }
+
     /// Returns the full ordered Compose file stack (`compose_file` followed by
     /// any persisted `overlay_files`).
     #[must_use]
@@ -207,6 +362,136 @@ fn is_false(value: &bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_parameters_require_known_names_and_valid_values() {
+        for key in ["TP_SIZE", "BATCH_SIZE", "OMP_NUM_THREADS"] {
+            assert!(public_numeric_setting(key, "8"));
+            for value in ["0", "-1", "3.5", "NaN", "8; private-canary"] {
+                assert!(!public_numeric_setting(key, value));
+            }
+        }
+        assert!(public_numeric_setting("LEARNING_RATE", "1e-4"));
+        assert!(!public_numeric_setting("LEARNING_RATE", "inf"));
+        assert!(!public_numeric_setting("LEARNING_RATE", "NaN"));
+        assert!(!public_numeric_setting("LABEL", "123456"));
+        assert!(!public_numeric_setting("TP_SIZE_SECRET", "8"));
+        assert!(public_image_reference("alpine:3.20"));
+        assert!(public_image_reference("ubuntu:24.04"));
+        assert!(public_image_reference(
+            "docker://nvcr.io/nvidia/pytorch:24.08-py3"
+        ));
+        assert!(public_image_reference("dockerd://localhost:5000/app:1"));
+        assert!(public_image_reference("podman://ghcr.io/org/app:v2"));
+        assert!(public_image_reference(&format!(
+            "app@sha256:{}",
+            "a".repeat(64)
+        )));
+        assert!(public_image_reference(&format!(
+            "docker://nvcr.io/nvidia/pytorch@sha256:{}",
+            "b".repeat(64)
+        )));
+        for private in [
+            "app@sha256:private-canary",
+            "docker://private-canary@registry/app",
+            "https://host/image?token=private-canary",
+            "https://host/image",
+            "http://host/image",
+            "ssh://host/image",
+            "file:///home/user/app.sqsh",
+            "file:///home/user/app",
+            "docker:///etc/passwd",
+            "docker://",
+            " /home/app.sqsh",
+            "/home/app.sqsh",
+            "images/private.sqsh",
+            "images/PRIVATE.SQSH",
+            "bundle.squashfs",
+            "bundle.SquashFS",
+            "model.sif",
+            "model.SIF",
+            "a/../b.sqsh",
+            "a/../b",
+            "docker://registry.example/a/../b:1",
+            "images\\private:1",
+        ] {
+            assert!(
+                !public_image_reference(private),
+                "expected '{private}' to be rejected as private"
+            );
+        }
+    }
+
+    #[test]
+    fn public_submission_schema_treats_skipped_fields_as_optional() {
+        let schema = serde_json::to_value(schemars::schema_for!(PublicSubmission<'static>))
+            .expect("generate PublicSubmission schema");
+        let required: Vec<&str> = schema["required"]
+            .as_array()
+            .expect("required array")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        assert!(
+            !required.contains(&"overlay_files"),
+            "overlay_files is skipped when empty and must not be required: {required:?}"
+        );
+        assert!(
+            !required.contains(&"batch_log_managed"),
+            "batch_log_managed is skipped when false and must not be required: {required:?}"
+        );
+        assert!(required.contains(&"schema_version"));
+        assert!(required.contains(&"job_id"));
+
+        let raw = serde_json::json!({
+            "schema_version": 3,
+            "job_id": "42",
+            "submitted_at": 100,
+            "compose_file": "compose.yaml",
+            "submit_dir": "/tmp",
+            "script_path": "job.sbatch",
+            "cache_dir": "/tmp/cache",
+            "batch_log": "slurm-42.out",
+            "service_logs": {}
+        });
+        let record: SubmissionRecord = serde_json::from_value(raw).unwrap();
+        let serialized = serde_json::to_value(record.observation()).unwrap();
+        assert!(serialized.get("overlay_files").is_none());
+        assert!(serialized.get("batch_log_managed").is_none());
+        for field in &required {
+            assert!(
+                serialized.get(field).is_some(),
+                "serialized PublicSubmission is missing required schema field '{field}'"
+            );
+        }
+    }
+
+    #[test]
+    fn public_projection_retains_digests_without_changing_the_private_record() {
+        let raw = serde_json::json!({
+            "schema_version": 1, "job_id":"123", "submitted_at": 42,
+            "compose_file": "train.yaml", "submit_dir": "/tmp", "script_path": "batch.sh",
+            "cache_dir": "/tmp/cache", "batch_log": "batch.log", "service_logs": {},
+            "command_override": ["private-canary"], "config_snapshot_yaml": "private-canary",
+            "provenance": {
+                "tool_version": "test", "git": {"sha":"abc", "dirty":true, "branch":"private-canary"},
+                "image_refs": {"app":"private-canary"}, "staged_inputs": {"private-canary":"data"},
+                "image_digests": {"app": {"artifact_sha256": "digest"}}
+            }
+        });
+        let record: SubmissionRecord = serde_json::from_value(raw).unwrap();
+        let public = serde_json::to_value(record.observation()).unwrap();
+        assert!(!public.to_string().contains("private-canary"));
+        assert_eq!(public["provenance"]["git"]["sha"], "abc");
+        assert_eq!(
+            public["provenance"]["image_digests"]["app"]["artifact_sha256"],
+            "digest"
+        );
+        assert_eq!(
+            serde_json::to_value(record).unwrap()["command_override"][0],
+            "private-canary"
+        );
+    }
 
     #[test]
     fn submission_record_defaults_backend_and_kind_for_legacy_metadata() {

@@ -5,20 +5,43 @@ use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{CsvOutputFormat, HoldOnExit, OutputFormat, StatsOutputFormat, WatchMode};
 use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
-    ArtifactExportOptions, JobEventsQuery, MetricsProbeOptions, SchedulerOptions, StatsOptions,
-    build_array_status_snapshot, build_job_diff_report_with_archive_mode,
-    build_job_matrix_report_with_options, build_metrics_probe_report, build_ps_snapshot,
-    build_ps_snapshot_from_record, build_spec_diff_report, build_stats_snapshot,
-    build_stats_snapshot_from_record_bounded, build_status_snapshot_from_record,
-    build_status_snapshot_with_array, load_job_events_bounded,
-    load_submission_record_from_archive_root, load_submission_records_from_archive_root,
-    parse_log_since_duration, print_logs, serialize_metrics_probe_report,
-    validate_metrics_probe_options,
+    archives::ArtifactExportOptions,
+    diagnosis::{
+        build_job_diff_report_with_archive_mode, build_job_matrix_report_with_options,
+        build_spec_diff_report, build_status_snapshot_with_verification,
+    },
+    measurements::{
+        MetricsProbeOptions, StatsOptions, build_metrics_probe_report,
+        build_stats_snapshot_from_record, build_stats_snapshot_from_record_bounded,
+        build_untracked_stats_snapshot, serialize_metrics_probe_report,
+        validate_metrics_probe_options,
+    },
+    observations::{
+        JobEventsQuery, SchedulerOptions, build_array_status_snapshot,
+        build_ps_snapshot_from_record, load_job_events_bounded, parse_log_since_duration,
+        print_logs_with_archive_mode,
+    },
+    repository::{
+        SubmissionRecord, load_submission_record, load_submission_record_from_archive_root,
+        load_submission_records_from_archive_root,
+    },
 };
 
 use super::{resolve_tracked_record, watch_with_fallback};
 use crate::commands::load;
 use crate::{output, watch_ui};
+
+/// Live status, ps and stats default to the primary file's latest main
+/// submission. An explicit ID may select a one-off run or notebook too.
+fn observation_record(
+    context: &ResolvedContext,
+    job_id: Option<&str>,
+) -> Result<Option<SubmissionRecord>> {
+    match job_id {
+        Some(_) => resolve_tracked_record(context, job_id),
+        None => load_submission_record(&context.compose_file.value, None).map(Some),
+    }
+}
 
 pub(crate) fn status(
     context: ResolvedContext,
@@ -41,41 +64,26 @@ pub(crate) fn status(
         squeue_bin: context.binaries.squeue.value.clone(),
         sacct_bin: context.binaries.sacct.value.clone(),
     };
-    let mut snapshot = if let Some(archive_root) = archive_root.as_deref() {
-        let record =
-            load_submission_record_from_archive_root(archive_root, lookup_job_id.as_deref())?;
-        build_status_snapshot_from_record(record, &scheduler_options, array, None, true, true)?
+    let record = if let Some(archive_root) = archive_root.as_deref() {
+        load_submission_record_from_archive_root(archive_root, lookup_job_id.as_deref())?
     } else {
-        let record = match lookup_job_id.as_deref() {
-            Some(_) => resolve_tracked_record(&context, lookup_job_id.as_deref())?,
-            None => None,
-        };
-        if lookup_job_id.is_some() && record.is_none() {
-            bail!("{}", tracked_job_hint(lookup_job_id.as_deref()));
-        }
-        let compose_file = record
-            .as_ref()
-            .map(|record| record.compose_file.as_path())
-            .unwrap_or(context.compose_file.value.as_path());
-        build_status_snapshot_with_array(
-            compose_file,
-            lookup_job_id.as_deref(),
-            &scheduler_options,
-            array,
-        )?
+        observation_record(&context, lookup_job_id.as_deref())?
+            .with_context(|| tracked_job_hint(lookup_job_id.as_deref()))?
     };
-    if array && archive_root.is_none() && job_id.as_deref() != lookup_job_id.as_deref() {
+    let task_requested = array && job_id != lookup_job_id;
+    let mut snapshot = build_status_snapshot_with_verification(
+        record,
+        &scheduler_options,
+        array && !task_requested,
+        archive_root.is_some(),
+        verify,
+    )?;
+    if task_requested && archive_root.is_none() {
         snapshot.array = Some(build_array_status_snapshot(
             &snapshot.record,
             job_id.as_deref(),
             &scheduler_options,
         )?);
-    }
-    if verify {
-        snapshot.verification = Some(hpc_compose::job::build_status_verification_report(
-            &snapshot.record,
-            &snapshot,
-        ));
     }
     match output::resolve_output_format(format) {
         OutputFormat::Text => {
@@ -165,6 +173,50 @@ pub(crate) fn stats(
     include_annotations: bool,
 ) -> Result<()> {
     let parsed_window = window.as_deref().map(parse_stats_window).transpose()?;
+    let record = if let Some(root) = archive_root.as_deref() {
+        Some(load_submission_record_from_archive_root(
+            root,
+            job_id.as_deref(),
+        )?)
+    } else {
+        observation_record(&context, job_id.as_deref())?
+    };
+    // Report rendering reads local evidence from the selected record. It does
+    // not consume a live stats snapshot or require a reachable scheduler.
+    if html_out.is_some() || svg_out.is_some() {
+        let rec = record.as_ref().with_context(|| {
+            format!(
+                "job {} has no tracked submission record for offline HTML/SVG export",
+                job_id.as_deref().unwrap_or_default()
+            )
+        })?;
+        let known_secrets = super::lifecycle::collect_publish_secrets(
+            Some(&context),
+            std::slice::from_ref(rec),
+            archive_root.is_some(),
+        );
+        let quoted_job_id = crate::shell_quote::quote_if_needed_for_display(&rec.job_id);
+        let cli_base = format!("hpc-compose stats --job-id {quoted_job_id} --summary --by-phase");
+        crate::report::write_single_run(
+            rec,
+            archive_root.as_deref(),
+            known_secrets,
+            include_annotations,
+            parsed_window,
+            crate::report::ReportOutputs {
+                html: html_out.as_deref(),
+                svg: svg_out.as_deref(),
+                command: &cli_base,
+            },
+        )?;
+        if let Some(path) = html_out.as_deref() {
+            println!("Wrote offline HTML report to {}", path.display());
+        }
+        if let Some(path) = svg_out.as_deref() {
+            println!("Wrote deterministic SVG figure to {}", path.display());
+        }
+        return Ok(());
+    }
     let stats_options = StatsOptions {
         scheduler: SchedulerOptions {
             squeue_bin: context.binaries.squeue.value.clone(),
@@ -176,76 +228,16 @@ pub(crate) fn stats(
         by_phase,
         window: parsed_window,
     };
-    let (record_for_report, snapshot) = if let Some(archive_root) = archive_root.as_deref() {
-        let canonical = std::fs::canonicalize(archive_root).with_context(|| {
-            format!(
-                "failed to canonicalize archive root {}",
-                archive_root.display()
-            )
-        })?;
-        let record = load_submission_record_from_archive_root(&canonical, job_id.as_deref())?;
-        let snap = build_stats_snapshot_from_record_bounded(
-            record.clone(),
+    let snapshot = match record {
+        Some(record) => {
+            build_stats_snapshot_from_record(record, &stats_options, archive_root.is_some())?
+        }
+        None => build_untracked_stats_snapshot(
+            &context.compose_file.value,
+            job_id.as_deref().context("missing scheduler job id")?,
             &stats_options,
-            true,
-            Some(&canonical),
-        )?;
-        (Some(record), snap)
-    } else {
-        let record = match job_id.as_deref() {
-            Some(_) => resolve_tracked_record(&context, job_id.as_deref())?,
-            None => resolve_tracked_record(&context, None)?,
-        };
-        let compose_file = record
-            .as_ref()
-            .map(|record| record.compose_file.as_path())
-            .unwrap_or(context.compose_file.value.as_path());
-        let snap = build_stats_snapshot(compose_file, job_id.as_deref(), &stats_options)?;
-        (record, snap)
+        )?,
     };
-    if html_out.is_some() || svg_out.is_some() {
-        let rec = record_for_report.as_ref().with_context(|| {
-            format!(
-                "job {} has no tracked submission record for offline HTML/SVG export",
-                snapshot.job_id
-            )
-        })?;
-        let known_secrets = super::lifecycle::collect_publish_secrets(
-            Some(&context),
-            std::slice::from_ref(rec),
-            archive_root.is_some(),
-        );
-        let quoted_job_id = crate::shell_quote::quote_if_needed_for_display(&rec.job_id);
-        let window_flag = parsed_window
-            .map(|(from, to)| format!(" --window {from}..{to}"))
-            .unwrap_or_default();
-        let cli_base =
-            format!("hpc-compose stats --job-id {quoted_job_id} --summary --by-phase{window_flag}");
-        if let Some(path) = html_out.as_deref() {
-            crate::report::write_single_run_html_in_window(
-                rec,
-                archive_root.as_deref(),
-                known_secrets.clone(),
-                include_annotations,
-                path,
-                &format!("{cli_base} --html <FILE>"),
-                parsed_window,
-            )?;
-            println!("Wrote offline HTML report to {}", path.display());
-        }
-        if let Some(path) = svg_out.as_deref() {
-            crate::report::write_single_run_svg_in_window(
-                rec,
-                archive_root.as_deref(),
-                known_secrets,
-                path,
-                &format!("{cli_base} --svg <FILE>"),
-                parsed_window,
-            )?;
-            println!("Wrote deterministic SVG figure to {}", path.display());
-        }
-        return Ok(());
-    }
     match output::resolve_stats_output_format(format) {
         StatsOutputFormat::Text => {
             output::print_stats_snapshot(&snapshot).context("failed to write stats output")?;
@@ -415,8 +407,10 @@ pub(crate) fn diff_against_spec(
         );
     };
     let effective_config = load::load_effective_config(load::LoadRequest::from_context(&context))?;
-    let current_yaml =
-        crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
+    let current_yaml = crate::job::repository::effective_config_snapshot_yaml(
+        &effective_config,
+        &crate::redaction::diagnostic_secret_values(&context),
+    )?;
     let mut report = build_spec_diff_report(
         &record.job_id,
         record.submitted_at,
@@ -499,26 +493,21 @@ pub(crate) fn diff_matrix(
             "hpc-compose diff --jobs {} --by-phase",
             quote_job_list_for_display(&joined_jobs)
         );
+        crate::report::write_comparison(
+            &records,
+            archive_root.as_deref(),
+            known_secrets,
+            factor.as_deref(),
+            crate::report::ReportOutputs {
+                html: html_out.as_deref(),
+                svg: svg_out.as_deref(),
+                command: &cli_base,
+            },
+        )?;
         if let Some(path) = html_out.as_deref() {
-            crate::report::write_comparison_html(
-                &records,
-                archive_root.as_deref(),
-                known_secrets.clone(),
-                factor.as_deref(),
-                path,
-                &format!("{cli_base} --html <FILE>"),
-            )?;
             println!("Wrote offline comparison HTML report to {}", path.display());
         }
         if let Some(path) = svg_out.as_deref() {
-            crate::report::write_comparison_svg(
-                &records,
-                archive_root.as_deref(),
-                known_secrets,
-                factor.as_deref(),
-                path,
-                &format!("{cli_base} --svg <FILE>"),
-            )?;
             println!(
                 "Wrote deterministic comparison SVG figure to {}",
                 path.display()
@@ -586,15 +575,16 @@ pub(crate) fn logs(
         return Ok(());
     }
     let since_seconds = since.as_deref().map(parse_log_since_duration).transpose()?;
-    print_logs(
+    print_logs_with_archive_mode(
         &record,
-        &hpc_compose::job::LogPrintOptions {
+        &hpc_compose::job::observations::LogPrintOptions {
             service,
             lines,
             follow,
             grep,
             since_seconds,
         },
+        archive_root.is_some(),
     )
 }
 
@@ -609,23 +599,14 @@ pub(crate) fn ps(
         squeue_bin: context.binaries.squeue.value.clone(),
         sacct_bin: context.binaries.sacct.value.clone(),
     };
-    let snapshot = if let Some(archive_root) = archive_root.as_deref() {
-        let record = load_submission_record_from_archive_root(archive_root, job_id.as_deref())?;
-        build_ps_snapshot_from_record(record, &scheduler_options, true)?
+    let record = if let Some(archive_root) = archive_root.as_deref() {
+        load_submission_record_from_archive_root(archive_root, job_id.as_deref())?
     } else {
-        let record = match job_id.as_deref() {
-            Some(_) => resolve_tracked_record(&context, job_id.as_deref())?,
-            None => None,
-        };
-        if job_id.is_some() && record.is_none() {
-            bail!("{}", tracked_job_hint(job_id.as_deref()));
-        }
-        let compose_file = record
-            .as_ref()
-            .map(|record| record.compose_file.as_path())
-            .unwrap_or(context.compose_file.value.as_path());
-        build_ps_snapshot(compose_file, job_id.as_deref(), &scheduler_options)?
+        observation_record(&context, job_id.as_deref())?
+            .with_context(|| tracked_job_hint(job_id.as_deref()))?
     };
+    let snapshot =
+        build_ps_snapshot_from_record(record, &scheduler_options, archive_root.is_some())?;
     match output::resolve_output_format(format) {
         OutputFormat::Text => {
             let live_command_context = archive_root
@@ -688,6 +669,25 @@ pub(crate) fn watch(
         })?;
         let scheduler_options = SchedulerOptions::default();
         let record = load_submission_record_from_archive_root(&canonical, job_id.as_deref())?;
+        let use_tui = match watch_mode {
+            WatchMode::Line => false,
+            WatchMode::Tui => true,
+            WatchMode::Auto => !watch_ui::watch_ui_disabled() && watch_ui::can_use_watch_ui(),
+        };
+        if use_tui {
+            match watch_ui::run_watch_archive_ui(record, service.as_deref(), lines, watch_prefs) {
+                Ok(_outcome) => return Ok(()),
+                Err(err) => {
+                    if let Some(sig) = err
+                        .chain()
+                        .find_map(|cause| cause.downcast_ref::<watch_ui::WatchTerminatedBySignal>())
+                    {
+                        watch_ui::exit_for_terminal_signal(sig.signum);
+                    }
+                    return Err(err);
+                }
+            }
+        }
         let ps_snapshot = build_ps_snapshot_from_record(record.clone(), &scheduler_options, true)?;
         let stats_snapshot = build_stats_snapshot_from_record_bounded(
             record.clone(),
@@ -703,31 +703,6 @@ pub(crate) fn watch(
             Some(&canonical),
         )
         .ok();
-        let use_tui = match watch_mode {
-            WatchMode::Line => false,
-            WatchMode::Tui => true,
-            WatchMode::Auto => !watch_ui::watch_ui_disabled() && watch_ui::can_use_watch_ui(),
-        };
-        if use_tui {
-            match watch_ui::run_watch_archive_ui(
-                ps_snapshot,
-                stats_snapshot.as_ref(),
-                service.as_deref(),
-                lines,
-                watch_prefs,
-            ) {
-                Ok(_outcome) => return Ok(()),
-                Err(err) => {
-                    if let Some(sig) = err
-                        .chain()
-                        .find_map(|cause| cause.downcast_ref::<watch_ui::WatchTerminatedBySignal>())
-                    {
-                        watch_ui::exit_for_terminal_signal(sig.signum);
-                    }
-                    return Err(err);
-                }
-            }
-        }
         output::print_ps_snapshot(
             &ps_snapshot,
             false,
@@ -831,5 +806,103 @@ pub(crate) fn tracked_job_hint(job_id: Option<&str>) -> String {
             "tracked job '{job_id}' was not found from this repository; run `hpc-compose jobs list` to inspect known tracked jobs"
         ),
         None => "no tracked job was found for the active compose file; run `hpc-compose jobs list` to inspect known tracked jobs".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    use hpc_compose::context::{ResolveRequest, resolve};
+    use hpc_compose::job::repository::{
+        SubmissionRecordBuildOptions, build_submission_record_with_options,
+        effective_config_snapshot_yaml, write_submission_record,
+    };
+
+    #[test]
+    fn diff_against_spec_redacts_name_matched_env_secrets_consistently_with_snapshot() {
+        let test_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp/hpc-compose-tests");
+        fs::create_dir_all(&test_root).expect("test root");
+        let tmpdir = tempfile::Builder::new()
+            .prefix("inspect-spec-diff-")
+            .tempdir_in(&test_root)
+            .expect("tmpdir");
+        let root = tmpdir.path();
+        let compose = root.join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                concat!(
+                    "name: spec-diff-redact\n",
+                    "x-slurm:\n",
+                    "  cache_dir: {}\n",
+                    "services:\n",
+                    "  app:\n",
+                    "    image: alpine:3.20\n",
+                    "    command: [echo, ok]\n",
+                    "    environment:\n",
+                    "      BENIGN_NOTE: \"${{API_TOKEN}}\"\n",
+                ),
+                root.join("cache").display()
+            ),
+        )
+        .expect("compose");
+        fs::write(
+            root.join(".env"),
+            "API_TOKEN=super-secret-token-value-1234\n",
+        )
+        .expect("dotenv");
+
+        let context = resolve(&ResolveRequest {
+            cwd: root.to_path_buf(),
+            profile: None,
+            settings_file: None,
+            compose_file_override: Some(compose.clone()),
+            binary_overrides: Default::default(),
+            huggingface_cli_bin: None,
+        })
+        .expect("resolve");
+        assert!(
+            context.secret_values().is_empty(),
+            "dotenv variable is not declared via secrets:"
+        );
+        let diagnostic_secrets = crate::redaction::diagnostic_secret_values(&context);
+        assert!(diagnostic_secrets.contains("super-secret-token-value-1234"));
+
+        let loaded =
+            load::load_submission_inputs(load::LoadRequest::from_context(&context)).expect("load");
+        let snapshot_yaml =
+            effective_config_snapshot_yaml(&loaded.effective_config, &diagnostic_secrets)
+                .expect("snapshot");
+        assert!(
+            !snapshot_yaml.contains("super-secret-token-value-1234"),
+            "snapshot must redact name-matched env secret: {snapshot_yaml}"
+        );
+        let record = build_submission_record_with_options(
+            &compose,
+            root,
+            &root.join("hpc-compose.sbatch"),
+            &loaded.runtime_plan,
+            "9001",
+            &SubmissionRecordBuildOptions {
+                config_snapshot_yaml: Some(snapshot_yaml),
+                ..SubmissionRecordBuildOptions::default()
+            },
+        )
+        .expect("record");
+        write_submission_record(&record).expect("write record");
+
+        // With `fail_on_change = true`, `diff_against_spec` must redact the
+        // current effective config with `diagnostic_secret_values` so both sides
+        // agree on `<redacted>` and report no spurious diff (and never leak the secret).
+        diff_against_spec(
+            context,
+            Some("9001".to_string()),
+            None,
+            true,
+            Some(OutputFormat::Json),
+        )
+        .expect("diff_against_spec should see no change after diagnostic secret redaction");
     }
 }

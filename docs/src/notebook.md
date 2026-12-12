@@ -94,12 +94,19 @@ Local mode requires a Linux host with Pyxis-compatible Enroot tooling or Apptain
 
 ## Managing the session
 
-The notebook is a tracked job, so the standard commands work:
+The notebook is a tracked job, so the standard commands work. Check it
+without changing anything:
 
 ```bash
 hpc-compose status -f <compose>          # scheduler + service state
 hpc-compose logs -f <compose> --follow   # tail the notebook log
-hpc-compose cancel -f <compose>          # stop and release the allocation
+```
+
+**Stops the notebook server and releases the allocation.** Unsaved notebook
+state in the server is lost; logs and the tracked record stay:
+
+```bash
+hpc-compose cancel -f <compose>
 ```
 
 By default `notebook` detaches after printing the URL (the job keeps running). Pass `--follow` to stream logs in the foreground instead; it uses line mode so the connection steps stay in the terminal scrollback, and it repeats a one-line `notebook: <url>` reminder before the log stream starts.

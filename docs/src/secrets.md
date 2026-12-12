@@ -72,6 +72,16 @@ A bundle written by `hpc-compose jobs export` hides secrets by name and by value
 
 Redaction only governs *diagnostic* output. The rendered Slurm script and the persisted job state can carry **resolved** secret values, because the environment is materialized so the job can run. These files are written owner-only (mode `0600`); even so, keep secret-bearing compose specs, rendered scripts, and tracked state under a non-group-readable directory (for example a private cache or scratch path), and avoid committing them to shared or version-controlled locations.
 
+Notebook access tokens remain in the private launcher and the explicit connection instructions. Treat the URL printed by `notebook`, including its JSON output, as a credential. New tracking records omit notebook and one-off commands. Public job observations omit launch arguments, the configuration snapshot, image references, staged input URIs and Git branch names even for old records. These projections do not rewrite existing records or cache sidecars. Keep the original files private.
+
+## Comparing and sharing runs
+
+`diff` compares the original configuration before hiding private values. You can still see which field changed. In a multi-run comparison, labels such as `<redacted 1>` group matching values **within that row only**. Resource requests, ordinary image names and selected numeric environment values remain available for comparisons. The numeric settings are positive integer `TP_SIZE`, `BATCH_SIZE` and `OMP_NUM_THREADS`, and finite nonnegative `LEARNING_RATE`. Use these names only for performance settings. Other environment values and the contents of execution commands are private.
+
+`jobs export` omits all submitted launchers and notebook logs, even with `--include-logs`. The receipt gives the reason and retains the original script digest when recorded. A main job's exported configuration contains replay metadata, including resources, phases, dependencies and the selected numeric settings. It omits commands, other environment values, hooks and preparation instructions. This allows offline analysis after a credential has rotated. Keep your original private specification to rerun the workload.
+
+Logs, artifacts and annotations can contain arbitrary application output. Scrubbing can only recognize known values and patterns. Inspect opt-in payloads and reports before sharing, particularly after credential rotation.
+
 ## Resolution order
 
 Secrets are resolved after process environment variables and declared with the `secret` source. Declaring a secret is authoritative for its name; an explicit declaration overrides a same-named variable from a lower-precedence source. For `env:` sources, the named variable is read from the full resolved environment (including `.env` and settings `env_files`).

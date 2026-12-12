@@ -88,10 +88,15 @@ The filesystem probe submits a tiny job. The ordinary strict check does not. The
 
 ## Stage 3: The Job Is Pending
 
-Submission now succeeds:
+**Submits a Slurm job.** Submission now succeeds:
 
 ```bash
 hpc-compose up --detach --format json -f compose.yaml
+```
+
+Then read its scheduler state:
+
+```bash
 hpc-compose status --format json -f compose.yaml
 ```
 

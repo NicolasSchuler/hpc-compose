@@ -244,6 +244,10 @@ impl ComposeSpec {
     ///
     /// Returns an error when any semantic validation rule is violated.
     pub(crate) fn validate(&mut self) -> Result<()> {
+        self.validate_with_pending_profile(false)
+    }
+
+    pub(super) fn validate_with_pending_profile(&mut self, pending: bool) -> Result<()> {
         // `name` is the job-name fallback rendered into the #SBATCH header.
         validate_sbatch_safe_string(self.name.as_deref(), "name")?;
         self.software_env.validate("x-env")?;
@@ -251,7 +255,7 @@ impl ComposeSpec {
             secret.validate(name)?;
         }
         self.slurm.software_env = self.software_env.clone();
-        self.slurm.validate()?;
+        self.slurm.validate_with_pending_profile(pending)?;
         for (name, service) in &mut self.services {
             service.normalize_script_and_command(name)?;
             service.normalize_healthcheck(name)?;

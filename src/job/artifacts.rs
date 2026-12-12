@@ -77,6 +77,8 @@ pub struct ArtifactBundleManifest {
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct ArtifactExportReport {
+    #[schemars(with = "super::model::PublicSubmission<'static>")]
+    #[serde(serialize_with = "SubmissionRecord::serialize_observation")]
     pub record: SubmissionRecord,
     pub manifest_path: PathBuf,
     pub payload_dir: PathBuf,

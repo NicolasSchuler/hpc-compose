@@ -12,7 +12,7 @@ use crate::workspace::{
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{OutputFormat, WorkspaceCommands, WorkspaceToolArgs};
 use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::scan_job_records;
+use hpc_compose::job::repository::scan_project_records;
 use serde::Serialize;
 
 use crate::commands::confirm;
@@ -376,7 +376,7 @@ pub(crate) fn release(
 
     // Refuse while tracked jobs still keep cache or runtime state under the
     // workspace: releasing would strand their artifacts and runtime dirs.
-    let records = scan_job_records(&context.compose_file.value)?;
+    let records = scan_project_records(&context.compose_file.value)?;
     let blocking = job_ids_blocking_release(&records, &path);
     if !blocking.is_empty() {
         bail!(

@@ -6,8 +6,8 @@ use hpc_compose::context::{
     BinaryOverrides, ResolveRequest, ResolvedContext, resolve_with_compose_files,
 };
 use hpc_compose::job::{
-    SchedulerOptions, build_status_snapshot, build_status_snapshot_from_record,
-    load_submission_record_from_archive_root, ps_snapshot_from_status,
+    observations::{SchedulerOptions, build_status_snapshot_from_record, ps_snapshot_from_status},
+    repository::load_submission_record_from_archive_root,
 };
 use hpc_compose::preflight::Options as PreflightOptions;
 
@@ -98,7 +98,23 @@ pub(crate) fn debug(
     }
 
     let Some(record) = record else {
-        let command_context = output::command_context_args(&context, &context.compose_file.value);
+        let (next_command, recommendation) = if let Some(root) = archive_root.as_deref() {
+            let archive =
+                crate::shell_quote::quote_if_needed_for_display(&root.display().to_string());
+            let next = format!("hpc-compose status --archive-root {archive} --verify");
+            let message = format!(
+                "Check the archive path and job ID. Use `{next}` to verify its default record."
+            );
+            (next, message)
+        } else {
+            let command_context =
+                output::command_context_args(&context, &context.compose_file.value);
+            let next = format!("hpc-compose plan{command_context}");
+            let message = format!(
+                "No tracked run was found. Run `{next}` before `hpc-compose up{command_context}`."
+            );
+            (next, message)
+        };
         let report = DebugReport {
             schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
             tracked: false,
@@ -111,16 +127,14 @@ pub(crate) fn debug(
                 log_path: None,
                 likely_cause: None,
                 fix: None,
-                next_command: format!("hpc-compose plan{command_context}"),
+                next_command,
             },
             status: None,
             ps: None,
             batch_log: None,
             service_logs: Vec::new(),
             notes,
-            recommendation: format!(
-                "No tracked run was found. Run `hpc-compose plan{command_context}` before `hpc-compose up{command_context}`."
-            ),
+            recommendation,
             preflight: preflight_json,
         };
         emit_debug_report(&report, output_format)?;
@@ -137,22 +151,14 @@ pub(crate) fn debug(
         squeue_bin: context.binaries.squeue.value.clone(),
         sacct_bin: context.binaries.sacct.value.clone(),
     };
-    let status_snapshot = if archive_mode {
-        build_status_snapshot_from_record(
-            record.clone(),
-            &scheduler_options,
-            false,
-            None,
-            true,
-            true,
-        )?
-    } else {
-        build_status_snapshot(
-            &debug_compose_file,
-            Some(&record.job_id),
-            &scheduler_options,
-        )?
-    };
+    let status_snapshot = build_status_snapshot_from_record(
+        record.clone(),
+        &scheduler_options,
+        false,
+        None,
+        true,
+        archive_mode,
+    )?;
     let ps_snapshot = ps_snapshot_from_status(&status_snapshot);
     let batch_log = DebugLogTail {
         service_name: None,
@@ -203,14 +209,19 @@ pub(crate) fn debug(
         });
     }
     let command_context = output::command_context_args(&context, &debug_compose_file);
+    let diagnosis_context = archive_root.as_deref().map_or(
+        output::DiagnosisContext::Live(&command_context),
+        output::DiagnosisContext::Archive,
+    );
     let diagnosis = output::diagnose_tracked_run(
         status_snapshot.scheduler.attributed_state(),
-        &status_snapshot.services,
+        status_snapshot.failed_service(),
         status_snapshot.queue_diagnostics.as_ref(),
-    )
-    .map(|d| d.with_job_id(&status_snapshot.record.job_id));
+        &status_snapshot.record.job_id,
+        diagnosis_context,
+    );
     let (next_command, recommendation) = debug_guidance(
-        &command_context,
+        diagnosis_context,
         &status_snapshot,
         service.as_deref(),
         run_preflight_again,
@@ -244,6 +255,9 @@ pub(super) fn resolve_context_for_tracked_compose(
     context: &ResolvedContext,
     compose_files: Vec<PathBuf>,
 ) -> Result<ResolvedContext> {
+    if context.compose_input.is_some() && context.effective_compose_files() == compose_files {
+        return Ok(context.clone());
+    }
     resolve_with_compose_files(
         &ResolveRequest {
             cwd: context.cwd.clone(),
@@ -277,11 +291,11 @@ fn resolved_binary_overrides(context: &ResolvedContext) -> BinaryOverrides {
 }
 
 fn build_debug_summary(
-    status: &hpc_compose::job::StatusSnapshot,
+    status: &hpc_compose::job::observations::StatusSnapshot,
     next_command: String,
     diagnosis: Option<crate::terminal_state::RunDiagnosis>,
 ) -> DebugSummary {
-    let failed = output::first_failed_service(&status.services);
+    let failed = status.failed_service();
     let (likely_cause, fix) = diagnosis
         .map(|diagnosis| (Some(diagnosis.likely_cause), Some(diagnosis.fix)))
         .unwrap_or_default();
@@ -412,7 +426,7 @@ fn tail_file_lines(path: &Path, lines: usize) -> Result<Vec<String>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    Ok(hpc_compose::job::tail_lines(path, lines).unwrap_or_default())
+    Ok(hpc_compose::job::observations::tail_lines(path, lines).unwrap_or_default())
 }
 
 /// Chooses the debug summary's next command and closing recommendation. A
@@ -420,12 +434,37 @@ fn tail_file_lines(path: &Path, lines: usize) -> Result<Vec<String>> {
 /// signal or missing-command exit code) gets its specific next step; other
 /// states fall back to the generic failed/terminal/active guidance.
 fn debug_guidance(
-    command_context: &str,
-    snapshot: &hpc_compose::job::StatusSnapshot,
+    diagnosis_context: output::DiagnosisContext<'_>,
+    snapshot: &hpc_compose::job::observations::StatusSnapshot,
     service: Option<&str>,
     preflight_was_run: bool,
     diagnosis: Option<&crate::terminal_state::RunDiagnosis>,
 ) -> (String, String) {
+    let failed_service = service.or_else(|| {
+        snapshot
+            .failed_service()
+            .map(|failed| failed.service_name.as_str())
+    });
+    let command_context = match diagnosis_context {
+        output::DiagnosisContext::Live(context) => context,
+        output::DiagnosisContext::Archive(root) => {
+            let step = diagnosis.map_or(crate::terminal_state::NextStep::Logs, |d| d.next_step);
+            let next = output::diagnosis_next_command_for_context(
+                step,
+                diagnosis_context,
+                &snapshot.record.job_id,
+                failed_service,
+            )
+            .unwrap_or_else(|| {
+                let archive =
+                    crate::shell_quote::quote_if_needed_for_display(&root.display().to_string());
+                let id = crate::shell_quote::quote_if_needed_for_display(&snapshot.record.job_id);
+                format!("hpc-compose events --archive-root {archive} --job-id {id}")
+            });
+            let recommendation = format!("Review the archived evidence with `{next}`.");
+            return (next, recommendation);
+        }
+    };
     let target = format!(
         "{command_context} --job-id {}",
         crate::shell_quote::quote_if_needed_for_display(&snapshot.record.job_id)
@@ -447,10 +486,6 @@ fn debug_guidance(
             }
             step => step,
         };
-        let failed_service = service.or_else(|| {
-            output::first_failed_service(&snapshot.services)
-                .map(|failed| failed.service_name.as_str())
-        });
         let next = output::diagnosis_next_command(
             step,
             command_context,
@@ -498,8 +533,8 @@ fn debug_guidance(
             )
         };
         (next, recommendation)
-    } else if snapshot.scheduler.source == hpc_compose::job::SchedulerSource::LocalOnly
-        && snapshot.record.backend == hpc_compose::job::SubmissionBackend::Slurm
+    } else if snapshot.scheduler.source == hpc_compose::job::repository::SchedulerSource::LocalOnly
+        && snapshot.record.backend == hpc_compose::job::repository::SubmissionBackend::Slurm
     {
         let next = format!("hpc-compose status{target}");
         (

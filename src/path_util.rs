@@ -1,5 +1,6 @@
 //! Shared path-resolution utilities.
 
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -22,19 +23,74 @@ pub(crate) fn absolute_path_cwd(path: &Path) -> Result<PathBuf> {
     Ok(absolute_path(path, &cwd))
 }
 
-/// Removes `.` components and resolves `..` components.
+/// Lexically removes `.` components and resolves `..` components without
+/// accessing the filesystem.
+///
+/// Relative paths preserve leading `..` components that cannot cancel a
+/// preceding normal segment, and a non-empty relative path that collapses to
+/// the current directory (such as `.`, `./.`, or `a/..`) returns `.`.
 pub(crate) fn normalize_path(path: PathBuf) -> PathBuf {
+    if path.as_os_str().is_empty() {
+        return PathBuf::new();
+    }
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
+            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+            Component::RootDir => normalized.push(component.as_os_str()),
             Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other.as_os_str()),
+            Component::ParentDir => match normalized.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    normalized.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                Some(Component::ParentDir | Component::CurDir) | None => {
+                    normalized.push(component.as_os_str());
+                }
+            },
+            Component::Normal(part) => normalized.push(part),
         }
     }
-    normalized
+    if normalized.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        normalized
+    }
+}
+
+/// Returns an absolute, symlink-resolved spelling of `path` for prefix and
+/// equality checks. The path itself is canonicalized when it exists;
+/// otherwise its deepest existing ancestor is canonicalized and the missing
+/// tail is appended lexically.
+pub(crate) fn comparable_path(path: &Path) -> PathBuf {
+    if path.as_os_str().is_empty() {
+        return PathBuf::new();
+    }
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return canonical;
+    }
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        match std::env::current_dir() {
+            Ok(cwd) => cwd.join(path),
+            Err(_) => path.to_path_buf(),
+        }
+    };
+    let absolute = normalize_path(absolute);
+    let mut missing_tail = Vec::new();
+    let mut ancestor = absolute.as_path();
+    while let (Some(parent), Some(name)) = (ancestor.parent(), ancestor.file_name()) {
+        missing_tail.push(name.to_os_string());
+        ancestor = parent;
+        if let Ok(mut resolved) = fs::canonicalize(ancestor) {
+            for name in missing_tail.iter().rev() {
+                resolved.push(name);
+            }
+            return resolved;
+        }
+    }
+    absolute
 }
 
 /// Detects the nearest git root from `start`, or returns `start`.
@@ -122,8 +178,6 @@ pub(crate) fn runtime_root_policy_issue(path: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
 
     #[test]
@@ -142,6 +196,41 @@ mod tests {
     fn normalize_dots() {
         let result = normalize_path(PathBuf::from("/base/./foo/../bar"));
         assert_eq!(result, PathBuf::from("/base/bar"));
+    }
+
+    #[test]
+    fn normalize_path_preserves_relative_parent_dirs_and_current_dir() {
+        assert_eq!(normalize_path(PathBuf::new()), PathBuf::new());
+        assert_eq!(normalize_path(PathBuf::from(".")), PathBuf::from("."));
+        assert_eq!(normalize_path(PathBuf::from("./.")), PathBuf::from("."));
+        assert_eq!(normalize_path(PathBuf::from("a/..")), PathBuf::from("."));
+        assert_eq!(
+            normalize_path(PathBuf::from("../shared")),
+            PathBuf::from("../shared")
+        );
+        assert_eq!(
+            normalize_path(PathBuf::from("./../shared")),
+            PathBuf::from("../shared")
+        );
+        assert_eq!(
+            normalize_path(PathBuf::from("../../a/b/..")),
+            PathBuf::from("../../a")
+        );
+        assert_eq!(
+            normalize_path(PathBuf::from("a/../../shared")),
+            PathBuf::from("../shared")
+        );
+        assert_eq!(
+            normalize_path(PathBuf::from("../a/../b")),
+            PathBuf::from("../b")
+        );
+        assert_eq!(normalize_path(PathBuf::from("/")), PathBuf::from("/"));
+        assert_eq!(normalize_path(PathBuf::from("/..")), PathBuf::from("/"));
+        assert_eq!(normalize_path(PathBuf::from("/../a")), PathBuf::from("/a"));
+        assert_eq!(
+            normalize_path(PathBuf::from("/a/../..")),
+            PathBuf::from("/")
+        );
     }
 
     #[test]

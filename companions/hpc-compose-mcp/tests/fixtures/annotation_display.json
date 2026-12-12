@@ -1,0 +1,60 @@
+{
+  "facts": {
+    "summary": {
+      "coverage_ratio": 1.0,
+      "allocation_evidence": "complete"
+    },
+    "phases": {
+      "phases": [
+        {
+          "coverage_ratio": 0.05,
+          "degraded_coverage": true,
+          "idle_gpu_seconds": 15.0,
+          "declared_idle_gpu_seconds": 10.0,
+          "undeclared_idle_gpu_seconds": 5.0,
+          "gpu_energy_wh": 0.25
+        },
+        { "coverage_ratio": 0.68, "gpu_energy_joules": 100.0 },
+        { "coverage_ratio": 1.0, "idle_gpu_seconds": 30.0 },
+        { "coverage_ratio": 0.998, "idle_gpu_seconds": 20.0 },
+        { "coverage_ratio": 0.9999, "idle_gpu_seconds": 20.0 }
+      ]
+    }
+  },
+  "cases": [
+    { "pointer": "/phases/phases/0/idle_gpu_seconds", "display": "15 s", "valid": false },
+    { "pointer": "/phases/phases/0/idle_gpu_seconds", "display": "≥15 s", "valid": true },
+    { "pointer": "/phases/phases/0/declared_idle_gpu_seconds", "display": "10 s", "valid": false },
+    { "pointer": "/phases/phases/0/undeclared_idle_gpu_seconds", "display": "5 s", "valid": false },
+    { "pointer": "/phases/phases/0/gpu_energy_wh", "display": "0.25 Wh", "valid": false },
+    { "pointer": "/phases/phases/0/gpu_energy_wh", "display": "≥0.25 Wh", "valid": true },
+    { "pointer": "/phases/phases/1/gpu_energy_joules", "display": "100 J", "valid": false },
+    { "pointer": "/phases/phases/1/coverage_ratio", "display": "0.68%", "valid": false },
+    { "pointer": "/phases/phases/1/coverage_ratio", "display": "0.68 percent", "valid": false },
+    { "pointer": "/phases/phases/1/coverage_ratio", "display": "68%", "valid": true },
+    { "pointer": "/phases/phases/1/coverage_ratio", "display": "0.68", "valid": true },
+    { "pointer": "/phases/phases/2/idle_gpu_seconds", "display": "30 s", "valid": true },
+    { "pointer": "/phases/phases/3/coverage_ratio", "display": "99%", "valid": true },
+    { "pointer": "/phases/phases/3/coverage_ratio", "display": "100%", "valid": false },
+    { "pointer": "/phases/phases/3/idle_gpu_seconds", "display": "20 s", "valid": false },
+    { "pointer": "/phases/phases/4/coverage_ratio", "display": "99.9%", "valid": true },
+    { "pointer": "/phases/phases/4/coverage_ratio", "display": "100.0%", "valid": false }
+  ],
+  "partial_node_scope": {
+    "facts": {
+      "summary": {
+        "coverage_ratio": 0.5,
+        "allocation_evidence": "partial_node_scope",
+        "gpu_energy_wh": 42.5,
+        "gpu_energy_joules": 153000.0,
+        "idle_gpu_seconds": 12.0
+      }
+    },
+    "cases": [
+      { "pointer": "/summary/gpu_energy_wh", "display": "42.5 Wh", "valid": false },
+      { "pointer": "/summary/gpu_energy_wh", "display": "≥42.5 Wh", "valid": false },
+      { "pointer": "/summary/gpu_energy_joules", "display": "≥153000 J", "valid": false },
+      { "pointer": "/summary/idle_gpu_seconds", "display": "≥12.0 s", "valid": false }
+    ]
+  }
+}

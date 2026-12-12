@@ -26,9 +26,13 @@ DOCS_SOURCE = ROOT / "docs/src"
 MAX_LLMS_BYTES = 12 * 1024
 # Raised by 32 KiB each (from 320 and 400 KiB) when the observability page
 # gained the `watch` telemetry view and the offline HTML/SVG reports; the
-# essential context had about 2 KiB left before.
-MAX_ESSENTIAL_CONTEXT_BYTES = 352 * 1024
-MAX_FULL_CONTEXT_BYTES = 432 * 1024
+# essential context had about 2 KiB left before. Raised by 16 KiB each again
+# (from 352 and 432 KiB) when copyable examples were split so that previews and
+# state-changing commands sit in separate, labelled blocks and the reports and
+# `watch` documented the scope of their numbers; the essential context was
+# about 12 KiB over.
+MAX_ESSENTIAL_CONTEXT_BYTES = 368 * 1024
+MAX_FULL_CONTEXT_BYTES = 448 * 1024
 INCLUDE_RE = re.compile(r"\{\{#include\s+([^}\s]+)\s*\}\}")
 LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
 

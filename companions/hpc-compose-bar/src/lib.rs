@@ -13,3 +13,4 @@ pub mod snapshot;
 pub mod tokens;
 #[cfg(target_os = "linux")]
 pub mod tray_linux;
+pub mod tray_menu;

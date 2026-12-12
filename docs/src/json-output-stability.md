@@ -34,12 +34,23 @@ if you consume that nested object directly.
 Because additions are always allowed, pin your parsing to the fields you read and
 tolerate extras.
 
-> **One-time pre-1.0 cleanup note (`v0.3.0`):** While `OUTPUT_SCHEMA_VERSION`
-> remained `1`, the `v0.3.0` scope streamlining removed deprecated fields
-> tied to removed commands (`context.binaries.sprio`, `context.binaries.sshare`,
-> `tags` / `note_count` on `jobs-list` and `clean`, and `sweep` on `spec-config`
-> and tracked records). From `v0.3.0` onward, any further field removal or rename
-> bumps `schema_version`.
+> **Pre-1.0 schema notes (`v0.3.0` and `v0.4.0`):** While
+> `OUTPUT_SCHEMA_VERSION` remained `1`:
+>
+> * `v0.3.0` removed deprecated fields tied to removed commands
+>   (`context.binaries.sprio`, `context.binaries.sshare`, `tags` / `note_count`
+>   on `jobs-list` and `clean`, and `sweep` on `spec-config` and tracked
+>   records).
+> * `v0.4.0` replaced raw private record serialization on public `record`
+>   observations (`status`, `stats`, `debug`, and embedded reports) with the
+>   redacted `PublicSubmission` / `PublicProvenance` / `PublicGit` projections
+>   described in [Secrets](secrets.md#secrets-at-rest), omitting
+>   `command_override`, `config_snapshot_yaml`, `cached_artifacts`,
+>   `artifact_export_dir`, `resume_dir`, `provenance.image_refs`,
+>   `provenance.staged_inputs`, and `provenance.git.branch` from public JSON
+>   outputs without rewriting on-disk records.
+>
+> After `v0.4.0`, any further field removal or rename bumps `schema_version`.
 
 ## Published schemas
 

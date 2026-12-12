@@ -86,7 +86,7 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
         let is_local = if let Some(local_match) = backend.match_local_image(service) {
             match local_match {
                 LocalImageMatch::Supported { path, direct_note } => {
-                    if !path.exists() {
+                    if !path.is_file() {
                         bail!("{}", backend.missing_local_image_error(service, path));
                     }
                     let artifact_sha256 = local_image_digests

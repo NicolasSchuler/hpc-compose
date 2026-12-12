@@ -15,9 +15,10 @@ mod help;
 
 pub use crate::term::ColorPolicy;
 pub use commands::{
-    CacheCommands, Cli, Commands, CompletionValueKind, DoctorCommands, JobsCommands,
-    LineageRelationArg, NotebookCommands, RemoteArgs, RemoteCommands, RuntimeLaunchArgs,
-    WorkspaceCommands, WorkspaceToolArgs,
+    AccessCommand, AuthoringCommand, CacheCommands, Cli, Commands, CompletionValueKind,
+    DoctorCommands, JobsCommands, LifecycleCommand, LineageRelationArg, NotebookCommands,
+    ObservationCommand, RemoteArgs, RemoteCommands, ReportsCommand, RuntimeLaunchArgs,
+    SubmissionCommand, WorkspaceCommands, WorkspaceToolArgs,
 };
 
 /// ANSI-16 help palette so styled help follows the terminal theme. Clap strips
@@ -137,7 +138,9 @@ pub fn init_early_presentation(raw_args: &[OsString]) -> ColorPolicy {
 /// the tool. (Clap's own `arg_required_else_help` cannot cover this alone: a
 /// set `HPC_COMPOSE_*` environment default counts as a supplied argument.)
 pub fn parse_cli_from(raw_args: &[OsString]) -> Cli {
-    let policy = init_early_presentation(raw_args);
+    let mut explicit_files = Vec::new();
+    let invocation = Invocation::capture(raw_args, &mut explicit_files);
+    let policy = init_early_presentation(&invocation.flags);
     let mut command = ignore_empty_env_defaults(build_cli_command(), |name| {
         std::env::var_os(name).is_some_and(|value| value.is_empty())
     })
@@ -155,7 +158,7 @@ pub fn parse_cli_from(raw_args: &[OsString]) -> Cli {
         .unwrap_or_else(|err| err.exit());
     let mut cli =
         Cli::from_arg_matches(&matches).expect("Clap matches must construct the derived CLI");
-    let explicit_files = collect_explicit_compose_files(&command, raw_args);
+    cli.invocation = invocation;
     if !explicit_files.is_empty() {
         cli.file = explicit_files;
         cli.file_from_env = false;
@@ -168,23 +171,55 @@ pub fn parse_cli_from(raw_args: &[OsString]) -> Cli {
     cli
 }
 
-/// Scans `raw_args` (including `argv[0]`) using Clap's command tree to collect
-/// every explicit `-f`/`--file` occurrence in exact command-line order across
-/// root and nested subcommands.
-///
-/// Clap 4 overwrites parent global `ArgAction::Append` values when the same
-/// global flag is passed both before and after a subcommand (for example
-/// `hpc-compose -f base.yaml context -f overlay.yaml`). Walking the built Clap
-/// command tree preserves all occurrences while respecting value-taking flags,
-/// `--`, and `trailing_var_arg` command payloads.
-fn collect_explicit_compose_files(root: &clap::Command, raw_args: &[OsString]) -> Vec<PathBuf> {
-    if raw_args.len() <= 1 {
-        return Vec::new();
+/// Keep the process argument boundary together with the parsed command.
+/// Global append flags can occur on either side of a subcommand. Clap alone
+/// only retains the last group in that case, so collect every file in order
+/// during the same walk that identifies the workload.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Invocation {
+    // Includes argv[0] for early presentation.
+    flags: Vec<OsString>,
+    pub(crate) payload: Vec<OsString>,
+}
+
+impl Invocation {
+    pub(crate) fn capture(raw: &[OsString], files: &mut Vec<PathBuf>) -> Self {
+        let args = raw.get(1..).unwrap_or_default();
+        let mut flags = Vec::with_capacity(raw.len());
+        let mut start = 0;
+        let boundary =
+            scan_cli_args_for_files_and_payload(cached_cli_scan_tree(), args, |i, prefix, path| {
+                files.push(path.to_owned().into());
+                if prefix > 0 {
+                    // Expand e.g. -qfbase.yaml here. Only the Clap-aware scan knows
+                    // whether 'f' is a flag or part of another option's value.
+                    let index = i + 1;
+                    let value = raw[index].as_encoded_bytes();
+                    let Ok(cluster) = std::str::from_utf8(&value[..prefix + 1]) else {
+                        return;
+                    };
+                    flags.extend_from_slice(&raw[start..index]);
+                    flags.push(OsString::from(cluster));
+                    let mut file = OsString::from("-f");
+                    if value.len() > prefix + 2 {
+                        file.push("=");
+                        file.push(path);
+                    }
+                    flags.push(file);
+                    start = index + 1;
+                }
+            });
+        let (head, payload) = raw.split_at(boundary.map_or(raw.len(), |i| i + 1));
+        flags.extend_from_slice(&head[start..]);
+        Self {
+            flags,
+            payload: payload.to_owned(),
+        }
     }
-    let tree = CliScanNode::from_built_command(root);
-    let mut files = Vec::new();
-    let _ = scan_cli_args_for_files_and_payload(&tree, &raw_args[1..], Some(&mut files));
-    files
+
+    pub(crate) fn arguments(&self) -> &[OsString] {
+        self.flags.get(1..).unwrap_or_default()
+    }
 }
 
 /// Returns the index in `args` (excluding `argv[0]`) where positional trailing
@@ -193,44 +228,70 @@ fn collect_explicit_compose_files(root: &clap::Command, raw_args: &[OsString]) -
 /// `shell`, `run`, `alloc`, or `notebook`).
 #[must_use]
 pub fn find_trailing_payload_start(args: &[String]) -> Option<usize> {
-    let tree = cached_cli_scan_tree();
     let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
-    scan_cli_args_for_files_and_payload(tree, &os_args, None)
+    trailing_payload_start_os(&os_args)
+}
+
+/// Same Clap-derived boundary for the original OS arguments, excluding argv[0].
+pub(crate) fn trailing_payload_start_os(args: &[OsString]) -> Option<usize> {
+    scan_cli_args_for_files_and_payload(cached_cli_scan_tree(), args, |_, _, _| {})
 }
 
 struct CliScanNode {
+    known_long_flags: Vec<String>,
+    known_short_flags: Vec<char>,
     value_long_flags: Vec<String>,
     value_short_flags: Vec<char>,
     trailing_var_arg_positional_index: Option<usize>,
+    trailing_allows_hyphen_values: bool,
     subcommands: Vec<(Vec<String>, CliScanNode)>,
 }
 
 impl CliScanNode {
     fn from_built_command(cmd: &clap::Command) -> Self {
+        let mut known_long_flags = Vec::new();
+        let mut known_short_flags = Vec::new();
         let mut value_long_flags = Vec::new();
         let mut value_short_flags = Vec::new();
         for arg in cmd.get_arguments() {
-            if arg.get_action().takes_values() && !arg.is_require_equals_set() {
-                if let Some(long) = arg.get_long() {
+            let takes_separate_value =
+                arg.get_action().takes_values() && !arg.is_require_equals_set();
+            if let Some(long) = arg.get_long() {
+                known_long_flags.push(long.to_string());
+                if takes_separate_value {
                     value_long_flags.push(long.to_string());
                 }
-                if let Some(aliases) = arg.get_all_aliases() {
-                    for alias in aliases {
+            }
+            if let Some(aliases) = arg.get_all_aliases() {
+                for alias in aliases {
+                    known_long_flags.push(alias.to_string());
+                    if takes_separate_value {
                         value_long_flags.push(alias.to_string());
                     }
                 }
-                if let Some(short) = arg.get_short() {
+            }
+            if let Some(short) = arg.get_short() {
+                known_short_flags.push(short);
+                if takes_separate_value {
                     value_short_flags.push(short);
                 }
-                if let Some(aliases) = arg.get_all_short_aliases() {
-                    value_short_flags.extend(aliases);
+            }
+            if let Some(aliases) = arg.get_all_short_aliases() {
+                for alias in aliases {
+                    known_short_flags.push(alias);
+                    if takes_separate_value {
+                        value_short_flags.push(alias);
+                    }
                 }
             }
         }
-        let trailing_var_arg_positional_index = cmd
+        let trailing_var_arg = cmd
             .get_positionals()
             .enumerate()
-            .find_map(|(idx, pos)| pos.is_trailing_var_arg_set().then_some(idx));
+            .find(|(_, pos)| pos.is_trailing_var_arg_set());
+        let trailing_var_arg_positional_index = trailing_var_arg.map(|(idx, _)| idx);
+        let trailing_allows_hyphen_values =
+            trailing_var_arg.is_some_and(|(_, pos)| pos.is_allow_hyphen_values_set());
         let subcommands = cmd
             .get_subcommands()
             .map(|sub| {
@@ -240,11 +301,22 @@ impl CliScanNode {
             })
             .collect();
         Self {
+            known_long_flags,
+            known_short_flags,
             value_long_flags,
             value_short_flags,
             trailing_var_arg_positional_index,
+            trailing_allows_hyphen_values,
             subcommands,
         }
+    }
+
+    fn is_known_long_flag(&self, name: &str) -> bool {
+        self.known_long_flags.iter().any(|flag| flag == name)
+    }
+
+    fn is_known_short_flag(&self, ch: char) -> bool {
+        self.known_short_flags.contains(&ch)
     }
 
     fn takes_separate_value_long(&self, name: &str) -> bool {
@@ -305,7 +377,7 @@ fn os_starts_with(value: &OsStr, prefix: &str) -> bool {
 fn scan_cli_args_for_files_and_payload(
     root: &CliScanNode,
     args: &[OsString],
-    mut files: Option<&mut Vec<PathBuf>>,
+    mut on_file: impl FnMut(usize, usize, &OsStr),
 ) -> Option<usize> {
     let mut current_cmd = root;
     let mut positional_index = 0usize;
@@ -315,11 +387,12 @@ fn scan_cli_args_for_files_and_payload(
         if arg == "--" {
             return Some(i);
         }
+        let at_trailing_hyphen_boundary = current_cmd.trailing_var_arg_positional_index
+            == Some(positional_index)
+            && current_cmd.trailing_allows_hyphen_values;
         if arg == "-f" || arg == "--file" {
             if let Some(val) = args.get(i + 1) {
-                if let Some(out) = files.as_deref_mut() {
-                    out.push(PathBuf::from(val));
-                }
+                on_file(i, 0, val);
                 i += 2;
                 continue;
             }
@@ -327,19 +400,24 @@ fn scan_cli_args_for_files_and_payload(
             continue;
         }
         if let Some(rest) = strip_os_prefix(arg, "--file=") {
-            if let Some(out) = files.as_deref_mut() {
-                out.push(PathBuf::from(rest));
-            }
+            on_file(i, 0, rest);
             i += 1;
             continue;
         }
         if let Some(long_body) = strip_os_prefix(arg, "--") {
             let long_str = long_body.to_string_lossy();
-            if long_str.contains('=') {
+            let (flag_name, has_equals) = match long_str.split_once('=') {
+                Some((name, _)) => (name, true),
+                None => (long_str.as_ref(), false),
+            };
+            if at_trailing_hyphen_boundary && !current_cmd.is_known_long_flag(flag_name) {
+                return Some(i);
+            }
+            if has_equals {
                 i += 1;
                 continue;
             }
-            if current_cmd.takes_separate_value_long(&long_str) {
+            if current_cmd.takes_separate_value_long(flag_name) {
                 i += 2;
             } else {
                 i += 1;
@@ -363,27 +441,26 @@ fn scan_cli_args_for_files_and_payload(
             while pos < raw_bytes.len() {
                 let b = raw_bytes[pos];
                 let ch = b as char;
+                if at_trailing_hyphen_boundary && !current_cmd.is_known_short_flag(ch) {
+                    return Some(i);
+                }
                 if ch == 'f' {
                     let remainder = &raw_bytes[pos + 1..];
                     if !remainder.is_empty() {
                         let remainder = remainder.strip_prefix(b"=").unwrap_or(remainder);
-                        if let Some(out) = files.as_deref_mut() {
-                            #[cfg(unix)]
-                            {
-                                use std::os::unix::ffi::OsStrExt;
-                                out.push(PathBuf::from(OsStr::from_bytes(remainder)));
-                            }
-                            #[cfg(not(unix))]
-                            {
-                                out.push(PathBuf::from(
-                                    String::from_utf8_lossy(remainder).as_ref(),
-                                ));
-                            }
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::ffi::OsStrExt;
+                            on_file(i, pos, OsStr::from_bytes(remainder));
                         }
+                        #[cfg(not(unix))]
+                        on_file(
+                            i,
+                            pos,
+                            OsStr::new(String::from_utf8_lossy(remainder).as_ref()),
+                        );
                     } else if let Some(val) = args.get(i + 1) {
-                        if let Some(out) = files.as_deref_mut() {
-                            out.push(PathBuf::from(val));
-                        }
+                        on_file(i, pos, val);
                         consumed_next = true;
                     }
                     break;
@@ -630,12 +707,49 @@ mod tests {
     }
 
     #[test]
+    fn clustered_global_files_expand_for_remote_forwarding_only_before_the_workload() {
+        let raw = args(&[
+            "hpc-compose",
+            "-qfbase.yaml",
+            "shell",
+            "-qf",
+            "overlay.yaml",
+            "--service",
+            "svc",
+            "--",
+            "-qfapp.yaml",
+        ]);
+        let mut files = Vec::new();
+        let invocation = Invocation::capture(&raw, &mut files);
+        assert_eq!(
+            files,
+            [PathBuf::from("base.yaml"), PathBuf::from("overlay.yaml")]
+        );
+        assert_eq!(
+            invocation.arguments(),
+            args(&[
+                "-q",
+                "-f=base.yaml",
+                "shell",
+                "-q",
+                "-f",
+                "overlay.yaml",
+                "--service",
+                "svc"
+            ])
+        );
+        assert_eq!(invocation.payload, args(&["--", "-qfapp.yaml"]));
+    }
+
+    #[test]
     fn explicit_compose_files_preserve_straddling_order_and_ignore_payload() {
         let tree = cached_cli_scan_tree();
         let collect = |argv: &[&str]| {
             let os = args(argv);
             let mut out = Vec::new();
-            let _ = scan_cli_args_for_files_and_payload(tree, &os[1..], Some(&mut out));
+            let _ = scan_cli_args_for_files_and_payload(tree, &os[1..], |_, _, path| {
+                out.push(PathBuf::from(path))
+            });
             out
         };
 
@@ -752,6 +866,116 @@ mod tests {
         );
         assert_eq!(
             find_trailing_payload_start(&to_vec(&["jobs", "list", "--all-profiles"])),
+            None
+        );
+    }
+
+    #[test]
+    fn trailing_hyphen_values_stop_flag_and_file_scanning_at_unknown_flags() {
+        let to_vec = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        // 1. Unknown long flag at `run`'s trailing-var-arg boundary starts the payload before `--`.
+        assert_eq!(
+            find_trailing_payload_start(&to_vec(&[
+                "run",
+                "--image",
+                "ubuntu:24.04",
+                "--bogus",
+                "--",
+                "echo",
+                "hi",
+            ])),
+            Some(3)
+        );
+        let raw_run = args(&[
+            "hpc-compose",
+            "run",
+            "--image",
+            "ubuntu:24.04",
+            "--bogus",
+            "--",
+            "echo",
+            "hi",
+        ]);
+        let mut run_files = Vec::new();
+        let run_inv = Invocation::capture(&raw_run, &mut run_files);
+        assert!(run_files.is_empty());
+        assert_eq!(
+            run_inv.arguments(),
+            args(&["run", "--image", "ubuntu:24.04"])
+        );
+        assert_eq!(run_inv.payload, args(&["--bogus", "--", "echo", "hi"]));
+
+        // 2. Unknown short flag at `shell`'s trailing-var-arg boundary starts the payload so a
+        //    subsequent `-f` is not captured as a compose file.
+        let raw_shell_short = args(&[
+            "hpc-compose",
+            "-f",
+            "base.yaml",
+            "shell",
+            "--service",
+            "app",
+            "-x",
+            "-f",
+            "not-compose.yaml",
+        ]);
+        let mut shell_files = Vec::new();
+        let shell_short_inv = Invocation::capture(&raw_shell_short, &mut shell_files);
+        assert_eq!(shell_files, vec![PathBuf::from("base.yaml")]);
+        assert_eq!(
+            shell_short_inv.arguments(),
+            args(&["-f", "base.yaml", "shell", "--service", "app"])
+        );
+        assert_eq!(
+            shell_short_inv.payload,
+            args(&["-x", "-f", "not-compose.yaml"])
+        );
+        assert_eq!(
+            find_trailing_payload_start(&to_vec(&[
+                "shell",
+                "--service",
+                "app",
+                "-x",
+                "-f",
+                "not-compose.yaml",
+            ])),
+            Some(3)
+        );
+
+        // 3. Unknown long flag at `shell`'s trailing-var-arg boundary prevents subsequent
+        //    `--format=json` and `--color=always` from leaking into early presentation/flags.
+        let raw_shell_long = args(&[
+            "hpc-compose",
+            "shell",
+            "--service",
+            "app",
+            "--bogus",
+            "--format=json",
+            "--color=always",
+        ]);
+        let mut long_files = Vec::new();
+        let shell_long_inv = Invocation::capture(&raw_shell_long, &mut long_files);
+        assert!(long_files.is_empty());
+        assert_eq!(
+            shell_long_inv.arguments(),
+            args(&["shell", "--service", "app"])
+        );
+        assert_eq!(
+            shell_long_inv.payload,
+            args(&["--bogus", "--format=json", "--color=always"])
+        );
+        assert_eq!(
+            color_policy_from_raw_args(&shell_long_inv.flags),
+            ColorPolicy::Auto
+        );
+
+        // Known built-in flags (`--help`, `-h`) are still recognized as CLI flags, not payload.
+        assert_eq!(
+            find_trailing_payload_start(&to_vec(&["shell", "--service", "app", "--help"])),
+            None
+        );
+        assert_eq!(
+            find_trailing_payload_start(&to_vec(&["shell", "--service", "app", "-h"])),
             None
         );
     }

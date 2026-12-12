@@ -15,12 +15,13 @@ use ksni::{Icon, MenuItem, Status, ToolTip, Tray, menu::StandardItem};
 
 use crate::config::BarConfig;
 use crate::icons::{rasterize_argb32_24, upscale_argb32_24_to_48};
-use crate::launcher::{HandOffAction, build_handoff_argv, launch_in_terminal};
-use crate::sanitize::{escape_pango_markup, middle_ellipsis, sanitize_remote_text};
+use crate::launcher::{build_handoff_argv, launch_in_terminal};
+use crate::sanitize::escape_pango_markup;
 use crate::snapshot::{
     BarSnapshot, Freshness, VisualAttention, demo_snapshot, effective_freshness,
     empty_offline_snapshot, read_snapshot,
 };
+use crate::tray_menu::{TrayHandOff, tray_menu_model, tray_tool_tip};
 
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -159,126 +160,70 @@ impl Tray for HpcComposeTray {
     fn tool_tip(&self) -> ToolTip {
         let now = now_unix();
         let snap = self.current_snapshot();
-        let fresh = effective_freshness(&snap, now);
+        let (title, description) = tray_tool_tip(&snap, now);
         // StatusNotifierItem hosts (KDE Plasma, Waybar) render tooltip text
-        // as markup, so it is escaped even though it carries no remote text.
+        // as markup, so it is escaped.
         ToolTip {
-            title: escape_pango_markup(&format!(
-                "hpc-compose · {} ({})",
-                snap.worst_attention.as_str(),
-                fresh.as_str()
-            )),
-            description: escape_pango_markup(&format!(
-                "{} job(s), {} cluster(s)",
-                snap.jobs.len(),
-                snap.sessions.len()
-            )),
+            title: escape_pango_markup(&title),
+            description: escape_pango_markup(&description),
             ..Default::default()
         }
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
+        let now = now_unix();
         let snap = self.current_snapshot();
-        let mut items: Vec<MenuItem<Self>> = Vec::new();
-        for job in snap.jobs.iter().take(6) {
-            let jid = job.job_id.clone();
-            let prof = job.profile.clone();
-            let remote = job.remote.clone();
-            let root =
-                (!job.project_root.trim().is_empty()).then(|| PathBuf::from(&job.project_root));
-            let act = if job.attention == VisualAttention::ActionRequired && job.terminal {
-                HandOffAction::Debug
-            } else {
-                HandOffAction::Watch
-            };
-            // dbusmenu labels are plain text (no markup) in which `_` marks a
-            // mnemonic, so neutral text only needs literal underscores doubled.
-            let label = format!(
-                "{} {}",
-                sanitize_remote_text(&job.job_id),
-                middle_ellipsis(&job.display_name, 24, false)
-            )
-            .replace('_', "__");
-            items.push(
+        tray_menu_model(&snap, now)
+            .into_iter()
+            .map(|entry| {
+                let enabled = entry.enabled();
+                let label = entry.label;
+                let activate: Box<dyn Fn(&mut Self) + Send + 'static> = match entry.handoff {
+                    Some(handoff) => {
+                        Box::new(move |tray: &mut Self| launch_handoff(tray, &handoff))
+                    }
+                    None => Box::new(|_: &mut Self| {}),
+                };
                 StandardItem {
                     label,
-                    activate: Box::new(move |tray: &mut Self| {
-                        match build_handoff_argv(
-                            &tray.config.hpc_compose_bin,
-                            act,
-                            Some(&jid),
-                            prof.as_deref(),
-                            remote.as_deref(),
-                            None,
-                        ) {
-                            Ok(argv) => {
-                                if let Err(err) = launch_in_terminal(
-                                    tray.config.terminal.as_deref(),
-                                    root.as_deref(),
-                                    &argv,
-                                ) {
-                                    eprintln!(
-                                        "hpc-compose-bar: failed to launch terminal for job {jid}: {err:#}"
-                                    );
-                                }
-                            }
-                            Err(err) => {
-                                eprintln!(
-                                    "hpc-compose-bar: invalid handoff command for job {jid}: {err:#}"
-                                );
-                            }
-                        }
-                    }),
+                    enabled,
+                    activate,
                     ..Default::default()
                 }
-                .into(),
-            );
+                .into()
+            })
+            .collect()
+    }
+}
+
+/// Launches `handoff` in a terminal, reporting a failure on stderr.
+fn launch_handoff(tray: &HpcComposeTray, handoff: &TrayHandOff) {
+    let target = handoff
+        .job_id
+        .as_deref()
+        .or(handoff.remote.as_deref())
+        .unwrap_or("hpc-compose")
+        .to_string();
+    match build_handoff_argv(
+        &tray.config.hpc_compose_bin,
+        handoff.action,
+        handoff.job_id.as_deref(),
+        handoff.profile.as_deref(),
+        handoff.remote.as_deref(),
+        None,
+    ) {
+        Ok(argv) => {
+            if let Err(err) = launch_in_terminal(
+                tray.config.terminal.as_deref(),
+                handoff.project_root.as_deref(),
+                &argv,
+            ) {
+                eprintln!("hpc-compose-bar: failed to launch terminal for {target}: {err:#}");
+            }
         }
-        for s in snap
-            .sessions
-            .iter()
-            .filter(|s| s.freshness == Freshness::AuthRequired)
-            .take(3)
-        {
-            let display_prof = sanitize_remote_text(&s.profile);
-            let settings_prof = s.effective_settings_profile().map(str::to_string);
-            let login_host = s.login_host.clone();
-            items.push(
-                StandardItem {
-                    label: format!("Sign in · {display_prof}").replace('_', "__"),
-                    activate: Box::new(move |tray: &mut Self| {
-                        match build_handoff_argv(
-                            &tray.config.hpc_compose_bin,
-                            HandOffAction::RemoteLogin,
-                            None,
-                            settings_prof.as_deref(),
-                            Some(&login_host),
-                            None,
-                        ) {
-                            Ok(argv) => {
-                                if let Err(err) = launch_in_terminal(
-                                    tray.config.terminal.as_deref(),
-                                    None,
-                                    &argv,
-                                ) {
-                                    eprintln!(
-                                        "hpc-compose-bar: failed to launch sign-in terminal for {login_host}: {err:#}"
-                                    );
-                                }
-                            }
-                            Err(err) => {
-                                eprintln!(
-                                    "hpc-compose-bar: invalid sign-in handoff for {login_host}: {err:#}"
-                                );
-                            }
-                        }
-                    }),
-                    ..Default::default()
-                }
-                .into(),
-            );
+        Err(err) => {
+            eprintln!("hpc-compose-bar: invalid handoff command for {target}: {err:#}");
         }
-        items
     }
 }
 
@@ -362,6 +307,8 @@ mod tests {
     fn hostile_job_names_stay_plain_text_in_menu_labels_and_out_of_the_tooltip() {
         let tmp = tempfile::tempdir().unwrap();
         let mut snap = demo_snapshot(1_765_100_000);
+        // Rendered as real data; example data offers no command.
+        snap.demo = false;
         snap.jobs[0].display_name = "evil | <b>&\nx\x1b[31m_y".to_string();
         crate::snapshot::write_snapshot_atomic(tmp.path(), &snap).unwrap();
         let tray = HpcComposeTray::new(
@@ -381,13 +328,22 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(labels[0], "4242137 evil | <b>& x[31m__y");
+        let job = labels
+            .iter()
+            .find(|l| l.contains("4242137"))
+            .expect("the job is listed");
+        assert!(
+            job.contains(": 4242137 evil | <b>& x[31m__y · "),
+            "plain text, action first: {job:?}"
+        );
+        assert!(!labels.iter().any(|l| l.contains(['\n', '\x1b'])));
     }
 
     #[test]
     fn tray_filters_auth_required_before_limit_sanitizes_profile_and_caches_snapshot() {
         let tmp = tempfile::tempdir().unwrap();
         let mut snap = demo_snapshot(1_765_100_000);
+        snap.demo = false;
         snap.sessions = vec![
             ClusterSessionSnapshot {
                 profile: "c1".to_string(),
@@ -398,6 +354,7 @@ mod tests {
                 deadline_basis: None,
                 notify_email_configured: false,
                 note: None,
+                ..Default::default()
             },
             ClusterSessionSnapshot {
                 profile: "c2".to_string(),
@@ -408,6 +365,7 @@ mod tests {
                 deadline_basis: None,
                 notify_email_configured: false,
                 note: None,
+                ..Default::default()
             },
             ClusterSessionSnapshot {
                 profile: "c3".to_string(),
@@ -418,6 +376,7 @@ mod tests {
                 deadline_basis: None,
                 notify_email_configured: false,
                 note: None,
+                ..Default::default()
             },
             ClusterSessionSnapshot {
                 profile: "auth_4\n\x1b[31m".to_string(),
@@ -428,6 +387,7 @@ mod tests {
                 deadline_basis: None,
                 notify_email_configured: false,
                 note: None,
+                ..Default::default()
             },
         ];
         crate::snapshot::write_snapshot_atomic(tmp.path(), &snap).unwrap();
@@ -447,7 +407,9 @@ mod tests {
             })
             .collect();
         assert!(
-            labels.iter().any(|l| l == "Sign in · auth__4 [31m"),
+            labels
+                .iter()
+                .any(|l| l == "Sign in · auth__4 [31m (u@c4.example)"),
             "4th AuthRequired session must appear sanitized: {labels:?}"
         );
 

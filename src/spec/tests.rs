@@ -3411,7 +3411,8 @@ fn healthcheck_duration_and_conversion_helpers_cover_remaining_branches() {
     let mut vars = BTreeMap::new();
     vars.insert("PORT".into(), "9090".into());
     let mut test = HealthcheckTest::String("curl http://127.0.0.1:${PORT}/ready".into());
-    test.interpolate(&vars).expect("interpolate");
+    test.interpolate(&interpolate::InterpolationVars::new(&vars))
+        .expect("interpolate");
     assert_eq!(
         test.to_readiness(Some(12)).expect("http readiness"),
         ReadinessSpec::Http {
@@ -3513,7 +3514,9 @@ services:
     let mut list_env = EnvironmentSpec::List(vec!["URL=http://${HOST}".into()]);
     let mut vars = BTreeMap::new();
     vars.insert("HOST".into(), "localhost".into());
-    list_env.interpolate_values(&vars).expect("interpolate env");
+    list_env
+        .interpolate_values(&interpolate::InterpolationVars::new(&vars))
+        .expect("interpolate env");
     assert_eq!(
         list_env.to_pairs().expect("pairs"),
         vec![("URL".into(), "http://localhost".into())]
@@ -5103,11 +5106,13 @@ fn service_assert_artifact_pattern_rejects_bad_forms() {
 #[test]
 fn interpolate_string_collapses_double_dollar_and_nested_brace_defaults() {
     let empty = BTreeMap::<String, String>::new();
+    let empty = interpolate::InterpolationVars::new(&empty);
     assert_eq!(
         interpolate_string("${MISSING:-a$$b}", &empty).expect("double-dollar default"),
         "a$b"
     );
     let inner = BTreeMap::from([("INNER".to_string(), "deep".to_string())]);
+    let inner = interpolate::InterpolationVars::new(&inner);
     assert_eq!(
         interpolate_string("${MISSING:-${INNER}}", &inner).expect("nested-brace default"),
         "deep"
@@ -7374,6 +7379,91 @@ services:
         crate::planner::build_plan(&bad_path, bad_spec).expect_err("2 nodes * 4 gpus != 2 * 2");
     assert!(
         format!("{err:#}").contains("parallelism"),
+        "unexpected error: {err:#}"
+    );
+}
+
+#[test]
+fn variable_discovery_succeeds_on_specs_containing_job_time_variables() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let base = tmpdir.path().join("base.yaml");
+    let overlay = tmpdir.path().join("overlay.yaml");
+    fs::write(
+        &base,
+        r#"
+x-env:
+  env:
+    TOP_RANK: "${SLURM_PROCID}"
+    TOP_TAG: "${TOP_TAG:-default-tag}"
+services:
+  app:
+    image: "${IMAGE:-alpine:3.20}"
+    command: ["python", "train.py", "--rank", "${SLURM_PROCID}"]
+    environment:
+      DEVICES: "${CUDA_VISIBLE_DEVICES:-0}"
+      MODEL: "${MODEL}"
+"#,
+    )
+    .expect("write base");
+    fs::write(
+        &overlay,
+        r#"
+services:
+  app:
+    x-env:
+      env:
+        EXTRA: "${EXTRA_OPT:-fallback}"
+"#,
+    )
+    .expect("write overlay");
+
+    let vars = BTreeMap::from([("MODEL".to_string(), "llama".to_string())]);
+
+    let refs = referenced_variables(&base, &vars).expect("referenced_variables must succeed");
+    assert_eq!(
+        refs,
+        BTreeSet::from([
+            "CUDA_VISIBLE_DEVICES".to_string(),
+            "IMAGE".to_string(),
+            "MODEL".to_string(),
+            "SLURM_PROCID".to_string(),
+            "TOP_TAG".to_string(),
+        ])
+    );
+
+    let stack = vec![base.clone(), overlay.clone()];
+    let refs_many =
+        referenced_variables_many(&stack, &vars).expect("referenced_variables_many must succeed");
+    assert!(refs_many.contains("EXTRA_OPT"));
+    assert!(refs_many.contains("SLURM_PROCID"));
+    assert!(refs_many.contains("CUDA_VISIBLE_DEVICES"));
+    assert!(refs_many.contains("MODEL"));
+
+    let missing = missing_defaulted_variables(&base, &vars).expect("missing_defaulted_variables");
+    assert_eq!(
+        missing,
+        BTreeSet::from([
+            "CUDA_VISIBLE_DEVICES".to_string(),
+            "IMAGE".to_string(),
+            "TOP_TAG".to_string(),
+        ])
+    );
+
+    let missing_many =
+        missing_defaulted_variables_many(&stack, &vars).expect("missing_defaulted_variables_many");
+    assert!(missing_many.contains("EXTRA_OPT"));
+    assert!(missing_many.contains("CUDA_VISIBLE_DEVICES"));
+
+    let input = ComposeInput::capture(&stack);
+    assert_eq!(input.referenced_variables(&vars), refs_many);
+
+    // Normal resolution must still reject job-time variables.
+    let err = match input.resolve(&vars) {
+        Ok(_) => panic!("ComposeInput::resolve must still reject job-time variables"),
+        Err(err) => err,
+    };
+    assert!(
+        format!("{err:#}").contains("SLURM_PROCID"),
         "unexpected error: {err:#}"
     );
 }

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
-use hpc_compose_mcp::benchmark::run_offline_benchmark;
+use hpc_compose_mcp::benchmark::run_benchmark_with_cli;
 use hpc_compose_mcp::mcp_stdio::{McpServerConfig, run_stdio_server};
 use hpc_compose_mcp::policy::verify_embedded_policy_tiers;
 
@@ -35,6 +35,9 @@ enum Commands {
     Benchmark {
         #[arg(long)]
         json: bool,
+        /// Also check the generated overlay with this local hpc-compose binary.
+        #[arg(long)]
+        hpc_compose_bin: Option<String>,
     },
     /// Verify the compile-time embedded agent-command-policy.json read-only allowlist
     VerifyPolicy,
@@ -57,8 +60,11 @@ fn main() -> Result<()> {
                 allow_log_windows,
             })?;
         }
-        Commands::Benchmark { json } => {
-            let report = run_offline_benchmark()?;
+        Commands::Benchmark {
+            json,
+            hpc_compose_bin,
+        } => {
+            let report = run_benchmark_with_cli(hpc_compose_bin.as_deref())?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {

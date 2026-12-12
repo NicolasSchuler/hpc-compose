@@ -12,8 +12,17 @@ use crate::job::{RunBundleExportOptions, SubmissionRecord, export_run_bundle};
 
 pub(crate) mod comparison;
 pub(crate) mod html;
+#[cfg(test)]
+mod reads_tests;
 pub(crate) mod series;
 pub(crate) mod svg;
+
+#[cfg(test)]
+thread_local! {
+    static DATASET_TRAVERSALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RUN_MODELS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COMPARISON_MODELS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 static EPHEMERAL_STAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -116,94 +125,39 @@ pub(crate) fn render_bundle_report_html(bundle_dir: &Path, job_ids: &[String]) -
     }
 }
 
-/// Writes a single-run zero-CDN offline HTML report to `out_path`.
-///
-/// When `archive_root` is `Some`, reads directly (strictly read-only) from
-/// `archive_root`. When `archive_root` is `None`, stages an ephemeral
-/// publish-safe bundle first so the output always inherits the redaction
-/// allowlist.
-#[cfg(test)]
-pub(crate) fn write_single_run_html(
-    record: &SubmissionRecord,
-    archive_root: Option<&Path>,
-    known_secrets: BTreeSet<String>,
-    include_annotations: bool,
-    out_path: &Path,
-    cli_command: &str,
-) -> Result<()> {
-    write_single_run_html_in_window(
-        record,
-        archive_root,
-        known_secrets,
-        include_annotations,
-        out_path,
-        cli_command,
-        None,
-    )
+/// Render both formats from one immutable model, including the archive
+/// identity and, for a live job, a single private staging directory.
+pub(crate) struct ReportOutputs<'a> {
+    pub(crate) html: Option<&'a Path>,
+    pub(crate) svg: Option<&'a Path>,
+    pub(crate) command: &'a str,
 }
 
-/// Writes a single-run zero-CDN offline HTML report to `out_path`, optionally
-/// clipped to an explicit `[start_unix, end_unix]` analysis window.
-pub(crate) fn write_single_run_html_in_window(
+pub(crate) fn write_single_run(
     record: &SubmissionRecord,
     archive_root: Option<&Path>,
     known_secrets: BTreeSet<String>,
     include_annotations: bool,
-    out_path: &Path,
-    cli_command: &str,
     window: Option<(u64, u64)>,
+    outputs: ReportOutputs<'_>,
 ) -> Result<()> {
     let model = load_single_run_model_redacted_in_window(
         record,
         archive_root,
         known_secrets,
-        include_annotations,
+        include_annotations && outputs.html.is_some(),
         window,
     )?;
-    let cli_command = report_cli_command_in_window(cli_command, archive_root, window);
-    let html_text = html::render_single_run_html(&model, &cli_command);
-    write_output_file(out_path, html_text.as_bytes())
-}
-
-/// Writes a single-run deterministic publication-grade SVG figure to `out_path`.
-#[cfg(test)]
-pub(crate) fn write_single_run_svg(
-    record: &SubmissionRecord,
-    archive_root: Option<&Path>,
-    known_secrets: BTreeSet<String>,
-    out_path: &Path,
-    cli_command: &str,
-) -> Result<()> {
-    write_single_run_svg_in_window(
-        record,
-        archive_root,
-        known_secrets,
-        out_path,
-        cli_command,
-        None,
-    )
-}
-
-/// Writes a single-run deterministic publication-grade SVG figure to `out_path`,
-/// optionally clipped to an explicit `[start_unix, end_unix]` analysis window.
-pub(crate) fn write_single_run_svg_in_window(
-    record: &SubmissionRecord,
-    archive_root: Option<&Path>,
-    known_secrets: BTreeSet<String>,
-    out_path: &Path,
-    cli_command: &str,
-    window: Option<(u64, u64)>,
-) -> Result<()> {
-    let model = load_single_run_model_redacted_in_window(
-        record,
-        archive_root,
-        known_secrets,
-        false,
-        window,
-    )?;
-    let cli_command = report_cli_command_in_window(cli_command, archive_root, window);
-    let svg_text = svg::render_single_run_svg(&model, &cli_command);
-    write_output_file(out_path, svg_text.as_bytes())
+    let command = report_cli_command_in_window(outputs.command, archive_root, window);
+    if let Some(path) = outputs.html {
+        let html = html::render_single_run_html(&model, &format!("{command} --html <FILE>"));
+        write_output_file(path, html.as_bytes())?;
+    }
+    if let Some(path) = outputs.svg {
+        let svg = svg::render_single_run_svg(&model, &format!("{command} --svg <FILE>"));
+        write_output_file(path, svg.as_bytes())?;
+    }
+    Ok(())
 }
 
 /// The command a single-run report states as the one that renders it. An
@@ -252,35 +206,25 @@ fn report_cli_command_in_window(
     format!("{with_root} {option}")
 }
 
-/// Writes a multi-run comparison zero-CDN offline HTML report to `out_path`.
-pub(crate) fn write_comparison_html(
+/// Load and compare the selected jobs once regardless of output formats.
+pub(crate) fn write_comparison(
     records: &[SubmissionRecord],
     archive_root: Option<&Path>,
     known_secrets: BTreeSet<String>,
     factor: Option<&str>,
-    out_path: &Path,
-    cli_command: &str,
+    outputs: ReportOutputs<'_>,
 ) -> Result<()> {
     let model = load_comparison_model_redacted(records, archive_root, known_secrets, factor)?;
-    let cli_command = comparison_cli_command(cli_command, archive_root, factor);
-    let html_text = html::render_comparison_html(&model, &cli_command);
-    write_output_file(out_path, html_text.as_bytes())
-}
-
-/// Writes a multi-run comparison deterministic publication-grade SVG figure to
-/// `out_path`.
-pub(crate) fn write_comparison_svg(
-    records: &[SubmissionRecord],
-    archive_root: Option<&Path>,
-    known_secrets: BTreeSet<String>,
-    factor: Option<&str>,
-    out_path: &Path,
-    cli_command: &str,
-) -> Result<()> {
-    let model = load_comparison_model_redacted(records, archive_root, known_secrets, factor)?;
-    let cli_command = comparison_cli_command(cli_command, archive_root, factor);
-    let svg_text = svg::render_comparison_svg(&model, &cli_command);
-    write_output_file(out_path, svg_text.as_bytes())
+    let command = comparison_cli_command(outputs.command, archive_root, factor);
+    if let Some(path) = outputs.html {
+        let html = html::render_comparison_html(&model, &format!("{command} --html <FILE>"));
+        write_output_file(path, html.as_bytes())?;
+    }
+    if let Some(path) = outputs.svg {
+        let svg = svg::render_comparison_svg(&model, &format!("{command} --svg <FILE>"));
+        write_output_file(path, svg.as_bytes())?;
+    }
+    Ok(())
 }
 
 /// The command a comparison report states as the one that renders it. It
@@ -334,9 +278,10 @@ fn load_single_run_model_redacted_in_window(
     window: Option<(u64, u64)>,
 ) -> Result<series::SingleRunReportModel> {
     if let Some(root) = archive_root {
-        return series::load_single_run_replay_model_in_window(
+        return series::load_single_run_model_for_record_with_options(
             root,
-            Some(&record.job_id),
+            record,
+            series::ReportSource::Archive(series::replay_archive_label(root)),
             include_annotations,
             window,
         );
@@ -407,9 +352,9 @@ fn load_comparison_model_redacted(
     if let Some(root) = archive_root {
         // The same label a single-run replay gives the archive: the report
         // never says where on the rendering machine the archive sat.
-        return comparison::load_comparison_model_from_archive(
+        return comparison::comparison_from_records(
             root,
-            &job_ids,
+            records,
             factor,
             series::ReportSource::Archive(series::replay_archive_label(root)),
         );
@@ -486,13 +431,17 @@ pub(crate) mod test_fixtures {
     }
 
     fn iso(offset: u64) -> String {
-        let total = 20 + offset;
-        format!("2025-12-07T09:{:02}:{:02}Z", 33 + total / 60, total % 60)
+        let (date, clock) = super::series::utc_date_and_clock(FIXTURE_T0 + offset);
+        format!("{date}T{clock}Z")
     }
 
     /// Writes `run` as a tracked job under `root/.hpc-compose`, so `root`
     /// can be read as an archive root.
     pub(crate) fn write_tracked_job(root: &Path, run: &FixtureRun) {
+        write_tracked_job_for_duration(root, run, 60);
+    }
+
+    pub(super) fn write_tracked_job_for_duration(root: &Path, run: &FixtureRun, duration: u64) {
         let meta = root.join(".hpc-compose");
         let jobs_dir = meta.join("jobs");
         let job_dir = meta.join(&run.job_id);
@@ -560,18 +509,18 @@ pub(crate) mod test_fixtures {
         let state = serde_json::json!({
             "state_schema_version": 1,
             "revision": 2,
-            "updated_at_unix": FIXTURE_T0 + 60,
+            "updated_at_unix": FIXTURE_T0 + duration,
             "backend": "slurm",
             "job_status": if run.failed { "failed" } else { "completed" },
             "lifecycle_stage": "finished",
             "job_started_at": FIXTURE_T0,
-            "job_finished_at": FIXTURE_T0 + 60,
+            "job_finished_at": FIXTURE_T0 + duration,
             "services": [
                 {
                     "service_name": "api",
                     "started_at": FIXTURE_T0,
                     "ready_at": FIXTURE_T0 + 5,
-                    "finished_at": FIXTURE_T0 + 60,
+                    "finished_at": FIXTURE_T0 + duration,
                     "healthy": true,
                     "completed_successfully": true,
                     "last_exit_code": 0
@@ -580,7 +529,7 @@ pub(crate) mod test_fixtures {
                     "service_name": "app",
                     "started_at": FIXTURE_T0 + 5,
                     "ready_at": FIXTURE_T0 + 10,
-                    "finished_at": FIXTURE_T0 + 60,
+                    "finished_at": FIXTURE_T0 + duration,
                     "healthy": !run.failed,
                     "completed_successfully": !run.failed,
                     "last_exit_code": if run.failed { 1 } else { 0 },
@@ -595,7 +544,7 @@ pub(crate) mod test_fixtures {
             (2, 0, "phase.entered", Some("model_load")),
             (3, 15, "phase.exited", Some("model_load")),
             (4, 15, "phase.entered", Some("eval")),
-            (5, 60, "phase.exited", Some("eval")),
+            (5, duration, "phase.exited", Some("eval")),
         ]
         .iter()
         .map(|(seq, offset, kind, phase)| {
@@ -636,7 +585,7 @@ pub(crate) mod test_fixtures {
         let mut gpu_lines = String::new();
         let mut cpu_lines = String::new();
         let mut coverage_lines = String::new();
-        for step in (0..=60_u64).step_by(5) {
+        for step in (0..=duration).step_by(5) {
             let ts = FIXTURE_T0 + step;
             let at = iso(step);
             let in_outage = run.with_outage && (25..=40).contains(&step);
@@ -685,10 +634,45 @@ mod tests {
     use std::path::Path;
 
     use super::test_fixtures::{self, FixtureRun, write_tracked_job};
-    use super::{
-        EphemeralStageDir, report_cli_command_in_window, write_single_run_html_in_window,
-        write_single_run_svg_in_window,
-    };
+    use super::{EphemeralStageDir, ReportOutputs, report_cli_command_in_window, write_single_run};
+
+    #[test]
+    fn all_services_ready_anchor_is_withheld_while_a_probed_service_never_became_ready() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        write_tracked_job(tmp.path(), &FixtureRun::new("77110"));
+        let mut model = crate::report::series::load_single_run_model_from_archive_with_options(
+            tmp.path(),
+            Some("77110"),
+            "bundle",
+            false,
+        )
+        .expect("fixture model");
+        let lane =
+            |service: &str, ready_rel_s: Option<f64>| crate::report::series::ReportServiceLane {
+                service: service.to_string(),
+                status: "running".to_string(),
+                start_rel_s: 0.0,
+                ready_rel_s,
+                end_rel_s: 60.0,
+                exit_code: None,
+                restart_count: 0,
+                readiness_probe: Some(true),
+            };
+        model.service_lanes = vec![lane("cache", Some(10.0)), lane("inference", Some(25.0))];
+        assert_eq!(
+            super::comparison::resolve_anchor_unix(&model, "all_services_ready"),
+            Some(model.t0_unix + 25)
+        );
+        // The JS overlay resolves the same anchor by the same rule.
+        assert!(super::html::APP_JS.contains(
+            "if (lane.readiness_probe === true && lane.ready_rel_s == null) return null;"
+        ));
+        model.service_lanes[1].ready_rel_s = None;
+        assert_eq!(
+            super::comparison::resolve_anchor_unix(&model, "all_services_ready"),
+            None
+        );
+    }
 
     #[test]
     fn live_reports_of_the_same_run_are_byte_identical_and_name_no_staging_path() {
@@ -707,10 +691,19 @@ mod tests {
         for name in ["first", "second"] {
             let html = out.path().join(format!("{name}.html"));
             let svg = out.path().join(format!("{name}.svg"));
-            super::write_single_run_html(&record, None, BTreeSet::new(), false, &html, "cmd")
-                .expect("live html");
-            super::write_single_run_svg(&record, None, BTreeSet::new(), &svg, "cmd")
-                .expect("live svg");
+            write_single_run(
+                &record,
+                None,
+                BTreeSet::new(),
+                false,
+                None,
+                ReportOutputs {
+                    html: Some(&html),
+                    svg: Some(&svg),
+                    command: "cmd",
+                },
+            )
+            .expect("live HTML and SVG");
             pages.push(fs::read_to_string(html).unwrap());
             figures.push(fs::read_to_string(svg).unwrap());
         }
@@ -998,23 +991,17 @@ mod tests {
         ));
         let html_path = tmp.path().join("windowed.html");
         let svg_path = tmp.path().join("windowed.svg");
-        write_single_run_html_in_window(
+        write_single_run(
             &record,
             Some(tmp.path()),
             BTreeSet::new(),
             false,
-            &html_path,
-            "hpc-compose stats --job-id 42010 --summary --html windowed.html",
             window,
-        )
-        .unwrap();
-        write_single_run_svg_in_window(
-            &record,
-            Some(tmp.path()),
-            BTreeSet::new(),
-            &svg_path,
-            "hpc-compose stats --job-id 42010 --summary --svg windowed.svg",
-            window,
+            ReportOutputs {
+                html: Some(&html_path),
+                svg: Some(&svg_path),
+                command: "hpc-compose stats --job-id 42010 --summary",
+            },
         )
         .unwrap();
         let html_text = fs::read_to_string(&html_path).unwrap();

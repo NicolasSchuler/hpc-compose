@@ -162,15 +162,17 @@ pub(super) fn render_mpi_hostfile_helper(out: &mut String) {
     out.push_str("  local slots=${3:-}\n");
     out.push_str("  local -a nodes=()\n");
     out.push_str("  local node\n");
-    out.push_str("  mkdir -p \"$(dirname \"$hostfile\")\"\n");
-    out.push_str("  : > \"$hostfile\"\n");
+    out.push_str("  mkdir -p \"$(dirname \"$hostfile\")\" || return $?\n");
+    out.push_str("  : > \"$hostfile\" || return $?\n");
     out.push_str("  read -r -a nodes <<< \"$nodelist\"\n");
-    out.push_str("  for node in \"${nodes[@]}\"; do\n");
+    out.push_str("  for node in \"${nodes[@]+\"${nodes[@]}\"}\"; do\n");
     out.push_str("    [[ -z \"$node\" ]] && continue\n");
     out.push_str("    if [[ -n \"$slots\" ]]; then\n");
-    out.push_str("      printf '%s slots=%s\\n' \"$node\" \"$slots\" >> \"$hostfile\"\n");
+    out.push_str(
+        "      printf '%s slots=%s\\n' \"$node\" \"$slots\" >> \"$hostfile\" || return $?\n",
+    );
     out.push_str("    else\n");
-    out.push_str("      printf '%s\\n' \"$node\" >> \"$hostfile\"\n");
+    out.push_str("      printf '%s\\n' \"$node\" >> \"$hostfile\" || return $?\n");
     out.push_str("    fi\n");
     out.push_str("  done\n");
     out.push_str("}\n\n");

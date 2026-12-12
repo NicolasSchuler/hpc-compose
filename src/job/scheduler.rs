@@ -106,6 +106,38 @@ pub struct PsServiceRow {
 }
 
 impl PsServiceRow {
+    /// A recovered service or one stopped by the supervisor should not
+    /// offer a corrective action for a historical exit code.
+    pub(crate) fn is_failed(&self) -> bool {
+        let status = self.parsed_status();
+        if self.stop_reason.is_some()
+            || self.completed_successfully == Some(true)
+            || status.as_ref().is_some_and(ServiceStatus::is_active)
+        {
+            return false;
+        }
+        status == Some(ServiceStatus::Failed)
+            || self.last_exit_code.is_some_and(|code| code != 0)
+            || self.completed_successfully == Some(false)
+                && status == Some(ServiceStatus::Exited)
+                && self.last_exit_code != Some(0)
+    }
+
+    /// Prefer a recorded nonzero exit over a scheduler-only failure projection.
+    pub(crate) fn first_failed(services: &[Self]) -> Option<&Self> {
+        services
+            .iter()
+            .filter(|row| row.is_failed())
+            .min_by_key(|row| {
+                (
+                    row.last_exit_code.is_none_or(|code| code == 0),
+                    row.finished_at.is_none(),
+                    row.finished_at,
+                    row.service_name.as_str(),
+                )
+            })
+    }
+
     /// Parses the serialized service status into a typed [`ServiceStatus`].
     #[must_use]
     pub fn parsed_status(&self) -> Option<ServiceStatus> {

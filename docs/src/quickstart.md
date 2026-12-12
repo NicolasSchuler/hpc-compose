@@ -289,20 +289,35 @@ Failure fork:
 hpc-compose logs --service app --lines 100 -f compose.yaml
 ```
 
-Expected signal: output from the `app` service, or an explicit “not available
-yet”/path hint while the job is pending or starting. Use `--follow` only when a
-stream is useful; the bounded command above is deterministic for scripts and
-support captures.
+Expected signal: after the job ran, the output contains this line from the
+`app` service log, `.hpc-compose/<job-id>/logs/app.log`:
+
+```text
+[app] Hello from Slurm!
+```
+
+While the job is pending or starting, the command prints an explicit “not
+available yet” or path hint instead. Use `--follow` only when a stream is
+useful; the bounded command above is deterministic for scripts and support
+captures.
 
 Failure fork: run `hpc-compose debug -f compose.yaml`. If the batch job ran but
 the service log did not appear, the debug report distinguishes scheduler,
 launcher, readiness, and service-exit evidence.
 
-The smoke is successful when the job reaches `COMPLETED`, the service exits
-successfully, and its expected log is readable. Return to [Examples](examples.md)
-to adapt the selected workload, continue with the [Runbook](runbook.md) for
-repeat operations, or use [Worked Failure Recovery](failure-recovery.md) when a
-stage does not reach its expected signal.
+## Success Looks Like
+
+The smoke succeeded when all three hold:
+
+- `hpc-compose status --format json -f compose.yaml` reports `COMPLETED`;
+- the `app` service exited successfully (`hpc-compose ps -f compose.yaml`);
+- `hpc-compose logs --service app -f compose.yaml` prints `[app] Hello from Slurm!`.
+
+Next, return to [Examples](examples.md) to adapt the workload, then
+[watch a run](runtime-observability.md#watch-ui),
+[compare replicates](runtime-observability.md#n-way-comparison-matrix--offline-htmlsvg-reports),
+or [hand off an archive](artifacts-and-resume.md#provenance-lineage-and-publish-safe-run-bundles).
+For a missed signal, use [Worked Failure Recovery](failure-recovery.md).
 
 ## Read Next
 

@@ -20,6 +20,8 @@
 //! (excluding `.git/`, build output, virtualenvs); it falls back to a conservative
 //! conventional walk that honors a root `.gitignore` and skips common generated
 //! metadata/cache roots when the tree is not a git repo or git is unavailable.
+//! Both paths exclude the resolved cache subtree, tracked job state and
+//! generated launchers so a snapshot cannot recursively include prior captures.
 //!
 //! A `.hpcignore` at the snapshot root (gitignore/dockerignore-style) excludes
 //! additional paths on top of `.gitignore`, so a tracked file can still be kept
@@ -96,16 +98,66 @@ struct SourceEntry {
 /// Returns an error when the tree cannot be enumerated or read, or when the
 /// snapshot cannot be materialized into the store.
 pub fn stage_source(root: &Path, cache_dir: &Path) -> Result<SourceSnapshot> {
-    stage_source_with_hook(root, cache_dir, |_| {})
+    stage_source_excluding(root, cache_dir, &[])
+}
+
+/// Also exclude this invocation's generated launcher and any dedicated runtime
+/// directory. Exclusions use the resolved paths, never filenames or globs.
+pub(crate) fn stage_source_excluding(
+    root: &Path,
+    cache_dir: &Path,
+    generated: &[PathBuf],
+) -> Result<SourceSnapshot> {
+    stage_source_with_hook(root, cache_dir, generated, |_| {})
 }
 
 fn stage_source_with_hook(
     root: &Path,
     cache_dir: &Path,
+    generated: &[PathBuf],
     mut before_copy: impl FnMut(usize),
 ) -> Result<SourceSnapshot> {
+    let source_root = root
+        .canonicalize()
+        .with_context(|| format!("failed to resolve source root {}", root.display()))?;
+    // Resolve the actual cache location before listing files. A symlink in a
+    // parent directory can put an apparently external cache inside the tree.
+    fs::create_dir_all(cache_dir)
+        .with_context(|| format!("failed to create cache directory {}", cache_dir.display()))?;
+    let cache_root = cache_dir
+        .canonicalize()
+        .with_context(|| format!("failed to resolve cache directory {}", cache_dir.display()))?;
+    anyhow::ensure!(
+        cache_root != source_root,
+        "cache directory is the source root at {}. Choose a separate cache directory or a dedicated subdirectory",
+        root.display()
+    );
+    let mut excluded = Vec::new();
+    if let Ok(rel) = cache_root.strip_prefix(&source_root) {
+        excluded.push(rel.to_owned());
+    }
+    for path in generated {
+        // A preview or first submission may not have written these yet.
+        let resolved = match path.canonicalize() {
+            Ok(path) => path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("failed to resolve generated output {}", path.display())
+                });
+            }
+        };
+        if let Ok(rel) = resolved.strip_prefix(&source_root) {
+            anyhow::ensure!(
+                !rel.as_os_str().is_empty(),
+                "generated output is the source root at {}. Choose a dedicated runtime directory",
+                root.display()
+            );
+            excluded.push(rel.to_owned());
+        }
+    }
     for attempt in 0..MAX_CAPTURE_ATTEMPTS {
-        let entries = enumerate_source(root)
+        let entries = enumerate_source(root, &excluded)
             .with_context(|| format!("failed to enumerate source tree at {}", root.display()))?;
         let content_hash = hash_source(&entries)
             .with_context(|| format!("failed to hash source tree at {}", root.display()))?;
@@ -163,10 +215,10 @@ fn stage_source_with_hook(
 /// Enumerates the working-tree source file set rooted at `root`, sorted by
 /// relative path. Prefers git (working-tree bytes, `.gitignore`-aware) and falls
 /// back to a conventional `.gitignore`-aware walk.
-fn enumerate_source(root: &Path) -> Result<Vec<SourceEntry>> {
-    let rels = match git_listed_files(root) {
+fn enumerate_source(root: &Path, excluded: &[PathBuf]) -> Result<Vec<SourceEntry>> {
+    let rels = match git_listed_files(root, excluded) {
         Some(rels) => rels,
-        None => walk_files(root)?,
+        None => walk_files(root, excluded)?,
     };
     let ignore = HpcIgnore::load(root);
     let mut entries = Vec::with_capacity(rels.len());
@@ -174,7 +226,7 @@ fn enumerate_source(root: &Path) -> Result<Vec<SourceEntry>> {
     for rel in rels {
         // Defense in depth: never let an odd path (`..`, absolute) escape the
         // destination directory when the snapshot is copied.
-        if !is_safe_rel(&rel) {
+        if !is_safe_rel(&rel) || is_generated_path(Path::new(&rel), excluded) {
             continue;
         }
         // Honor a repo-root .hpcignore (extra excludes on top of .gitignore).
@@ -198,6 +250,9 @@ fn enumerate_source(root: &Path) -> Result<Vec<SourceEntry>> {
                 is_exec: false,
             });
         } else if file_type.is_file() {
+            if is_generated_launcher(&abs)? {
+                continue;
+            }
             let is_exec = is_executable(&meta);
             entries.push(SourceEntry {
                 rel,
@@ -213,6 +268,49 @@ fn enumerate_source(root: &Path) -> Result<Vec<SourceEntry>> {
     entries.sort_by(|a, b| a.rel.cmp(&b.rel));
     entries.dedup_by(|a, b| a.rel == b.rel);
     Ok(entries)
+}
+
+/// Keep authored settings and cluster profiles, including those in a nested
+/// Compose project, while excluding job records and runtime output.
+fn is_generated_path(rel: &Path, excluded: &[PathBuf]) -> bool {
+    if excluded.iter().any(|generated| rel.starts_with(generated)) {
+        return true;
+    }
+    let mut parts = rel.iter().peekable();
+    while let Some(part) = parts.next() {
+        if part == ".hpc-compose"
+            && let Some(state) = parts.peek().and_then(|part| part.to_str())
+            && (matches!(state, "jobs" | "logs" | "locks")
+                || state.starts_with("local-")
+                || state.starts_with(|c: char| c.is_ascii_digit())
+                || (state.starts_with("latest")
+                    && (state.ends_with(".json") || state.ends_with(".json.lock"))))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// A default script name alone is not evidence that we generated the file.
+fn is_generated_launcher(path: &Path) -> Result<bool> {
+    use std::io::Read;
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Ok(false);
+    };
+    if !name.starts_with("hpc-compose")
+        || !(name.ends_with(".sbatch") || name.ends_with(".local.sh"))
+    {
+        return Ok(false);
+    }
+    let mut header = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(256).read_to_end(&mut header))
+        .with_context(|| format!("failed to check script header at {}", path.display()))?;
+    Ok(header.split(|byte| *byte == b'\n').take(4).any(|line| {
+        line.starts_with(b"# Generated by hpc-compose for job ")
+            || line == b"# Local launcher generated by hpc-compose"
+    }))
 }
 
 /// The `.py` files among a set of `.hpcignore`-excluded paths. Excluding Python
@@ -276,19 +374,26 @@ fn warn_hpcignore_exclusions(excluded: &[String]) {
 /// Lists working-tree files via git, or `None` when `root` is not a git repo or
 /// git is unavailable. Tracked files are reported at their current on-disk bytes;
 /// untracked-but-not-ignored files are included; `.gitignore`d paths are not.
-fn git_listed_files(root: &Path) -> Option<Vec<String>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args([
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ])
-        .output()
-        .ok()?;
+fn git_listed_files(root: &Path, excluded: &[PathBuf]) -> Option<Vec<String>> {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(root).args([
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ]);
+    if !excluded.is_empty() {
+        // Omit previous snapshots and job outputs before buffering git's list.
+        // Literal pathspecs protect names containing glob syntax.
+        command.args(["--", "."]);
+        for generated in excluded {
+            let mut exclude = std::ffi::OsString::from(":(exclude,literal)");
+            exclude.push(generated);
+            command.arg(exclude);
+        }
+    }
+    let output = command.output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -309,7 +414,7 @@ fn git_listed_files(root: &Path) -> Option<Vec<String>> {
 /// Recursively lists files under `root` (relative, `/`-separated). This is only
 /// the non-git fallback, so it conservatively honors root `.gitignore` rules and
 /// skips conventional generated/cache directories that should never be source.
-fn walk_files(root: &Path) -> Result<Vec<String>> {
+fn walk_files(root: &Path, excluded: &[PathBuf]) -> Result<Vec<String>> {
     let gitignore = HpcIgnore::load_named(root, ".gitignore");
     let mut rels = Vec::new();
     let mut stack = vec![root.to_path_buf()];
@@ -332,6 +437,9 @@ fn walk_files(root: &Path) -> Result<Vec<String>> {
                     .and_then(Path::to_str)
                     .map(|rel| rel.replace('\\', "/"));
                 if is_conventional_fallback_exclusion(&entry.file_name())
+                    || rel
+                        .as_deref()
+                        .is_some_and(|rel| is_generated_path(Path::new(rel), excluded))
                     || rel
                         .as_deref()
                         .is_some_and(|rel| gitignore.can_prune_dir(rel))
@@ -359,7 +467,6 @@ fn is_conventional_fallback_exclusion(name: &std::ffi::OsStr) -> bool {
         name.to_str(),
         Some(
             ".git"
-                | ".hpc-compose"
                 | "target"
                 | "node_modules"
                 | ".venv"
@@ -720,7 +827,7 @@ mod tests {
     }
 
     fn hash_at(root: &Path) -> String {
-        hash_source(&enumerate_source(root).expect("enumerate")).expect("hash")
+        hash_source(&enumerate_source(root, &[]).expect("enumerate")).expect("hash")
     }
 
     #[test]
@@ -810,6 +917,98 @@ mod tests {
     }
 
     #[test]
+    fn in_tree_cache_and_generated_jobs_stay_out_of_repeated_snapshots() {
+        for use_git in [false, true] {
+            let tmp = tempfile::tempdir().expect("project");
+            let root = tmp.path();
+            let cache = root.join("output/cache[1]");
+            let generated = [
+                root.join("work/runs[1]"),
+                root.join("work/command with spaces"),
+            ];
+            write(root, "work/runs1/keep.txt", b"unrelated runtime sibling");
+            write(root, "work/notes", b"authored file beside the script");
+            write(root, "output/cache1/keep.txt", b"unrelated sibling");
+            write(root, "hpc-compose.sbatch", b"#!/bin/bash\necho authored\n");
+            write(root, ".hpc-compose/settings.toml", b"version = 1\n");
+            write(root, "src/main.rs", b"source");
+            if use_git {
+                for args in [vec!["init", "-q"], vec!["add", "-f", "."]] {
+                    let status = Command::new("git")
+                        .arg("-C")
+                        .arg(root)
+                        .args(args)
+                        .status()
+                        .expect("test repository");
+                    assert!(status.success());
+                }
+            }
+            assert_eq!(git_listed_files(root, &[]).is_some(), use_git);
+            let first = stage_source_excluding(root, &cache, &generated).expect("first capture");
+            assert_eq!(first.file_count, 6);
+            assert!(first.dir.join("hpc-compose.sbatch").is_file());
+            assert!(first.dir.join(".hpc-compose/settings.toml").is_file());
+            write(root, ".hpc-compose/jobs/42.json", b"record");
+            write(root, ".hpc-compose/latest.json", b"pointer");
+            write(root, "app/.hpc-compose/local-42/state.json", b"runtime");
+            write(
+                root,
+                "app/hpc-compose.sbatch",
+                b"#!/bin/bash\n# Generated by hpc-compose for job example\n",
+            );
+            write(
+                root,
+                "app/hpc-compose.local.sh",
+                b"#!/bin/bash\n# Local launcher generated by hpc-compose\n",
+            );
+            write(&cache, "base/image.sqsh", b"generated image");
+            write(root, "work/runs[1]/42/state.json", b"private job state");
+            write(root, "work/command with spaces", b"generated script");
+            let second =
+                stage_source_excluding(root, &cache, &generated).expect("repeated capture");
+            assert_eq!(second.action, StagedInputAction::Reused);
+            assert_eq!(second.dir, first.dir);
+            assert_eq!(second.file_count, first.file_count);
+            assert_eq!(second.content_hash, first.content_hash);
+            write(root, "src/main.rs", b"edited source");
+            let changed = stage_source_excluding(root, &cache, &generated).expect("source change");
+            assert_ne!(changed.content_hash, first.content_hash);
+            assert!(changed.dir.join("work/runs1/keep.txt").is_file());
+            assert!(changed.dir.join("work/notes").is_file());
+            assert!(!changed.dir.join("work/runs[1]").exists());
+            assert!(!changed.dir.join("work/command with spaces").exists());
+            assert!(changed.dir.join("output/cache1/keep.txt").is_file());
+            assert!(!changed.dir.join("output/cache[1]").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cache_under_a_symlinked_parent_is_excluded_and_root_aliases_are_rejected() {
+        let tmp = tempfile::tempdir().expect("project");
+        let root = tmp.path().join("project");
+        write(&root, "src/lib.rs", b"source");
+        let alias = tmp.path().join("alias");
+        std::os::unix::fs::symlink(&root, &alias).expect("external alias");
+        let cache = alias.join("nested/cache");
+        let first = stage_source(&root, &cache).expect("first capture");
+        let second = stage_source(&root, &cache).expect("second capture");
+        assert_eq!(first.content_hash, second.content_hash);
+        assert_eq!(second.file_count, 1);
+        let err = stage_source(&root, &alias).expect_err("cache and source root coincide");
+        assert!(
+            err.to_string()
+                .contains("cache directory is the source root")
+        );
+        let err = stage_source_excluding(&root, &cache, &[alias])
+            .expect_err("runtime and source root coincide");
+        assert!(
+            err.to_string()
+                .contains("generated output is the source root")
+        );
+    }
+
+    #[test]
     fn stage_source_distinguishes_and_retains_dirty_state() {
         let src = tempfile::tempdir().expect("src");
         let cache = tempfile::tempdir().expect("cache");
@@ -838,7 +1037,7 @@ mod tests {
         let cache = tempfile::tempdir().expect("cache");
         write(src.path(), "changing.txt", b"before");
 
-        let snapshot = stage_source_with_hook(src.path(), cache.path(), |attempt| {
+        let snapshot = stage_source_with_hook(src.path(), cache.path(), &[], |attempt| {
             if attempt == 0 {
                 write(src.path(), "changing.txt", b"after");
             }
@@ -849,7 +1048,7 @@ mod tests {
             fs::read(snapshot.dir.join("changing.txt")).expect("staged bytes"),
             b"after"
         );
-        let current_entries = enumerate_source(src.path()).expect("current entries");
+        let current_entries = enumerate_source(src.path(), &[]).expect("current entries");
         let copied_hash =
             hash_materialized_entries(&current_entries, &snapshot.dir).expect("copied hash");
         assert_eq!(snapshot.content_hash, copied_hash);
@@ -889,7 +1088,7 @@ mod tests {
         write(root, "keep.rs", b"x");
         write(root, "nested/mod.rs", b"y");
         write(root, ".git/config", b"[core]");
-        let mut rels = walk_files(root).expect("walk");
+        let mut rels = walk_files(root, &[]).expect("walk");
         rels.sort();
         assert!(rels.contains(&"keep.rs".to_string()));
         assert!(rels.contains(&"nested/mod.rs".to_string()));
@@ -911,7 +1110,7 @@ mod tests {
         write(root, "target/debug/binary", b"binary");
         write(root, "node_modules/pkg/index.js", b"package");
 
-        let rels = walk_files(root).expect("fallback walk");
+        let rels = walk_files(root, &[]).expect("fallback walk");
         assert!(rels.contains(&"src/main.rs".to_string()));
         assert!(rels.contains(&".gitignore".to_string()));
         for excluded in [
@@ -1019,5 +1218,37 @@ mod tests {
         );
         // The .hpcignore file itself is a tracked source file and is kept.
         assert!(snap.dir.join(".hpcignore").exists());
+    }
+
+    #[test]
+    fn is_generated_path_inspects_nested_hpc_compose_segments_after_custom_dirs() {
+        assert!(!is_generated_path(
+            Path::new(".hpc-compose/settings.toml"),
+            &[]
+        ));
+        assert!(!is_generated_path(
+            Path::new(".hpc-compose/custom/notes.txt"),
+            &[]
+        ));
+        assert!(!is_generated_path(
+            Path::new(".hpc-compose/custom/.hpc-compose/settings.toml"),
+            &[]
+        ));
+        assert!(is_generated_path(
+            Path::new(".hpc-compose/custom/.hpc-compose/jobs/123.json"),
+            &[]
+        ));
+        assert!(is_generated_path(
+            Path::new(".hpc-compose/.hpc-compose/jobs/456.json"),
+            &[]
+        ));
+        assert!(is_generated_path(
+            Path::new(".hpc-compose/custom/.hpc-compose/98765/state.json"),
+            &[]
+        ));
+        assert!(is_generated_path(
+            Path::new(".hpc-compose/custom/.hpc-compose/latest.json"),
+            &[]
+        ));
     }
 }

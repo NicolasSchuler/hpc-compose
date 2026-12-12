@@ -11,8 +11,8 @@ use anyhow::{Result, bail};
 use hpc_compose::cli::{HoldOnExit, OutputFormat};
 use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
-    SchedulerOptions, SubmissionRecord, WatchOutcome, build_status_snapshot,
-    runtime_job_root_for_record,
+    observations::{SchedulerOptions, WatchOutcome, build_status_snapshot},
+    repository::{SubmissionRecord, runtime_job_root_for_record},
 };
 use hpc_compose::runtime_plan::RuntimePlan;
 
@@ -1024,9 +1024,10 @@ mod tests {
         );
     }
 
-    /// A tracked local dev record whose runtime state names `supervisor` as a
-    /// running supervisor PID.
-    fn running_local_dev_record(root: &Path, supervisor: u32) -> SubmissionRecord {
+    /// Follow the dev launch path so the stored PID names the sealed launcher.
+    fn running_local_dev(root: &Path) -> (SubmissionRecord, std::process::Child) {
+        let launcher = root.join("dev.local.sh");
+        write(&launcher, "while :; do sleep 1; done\n");
         let image = root.join("local.sqsh");
         write(&image, "sqsh");
         let compose = root.join("compose.yaml");
@@ -1039,41 +1040,30 @@ mod tests {
             ),
         );
         let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
-        let record = hpc_compose::job::build_submission_record_with_backend(
+        let record = hpc_compose::job::repository::build_submission_record_with_backend(
             &compose,
             root,
-            &root.join("dev.local.sh"),
+            &launcher,
             &plan,
             "local-dev-1",
-            hpc_compose::job::SubmissionBackend::Local,
+            hpc_compose::job::repository::SubmissionBackend::Local,
         )
         .expect("record");
-        let state = hpc_compose::job::state_path_for_record(&record);
-        write(
-            &state,
-            &serde_json::json!({
-                "backend": hpc_compose::job::SubmissionBackend::Local,
-                "job_status": "RUNNING",
-                "job_exit_code": serde_json::Value::Null,
-                "supervisor_pid": supervisor,
-                "services": [],
-            })
-            .to_string(),
-        );
-        record
-    }
-
-    /// Spawns a stand-in supervisor (`bash <launcher>`, as `dev` runs it).
-    fn spawn_supervisor(root: &Path) -> std::process::Child {
-        let launcher = root.join("dev.local.sh");
-        write(&launcher, "while :; do sleep 1; done\n");
-        std::process::Command::new("bash")
-            .arg(&launcher)
+        hpc_compose::job::repository::write_submission_record(&record).expect("seal launcher");
+        let supervisor = std::process::Command::new("bash")
+            .arg(record.archived_script_path.as_deref().expect("sealed path"))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .expect("spawn supervisor")
+            .expect("spawn supervisor");
+        crate::commands::runtime::local::write_local_runtime_state_stub(
+            &record,
+            &plan,
+            supervisor.id(),
+        )
+        .expect("runtime state");
+        (record, supervisor)
     }
 
     /// Waits up to ten seconds for `child` to exit (killing it otherwise) and
@@ -1091,10 +1081,13 @@ mod tests {
         false
     }
 
-    fn scheduler_status(state: &str, failed: bool) -> hpc_compose::job::SchedulerStatus {
-        hpc_compose::job::SchedulerStatus {
+    fn scheduler_status(
+        state: &str,
+        failed: bool,
+    ) -> hpc_compose::job::observations::SchedulerStatus {
+        hpc_compose::job::observations::SchedulerStatus {
             state: state.to_string(),
-            source: hpc_compose::job::SchedulerSource::LocalOnly,
+            source: hpc_compose::job::repository::SchedulerSource::LocalOnly,
             terminal: state != "RUNNING",
             failed,
             detail: None,
@@ -1104,8 +1097,7 @@ mod tests {
     #[test]
     fn dev_tui_stops_the_local_job_even_when_the_watch_ui_fails_to_start() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let mut supervisor = spawn_supervisor(tmpdir.path());
-        let record = running_local_dev_record(tmpdir.path(), supervisor.id());
+        let (record, mut supervisor) = running_local_dev(tmpdir.path());
 
         let err = finish_dev_tui(
             &record,
@@ -1125,8 +1117,7 @@ mod tests {
     #[test]
     fn dev_tui_keep_running_leaves_the_local_job_alone() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let mut supervisor = spawn_supervisor(tmpdir.path());
-        let record = running_local_dev_record(tmpdir.path(), supervisor.id());
+        let (record, mut supervisor) = running_local_dev(tmpdir.path());
 
         finish_dev_tui(
             &record,
@@ -1149,8 +1140,7 @@ mod tests {
     #[test]
     fn dev_tui_failed_job_exits_non_zero_like_text_mode() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let mut supervisor = spawn_supervisor(tmpdir.path());
-        let record = running_local_dev_record(tmpdir.path(), supervisor.id());
+        let (record, mut supervisor) = running_local_dev(tmpdir.path());
 
         let err = finish_dev_tui(
             &record,

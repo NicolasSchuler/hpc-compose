@@ -478,8 +478,11 @@ pub(crate) fn observe_workspace(
 }
 
 /// Returns the sorted, deduplicated job ids of tracked submission records
-/// whose `cache_dir` or `runtime_root` lies under `workspace_path` (lexical
-/// component-wise prefix check).
+/// whose cache or effective runtime directory lies under `workspace_path`.
+///
+/// Both `workspace_path` and each candidate path are normalized and have their
+/// deepest existing ancestor canonicalized so symlinked workspace roots and
+/// unnormalized path spellings compare consistently.
 ///
 /// `workspace release` refuses to free a workspace while any tracked job
 /// still keeps cache or runtime state under it.
@@ -488,14 +491,18 @@ pub(crate) fn job_ids_blocking_release(
     records: &[crate::job::SubmissionRecord],
     workspace_path: &Path,
 ) -> Vec<String> {
+    let workspace = crate::path_util::comparable_path(workspace_path);
+    if workspace.as_os_str().is_empty() {
+        return Vec::new();
+    }
     let mut ids: Vec<String> = records
         .iter()
         .filter(|record| {
-            record.cache_dir.starts_with(workspace_path)
-                || record
-                    .runtime_root
-                    .as_deref()
-                    .is_some_and(|root| root.starts_with(workspace_path))
+            crate::path_util::comparable_path(&record.cache_dir).starts_with(&workspace)
+                || crate::path_util::comparable_path(&crate::job::runtime_job_root_for_record(
+                    record,
+                ))
+                .starts_with(&workspace)
         })
         .map(|record| record.job_id.clone())
         .collect();
@@ -721,17 +728,26 @@ Id : foo
         cache_dir: &str,
         runtime_root: Option<&str>,
     ) -> crate::job::SubmissionRecord {
+        record_with_submit_dir(job_id, "/repo", cache_dir, runtime_root)
+    }
+
+    fn record_with_submit_dir(
+        job_id: &str,
+        submit_dir: &str,
+        cache_dir: &str,
+        runtime_root: Option<&str>,
+    ) -> crate::job::SubmissionRecord {
         let mut value = serde_json::json!({
             "schema_version": 3,
             "backend": "slurm",
             "kind": "main",
             "job_id": job_id,
             "submitted_at": 0,
-            "compose_file": "/repo/compose.yaml",
-            "submit_dir": "/repo",
-            "script_path": "/repo/run.sbatch",
+            "compose_file": format!("{submit_dir}/compose.yaml"),
+            "submit_dir": submit_dir,
+            "script_path": format!("{submit_dir}/run.sbatch"),
             "cache_dir": cache_dir,
-            "batch_log": "/repo/logs/x.out",
+            "batch_log": format!("{submit_dir}/logs/x.out"),
             "service_logs": {}
         });
         if let Some(root) = runtime_root {
@@ -756,5 +772,57 @@ Id : foo
             vec!["111".to_string(), "222".to_string()]
         );
         assert!(job_ids_blocking_release(&[], workspace).is_empty());
+    }
+
+    #[test]
+    fn job_ids_blocking_release_matches_default_runtime_dir_under_workspace() {
+        let workspace = Path::new("/scratch/u-ws");
+        let records = vec![
+            // `runtime_root: None` falls back to `<submit_dir>/.hpc-compose/<job_id>`.
+            record_with_submit_dir("555", "/scratch/u-ws/project", "/other/cache", None),
+            record_with_submit_dir("666", "/scratch/u-ws-other/project", "/other/cache", None),
+        ];
+        assert_eq!(
+            job_ids_blocking_release(&records, workspace),
+            vec!["555".to_string()]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job_ids_blocking_release_resolves_symlinked_workspace_and_missing_tails() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let real_ws = tmp.path().join("real/ws");
+        let project = real_ws.join("project");
+        let sibling_ws = tmp.path().join("real/ws-other");
+        fs::create_dir_all(&project).expect("create project");
+        fs::create_dir_all(&sibling_ws).expect("create sibling");
+
+        let link_ws = tmp.path().join("link-ws");
+        std::os::unix::fs::symlink(&real_ws, &link_ws).expect("symlink workspace");
+
+        let link_cache = link_ws.join("not-yet-created-cache");
+        let link_runtime = link_ws.join("runtime/sub/..");
+        let sibling_cache = sibling_ws.join("cache");
+
+        let records = vec![
+            record_with("101", &link_cache.display().to_string(), None),
+            record_with_submit_dir("202", &project.display().to_string(), "/other/cache", None),
+            record_with(
+                "303",
+                "/other/cache",
+                Some(&link_runtime.display().to_string()),
+            ),
+            record_with("404", &sibling_cache.display().to_string(), None),
+        ];
+
+        assert_eq!(
+            job_ids_blocking_release(&records, &real_ws),
+            vec!["101".to_string(), "202".to_string(), "303".to_string()]
+        );
+        assert_eq!(
+            job_ids_blocking_release(&records, &link_ws),
+            vec!["101".to_string(), "202".to_string(), "303".to_string()]
+        );
     }
 }

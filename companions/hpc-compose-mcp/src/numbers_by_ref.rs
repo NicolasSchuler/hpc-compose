@@ -9,10 +9,10 @@
 //!   display rounding tolerance with zero fabricated or extra numbers.
 //! - Four provenance classes: `measured`, `declared`, `app_reported`, `inferred`.
 //! - Partial/degraded coverage (`/summary/allocation_evidence` `"partial_node_scope"`
-//!   or `"lower_bound"`, or `coverage_ratio < 0.999`) blocks unqualified
-//!   whole-run and per-phase idle/energy claims and propagates `null` strictly
-//!   as `"not observed"`.
-//! - Zero bare ASCII digits (`0-9`) in prose outside verified `[ref:<token>]`.
+//!   or `"lower_bound"`, `/summary/uncovered_seconds > 0`, or `coverage_ratio < 1.0`)
+//!   blocks unqualified whole-run, per-phase, and conservation idle/energy claims
+//!   and propagates `null` strictly as `"not observed"`.
+//! - Zero bare digits (ASCII or Unicode numeric) in prose outside verified `[ref:<token>]`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -112,6 +112,13 @@ pub fn verify_numbers_by_reference(
             ));
             continue;
         };
+        if actual.is_object() || actual.is_array() {
+            dangling_refs.push(format!(
+                "{}: pointer {} in {} must reference a scalar leaf (number, string, bool, or null), not an object or array",
+                c.token, c.json_pointer, c.call_id
+            ));
+            continue;
+        }
         if !json_values_match(actual, &c.resolved_value) {
             dangling_refs.push(format!(
                 "{}: value mismatch at {} in {} (actual={}, cited={})",
@@ -163,44 +170,64 @@ pub fn verify_numbers_by_reference(
         let cov_ratio = root
             .pointer("/summary/coverage_ratio")
             .and_then(JsonValue::as_f64);
-        let summary_lower_bound =
-            allocation_evidence == Some("lower_bound") || cov_ratio.is_some_and(|r| r < 0.999);
+        let uncovered_seconds = root
+            .pointer("/summary/uncovered_seconds")
+            .and_then(JsonValue::as_f64);
+        let summary_lower_bound = allocation_evidence == Some("lower_bound")
+            || uncovered_seconds.is_some_and(|u| u > 0.0)
+            || cov_ratio.is_some_and(|r| r < 1.0);
 
         if !actual.is_null() {
-            if c.json_pointer == "/summary/idle_gpu_seconds" && !supports_alloc {
+            if is_allocation_total_pointer(&c.json_pointer) && !supports_alloc {
                 coverage_violations.push(format!(
-                    "{}: allocation-wide idle_gpu_seconds cannot be claimed under partial_node_scope / unsupported allocation scope",
-                    c.token
+                    "{}: allocation-wide {} cannot be claimed under partial_node_scope / unsupported allocation scope",
+                    c.token, c.json_pointer
                 ));
-            } else if matches!(
-                c.json_pointer.as_str(),
-                "/summary/gpu_energy_wh"
-                    | "/summary/gpu_energy_joules"
-                    | "/summary/idle_gpu_seconds"
-            ) && (summary_lower_bound || !supports_alloc)
+            } else if is_allocation_total_pointer(&c.json_pointer)
+                && summary_lower_bound
                 && !formatted_marks_lower_bound
             {
                 coverage_violations.push(format!(
                     "{}: partial-coverage {} must be marked as lower bound (≥)",
                     c.token, c.json_pointer
                 ));
-            } else if let Some(phase_prefix) = phase_energy_pointer_prefix(&c.json_pointer) {
-                let phase_cov = root
-                    .pointer(&format!("{phase_prefix}/coverage_ratio"))
-                    .and_then(JsonValue::as_f64);
-                let phase_degraded = root
-                    .pointer(&format!("{phase_prefix}/degraded_coverage"))
-                    .and_then(JsonValue::as_bool)
-                    .unwrap_or(false);
-                let phase_lower_bound = summary_lower_bound
-                    || !supports_alloc
-                    || phase_degraded
-                    || phase_cov.is_some_and(|r| r < 0.999);
-                if phase_lower_bound && !formatted_marks_lower_bound {
-                    coverage_violations.push(format!(
-                        "{}: partial-coverage phase energy {} must be marked as lower bound (≥)",
-                        c.token, c.json_pointer
-                    ));
+            } else if let Some(target) = phase_total_target(&c.json_pointer) {
+                match target {
+                    PhaseTotalTarget::PhaseRow(prefix) => {
+                        if let Some(phase) = root.pointer(prefix) {
+                            let phase_lower_bound = summary_lower_bound
+                                || !supports_alloc
+                                || phase_row_is_lower_bound(phase);
+                            if phase_lower_bound && !formatted_marks_lower_bound {
+                                coverage_violations.push(format!(
+                                    "{}: partial-coverage phase total {} must be marked as lower bound (≥)",
+                                    c.token, c.json_pointer
+                                ));
+                            }
+                        }
+                    }
+                    PhaseTotalTarget::Conservation(report_prefix) => {
+                        if let Some(report) = root.pointer(report_prefix) {
+                            let any_phase_lower_bound = report
+                                .get("phases")
+                                .and_then(JsonValue::as_array)
+                                .is_some_and(|rows| rows.iter().any(phase_row_is_lower_bound));
+                            let has_partial_residual = report
+                                .pointer("/conservation/partial_coverage_residual_gpu_energy_wh")
+                                .and_then(JsonValue::as_f64)
+                                .is_some_and(|v| v > 0.0);
+                            let conservation_lower_bound = summary_lower_bound
+                                || !supports_alloc
+                                || any_phase_lower_bound
+                                || has_partial_residual;
+                            if conservation_lower_bound && !formatted_marks_lower_bound {
+                                coverage_violations.push(format!(
+                                    "{}: partial-coverage phase conservation total {} must be marked as lower bound (≥)",
+                                    c.token, c.json_pointer
+                                ));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -236,19 +263,25 @@ pub fn verify_numbers_by_reference(
 
     let mut cur = String::new();
     for ch in stripped.chars() {
-        if ch.is_ascii_digit() || (!cur.is_empty() && matches!(ch, '.' | ',' | '%' | '-' | '_')) {
+        if ch.is_numeric()
+            || (!cur.is_empty() && matches!(ch, '.' | ',' | '%' | '-' | '_' | '\u{2212}'))
+        {
             cur.push(ch);
         } else if !cur.is_empty() {
-            let trimmed = cur.trim_end_matches(['.', ',', '-', '_']).to_string();
-            if trimmed.chars().any(|c| c.is_ascii_digit()) {
+            let trimmed = cur
+                .trim_end_matches(['.', ',', '-', '_', '\u{2212}'])
+                .to_string();
+            if trimmed.chars().any(char::is_numeric) {
                 unbound_numbers.push(trimmed);
             }
             cur.clear();
         }
     }
     if !cur.is_empty() {
-        let trimmed = cur.trim_end_matches(['.', ',', '-', '_']).to_string();
-        if trimmed.chars().any(|c| c.is_ascii_digit()) {
+        let trimmed = cur
+            .trim_end_matches(['.', ',', '-', '_', '\u{2212}'])
+            .to_string();
+        if trimmed.chars().any(char::is_numeric) {
             unbound_numbers.push(trimmed);
         }
     }
@@ -263,17 +296,72 @@ pub fn verify_numbers_by_reference(
     }
 }
 
-fn phase_energy_pointer_prefix(pointer: &str) -> Option<&str> {
-    let rest = pointer.strip_prefix("/phases/phases/")?;
-    let (idx, field) = rest.split_once('/')?;
-    if idx.is_empty() || !idx.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    if field.starts_with("gpu_energy_") {
-        Some(&pointer[.."/phases/phases/".len() + idx.len()])
+fn is_allocation_total_pointer(pointer: &str) -> bool {
+    matches!(
+        pointer,
+        "/summary/gpu_energy_wh" | "/summary/gpu_energy_joules" | "/summary/idle_gpu_seconds"
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PhaseTotalTarget<'a> {
+    PhaseRow(&'a str),
+    Conservation(&'a str),
+}
+
+fn phase_row_is_lower_bound(phase: &JsonValue) -> bool {
+    phase["degraded_coverage"] == true
+        || phase["unobserved"] == true
+        || phase["uncovered_seconds"].as_f64().is_some_and(|s| s > 0.0)
+        || phase["coverage_ratio"].as_f64().is_none_or(|r| r < 1.0)
+}
+
+fn phase_total_target(pointer: &str) -> Option<PhaseTotalTarget<'_>> {
+    let (base_len, rel) = if let Some(after_ps) = pointer.strip_prefix("/phase_summaries/") {
+        let (run_idx, _) = after_ps.split_once('/')?;
+        if run_idx.is_empty() || !run_idx.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let prefix_len = "/phase_summaries/".len() + run_idx.len();
+        (prefix_len, &pointer[prefix_len..])
     } else {
-        None
+        (0, pointer)
+    };
+
+    if let Some(rest) = rel.strip_prefix("/phases/phases/") {
+        let (idx, field) = rest.split_once('/')?;
+        if idx.is_empty() || !idx.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        if matches!(
+            field,
+            "gpu_energy_wh"
+                | "gpu_energy_joules"
+                | "idle_gpu_seconds"
+                | "declared_idle_gpu_seconds"
+                | "undeclared_idle_gpu_seconds"
+        ) {
+            let end = base_len + "/phases/phases/".len() + idx.len();
+            return Some(PhaseTotalTarget::PhaseRow(&pointer[..end]));
+        }
     }
+
+    if let Some(field) = rel.strip_prefix("/phases/conservation/")
+        && matches!(
+            field,
+            "gpu_energy_wh_total"
+                | "main_track_gpu_energy_wh"
+                | "idle_gpu_seconds_total"
+                | "main_track_idle_gpu_seconds"
+                | "declared_idle_gpu_seconds_total"
+                | "undeclared_idle_gpu_seconds_total"
+        )
+    {
+        let end = base_len + "/phases".len();
+        return Some(PhaseTotalTarget::Conservation(&pointer[..end]));
+    }
+
+    None
 }
 
 fn is_ratio_pointer(pointer: &str) -> bool {
@@ -289,33 +377,47 @@ fn is_ratio_pointer(pointer: &str) -> bool {
 struct FormattedNumber {
     raw_digits: String,
     value: f64,
+    mantissa: Option<f64>,
     decimals: usize,
     exponent: Option<i32>,
     has_percent: bool,
 }
 
-fn extract_formatted_numbers(s: &str) -> Vec<FormattedNumber> {
+fn extract_formatted_numbers(s: &str) -> std::result::Result<Vec<FormattedNumber>, String> {
     let chars: Vec<char> = s.chars().collect();
     let len = chars.len();
     let mut out = Vec::new();
     let mut i = 0usize;
 
+    let starts_number_at = |idx: usize| -> bool {
+        idx < len
+            && (chars[idx].is_ascii_digit()
+                || (chars[idx] == '.' && idx + 1 < len && chars[idx + 1].is_ascii_digit()))
+    };
+
     while i < len {
-        let is_signed_start = matches!(chars[i], '-' | '+')
-            && i + 1 < len
-            && chars[i + 1].is_ascii_digit()
+        let is_unicode_minus_start = chars[i] == '\u{2212}' && starts_number_at(i + 1);
+        let is_ascii_signed_start = matches!(chars[i], '-' | '+')
+            && starts_number_at(i + 1)
             && (i == 0
                 || (!chars[i - 1].is_ascii_alphanumeric()
                     && chars[i - 1] != '.'
                     && chars[i - 1] != '_'));
-        if !chars[i].is_ascii_digit() && !is_signed_start {
+        let is_signed_start = is_unicode_minus_start || is_ascii_signed_start;
+        let is_leading_dot_start = chars[i] == '.' && i + 1 < len && chars[i + 1].is_ascii_digit();
+
+        if !chars[i].is_ascii_digit() && !is_signed_start && !is_leading_dot_start {
             i += 1;
             continue;
         }
 
         let mut raw_digits = String::new();
         if is_signed_start {
-            raw_digits.push(chars[i]);
+            raw_digits.push(if chars[i] == '\u{2212}' {
+                '-'
+            } else {
+                chars[i]
+            });
             i += 1;
         }
 
@@ -348,42 +450,62 @@ fn extract_formatted_numbers(s: &str) -> Vec<FormattedNumber> {
             }
         }
 
+        let mut mantissa = None;
         let mut exponent = None;
         if i < len && matches!(chars[i], 'e' | 'E') {
             let mut j = i + 1;
-            if j < len && matches!(chars[j], '+' | '-') {
+            let mut exp_str = String::new();
+            if j < len && matches!(chars[j], '+' | '-' | '\u{2212}') {
+                exp_str.push(if chars[j] == '\u{2212}' {
+                    '-'
+                } else {
+                    chars[j]
+                });
                 j += 1;
             }
             let exp_digit_start = j;
             while j < len && chars[j].is_ascii_digit() {
+                exp_str.push(chars[j]);
                 j += 1;
             }
             if j > exp_digit_start {
-                let exp_str: String = chars[i + 1..j].iter().collect();
-                if let Ok(exp_val) = exp_str.parse::<i32>() {
-                    raw_digits.push('e');
-                    raw_digits.push_str(&exp_str);
-                    exponent = Some(exp_val);
-                    i = j;
-                }
+                let parsed_mantissa = raw_digits
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| {
+                        format!("non-finite or invalid numeric mantissa '{raw_digits}'")
+                    })?;
+                let exp_val = exp_str.parse::<i32>().map_err(|_| {
+                    format!(
+                        "exponent '{exp_str}' out of supported range in '{raw_digits}e{exp_str}'"
+                    )
+                })?;
+                mantissa = Some(parsed_mantissa);
+                raw_digits.push('e');
+                raw_digits.push_str(&exp_str);
+                exponent = Some(exp_val);
+                i = j;
             }
         }
 
         let has_percent = i < len && chars[i] == '%';
-        if let Ok(value) = raw_digits.parse::<f64>()
-            && value.is_finite()
-        {
-            out.push(FormattedNumber {
-                raw_digits,
-                value,
-                decimals,
-                exponent,
-                has_percent,
-            });
-        }
+        let value = raw_digits
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| format!("non-finite or invalid numeric token '{raw_digits}'"))?;
+        out.push(FormattedNumber {
+            raw_digits,
+            value,
+            mantissa,
+            decimals,
+            exponent,
+            has_percent,
+        });
     }
 
-    out
+    Ok(out)
 }
 
 fn formatted_mentions_percent(formatted: &str) -> bool {
@@ -391,23 +513,66 @@ fn formatted_mentions_percent(formatted: &str) -> bool {
     formatted.contains('%') || lower.contains("percent") || lower.contains("pct")
 }
 
-fn token_matches_target(tok: &FormattedNumber, target: f64, exact_int: Option<i128>) -> bool {
-    if let Some(exp) = tok.exponent {
-        let ulp = 10_f64.powi(exp - tok.decimals as i32);
-        let tol = 0.5 * ulp + 1e-6_f64.max(target.abs() * 1e-9);
-        return (tok.value - target).abs() <= tol;
+fn scientific_ulp(tok: &FormattedNumber) -> Option<f64> {
+    let exp = tok.exponent?;
+    let mantissa = tok.mantissa?;
+    if !mantissa.is_finite() {
+        return None;
     }
-    if let Some(exact) = exact_int
-        && tok.decimals == 0
-    {
-        return tok.raw_digits.parse::<i128>().ok() == Some(exact);
+    let abs_m = mantissa.abs();
+    if !(1.0..10.0).contains(&abs_m) {
+        return None;
     }
-    let step = 10_f64.powi(-(tok.decimals as i32));
-    let tol = 0.5 * step + 1e-6_f64.max(target.abs() * 1e-9);
-    (tok.value - target).abs() <= tol
+    let dec = i32::try_from(tok.decimals).ok()?;
+    let ulp_exp = exp.checked_sub(dec)?;
+    let ulp = 10_f64.powi(ulp_exp);
+    ulp.is_finite().then_some(ulp)
 }
 
-fn collect_allowed_numbers_from_json(value: &JsonValue, out_nums: &mut Vec<f64>) {
+fn token_matches_target(
+    tok: &FormattedNumber,
+    target: f64,
+    exact_int: Option<i128>,
+    allow_floor_pct: bool,
+) -> bool {
+    if let Some(exact) = exact_int {
+        if tok.exponent.is_some() {
+            if scientific_ulp(tok).is_none() {
+                return false;
+            }
+            return float_equals_exact_int(tok.value, exact);
+        }
+        if tok.decimals == 0 {
+            return tok.raw_digits.parse::<i128>().ok() == Some(exact);
+        }
+        return float_equals_exact_int(tok.value, exact);
+    }
+
+    let unit = if tok.exponent.is_some() {
+        if tok.mantissa == Some(0.0) && target != 0.0 {
+            return false;
+        }
+        let Some(ulp) = scientific_ulp(tok) else {
+            return false;
+        };
+        ulp
+    } else {
+        let Ok(dec) = i32::try_from(tok.decimals.min(300)) else {
+            return false;
+        };
+        10_f64.powi(-dec)
+    };
+    let eps = 1e-6_f64.max(target.abs() * 1e-9);
+    if (tok.value - target).abs() <= 0.5 * unit + eps {
+        return true;
+    }
+    allow_floor_pct && tok.value <= target + eps && (target - tok.value) < unit
+}
+
+fn collect_allowed_numbers_from_json(
+    value: &JsonValue,
+    out_nums: &mut Vec<f64>,
+) -> std::result::Result<(), String> {
     match value {
         JsonValue::Number(n) => {
             if let Some(f) = n.as_f64() {
@@ -415,22 +580,13 @@ fn collect_allowed_numbers_from_json(value: &JsonValue, out_nums: &mut Vec<f64>)
             }
         }
         JsonValue::String(s) => {
-            for tok in extract_formatted_numbers(s) {
+            for tok in extract_formatted_numbers(s)? {
                 out_nums.push(tok.value);
             }
         }
-        JsonValue::Array(items) => {
-            for item in items {
-                collect_allowed_numbers_from_json(item, out_nums);
-            }
-        }
-        JsonValue::Object(map) => {
-            for v in map.values() {
-                collect_allowed_numbers_from_json(v, out_nums);
-            }
-        }
-        JsonValue::Null | JsonValue::Bool(_) => {}
+        JsonValue::Array(_) | JsonValue::Object(_) | JsonValue::Null | JsonValue::Bool(_) => {}
     }
+    Ok(())
 }
 
 fn validate_formatted_value(
@@ -441,7 +597,20 @@ fn validate_formatted_value(
     if formatted.trim().is_empty() {
         return Err("formatted display text must not be empty".to_string());
     }
-    let tokens = extract_formatted_numbers(formatted);
+    if actual.is_object() || actual.is_array() {
+        return Err(
+            "composite object/array citations are not allowed; cite a scalar leaf".to_string(),
+        );
+    }
+    if let Some(ch) = formatted
+        .chars()
+        .find(|c| c.is_numeric() && !c.is_ascii_digit())
+    {
+        return Err(format!(
+            "formatted display text contains non-ASCII numeric character '{ch}'"
+        ));
+    }
+    let tokens = extract_formatted_numbers(formatted)?;
 
     if let Some(actual_f64) = actual.as_f64() {
         if tokens.is_empty() {
@@ -457,9 +626,12 @@ fn validate_formatted_value(
         let ratio = is_ratio_pointer(pointer);
         let pct_display = tok.has_percent || (ratio && formatted_mentions_percent(formatted));
         let matched = if ratio && pct_display {
-            token_matches_target(tok, actual_f64 * 100.0, None)
+            !(actual_f64 < 1.0 && tok.value >= 100.0)
+                && token_matches_target(tok, actual_f64 * 100.0, None, true)
+        } else if ratio && !pct_display && actual_f64 < 1.0 && tok.value >= 1.0 {
+            false
         } else {
-            token_matches_target(tok, actual_f64, json_int_as_i128(actual))
+            token_matches_target(tok, actual_f64, json_int_as_i128(actual), pct_display)
         };
         if !matched {
             return Err(format!(
@@ -489,13 +661,15 @@ fn validate_formatted_value(
         return Ok(());
     }
 
-    // String, array, or object: every numeric token appearing in `formatted` must appear
-    // in `actual` (preventing fabricated numbers smuggled via string/composite citations).
+    // String scalar: every numeric token appearing in `formatted` must appear
+    // in `actual` (preventing fabricated numbers smuggled via string citations).
     if !tokens.is_empty() {
         let mut allowed = Vec::new();
-        collect_allowed_numbers_from_json(actual, &mut allowed);
+        collect_allowed_numbers_from_json(actual, &mut allowed)?;
         for tok in &tokens {
-            let found = allowed.iter().any(|&a| token_matches_target(tok, a, None));
+            let found = allowed
+                .iter()
+                .any(|&a| token_matches_target(tok, a, None, false));
             if !found {
                 return Err(format!(
                     "formatted number '{}' is not supported by actual value {}",
@@ -549,7 +723,7 @@ mod tests {
                 "summary": {
                     "gpu_energy_wh": 42.5,
                     "coverage_ratio": 0.72,
-                    "allocation_evidence": "partial_node_scope",
+                    "allocation_evidence": "lower_bound",
                     "idle_gpu_seconds": null
                 }
             }),
@@ -810,33 +984,55 @@ mod tests {
     }
 
     #[test]
-    fn partial_node_scope_blocks_non_null_idle_and_supports_legacy_fallback() {
+    fn partial_node_scope_blocks_all_allocation_totals_and_supports_legacy_fallback() {
         let mut partial = BTreeMap::new();
         partial.insert(
             "c1".to_string(),
             serde_json::json!({
                 "summary": {
                     "allocation_evidence": "partial_node_scope",
+                    "gpu_energy_wh": 42.5,
+                    "gpu_energy_joules": 153000.0,
                     "idle_gpu_seconds": 10.0
                 }
             }),
         );
-        let claim = CandidateExplanation {
-            summary: "Idle was [ref:i].".to_string(),
-            provenance: ProvenanceClass::Inferred,
-            citations: vec![EvidenceCitation {
-                token: "i".to_string(),
-                call_id: "c1".to_string(),
-                json_pointer: "/summary/idle_gpu_seconds".to_string(),
-                provenance: ProvenanceClass::Measured,
-                resolved_value: serde_json::json!(10.0),
-                formatted: "≥10.0 s".to_string(),
-                marked_lower_bound: true,
-            }],
-        };
-        let res = verify_numbers_by_reference(&claim, &partial);
-        assert!(!res.valid);
-        assert!(!res.coverage_violations.is_empty());
+        for (ptr, val, fmt) in [
+            (
+                "/summary/gpu_energy_wh",
+                serde_json::json!(42.5),
+                "≥42.5 Wh",
+            ),
+            (
+                "/summary/gpu_energy_joules",
+                serde_json::json!(153000.0),
+                "≥153000 J",
+            ),
+            (
+                "/summary/idle_gpu_seconds",
+                serde_json::json!(10.0),
+                "≥10.0 s",
+            ),
+        ] {
+            let claim = CandidateExplanation {
+                summary: "Total was [ref:t].".to_string(),
+                provenance: ProvenanceClass::Inferred,
+                citations: vec![EvidenceCitation {
+                    token: "t".to_string(),
+                    call_id: "c1".to_string(),
+                    json_pointer: ptr.to_string(),
+                    provenance: ProvenanceClass::Measured,
+                    resolved_value: val,
+                    formatted: fmt.to_string(),
+                    marked_lower_bound: true,
+                }],
+            };
+            let res = verify_numbers_by_reference(&claim, &partial);
+            assert!(
+                !res.valid && !res.coverage_violations.is_empty(),
+                "expected partial_node_scope rejection for {ptr}: {res:?}"
+            );
+        }
 
         // Legacy fallback when `allocation_evidence` is absent.
         let mut legacy = BTreeMap::new();
@@ -845,13 +1041,72 @@ mod tests {
             serde_json::json!({
                 "summary": {
                     "supports_allocation_conclusions": false,
+                    "gpu_energy_wh": 42.5,
                     "idle_gpu_seconds": 10.0
                 }
             }),
         );
-        let lres = verify_numbers_by_reference(&claim, &legacy);
-        assert!(!lres.valid);
-        assert!(!lres.coverage_violations.is_empty());
+        for (ptr, val, fmt) in [
+            (
+                "/summary/gpu_energy_wh",
+                serde_json::json!(42.5),
+                "≥42.5 Wh",
+            ),
+            (
+                "/summary/idle_gpu_seconds",
+                serde_json::json!(10.0),
+                "≥10.0 s",
+            ),
+        ] {
+            let claim = CandidateExplanation {
+                summary: "Total was [ref:t].".to_string(),
+                provenance: ProvenanceClass::Inferred,
+                citations: vec![EvidenceCitation {
+                    token: "t".to_string(),
+                    call_id: "c1".to_string(),
+                    json_pointer: ptr.to_string(),
+                    provenance: ProvenanceClass::Measured,
+                    resolved_value: val,
+                    formatted: fmt.to_string(),
+                    marked_lower_bound: true,
+                }],
+            };
+            let lres = verify_numbers_by_reference(&claim, &legacy);
+            assert!(!lres.valid && !lres.coverage_violations.is_empty());
+        }
+    }
+
+    #[test]
+    fn citation_display_matches_core_conformance_cases() {
+        let cases: JsonValue =
+            serde_json::from_str(include_str!("../tests/fixtures/annotation_display.json"))
+                .unwrap();
+        for suite in [&cases, &cases["partial_node_scope"]] {
+            let results = BTreeMap::from([("c1".to_string(), suite["facts"].clone())]);
+            for case in suite["cases"].as_array().unwrap() {
+                let pointer = case["pointer"].as_str().unwrap();
+                let display = case["display"].as_str().unwrap();
+                let candidate = CandidateExplanation {
+                    summary: "Observed [ref:total].".to_string(),
+                    provenance: ProvenanceClass::Inferred,
+                    citations: vec![EvidenceCitation {
+                        token: "total".to_string(),
+                        call_id: "c1".to_string(),
+                        json_pointer: pointer.to_string(),
+                        provenance: ProvenanceClass::Measured,
+                        resolved_value: results["c1"].pointer(pointer).unwrap().clone(),
+                        formatted: display.to_string(),
+                        marked_lower_bound: display.contains('≥'),
+                    }],
+                };
+                let result = verify_numbers_by_reference(&candidate, &results);
+                assert_eq!(
+                    result.valid,
+                    case["valid"].as_bool().unwrap(),
+                    "{case}: {result:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -923,5 +1178,364 @@ mod tests {
             }],
         };
         assert!(!verify_numbers_by_reference(&smuggled_in_string, &results).valid);
+    }
+
+    #[test]
+    fn rejects_scientific_notation_tolerance_blowup_overflow_and_exact_int_forgery() {
+        let results = BTreeMap::from([(
+            "c1".to_string(),
+            serde_json::json!({
+                "summary": {
+                    "gpu_energy_wh": 42.5,
+                    "zero_metric": 0.0,
+                    "wall_seconds": 1000001,
+                    "exact_joules": 153000,
+                    "coverage_ratio": 1.0,
+                    "allocation_evidence": "complete"
+                }
+            }),
+        )]);
+
+        for (ptr, val, bad_fmt) in [
+            (
+                "/summary/gpu_energy_wh",
+                serde_json::json!(42.5),
+                "0e309 Wh",
+            ),
+            ("/summary/gpu_energy_wh", serde_json::json!(42.5), "0e2 Wh"),
+            (
+                "/summary/gpu_energy_wh",
+                serde_json::json!(42.5),
+                "0.0e-2147483648 Wh",
+            ),
+            (
+                "/summary/gpu_energy_wh",
+                serde_json::json!(42.5),
+                "1.0e-2147483648 Wh",
+            ),
+            (
+                "/summary/zero_metric",
+                serde_json::json!(0.0),
+                "0.0e-2147483648 Wh",
+            ),
+            ("/summary/zero_metric", serde_json::json!(0.0), "0e309 Wh"),
+            ("/summary/zero_metric", serde_json::json!(0.0), "0e2 Wh"),
+            ("/summary/wall_seconds", serde_json::json!(1000001), "1e6 s"),
+            (
+                "/summary/wall_seconds",
+                serde_json::json!(1000001),
+                "1.0e6 s",
+            ),
+        ] {
+            let cand = CandidateExplanation {
+                summary: "Observed [ref:v].".to_string(),
+                provenance: ProvenanceClass::Inferred,
+                citations: vec![EvidenceCitation {
+                    token: "v".to_string(),
+                    call_id: "c1".to_string(),
+                    json_pointer: ptr.to_string(),
+                    provenance: ProvenanceClass::Measured,
+                    resolved_value: val,
+                    formatted: bad_fmt.to_string(),
+                    marked_lower_bound: false,
+                }],
+            };
+            let outcome = verify_numbers_by_reference(&cand, &results);
+            assert!(
+                !outcome.valid,
+                "expected scientific forgery {bad_fmt:?} for {ptr} to fail: {outcome:?}"
+            );
+        }
+
+        // Valid normalized scientific notation matching exact integer passes.
+        let exact_sci = CandidateExplanation {
+            summary: "Observed [ref:j].".to_string(),
+            provenance: ProvenanceClass::Inferred,
+            citations: vec![EvidenceCitation {
+                token: "j".to_string(),
+                call_id: "c1".to_string(),
+                json_pointer: "/summary/exact_joules".to_string(),
+                provenance: ProvenanceClass::Measured,
+                resolved_value: serde_json::json!(153000),
+                formatted: "1.53e5 J".to_string(),
+                marked_lower_bound: false,
+            }],
+        };
+        assert!(verify_numbers_by_reference(&exact_sci, &results).valid);
+    }
+
+    #[test]
+    fn rejects_composite_object_and_array_citations() {
+        let results = BTreeMap::from([(
+            "c1".to_string(),
+            serde_json::json!({
+                "summary": {
+                    "gpu_energy_wh": 42.5,
+                    "coverage_ratio": 0.50,
+                    "allocation_evidence": "lower_bound"
+                },
+                "phases": {
+                    "phases": [
+                        {
+                            "name": "train",
+                            "gpu_energy_wh": 30.0,
+                            "coverage_ratio": 0.50
+                        }
+                    ]
+                }
+            }),
+        )]);
+
+        for (ptr, fmt) in [
+            ("/summary", "42.5 Wh"),
+            ("/phases/phases/0", "30.0 Wh"),
+            ("/phases/phases", "30.0 Wh"),
+        ] {
+            let actual = results["c1"].pointer(ptr).unwrap().clone();
+            let cand = CandidateExplanation {
+                summary: "Observed [ref:c].".to_string(),
+                provenance: ProvenanceClass::Inferred,
+                citations: vec![EvidenceCitation {
+                    token: "c".to_string(),
+                    call_id: "c1".to_string(),
+                    json_pointer: ptr.to_string(),
+                    provenance: ProvenanceClass::Measured,
+                    resolved_value: actual,
+                    formatted: fmt.to_string(),
+                    marked_lower_bound: false,
+                }],
+            };
+            let outcome = verify_numbers_by_reference(&cand, &results);
+            assert!(
+                !outcome.valid && !outcome.dangling_refs.is_empty(),
+                "expected composite citation {ptr} to be rejected: {outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn handles_leading_dot_unicode_minus_nonfinite_and_unicode_digits() {
+        let results = BTreeMap::from([(
+            "c1".to_string(),
+            serde_json::json!({
+                "summary": {
+                    "half": 0.5,
+                    "neg_half": -0.5,
+                    "neg_energy": -42.5,
+                    "pos_energy": 42.5,
+                    "five": 5.0,
+                    "fifty": 50.0,
+                    "tiny_ratio": 0.005,
+                    "half_ratio": 0.5,
+                    "coverage_ratio": 1.0,
+                    "allocation_evidence": "complete"
+                }
+            }),
+        )]);
+
+        let check = |ptr: &str, fmt: &str| -> bool {
+            let val = results["c1"].pointer(ptr).unwrap().clone();
+            let cand = CandidateExplanation {
+                summary: "Observed [ref:x].".to_string(),
+                provenance: ProvenanceClass::Inferred,
+                citations: vec![EvidenceCitation {
+                    token: "x".to_string(),
+                    call_id: "c1".to_string(),
+                    json_pointer: ptr.to_string(),
+                    provenance: ProvenanceClass::Measured,
+                    resolved_value: val,
+                    formatted: fmt.to_string(),
+                    marked_lower_bound: false,
+                }],
+            };
+            verify_numbers_by_reference(&cand, &results).valid
+        };
+
+        // Leading-dot decimals and Unicode minus parse accurately.
+        assert!(check("/summary/half", ".5 Wh"));
+        assert!(!check("/summary/five", ".5 Wh"));
+        assert!(check("/summary/neg_half", "-.50 Wh"));
+        assert!(!check("/summary/fifty", "-.50 Wh"));
+        assert!(check("/summary/tiny_ratio", ".50%"));
+        assert!(!check("/summary/half_ratio", ".50%"));
+        assert!(check("/summary/neg_energy", "\u{2212}42.5 Wh"));
+        assert!(!check("/summary/pos_energy", "\u{2212}42.5 Wh"));
+
+        // Non-finite tokens (1e500, 310-digit integer) fail instead of being silently dropped.
+        assert!(!check("/summary/pos_energy", "42.5 Wh (1e500)"));
+        assert!(!check("/summary/pos_energy", "1e500 Wh"));
+        let huge_int = format!("42.5 Wh ({})", "9".repeat(310));
+        assert!(!check("/summary/pos_energy", &huge_int));
+
+        // Non-ASCII numeric characters rejected in `formatted`...
+        assert!(!check("/summary/pos_energy", "42.5 Wh (５０%)"));
+        assert!(!check("/summary/pos_energy", "４２.５ Wh"));
+        assert!(!check("/summary/pos_energy", "42.5 Wh (٠.٠١)"));
+        assert!(!check("/summary/pos_energy", "42.5 Wh²"));
+        assert!(!check("/summary/pos_energy", "42.5 Wh ½"));
+
+        // ...and rejected in free prose (`unbound_numbers`).
+        for prose in [
+            "Energy was ０.０１ Wh.",
+            "Utilization improved by ５０%.",
+            "Dropped ٠.٠١ s.",
+            "Cut runtime by ½.",
+            "Scaled as n².",
+        ] {
+            let cand = CandidateExplanation {
+                summary: prose.to_string(),
+                provenance: ProvenanceClass::Inferred,
+                citations: Vec::new(),
+            };
+            let outcome = verify_numbers_by_reference(&cand, &results);
+            assert!(
+                !outcome.valid && !outcome.unbound_numbers.is_empty(),
+                "expected Unicode digits in {prose:?} to fail: {outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn enforces_phase_summaries_conservation_uncovered_and_floored_percentages() {
+        let results = BTreeMap::from([(
+            "c1".to_string(),
+            serde_json::json!({
+                "summary": {
+                    "gpu_energy_wh": 42.5,
+                    "coverage_ratio": 0.9995,
+                    "uncovered_seconds": 0.0,
+                    "allocation_evidence": "complete"
+                },
+                "phases": {
+                    "phases": [
+                        { "name": "train", "coverage_ratio": 0.998, "gpu_energy_wh": 30.0 }
+                    ],
+                    "conservation": {
+                        "gpu_energy_wh_total": 42.5,
+                        "main_track_gpu_energy_wh": 30.0,
+                        "idle_gpu_seconds_total": 12.0,
+                        "main_track_idle_gpu_seconds": 10.0,
+                        "declared_idle_gpu_seconds_total": 6.0,
+                        "undeclared_idle_gpu_seconds_total": 4.0
+                    }
+                },
+                "phase_summaries": [
+                    {
+                        "job_id": "5001",
+                        "phases": {
+                            "phases": [
+                                { "name": "train", "coverage_ratio": 0.70, "gpu_energy_wh": 25.0 }
+                            ],
+                            "conservation": {
+                                "gpu_energy_wh_total": 25.0
+                            }
+                        }
+                    }
+                ]
+            }),
+        )]);
+
+        let check = |res: &BTreeMap<String, JsonValue>, ptr: &str, fmt: &str, lb: bool| -> bool {
+            let val = res["c1"].pointer(ptr).unwrap().clone();
+            let cand = CandidateExplanation {
+                summary: "Observed [ref:v].".to_string(),
+                provenance: ProvenanceClass::Inferred,
+                citations: vec![EvidenceCitation {
+                    token: "v".to_string(),
+                    call_id: "c1".to_string(),
+                    json_pointer: ptr.to_string(),
+                    provenance: ProvenanceClass::Measured,
+                    resolved_value: val,
+                    formatted: fmt.to_string(),
+                    marked_lower_bound: lb,
+                }],
+            };
+            verify_numbers_by_reference(&cand, res).valid
+        };
+
+        // coverage_ratio 0.9995 (< 1.0) triggers summary_lower_bound.
+        assert!(!check(&results, "/summary/gpu_energy_wh", "42.5 Wh", false));
+        assert!(check(&results, "/summary/gpu_energy_wh", "≥42.5 Wh", true));
+
+        // uncovered_seconds > 0.0 triggers summary_lower_bound even without coverage_ratio.
+        let uncovered_only = BTreeMap::from([(
+            "c1".to_string(),
+            serde_json::json!({
+                "summary": {
+                    "gpu_energy_wh": 42.5,
+                    "uncovered_seconds": 2.5
+                }
+            }),
+        )]);
+        assert!(!check(
+            &uncovered_only,
+            "/summary/gpu_energy_wh",
+            "42.5 Wh",
+            false
+        ));
+        assert!(check(
+            &uncovered_only,
+            "/summary/gpu_energy_wh",
+            "≥42.5 Wh",
+            true
+        ));
+
+        // All conservation totals and /phase_summaries/<run>/phases/... require ≥ under partial coverage.
+        for (ptr, plain) in [
+            ("/phases/conservation/gpu_energy_wh_total", "42.5 Wh"),
+            ("/phases/conservation/main_track_gpu_energy_wh", "30.0 Wh"),
+            ("/phases/conservation/idle_gpu_seconds_total", "12.0 s"),
+            ("/phases/conservation/main_track_idle_gpu_seconds", "10.0 s"),
+            (
+                "/phases/conservation/declared_idle_gpu_seconds_total",
+                "6.0 s",
+            ),
+            (
+                "/phases/conservation/undeclared_idle_gpu_seconds_total",
+                "4.0 s",
+            ),
+            (
+                "/phase_summaries/0/phases/phases/0/gpu_energy_wh",
+                "25.0 Wh",
+            ),
+            (
+                "/phase_summaries/0/phases/conservation/gpu_energy_wh_total",
+                "25.0 Wh",
+            ),
+        ] {
+            assert!(
+                !check(&results, ptr, plain, false),
+                "expected unqualified {ptr} to fail"
+            );
+            assert!(
+                check(&results, ptr, &format!("≥{plain}"), true),
+                "expected qualified ≥ {ptr} to pass"
+            );
+        }
+
+        // Non-percentage ratio rounding to >= 1.0 is blocked, while floored percentage
+        // display (0.9999 -> 99.9%, 0.998 -> 99%) is accepted and 100%/100.0% rejected.
+        let ratios = BTreeMap::from([(
+            "c1".to_string(),
+            serde_json::json!({
+                "summary": {
+                    "r9999_ratio": 0.9999,
+                    "r998_ratio": 0.998,
+                    "r68_ratio": 0.68,
+                    "r100_ratio": 1.0
+                }
+            }),
+        )]);
+        assert!(check(&ratios, "/summary/r9999_ratio", "99.9%", false));
+        assert!(!check(&ratios, "/summary/r9999_ratio", "100.0%", false));
+        assert!(!check(&ratios, "/summary/r9999_ratio", "1.00", false));
+        assert!(check(&ratios, "/summary/r998_ratio", "99%", false));
+        assert!(!check(&ratios, "/summary/r998_ratio", "100%", false));
+        assert!(!check(&ratios, "/summary/r998_ratio", "1.0", false));
+        assert!(check(&ratios, "/summary/r68_ratio", "68%", false));
+        assert!(!check(&ratios, "/summary/r68_ratio", "67%", false));
+        assert!(check(&ratios, "/summary/r100_ratio", "100%", false));
+        assert!(check(&ratios, "/summary/r100_ratio", "1.0", false));
+        assert!(!check(&ratios, "/summary/r100_ratio", "99%", false));
     }
 }

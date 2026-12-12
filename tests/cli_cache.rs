@@ -1455,6 +1455,224 @@ compose_file = "profile-compose.yaml"
 }
 
 #[test]
+fn skip_prepare_stops_before_submission_after_failed_rebuild_and_recovers() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let compose = write_prepare_compose(tmp.path(), cache.path());
+    let file = compose.to_str().expect("compose");
+    let enroot = write_fake_enroot(tmp.path());
+    let enroot = enroot.to_str().expect("enroot");
+    let prepare = || run_cli(tmp.path(), &["prepare", "-f", file, "--enroot-bin", enroot]);
+    assert_success(&prepare());
+    let image = runtime_plan(&compose)
+        .ordered_services
+        .remove(0)
+        .runtime_image;
+    let fail_start = tmp.path().join("fail-start");
+    write_script(
+        &fail_start,
+        &format!(
+            "#!/bin/bash\nif [[ $1 == start ]]; then exit 23; fi\nexec {} \"$@\"\n",
+            shell_quote(enroot)
+        ),
+    );
+    let failed = run_cli(
+        tmp.path(),
+        &[
+            "prepare",
+            "--force-rebuild",
+            "-f",
+            file,
+            "--enroot-bin",
+            fail_start.to_str().expect("failing tool"),
+        ],
+    );
+    assert_failure(&failed);
+    assert!(image.is_file());
+    assert!(!hpc_compose::cache::manifest_path_for(&image).exists());
+    let inspect = || {
+        let out = run_cli(
+            tmp.path(),
+            &["cache", "inspect", "-f", file, "--format", "json"],
+        );
+        assert_success(&out);
+        let report: Value = serde_json::from_str(&stdout_text(&out)).expect("inspect");
+        report["services"][0]["current_reuse_expectation"].clone()
+    };
+    assert_eq!(inspect(), "cache miss");
+    let srun = write_fake_srun(tmp.path());
+    let log = tmp.path().join("sbatch.log");
+    let sbatch = write_fake_sbatch_with_log(tmp.path(), &log);
+    let submit = || {
+        run_cli(
+            tmp.path(),
+            &[
+                "up",
+                "--detach",
+                "--skip-prepare",
+                "-f",
+                file,
+                "--enroot-bin",
+                enroot,
+                "--srun-bin",
+                srun.to_str().expect("srun"),
+                "--sbatch-bin",
+                sbatch.to_str().expect("sbatch"),
+            ],
+        )
+    };
+    let blocked = submit();
+    assert_failure(&blocked);
+    assert!(stderr_text(&blocked).contains("matching cache manifest"));
+    assert!(!log.exists());
+    assert_success(&prepare());
+    assert_eq!(inspect(), "cache hit");
+    assert_success(&submit());
+    assert!(log.exists());
+}
+
+#[test]
+fn prepared_cache_keeps_new_and_legacy_recipe_values_out_of_diagnostics() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let enroot = write_fake_enroot(tmp.path());
+    let compose = write_compose(
+        tmp.path(),
+        "prepare-private.yaml",
+        &format!(
+            r#"
+secrets:
+  material:
+    env: TEST_BUILD_MATERIAL
+x-slurm:
+  cache_dir: {}
+services:
+  app:
+    image: redis:7
+    x-runtime:
+      prepare:
+        commands: ["true private-command-canary"]
+        env:
+          MODE: ${{material}}
+"#,
+            cache.path().display()
+        ),
+    );
+    let file = compose.to_str().expect("compose");
+    let cache_dir = cache.path().to_str().expect("cache path");
+    let canaries = [
+        "ordinary-value-canary",
+        "private-command-canary",
+        "legacy-mount-canary",
+    ];
+    let assert_private = |raw: &str| {
+        for canary in canaries {
+            assert!(
+                !raw.contains(canary),
+                "private recipe data in diagnostic output"
+            );
+        }
+    };
+    let run = |args: &[&str]| {
+        let out = run_cli_with_env(tmp.path(), args, &[("TEST_BUILD_MATERIAL", canaries[0])]);
+        assert_success(&out);
+        assert_private(&stderr_text(&out));
+        let text = stdout_text(&out);
+        assert_private(&text);
+        text
+    };
+    let prepare = || {
+        let raw = run(&[
+            "prepare",
+            "-f",
+            file,
+            "--enroot-bin",
+            enroot.to_str().expect("enroot"),
+            "--format",
+            "json",
+        ]);
+        let report: Value = serde_json::from_str(&raw).expect("prepare report");
+        report["services"][0]["runtime_image"].clone()
+    };
+    let built = prepare();
+    assert_eq!(built["action"], "built");
+    let path = Path::new(built["path"].as_str().expect("image path"));
+    let sidecar = hpc_compose::cache::manifest_path_for(path);
+    let raw = fs::read_to_string(&sidecar).expect("sidecar");
+    assert_private(&raw);
+
+    // Simulate older on-disk metadata while keeping the valid commit marker.
+    let mut legacy: Value = serde_json::from_str(&raw).expect("manifest");
+    legacy["prepare_commands"] = serde_json::json!([canaries[1]]);
+    legacy["prepare_env"] = serde_json::json!([format!("MODE={}", canaries[0])]);
+    legacy["prepare_mounts"] = serde_json::json!([canaries[2]]);
+    fs::write(&sidecar, legacy.to_string()).expect("legacy sidecar");
+    run(&[
+        "cache",
+        "list",
+        "--cache-dir",
+        cache_dir,
+        "--format",
+        "json",
+    ]);
+    run(&["cache", "inspect", "-f", file, "--format", "json"]);
+    run(&["cache", "inspect", "-f", file]);
+    run(&[
+        "cache",
+        "prune",
+        "--cache-dir",
+        cache_dir,
+        "--age",
+        "1",
+        "--dry-run",
+        "--format",
+        "json",
+    ]);
+    assert!(run(&["inspect", "-f", file, "--verbose"]).contains("cache hit"));
+    assert!(run(&["plan", "-f", file, "--tree"]).contains("cache hit"));
+    assert_eq!(prepare()["action"], "reused");
+    assert_private(&fs::read_to_string(&sidecar).expect("refreshed manifest"));
+}
+
+#[test]
+fn a_prepare_command_and_an_environment_assignment_build_distinct_artifacts() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let enroot = write_fake_enroot(tmp.path());
+    let prepare = |recipe: &str| {
+        let compose = write_compose(
+            tmp.path(),
+            "compose.yaml",
+            &format!(
+                "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: redis:7\n    x-runtime:\n      prepare:\n{recipe}\n",
+                cache.path().display()
+            ),
+        );
+        let output = run_cli(
+            tmp.path(),
+            &[
+                "prepare",
+                "-f",
+                compose.to_str().expect("file"),
+                "--enroot-bin",
+                enroot.to_str().expect("enroot"),
+                "--format",
+                "json",
+            ],
+        );
+        assert_success(&output);
+        let report: Value = serde_json::from_str(&stdout_text(&output)).expect("prepare json");
+        report["services"][0]["runtime_image"].clone()
+    };
+    let first = prepare("        commands: ['true', 'MODE=fast']");
+    let second = prepare("        commands: ['true']\n        env: {MODE: fast}");
+    assert_eq!(first["action"], "built");
+    assert_eq!(second["action"], "built");
+    assert_ne!(first["path"], second["path"]);
+    assert!(Path::new(first["path"].as_str().expect("first image")).is_file());
+}
+
+#[test]
 fn prepare_mounts_reuse_cached_image_until_mounted_content_changes() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let cache_root = safe_cache_dir();

@@ -23,31 +23,6 @@ pub(super) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> 
     serde_json::from_str(&raw).context(format!("failed to parse {}", path.display()))
 }
 
-/// Read an optional JSON file, distinguishing "legitimately absent" from "broken".
-///
-/// A missing file (`NotFound`) is an expected, silent `None`. A corrupt/truncated
-/// file or any other IO error is a *degraded* `None`: we emit a single `WARN` line
-/// naming the path and error so tracked jobs no longer vanish silently, then return
-/// `None` to preserve the caller's fall-through behavior.
-pub(super) fn read_json_optional<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
-    match read_json::<T>(path) {
-        Ok(value) => Some(value),
-        Err(err) => {
-            let is_not_found = err
-                .chain()
-                .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
-                .any(|io_err| io_err.kind() == std::io::ErrorKind::NotFound);
-            if !is_not_found {
-                crate::diagnostics::warn_with_code(
-                    "corrupt_job_record",
-                    format!("{}: {err:#}", path.display()),
-                );
-            }
-            None
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,13 +87,18 @@ mod tests {
     }
 
     #[test]
-    fn read_json_optional_distinguishes_absent_and_corrupt_fallthrough() {
+    fn read_json_distinguishes_absent_and_corrupt_files() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let missing = tmpdir.path().join("missing.json");
-        assert_eq!(read_json_optional::<Fixture>(&missing), None);
+        let error = read_json::<Fixture>(&missing).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
 
         let corrupt = tmpdir.path().join("corrupt.json");
         fs::write(&corrupt, b"{ truncated").expect("corrupt fixture");
-        assert_eq!(read_json_optional::<Fixture>(&corrupt), None);
+        let error = read_json::<Fixture>(&corrupt).unwrap_err();
+        assert!(error.is::<serde_json::Error>());
     }
 }

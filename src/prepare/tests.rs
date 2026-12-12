@@ -1917,7 +1917,7 @@ fn enroot_data_dir_follows_scratch_redirect() {
         cache.join("enroot/data")
     );
     // A redirected (node-local) scratch moves the transient rootfs node-local too,
-    // in an hpc-compose-owned per-process subdir of the scratch root.
+    // under a prefix reserved for hpc-compose.
     let local = Path::new("/tmp/me-hpc-compose-enroot");
     let data = enroot_data_dir(local, cache);
     assert!(
@@ -1928,7 +1928,7 @@ fn enroot_data_dir_follows_scratch_redirect() {
         data.file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with("hpc-compose-enroot-data-")),
-        "data dir {data:?} should be an hpc-compose-owned per-process subdir"
+        "data dir {data:?} should have the hpc-compose prefix"
     );
 }
 
@@ -2014,6 +2014,16 @@ fn prepare_runtime_plan_covers_local_missing_and_remote_without_prepare() {
     )
     .expect_err("local missing");
     assert!(err.to_string().contains("does not exist"));
+    fs::create_dir(tmpdir.path().join("missing.sqsh")).expect("directory with image extension");
+    let err = prepare_runtime_plan(
+        &local_missing,
+        &PrepareOptions {
+            enroot_bin: fake.display().to_string(),
+            ..test_prepare_options()
+        },
+    )
+    .expect_err("directory must not pass as a direct local image");
+    assert!(err.to_string().contains("regular file"));
 
     let remote_no_prepare = RuntimePlan {
         name: "demo".into(),
@@ -2913,8 +2923,82 @@ fn sif_sandbox_root_dir_follows_scratch_redirect_and_cleans_up_on_drop() {
         .collect();
     assert!(
         remaining.is_empty(),
-        "per-PID SIF sandbox root should be removed on Drop, left: {remaining:?}"
+        "private SIF sandbox root should be removed on Drop, left: {remaining:?}"
     );
+}
+
+#[test]
+fn overlapping_prepares_reserve_private_scratch_and_only_clean_their_own() {
+    fn exercise<T>(root: &Path, expected: usize, initialize: impl Fn() -> T) {
+        let paths = || {
+            fs::read_dir(root)
+                .expect("scratch directory")
+                .map(|entry| entry.expect("scratch entry").path())
+                .collect::<HashSet<_>>()
+        };
+        let initial = paths();
+        let first = initialize();
+        let one = paths();
+        let second = initialize();
+        let two = paths();
+        assert_eq!(one.len(), initial.len() + expected);
+        assert_eq!(two.len(), one.len() + expected);
+        for dir in two.difference(&initial) {
+            let mode = fs::metadata(dir)
+                .expect("scratch mode")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700);
+            fs::write(dir.join("work"), "in flight").expect("scratch file");
+        }
+        drop(first);
+        assert_eq!(paths().len(), one.len());
+        assert!(two.difference(&one).all(|dir| dir.join("work").is_file()));
+        drop(second);
+        assert_eq!(paths(), initial);
+    }
+
+    let _guard = env_lock().lock().expect("env lock");
+    let temp_override = ScopedEnvVar::capture(ENROOT_TEMP_DIR_ENV);
+    temp_override.remove();
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let scratch = tmp.path().join("scratch");
+    let mut plan = RuntimePlan {
+        name: "demo".into(),
+        cache_dir: tmp.path().join("cache"),
+        runtime: RuntimeConfig::default(),
+        slurm: SlurmConfig {
+            enroot_temp_dir: Some(scratch.display().to_string()),
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![],
+    };
+    let options = PrepareOptions {
+        enroot_bin: "/bin/sh".into(),
+        apptainer_bin: "/bin/sh".into(),
+        ..test_prepare_options()
+    };
+    // A previous process on another login node can have the same PID.
+    let legacy = super::options::enroot_scratch_prefix(&scratch);
+    fs::create_dir_all(&legacy).expect("legacy scratch");
+    fs::write(legacy.join("keep"), "previous build").expect("legacy file");
+    exercise(&scratch, 2, || {
+        PyxisBackend::initialize(&plan, &options).expect("Pyxis")
+    });
+    plan.runtime.backend = RuntimeBackend::Apptainer;
+    exercise(&scratch, 1, || {
+        SifBackend::initialize(&plan, &options).expect("Apptainer")
+    });
+    assert!(legacy.join("keep").is_file());
+
+    plan.slurm.enroot_temp_dir = None;
+    plan.runtime.backend = RuntimeBackend::Pyxis;
+    let shared_data = plan.cache_dir.join("enroot/data/keep");
+    fs::write(&shared_data, "persistent data").expect("shared data");
+    exercise(&plan.cache_dir.join("enroot/tmp"), 1, || {
+        PyxisBackend::initialize(&plan, &options).expect("default Pyxis")
+    });
+    assert!(shared_data.is_file());
 }
 
 #[cfg(unix)]
@@ -2950,7 +3034,7 @@ fn pyxis_backend_removes_transient_scratch_dirs_on_drop_unless_keep_failed_prep(
         .collect();
     assert!(
         remaining.is_empty(),
-        "successful Pyxis prepare should remove per-PID scratch/data dirs on Drop, left: {remaining:?}"
+        "successful Pyxis prepare should remove private scratch/data dirs on Drop, left: {remaining:?}"
     );
 
     let failing = tmpdir.path().join("enroot-fail.sh");
@@ -2975,7 +3059,7 @@ fn pyxis_backend_removes_transient_scratch_dirs_on_drop_unless_keep_failed_prep(
     assert!(
         kept.iter()
             .any(|name| name.starts_with("hpc-compose-enroot-")),
-        "keep_failed_prep should preserve per-PID scratch dirs after failure, got: {kept:?}"
+        "keep_failed_prep should preserve private scratch dirs after failure, got: {kept:?}"
     );
 }
 
@@ -3049,7 +3133,7 @@ fn failed_force_rebuild_invalidates_stale_manifest_digest() {
     );
 
     // 2. Failing prepared step during force-rebuild invalidates the previous prepared manifest.
-    let mut failing_prep_plan = plan;
+    let mut failing_prep_plan = plan.clone();
     failing_prep_plan.ordered_services[0]
         .prepare
         .as_mut()
@@ -3071,5 +3155,33 @@ fn failed_force_rebuild_invalidates_stale_manifest_digest() {
             .expect("load runtime after failed rebuild")
             .is_none(),
         "failed force_rebuild on prepared image must invalidate the previous committed manifest"
+    );
+    use crate::cache::observation::{ReuseExpectation, reuse_expectation, runtime_image_ready};
+    let service = &plan.ordered_services[0];
+    assert!(
+        runtime_image.is_file(),
+        "the previous file is still on disk"
+    );
+    assert!(!runtime_image_ready(service, plan.runtime.backend));
+    assert_eq!(
+        reuse_expectation(service, plan.runtime.backend),
+        ReuseExpectation::CacheMiss
+    );
+    let recovered = prepare_runtime_plan(
+        &plan,
+        &PrepareOptions {
+            enroot_bin: fake_ok.display().to_string(),
+            ..test_prepare_options()
+        },
+    )
+    .expect("regular prepare rebuilds an uncommitted file");
+    assert_eq!(
+        recovered.services[0].runtime_image.action,
+        ArtifactAction::Built
+    );
+    assert!(runtime_image_ready(service, plan.runtime.backend));
+    assert_eq!(
+        reuse_expectation(service, plan.runtime.backend),
+        ReuseExpectation::CacheHit
     );
 }

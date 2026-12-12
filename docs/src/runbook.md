@@ -146,15 +146,32 @@ the [CLI Reference](cli-reference.md#up-options).
 ### Reconnect from the laptop
 
 After a prior remote stage exists, follow-up commands delegate without
-re-staging the project:
+re-staging the project. These read status, logs, metrics, and the artifact copy
+command; they change nothing on the cluster:
 
 ```bash
 hpc-compose status --remote=alice@login01 --format json -f compose.yaml
 hpc-compose logs --remote=alice@login01 --lines 100 -f compose.yaml
 hpc-compose stats --remote=alice@login01 --format json -f compose.yaml
-hpc-compose restart worker --wait --remote=alice@login01 -f compose.yaml
-hpc-compose shell --service api --remote=alice@login01 -f compose.yaml
 hpc-compose pull --remote=alice@login01 --format json -f compose.yaml
+```
+
+**Restarts a running service.** Stop and relaunch the `worker` service inside
+the job's allocation, then wait for the supervisor to acknowledge:
+
+```bash
+hpc-compose restart worker --wait \
+  --remote=alice@login01 \
+  -f compose.yaml
+```
+
+**Opens an interactive shell on a compute node.** Start a sibling Slurm step
+next to the `api` service in the running job:
+
+```bash
+hpc-compose shell --service api \
+  --remote=alice@login01 \
+  -f compose.yaml
 ```
 
 Use the same destination/settings context as the original remote launch. A
@@ -164,7 +181,8 @@ settings and perform an explicitly authorized remote stage/submission flow.
 
 ## Monitor and Reconnect
 
-Prefer bounded, machine-readable snapshots before interactive views:
+Prefer bounded, machine-readable snapshots before interactive views. These
+commands only read tracked state, logs, and metrics:
 
 ```bash
 hpc-compose jobs list --lineage --format json
@@ -172,8 +190,22 @@ hpc-compose status --format json -f compose.yaml
 hpc-compose ps -f compose.yaml
 hpc-compose logs --lines 100 -f compose.yaml
 hpc-compose stats --summary --format json -f compose.yaml
-hpc-compose restart worker --wait -f compose.yaml
-hpc-compose shell --service api -f compose.yaml
+```
+
+**Restarts a running service.** When a snapshot shows a stuck service, stop and
+relaunch it inside the same allocation and wait for the acknowledgement:
+
+```bash
+hpc-compose restart worker --wait \
+  -f compose.yaml
+```
+
+**Opens an interactive shell on a compute node** as a sibling Slurm step next to
+the running `api` service:
+
+```bash
+hpc-compose shell --service api \
+  -f compose.yaml
 ```
 
 Use `watch --watch-mode line` for an ongoing text stream or ordinary `watch` for
@@ -228,8 +260,16 @@ artifacts, and telemetry as separate evidence sources. The worked sequence in
 Keep the canonical resume directory in `x-slurm.resume.path`. Artifact bundles
 are exported copies and must not become the implicit source of the next attempt.
 
+Preview resume-sensitive changes; this submits nothing:
+
 ```bash
 hpc-compose up --resume-diff-only -f compose.yaml
+```
+
+**Writes local files.** Export the artifacts and a publish bundle, then check the
+bundle's integrity offline:
+
+```bash
 hpc-compose artifacts --tarball -f compose.yaml
 hpc-compose jobs export --job-id <job-id> --out ./publish-bundle --ro-crate --tarball
 hpc-compose jobs export --verify ./publish-bundle
@@ -242,18 +282,40 @@ together.
 
 ## Clean Up Deliberately
 
-Preview before deleting:
+Preview cache pruning and tracked-state cleanup first; these commands delete
+nothing:
 
 ```bash
-hpc-compose cancel --graceful -f compose.yaml
-hpc-compose down --graceful -f compose.yaml
-hpc-compose cache prune --age 14 --cache-dir <shared-cache-dir> --dry-run
-hpc-compose clean --age 14 --deep --dry-run --disk-usage -f compose.yaml
+hpc-compose cache prune --dry-run \
+  --age 14 \
+  --cache-dir <shared-cache-dir>
+hpc-compose clean --dry-run --deep \
+  --age 14 --disk-usage \
+  -f compose.yaml
 ```
 
-Use `--graceful` on `cancel` or `down` when you want the in-allocation supervisor
-to finish bounded teardown, flush final metrics, and collect artifacts via
-`<job>/control/stop.request` before exiting instead of calling `scancel` immediately.
+Stopping a job is a separate decision from cleanup. Use `--graceful` when you
+want the in-allocation supervisor to finish bounded teardown, flush final
+metrics, and collect artifacts via `<job>/control/stop.request` before exiting
+instead of calling `scancel` immediately. Without `--job-id`, both commands
+name the latest tracked job and ask before acting.
+
+**Stops the job and keeps its records.** Cancel the latest tracked job; logs,
+metadata, and the runtime directory stay for `logs` and `debug`:
+
+```bash
+hpc-compose cancel --graceful \
+  -f compose.yaml
+```
+
+**Stops the job and deletes its tracked state.** `down` exports configured
+artifacts, then removes the job's record, logs, and runtime directory:
+
+```bash
+hpc-compose down --graceful \
+  -f compose.yaml
+```
+
 Actual cache pruning, `clean`, `down`, cancellation, and
 `workspace release` are destructive or externally mutating operations. Confirm
 the exact scope separately, preserve canonical checkpoints and evidence, and do

@@ -156,14 +156,7 @@ fn write_cache_artifact_block(
             "prepare root",
             yes_no(manifest.prepare_root.unwrap_or(true)).to_string(),
         ));
-        pairs.push((
-            "prepare commands",
-            if manifest.prepare_commands.is_empty() {
-                style.muted("none")
-            } else {
-                manifest.prepare_commands.join("\n")
-            },
-        ));
+        pairs.push(("prepare commands", style.muted("not recorded")));
         pairs.push((
             "rebuild on mounts",
             yes_no(manifest.force_rebuild_due_to_mounts).to_string(),

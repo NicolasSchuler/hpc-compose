@@ -10,8 +10,8 @@
 //! files of one job through the bounded job-layer loaders and then derives.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
 use std::fs;
-use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -21,16 +21,16 @@ use super::patterns::{
     DeviceActiveMean, DevicePoint, PatternFinding, PatternTick, analyze_telemetry_patterns,
     device_active_means, device_listing_order,
 };
+#[cfg(test)]
+use crate::job::read_telemetry_jsonl;
 use crate::job::{
     AllocationEvidence, CollectorCoverageScope, CoverageEvent, CpuSampleRow,
-    DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, GpuDeviceSampleRow, JobEvent, JobEventsQuery,
-    PhaseSourceKind, PhaseTelemetryReport, PhaseTelemetryRow, SchedulerOptions,
-    ServiceRuntimeStateFile, StatsOptions, StatsSnapshot, SubmissionRecord,
-    allocation_totals_evidence, build_stats_snapshot_from_record_bounded,
-    collector_coverage_summaries, coverage_event_credited_seconds,
-    expected_nodes_for_record_with_mode, format_uptime_pct_floor, is_mig_slice_row,
-    is_regular_file_within_boundary, load_coverage_events_bounded, load_declared_phases_for_record,
-    load_job_events_bounded, load_runtime_state_bounded, metrics_dir_for_record_bounded,
+    DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, GpuDeviceSampleRow, JobEvent, JobEventsQuery, MeasuredRun,
+    PhaseSourceKind, PhaseTelemetryReport, PhaseTelemetryRow, RecordedTelemetry,
+    ServiceRuntimeStateFile, StatsSnapshot, SubmissionRecord, allocation_totals_evidence,
+    collector_coverage_summaries, coverage_event_credited_seconds, format_uptime_pct_floor,
+    is_mig_slice_row, load_declared_phases_for_record, load_job_events_bounded,
+    stats_from_measurement,
 };
 use crate::spec::PhaseIdleResource;
 use crate::time_util::parse_rfc3339_utc_unix;
@@ -44,6 +44,15 @@ const PREBUCKET_TARGET_BUCKETS: usize = 4_000;
 /// metadata records one.
 pub(crate) const DEFAULT_SAMPLER_INTERVAL_SECONDS: u64 = 5;
 
+/// Inclusive time span of consecutive observations reduced to one chart point.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+pub(crate) struct TickBucket {
+    pub(crate) start_unix: u64,
+    pub(crate) end_unix: u64,
+    /// At least one contributing sample covered only part of the fleet.
+    pub(crate) partial_coverage: bool,
+}
+
 /// One time-aligned fleet telemetry sample point (with `None` explicitly marking
 /// unobserved gaps so charts never bridge outages).
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -51,6 +60,9 @@ pub(crate) struct AlignedTick {
     /// Sample time in unix seconds (the bucket's middle sample when
     /// pre-bucketed).
     pub(crate) ts_unix: u64,
+    /// Original observations behind this midpoint. Absent for raw samples and gaps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bucket: Option<TickBucket>,
     /// Seconds after the first recorded fact of the run.
     pub(crate) rel_s: f64,
     /// Mean utilization across the GPUs that reported at this tick.
@@ -65,6 +77,34 @@ pub(crate) struct AlignedTick {
     pub(crate) gpu_power_total_w: Option<f64>,
     /// Mean host CPU utilization across the nodes that reported.
     pub(crate) cpu_util_mean_pct: Option<f64>,
+}
+
+impl AlignedTick {
+    pub(crate) fn start_unix(&self) -> u64 {
+        self.bucket.map_or(self.ts_unix, |bucket| bucket.start_unix)
+    }
+
+    pub(crate) fn end_unix(&self) -> u64 {
+        self.bucket.map_or(self.ts_unix, |bucket| bucket.end_unix)
+    }
+
+    /// True only for an explicit all-`None` gap marker across all six plotted
+    /// metric fields.
+    pub(crate) fn is_gap_marker(&self) -> bool {
+        self.gpu_util_mean_pct.is_none()
+            && self.gpu_util_min_pct.is_none()
+            && self.gpu_util_max_pct.is_none()
+            && self.vram_used_mib.is_none()
+            && self.gpu_power_total_w.is_none()
+            && self.cpu_util_mean_pct.is_none()
+    }
+
+    pub(crate) fn has_partial_node_coverage(&self, windows: &[CoverageWindow], best: f64) -> bool {
+        self.bucket.map_or_else(
+            || tick_has_partial_node_coverage(windows, best, self.ts_unix),
+            |bucket| bucket.partial_coverage,
+        )
+    }
 }
 
 /// One coverage window `[start_unix, end_unix]` with observed node fraction
@@ -215,6 +255,26 @@ pub(crate) struct RunTelemetryInput<'a> {
     pub(crate) declared_idle_gpu_windows: &'a [(f64, f64)],
 }
 
+/// Distribution summaries of the full-resolution fleet series plus device capacities.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub(crate) struct MetricPercentiles {
+    pub(crate) gpu_p50: Option<f64>,
+    pub(crate) gpu_p95: Option<f64>,
+    pub(crate) gpu_peak: Option<f64>,
+    /// Peak fleet VRAM in use (sum over GPUs) in GiB.
+    pub(crate) vram_used_peak_gib: Option<f64>,
+    /// Fleet VRAM capacity (sum over GPUs) in GiB.
+    pub(crate) vram_total_gib: Option<f64>,
+    pub(crate) power_p50: Option<f64>,
+    pub(crate) power_p95: Option<f64>,
+    pub(crate) power_peak: Option<f64>,
+    /// Fleet board power limit (sum over GPUs) in watts.
+    pub(crate) power_limit_w: Option<f64>,
+    pub(crate) cpu_p50: Option<f64>,
+    pub(crate) cpu_p95: Option<f64>,
+    pub(crate) cpu_peak: Option<f64>,
+}
+
 /// Everything derived from the raw telemetry of one run.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RunTelemetry {
@@ -229,10 +289,8 @@ pub(crate) struct RunTelemetry {
     pub(crate) prebucketed: bool,
     /// Distinct sample timestamps before any pre-bucketing.
     pub(crate) raw_tick_count: usize,
-    /// Peak fleet-wide GPU memory in use (MiB) across adequately covered
-    /// full-resolution ticks, computed before any pre-bucketing averages
-    /// spikes down.
-    pub(crate) peak_vram_used_mib: Option<f64>,
+    /// Distributions from the original observations, before display reduction.
+    pub(crate) percentiles: MetricPercentiles,
     /// Fleet capacity per sample timestamp (unix seconds).
     pub(crate) fleet_capacity: BTreeMap<u64, FleetCapacity>,
     /// How densely the sampler observed the run.
@@ -259,10 +317,11 @@ pub(crate) struct RunTelemetry {
 pub(crate) struct LoadedRunTelemetry {
     /// Offline stats snapshot with the run summary and the per-phase report.
     pub(crate) snapshot: StatsSnapshot,
-    /// Rows of `gpu.jsonl`, as read.
-    pub(crate) gpu_rows: Vec<GpuDeviceSampleRow>,
-    /// Per-tick coverage events of every collector, as read.
-    pub(crate) coverage_events: Vec<CoverageEvent>,
+    /// Rows used to display the selected window (the full run by default).
+    pub(crate) display: RecordedTelemetry,
+    /// Original observations for integrations straddling a window boundary.
+    pub(crate) full_samples: Option<RecordedTelemetry>,
+    pub(crate) execution_span: Option<(u64, u64)>,
     /// Lifecycle events of `events.jsonl`, in file order.
     pub(crate) events: Vec<JobEvent>,
     /// Supervisor runtime state, when the job recorded one.
@@ -271,6 +330,10 @@ pub(crate) struct LoadedRunTelemetry {
     pub(crate) t0_unix: u64,
     /// Unix time of the last recorded fact of the run.
     pub(crate) t_end_unix: u64,
+    /// First and last recorded fact of the whole run, before an analysis
+    /// window clipped `t0_unix` and `t_end_unix` to itself: the origin and
+    /// the end of the run's own time axis.
+    pub(crate) run_span_unix: (u64, u64),
     /// Configured sampler interval in seconds (at least 1).
     pub(crate) interval_seconds: u64,
     /// Sampler interval the sampler metadata records, `None` without
@@ -280,9 +343,6 @@ pub(crate) struct LoadedRunTelemetry {
     pub(crate) expected_nodes: u32,
     /// Declared phase intervals, sorted by start, `main` track first.
     pub(crate) phase_intervals: Vec<PhaseInterval>,
-    /// Peak fleet-wide GPU memory in use (MiB) across adequately covered
-    /// full-resolution ticks before any pre-bucketing.
-    pub(crate) peak_vram_used_mib: Option<f64>,
     /// Everything derived from the rows above.
     pub(crate) telemetry: RunTelemetry,
 }
@@ -311,6 +371,37 @@ pub(crate) struct RunTelemetryHeadline {
 }
 
 impl LoadedRunTelemetry {
+    /// Per-node CPU means over exactly the observations behind each displayed
+    /// tick. A nearby midpoint on the other side of a gap is never a match.
+    pub(crate) fn cpu_nodes_by_tick(&self) -> Vec<Vec<(String, f64)>> {
+        let ticks = &self.telemetry.ticks;
+        let mut per_tick = vec![BTreeMap::new(); ticks.len()];
+        for row in &self.display.cpu_rows {
+            let Some(ts) = row.sampled_at.as_deref().and_then(parse_rfc3339_utc_unix) else {
+                continue;
+            };
+            let Some(util) = row.cpu_util_pct.filter(|value| value.is_finite()) else {
+                continue;
+            };
+            let index = ticks.partition_point(|tick| tick.end_unix() < ts);
+            if ticks.get(index).is_some_and(|tick| tick.start_unix() <= ts) {
+                let node = row.node.as_deref().unwrap_or_default();
+                let (sum, count) = per_tick[index].entry(node).or_insert((0.0, 0usize));
+                *sum += util;
+                *count += 1;
+            }
+        }
+        per_tick
+            .into_iter()
+            .map(|nodes| {
+                nodes
+                    .into_iter()
+                    .map(|(node, (sum, count))| (node.to_string(), sum / count as f64))
+                    .collect()
+            })
+            .collect()
+    }
+
     /// Evidence class of the run's two allocation-wide totals, GPU energy
     /// and idle GPU time, in this order: [`allocation_totals_evidence`] with
     /// whether the GPU collector covered the allocation, read from the
@@ -365,7 +456,7 @@ pub(crate) fn load_run_telemetry(
 /// `[start_unix, end_unix]` analysis window, and derives its [`RunTelemetry`].
 ///
 /// The stats snapshot is built offline through
-/// [`build_stats_snapshot_from_record_bounded`]: with `archive_root`, every
+/// [`MeasuredRun`]: with `archive_root`, every
 /// file is confined to the canonical archive root; without it (`None`), live
 /// tracked paths including an external `x-slurm.runtime_root` or symlinked
 /// `submit_dir` are followed directly.
@@ -374,24 +465,18 @@ pub(crate) fn load_run_telemetry_in_window(
     archive_root: Option<&Path>,
     window: Option<(u64, u64)>,
 ) -> Result<LoadedRunTelemetry> {
-    let canonical_root =
-        archive_root.map(|root| fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
-    let boundary = canonical_root.as_deref();
-    let stats_options = StatsOptions {
-        scheduler: SchedulerOptions {
-            squeue_bin: "squeue".to_string(),
-            sacct_bin: "sacct".to_string(),
-        },
-        sstat_bin: "sstat".to_string(),
-        accounting: false,
-        summary: true,
-        by_phase: true,
-        window,
-    };
-    let snapshot =
-        build_stats_snapshot_from_record_bounded(record.clone(), &stats_options, true, boundary)
-            .with_context(|| format!("failed to build stats snapshot for job {}", record.job_id))?;
+    let measurement = MeasuredRun::load(record, true, archive_root, true, window);
+    run_telemetry_from_measurement(record, measurement)
+}
 
+/// Consume the observation that already supplied comparison or statistics
+/// evidence. Do not resolve the attempt, runtime state or events again.
+pub(crate) fn run_telemetry_from_measurement(
+    record: &SubmissionRecord,
+    measurement: MeasuredRun,
+) -> Result<LoadedRunTelemetry> {
+    let snapshot = stats_from_measurement(record, &measurement)
+        .with_context(|| format!("failed to build stats snapshot for job {}", record.job_id))?;
     let interval_seconds = snapshot
         .phases
         .as_ref()
@@ -403,44 +488,24 @@ pub(crate) fn load_run_telemetry_in_window(
         .sampler
         .as_ref()
         .map(|sampler| sampler.interval_seconds);
-    let confine_compose =
-        boundary.is_some() && !is_regular_file_within_boundary(&record.compose_file, boundary);
-    let expected_nodes =
-        expected_nodes_for_record_with_mode(&record.compose_file, record, confine_compose);
-
-    let metrics_dir = metrics_dir_for_record_bounded(record, boundary);
-    let mut gpu_rows: Vec<GpuDeviceSampleRow> =
-        read_jsonl_rows(&metrics_dir.join("gpu.jsonl"), boundary);
-    let mut cpu_rows: Vec<CpuSampleRow> = read_jsonl_rows(&metrics_dir.join("cpu.jsonl"), boundary);
-    let mut coverage_events: Vec<CoverageEvent> = load_coverage_events_bounded(record, boundary);
-    let mut events: Vec<JobEvent> =
-        load_job_events_bounded(record, &JobEventsQuery::default(), boundary)
-            .map(|r| r.events)
-            .unwrap_or_default();
-    let runtime_state: Option<ServiceRuntimeStateFile> =
-        load_runtime_state_bounded(record, boundary);
-
-    let (full_t0, full_t_end) = determine_time_bounds(
+    let expected_nodes = measurement.expected_nodes;
+    let window = measurement.window;
+    let execution_span = measurement.execution_span;
+    let mut events = measurement.observation.event_rows().to_vec();
+    let runtime_state = measurement.observation.runtime_state().cloned();
+    let (full_t0, recorded_end) = determine_time_bounds(
         record,
-        &gpu_rows,
-        &cpu_rows,
-        &coverage_events,
+        &measurement.samples.gpu_rows,
+        &measurement.samples.cpu_rows,
+        &measurement.samples.coverage_events,
         &events,
         runtime_state.as_ref(),
     );
+    let full_t_end = recorded_end.max(measurement.observed_at());
+    let (display, full_samples) = measurement.samples.into_display_and_full(window);
     let mut phase_intervals =
         declared_phase_intervals(snapshot.phases.as_ref(), &events, full_t_end);
     let (t0_unix, t_end_unix) = if let Some((w_start, w_end)) = window {
-        gpu_rows.retain(|row| {
-            parse_rfc3339_utc_unix(&row.sampled_at).is_some_and(|ts| ts >= w_start && ts <= w_end)
-        });
-        cpu_rows.retain(|row| {
-            row.sampled_at
-                .as_deref()
-                .and_then(parse_rfc3339_utc_unix)
-                .is_some_and(|ts| ts >= w_start && ts <= w_end)
-        });
-        coverage_events.retain(|ev| ev.ts >= w_start && ev.ts <= w_end);
         events.retain(|ev| ev.ts_unix >= w_start && ev.ts_unix <= w_end);
         phase_intervals = phase_intervals
             .into_iter()
@@ -471,46 +536,32 @@ pub(crate) fn load_run_telemetry_in_window(
         .filter(|interval| interval.expect_idle_gpu)
         .map(|interval| interval.rel_window(t0_unix))
         .collect();
-    let summary_uptime_pct = snapshot.summary.as_ref().and_then(|summary| {
-        let total = summary.observed_seconds + summary.uncovered_seconds;
-        if total > 0.0 {
-            let raw_pct = (summary.observed_seconds / total).clamp(0.0, 1.0) * 100.0;
-            Some(format_uptime_pct_floor(raw_pct, summary.uncovered_seconds))
-        } else {
-            summary
-                .coverage_ratio
-                .map(|ratio| format_uptime_pct_floor(ratio * 100.0, summary.uncovered_seconds))
-        }
-    });
-    let telemetry = derive_run_telemetry_core(
-        &RunTelemetryInput {
-            gpu_rows: &gpu_rows,
-            cpu_rows: &cpu_rows,
-            coverage_events: &coverage_events,
-            t0_unix,
-            t_end_unix,
-            interval_seconds,
-            sampler_interval_seconds,
-            coverage_ratio: snapshot.summary.as_ref().and_then(|s| s.coverage_ratio),
-            declared_idle_gpu_windows: &declared_idle_gpu_windows,
-        },
-        summary_uptime_pct,
-    );
-    let peak_vram_used_mib = telemetry.peak_vram_used_mib;
-
-    Ok(LoadedRunTelemetry {
-        snapshot,
-        gpu_rows,
-        coverage_events,
-        events,
-        runtime_state,
+    let telemetry = derive_run_telemetry(&RunTelemetryInput {
+        gpu_rows: &display.gpu_rows,
+        cpu_rows: &display.cpu_rows,
+        coverage_events: &display.coverage_events,
         t0_unix,
         t_end_unix,
         interval_seconds,
         sampler_interval_seconds,
+        coverage_ratio: snapshot.summary.as_ref().and_then(|s| s.coverage_ratio),
+        declared_idle_gpu_windows: &declared_idle_gpu_windows,
+    });
+
+    Ok(LoadedRunTelemetry {
+        snapshot,
+        display,
+        full_samples,
+        execution_span,
+        events,
+        runtime_state,
+        t0_unix,
+        t_end_unix,
+        run_span_unix: (full_t0, full_t_end),
+        interval_seconds,
+        sampler_interval_seconds,
         expected_nodes,
         phase_intervals,
-        peak_vram_used_mib,
         telemetry,
     })
 }
@@ -523,13 +574,6 @@ pub(crate) fn load_run_telemetry_in_window(
 /// windows of `input`.
 #[must_use]
 pub(crate) fn derive_run_telemetry(input: &RunTelemetryInput<'_>) -> RunTelemetry {
-    derive_run_telemetry_core(input, None)
-}
-
-fn derive_run_telemetry_core(
-    input: &RunTelemetryInput<'_>,
-    uptime_override_pct: Option<f64>,
-) -> RunTelemetry {
     let coverage_windows = build_coverage_windows(
         input.coverage_events,
         input.t0_unix,
@@ -549,13 +593,10 @@ fn derive_run_telemetry_core(
         input.t0_unix,
         input.interval_seconds,
     );
-    let fleet_capacity = fleet_capacity_by_ts(input.gpu_rows);
-    let telemetry_uptime_pct = uptime_override_pct.or_else(|| {
-        input.coverage_ratio.map(|ratio| {
-            let unobserved_hint = if ratio < 1.0 { 1.0 } else { 0.0 };
-            format_uptime_pct_floor(ratio * 100.0, unobserved_hint)
-        })
-    });
+    let fleet_capacity = aligned.fleet_capacity;
+    let telemetry_uptime_pct = input
+        .coverage_ratio
+        .map(|ratio| format_uptime_pct_floor(ratio * 100.0, 0.0));
     let sampling = build_sampling_summary(
         input.gpu_rows,
         input.cpu_rows,
@@ -569,9 +610,8 @@ fn derive_run_telemetry_core(
     } else {
         input.interval_seconds
     };
-    let (pattern_ticks, device_points) = build_pattern_inputs_with_buckets(
+    let (pattern_ticks, device_points) = build_pattern_inputs(
         &aligned.ticks,
-        Some(&aligned.bucket_meta),
         &fleet_capacity,
         &device_series,
         &coverage_windows,
@@ -597,7 +637,7 @@ fn derive_run_telemetry_core(
         ticks: aligned.ticks,
         prebucketed: aligned.prebucketed,
         raw_tick_count: aligned.raw_tick_count,
-        peak_vram_used_mib: aligned.peak_vram_used_mib,
+        percentiles: aligned.percentiles,
         fleet_capacity,
         sampling,
         device_series,
@@ -606,37 +646,6 @@ fn derive_run_telemetry_core(
         findings,
         device_active_means,
     }
-}
-
-/// Reads the rows of a telemetry file line by line. Verifies the path is a
-/// regular file (rejecting FIFOs, sockets, and directories) and, under an
-/// archive boundary, resolves strictly inside that boundary.
-fn read_jsonl_rows<T: serde::de::DeserializeOwned>(
-    path: &Path,
-    archive_boundary: Option<&Path>,
-) -> Vec<T> {
-    if !is_regular_file_within_boundary(path, archive_boundary) {
-        return Vec::new();
-    }
-    let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
-    };
-    let mut rows = Vec::new();
-    for line in BufReader::new(file).lines() {
-        let text = match line {
-            Ok(text) => text,
-            Err(err) if err.kind() == io::ErrorKind::InvalidData => continue,
-            Err(_) => break,
-        };
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(row) = serde_json::from_str::<T>(trimmed) {
-            rows.push(row);
-        }
-    }
-    rows
 }
 
 /// Parses one sampler metric (`"85"`, `"85 %"`, `"4096 MiB"`, `"185.5 W"`);
@@ -924,6 +933,33 @@ pub(crate) fn declared_idle_gpu_intervals(
     t_end_unix: u64,
 ) -> Vec<PhaseInterval> {
     let declared = load_declared_phases_for_record(None, record, false);
+    if !declared
+        .iter()
+        .any(|phase| phase.expect_idle.contains(&PhaseIdleResource::Gpu))
+    {
+        return Vec::new();
+    }
+    let events = load_job_events_bounded(record, &JobEventsQuery::default(), None)
+        .map(|report| report.events)
+        .unwrap_or_default();
+    idle_gpu_intervals(&declared, t_end_unix, &events)
+}
+
+/// Reuse the events read for this poll instead of opening the history again.
+pub(crate) fn declared_idle_gpu_intervals_from_events(
+    record: &SubmissionRecord,
+    t_end_unix: u64,
+    events: &[JobEvent],
+) -> Vec<PhaseInterval> {
+    let declared = load_declared_phases_for_record(None, record, false);
+    idle_gpu_intervals(&declared, t_end_unix, events)
+}
+
+fn idle_gpu_intervals(
+    declared: &[crate::spec::PhaseSpec],
+    t_end_unix: u64,
+    events: &[JobEvent],
+) -> Vec<PhaseInterval> {
     // Keyed like the rows of the per-phase report: declared track and name.
     let expect_idle: BTreeMap<(&str, &str), &[PhaseIdleResource]> = declared
         .iter()
@@ -940,10 +976,7 @@ pub(crate) fn declared_idle_gpu_intervals(
     {
         return Vec::new();
     }
-    let events = load_job_events_bounded(record, &JobEventsQuery::default(), None)
-        .map(|report| report.events)
-        .unwrap_or_default();
-    let mut intervals = pair_phase_events(&events, t_end_unix, |track, name| {
+    let mut intervals = pair_phase_events(events, t_end_unix, |track, name| {
         expect_idle.get(&(track, name)).copied().unwrap_or_default()
     });
     intervals.retain(|interval| interval.expect_idle_gpu);
@@ -1180,36 +1213,26 @@ pub(crate) fn tick_has_partial_node_coverage(
     best_observed_fraction: f64,
     ts: u64,
 ) -> bool {
-    // The window holding `ts` is the last that starts at or before it.
+    coverage_at(coverage_windows, ts)
+        .is_some_and(|window| window_is_partial(window, best_observed_fraction))
+}
+
+/// The window holding `ts` is the last that starts at or before it.
+pub(crate) fn coverage_at(coverage_windows: &[CoverageWindow], ts: u64) -> Option<&CoverageWindow> {
     coverage_windows
         .partition_point(|window| window.start_unix <= ts)
         .checked_sub(1)
         .map(|index| &coverage_windows[index])
-        .is_some_and(|window| {
-            ts <= window.end_unix && window_is_partial(window, best_observed_fraction)
-        })
+        .filter(|window| ts <= window.end_unix)
 }
 
-/// Output of [`build_aligned_ticks`]: plotted ticks alongside per-bucket
-/// coverage metadata and the full-resolution peak VRAM before pre-bucketing.
+/// Plotted ticks and the full-resolution measurements from which they came.
 struct AlignedTicksBuild {
     ticks: Vec<AlignedTick>,
-    /// Per-tick `(bucket_start_ts, bucket_end_ts, partial_coverage)`.
-    bucket_meta: Vec<(u64, u64, bool)>,
     prebucketed: bool,
     raw_tick_count: usize,
-    peak_vram_used_mib: Option<f64>,
-}
-
-/// True only for an explicit all-`None` gap marker across all six plotted
-/// metric fields.
-fn is_explicit_gap_marker(tick: &AlignedTick) -> bool {
-    tick.gpu_util_mean_pct.is_none()
-        && tick.gpu_util_min_pct.is_none()
-        && tick.gpu_util_max_pct.is_none()
-        && tick.vram_used_mib.is_none()
-        && tick.gpu_power_total_w.is_none()
-        && tick.cpu_util_mean_pct.is_none()
+    percentiles: MetricPercentiles,
+    fleet_capacity: BTreeMap<u64, FleetCapacity>,
 }
 
 /// Aggregates GPU and CPU rows into one fleet tick per sample timestamp, with
@@ -1309,6 +1332,7 @@ fn build_aligned_ticks(
             if ts.saturating_sub(prev) > gap_threshold || gpu_bridge_outage {
                 let mid = prev + ts.saturating_sub(prev) / 2;
                 raw_ticks.push(AlignedTick {
+                    bucket: None,
                     ts_unix: mid,
                     rel_s: mid.saturating_sub(t0_unix) as f64,
                     gpu_util_mean_pct: None,
@@ -1344,6 +1368,7 @@ fn build_aligned_ticks(
             ))
         };
         raw_ticks.push(AlignedTick {
+            bucket: None,
             ts_unix: ts,
             rel_s: ts.saturating_sub(t0_unix) as f64,
             gpu_util_mean_pct: g_mean,
@@ -1356,49 +1381,35 @@ fn build_aligned_ticks(
         prev_ts = Some(ts);
     }
 
-    // Compute peak fleet VRAM from full-resolution observations (excluding
-    // partially covered windows) BEFORE any pre-bucketing averages spikes down.
+    // A sum over fewer nodes is not a fleet value. Mask it before measuring
+    // the distribution, then keep the missing span when reducing the display.
     let best_cov = best_observed_fraction(coverage_windows);
-    let peak_vram_used_mib = raw_ticks
-        .iter()
-        .filter(|t| !tick_has_partial_node_coverage(coverage_windows, best_cov, t.ts_unix))
-        .filter_map(|t| t.vram_used_mib)
-        .reduce(f64::max)
-        .map(round2);
-
-    if raw_count <= PREBUCKET_TICK_THRESHOLD {
-        let bucket_meta = raw_ticks
-            .iter()
-            .map(|t| {
-                (
-                    t.ts_unix,
-                    t.ts_unix,
-                    tick_has_partial_node_coverage(coverage_windows, best_cov, t.ts_unix),
-                )
-            })
-            .collect();
-        return AlignedTicksBuild {
-            ticks: raw_ticks,
-            bucket_meta,
-            prebucketed: false,
-            raw_tick_count: raw_count,
-            peak_vram_used_mib,
-        };
+    for tick in &mut raw_ticks {
+        if tick.has_partial_node_coverage(coverage_windows, best_cov) {
+            tick.vram_used_mib = None;
+            tick.gpu_power_total_w = None;
+        }
     }
-
-    let (ticks, bucket_meta) = prebucket_aligned_ticks(
-        &raw_ticks,
-        raw_count,
-        coverage_windows,
-        best_cov,
-        PREBUCKET_TARGET_BUCKETS,
-    );
+    let fleet_capacity = fleet_capacity_by_ts(gpu_rows);
+    let percentiles = build_metric_percentiles(&raw_ticks, &fleet_capacity);
+    let prebucketed = raw_count > PREBUCKET_TICK_THRESHOLD;
+    let ticks = if prebucketed {
+        prebucket_aligned_ticks(
+            &raw_ticks,
+            raw_count,
+            coverage_windows,
+            best_cov,
+            PREBUCKET_TARGET_BUCKETS,
+        )
+    } else {
+        raw_ticks
+    };
     AlignedTicksBuild {
         ticks,
-        bucket_meta,
-        prebucketed: true,
+        prebucketed,
         raw_tick_count: raw_count,
-        peak_vram_used_mib,
+        percentiles,
+        fleet_capacity,
     }
 }
 
@@ -1406,29 +1417,38 @@ fn build_aligned_ticks(
 ///
 /// Splits `raw_ticks` around every explicit all-`None` gap marker, pre-buckets
 /// each contiguous observed run independently, and re-emits every gap marker
-/// verbatim between bucketed segments so outages are never erased or bridged.
+/// verbatim between bucketed segments. If CPU sampling continues during a
+/// GPU outage, reduce those CPU observations separately from their neighbours.
 fn prebucket_aligned_ticks(
     raw_ticks: &[AlignedTick],
     raw_sample_count: usize,
     coverage_windows: &[CoverageWindow],
     best_cov: f64,
     target_buckets: usize,
-) -> (Vec<AlignedTick>, Vec<(u64, u64, bool)>) {
+) -> Vec<AlignedTick> {
     let stride = (raw_sample_count / target_buckets.max(1)).max(2);
     let mut bucketed = Vec::with_capacity(target_buckets + 64);
-    let mut bucket_meta = Vec::with_capacity(target_buckets + 64);
+    let gpu_outage = |tick: &AlignedTick| {
+        tick.gpu_util_mean_pct.is_none()
+            && coverage_at(coverage_windows, tick.ts_unix).is_some_and(|w| {
+                w.collector == "gpu" && w.observed_fraction <= 0.0 && tick.ts_unix < w.end_unix
+            })
+    };
 
     let mut idx = 0usize;
     while idx < raw_ticks.len() {
-        if is_explicit_gap_marker(&raw_ticks[idx]) {
+        if raw_ticks[idx].is_gap_marker() {
             let gap = &raw_ticks[idx];
             bucketed.push(gap.clone());
-            bucket_meta.push((gap.ts_unix, gap.ts_unix, false));
             idx += 1;
             continue;
         }
         let run_start = idx;
-        while idx < raw_ticks.len() && !is_explicit_gap_marker(&raw_ticks[idx]) {
+        let in_outage = gpu_outage(&raw_ticks[idx]);
+        while idx < raw_ticks.len()
+            && !raw_ticks[idx].is_gap_marker()
+            && gpu_outage(&raw_ticks[idx]) == in_outage
+        {
             idx += 1;
         }
         let run = &raw_ticks[run_start..idx];
@@ -1450,18 +1470,68 @@ fn prebucket_aligned_ticks(
             let end_ts = chunk[chunk.len() - 1].ts_unix;
             bucketed.push(AlignedTick {
                 ts_unix: mid.ts_unix,
+                bucket: Some(TickBucket {
+                    start_unix: start_ts,
+                    end_unix: end_ts,
+                    partial_coverage: partial,
+                }),
                 rel_s: mid.rel_s,
                 gpu_util_mean_pct: avg(g_means),
                 gpu_util_min_pct: g_mins.into_iter().reduce(f64::min).map(round2),
                 gpu_util_max_pct: g_maxs.into_iter().reduce(f64::max).map(round2),
-                vram_used_mib: avg(vrams),
-                gpu_power_total_w: avg(powers),
+                vram_used_mib: if partial { None } else { avg(vrams) },
+                gpu_power_total_w: if partial { None } else { avg(powers) },
                 cpu_util_mean_pct: avg(cpus),
             });
-            bucket_meta.push((start_ts, end_ts, partial));
         }
     }
-    (bucketed, bucket_meta)
+    bucketed
+}
+
+fn build_metric_percentiles(
+    ticks: &[AlignedTick],
+    capacity: &BTreeMap<u64, FleetCapacity>,
+) -> MetricPercentiles {
+    // Work on one full-resolution series at a time and sort it just once.
+    let distribution = |pick: fn(&AlignedTick) -> Option<f64>| {
+        let mut values: Vec<f64> = ticks
+            .iter()
+            .filter_map(pick)
+            .filter(|v| v.is_finite())
+            .collect();
+        values.sort_by(f64::total_cmp);
+        [50.0, 95.0, 100.0].map(|p| sorted_percentile(&values, p).map(round2))
+    };
+    let [gpu_p50, gpu_p95, gpu_peak] = distribution(|tick| tick.gpu_util_mean_pct);
+    let [power_p50, power_p95, power_peak] = distribution(|tick| tick.gpu_power_total_w);
+    let [cpu_p50, cpu_p95, cpu_peak] = distribution(|tick| tick.cpu_util_mean_pct);
+    let gib = |mib: f64| round2(mib / 1024.0);
+    MetricPercentiles {
+        gpu_p50,
+        gpu_p95,
+        gpu_peak,
+        vram_used_peak_gib: ticks
+            .iter()
+            .filter_map(|t| t.vram_used_mib)
+            .reduce(f64::max)
+            .map(gib),
+        vram_total_gib: capacity
+            .values()
+            .filter_map(|c| c.vram_total_mib)
+            .reduce(f64::max)
+            .map(gib),
+        power_p50,
+        power_p95,
+        power_peak,
+        power_limit_w: capacity
+            .values()
+            .filter_map(|c| c.power_limit_w)
+            .reduce(f64::max)
+            .map(round2),
+        cpu_p50,
+        cpu_p95,
+        cpu_peak,
+    }
 }
 
 /// Fleet VRAM capacity and board power limit per sample timestamp, with the
@@ -1754,7 +1824,6 @@ fn build_mig_boards(gpu_rows: &[GpuDeviceSampleRow]) -> Vec<MigBoard> {
 /// the run: its fleet-wide sums then span fewer nodes than those of the other
 /// ticks. A run that is observed on the same share of its nodes throughout
 /// (for example on the batch node only) has no such ticks.
-#[cfg(test)]
 fn build_pattern_inputs(
     ticks: &[AlignedTick],
     capacity: &BTreeMap<u64, FleetCapacity>,
@@ -1763,29 +1832,7 @@ fn build_pattern_inputs(
     t0_unix: u64,
     interval_seconds: u64,
 ) -> (Vec<PatternTick>, Vec<DevicePoint>) {
-    build_pattern_inputs_with_buckets(
-        ticks,
-        None,
-        capacity,
-        devices,
-        coverage_windows,
-        t0_unix,
-        interval_seconds,
-    )
-}
-
-fn build_pattern_inputs_with_buckets(
-    ticks: &[AlignedTick],
-    bucket_meta: Option<&[(u64, u64, bool)]>,
-    capacity: &BTreeMap<u64, FleetCapacity>,
-    devices: &[DeviceSeries],
-    coverage_windows: &[CoverageWindow],
-    t0_unix: u64,
-    interval_seconds: u64,
-) -> (Vec<PatternTick>, Vec<DevicePoint>) {
     let best_observed_fraction = best_observed_fraction(coverage_windows);
-    let partial_coverage =
-        |ts: u64| tick_has_partial_node_coverage(coverage_windows, best_observed_fraction, ts);
     let has_gpu =
         |tick: &AlignedTick| tick.gpu_util_mean_pct.is_some() || tick.gpu_power_total_w.is_some();
     let gpu_stamps: Vec<u64> = ticks
@@ -1795,7 +1842,7 @@ fn build_pattern_inputs_with_buckets(
         .collect();
     let interval = interval_seconds.max(1);
     let mut pattern_ticks = Vec::with_capacity(ticks.len());
-    for (index, tick) in ticks.iter().enumerate() {
+    for tick in ticks {
         let is_gap = if has_gpu(tick) {
             false
         } else if tick.cpu_util_mean_pct.is_none() {
@@ -1807,22 +1854,17 @@ fn build_pattern_inputs_with_buckets(
         } else {
             true
         };
-        let (cap, is_partial) =
-            if let Some(&(lo, hi, partial)) = bucket_meta.and_then(|meta| meta.get(index)) {
-                let cap = capacity.get(&tick.ts_unix).copied().unwrap_or_else(|| {
-                    capacity
-                        .range(lo..=hi)
-                        .next()
-                        .map(|(_, c)| *c)
-                        .unwrap_or_default()
-                });
-                (cap, partial)
-            } else {
-                (
-                    capacity.get(&tick.ts_unix).copied().unwrap_or_default(),
-                    partial_coverage(tick.ts_unix),
-                )
-            };
+        let cap = capacity
+            .get(&tick.ts_unix)
+            .or_else(|| {
+                let bucket = tick.bucket?;
+                capacity
+                    .range(bucket.start_unix..=bucket.end_unix)
+                    .next()
+                    .map(|(_, cap)| cap)
+            })
+            .copied()
+            .unwrap_or_default();
         pattern_ticks.push(PatternTick {
             rel_s: tick.rel_s,
             gpu_util_pct: tick.gpu_util_mean_pct,
@@ -1831,7 +1873,8 @@ fn build_pattern_inputs_with_buckets(
             power_w: tick.gpu_power_total_w,
             power_limit_w: cap.power_limit_w,
             is_gap,
-            partial_coverage: is_partial,
+            partial_coverage: tick
+                .has_partial_node_coverage(coverage_windows, best_observed_fraction),
         });
     }
     let device_points = devices
@@ -1872,10 +1915,14 @@ fn median_tick_spacing(ticks: &[AlignedTick]) -> Option<u64> {
 /// Linear-interpolated percentile (`p` in `0..=100`) of unsorted values.
 pub(crate) fn percentile_linear(values: &[f64], p: f64) -> Option<f64> {
     let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    sorted.sort_by(f64::total_cmp);
+    sorted_percentile(&sorted, p)
+}
+
+fn sorted_percentile(sorted: &[f64], p: f64) -> Option<f64> {
     if sorted.is_empty() {
         return None;
     }
-    sorted.sort_by(f64::total_cmp);
     let rank = (p.clamp(0.0, 100.0) / 100.0) * (sorted.len() - 1) as f64;
     let lower = rank.floor() as usize;
     let upper = rank.ceil() as usize;
@@ -2090,6 +2137,12 @@ mod tests {
         assert!(ticks[2].gpu_util_mean_pct.is_none());
         assert!(ticks[3].gpu_util_mean_pct.is_none());
         assert!(ticks[4].gpu_util_mean_pct.is_none());
+        let reduced = prebucket_aligned_ticks(&ticks, 6, &cov, 1.0, 2);
+        assert_eq!(reduced.len(), 3);
+        assert!(reduced.iter().all(|t| t.cpu_util_mean_pct == Some(45.0)));
+        assert_eq!(reduced[1].gpu_util_mean_pct, None);
+        assert_eq!(reduced[1].bucket.unwrap().start_unix, T0 + 10);
+        assert_eq!(reduced[1].bucket.unwrap().end_unix, T0 + 20);
 
         // Case 2: Sub-threshold outage between two adjacent GPU ticks still inserts a None marker.
         let adj_gpu = vec![
@@ -2105,6 +2158,7 @@ mod tests {
     #[test]
     fn pattern_inputs_flag_cpu_only_ticks_as_gaps_only_far_from_gpu_samples() {
         let tick = |ts: u64, gpu: Option<f64>, cpu: Option<f64>| AlignedTick {
+            bucket: None,
             ts_unix: ts,
             rel_s: ts.saturating_sub(1000) as f64,
             gpu_util_mean_pct: gpu,
@@ -2176,6 +2230,7 @@ mod tests {
         let ticks: Vec<AlignedTick> = (0..=25_u64)
             .step_by(5)
             .map(|offset| AlignedTick {
+                bucket: None,
                 ts_unix: T0 + offset,
                 rel_s: offset as f64,
                 gpu_util_mean_pct: Some(50.0),
@@ -3149,7 +3204,7 @@ mod tests {
         let loaded = load_run_telemetry(&record, Some(&root)).unwrap();
         assert_eq!((loaded.t0_unix, loaded.t_end_unix), (T0, T0 + 90));
         assert!(loaded.phase_intervals.is_empty());
-        assert_eq!(loaded.gpu_rows.len(), 9);
+        assert_eq!(loaded.display.gpu_rows.len(), 9);
 
         let headline = loaded.headline();
         assert_eq!(headline.interval_seconds, 5);
@@ -3320,8 +3375,29 @@ mod tests {
     }
 
     #[test]
+    fn fleet_percentiles_use_individual_observations() {
+        let ticks = vec![AlignedTick {
+            bucket: None,
+            ts_unix: T0,
+            rel_s: 0.0,
+            gpu_util_mean_pct: Some(50.0),
+            gpu_util_min_pct: None,
+            gpu_util_max_pct: None,
+            gpu_power_total_w: Some(200.0),
+            vram_used_mib: Some(4096.0),
+            cpu_util_mean_pct: Some(25.0),
+        }];
+        let pcts = build_metric_percentiles(&ticks, &BTreeMap::new());
+        assert_eq!(pcts.vram_used_peak_gib, Some(4.0));
+        assert_eq!(pcts.gpu_peak, Some(50.0));
+        assert_eq!(pcts.cpu_peak, Some(25.0));
+        assert_eq!(pcts.power_peak, Some(200.0));
+    }
+
+    #[test]
     fn prebucketing_preserves_explicit_gaps_full_res_peak_vram_and_partial_coverage() {
         let sample_tick = |offset: u64, util: Option<f64>, vram: Option<f64>| AlignedTick {
+            bucket: None,
             ts_unix: T0 + offset,
             rel_s: offset as f64,
             gpu_util_mean_pct: util,
@@ -3332,6 +3408,7 @@ mod tests {
             cpu_util_mean_pct: None,
         };
         let gap_marker = |offset: u64| AlignedTick {
+            bucket: None,
             ts_unix: T0 + offset,
             rel_s: offset as f64,
             gpu_util_mean_pct: None,
@@ -3353,7 +3430,7 @@ mod tests {
             raw.push(sample_tick(80 + i * 5, Some(70.0), Some(12_000.0)));
         }
         raw.push(sample_tick(105, None, Some(15_000.0)));
-        assert!(!is_explicit_gap_marker(raw.last().unwrap()));
+        assert!(!raw.last().unwrap().is_gap_marker());
 
         // Partial coverage covers only [0, 10) -> first bucket's midpoint is at
         // +5 s (or +10 s if stride=3), so bucket 0 MUST stay partial.
@@ -3361,26 +3438,20 @@ mod tests {
             coverage_window(0.0, 5.0, 0.5),
             coverage_window(5.0, 120.0, 1.0),
         ];
-        let (bucketed, meta) = prebucket_aligned_ticks(&raw, 12, &windows, 1.0, 4);
+        let bucketed = prebucket_aligned_ticks(&raw, 12, &windows, 1.0, 4);
         // Stride = (12 / 4).max(2) = 3:
         // run 1 (6 ticks) -> 2 buckets, explicit gap marker verbatim, run 2 (6 ticks) -> 2 buckets.
         assert_eq!(bucketed.len(), 5);
-        assert_eq!(meta.len(), 5);
-        assert!(is_explicit_gap_marker(&bucketed[2]));
+        assert!(bucketed[2].is_gap_marker());
         assert_eq!(bucketed[2].ts_unix, T0 + 50);
         // Bucket 0 covers raw ticks [0, 5, 10] with midpoint at +5 s (full coverage),
         // yet raw tick at +0 s was partial, so partial_coverage is preserved!
-        assert!(meta[0].2);
-        assert!(!meta[1].2);
-        let (pattern_ticks, _) = build_pattern_inputs_with_buckets(
-            &bucketed,
-            Some(&meta),
-            &BTreeMap::new(),
-            &[],
-            &windows,
-            T0,
-            15,
-        );
+        assert!(bucketed[0].bucket.unwrap().partial_coverage);
+        assert!(!bucketed[1].bucket.unwrap().partial_coverage);
+        assert_eq!(bucketed[0].gpu_power_total_w, None);
+        assert_eq!(bucketed[0].vram_used_mib, None);
+        let (pattern_ticks, _) =
+            build_pattern_inputs(&bucketed, &BTreeMap::new(), &[], &windows, T0, 15);
         assert!(pattern_ticks[0].partial_coverage);
         assert!(!pattern_ticks[1].partial_coverage);
 
@@ -3408,7 +3479,7 @@ mod tests {
             ..input(&long, first_unix + count - 1, 1)
         });
         assert!(telemetry.prebucketed);
-        assert_eq!(telemetry.peak_vram_used_mib, Some(75_000.0));
+        assert_eq!(telemetry.percentiles.vram_used_peak_gib, Some(73.24));
         let bucketed_max = telemetry
             .ticks
             .iter()
@@ -3506,19 +3577,20 @@ mod tests {
 
         // Live load (`archive_root = None`) must resolve external `runtime_root`.
         let full = load_run_telemetry(&record, None).unwrap();
-        assert_eq!(full.gpu_rows.len(), 9);
-        assert_eq!(full.peak_vram_used_mib, Some(4096.0));
+        assert_eq!(full.display.gpu_rows.len(), 9);
+        assert_eq!(full.telemetry.percentiles.vram_used_peak_gib, Some(4.0));
 
         // Windowed load clips bounds, rows, coverage events, and phase intervals.
         let windowed =
             load_run_telemetry_in_window(&record, None, Some((T0 + 10, T0 + 45))).unwrap();
         assert_eq!((windowed.t0_unix, windowed.t_end_unix), (T0 + 10, T0 + 45));
-        assert!(windowed.gpu_rows.iter().all(|r| {
+        assert!(windowed.display.gpu_rows.iter().all(|r| {
             let ts = parse_rfc3339_utc_unix(&r.sampled_at).unwrap();
             (T0 + 10..=T0 + 45).contains(&ts)
         }));
         assert!(
             windowed
+                .display
                 .coverage_events
                 .iter()
                 .all(|ev| (T0 + 10..=T0 + 45).contains(&ev.ts))
@@ -3541,7 +3613,7 @@ mod tests {
     }
 
     #[test]
-    fn read_jsonl_rows_rejects_directories_outside_boundary_and_fifos() {
+    fn telemetry_reader_rejects_directories_outside_boundary_and_fifos() {
         let tmp = tempfile::tempdir().unwrap();
         let archive = tmp.path().join("archive");
         let outside = tmp.path().join("outside");
@@ -3563,11 +3635,20 @@ mod tests {
         )
         .unwrap();
 
-        let rows: Vec<CpuSampleRow> = read_jsonl_rows(&inside_file, Some(&archive));
+        let (rows, skipped) = read_telemetry_jsonl::<CpuSampleRow>(&inside_file, Some(&archive));
+        assert_eq!(skipped, 1);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].cpu_util_pct, Some(42.0));
-        assert!(read_jsonl_rows::<CpuSampleRow>(&archive, Some(&archive)).is_empty());
-        assert!(read_jsonl_rows::<CpuSampleRow>(&outside_file, Some(&archive)).is_empty());
+        assert!(
+            read_telemetry_jsonl::<CpuSampleRow>(&archive, Some(&archive))
+                .0
+                .is_empty()
+        );
+        assert!(
+            read_telemetry_jsonl::<CpuSampleRow>(&outside_file, Some(&archive))
+                .0
+                .is_empty()
+        );
 
         #[cfg(unix)]
         {
@@ -3579,7 +3660,9 @@ mod tests {
             let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
             assert_eq!(rc, 0, "mkfifo");
             assert!(
-                read_jsonl_rows::<CpuSampleRow>(&fifo, None).is_empty(),
+                read_telemetry_jsonl::<CpuSampleRow>(&fifo, None)
+                    .0
+                    .is_empty(),
                 "FIFO must be rejected without blocking"
             );
         }

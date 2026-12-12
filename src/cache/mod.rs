@@ -25,6 +25,7 @@ pub(crate) use manifest::{
     touch_manifest_returning_digests, upsert_base_manifest_with_digest,
     upsert_prepared_manifest_with_digest,
 };
+pub(crate) use prune::TrackedImagePurge;
 pub use prune::{
     CachePrunePlan, CachePruneResult, execute_prune_plan, plan_prune_all_unused, plan_prune_by_age,
     prune_all_unused, prune_by_age, scan_cache,

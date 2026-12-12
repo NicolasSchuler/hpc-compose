@@ -13,8 +13,10 @@ use crate::tracked_paths;
 
 use super::metadata_io::read_json;
 use super::model::SubmissionRecord;
-use super::record::runtime_job_root_for_record;
-use super::runtime_state::ServiceRuntimeStateFile;
+use super::record::{
+    is_regular_file_within_boundary, path_within_boundary, runtime_job_root_for_record,
+};
+use super::runtime_state::{RuntimeStateRead, ServiceRuntimeStateFile};
 
 /// Typed non-fatal issue encountered while auditing local attempt state files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +61,17 @@ fn list_attempt_numbers(attempts_dir: &Path, issues: &mut Vec<AttemptHistoryIssu
         }
     };
     let mut numbers = Vec::new();
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                issues.push(AttemptHistoryIssue::Degraded(format!(
+                    "could not read an entry in {}: {error}",
+                    attempts_dir.display()
+                )));
+                continue;
+            }
+        };
         let file_type = match entry.file_type() {
             Ok(file_type) => file_type,
             Err(err) => {
@@ -71,6 +83,13 @@ fn list_attempt_numbers(attempts_dir: &Path, issues: &mut Vec<AttemptHistoryIssu
             }
         };
         if !file_type.is_dir() {
+            if file_type.is_symlink() && entry.file_name().to_string_lossy().parse::<u32>().is_ok()
+            {
+                issues.push(AttemptHistoryIssue::Degraded(format!(
+                    "ignoring symlinked attempt directory {}",
+                    entry.path().display()
+                )));
+            }
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
@@ -90,7 +109,16 @@ fn list_attempt_numbers(attempts_dir: &Path, issues: &mut Vec<AttemptHistoryIssu
 ///
 /// Never contacts the scheduler or reads remote state. Missing or unreadable
 /// state files are recorded in [`AttemptHistoryAudit::issues`].
+#[cfg(test)]
 pub(super) fn audit_attempt_history(record: &SubmissionRecord) -> AttemptHistoryAudit {
+    audit_attempt_history_bounded(record, &RuntimeStateRead::load(record, None), None)
+}
+
+pub(super) fn audit_attempt_history_bounded(
+    record: &SubmissionRecord,
+    latest: &RuntimeStateRead,
+    boundary: Option<&Path>,
+) -> AttemptHistoryAudit {
     let job_root = runtime_job_root_for_record(record);
     let attempts_dir = tracked_paths::attempts_dir(&job_root);
     let mut issues = Vec::new();
@@ -98,7 +126,12 @@ pub(super) fn audit_attempt_history(record: &SubmissionRecord) -> AttemptHistory
     let mut latest_state_attempt: Option<u32> = None;
     let mut max_dir_index: Option<u32> = None;
 
-    if attempts_dir.is_dir() {
+    if attempts_dir.symlink_metadata().is_ok() && !path_within_boundary(&attempts_dir, boundary) {
+        issues.push(AttemptHistoryIssue::Degraded(format!(
+            "attempts directory is unavailable within the archive: {}",
+            attempts_dir.display()
+        )));
+    } else if attempts_dir.is_dir() {
         let numbers = list_attempt_numbers(&attempts_dir, &mut issues);
         max_dir_index = numbers.last().copied();
         // Flag a gap in 0-based indices (e.g. attempt 0 reaped by GC while a
@@ -116,13 +149,26 @@ pub(super) fn audit_attempt_history(record: &SubmissionRecord) -> AttemptHistory
         for number in numbers {
             let attempt_root = tracked_paths::attempt_root(&job_root, number);
             let state_path = tracked_paths::attempt_state_path(&attempt_root);
-            match read_json::<ServiceRuntimeStateFile>(&state_path) {
-                Ok(state) => {
-                    latest_state_attempt = state.attempt.or(latest_state_attempt);
+            let attempt = if state_path == latest.path()
+                || state_path
+                    .canonicalize()
+                    .is_ok_and(|path| path == latest.path())
+            {
+                latest.state().map(|state| state.attempt)
+            } else if is_regular_file_within_boundary(&state_path, boundary) {
+                read_json::<ServiceRuntimeStateFile>(&state_path)
+                    .ok()
+                    .map(|state| state.attempt)
+            } else {
+                None
+            };
+            match attempt {
+                Some(attempt) => {
+                    latest_state_attempt = attempt.or(latest_state_attempt);
                     entry_count += 1;
                 }
-                Err(err) => issues.push(AttemptHistoryIssue::Degraded(format!(
-                    "could not read attempt state at {}: {err}",
+                None => issues.push(AttemptHistoryIssue::Degraded(format!(
+                    "could not read attempt state at {}",
                     state_path.display()
                 ))),
             }
@@ -130,15 +176,14 @@ pub(super) fn audit_attempt_history(record: &SubmissionRecord) -> AttemptHistory
     } else {
         // Single-state fallback: a non-resume job writes one state.json at the
         // job root with no attempt subdirectories.
-        let state_path = tracked_paths::latest_state_path(&job_root);
-        match read_json::<ServiceRuntimeStateFile>(&state_path) {
-            Ok(state) => {
+        match latest.state() {
+            Some(state) => {
                 latest_state_attempt = state.attempt;
                 entry_count = 1;
             }
-            Err(err) => issues.push(AttemptHistoryIssue::MissingFallbackState(format!(
-                "could not read state at {}: {err}",
-                state_path.display()
+            None => issues.push(AttemptHistoryIssue::MissingFallbackState(format!(
+                "could not read state at {}",
+                latest.path().display()
             ))),
         }
     }

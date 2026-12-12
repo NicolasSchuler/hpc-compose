@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -180,25 +181,29 @@ impl std::error::Error for ProbeError {
     }
 }
 
+/// Non-blocking status check result for a running probe child.
+enum ChildPoll {
+    Running,
+    /// The child has exited. On Unix, `None` indicates exit was observed via
+    /// `waitid(..., WNOWAIT)` so the child remains un-reaped (pinning its
+    /// PID/PGID against reuse) until pipes finish or cleanup completes.
+    Exited(Option<ExitStatus>),
+}
+
 /// Runs a short diagnostic command with bounded retained output.
 pub(crate) fn run(
     command: &mut Command,
     command_name: &str,
     options: ProbeOptions,
 ) -> Result<ProbeOutput, ProbeError> {
-    run_with_poller(
-        command,
-        command_name,
-        options,
-        std::process::Child::try_wait,
-    )
+    run_with_poller(command, command_name, options, poll_child_exited)
 }
 
 fn run_with_poller(
     command: &mut Command,
     command_name: &str,
     options: ProbeOptions,
-    mut poll_child: impl FnMut(&mut std::process::Child) -> io::Result<Option<ExitStatus>>,
+    mut poll_child: impl FnMut(&mut std::process::Child) -> io::Result<ChildPoll>,
 ) -> Result<ProbeOutput, ProbeError> {
     let binary = command.get_program().to_string_lossy().into_owned();
     configure_process_group(command);
@@ -218,18 +223,12 @@ fn run_with_poller(
         }
     })?;
 
-    let stdout_handle = child
-        .stdout
-        .take()
-        .map(|pipe| read_pipe_thread(pipe, options.max_output_bytes));
-    let stderr_handle = child
-        .stderr
-        .take()
-        .map(|pipe| read_pipe_thread(pipe, options.max_output_bytes));
+    let stdout_handle = PipeReader::start(child.stdout.take(), options.max_output_bytes);
+    let stderr_handle = PipeReader::start(child.stderr.take(), options.max_output_bytes);
     let started = Instant::now();
-    let status = loop {
+    let mut exit_status = loop {
         match poll_child(&mut child) {
-            Ok(Some(status)) => break status,
+            Ok(ChildPoll::Exited(status)) => break status,
             Err(source) => {
                 terminate_process_group(&mut child);
                 let _ = child.wait();
@@ -245,7 +244,7 @@ fn run_with_poller(
                     stderr_truncated: stderr.truncated,
                 });
             }
-            Ok(None) if started.elapsed() >= options.timeout => {
+            Ok(ChildPoll::Running) if started.elapsed() >= options.timeout => {
                 terminate_process_group(&mut child);
                 let _ = child.wait();
                 let (stdout, stderr) = finish_timed_out_pipe_readers(stdout_handle, stderr_handle);
@@ -259,11 +258,11 @@ fn run_with_poller(
                     stderr_truncated: stderr.truncated,
                 });
             }
-            Ok(None) => std::thread::sleep(POLL_INTERVAL),
+            Ok(ChildPoll::Running) => std::thread::sleep(POLL_INTERVAL),
         }
     };
 
-    while !pipes_finished(&stdout_handle, &stderr_handle) {
+    while !stdout_handle.is_finished() || !stderr_handle.is_finished() {
         if started.elapsed() >= options.timeout {
             terminate_process_group(&mut child);
             let _ = child.wait();
@@ -283,13 +282,15 @@ fn run_with_poller(
 
     let mut stdout_capture = join_pipe(stdout_handle, "stdout");
     let mut stderr_capture = join_pipe(stderr_handle, "stderr");
+    let wait_result = match exit_status.take() {
+        Some(status) => Ok(status),
+        None => child.wait(),
+    };
     if let Some(source) = stdout_capture
         .error
         .take()
         .or_else(|| stderr_capture.error.take())
     {
-        terminate_process_group(&mut child);
-        let _ = child.wait();
         return Err(ProbeError::PostSpawnIo {
             command_name: command_name.to_string(),
             binary,
@@ -301,6 +302,21 @@ fn run_with_poller(
             stderr_truncated: stderr_capture.output.truncated,
         });
     }
+    let status = match wait_result {
+        Ok(status) => status,
+        Err(source) => {
+            return Err(ProbeError::PostSpawnIo {
+                command_name: command_name.to_string(),
+                binary,
+                operation: "reaping child status",
+                source,
+                stdout: stdout_capture.output.bytes,
+                stderr: stderr_capture.output.bytes,
+                stdout_truncated: stdout_capture.output.truncated,
+                stderr_truncated: stderr_capture.output.truncated,
+            });
+        }
+    };
     let stdout = stdout_capture.output;
     let stderr = stderr_capture.output;
     if stdout.truncated || stderr.truncated {
@@ -321,43 +337,72 @@ fn run_with_poller(
     })
 }
 
-fn pipes_finished<T, U>(
-    stdout: &Option<std::thread::JoinHandle<T>>,
-    stderr: &Option<std::thread::JoinHandle<U>>,
-) -> bool {
-    stdout
-        .as_ref()
-        .is_none_or(std::thread::JoinHandle::is_finished)
-        && stderr
-            .as_ref()
-            .is_none_or(std::thread::JoinHandle::is_finished)
-}
-
-/// Completes timeout cleanup without letting inherited pipe handles defeat the
-/// caller's deadline. Unix kills the probe's whole process group, so readers
-/// should promptly observe EOF and are joined. Other platforms can only kill
-/// the direct child with the standard library; a descendant may still own the
-/// pipe handles, so dropping the join handles intentionally detaches those
-/// readers until the descendant exits rather than blocking the probe caller.
 #[cfg(unix)]
-fn finish_timed_out_pipe_readers(
-    stdout: Option<std::thread::JoinHandle<PipeCapture>>,
-    stderr: Option<std::thread::JoinHandle<PipeCapture>>,
-) -> (BoundedBytes, BoundedBytes) {
-    (
-        join_pipe(stdout, "stdout").output,
-        join_pipe(stderr, "stderr").output,
-    )
+fn poll_child_exited(child: &mut std::process::Child) -> io::Result<ChildPoll> {
+    let pid = child.id();
+    let Ok(pid_i32) = i32::try_from(pid) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("child pid {pid} exceeds i32::MAX"),
+        ));
+    };
+    if pid_i32 <= 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid child pid {pid}"),
+        ));
+    }
+    loop {
+        // SAFETY: `siginfo_t` is a plain C struct; zero-initialization is valid
+        // and required by POSIX `waitid(..., WNOHANG)` so callers can distinguish
+        // "still running" (`si_pid == 0`) from an exited child.
+        let mut siginfo: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `pid_i32 > 0` is our un-reaped child process; `WNOWAIT` leaves
+        // the child in the process table so its PID/PGID cannot be recycled until
+        // `child.wait()` reaps it after pipes drain or cleanup finishes.
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid_i32 as libc::id_t,
+                &mut siginfo,
+                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+            )
+        };
+        if rc == 0 {
+            // SAFETY: `siginfo` was zeroed before `waitid` and populated on
+            // success; `si_pid() != 0` iff the child has entered a waitable
+            // exited state.
+            let exited = unsafe { siginfo.si_pid() } != 0;
+            return Ok(if exited {
+                ChildPoll::Exited(None)
+            } else {
+                ChildPoll::Running
+            });
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        return Err(err);
+    }
 }
 
 #[cfg(not(unix))]
+fn poll_child_exited(child: &mut std::process::Child) -> io::Result<ChildPoll> {
+    Ok(match child.try_wait()? {
+        Some(status) => ChildPoll::Exited(Some(status)),
+        None => ChildPoll::Running,
+    })
+}
+
+/// A process-group kill cannot guarantee EOF. A descendant can inherit the
+/// pipe and outlive the group. Give both readers the same short drain window.
 fn finish_timed_out_pipe_readers(
-    stdout: Option<std::thread::JoinHandle<PipeCapture>>,
-    stderr: Option<std::thread::JoinHandle<PipeCapture>>,
+    stdout: PipeReader,
+    stderr: PipeReader,
 ) -> (BoundedBytes, BoundedBytes) {
-    drop(stdout);
-    drop(stderr);
-    (BoundedBytes::empty(), BoundedBytes::empty())
+    let deadline = Instant::now() + Duration::from_millis(200);
+    (stdout.finish_by(deadline), stderr.finish_by(deadline))
 }
 
 #[cfg(unix)]
@@ -371,10 +416,18 @@ fn configure_process_group(_command: &mut Command) {}
 
 #[cfg(unix)]
 fn terminate_process_group(child: &mut std::process::Child) {
-    let process_group = -(child.id() as i32);
-    // SAFETY: the child was placed in a new process group whose id is its pid;
-    // sending SIGKILL to the negative id targets only that probe group.
-    let killed = unsafe { libc::kill(process_group, libc::SIGKILL) } == 0;
+    let Ok(pid) = i32::try_from(child.id()) else {
+        let _ = child.kill();
+        return;
+    };
+    if pid <= 0 {
+        let _ = child.kill();
+        return;
+    }
+    // SAFETY: `pid > 0`, and the child was placed in a new process group whose
+    // pgid equals its pid and remains un-reaped until after this signal is
+    // sent, so `-pid` targets only this probe group and cannot hit a reused pid.
+    let killed = unsafe { libc::kill(-pid, libc::SIGKILL) } == 0;
     if !killed {
         let _ = child.kill();
     }
@@ -396,6 +449,7 @@ pub(crate) fn capture(
     run(&mut command, command_name, ProbeOptions::default())
 }
 
+#[derive(Default)]
 struct BoundedBytes {
     bytes: Vec<u8>,
     truncated: bool,
@@ -406,79 +460,85 @@ struct PipeCapture {
     error: Option<io::Error>,
 }
 
-impl PipeCapture {
-    fn empty() -> Self {
-        Self {
-            output: BoundedBytes::empty(),
-            error: None,
+/// Keep captured output accessible even while the next read waits for EOF.
+/// No lock is held during I/O. Once the caller has taken the buffer, a late
+/// writer can wake the reader, but cannot grow the buffer again.
+pub(crate) struct PipeReader {
+    output: Arc<Mutex<Option<BoundedBytes>>>,
+    handle: Option<std::thread::JoinHandle<io::Result<()>>>,
+}
+
+impl PipeReader {
+    pub(crate) fn start(pipe: Option<impl Read + Send + 'static>, limit: usize) -> Self {
+        let output = Arc::new(Mutex::new(Some(BoundedBytes::default())));
+        let handle = pipe.map(|mut pipe| {
+            let output = Arc::clone(&output);
+            std::thread::spawn(move || {
+                let mut buffer = [0_u8; 8192];
+                loop {
+                    let read = match pipe.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(err) => return Err(err),
+                    };
+                    let mut guard = output.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(captured) = guard.as_mut() else {
+                        break;
+                    };
+                    let retained = read.min(limit.saturating_sub(captured.bytes.len()));
+                    captured.bytes.extend_from_slice(&buffer[..retained]);
+                    captured.truncated |= retained < read;
+                }
+                Ok(())
+            })
+        });
+        Self { output, handle }
+    }
+
+    fn is_finished(&self) -> bool {
+        self.handle
+            .as_ref()
+            .is_none_or(std::thread::JoinHandle::is_finished)
+    }
+
+    fn take_output(&self) -> BoundedBytes {
+        self.output
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .unwrap_or_default()
+    }
+
+    fn finish_by(self, deadline: Instant) -> BoundedBytes {
+        while !self.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
         }
+        // Dropping a blocked join handle detaches the reader. It will exit on
+        // the next read, without delaying a timeout or losing partial output.
+        self.take_output()
+    }
+
+    /// Remote callers manage process status and both drain deadlines themselves.
+    pub(crate) fn bytes_by(self, deadline: Instant) -> Vec<u8> {
+        self.finish_by(deadline).bytes
     }
 }
 
-impl BoundedBytes {
-    fn empty() -> Self {
-        Self {
-            bytes: Vec::new(),
-            truncated: false,
-        }
-    }
-}
-
-fn read_pipe_thread(
-    mut pipe: impl Read + Send + 'static,
-    max_output_bytes: usize,
-) -> std::thread::JoinHandle<PipeCapture> {
-    std::thread::spawn(move || {
-        let mut bytes = Vec::with_capacity(max_output_bytes.min(16 * 1024));
-        let mut truncated = false;
-        let mut error = None;
-        let mut buffer = [0_u8; 8192];
-        loop {
-            let read = match pipe.read(&mut buffer) {
-                Ok(read) => read,
-                Err(source) => {
-                    error = Some(source);
-                    break;
-                }
-            };
-            if read == 0 {
-                break;
-            }
-            let remaining = max_output_bytes.saturating_sub(bytes.len());
-            let retained = remaining.min(read);
-            bytes.extend_from_slice(&buffer[..retained]);
-            truncated |= retained < read;
-        }
-        PipeCapture {
-            output: BoundedBytes { bytes, truncated },
-            error,
-        }
-    })
-}
-
-fn join_pipe(
-    handle: Option<std::thread::JoinHandle<PipeCapture>>,
-    stream: &'static str,
-) -> PipeCapture {
-    match handle {
-        Some(handle) => match handle.join() {
-            Ok(mut capture) => {
-                if let Some(source) = capture.error.take() {
-                    capture.error = Some(io::Error::new(
-                        source.kind(),
-                        format!("failed to read probe {stream}: {source}"),
-                    ));
-                }
-                capture
-            }
-            Err(_) => PipeCapture {
-                output: BoundedBytes::empty(),
-                error: Some(io::Error::other(format!(
-                    "probe {stream} reader thread panicked"
-                ))),
-            },
-        },
-        None => PipeCapture::empty(),
+fn join_pipe(mut reader: PipeReader, stream: &'static str) -> PipeCapture {
+    let error = reader.handle.take().and_then(|handle| match handle.join() {
+        Ok(Ok(())) => None,
+        Ok(Err(source)) => Some(io::Error::new(
+            source.kind(),
+            format!("failed to read probe {stream}: {source}"),
+        )),
+        Err(_) => Some(io::Error::other(format!(
+            "probe {stream} reader thread panicked"
+        ))),
+    });
+    PipeCapture {
+        output: reader.take_output(),
+        error,
     }
 }
 
@@ -622,8 +682,8 @@ mod tests {
         let result = run_with_poller(command, command_name, options, |child| {
             if ready_at.is_none() {
                 while !ready_path.exists() {
-                    if let Some(status) = child.try_wait()? {
-                        return Ok(Some(status));
+                    if let ChildPoll::Exited(status) = poll_child_exited(child)? {
+                        return Ok(ChildPoll::Exited(status));
                     }
                     if Instant::now() >= readiness_deadline {
                         return Err(io::Error::new(
@@ -635,7 +695,7 @@ mod tests {
                 }
                 ready_at = Some(Instant::now());
             }
-            child.try_wait()
+            poll_child_exited(child)
         });
         (result, ready_at)
     }
@@ -790,7 +850,7 @@ mod tests {
                     ready_at = Some(Instant::now());
                     Err(io::Error::other("injected child-status poll failure"))
                 } else {
-                    Ok(None)
+                    Ok(ChildPoll::Running)
                 }
             },
         )
@@ -828,7 +888,7 @@ mod tests {
         }
 
         let capture = join_pipe(
-            Some(read_pipe_thread(PartialThenError { emitted: false }, 64)),
+            PipeReader::start(Some(PartialThenError { emitted: false }), 64),
             "stdout",
         );
         assert_eq!(capture.output.bytes, b"888;cluster\n");
@@ -837,10 +897,13 @@ mod tests {
 
     #[test]
     fn pipe_reader_join_failure_becomes_captured_io_error() {
-        let reader = std::thread::spawn(|| -> PipeCapture {
-            panic!("injected pipe reader panic");
-        });
-        let capture = join_pipe(Some(reader), "stderr");
+        struct BrokenPipe;
+        impl Read for BrokenPipe {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                panic!("injected pipe reader panic");
+            }
+        }
+        let capture = join_pipe(PipeReader::start(Some(BrokenPipe), 64), "stderr");
         assert!(capture.output.bytes.is_empty());
         assert!(
             capture
@@ -880,22 +943,38 @@ mod tests {
         assert!(ready_at.expect("child readiness").elapsed() < Duration::from_secs(1));
     }
 
-    #[cfg(not(unix))]
     #[test]
-    fn timeout_cleanup_detaches_pipe_readers_that_cannot_reach_eof() {
-        fn blocked_reader() -> std::thread::JoinHandle<PipeCapture> {
-            std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_secs(2));
-                PipeCapture::empty()
-            })
-        }
+    fn timeout_cleanup_keeps_acknowledgement_when_a_descendant_holds_the_pipe_open() {
+        use std::sync::mpsc;
 
+        struct HeldOpen {
+            ready: mpsc::Sender<()>,
+            release: mpsc::Receiver<()>,
+        }
+        impl Read for HeldOpen {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                self.ready.send(()).unwrap();
+                let _ = self.release.recv_timeout(Duration::from_secs(5));
+                Ok(0)
+            }
+        }
+        let (ready, waiting) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let pipe = io::Cursor::new(b"123;cluster\nmore").chain(HeldOpen {
+            ready,
+            release: held,
+        });
+        let stdout = PipeReader::start(Some(pipe), 12);
+        let stderr = PipeReader::start(Some(io::Cursor::new(b"accepted")), 128);
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
         let started = Instant::now();
-        let captured =
-            finish_timed_out_pipe_readers(Some(blocked_reader()), Some(blocked_reader()));
-        assert!(captured.0.bytes.is_empty());
-        assert!(captured.1.bytes.is_empty());
-        assert!(started.elapsed() < Duration::from_millis(250));
+        let (ack, diagnostic) = finish_timed_out_pipe_readers(stdout, stderr);
+        drop(release);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(ack.bytes, b"123;cluster\n");
+        assert!(ack.truncated);
+        assert_eq!(diagnostic.bytes, b"accepted");
+        assert!(!diagnostic.truncated);
     }
 
     #[cfg(unix)]
@@ -941,5 +1020,57 @@ mod tests {
             resolve_executable(file.to_str().expect("path")),
             Err(ExecutableError::NotExecutable(_))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn poll_child_exited_keeps_child_unreaped_until_explicit_wait() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let script = write_script(temp.path(), "fast-exit", "#!/bin/sh\nexit 7\n", true);
+        let mut command = Command::new(script);
+        configure_process_group(&mut command);
+        let mut child = command.spawn().expect("spawn");
+        let pid = i32::try_from(child.id()).expect("valid child pid");
+        assert!(pid > 0);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match poll_child_exited(&mut child).expect("poll child") {
+                ChildPoll::Exited(None) => break,
+                ChildPoll::Exited(Some(_)) => panic!("unix poll must not reap via try_wait"),
+                ChildPoll::Running => {
+                    assert!(Instant::now() < deadline, "child did not exit in time");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+
+        // Because `waitid(..., WNOWAIT)` does not reap the child, a second poll
+        // still observes the exited zombie and the PID remains reserved in the
+        // process table until `child.wait()` runs.
+        assert!(matches!(
+            poll_child_exited(&mut child).expect("second poll"),
+            ChildPoll::Exited(None)
+        ));
+        assert_eq!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "un-reaped zombie must keep PID reserved"
+        );
+
+        let status = child.wait().expect("reap child");
+        assert_eq!(status.code(), Some(7));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_captures_signal_terminated_child_status() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let script = write_script(temp.path(), "self-term", "#!/bin/sh\nkill -TERM $$\n", true);
+        let mut command = Command::new(script);
+        let output = run(&mut command, "self-term", ProbeOptions::default()).expect("capture");
+        assert_eq!(output.status.signal(), Some(libc::SIGTERM));
     }
 }

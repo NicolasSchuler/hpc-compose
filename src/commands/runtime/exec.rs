@@ -21,11 +21,15 @@ use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{HoldOnExit, WatchMode};
 use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
-    SchedulerOptions, SchedulerStatus, SubmissionBackend, SubmissionKind, SubmissionRecord,
-    SubmissionRecordBuildOptions, build_status_snapshot,
-    build_submission_record_with_backend_and_options, build_submission_record_with_options,
-    probe_scheduler_status, sha256_bytes, wait_for_job_start,
-    write_submission_record_with_script_bytes,
+    observations::{
+        JobState, SchedulerOptions, SchedulerStatus, build_status_snapshot, probe_scheduler_status,
+        wait_for_job_start,
+    },
+    repository::{
+        SubmissionBackend, SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
+        build_submission_record_with_backend_and_options, build_submission_record_with_options,
+        sha256_bytes, write_submission_record_with_script_bytes,
+    },
 };
 use hpc_compose::planner::{ExecutionSpec, apply_resource_profile_defaults};
 use hpc_compose::preflight::Options as PreflightOptions;
@@ -37,17 +41,16 @@ use hpc_compose::render::{
 use hpc_compose::runtime_plan::RuntimePlan;
 use hpc_compose::spec::RuntimeConfig;
 
+use super::submission;
 use super::{
-    PrepareFlags, ResourceCliOptions, StagedSubmitScript, active_allocation_job_id,
-    allocation_bootstrap_script, collect_submit_provenance, default_ephemeral_run_script_path,
-    default_run_script_path, enrich_sbatch_failure, ensure_batch_submission_supported,
-    ensure_local_submit_supported, generate_local_job_id, load_discovered_cluster_profile,
-    local_render_options, print_tracked_submission, requested_walltime, rollback_local_tracking,
-    sbatch_cli_args, spawn_local_supervisor, tracked_cached_artifacts,
+    PrepareFlags, ResourceCliOptions, active_allocation_job_id, allocation_bootstrap_script,
+    collect_submit_provenance, default_ephemeral_run_script_path, default_run_script_path,
+    ensure_batch_submission_supported, ensure_local_submit_supported, generate_local_job_id,
+    load_discovered_cluster_profile, local_render_options, print_tracked_submission,
+    requested_walltime, rollback_local_tracking, spawn_local_supervisor, tracked_cached_artifacts,
     warn_local_ignored_scheduler_settings, watch_with_fallback, write_local_runtime_state_stub,
 };
 use crate::commands::load;
-use crate::domain::extract_human_sbatch_job_id;
 use crate::output;
 use crate::output::runtime::NotebookDryRunOutput;
 use crate::progress::{PrepareProgress, ProgressReporter, QueueWaitProgress};
@@ -234,7 +237,7 @@ pub(crate) fn run_service(
         );
     };
     service.depends_on.clear();
-    service.execution = ExecutionSpec::Exec(command.clone());
+    service.execution = ExecutionSpec::Exec(command);
     runtime_plan.name = format!("{}-{}-run", runtime_plan.name, service_name);
     runtime_plan.slurm.resume = None;
     runtime_plan.ordered_services = vec![service];
@@ -340,6 +343,20 @@ pub(crate) fn run_service(
         )
     })?;
 
+    let record_options = SubmissionRecordBuildOptions {
+        kind: SubmissionKind::Run,
+        service_name: Some(service_name.clone()),
+        command_override: None,
+        requested_walltime: requested_walltime(&runtime_plan),
+        slurm_array: runtime_plan.slurm.array.clone(),
+        config_snapshot_yaml: None,
+        cached_artifacts: tracked_cached_artifacts(&runtime_plan),
+        provenance: collect_submit_provenance(&context.cwd, &runtime_plan, &script_path),
+        script_sha256: Some(script_sha256),
+        cluster_profile: context.selected_profile.clone(),
+        overlay_files: context.effective_compose_files()[1..].to_vec(),
+        ..SubmissionRecordBuildOptions::default()
+    };
     if let Some(job_id) = active_allocation_job_id.as_deref() {
         let record = build_submission_record_with_options(
             &file,
@@ -347,20 +364,7 @@ pub(crate) fn run_service(
             &script_path,
             &runtime_plan,
             job_id,
-            &SubmissionRecordBuildOptions {
-                kind: SubmissionKind::Run,
-                service_name: Some(service_name.clone()),
-                command_override: Some(command.clone()),
-                requested_walltime: requested_walltime(&runtime_plan),
-                slurm_array: None,
-                config_snapshot_yaml: None,
-                cached_artifacts: tracked_cached_artifacts(&runtime_plan),
-                provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
-                script_sha256: Some(script_sha256),
-                cluster_profile: context.selected_profile.clone(),
-                overlay_files: context.effective_compose_files()[1..].to_vec(),
-                ..SubmissionRecordBuildOptions::default()
-            },
+            &record_options,
         )?;
         write_submission_record_with_script_bytes(&record, Some(&script_bytes))
             .context("failed to persist tracking metadata for in-allocation run")?;
@@ -390,55 +394,19 @@ pub(crate) fn run_service(
         return Ok(());
     }
 
-    super::ensure_default_batch_log_dir(&submit_dir, &runtime_plan)?;
-    let staged_script = StagedSubmitScript::create(&file, &script_path, &script_bytes)?;
-    let output_result = progress.run_result("Submitting run job to Slurm", || {
-        Command::new(&context.binaries.sbatch.value)
-            .args(sbatch_cli_args(&runtime_plan))
-            .arg(staged_script.path())
-            .output()
-            .with_context(|| format!("failed to execute '{}'", context.binaries.sbatch.value))
-    })?;
-    drop(staged_script);
-    if !output_result.status.success() {
-        bail!(
-            "sbatch failed: {}",
-            enrich_sbatch_failure(&String::from_utf8_lossy(&output_result.stderr))
-        );
-    }
-
-    let stdout = String::from_utf8_lossy(&output_result.stdout);
-    output::echo_sbatch_stdout(&stdout, quiet);
-
-    let Some(job_id) = extract_human_sbatch_job_id(stdout.trim()) else {
-        crate::diagnostics::warn(
-            "sbatch output did not include a numeric Slurm job id, so this run is not trackable",
-        );
-        return Ok(());
-    };
-
-    let record = build_submission_record_with_options(
-        &file,
-        &submit_dir,
-        &script_path,
-        &runtime_plan,
-        job_id,
-        &SubmissionRecordBuildOptions {
-            kind: SubmissionKind::Run,
-            service_name: Some(service_name.clone()),
-            command_override: Some(command),
-            requested_walltime: requested_walltime(&runtime_plan),
-            slurm_array: runtime_plan.slurm.array.clone(),
-            config_snapshot_yaml: None,
-            cached_artifacts: tracked_cached_artifacts(&runtime_plan),
-            provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
-            script_sha256: Some(script_sha256),
-            cluster_profile: context.selected_profile.clone(),
-            overlay_files: context.effective_compose_files()[1..].to_vec(),
-            ..SubmissionRecordBuildOptions::default()
+    let record = submission::submit(
+        &context,
+        submission::Request {
+            file: &file,
+            submit_dir: &submit_dir,
+            script_path: &script_path,
+            script_bytes: &script_bytes,
+            runtime_plan: &runtime_plan,
+            record_options: &record_options,
         },
-    )?;
-    write_submission_record_with_script_bytes(&record, Some(&script_bytes))?;
+        &progress,
+    )?
+    .into_tracked(quiet)?;
     print_tracked_submission(
         &context,
         &runtime_plan,
@@ -525,7 +493,7 @@ pub(crate) fn run_ephemeral(
     let runtime_plan = build_ephemeral_runtime_plan(
         &context,
         image,
-        command.clone(),
+        command,
         &resource_options,
         dataset.as_deref(),
         output.as_deref(),
@@ -642,12 +610,12 @@ pub(crate) fn run_ephemeral(
     let record_options = SubmissionRecordBuildOptions {
         kind: SubmissionKind::Run,
         service_name: Some("run".to_string()),
-        command_override: Some(command),
+        command_override: None,
         requested_walltime: requested_walltime(&runtime_plan),
         slurm_array: runtime_plan.slurm.array.clone(),
         config_snapshot_yaml: None,
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
-        provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+        provenance: collect_submit_provenance(&context.cwd, &runtime_plan, &script_path),
         script_sha256: Some(script_sha256),
         ..SubmissionRecordBuildOptions::default()
     };
@@ -708,42 +676,19 @@ pub(crate) fn run_ephemeral(
         );
     }
 
-    super::ensure_default_batch_log_dir(&submit_dir, &runtime_plan)?;
-    let staged_script = StagedSubmitScript::create(&file, &script_path, &script_bytes)?;
-    let output_result = progress.run_result("Submitting run job to Slurm", || {
-        Command::new(&context.binaries.sbatch.value)
-            .args(sbatch_cli_args(&runtime_plan))
-            .arg(staged_script.path())
-            .output()
-            .with_context(|| format!("failed to execute '{}'", context.binaries.sbatch.value))
-    })?;
-    drop(staged_script);
-    if !output_result.status.success() {
-        bail!(
-            "sbatch failed: {}",
-            enrich_sbatch_failure(&String::from_utf8_lossy(&output_result.stderr))
-        );
-    }
-
-    let stdout = String::from_utf8_lossy(&output_result.stdout);
-    output::echo_sbatch_stdout(&stdout, quiet);
-
-    let Some(job_id) = extract_human_sbatch_job_id(stdout.trim()) else {
-        crate::diagnostics::warn(
-            "sbatch output did not include a numeric Slurm job id, so this run is not trackable",
-        );
-        return Ok(());
-    };
-
-    let record = build_submission_record_with_options(
-        &file,
-        &submit_dir,
-        &script_path,
-        &runtime_plan,
-        job_id,
-        &record_options,
-    )?;
-    write_submission_record_with_script_bytes(&record, Some(&script_bytes))?;
+    let record = submission::submit(
+        &context,
+        submission::Request {
+            file: &file,
+            submit_dir: &submit_dir,
+            script_path: &script_path,
+            script_bytes: &script_bytes,
+            runtime_plan: &runtime_plan,
+            record_options: &record_options,
+        },
+        &progress,
+    )?
+    .into_tracked(quiet)?;
     print_tracked_submission(
         &context,
         &runtime_plan,
@@ -878,7 +823,7 @@ pub(crate) fn shell_service(
         &record,
         &service_name,
         &loaded.effective_config,
-        &tracked_context.secret_values(),
+        &crate::redaction::diagnostic_secret_values(&tracked_context),
         allow_drift,
     )?;
 
@@ -896,6 +841,13 @@ pub(crate) fn shell_service(
             "job {} is no longer running (state: {}); cannot launch a sibling shell step",
             record.job_id,
             snapshot.scheduler.state
+        );
+    }
+    if JobState::parse(&snapshot.scheduler.state).is_queued() {
+        bail!(
+            "job {id} is still queued ({state}); a shell step needs a running allocation — try again once it is RUNNING (`hpc-compose status --job-id {id}`)",
+            id = record.job_id,
+            state = snapshot.scheduler.state
         );
     }
 
@@ -916,18 +868,14 @@ pub(crate) fn shell_service(
         .compose_file
         .parent()
         .unwrap_or_else(|| Path::new("."));
-    let job_runtime_host_dir = hpc_compose::job::active_job_runtime_dir_for_record(&record);
+    let job_runtime_host_dir =
+        hpc_compose::job::repository::active_job_runtime_dir_for_record(&record);
     let scratch_host_dir = plan
         .slurm
         .scratch
         .as_ref()
         .filter(|_| crate::runtime_plan::service_allows_configured_scratch(service))
-        .map(|scratch| {
-            (
-                Path::new(&scratch.base).join(&record.job_id),
-                scratch.mount.as_str(),
-            )
-        });
+        .map(|scratch| resolve_shell_scratch_mount(scratch, &record));
     let cluster_profile = load::load_discovered_cluster_profile(&context)?;
     let render_options = RenderOptions {
         apptainer_bin: context.binaries.apptainer.value.clone(),
@@ -960,7 +908,7 @@ pub(crate) fn shell_service(
         allocation_gpu_requested: plan.slurm.requests_gpu(),
         command: &command_override,
         extra_env: &extra_env_map,
-    });
+    })?;
 
     let node_label = compute_node.as_deref().unwrap_or("allocation node");
     eprintln!(
@@ -1012,7 +960,7 @@ fn is_structural_shell_drift_path(path: &str, service_name: &str) -> bool {
 }
 
 fn check_shell_service_config_drift(
-    record: &hpc_compose::job::SubmissionRecord,
+    record: &hpc_compose::job::repository::SubmissionRecord,
     service_name: &str,
     effective_config: &hpc_compose::spec::EffectiveComposeConfig,
     secret_values: &std::collections::BTreeSet<String>,
@@ -1025,8 +973,9 @@ fn check_shell_service_config_drift(
         );
         return Ok(());
     };
-    let current_yaml = crate::job::effective_config_snapshot_yaml(effective_config, secret_values)?;
-    let report = hpc_compose::job::build_spec_diff_report(
+    let current_yaml =
+        crate::job::repository::effective_config_snapshot_yaml(effective_config, secret_values)?;
+    let report = hpc_compose::job::diagnosis::build_spec_diff_report(
         &record.job_id,
         record.submitted_at,
         &record.compose_file,
@@ -1227,7 +1176,7 @@ fn notebook_failure_log_tail(path: &Path, redacted_values: &BTreeSet<String>) ->
 /// Values a notebook failure report must never print: every resolved secret
 /// plus the notebook's own access token.
 fn notebook_redacted_values(context: &ResolvedContext, token: &str) -> BTreeSet<String> {
-    let mut values = context.secret_values();
+    let mut values = crate::redaction::diagnostic_secret_values(context);
     if !token.is_empty() {
         values.insert(token.to_string());
     }
@@ -1342,7 +1291,7 @@ pub(crate) fn notebook(
     let redacted_values = notebook_redacted_values(&context, &token);
     let command = build_server_command(&nb_args, &token);
     let readiness = readiness_spec(&preset);
-    let service = build_notebook_service_spec(&nb_args, &image, command.clone(), readiness);
+    let service = build_notebook_service_spec(&nb_args, &image, command, readiness);
     let job_name = format!("hpc-compose-notebook-{}", preset.kind.as_str());
     let runtime_plan = build_synthetic_service_plan(
         &context,
@@ -1493,12 +1442,14 @@ pub(crate) fn notebook(
     let record_options = SubmissionRecordBuildOptions {
         kind: SubmissionKind::Notebook,
         service_name: Some("notebook".to_string()),
-        command_override: Some(command),
+        // The notebook launcher contains the access token. Keep it confined
+        // to the private script and the explicit connection handoff.
+        command_override: None,
         requested_walltime: requested_walltime(&runtime_plan),
         slurm_array: runtime_plan.slurm.array.clone(),
         config_snapshot_yaml: None,
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
-        provenance: collect_submit_provenance(&context.cwd, &runtime_plan),
+        provenance: collect_submit_provenance(&context.cwd, &runtime_plan, &script_path),
         script_sha256: Some(script_sha256),
         ..SubmissionRecordBuildOptions::default()
     };
@@ -1541,40 +1492,19 @@ pub(crate) fn notebook(
         }
         record
     } else {
-        super::ensure_default_batch_log_dir(&submit_dir, &runtime_plan)?;
-        let staged_script = StagedSubmitScript::create(&file, &script_path, &script_bytes)?;
-        let output_result = progress.run_result("Submitting notebook job to Slurm", || {
-            Command::new(&context.binaries.sbatch.value)
-                .args(sbatch_cli_args(&runtime_plan))
-                .arg(staged_script.path())
-                .output()
-                .with_context(|| format!("failed to execute '{}'", context.binaries.sbatch.value))
-        })?;
-        drop(staged_script);
-        if !output_result.status.success() {
-            bail!(
-                "sbatch failed: {}",
-                enrich_sbatch_failure(&String::from_utf8_lossy(&output_result.stderr))
-            );
-        }
-        let stdout = String::from_utf8_lossy(&output_result.stdout);
-        if !json_mode {
-            output::echo_sbatch_stdout(&stdout, quiet);
-        }
-        let Some(job_id) = extract_human_sbatch_job_id(stdout.trim()) else {
-            bail!(
-                "sbatch output did not include a numeric Slurm job id; cannot track the notebook"
-            );
-        };
-        let record = build_submission_record_with_options(
-            &file,
-            &submit_dir,
-            &script_path,
-            &runtime_plan,
-            job_id,
-            &record_options,
-        )?;
-        write_submission_record_with_script_bytes(&record, Some(&script_bytes))?;
+        let record = submission::submit(
+            &context,
+            submission::Request {
+                file: &file,
+                submit_dir: &submit_dir,
+                script_path: &script_path,
+                script_bytes: &script_bytes,
+                runtime_plan: &runtime_plan,
+                record_options: &record_options,
+            },
+            &progress,
+        )?
+        .into_tracked(quiet || json_mode)?;
         // Wait until the allocation is RUNNING before polling the log. Queue
         // progress goes to stderr and is silenced for --quiet/--format json so
         // stdout carries only the final JSON document.
@@ -1731,6 +1661,15 @@ pub(crate) fn notebook(
     Ok(())
 }
 
+fn resolve_shell_scratch_mount<'a>(
+    scratch: &'a hpc_compose::spec::ScratchConfig,
+    record: &SubmissionRecord,
+) -> (PathBuf, &'a str) {
+    let expanded = scratch.base.replace("${SLURM_JOB_ID}", &record.job_id);
+    let base = crate::path_util::absolute_path(Path::new(&expanded), &record.submit_dir);
+    (base.join(&record.job_id), scratch.mount.as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -1738,11 +1677,15 @@ mod tests {
     use std::path::PathBuf;
 
     use hpc_compose::cli::{HoldOnExit, WatchMode};
-    use hpc_compose::job::{SchedulerSource, SchedulerStatus, SubmissionBackend};
+    use hpc_compose::job::{
+        observations::SchedulerStatus,
+        repository::{SchedulerSource, SubmissionBackend},
+    };
 
     use super::{
         NOTEBOOK_FAILURE_LOG_TAIL_BYTES, NOTEBOOK_FAILURE_LOG_TAIL_LINES, NotebookDryRunOutput,
         RunWatchOptions, notebook_job_ended_error, notebook_queue_wait_interrupted,
+        resolve_shell_scratch_mount,
     };
 
     #[test]
@@ -1762,7 +1705,7 @@ mod tests {
         )
         .expect("compose");
         let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
-        let record = hpc_compose::job::build_submission_record_with_backend(
+        let record = hpc_compose::job::repository::build_submission_record_with_backend(
             &compose,
             root,
             &root.join("nb.sbatch"),
@@ -1899,5 +1842,64 @@ mod tests {
 }"#;
         assert_eq!(actual, expected);
         assert!(!actual.ends_with('\n'));
+    }
+
+    #[test]
+    fn resolve_shell_scratch_mount_anchors_relative_base_to_submit_dir() {
+        let test_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp/hpc-compose-tests");
+        fs::create_dir_all(&test_root).expect("test root");
+        let tmpdir = tempfile::Builder::new()
+            .prefix("shell-scratch-")
+            .tempdir_in(&test_root)
+            .expect("tmpdir");
+        let root = tmpdir.path();
+        let compose = root.join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                concat!(
+                    "name: shell-scratch\n",
+                    "x-slurm:\n",
+                    "  cache_dir: {}\n",
+                    "services:\n",
+                    "  app:\n",
+                    "    image: alpine:3.20\n",
+                    "    command: [echo, ok]\n",
+                ),
+                root.join("cache").display()
+            ),
+        )
+        .expect("compose");
+        let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+        let submit_dir = root.join("submitted-from");
+        let record = hpc_compose::job::repository::build_submission_record_with_backend(
+            &compose,
+            &submit_dir,
+            &root.join("job.sbatch"),
+            &plan,
+            "7788",
+            SubmissionBackend::Slurm,
+        )
+        .expect("record");
+
+        let relative = hpc_compose::spec::ScratchConfig {
+            scope: hpc_compose::spec::ScratchScope::default(),
+            base: "./scratch/${SLURM_JOB_ID}".to_string(),
+            mount: "/scratch".to_string(),
+            cleanup: hpc_compose::spec::ScratchCleanupPolicy::default(),
+        };
+        let (rel_host, rel_mount) = resolve_shell_scratch_mount(&relative, &record);
+        assert_eq!(rel_host, submit_dir.join("scratch/7788/7788"));
+        assert_eq!(rel_mount, "/scratch");
+
+        let absolute = hpc_compose::spec::ScratchConfig {
+            scope: hpc_compose::spec::ScratchScope::default(),
+            base: "/nvme/scratch".to_string(),
+            mount: "/work".to_string(),
+            cleanup: hpc_compose::spec::ScratchCleanupPolicy::default(),
+        };
+        let (abs_host, abs_mount) = resolve_shell_scratch_mount(&absolute, &record);
+        assert_eq!(abs_host, PathBuf::from("/nvme/scratch/7788"));
+        assert_eq!(abs_mount, "/work");
     }
 }

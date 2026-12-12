@@ -1,25 +1,24 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{HoldOnExit, OutputFormat, WatchMode};
 use hpc_compose::context::ResolvedContext;
 
-use hpc_compose::job::{
-    RequestedWalltime, SchedulerOptions, SubmissionBackend, SubmissionKind, SubmissionRecord,
-    SubmissionRecordBuildOptions, build_submission_record_with_backend_and_options,
-    build_submission_record_with_options, find_submission_record_in_repo, jobs_dir_for,
-    latest_notebook_record_path_for, latest_record_path_for, latest_run_record_path_for,
-    load_submission_record, scan_job_records, sha256_bytes, wait_for_job_start, watch_submission,
-    write_submission_record_with_script_bytes,
-};
 #[cfg(test)]
-use hpc_compose::job::{
+use hpc_compose::job::repository::{
     build_submission_record_with_backend, state_path_for_record, write_submission_record,
+};
+use hpc_compose::job::{
+    observations::{SchedulerOptions, wait_for_job_start, watch_submission},
+    repository::{
+        RequestedWalltime, SubmissionBackend, SubmissionKind, SubmissionRecord,
+        SubmissionRecordBuildOptions, build_submission_record_with_backend_and_options,
+        find_submission_record_by_id, latest_notebook_record_path_for, latest_record_path_for,
+        latest_run_record_path_for, load_latest_submission_record, load_submission_record,
+        sha256_bytes, write_submission_record_with_script_bytes,
+    },
 };
 use hpc_compose::planner::ImageSource;
 use hpc_compose::preflight::Options as PreflightOptions;
@@ -31,18 +30,16 @@ use hpc_compose::runtime_plan::{RuntimePlan, base_image_path_for_backend};
 use hpc_compose::spec::{MetricsCollector, MetricsConfig, parse_slurm_time_limit};
 
 use crate::commands::load::{self, load_discovered_cluster_profile};
-use crate::domain::{extract_human_sbatch_job_id, service_token};
+use crate::domain::service_token;
 use crate::interrupt::{InterruptGuard, InterruptedError};
 use crate::output;
 use crate::progress::{
-    PipelineStepper, PrepareProgress, ProgressReporter, ProgressStep, QueueWaitProgress, StepIndex,
+    PipelineStepper, PrepareProgress, ProgressReporter, QueueWaitProgress, StepIndex,
 };
 use crate::tracked_paths::{
     ALLOCATION_DIR_NAME, LEGACY_ACTIVE_ALLOCATION_NODELIST_FILE_NAME, METADATA_DIR_NAME,
 };
 use crate::watch_ui;
-#[cfg(test)]
-use local::read_local_supervisor_pid;
 use local::{
     ensure_local_submit_supported, generate_local_job_id, local_render_options,
     print_tracked_submission, rollback_local_tracking, spawn_local_supervisor,
@@ -53,6 +50,7 @@ use lock::acquire_up_invocation_lock;
 pub(crate) mod notebook;
 pub(crate) mod notebook_promote;
 mod resources;
+mod submission;
 pub(crate) use notebook::NotebookKind;
 pub(crate) use resources::ResourceCliOptions;
 
@@ -117,7 +115,7 @@ pub(crate) struct LaunchOptions {
     pub print_endpoints: bool,
     pub quiet: bool,
     pub parent_job: Option<String>,
-    pub relation: hpc_compose::job::LineageRelation,
+    pub relation: hpc_compose::job::repository::LineageRelation,
 }
 
 /// The options of the public `up` command. `up` forwards to
@@ -134,7 +132,7 @@ pub(crate) struct UpOptions {
     pub print_endpoints: bool,
     pub quiet: bool,
     pub parent_job: Option<String>,
-    pub relation: hpc_compose::job::LineageRelation,
+    pub relation: hpc_compose::job::repository::LineageRelation,
 }
 
 /// Per-run overrides for runtime metrics sampling, from `up --metrics-interval`
@@ -153,24 +151,23 @@ impl MetricsOverrides {
     /// two flags; this guards the interval bound).
     pub(crate) fn validate(&self) -> Result<()> {
         if self.interval_seconds == Some(0) {
-            bail!("up --metrics-interval must be at least 1");
+            return Err(
+                crate::exit::UsageError::new("up --metrics-interval must be at least 1").into(),
+            );
         }
         Ok(())
     }
 
-    /// Applies the overrides to a runtime plan's metrics configuration.
-    pub(crate) fn apply(&self, plan: &mut RuntimePlan) {
+    /// Apply to the resolved Slurm settings shared by execution and tracking.
+    fn apply(&self, slurm: &mut crate::spec::SlurmConfig) {
         if self.disable {
-            if let Some(metrics) = plan.slurm.metrics.as_mut() {
+            if let Some(metrics) = slurm.metrics.as_mut() {
                 metrics.enabled = Some(false);
             }
             return;
         }
         if let Some(interval) = self.interval_seconds {
-            let metrics = plan
-                .slurm
-                .metrics
-                .get_or_insert_with(MetricsConfig::default);
+            let metrics = slurm.metrics.get_or_insert_with(MetricsConfig::default);
             metrics.enabled = Some(true);
             metrics.interval_seconds = Some(interval);
             if metrics.collectors.is_empty() {
@@ -192,7 +189,7 @@ fn watch_with_fallback(
     mode: WatchMode,
     hold_on_exit: HoldOnExit,
     prefs: watch_ui::WatchPrefs,
-) -> Result<hpc_compose::job::WatchOutcome> {
+) -> Result<hpc_compose::job::observations::WatchOutcome> {
     // Ctrl-C detaches from the job (exit 130 via `output::finish_watch`)
     // instead of killing the process mid-render; nested guards are fine.
     let _interrupt_guard = InterruptGuard::install();
@@ -264,7 +261,7 @@ fn latest_record_path(record: &SubmissionRecord) -> PathBuf {
 }
 
 fn cancel_job_with_text_output(job_id: &str, scancel_bin: &str) -> Result<()> {
-    let stdout = crate::job::cancel_job(job_id, scancel_bin)?;
+    let stdout = crate::job::lifecycle::cancel_job(job_id, scancel_bin)?;
     if !stdout.is_empty() {
         println!("{stdout}");
     }
@@ -292,8 +289,14 @@ fn tracked_cached_artifacts(plan: &RuntimePlan) -> Vec<PathBuf> {
     let mut seen = std::collections::BTreeSet::new();
     let mut artifacts = Vec::new();
     for service in &plan.ordered_services {
+        // An unprepared local image remains the user's input, even when it
+        // lives inside the cache. Only track images generated by preparation.
+        let remote = matches!(service.source, ImageSource::Remote(_));
+        if !remote && service.prepare.is_none() {
+            continue;
+        }
         let mut candidates = vec![service.runtime_image.clone()];
-        if matches!(service.source, ImageSource::Remote(_)) {
+        if remote {
             candidates.push(base_image_path_for_backend(
                 &plan.cache_dir,
                 service,
@@ -316,17 +319,27 @@ fn tracked_cached_artifacts(plan: &RuntimePlan) -> Vec<PathBuf> {
 pub(crate) fn collect_submit_provenance(
     cwd: &Path,
     plan: &RuntimePlan,
-) -> Option<hpc_compose::job::JobProvenance> {
+    script_path: &Path,
+) -> Option<hpc_compose::job::repository::JobProvenance> {
     let repo_root = crate::path_util::repo_root_or_cwd(cwd);
-    let provenance = hpc_compose::job::collect_provenance(
+    let provenance = hpc_compose::job::repository::collect_provenance(
         &repo_root,
         env!("CARGO_PKG_VERSION"),
         image_refs_from_plan(plan),
     );
+    let mut generated = vec![crate::path_util::absolute_path(script_path, cwd)];
+    let runtime =
+        crate::tracked_paths::resolve_runtime_root(cwd, plan.slurm.runtime_root.as_deref());
+    // Default .hpc-compose contains authored project settings too. The source
+    // walker filters only the generated portions of that shared directory.
+    if runtime != crate::tracked_paths::runtime_root_for(cwd) {
+        generated.push(runtime);
+    }
     Some(attach_submit_source_snapshot(
         provenance,
         &repo_root,
         &plan.cache_dir,
+        &generated,
     ))
 }
 
@@ -337,14 +350,15 @@ pub(crate) fn collect_submit_provenance(
 /// submissions. Best-effort: a staging failure is reported and
 /// leaves the hash unset rather than failing the submit.
 pub(crate) fn attach_submit_source_snapshot(
-    mut provenance: hpc_compose::job::JobProvenance,
+    mut provenance: hpc_compose::job::repository::JobProvenance,
     repo_root: &Path,
     cache_dir: &Path,
-) -> hpc_compose::job::JobProvenance {
+    generated: &[PathBuf],
+) -> hpc_compose::job::repository::JobProvenance {
     if provenance.git.is_none() {
         return provenance;
     }
-    match hpc_compose::cache::source::stage_source(repo_root, cache_dir) {
+    match hpc_compose::cache::source::stage_source_excluding(repo_root, cache_dir, generated) {
         Ok(snapshot) => provenance.source_content_hash = Some(snapshot.content_hash),
         Err(err) => hpc_compose::diagnostics::warn(format!(
             "failed to snapshot source for provenance: {err:#}"
@@ -374,7 +388,7 @@ fn image_source_label(source: &ImageSource) -> String {
 /// artifacts) and staged dataset/model input provenance (`RW-09`). Contacts no
 /// network or scheduler.
 pub(crate) fn attach_resolved_artifact_provenance(
-    provenance: &mut hpc_compose::job::JobProvenance,
+    provenance: &mut hpc_compose::job::repository::JobProvenance,
     plan: &RuntimePlan,
     prepare_summary: Option<&hpc_compose::prepare::PrepareSummary>,
 ) {
@@ -420,7 +434,7 @@ pub(crate) fn attach_resolved_artifact_provenance(
         if artifact_sha256.is_some() || registry_digest.is_some() {
             provenance.image_digests.insert(
                 service.name.clone(),
-                hpc_compose::job::ResolvedImageDigest {
+                hpc_compose::job::repository::ResolvedImageDigest {
                     artifact_sha256,
                     registry_digest,
                 },
@@ -473,16 +487,17 @@ pub(crate) fn resolve_submission_lineage(
     cwd: &Path,
     compose_file: &Path,
     resume_dir: Option<&Path>,
-    explicit_parent: Option<(&str, hpc_compose::job::LineageRelation)>,
-) -> Result<Option<hpc_compose::job::JobLineage>> {
+    explicit_parent: Option<(&str, hpc_compose::job::repository::LineageRelation)>,
+) -> Result<Option<hpc_compose::job::repository::JobLineage>> {
     let lookup_parent = |parent_id: &str| -> Option<SubmissionRecord> {
-        if let Some(record) =
-            hpc_compose::job::load_submission_record_optional(compose_file, Some(parent_id))
-        {
+        if let Some(record) = hpc_compose::job::repository::load_submission_record_optional(
+            compose_file,
+            Some(parent_id),
+        ) {
             return Some(record);
         }
         let repo_root = crate::path_util::repo_root_or_cwd(cwd);
-        hpc_compose::job::find_submission_record_in_repo(&repo_root, parent_id).ok()
+        hpc_compose::job::repository::find_submission_record_in_repo(&repo_root, parent_id).ok()
     };
 
     if let Some((parent_id, relation)) = explicit_parent {
@@ -504,7 +519,7 @@ pub(crate) fn resolve_submission_lineage(
             .as_ref()
             .filter(|record| record.compose_file != compose_file)
             .map(|record| record.compose_file.clone());
-        return Ok(Some(hpc_compose::job::JobLineage {
+        return Ok(Some(hpc_compose::job::repository::JobLineage {
             parent_job_id: parent_id.to_string(),
             root_job_id,
             relation,
@@ -529,7 +544,7 @@ pub(crate) fn resolve_submission_lineage(
         })
         .filter(|id| !id.trim().is_empty());
 
-    let newest_tracked_for_resume = hpc_compose::job::scan_job_records(compose_file)
+    let newest_tracked_for_resume = hpc_compose::job::repository::scan_job_records(compose_file)
         .ok()
         .and_then(|records| {
             records
@@ -568,10 +583,10 @@ pub(crate) fn resolve_submission_lineage(
         .as_ref()
         .filter(|record| record.compose_file != compose_file)
         .map(|record| record.compose_file.clone());
-    Ok(Some(hpc_compose::job::JobLineage {
+    Ok(Some(hpc_compose::job::repository::JobLineage {
         parent_job_id: parent_id,
         root_job_id,
-        relation: hpc_compose::job::LineageRelation::Resume,
+        relation: hpc_compose::job::repository::LineageRelation::Resume,
         parent_compose_file,
     }))
 }
@@ -583,13 +598,6 @@ fn requested_walltime(plan: &RuntimePlan) -> Option<RequestedWalltime> {
         original: raw.to_string(),
         seconds,
     })
-}
-
-fn sbatch_cli_args(plan: &RuntimePlan) -> Vec<String> {
-    plan.slurm
-        .dependency_cli_value()
-        .map(|dependency| vec![format!("--dependency={dependency}")])
-        .unwrap_or_default()
 }
 
 fn ensure_batch_submission_supported(plan: &RuntimePlan, watch: bool, local: bool) -> Result<()> {
@@ -765,7 +773,7 @@ fn previous_resume_main_submission(
             && record.compose_file == compose_file
             && legacy_snapshot_has_resume(record)
     };
-    if let Ok(records) = hpc_compose::job::scan_job_records(compose_file) {
+    if let Ok(records) = hpc_compose::job::repository::scan_job_records(compose_file) {
         if let Some(exact) = records
             .iter()
             .filter(|record| is_exact(record))
@@ -849,60 +857,13 @@ fn resolve_tracked_record(
 ) -> Result<Option<SubmissionRecord>> {
     match job_id {
         Some(job_id) => {
-            let direct_record_path =
-                jobs_dir_for(&context.compose_file.value).join(format!("{job_id}.json"));
-            if direct_record_path.exists() {
-                return load_submission_record(&context.compose_file.value, Some(job_id)).map(Some);
-            }
-            match find_submission_record_in_repo(&context.cwd, job_id) {
-                Ok(record) => Ok(Some(record)),
-                Err(err) if is_missing_tracked_record_error(&err) => Ok(None),
-                Err(err) => Err(err),
-            }
+            find_submission_record_by_id(&context.compose_file.value, &context.cwd, job_id)
         }
-        None => {
-            let latest = scan_job_records(&context.compose_file.value)?
-                .into_iter()
-                .max_by(|left, right| {
-                    left.submitted_at
-                        .cmp(&right.submitted_at)
-                        .then_with(|| left.job_id.cmp(&right.job_id))
-                });
-            match latest {
-                Some(record) => Ok(Some(record)),
-                None => Ok(Some(load_submission_record(
-                    &context.compose_file.value,
-                    None,
-                )?)),
-            }
-        }
+        None => load_latest_submission_record(&context.compose_file.value, None).map(Some),
     }
 }
 
-fn is_missing_tracked_record_error(err: &anyhow::Error) -> bool {
-    err.to_string()
-        .contains("no tracked submission metadata exists")
-}
-
-fn purge_cached_artifacts(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
-    let mut removed = Vec::new();
-    for path in paths {
-        if !path.exists() {
-            continue;
-        }
-        if path.is_dir() {
-            fs::remove_dir_all(path)
-                .with_context(|| format!("failed to remove {}", path.display()))?;
-        } else {
-            fs::remove_file(path)
-                .with_context(|| format!("failed to remove {}", path.display()))?;
-        }
-        removed.push(path.clone());
-    }
-    Ok(removed)
-}
-
-fn cached_artifacts_for_teardown(record: Option<&SubmissionRecord>) -> Result<Vec<PathBuf>> {
+fn purge_record(record: Option<&SubmissionRecord>) -> Result<&SubmissionRecord> {
     let record = record.context(
         "--purge-cache requires tracked submission metadata with cached artifact snapshots",
     )?;
@@ -912,7 +873,7 @@ fn cached_artifacts_for_teardown(record: Option<&SubmissionRecord>) -> Result<Ve
             record.job_id
         );
     }
-    Ok(record.cached_artifacts.clone())
+    Ok(record)
 }
 
 struct PreparedSlurmSubmission {
@@ -925,133 +886,10 @@ struct PreparedSlurmSubmission {
     output_format: OutputFormat,
 }
 
-static STAGED_SUBMIT_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// Private per-invocation `0600` script copy passed directly to `sbatch` so a
-/// concurrent `up --dry-run` or `render` rewriting the public `script_path`
-/// cannot desynchronize what Slurm receives from `script_sha256` and the sealed
-/// per-job archive.
-pub(super) struct StagedSubmitScript {
-    temp_dir: PathBuf,
-    script_path: PathBuf,
-}
-
-impl StagedSubmitScript {
-    pub(super) fn create(
-        compose_file: &Path,
-        public_script_path: &Path,
-        bytes: &[u8],
-    ) -> Result<Self> {
-        let jobs_dir = jobs_dir_for(compose_file);
-        let temp_dir = if fs::create_dir_all(&jobs_dir).is_ok() {
-            Self::create_private_dir(&jobs_dir)
-                .or_else(|_| Self::create_private_dir(&env::temp_dir()))
-        } else {
-            Self::create_private_dir(&env::temp_dir())
-        }
-        .context("failed to create private submission staging directory")?;
-        let file_name = public_script_path
-            .file_name()
-            .unwrap_or_else(|| std::ffi::OsStr::new("hpc-compose.sbatch"));
-        let script_path = temp_dir.join(file_name);
-        crate::secure_io::write_atomic(&script_path, bytes, true).with_context(|| {
-            format!(
-                "failed to stage private submission script {}",
-                script_path.display()
-            )
-        })?;
-        Ok(Self {
-            temp_dir,
-            script_path,
-        })
-    }
-
-    fn create_private_dir(parent: &Path) -> std::io::Result<PathBuf> {
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        for _ in 0..32 {
-            let seq = STAGED_SUBMIT_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let candidate = parent.join(format!(
-                ".hpc-compose-submit-{}-{seq}-{nanos}",
-                std::process::id()
-            ));
-            match builder.create(&candidate) {
-                Ok(()) => return Ok(candidate),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(err) => return Err(err),
-            }
-        }
-        Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "exhausted attempts to create private staging directory",
-        ))
-    }
-
-    pub(super) fn path(&self) -> &Path {
-        &self.script_path
-    }
-}
-
-impl Drop for StagedSubmitScript {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.temp_dir);
-    }
-}
-
 struct SlurmSubmitOutcome {
     stdout: String,
-    tracked_submission: Option<(SubmissionRecord, bool)>,
+    tracked_submission: Option<submission::AcceptedJob>,
     submit_output: output::SubmitOutput,
-}
-
-/// Pre-creates the default batch-log directory host-side before sbatch. Slurm
-/// opens `--output` before the script body runs, so when the renderer emits the
-/// default `<runtime_root>/logs/hpc-compose-%j.out` (i.e. the user did not pin
-/// `x-slurm.output`), its job-id-free parent must already exist. User-pinned
-/// outputs may point anywhere and are the user's responsibility.
-pub(super) fn ensure_default_batch_log_dir(submit_dir: &Path, plan: &RuntimePlan) -> Result<()> {
-    if plan.slurm.output.is_some() {
-        return Ok(());
-    }
-    let logs_dir =
-        crate::tracked_paths::resolve_runtime_root(submit_dir, plan.slurm.runtime_root.as_deref())
-            .join(crate::tracked_paths::LOGS_DIR_NAME);
-    fs::create_dir_all(&logs_dir)
-        .with_context(|| format!("failed to create {}", logs_dir.display()))
-}
-
-/// Turns a raw `sbatch` rejection into an actionable message. Slurm's account /
-/// partition / QOS errors ("Invalid account or account/partition combination",
-/// "Invalid qos specification", …) are cryptic and cluster-specific, so append
-/// the discovery commands that reveal what the user is actually allowed to use.
-/// hpc-compose deliberately does not administer Slurm associations, so this is a
-/// hint rather than a preflight gate.
-pub(crate) fn enrich_sbatch_failure(stderr: &str) -> String {
-    let stderr = stderr.trim();
-    let lower = stderr.to_ascii_lowercase();
-    let association_issue = lower.contains("invalid account")
-        || lower.contains("account/partition")
-        || lower.contains("invalid qos")
-        || lower.contains("invalid partition");
-    if association_issue {
-        format!(
-            "{stderr}\n  hint: the account, partition, or QOS in x-slurm is not a valid \
-             combination for you on this cluster. List what you are allowed to use:\n    \
-             sacctmgr -nP show assoc user=$USER format=Account,Partition,QOS\n    sshare -U\n    \
-             sinfo -s\n  then set x-slurm.account / x-slurm.partition / x-slurm.qos (or your \
-             site's settings) to a valid combination."
-        )
-    } else {
-        stderr.to_string()
-    }
 }
 
 /// Exports a job's collected artifacts under a progress step, then reports what
@@ -1061,14 +899,14 @@ pub(super) fn export_artifacts_with_progress(
     show_progress: bool,
     compose_file: &Path,
     job_id: Option<&str>,
-    options: &hpc_compose::job::ArtifactExportOptions,
-) -> Result<hpc_compose::job::ArtifactExportReport> {
+    options: &hpc_compose::job::archives::ArtifactExportOptions,
+) -> Result<hpc_compose::job::archives::ArtifactExportReport> {
     let label = match job_id {
         Some(job_id) => format!("Exporting artifacts for job {job_id}"),
         None => "Exporting artifacts".to_string(),
     };
     let step = ProgressReporter::new(show_progress).start(label);
-    match hpc_compose::job::export_artifacts(compose_file, job_id, options) {
+    match hpc_compose::job::archives::export_artifacts(compose_file, job_id, options) {
         Ok(report) => {
             step.println(
                 &crate::term::StyleContext::stderr()
@@ -1085,7 +923,7 @@ pub(super) fn export_artifacts_with_progress(
 }
 
 /// One-line count of what an artifact export copied.
-fn artifact_export_summary(report: &hpc_compose::job::ArtifactExportReport) -> String {
+fn artifact_export_summary(report: &hpc_compose::job::archives::ArtifactExportReport) -> String {
     let files = report
         .bundles
         .iter()
@@ -1152,49 +990,12 @@ fn collect_submit_provenance_with_progress(
     progress: ProgressReporter,
     cwd: &Path,
     plan: &RuntimePlan,
-) -> Option<hpc_compose::job::JobProvenance> {
+    script_path: &Path,
+) -> Option<hpc_compose::job::repository::JobProvenance> {
     let step = progress.start("Recording source provenance");
-    let provenance = collect_submit_provenance(cwd, plan);
+    let provenance = collect_submit_provenance(cwd, plan, script_path);
     step.finish();
     provenance
-}
-
-/// How long `sbatch` may run before the user is told the controller is slow.
-const SLOW_SBATCH_HINT_AFTER: Duration = Duration::from_secs(5);
-
-/// Runs `sbatch`, printing a one-time hint when the controller takes longer
-/// than [`SLOW_SBATCH_HINT_AFTER`] so a busy `slurmctld` does not look like a
-/// hung CLI.
-fn run_sbatch_with_slow_hint(
-    mut command: Command,
-    sbatch_bin: &str,
-    step: &ProgressStep,
-) -> Result<std::process::Output> {
-    let child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("failed to execute '{sbatch_bin}'"))?;
-    std::thread::scope(|scope| {
-        let waiter = scope.spawn(move || child.wait_with_output());
-        let started = Instant::now();
-        let mut hinted = false;
-        while !waiter.is_finished() {
-            if !hinted && started.elapsed() >= SLOW_SBATCH_HINT_AFTER {
-                step.note(&format!(
-                    "still waiting on sbatch after {}s; the Slurm controller may be busy",
-                    SLOW_SBATCH_HINT_AFTER.as_secs()
-                ));
-                hinted = true;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        waiter
-            .join()
-            .map_err(|_| anyhow::anyhow!("sbatch wait thread panicked"))?
-            .with_context(|| format!("failed to wait for '{sbatch_bin}'"))
-    })
 }
 
 fn submit_prepared_slurm_submission(
@@ -1202,94 +1003,27 @@ fn submit_prepared_slurm_submission(
     prepared: &PreparedSlurmSubmission,
     progress: &ProgressReporter,
 ) -> Result<SlurmSubmitOutcome> {
-    ensure_default_batch_log_dir(&prepared.submit_dir, &prepared.runtime_plan)?;
-    ensure_not_interrupted("submit")?;
-    let staged_script = StagedSubmitScript::create(
-        &prepared.file,
-        &prepared.script_path,
-        &prepared.script_bytes,
-    )?;
-    let sbatch_bin = &context.binaries.sbatch.value;
-    let mut command = Command::new(sbatch_bin);
-    command
-        .args(sbatch_cli_args(&prepared.runtime_plan))
-        .arg(staged_script.path());
-    // The progress reporter is enabled exactly for text output without --quiet.
     if progress.enabled() {
         output::print_allocation_summary(&prepared.runtime_plan);
     }
-    let step = progress.start("Submitting job to Slurm");
-    let output_result = match run_sbatch_with_slow_hint(command, sbatch_bin, &step) {
-        Ok(output) if output.status.success() => {
-            step.finish();
-            output
-        }
-        // Ctrl-C stopped sbatch only after it acknowledged the job: the job is
-        // queued, so track it like a normal submission. The caller then
-        // reports the interruption with reattach/cancel guidance.
-        Ok(output)
-            if crate::interrupt::is_interrupted()
-                && extract_human_sbatch_job_id(
-                    String::from_utf8_lossy(&output.stdout).trim_end(),
-                )
-                .is_some() =>
-        {
-            step.finish();
-            output
-        }
-        Ok(output) => {
-            step.fail();
-            // Ctrl-C reaches sbatch too (same process group); report the
-            // interruption rather than sbatch's own failure text.
-            if crate::interrupt::is_interrupted() {
-                return Err(InterruptedError::new(
-                    "submit",
-                    "sbatch was stopped before it confirmed a job; run `squeue --me` to make sure nothing was queued",
-                )
-                .into());
-            }
-            bail!(
-                "sbatch failed: {}",
-                enrich_sbatch_failure(&String::from_utf8_lossy(&output.stderr))
-            );
-        }
-        Err(err) => {
-            step.fail();
-            return Err(err);
-        }
-    };
-
-    let stdout = String::from_utf8_lossy(&output_result.stdout)
-        .trim_end()
-        .to_string();
-    let tracked_submission = if let Some(job_id) = extract_human_sbatch_job_id(&stdout) {
-        let record = build_submission_record_with_options(
-            &prepared.file,
-            &prepared.submit_dir,
-            &prepared.script_path,
-            &prepared.runtime_plan,
-            job_id,
-            &prepared.record_options,
-        )?;
-        let persisted = match write_submission_record_with_script_bytes(
-            &record,
-            Some(&prepared.script_bytes),
-        ) {
-            Ok(()) => true,
-            Err(err) => {
-                hpc_compose::diagnostics::warn(format!(
-                    "job submitted, but failed to write tracking metadata: {err}"
-                ));
-                false
-            }
-        };
-        Some((record, persisted))
-    } else {
-        None
-    };
+    let submission::Receipt {
+        stdout,
+        job: tracked_submission,
+    } = submission::submit(
+        context,
+        submission::Request {
+            file: &prepared.file,
+            submit_dir: &prepared.submit_dir,
+            script_path: &prepared.script_path,
+            script_bytes: &prepared.script_bytes,
+            runtime_plan: &prepared.runtime_plan,
+            record_options: &prepared.record_options,
+        },
+        progress,
+    )?;
     let tracked_metadata_path = tracked_submission
         .as_ref()
-        .and_then(|(record, persisted)| persisted.then(|| latest_record_path(record)));
+        .and_then(|job| job.persisted.then(|| latest_record_path(&job.record)));
     let submit_output = output::SubmitOutput {
         schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
         backend: SubmissionBackend::Slurm,
@@ -1302,10 +1036,8 @@ fn submit_prepared_slurm_submission(
         sbatch_stdout: Some(stdout.clone()),
         job_id: tracked_submission
             .as_ref()
-            .map(|(record, _)| record.job_id.clone()),
-        tracking_persisted: tracked_submission
-            .as_ref()
-            .is_some_and(|(_, persisted)| *persisted),
+            .map(|job| job.record.job_id.clone()),
+        tracking_persisted: tracked_submission.as_ref().is_some_and(|job| job.persisted),
         tracked_metadata_path,
         endpoints: Vec::new(),
         next_commands: Vec::new(),
@@ -1328,17 +1060,14 @@ fn print_slurm_submit_outcome(
             // The parsed job id is the stdout result; raw sbatch chatter goes
             // to stderr so `job=$(hpc-compose up --detach --quiet)` works.
             output::echo_sbatch_stdout(&outcome.stdout, quiet);
-            let record = outcome
-                .tracked_submission
-                .as_ref()
-                .map(|(record, _)| record);
+            let record = outcome.tracked_submission.as_ref().map(|job| &job.record);
             let tracked_metadata_path = outcome
                 .tracked_submission
                 .as_ref()
-                .and_then(|(record, persisted)| persisted.then(|| latest_record_path(record)));
+                .and_then(|job| job.persisted.then(|| latest_record_path(&job.record)));
             match outcome.tracked_submission.as_ref() {
-                Some((_, true)) => {}
-                Some((_, false)) => hpc_compose::diagnostics::notice(
+                Some(job) if job.persisted => {}
+                Some(_) => hpc_compose::diagnostics::notice(
                     "tracking metadata could not be written, so later status/logs commands will not auto-discover this submission",
                 ),
                 None => hpc_compose::diagnostics::warn(
@@ -1387,7 +1116,12 @@ fn maybe_watch_slurm_submission(
     if !watch {
         return Ok(());
     }
-    let Some((record, _)) = outcome.tracked_submission.as_ref() else {
+    let Some(record) = outcome
+        .tracked_submission
+        .as_ref()
+        .filter(|job| job.persisted)
+        .map(|job| &job.record)
+    else {
         hpc_compose::diagnostics::notice("skipping watch because the submission is not trackable");
         return Ok(());
     };
@@ -1427,37 +1161,6 @@ fn maybe_watch_slurm_submission(
             watch_ui::WatchPrefs::from_context(context),
         )?,
         &output::command_context_args(context, &record.compose_file),
-    )
-}
-
-/// The error for a Ctrl-C that arrived while sbatch was running but after it
-/// accepted the job: the (already persisted) job keeps running, so name it and
-/// the commands that reattach to or cancel it.
-fn interrupted_after_submit(
-    context: &ResolvedContext,
-    outcome: &SlurmSubmitOutcome,
-) -> InterruptedError {
-    let Some((record, persisted)) = outcome.tracked_submission.as_ref() else {
-        return InterruptedError::new(
-            "submit",
-            "sbatch reported success but named no job id; run `squeue --me` to check whether a job was queued",
-        );
-    };
-    let job_id = &record.job_id;
-    let target = format!(
-        "{} --job-id {job_id}",
-        output::command_context_args(context, &record.compose_file)
-    );
-    let tracking = if *persisted {
-        String::new()
-    } else {
-        format!(" Tracking metadata could not be written, so cancel it with `scancel {job_id}`.")
-    };
-    InterruptedError::new(
-        "submit",
-        format!(
-            "sbatch already accepted job {job_id}, which keeps running. Reattach with `hpc-compose watch{target}` or cancel it with `hpc-compose cancel{target}`.{tracking}"
-        ),
     )
 }
 
@@ -1503,16 +1206,20 @@ where
     let overlay_files = context.effective_compose_files()[1..].to_vec();
     let load::LoadedSubmission {
         effective_config,
-        mut runtime_plan,
-    } = load::load_submission_inputs(load::LoadRequest::from_context(context))?;
-    let effective_config_yaml =
-        crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
-    if let Some(time) = time_override {
-        runtime_plan.slurm.time = Some(time);
-    }
+        runtime_plan,
+    } = load::load_submission_with_overrides(load::LoadRequest::from_context(context), |slurm| {
+        if let Some(time) = time_override {
+            slurm.time = Some(time);
+        }
+    })?;
+    let effective_config_yaml = crate::job::repository::effective_config_snapshot_yaml(
+        &effective_config,
+        &crate::redaction::diagnostic_secret_values(context),
+    )?;
     precheck(&runtime_plan)?;
     let submit_dir = env::current_dir().context("failed to determine submit working directory")?;
     let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
+    let script_path = script_out.unwrap_or_else(|| crate::path_util::default_script_path(&file));
     let mut record_options = SubmissionRecordBuildOptions {
         kind: SubmissionKind::Main,
         service_name: None,
@@ -1521,7 +1228,12 @@ where
         slurm_array: runtime_plan.slurm.array.clone(),
         config_snapshot_yaml: Some(effective_config_yaml.clone()),
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
-        provenance: collect_submit_provenance_with_progress(progress, &context.cwd, &runtime_plan),
+        provenance: collect_submit_provenance_with_progress(
+            progress,
+            &context.cwd,
+            &runtime_plan,
+            &script_path,
+        ),
         script_sha256: None,
         lineage: resolve_submission_lineage(
             &context.cwd,
@@ -1625,7 +1337,6 @@ where
             },
         )
     })?;
-    let script_path = script_out.unwrap_or_else(|| crate::path_util::default_script_path(&file));
     let script_bytes = script.into_bytes();
     record_options.script_sha256 = Some(sha256_bytes(&script_bytes));
     crate::secure_io::write_atomic(&script_path, &script_bytes, true).with_context(|| {
@@ -1680,13 +1391,14 @@ pub(crate) fn launch(
     let overlay_files = context.effective_compose_files()[1..].to_vec();
     let load::LoadedSubmission {
         effective_config,
-        mut runtime_plan,
-    } = load::load_submission_inputs(load::LoadRequest::from_context(&context))?;
-    let effective_config_yaml =
-        crate::job::effective_config_snapshot_yaml(&effective_config, &context.secret_values())?;
-    // Apply per-run metrics overrides (`up --metrics-interval` / `--no-metrics`)
-    // before preflight/prepare/render so they take effect for this invocation.
-    metrics_overrides.apply(&mut runtime_plan);
+        runtime_plan,
+    } = load::load_submission_with_overrides(load::LoadRequest::from_context(&context), |slurm| {
+        metrics_overrides.apply(slurm);
+    })?;
+    let effective_config_yaml = crate::job::repository::effective_config_snapshot_yaml(
+        &effective_config,
+        &crate::redaction::diagnostic_secret_values(&context),
+    )?;
     let submit_dir = env::current_dir().context("failed to determine submit working directory")?;
     let output_format = output::resolve_output_format(format);
     let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
@@ -1722,9 +1434,11 @@ pub(crate) fn launch(
         warn_local_ignored_scheduler_settings(&runtime_plan);
     }
     if !local && !quiet {
-        for advice in
-            crate::job::submission_history_advice(&file, &runtime_plan, &effective_config_yaml)
-        {
+        for advice in crate::job::diagnosis::submission_history_advice(
+            &file,
+            &runtime_plan,
+            &effective_config_yaml,
+        ) {
             hpc_compose::diagnostics::warn(&advice);
         }
     }
@@ -1908,6 +1622,7 @@ pub(crate) fn launch(
         progress.with_step(stepper.step("submit")),
         &context.cwd,
         &runtime_plan,
+        &script_path,
     );
     if let Some(prov) = provenance.as_mut() {
         attach_resolved_artifact_provenance(prov, &runtime_plan, prepare_summary.as_ref());
@@ -2057,7 +1772,11 @@ pub(crate) fn launch(
     }
     print_slurm_submit_outcome(&context, &prepared, &outcome, quiet)?;
     if crate::interrupt::is_interrupted() {
-        return Err(interrupted_after_submit(&context, &outcome).into());
+        return Err(submission::interrupted_after_submit(
+            &context,
+            outcome.tracked_submission.as_ref(),
+        )
+        .into());
     }
     maybe_watch_slurm_submission(
         &context,

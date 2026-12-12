@@ -47,12 +47,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::config::{BarConfig, NotificationSinksConfig, QuietHoursConfig, validate_ntfy_url};
-use crate::fetch_guard::{PollOutcome, run_command_with_timeout};
+use crate::fetch_guard::{PollOutcome, TimedOutput, run_command_with_timeout};
 use crate::sanitize::{escape_pango_markup, escape_tmux_text, sanitize_remote_text};
 use crate::snapshot::{
     AlertTransition, BannerAlert, BarSnapshot, JobCardSnapshot, MAX_TRANSITIONS, SessionTransition,
     SessionTransitionKind, StateLock, TRANSITION_RETENTION_SECONDS, TransitionKind,
-    VisualAttention, ensure_private_dir, job_card_key_for, job_cluster_key, load_seen_state,
+    VisualAttention, cluster_label, ensure_private_dir, job_cluster_key, load_seen_state,
     open_private_append, retain_banner_alerts, save_seen_state, session_key,
     session_transition_still_applies, transition_still_applies, write_private_atomic,
     write_snapshot_atomic,
@@ -107,6 +107,10 @@ const SIGN_IN_ALERT: &str = "session.sign_in_required";
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AlertEvent {
     pub profile: String,
+    /// Qualified job scope, separate from the human-facing profile. Absent
+    /// on session alerts and on pre-qualification ledger entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_cluster: Option<String>,
     /// Empty for session alerts.
     pub job_id: String,
     pub attempt: u32,
@@ -134,11 +138,15 @@ fn session_subject(profile: &str, login_host: &str) -> String {
 }
 
 impl AlertEvent {
+    fn scope(&self) -> &str {
+        self.job_cluster.as_deref().unwrap_or(&self.profile)
+    }
+
     /// The job or cluster session the alert is about, as stored in the ledger.
     fn subject(&self) -> String {
         match self.login_host.as_deref() {
             Some(host) => session_subject(&self.profile, host),
-            None => job_subject(&self.profile, &self.job_id),
+            None => job_subject(self.scope(), &self.job_id),
         }
     }
 }
@@ -190,7 +198,7 @@ impl ObservedStates {
         let mut states = Self::default();
         for job in &snapshot.jobs {
             let cluster = job_cluster_key(job.profile.as_deref(), job.remote.as_deref());
-            let subject = job_subject(cluster, &job.job_id);
+            let subject = job_subject(&cluster, &job.job_id);
             if let Some(until) = job.snoozed_until_unix
                 && until > snapshot.generated_at_unix
             {
@@ -278,10 +286,13 @@ impl SinkBinaries {
 }
 
 /// Alert kinds that recur for the same job or session as separate episodes.
+/// A failure is one too: a requeued or restarted job that fails again is a
+/// new failure, detected by a new transition (the job ran in between).
 fn is_episode_kind(kind: &str) -> bool {
     matches!(
         kind,
-        "job.degraded"
+        "job.failed"
+            | "job.degraded"
             | "job.needs_action"
             | "job.recovered"
             | "session.sign_in_required"
@@ -289,15 +300,23 @@ fn is_episode_kind(kind: &str) -> bool {
     )
 }
 
-/// Dedup key of an alert: a hash of `profile|job|attempt|kind`, plus the
-/// login host for session alerts and, for episode kinds (`job.degraded`,
-/// `job.needs_action`, `job.recovered`, `session.*`), the episode start
-/// `at_unix`, so a later episode alerts again while a replay of the same
-/// episode stays deduplicated. Other job kinds keep the per-job key.
+/// Alert kinds that are urgent (a failure, or a running job that needs
+/// action). Among the alerts of one array, these count against
+/// [`ARRAY_RATE_LIMIT`] only among themselves, so completions never use up
+/// the room a failure needs.
+const URGENT_JOB_KINDS: [&str; 2] = ["job.failed", "job.needs_action"];
+
+/// Dedup key of an alert: a hash of `scope|job|attempt|kind`, including
+/// both profile and host in the scope of a job alert. Add the
+/// login host for session alerts and, for episode kinds (`job.failed`,
+/// `job.degraded`, `job.needs_action`, `job.recovered`, `session.*`), the
+/// episode start `at_unix`, so a later episode alerts again while a replay
+/// of the same episode stays deduplicated. Other job kinds keep the per-job
+/// key.
 #[must_use]
 pub fn compute_dedup_key(event: &AlertEvent) -> String {
     let mut h = Sha256::new();
-    h.update(event.profile.as_bytes());
+    h.update(event.scope().as_bytes());
     h.update(b"|");
     h.update(event.job_id.as_bytes());
     h.update(b"|");
@@ -356,16 +375,30 @@ pub fn alert_event_from_transition(t: &AlertTransition) -> AlertEvent {
         (TransitionKind::Ready, _) => ("ready", "ready"),
         (TransitionKind::Recovered, _) => ("recovered", "recovered"),
     };
+    // Name the cluster, so the same job ID on two clusters reads as two
+    // jobs; a local job without a profile needs no name.
+    let subject = if t.profile.is_some() || t.remote.is_some() {
+        format!(
+            "job {} · {}",
+            t.job_id,
+            cluster_label(t.profile.as_deref(), t.remote.as_deref())
+        )
+    } else {
+        format!("job {}", t.job_id)
+    };
     AlertEvent {
-        profile: job_cluster_key(t.profile.as_deref(), t.remote.as_deref()).to_string(),
+        profile: t
+            .profile
+            .as_deref()
+            .or(t.remote.as_deref())
+            .unwrap_or(crate::snapshot::LOCAL_PROFILE)
+            .to_string(),
+        job_cluster: Some(t.cluster_key()),
         job_id: t.job_id.clone(),
         attempt: 0,
         kind: format!("job.{slug}"),
         title: format!("{} {label}", t.display_name),
-        body: alert_body(
-            without_repeated_label(&t.summary, label),
-            &format!("job {}", t.job_id),
-        ),
+        body: alert_body(without_repeated_label(&t.summary, label), &subject),
         urgent: t.urgent && t.kind != TransitionKind::Recovered,
         array_master_id: t
             .job_id
@@ -390,6 +423,7 @@ pub fn alert_event_from_session_transition(t: &SessionTransition) -> AlertEvent 
     };
     AlertEvent {
         profile: t.profile.clone(),
+        job_cluster: None,
         job_id: String::new(),
         attempt: 0,
         kind: format!("session.{}", t.kind.as_str()),
@@ -526,6 +560,7 @@ pub struct DispatchReport {
 fn sanitize_alert_event(ev: &AlertEvent) -> AlertEvent {
     AlertEvent {
         profile: sanitize_remote_text(&ev.profile),
+        job_cluster: ev.job_cluster.as_deref().map(sanitize_remote_text),
         job_id: sanitize_remote_text(&ev.job_id),
         attempt: ev.attempt,
         kind: sanitize_remote_text(&ev.kind),
@@ -571,13 +606,11 @@ fn released_alert(
     title: &str,
     body: &str,
     now_unix: u64,
+    failed_sinks: Vec<String>,
 ) -> BannerAlert {
     let (job_card, session) = match ev.login_host.as_deref() {
         Some(host) => (None, Some(session_key(&ev.profile, host))),
-        None => (
-            Some(job_card_key_for(Some(&ev.profile), None, &ev.job_id)),
-            None,
-        ),
+        None => (Some(format!("{}/{}", ev.scope(), ev.job_id)), None),
     };
     BannerAlert {
         id: key.to_string(),
@@ -588,6 +621,7 @@ fn released_alert(
         job_card_key: job_card,
         session_key: session,
         released_at_unix: now_unix,
+        failed_sinks,
     }
 }
 
@@ -733,6 +767,7 @@ impl Ledger {
 
     /// Whether the array `ev` belongs to on `ev.profile`'s cluster already had
     /// [`ARRAY_RATE_LIMIT`] alerts delivered within [`ARRAY_RATE_WINDOW_SECONDS`].
+    /// An urgent alert counts only the urgent ones ([`URGENT_JOB_KINDS`]).
     fn array_limit_reached(&self, ev: &AlertEvent, now_unix: u64) -> bool {
         let Some(master) = ev.array_master_id.as_deref() else {
             return false;
@@ -745,10 +780,11 @@ impl Ledger {
                     .strip_prefix("job:")
                     .and_then(|rest| rest.rsplit_once('/'))
                     .map(|(cluster, _)| cluster)
-                    .is_none_or(|cluster| cluster == ev.profile);
+                    .is_some_and(|cluster| cluster == ev.scope());
                 e.suppressed.is_none()
                     && same_cluster
                     && e.array_master_id.as_deref() == Some(master)
+                    && (!ev.urgent || URGENT_JOB_KINDS.contains(&e.kind.as_str()))
                     && now_unix.saturating_sub(e.ts_unix) < ARRAY_RATE_WINDOW_SECONDS
             })
             .count();
@@ -809,7 +845,21 @@ impl Ledger {
     ) -> Vec<(String, AlertEvent)> {
         let mut seen_keys: BTreeSet<String> = self.entries().map(|e| e.dedup_key.clone()).collect();
         let mut to_send = Vec::new();
-        for ev in events {
+        // Urgent alerts first, so a failure never waits behind the
+        // completions of its array for room under the rate limit.
+        let mut ordered: Vec<AlertEvent> = events.to_vec();
+        ordered.sort_by_key(|ev| !ev.urgent);
+        let array_tallies = array_tallies(&ordered);
+        for ev in &ordered {
+            let mut ev = ev.clone();
+            if let Some(tally) = ev
+                .array_master_id
+                .as_deref()
+                .and_then(|master| array_tallies.get(&(ev.scope().to_string(), master.to_string())))
+            {
+                ev.body = format!("{} · {tally}", ev.body);
+            }
+            let ev = &ev;
             let key = compute_dedup_key(ev);
             if !seen_keys.insert(key.clone()) {
                 report.deduplicated_events += 1;
@@ -932,6 +982,45 @@ impl Ledger {
         }
         write_private_atomic(state_dir, LEDGER_FILE, out.as_bytes())
     }
+}
+
+/// For every array with more than one alert among `events`, keyed by
+/// (cluster scope, array master ID), a tally of what its tasks did, urgent
+/// outcomes first: `array 501: 1 failed, 9 completed`. Added to each alert
+/// of that array, so whichever one reaches the user tells the whole story.
+fn array_tallies(events: &[AlertEvent]) -> BTreeMap<(String, String), String> {
+    let mut groups: BTreeMap<(String, String), BTreeMap<&str, usize>> = BTreeMap::new();
+    for ev in events {
+        if let Some(master) = ev.array_master_id.as_deref() {
+            *groups
+                .entry((ev.scope().to_string(), master.to_string()))
+                .or_default()
+                .entry(ev.kind.as_str())
+                .or_default() += 1;
+        }
+    }
+    const ORDER: [(&str, &str); 6] = [
+        ("job.failed", "failed"),
+        ("job.needs_action", "need action"),
+        ("job.degraded", "degraded"),
+        ("job.completed", "completed"),
+        ("job.ready", "ready"),
+        ("job.recovered", "recovered"),
+    ];
+    groups
+        .into_iter()
+        .filter(|(_, kinds)| kinds.values().sum::<usize>() > 1)
+        .map(|((scope, master), kinds)| {
+            let parts: Vec<String> = ORDER
+                .iter()
+                .filter_map(|(kind, label)| kinds.get(kind).map(|n| format!("{n} {label}")))
+                .collect();
+            (
+                (scope, master.clone()),
+                format!("array {master}: {}", parts.join(", ")),
+            )
+        })
+        .collect()
 }
 
 /// Alert kinds that only confirm what the user set in motion or expects: a
@@ -1136,14 +1225,26 @@ fn dispatch_alerts_inner(
             }
             report.sink_invocations += 1;
         }
-        // Only hand the alert to `snapshot.banner_alerts` (the macOS menu-bar
-        // app's native banner feed) when this poll did NOT already deliver a
-        // macOS desktop notification directly, preventing duplicate banners.
-        if !macos_desktop_delivered {
-            report
-                .released_alerts
-                .push(released_alert(&key, &ev, title, body, now_unix));
-        }
+        // A sink that cannot take the alert is named on stderr and in the
+        // released alert, never skipped silently.
+        let mut failed_sinks: Vec<String> = Vec::new();
+        let mut sink_result = |sink: &str, result: std::io::Result<TimedOutput>| {
+            let problem = match result {
+                Ok(out) if out.timed_out => Some("timed out".to_string()),
+                Ok(out) if out.status.is_some_and(|s| s.success()) => None,
+                Ok(out) => Some(format!(
+                    "exited with {}",
+                    out.status
+                        .and_then(|s| s.code())
+                        .map_or_else(|| "a signal".to_string(), |c| c.to_string())
+                )),
+                Err(err) => Some(format!("could not start: {err}")),
+            };
+            if let Some(problem) = problem {
+                eprintln!("hpc-compose-bar: alert sink {sink} {problem}");
+                failed_sinks.push(sink.to_string());
+            }
+        };
 
         if sinks.terminal {
             // `display-message` expands `#` formats (`#(…)` runs a command)
@@ -1152,7 +1253,10 @@ fn dispatch_alerts_inner(
             let message = escape_tmux_text(&format!("{title}: {body}"));
             let mut tmux = Command::new(&bins.tmux);
             tmux.args(["display-message", "--", &message]);
-            let _ = run_command_with_timeout(tmux, None, false, sink_timeout);
+            sink_result(
+                "tmux",
+                run_command_with_timeout(tmux, None, false, sink_timeout),
+            );
             report.sink_invocations += 1;
         }
 
@@ -1168,7 +1272,10 @@ fn dispatch_alerts_inner(
                 &escape_pango_markup(title),
                 &escape_pango_markup(body),
             ]);
-            let _ = run_command_with_timeout(ns, None, false, sink_timeout);
+            sink_result(
+                "notify-send",
+                run_command_with_timeout(ns, None, false, sink_timeout),
+            );
             report.sink_invocations += 1;
         }
 
@@ -1200,7 +1307,10 @@ fn dispatch_alerts_inner(
                 "--config",
                 "-",
             ]);
-            let _ = run_command_with_timeout(curl, Some(curl_cfg.as_bytes()), false, ntfy_timeout);
+            sink_result(
+                "ntfy",
+                run_command_with_timeout(curl, Some(curl_cfg.as_bytes()), false, ntfy_timeout),
+            );
             report.sink_invocations += 1;
         }
 
@@ -1214,10 +1324,30 @@ fn dispatch_alerts_inner(
                 .env("HPC_COMPOSE_ALERT_PROFILE", &ev.profile)
                 .env("HPC_COMPOSE_ALERT_KIND", &ev.kind)
                 .env("HPC_COMPOSE_ALERT_DEDUP_KEY", &key);
-            if run_command_with_timeout(cmd, Some(payload.as_bytes()), false, sink_timeout).is_ok()
-            {
+            let result =
+                run_command_with_timeout(cmd, Some(payload.as_bytes()), false, sink_timeout);
+            if result.is_ok() {
                 report.sink_invocations += 1;
             }
+            sink_result("shell_hook", result);
+        }
+        if sinks.macos && !macos_desktop_delivered {
+            // The macOS app may still post it from `banner_alerts`.
+            eprintln!("hpc-compose-bar: alert sink macos could not post the notification");
+            failed_sinks.push("macos".to_string());
+        }
+        // Only hand the alert to `snapshot.banner_alerts` (the macOS menu-bar
+        // app's native banner feed) when this poll did NOT already deliver a
+        // macOS desktop notification directly, preventing duplicate banners.
+        if !macos_desktop_delivered {
+            report.released_alerts.push(released_alert(
+                &key,
+                &ev,
+                title,
+                body,
+                now_unix,
+                failed_sinks,
+            ));
         }
     }
 
@@ -1567,6 +1697,7 @@ mod tests {
     fn job_event(kind: &str, urgent: bool, at_unix: u64) -> AlertEvent {
         AlertEvent {
             profile: "haicore".to_string(),
+            job_cluster: None,
             job_id: "4242140".to_string(),
             attempt: 0,
             kind: kind.to_string(),
@@ -1723,6 +1854,90 @@ mod tests {
     }
 
     #[test]
+    fn array_failure_is_delivered_before_its_completed_siblings_and_tells_their_tally() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        let sinks = NotificationSinksConfig::default();
+        let bins = SinkBinaries::default();
+        let task = |n: u32, kind: TransitionKind, urgent: bool| {
+            alert_event_from_transition(&AlertTransition {
+                job_id: format!("501_{n}"),
+                display_name: "sweep".to_string(),
+                profile: Some("gpu".to_string()),
+                remote: Some("u@login.example".to_string()),
+                kind,
+                summary: if urgent {
+                    "OUT_OF_MEMORY · exit 137".to_string()
+                } else {
+                    "COMPLETED cleanly".to_string()
+                },
+                at_unix: 1_000,
+                urgent,
+            })
+        };
+        // Nine completions detected before the failure of task 9.
+        let mut events: Vec<AlertEvent> = (0..9)
+            .map(|n| task(n, TransitionKind::Completed, false))
+            .collect();
+        events.push(task(9, TransitionKind::Failed, true));
+
+        let report = dispatch_at(&state, &sinks, DAYTIME, 1_000, &events, &bins);
+        let released = &report.released_alerts;
+        assert_eq!(released.len(), ARRAY_RATE_LIMIT, "{released:?}");
+        assert_eq!(released[0].kind, "job.failed", "{released:?}");
+        assert_eq!(
+            released[0].body,
+            "OUT_OF_MEMORY · exit 137 · job 501_9 · gpu on login.example · array 501: 1 failed, 9 completed"
+        );
+        assert!(released.iter().skip(1).all(|a| a.kind == "job.completed"));
+        assert_eq!(report.rate_limited_events, 7);
+
+        // Completions already delivered never use up a later failure's room.
+        let later = [task(8, TransitionKind::Failed, true)];
+        let report = dispatch_at(&state, &sinks, DAYTIME, 1_010, &later, &bins);
+        assert_eq!(report.released_alerts.len(), 1, "{report:?}");
+        assert_eq!(report.released_alerts[0].kind, "job.failed");
+    }
+
+    #[test]
+    fn a_sink_that_fails_is_named_on_the_released_alert() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        let failing_tmux = tmp.path().join("tmux");
+        fs::write(
+            &failing_tmux,
+            "#!/bin/sh
+exit 1
+",
+        )
+        .unwrap();
+        fs::set_permissions(&failing_tmux, fs::Permissions::from_mode(0o755)).unwrap();
+        let bins = SinkBinaries {
+            tmux: failing_tmux.display().to_string(),
+            notify_send: tmp.path().join("missing-notify-send").display().to_string(),
+            ..SinkBinaries::default()
+        };
+        let sinks = NotificationSinksConfig {
+            terminal: true,
+            linux_notify: true,
+            ..NotificationSinksConfig::default()
+        };
+        let report = dispatch_at(
+            &state,
+            &sinks,
+            DAYTIME,
+            1_000,
+            &[job_event("job.failed", true, 1_000)],
+            &bins,
+        );
+        assert_eq!(report.released_alerts.len(), 1);
+        assert_eq!(
+            report.released_alerts[0].failed_sinks,
+            ["tmux", "notify-send"]
+        );
+    }
+
+    #[test]
     fn alert_reaches_all_five_sinks_once_and_a_replay_is_deduplicated() {
         let tmp = tempfile::tempdir().unwrap();
         let state = tmp.path().join("state");
@@ -1846,7 +2061,7 @@ mod tests {
         let failed = alert_event_from_transition(&base);
         assert_eq!(failed.kind, "job.failed");
         assert_eq!(failed.title, "vllm-qwen25-72b-tp4 failed");
-        assert!(failed.body.ends_with("· job 4242137_3"));
+        assert!(failed.body.ends_with("· job 4242137_3 · haicore"));
         assert!(failed.urgent);
         assert_eq!(failed.array_master_id.as_deref(), Some("4242137"));
         assert_eq!(failed.at_unix, 1_000);
@@ -1876,8 +2091,8 @@ mod tests {
         assert_eq!(recovered.title, "vllm-qwen25-72b-tp4 recovered");
         assert!(!recovered.urgent, "recoveries are never urgent");
 
-        // Episode kinds key on the episode start; other kinds keep the
-        // per-job key that existing ledgers were written with.
+        // Episode kinds key on the episode start. Stable job keys now include
+        // the host, so a legacy profile-only key cannot silence another job.
         let later = |t: &AlertTransition| {
             alert_event_from_transition(&AlertTransition {
                 at_unix: 2_000,
@@ -1889,13 +2104,30 @@ mod tests {
             compute_dedup_key(&n),
             compute_dedup_key(&later(&needs_action))
         );
-        assert_eq!(compute_dedup_key(&failed), compute_dedup_key(&later(&base)));
+        // A failure is an episode too: the same job failing again after it
+        // ran (requeued, restarted) is a new alert, while a replay of the
+        // same failure keeps its key.
+        assert_ne!(compute_dedup_key(&failed), compute_dedup_key(&later(&base)));
+        assert_eq!(
+            compute_dedup_key(&failed),
+            compute_dedup_key(&alert_event_from_transition(&base))
+        );
         let legacy: String = Sha256::digest(b"haicore|4242137_3|0|job.failed")
             .iter()
             .take(12)
             .map(|b| format!("{b:02x}"))
             .collect();
-        assert_eq!(compute_dedup_key(&failed), legacy);
+        assert_ne!(compute_dedup_key(&failed), legacy);
+        let remote_job = |host: &str| {
+            alert_event_from_transition(&AlertTransition {
+                remote: Some(host.into()),
+                ..base.clone()
+            })
+        };
+        let (first, second) = (remote_job("cluster-a"), remote_job("cluster-b"));
+        assert_eq!(first.profile, second.profile);
+        assert_ne!(first.subject(), second.subject());
+        assert_ne!(compute_dedup_key(&first), compute_dedup_key(&second));
 
         let local = AlertTransition {
             profile: None,
@@ -2342,7 +2574,7 @@ mod tests {
         let projects: BTreeSet<String> = after
             .jobs
             .iter()
-            .map(|job| job.project_alias.clone())
+            .map(JobCardSnapshot::project_key)
             .collect();
         let events: Vec<AlertEvent> =
             detect_transitions(Some(&before), &after.jobs, &projects, now)
@@ -2376,8 +2608,14 @@ mod tests {
                 "session.sign_in_required"
             ])
         );
-        assert!(observed.holds("job:haicore/4242140", "job.degraded"));
-        assert!(observed.holds("job:devcluster/4242120", "job.completed"));
+        assert!(observed.holds(
+            "job:haicore|researcher@haicore.example/4242140",
+            "job.degraded"
+        ));
+        assert!(observed.holds(
+            "job:devcluster|researcher@devcluster.local/4242120",
+            "job.completed"
+        ));
         assert!(observed.holds(
             "session:horeka/researcher@horeka.example",
             "session.sign_in_required"
@@ -2387,7 +2625,10 @@ mod tests {
             "session.sign_in_required"
         ));
         assert!(
-            !observed.holds("job:haicore/4242137", "job.completed"),
+            !observed.holds(
+                "job:haicore|researcher@haicore.example/4242137",
+                "job.completed"
+            ),
             "a failed job is not completed"
         );
 
@@ -2401,10 +2642,16 @@ mod tests {
             job.observed_at_unix = Some(now);
         }
         let carried = ObservedStates::from_snapshot(&later);
-        assert!(carried.is_unobserved("job:haicore/4242140"));
-        assert!(!carried.holds("job:haicore/4242140", "job.degraded"));
-        assert!(!carried.is_unobserved("job:devcluster/4242120"));
-        assert!(carried.holds("job:devcluster/4242120", "job.completed"));
+        assert!(carried.is_unobserved("job:haicore|researcher@haicore.example/4242140"));
+        assert!(!carried.holds(
+            "job:haicore|researcher@haicore.example/4242140",
+            "job.degraded"
+        ));
+        assert!(!carried.is_unobserved("job:devcluster|researcher@devcluster.local/4242120"));
+        assert!(carried.holds(
+            "job:devcluster|researcher@devcluster.local/4242120",
+            "job.completed"
+        ));
 
         let mut escalated = demo_snapshot(now);
         for job in &mut escalated.jobs {
@@ -2419,10 +2666,16 @@ mod tests {
             }
         }
         let escalated = ObservedStates::from_snapshot(&escalated);
-        assert!(!escalated.holds("job:local/4242140", "job.degraded"));
-        assert!(!escalated.holds("job:haicore/4242140", "job.degraded"));
-        assert!(!escalated.holds("job:devcluster/4242120", "job.completed"));
-        assert!(escalated.holds("job:local/4242140", "job.ready"));
+        assert!(!escalated.holds("job:|/4242140", "job.degraded"));
+        assert!(!escalated.holds(
+            "job:haicore|researcher@haicore.example/4242140",
+            "job.degraded"
+        ));
+        assert!(!escalated.holds(
+            "job:devcluster|researcher@devcluster.local/4242120",
+            "job.completed"
+        ));
+        assert!(escalated.holds("job:|/4242140", "job.ready"));
     }
 
     #[test]
@@ -2665,6 +2918,7 @@ mod tests {
                 job_card_key: Some("haicore/4242140".to_string()),
                 session_key: None,
                 released_at_unix: 34_000,
+                ..Default::default()
             }],
             "the banner alerts carry the recovery too"
         );
@@ -3035,6 +3289,7 @@ mod tests {
                     job_card_key: Some("haicore/4242140".to_string()),
                     session_key: None,
                     released_at_unix: 1_000,
+                    ..Default::default()
                 },
                 BannerAlert {
                     id: compute_dedup_key(&local),
@@ -3042,9 +3297,10 @@ mod tests {
                     title: "notebook completed".to_string(),
                     body: "COMPLETED cleanly · job 9".to_string(),
                     urgent: false,
-                    job_card_key: Some("local/9".to_string()),
+                    job_card_key: Some("|/9".to_string()),
                     session_key: None,
                     released_at_unix: 1_000,
+                    ..Default::default()
                 },
                 BannerAlert {
                     id: compute_dedup_key(&sign_in),
@@ -3055,6 +3311,7 @@ mod tests {
                     job_card_key: None,
                     session_key: Some("haicore|researcher@haicore.example".to_string()),
                     released_at_unix: 1_000,
+                    ..Default::default()
                 },
             ]
         );
@@ -3097,6 +3354,7 @@ mod tests {
                 job_card_key: Some("haicore/4242120".to_string()),
                 session_key: None,
                 released_at_unix: 30_000,
+                ..Default::default()
             }]
         );
 
@@ -3171,7 +3429,7 @@ mod tests {
                 at_unix: 1_000,
                 urgent: true,
             });
-            let alert = released_alert("key", &ev, &ev.title, &ev.body, 1_000);
+            let alert = released_alert("key", &ev, &ev.title, &ev.body, 1_000, Vec::new());
             assert_eq!(
                 alert.job_card_key,
                 Some(job.card_key()),
@@ -3180,10 +3438,7 @@ mod tests {
             );
             assert_eq!(alert.session_key, None);
         }
-        assert_eq!(
-            job_card_key(None, &snapshot.jobs[1].job_id),
-            "local/4242155"
-        );
+        assert_eq!(job_card_key(None, &snapshot.jobs[1].job_id), "|/4242155");
         for session in &snapshot.sessions {
             let ev = alert_event_from_session_transition(&SessionTransition {
                 profile: session.profile.clone(),
@@ -3193,7 +3448,7 @@ mod tests {
                 at_unix: 1_000,
                 affected_jobs: 0,
             });
-            let alert = released_alert("key", &ev, &ev.title, &ev.body, 1_000);
+            let alert = released_alert("key", &ev, &ev.title, &ev.body, 1_000, Vec::new());
             assert_eq!(
                 alert.session_key,
                 Some(session_key(&session.profile, &session.login_host))
@@ -3241,7 +3496,7 @@ mod tests {
             job_id: "4242140".to_string(),
             display_name: "triton-resnet50-2node".to_string(),
             profile: Some("haicore".to_string()),
-            remote: None,
+            remote: Some("researcher@haicore.example".to_string()),
             kind: TransitionKind::Degraded,
             summary: "1 of 2 nodes reporting telemetry".to_string(),
             at_unix: night,
@@ -3298,6 +3553,7 @@ mod tests {
             job_card_key: None,
             session_key: Some("horeka|researcher@horeka.example".to_string()),
             released_at_unix: morning_at,
+            ..Default::default()
         };
         assert_eq!(morning.snapshot.banner_alerts, vec![sign_in_alert.clone()]);
         assert_eq!(
@@ -3313,7 +3569,7 @@ mod tests {
             job_id: "4242137".to_string(),
             display_name: "vllm-qwen25-72b-tp4".to_string(),
             profile: Some("haicore".to_string()),
-            remote: None,
+            remote: Some("researcher@haicore.example".to_string()),
             kind: TransitionKind::Failed,
             summary: "OUT_OF_MEMORY · exit 137 (SIGKILL) · vllm-server on node-01".to_string(),
             at_unix: morning_at + 30,
@@ -3339,7 +3595,7 @@ mod tests {
             [
                 (
                     "job.failed".to_string(),
-                    Some("haicore/4242137".to_string())
+                    Some("haicore|researcher@haicore.example/4242137".to_string())
                 ),
                 ("session.sign_in_required".to_string(), None),
             ],
@@ -3370,7 +3626,7 @@ mod tests {
             listed(&expired.snapshot),
             [(
                 "job.failed".to_string(),
-                Some("haicore/4242137".to_string())
+                Some("haicore|researcher@haicore.example/4242137".to_string())
             )]
         );
         assert_eq!(
@@ -3479,7 +3735,9 @@ mod tests {
         // hpc-compose's fallback headline of a degraded job is the label.
         let degraded = job(TransitionKind::Degraded, false, "degraded");
         assert_eq!(degraded.title, "triton-resnet50-2node degraded");
-        assert_eq!(degraded.body, "job 4242140");
+        // The body names the cluster, so the same job ID on two clusters
+        // reads as two jobs.
+        assert_eq!(degraded.body, "job 4242140 · haicore");
         assert_eq!(
             job(
                 TransitionKind::Degraded,
@@ -3487,7 +3745,7 @@ mod tests {
                 "degraded · walltime: 5m left"
             )
             .body,
-            "walltime: 5m left · job 4242140"
+            "walltime: 5m left · job 4242140 · haicore"
         );
         // A clause that merely contains the label's word, or a scheduler
         // state in capitals, is information and stays.
@@ -3514,7 +3772,7 @@ mod tests {
         ] {
             assert_eq!(
                 job(kind, urgent, summary).body,
-                format!("{summary} · job 4242140")
+                format!("{summary} · job 4242140 · haicore")
             );
         }
     }
@@ -3732,7 +3990,7 @@ mod tests {
                 job_id: "4242140".to_string(),
                 display_name: "triton-resnet50-2node".to_string(),
                 profile: Some("haicore".to_string()),
-                remote: None,
+                remote: Some("researcher@haicore.example".to_string()),
                 kind: TransitionKind::Degraded,
                 summary: "1 of 2 nodes reporting telemetry".to_string(),
                 at_unix: snapshot.generated_at_unix,
@@ -4130,7 +4388,11 @@ mod tests {
         seen.set_job_snooze(Some("haicore"), None, "4242140", 2_000);
         save_seen_state(&fx.state, &seen).unwrap();
 
-        let non_urgent = job_event("job.degraded", false, 1_500);
+        let scoped_alert = |kind, urgent, at| AlertEvent {
+            job_cluster: Some(job_cluster_key(Some("haicore"), None)),
+            ..job_event(kind, urgent, at)
+        };
+        let non_urgent = scoped_alert("job.degraded", false, 1_500);
         let r1 = fx.send(DAYTIME, 1_500, &[non_urgent]);
         assert_eq!((r1.dispatched_events, r1.snoozed_suppressed_events), (0, 1));
         assert_eq!(
@@ -4139,20 +4401,20 @@ mod tests {
         );
 
         // Urgent failure on the same snoozed job still alerts immediately.
-        let urgent = job_event("job.failed", true, 1_600);
+        let urgent = scoped_alert("job.failed", true, 1_600);
         let r2 = fx.send(DAYTIME, 1_600, &[urgent]);
         assert_eq!((r2.dispatched_events, r2.snoozed_suppressed_events), (1, 0));
 
         // Same job ID on a different cluster is not affected by haicore's snooze.
         let other_cluster = AlertEvent {
-            profile: "horeka".to_string(),
+            job_cluster: Some(job_cluster_key(Some("haicore"), Some("another.example"))),
             ..job_event("job.degraded", false, 1_700)
         };
         let r3 = fx.send(DAYTIME, 1_700, &[other_cluster]);
         assert_eq!((r3.dispatched_events, r3.snoozed_suppressed_events), (1, 0));
 
         // Once snooze expires, a new non-urgent alert on haicore/4242140 fires.
-        let after_expiry = job_event("job.degraded", false, 2_000);
+        let after_expiry = scoped_alert("job.degraded", false, 2_000);
         let r4 = fx.send(DAYTIME, 2_000, &[after_expiry]);
         assert_eq!((r4.dispatched_events, r4.snoozed_suppressed_events), (1, 0));
     }
@@ -4170,7 +4432,7 @@ mod tests {
             job_id: "4242140".to_string(),
             display_name: "triton-resnet50-2node".to_string(),
             profile: Some("haicore".to_string()),
-            remote: None,
+            remote: Some("researcher@haicore.example".to_string()),
             kind: TransitionKind::Degraded,
             summary: "1 of 2 nodes reporting".to_string(),
             at_unix: night,
@@ -4401,6 +4663,7 @@ mod tests {
             ..NotificationSinksConfig::default()
         };
         let hostile = AlertEvent {
+            job_cluster: None,
             profile: "haicore\n\x1b[31m\u{202e}x".to_string(),
             job_id: "42\r\n99".to_string(),
             attempt: 0,
