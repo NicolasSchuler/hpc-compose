@@ -411,28 +411,82 @@ fn copying_an_operational_example_does_not_run_another_cli_action() {
 }
 
 #[test]
-fn published_docs_are_tied_to_the_verified_commit_and_describe_version_skew() {
-    let workflow = fs::read_to_string(repo_root().join(".github/workflows/docs-pages.yml"))
-        .expect("read Pages workflow");
+fn pages_publishes_only_the_checked_docs_artifact_from_main() {
+    let read_workflow = |name: &str| {
+        let source = fs::read_to_string(repo_root().join(".github/workflows").join(name))
+            .expect("read workflow");
+        serde_norway::from_str::<serde_norway::Value>(&source).expect("parse workflow")
+    };
+    let ci = read_workflow("ci.yml");
+    let docs = &ci["jobs"]["docs"];
+    let publish = &ci["jobs"]["publish-docs"];
+    let main_push = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
+    assert_eq!(publish["needs"], "docs");
+    assert_eq!(publish["if"], main_push);
+    assert_eq!(publish["uses"], "./.github/workflows/docs-pages.yml");
+    assert_eq!(
+        publish["with"]["index_sha256"],
+        "${{ needs.docs.outputs.index_sha256 }}"
+    );
+
+    let steps = docs["steps"].as_sequence().expect("Docs steps");
+    let (upload, checks) = steps.split_last().expect("Docs has steps");
+    assert!(
+        upload["uses"]
+            .as_str()
+            .unwrap()
+            .starts_with("actions/upload-pages-artifact@")
+    );
+    assert_eq!(upload["if"], main_push);
+    assert_eq!(upload["with"]["path"], "target/mdbook");
+    for command in [
+        "mdbook build docs",
+        "docs_examples::",
+        "hpc-compose validate",
+        "hpc-compose render",
+        "shellcheck -e SC2034",
+        "lychee --no-progress",
+        "pa11y-ci --config",
+        "sha256sum target/mdbook/index.html",
+    ] {
+        assert!(
+            checks.iter().any(|step| step["run"]
+                .as_str()
+                .is_some_and(|run| run.contains(command))
+                && step["if"].is_null()
+                && step["continue-on-error"].is_null()),
+            "Docs must run {command} before uploading the manual"
+        );
+    }
+
+    let pages = read_workflow("docs-pages.yml");
+    let triggers = pages["on"].as_mapping().expect("Pages triggers");
+    assert_eq!(triggers.len(), 1);
+    assert!(triggers.contains_key("workflow_call"));
+    let deploy = &pages["jobs"]["deploy"];
+    assert_eq!(deploy["environment"]["name"], "github-pages");
+    assert_eq!(deploy["permissions"]["pages"], "write");
+    let verify = &pages["jobs"]["verify"];
+    assert_eq!(verify["needs"], "deploy");
+    let steps = verify["steps"].as_sequence().expect("verification steps");
+    assert_eq!(steps[0]["with"]["ref"], "${{ github.sha }}");
+    let check = steps.last().expect("verify published site");
+    assert_eq!(check["env"]["INDEX_SHA256"], "${{ inputs.index_sha256 }}");
+    assert_eq!(
+        check["env"]["PAGES_URL"],
+        "${{ needs.deploy.outputs.page_url }}"
+    );
+    let script = check["run"].as_str().expect("verification script");
+    assert!(script.contains("sha256sum --check") && script.contains("brand/batch.svg"));
+    assert!(script.contains("--check --base-url \"$PAGES_URL\""));
+}
+
+#[test]
+fn agent_setup_explains_version_skew_and_matching_assets() {
     let ai_setup = fs::read_to_string(repo_root().join("docs/src/ai-agent-setup.md"))
         .expect("read AI setup docs");
-
-    assert!(
-        workflow.contains("ref: ${{ github.event.workflow_run.head_sha }}"),
-        "Pages must build the exact commit whose CI result triggered deployment"
-    );
-    assert!(
-        !workflow.contains("workflow_dispatch"),
-        "Pages deployment must not bypass the full CI docs gate through manual dispatch"
-    );
-    assert!(
-        workflow.contains("--check --base-url \"$PAGES_URL\"")
-            && workflow.contains("needs.deploy.outputs.page_url")
-            && workflow.contains("needs.build.outputs.index_sha256"),
-        "Pages should compare the published homepage and agent artifacts to the build"
-    );
     for expected in [
-        "CI-verified snapshot of the `main`",
+        "documentation checks on `main`",
         "newer than the latest GitHub release",
         "Older releases may",
         "VERSION=\"$(hpc-compose --version | awk",

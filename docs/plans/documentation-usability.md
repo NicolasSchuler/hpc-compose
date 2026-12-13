@@ -105,13 +105,11 @@ identifies itself as 0.4.0. Recheck release metadata before changing it.
 
 ## Publication boundary
 
-This change prepares the repository locally. No push, merge, release,
-deployment, scheduler action or external message is part of the local work.
-After a separately authorized push, the existing workflow must finish full
-CI and publish the successful commit. Its verification job must compare the
-served homepage and generated files with that build. Check the public
-manual, both index URLs and their linked resources before reporting the
-new documentation as live.
+Pull requests check the manual and examples. After an authorized push to
+`main`, the Docs job uploads the checked site for GitHub Pages. Deployment
+uses the artifact from that run, independently of application CI. Verify
+the served homepage, icons, both index URLs and generated files against the
+same commit before reporting the new documentation as live.
 
 ## Local verification on 13 December 2026
 
@@ -138,5 +136,5 @@ new documentation as live.
   [zbus_names](https://rustsec.org/advisories/RUSTSEC-2026-0371.html) and
   [zvariant_derive](https://rustsec.org/advisories/RUSTSEC-2026-0372.html).
   Track the [upstream migration](https://github.com/iovxw/ksni/issues/44)
-  and rerun the pinned check before publishing. The audit policy and
-  Pages success requirement remain in place.
+  and rerun the pinned check before releasing the companion. This check
+  remains active in CI and runs independently of documentation deployment.

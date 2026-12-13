@@ -1,64 +1,27 @@
 name: Docs Pages
 
+# CI calls this workflow in the same run that checked and uploaded the manual.
 on:
-  workflow_run:
-    workflows: ["CI"]
-    types: [completed]
-    branches: [main]
+  workflow_call:
+    inputs:
+      index_sha256:
+        description: SHA-256 of the checked manual homepage
+        required: true
+        type: string
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: docs-pages
   cancel-in-progress: true
 
-env:
-  MDBOOK_VERSION: "0.5.2"
-
 jobs:
-  build:
-    name: Build docs site
-    runs-on: ubuntu-24.04
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
-    outputs:
-      index_sha256: ${{ steps.manual.outputs.index_sha256 }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
-
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d
-
-      - name: Install mdBook
-        run: |
-          curl -fsSL "https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/mdbook.tar.gz
-          tar -xzf /tmp/mdbook.tar.gz -C /tmp
-          echo "/tmp" >> "$GITHUB_PATH"
-
-      - name: Build docs site
-        id: manual
-        run: |
-          python3 scripts/generate_site_guides.py --check
-          python3 scripts/generate_agent_assets.py --check
-          python3 scripts/package_skill.py --check
-          mdbook build docs
-          python3 scripts/generate_agent_assets.py --site-dir target/mdbook
-          python3 scripts/generate_agent_assets.py --check --site-dir target/mdbook
-          echo "index_sha256=$(sha256sum target/mdbook/index.html | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
-        with:
-          path: target/mdbook
-
   deploy:
     name: Deploy docs site
-    needs: build
+    permissions:
+      pages: write
+      id-token: write
     runs-on: ubuntu-24.04
     outputs:
       page_url: ${{ steps.deployment.outputs.page_url }}
@@ -72,30 +35,36 @@ jobs:
 
   verify:
     name: Verify published documentation
-    needs: [build, deploy]
+    needs: deploy
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: read
     steps:
       - name: Check out the published commit
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Compare published homepage and agent files with this build
+      - name: Check the live homepage, icons and agent files
         env:
           PAGES_URL: ${{ needs.deploy.outputs.page_url }}
-          INDEX_SHA256: ${{ needs.build.outputs.index_sha256 }}
+          INDEX_SHA256: ${{ inputs.index_sha256 }}
         run: |
           set -euo pipefail
+          check_icons() {
+            local file
+            for file in favicon.svg favicon.png brand/batch.svg; do
+              curl -fsSL --max-time 20 "${PAGES_URL%/}/$file" | cmp "docs/src/$file" - || return 1
+            done
+          }
+
           # A new Pages deployment can briefly serve the previous revision.
           index="$RUNNER_TEMP/index.html"
           for delay in 0 15 45; do
             sleep "$delay"
             if curl -fsSL --max-time 20 "${PAGES_URL%/}/" -o "$index" &&
                printf '%s  %s\n' "$INDEX_SHA256" "$index" | sha256sum --check &&
+               check_icons &&
                python3 scripts/generate_agent_assets.py --check --base-url "$PAGES_URL"; then
               exit 0
             fi

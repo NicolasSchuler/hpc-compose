@@ -71,8 +71,12 @@ When renaming a heading, keep existing bookmarks working in the book and on
 GitHub. Put `<a name="previous-heading"></a>` on its own line above the
 new heading, with a blank line on each side.
 
-Use `just docs-check` before submitting changes. After successful CI on
-`main`, Pages builds that commit and checks the public files against it.
+Run `just docs-check` and `just examples-check` before submitting changes.
+Pull requests run the checks without publishing. On a push to `main`, the
+Docs job checks the manual and examples, then uploads that build for GitHub
+Pages. Deployment waits only for Docs. A separate job compares the live
+homepage, icons and generated files with the checked commit. The remaining
+CI jobs still run, and release requirements are unchanged.
 
 ## Build artifact budget
 

@@ -70,8 +70,8 @@ uname -sm
 ```
 
 Compare the CLI version with the skill’s `VERSION` file and `cli_version`
-in the [JSON policy](agent-command-policy.json). The published manual covers
-a CI-verified snapshot of the `main` branch. It can be
+in the [JSON policy](agent-command-policy.json). The published manual follows
+the latest build that passed the documentation checks on `main`. It can be
 newer than the latest GitHub release. Check command syntax, YAML fields
 and settings with your installed CLI.
 
