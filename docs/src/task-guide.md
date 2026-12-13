@@ -1,95 +1,85 @@
-# Choose Your Workflow
+# Plan your workflow
 
-Use this page to choose a workflow shape. It deliberately stops before runtime
-commands; [Quickstart](quickstart.md) is the sole checklist for the small
-`minimal-batch` cluster smoke that precedes the selected workload.
+Start with the software available on your cluster, then choose how your work
+fits into one Slurm allocation. If you already know the runtime and want to
+try a small job, go straight to [your first cluster job](quickstart.md).
 
-Work through these decisions in order. Later choices depend on the earlier
-ones.
+## 1. Choose the runtime backend
 
-## 1. Choose the Runtime Backend
+Use the runtime your cluster supports for your software and interconnect.
 
-| What exists on the target? | Choose | Verify before runtime | Good starting point |
-| --- | --- | --- | --- |
-| Pyxis options in `srun --help` plus Enroot on the submission host | `runtime.backend: pyxis` | `srun --help` lists `--container-image`; shared cache is visible to compute nodes | [`minimal-batch`](example-source.md#minimal-batch) |
-| `apptainer` on login and compute nodes | `runtime.backend: apptainer` | A finite allocation can execute the chosen `.sif` or OCI source | [`minimal-batch`](example-source.md#minimal-batch) after changing the backend |
-| `singularity` on login and compute nodes | `runtime.backend: singularity` | The site's installed version and bind behavior match the spec | [`minimal-batch`](example-source.md#minimal-batch) after changing the backend |
-| Site modules or vendor software, no container required | `runtime.backend: host` | Required `module load` commands work inside an allocation | [Host runtime notes](runtime-backends.md#host-runtime-notes) |
+- **Pyxis and Enroot** are the default. Check that `srun --help` lists
+  `--container-image` and that the submission host has Enroot. Enroot alone
+  does not establish Pyxis support.
+- **Apptainer** and **Singularity** run containers through their own tools.
+  Check that the selected tool exists on both the login and compute nodes.
+  Verify the image format and bind mounts with a small allocation.
+- **Host software** works for installed applications or site modules. Remove
+  the container image and check that the command and required modules work
+  inside the allocation. See [host runtime notes](runtime-backends.md#host-runtime-notes).
 
-If more than one path is available, prefer the backend the site supports for
-your workload and interconnect. Do not infer Pyxis from Enroot alone. See
-[Runtime Backends](runtime-backends.md).
+Choose `runtime.backend` in the YAML. The [runtime guide](runtime-backends.md)
+covers the tools, image formats and settings for each option.
 
-## 2. Choose the Topology
+## 2. Choose the topology
 
-```text
-one command or co-located services?
-├─ one node ───────────────► single-node plan
-└─ more than one node
-   ├─ one distributed service spans the allocation ─► supported pattern
-   └─ independent services dynamically placed ──────► outside current scope
-```
+**One node.** Start with [one command](example-source.md#minimal-batch) or
+[several cooperating services](examples.md#app-redis-workeryaml). Use a
+readiness check when one service needs another to accept connections.
 
-| Need | Start from | Key decision |
-| --- | --- | --- |
-| One finite service | [`minimal-batch`](example-source.md#minimal-batch) | Request only the CPU, memory, and accelerator resources it needs. |
-| Co-located service plus worker/client | [`app-redis-worker`](example-source.md#app-redis-worker) | Use readiness and dependency conditions only where a consumer truly waits. |
-| MPI across the allocation | [`multi-node-mpi`](example-source.md#multi-node-mpi) | Verify the site's MPI/PMIx path before the application. |
-| PyTorch distributed training | [`multi-node-torchrun`](example-source.md#multi-node-torchrun) | Use generated rendezvous and rank metadata; do not build SSH fanout. |
-| DeepSpeed, Accelerate, Horovod, JAX, Ray, Dask, or Spark | [distributed examples](examples.md) | Choose the framework-native launcher that fits the one-allocation model. |
+**Several nodes.** Use a distributed launcher such as
+[torchrun](example-source.md#multi-node-torchrun) or
+[MPI](example-source.md#multi-node-mpi). hpc-compose provides the node and
+rank information. For DeepSpeed, Accelerate, Horovod, JAX, Ray, Dask and
+Spark, see the [framework examples](examples.md).
 
-For unfamiliar fabric or MPI setups, render `doctor mpi-smoke` or `doctor
-fabric-smoke` first. Adding `--submit` consumes an allocation and belongs after
-authorization.
+**Different services on different nodes.** If the mapping is known in
+advance, assign explicit [node indices](example-source.md#multi-node-partitioned)
+with `x-slurm.placement`. The mapping stays fixed within the allocation.
+Independent scheduling of services across arbitrary nodes is outside this model.
 
-## 3. Choose Batch, Interactive, or Notebook Execution
+For an unfamiliar MPI or network setup, preview `doctor mpi-smoke` or
+`doctor fabric-smoke` first. Adding `--submit` requests an allocation.
 
-| Working style | Command family | Boundary |
-| --- | --- | --- |
-| Finite unattended run | `up` or `test --submit` | Normal production path; submission consumes quota. |
-| Iterate inside one allocation | `alloc`, then `run SERVICE -- ...` | The held allocation continues consuming resources while idle. |
-| JupyterLab or VS Code | `notebook` | Tracked interactive job; requires an explicit stop/cancel plan. |
-| Local hot reload before Slurm | `dev` / `logs --tmux` | Single-host development, not evidence of cluster compatibility. |
+## 3. Choose batch, interactive, or notebook execution
 
-Promote a successful notebook into a reproducible batch spec with `notebook
-promote`; promotion itself is static authoring. See [Notebook](notebook.md) and
-[Development Workflow](development-workflow.md).
+- **Batch** runs a finite workload with `up`. For a finite test, use
+  `test --submit`. Both submit to Slurm.
+- **Interactive** work uses `alloc`, then `run SERVICE -- ...` inside the held
+  allocation. The allocation consumes quota even when idle.
+- **JupyterLab or VS Code** runs as a [tracked notebook session](notebook.md).
+  Decide when to stop the job. Use `notebook promote` to turn a working
+  session into a batch spec.
+- **Local development** lets you iterate on a supported Linux host with
+  [`dev` and `logs --tmux`](development-workflow.md). Check the cluster
+  separately before relying on its runtime or interconnect.
 
-## 4. Choose One Run or an Array
+## 4. Choose one run or an array
 
-| Multiplicity | Choose | Use when |
-| --- | --- | --- |
-| One tracked allocation | ordinary `up` | One configuration or one distributed run. |
-| Slurm array | top-level `x-slurm.array` | Tasks share one script shape and differ mainly by `SLURM_ARRAY_TASK_ID`. |
+For one configuration, use an ordinary job. For many independent variations
+of the same script, consider a Slurm array. Set `x-slurm.array` and use
+`SLURM_ARRAY_TASK_ID` to select the input for each task. Preview the range
+before submitting. Each task can consume a separate allocation.
 
-Arrays can consume many allocations. Dry-run and check the task range first; authorization for one job does not imply authorization for an array fanout.
+## 5. Choose where the command runs
 
-## 5. Choose Where the Command Runs
+On a **login node**, check the plan, run preflight and submit the job.
+Leave sustained computation to the compute nodes.
 
-| Context | Use it for | Important boundary |
-| --- | --- | --- |
-| Login node | static checks, preflight, prepare, submission, and tracked operations | Do not run sustained application compute directly on the login node. |
-| Laptop to remote login node | `up --remote` after settings identify the login host | Stages the repository and delegates; it does not allocate site storage or accounts. |
-| Local runtime | `up --local`, `test --local`, or `dev` on a supported Linux host | Single-host evidence only; not a distributed Slurm substitute. |
-| Local Slurm dev cluster | `test --submit --dev-cluster` from a source checkout | Real local `sbatch`, but fake/local hardware and host backend do not prove a production site. |
+From a **laptop**, [remote submission](runbook.md) with `up --remote` stages
+the repository and delegates to a configured login host over SSH. The
+[cluster profile](cluster-profiles.md) describes the site. Your account,
+workspace and shared storage must already exist.
 
-Cluster profiles are advisory policy. Site workspace allocation, storage
-directories, and account access must exist before `up` or `up --remote` can use
-them. Read [Onboard a Cluster Site](cluster-profiles.md) and the applicable
-generated site guide.
-
-## Your Next Page
-
-- Ready to prove the cluster path with the minimal smoke: [Quickstart](quickstart.md).
-- Migrating an existing stack: [Migrate a docker-compose.yaml](docker-compose-migration.md).
-- Choosing among concrete specs: [Examples](examples.md).
-- Operating a workflow that already ran once: [Runbook](runbook.md).
-- Preparing for costly or long runs: [Production Readiness](production-readiness.md).
+On a **local Linux machine**, `up --local`, `test --local` and `dev` execute
+workload code on that machine. To exercise a real scheduler from a checkout,
+try the [local Slurm cluster](local-slurm-dev-cluster.md). Its simulated
+hardware and host runtime cannot establish production performance.
 
 ## Related Docs
 
-- [Quickstart](quickstart.md)
-- [Examples](examples.md)
-- [Runtime Backends](runtime-backends.md)
-- [Execution Model](execution-model.md)
-- [Slurm Capability Scope](slurm-capability-scope.md)
+- [Try the first cluster job](quickstart.md)
+- [Choose an example](examples.md)
+- [Adapt a Docker Compose file](docker-compose-migration.md)
+- [How the execution model works](execution-model.md)
+- [Check supported Slurm features](slurm-capability-scope.md)

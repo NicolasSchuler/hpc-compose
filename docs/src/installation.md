@@ -1,32 +1,20 @@
-# Installation
+# Install the CLI
 
-For normal use, install from a published GitHub Release. Build from source when you are developing the project or need to inspect a local checkout before using it on a cluster.
+Install hpc-compose on Linux or macOS to write and preview jobs. To submit
+a job, you’ll also need the CLI on a [supported Linux Slurm host](support-matrix.md).
 
-## Install From A Published Release
+## Install the latest release
 
-### Latest release (zero edits)
-
-The quickest path needs no version substitution. When `HPC_COMPOSE_VERSION` is unset, the installer resolves the latest published GitHub Release tag automatically and downloads the matching asset:
+The [installer](https://github.com/NicolasSchuler/hpc-compose/blob/main/install.sh)
+downloads the latest published release for your machine, checks its SHA-256
+checksum and installs the binary in `~/.local/bin`. It also installs the
+manual pages when the archive includes them.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/install.sh | sh
 ```
 
-This runs the moving `install.sh` from `main`, but it always installs from a published `releases/download/<tag>/...` asset (never unreleased `main`).
-
-### Pinned release (reproducible / recommended for clusters)
-
-For reproducible installs across a shared cluster, pin the exact release tag from the [GitHub Releases](https://github.com/NicolasSchuler/hpc-compose/releases) page so every machine lands on the same build:
-
-```bash
-RELEASE_TAG=vX.Y.Z
-curl -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${RELEASE_TAG}/install.sh" \
-  | env HPC_COMPOSE_VERSION="${RELEASE_TAG}" sh
-```
-
-The installer downloads the matching archive for the current Linux or macOS machine, verifies the published `.sha256` sidecar, installs `hpc-compose` into `~/.local/bin` by default, and installs shipped Unix manpages when present.
-
-After installation, make sure the install directory is on your shell `PATH` and verify the binary:
+Check which executable your shell finds.
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -34,7 +22,39 @@ command -v hpc-compose
 hpc-compose --version
 ```
 
-Useful overrides (use `sudo` when targeting a system directory such as `/usr/local/bin`):
+If the first line fixes a missing command, add it to your shell startup file.
+You can now [preview a job offline](offline-preview.md) or
+[run your first cluster job](quickstart.md).
+
+## Match the manual to your version
+
+This manual describes the development branch (`main`). The installer above
+runs a script from that branch and installs a released binary. The two
+versions can differ.
+
+- Check `hpc-compose --version` on each machine. Use `hpc-compose --help` and
+  `hpc-compose plan --help` for the flags your binary accepts.
+- For the matching manual source, find the corresponding
+  [release](https://github.com/NicolasSchuler/hpc-compose/releases), open
+  its tag and browse `docs/src/SUMMARY.md`.
+- The offline walkthroughs require 0.2.1 or later. If an older binary appears
+  first on your `PATH`, check the output of `command -v hpc-compose`.
+
+## Pin a release for a cluster
+
+To use the same build across a shared cluster, replace `vX.Y.Z` with the
+exact tag from [GitHub Releases](https://github.com/NicolasSchuler/hpc-compose/releases).
+This pins both the installer and the downloaded binary.
+
+```bash
+RELEASE_TAG=vX.Y.Z
+curl -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${RELEASE_TAG}/install.sh" \
+  | env HPC_COMPOSE_VERSION="${RELEASE_TAG}" sh
+```
+
+### Change the install location
+
+For a system-wide install, an administrator can choose a shared binary directory.
 
 ```bash
 RELEASE_TAG=vX.Y.Z
@@ -43,27 +63,15 @@ curl -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${RELEA
   | sudo env HPC_COMPOSE_INSTALL_DIR=/usr/local/bin HPC_COMPOSE_VERSION="$RELEASE_TAG" sh
 ```
 
-Supported installer environment overrides:
+The installer accepts these environment variables.
 
 - `HPC_COMPOSE_INSTALL_DIR`: binary destination directory (default `~/.local/bin`).
 - `HPC_COMPOSE_MAN_DIR`: manpage root (default `<prefix>/share/man` when `HPC_COMPOSE_INSTALL_DIR` ends in `/bin`, otherwise `~/.local/share/man`).
-- `HPC_COMPOSE_VERSION`: exact release tag to install (for example `v0.4.0`).
+- `HPC_COMPOSE_VERSION`: exact release tag to install.
 - `HPC_COMPOSE_REPO`: alternate GitHub repository in `owner/name` form (default `NicolasSchuler/hpc-compose`).
 - `HPC_COMPOSE_BASE_URL`: alternate base URL serving release assets directly (requires `HPC_COMPOSE_VERSION`).
 
-Installer availability does not imply full runtime support. Check the [Support Matrix](support-matrix.md) before assuming a platform can run submission, prepare, or watch workflows end to end.
-
-## About The `main` Installer Script
-
-Fetching `install.sh` from `main` without `HPC_COMPOSE_VERSION` does **not** install unreleased `main`:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/install.sh | sh
-```
-
-That command runs the moving script from `main`, but the script resolves the latest published GitHub Release and downloads from `releases/download/<tag>/...`. Use the version-pinned command above for reproducible installs. Use a source checkout when you want unreleased code.
-
-## Manual Release Download
+## Download an archive
 
 Prebuilt archives are published on the release page. Pick the archive that matches your platform.
 
@@ -81,20 +89,26 @@ Linux `x86_64` releases use a musl target to avoid common cluster glibc mismatch
 
 Windows release archives are zip-only for inspection and checksum parity. The installer script and end-to-end Slurm runtime workflows target Unix-like systems; use Windows primarily through WSL or a remote Linux/macOS authoring environment.
 
-## Native Packages
+## Linux packages
 
-Published Linux releases may include `.deb` and `.rpm` assets:
+If your release includes a native package, download it first. On Debian or Ubuntu, use the matching `.deb` file.
 
 ```bash
 RELEASE_TAG=vX.Y.Z
 
 sudo apt install "./hpc-compose-${RELEASE_TAG}-x86_64-unknown-linux-musl.deb"
+```
+
+On an RPM-based system, use the matching `.rpm` file.
+
+```bash
+RELEASE_TAG=vX.Y.Z
 sudo dnf install "./hpc-compose-${RELEASE_TAG}-x86_64-unknown-linux-musl.rpm"
 ```
 
 Package availability does not change runtime support policy. Linux cluster workflows still need Slurm client tools, the selected runtime backend, and shared storage for the resolved cache directory.
 
-## Homebrew On macOS
+## Homebrew on macOS
 
 The repository exposes a same-repo Homebrew formula. Tap the repository URL explicitly first, then install:
 
@@ -107,7 +121,7 @@ Release automation opens a formula-update pull request when a Homebrew-published
 
 macOS support is for authoring and local non-runtime commands such as `context`, `plan`, `validate`, `lint`, `inspect`, `render`, and `completions` (plus `--remote` thin-client delegation to a Linux Slurm login node); it is not a supported local Slurm runtime target.
 
-## Verify A Release
+## Verify a release
 
 Use GitHub-native verification as the primary trust path for published binaries.
 
@@ -138,7 +152,7 @@ gh attestation verify "./$ASSET" \
 
 Published releases also ship `SHA256SUMS` and per-asset `.sha256` files. Those checksums are primarily for installer compatibility, mirroring, and corruption checks; attestations are the stronger authenticity signal.
 
-## Internal Mirrors And Cluster-Admin Installs
+## Install from an internal mirror
 
 For internal mirrors, preserve release filenames exactly, including:
 
@@ -157,7 +171,7 @@ curl -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${RELEA
 
 `HPC_COMPOSE_VERSION` is required when `HPC_COMPOSE_BASE_URL` is set so the installer, mirrored assets, and checksum files stay aligned.
 
-## Build From Source
+## Build from source
 
 Use this path for development, unreleased testing, or local inspection. Building from source requires a Rust 1.88 or newer toolchain (the crate uses edition 2024):
 
@@ -171,26 +185,17 @@ cargo build --release --locked
 Before using a local build on a cluster workflow, validate the binary and one example spec. `validate` and `plan` are static and need no cache directory:
 
 ```bash
-target/release/hpc-compose validate -f examples/minimal-batch.yaml
-target/release/hpc-compose plan --verbose -f examples/minimal-batch.yaml
+target/release/hpc-compose --offline validate -f examples/minimal-batch.yaml
+target/release/hpc-compose --offline plan -f examples/minimal-batch.yaml
 ```
 
 To point the binary at a shared cache when you run a job, set `x-slurm.cache_dir` in the spec or configure `[profiles.<name>.cache]` (`dir = "..."`) in `.hpc-compose/settings.toml`. (`--cache-dir` is only accepted by `cache list` and `cache prune`.)
 
-## Local Docs Commands
+## Build the manual locally
 
-The repo ships two documentation layers:
-
-- `mdbook` for the user manual
-- `cargo doc` for contributor-facing crate internals
-
-Useful commands:
-
-```bash
-mdbook build docs
-mdbook serve docs
-cargo doc --no-deps
-```
+See **Preview the manual** in the [contributor guide](https://github.com/NicolasSchuler/hpc-compose/blob/main/CONTRIBUTING.md)
+to build the manual and agent files from a checkout. For the Rust API
+reference, run `cargo doc --no-deps`.
 
 Regenerate checked-in manpages from a checkout with:
 
@@ -203,6 +208,7 @@ man -l man/man1/hpc-compose.1
 ## Related Docs
 
 - [Support Matrix](support-matrix.md)
-- [Quickstart](quickstart.md)
+- [Preview a job offline](offline-preview.md)
+- [Your first cluster job](quickstart.md)
 - [Why hpc-compose](why-hpc-compose.md)
 - [Runtime Backends](runtime-backends.md)

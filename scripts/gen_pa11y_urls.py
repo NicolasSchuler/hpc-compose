@@ -29,7 +29,9 @@ def rendered_pages(build_dir: Path) -> list[str]:
     )
 
 
-def generated_config(config_path: Path, build_dir: Path, base_url: str) -> dict[str, object]:
+def generated_config(
+    config_path: Path, build_dir: Path, base_url: str
+) -> dict[str, object]:
     pages = rendered_pages(build_dir)
     if not pages:
         raise ValueError(
@@ -38,8 +40,11 @@ def generated_config(config_path: Path, build_dir: Path, base_url: str) -> dict[
 
     with config_path.open(encoding="utf-8") as handle:
         config = json.load(handle)
+    # pa11y-ci shares the defaults object between string URLs, including its
+    # per-test browser context. With concurrent tests one page can close a
+    # different page's context. Object entries give each test its own config.
     config["urls"] = [
-        f"{base_url.rstrip('/')}/{quote(name, safe='/')}" for name in pages
+        {"url": f"{base_url.rstrip('/')}/{quote(name, safe='/')}"} for name in pages
     ]
     return config
 
@@ -65,7 +70,9 @@ def main() -> int:
         json.dump(config, handle, indent=2)
         handle.write("\n")
 
-    print(f"pa11y URL list: {len(config['urls'])} pages -> {args.output}")
+    urls = config["urls"]
+    assert isinstance(urls, list)
+    print(f"pa11y URL list: {len(urls)} pages -> {args.output}")
     return 0
 
 

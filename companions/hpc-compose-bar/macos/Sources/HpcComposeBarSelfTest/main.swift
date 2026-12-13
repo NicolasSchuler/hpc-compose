@@ -195,18 +195,19 @@ func icon(
     _ freshness: Freshness,
     pet: Bool = false,
     pose: PetPose = .rest,
+    blink: PetBlinkFrame? = nil,
     scale: Int = 2
 ) -> [UInt8] {
     rasterize(scale: scale) { ctx in
-        MenuBarIconRenderer.draw(in: ctx, attention: attention, freshness: freshness, pet: pet, pose: pose)
+        MenuBarIconRenderer.draw(in: ctx, attention: attention, freshness: freshness, pet: pet, blink: blink, pose: pose)
     }
 }
 
 /// `--icon-sheet OUT.png [--icon-scale N] [--appearance dark]`: every chip and
 /// pet state plus all poses, for side-by-side review with `hpc-compose-bar
 /// icon` SVGs. Rows are the chip in each freshness (live, stale, offline,
-/// sign-in), the pet likewise, then the poses; columns are the attention
-/// states. `scale` is pixels per point (4 unless given; 1 and 2 are what a
+/// sign-in), Batch likewise, then the poses and one blink from working to
+/// healthy. `scale` is pixels per point (4 unless given; 1 and 2 are what a
 /// menu bar shows), and `dark` draws white ink on a dark bar instead of black
 /// on white.
 func writeIconSheet(to url: URL, scale: Int, dark: Bool) throws {
@@ -224,6 +225,13 @@ func writeIconSheet(to url: URL, scale: Int, dark: Bool) throws {
             { ctx in MenuBarIconRenderer.draw(in: ctx, attention: attention, freshness: .live, pet: true, pose: pose) }
         })
     }
+    let blink: [(VisualAttention, PetBlinkFrame?)] = [
+        (.progressing, nil), (.progressing, .squashOld), (.healthy, .closedNew),
+        (.healthy, .squashNew), (.healthy, nil),
+    ]
+    rows.append(blink.map { attention, frame in
+        { ctx in MenuBarIconRenderer.draw(in: ctx, attention: attention, freshness: .live, pet: true, blink: frame) }
+    })
     let margin = 2 * scale
     let cell = 18 * scale + 2 * margin
     let width = cell * 7
@@ -1240,20 +1248,16 @@ struct SelfTest {
               "an offline chip is struck through, a delayed one is not")
         check(ink(.actionRequired, .offline, at: (8.25, 8.75)) == true, "the slash stays clear of the badge")
 
-        // Every state reads differently: all 24 chips and all 24 pets (the
-        // offline pet's outline is broken, the delayed one's whole).
+        // Keep attention and freshness legible at both scales, even on hover.
         let states = VisualAttention.allCases.flatMap { attention in
             Freshness.allCases.map { (attention: attention, freshness: $0) }
         }
-        for pet in [false, true] {
-            let images = states.map { icon($0.attention, $0.freshness, pet: pet) }
-            for i in states.indices {
-                for j in states.indices where j > i {
-                    let alike = false
-                    check(
-                        (images[i] == images[j]) == alike,
-                        "\(pet ? "pet" : "chip") \(states[i]) and \(states[j]) \(alike ? "match" : "differ")"
-                    )
+        for scale in [1, 2] {
+            for (pet, pose) in [(false, PetPose.rest), (true, .rest), (true, .hoverPerk)] {
+                var seen = Set<[UInt8]>()
+                for state in states {
+                    let pixels = icon(state.attention, state.freshness, pet: pet, pose: pose, scale: scale)
+                    check(seen.insert(pixels).inserted, "duplicate \(pet ? "Batch" : "chip") \(state) \(pose) at \(scale)x")
                 }
             }
         }
@@ -1264,9 +1268,21 @@ struct SelfTest {
         check(alpha(icon(.healthy, .live, pet: true), scale: 2, 6.25, 7.25) < clear, "resting eyes have no sparkle")
         check(alpha(icon(.none, .live, pet: true, pose: .sleepingZ), scale: 2, 9, 0.75) > opaque, "sleeping pet floats a z")
         check(alpha(icon(.none, .live, pet: true), scale: 2, 9, 0.75) < clear, "resting pet has no z")
-        check(alpha(icon(.actionRequired, .live, pet: true), scale: 2, 9, 13.3) < clear, "failing pet shows the belly X")
-        check(alpha(icon(.actionRequired, .live, pet: true, pose: .celebrateHop), scale: 2, 9, 12.3) > opaque,
-              "celebrating pet drops the belly X")
+        for state in states {
+            let face = icon(state.attention, state.freshness, pet: true)
+            let ticket = alpha(face, scale: 2, 16.25, 16.25) > opaque
+            check(ticket == (state.attention == .completed && state.freshness == .live),
+                  "only a live completion earns a ticket: \(state)")
+            check(alpha(face, scale: 2, 0, 0) < clear, "transparent corner: \(state)")
+        }
+        let failedHop = icon(.actionRequired, .live, pet: true, pose: .celebrateHop)
+        check(alpha(failedHop, scale: 2, 10.25, 12.75) < clear, "a tap keeps the failure cross")
+        check(alpha(failedHop, scale: 2, 15.75, 15.25) < clear, "a tap cannot create a success ticket")
+        let closed = icon(.healthy, .live, pet: true, blink: .closedNew)
+        for frame in [PetBlinkFrame.squashOld, .squashNew] {
+            let squint = icon(.healthy, .live, pet: true, blink: frame)
+            check(squint != closed && squint != icon(.healthy, .live, pet: true), "distinct partial blink")
+        }
         let poses = PetPose.allCases.map { icon(.healthy, .live, pet: true, pose: $0) }
         for i in poses.indices {
             for j in poses.indices where j > i {

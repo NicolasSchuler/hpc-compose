@@ -9,7 +9,7 @@ import SwiftUI
 /// own setting, and the pet's line about the fleet is a tooltip, so nothing
 /// the pet does covers the title or the freshness pill. The pet is drawn for
 /// the fleet's freshness like the menu bar icon: an outline once data is
-/// only last known, a broken outline offline, and the outline holding the
+/// only last known, a slashed cheek offline, and the outline holding the
 /// key while a cluster needs a sign-in, which is never presented as live.
 struct PetCompanionButton: View {
     @ObservedObject var vm: BarViewModel
@@ -61,7 +61,7 @@ struct PetCompanionButton: View {
             }
         }
         .help(glance.bubble)
-        .accessibilityLabel("Cluster companion")
+        .accessibilityLabel("Batch the lynx")
         .accessibilityValue(glance.bubble)
     }
 

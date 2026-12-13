@@ -105,6 +105,15 @@ companions-check:
     if [[ "$(uname -s)" == "Darwin" ]] && command -v swift >/dev/null 2>&1; then (cd companions/hpc-compose-bar/macos && swift build && swift run hpc-compose-bar-selftest); fi
     python3 companions/tests/verify_cli_contracts.py
 
+# On-demand dependency hygiene audit (advisories/licenses via cargo-deny, plus
+# unused-dependency and outdated-crate reports when those subcommands exist).
+deps-check:
+    cargo deny check
+    cargo deny --config deny.toml --manifest-path companions/hpc-compose-bar/Cargo.toml check
+    cargo deny --config deny.toml --manifest-path companions/hpc-compose-mcp/Cargo.toml check
+    @if cargo machete --version >/dev/null 2>&1; then cargo machete . companions/hpc-compose-bar companions/hpc-compose-mcp || echo "note: cargo-machete reported unused dependencies above" >&2; else echo "skip: cargo-machete not installed" >&2; fi
+    @if cargo outdated --version >/dev/null 2>&1; then cargo outdated --root-deps-only; else echo "skip: cargo-outdated not installed" >&2; fi
+
 docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-cli2" "curl" "python3")
     python3 scripts/generate_site_guides.py --check
     python3 scripts/generate_agent_assets.py --check
@@ -115,9 +124,9 @@ docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-c
     python3 scripts/generate_agent_assets.py --site-dir target/mdbook
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --locked --no-deps
     cargo run --locked --features manpage-bin --bin gen-manpages -- --check
-    typos docs/src docs/brand docs/plans/2026-07-feature-brainstorm.md examples dev-cluster/README.md skills/hpc-compose llms.txt README.md AGENTS.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md
+    typos docs/src docs/brand docs/plans/2026-07-feature-brainstorm.md examples dev-cluster/README.md skills/hpc-compose .agents/reviews llms.txt README.md AGENTS.md ARCHITECTURE.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md
     markdownlint-cli2
-    shopt -s globstar nullglob; lychee --no-progress --include-fragments --fallback-extensions md --exclude '^https://github\.com/NicolasSchuler/hpc-compose/edit/main/' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/(raw/|llms-ctx(-full)?\.txt$|agent-command-policy(-v[0-9.]+)?\.json$|schema/)' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/[^#]+\.html#' --exclude-path 'target/mdbook/404\.html$' README.md AGENTS.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md llms.txt dev-cluster/README.md docs/brand/README.md docs/plans/2026-07-feature-brainstorm.md docs/src/**/*.md examples/**/*.md skills/hpc-compose/**/*.md target/mdbook/**/*.html
+    shopt -s globstar nullglob; lychee --no-progress --include-fragments --fallback-extensions md --exclude '^https://github\.com/NicolasSchuler/hpc-compose/edit/main/' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/(raw/|llms-ctx(-full)?\.txt$|agent-command-policy(-v[0-9.]+)?\.json$|schema/)' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/[^#]+\.html#' --exclude-path 'target/mdbook/404\.html$' README.md AGENTS.md ARCHITECTURE.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md llms.txt dev-cluster/README.md docs/brand/README.md docs/plans/2026-07-feature-brainstorm.md .agents/reviews/**/*.md docs/src/**/*.md examples/**/*.md skills/hpc-compose/**/*.md target/mdbook/**/*.html
     python3 scripts/gen_pa11y_urls.py --output target/pa11y-ci.json
     # Browser asset bursts can overflow Python's default five-connection queue.
     python3 -c 'import functools, http.server; http.server.ThreadingHTTPServer.request_queue_size = 128; handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory="target/mdbook"); http.server.ThreadingHTTPServer(("127.0.0.1", 3000), handler).serve_forever()' >/tmp/hpc-compose-docs-http.log 2>&1 & server_pid=$!; trap 'kill "$server_pid"' EXIT; for _ in $(seq 1 30); do if curl -fsS http://127.0.0.1:3000/ >/dev/null; then break; fi; sleep 1; done; python3 scripts/generate_agent_assets.py --check --site-dir target/mdbook --base-url http://127.0.0.1:3000; pa11y-ci --config target/pa11y-ci.json
@@ -125,7 +134,7 @@ docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-c
 examples-check: (_require-tools "shellcheck")
     cargo build --locked --bin hpc-compose
     printf '%s\0' examples/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'echo "Validating $1"; env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" ./target/debug/hpc-compose validate -f "$1"' _
-    shellcheck install.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_engine.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_eval_drills.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh scripts/test_linux.sh dev-cluster/otp-sim.sh dev-cluster/entrypoint.sh dev-cluster/simgpu/nvidia-smi companions/hpc-compose-bar/macos/scripts/bundle-app.sh
+    shellcheck install.sh docs/brand/render.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_engine.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_eval_drills.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh scripts/test_linux.sh dev-cluster/otp-sim.sh dev-cluster/entrypoint.sh dev-cluster/simgpu/nvidia-smi companions/hpc-compose-bar/macos/scripts/bundle-app.sh
     tmpdir="$(mktemp -d)"; trap 'rm -rf "$tmpdir"' EXIT; printf '%s\0' examples/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'out="$1/$(basename "$2" .yaml).sbatch"; echo "Rendering $2"; env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" ./target/debug/hpc-compose render -f "$2" --output "$out"' _ "$tmpdir"; printf '%s\0' "$tmpdir"/*.sbatch | xargs -0 -n 4 -P 8 shellcheck -e SC2034 -x -s bash
 
 # Boot the local Slurm dev cluster (a login node and two compute nodes) and run

@@ -79,6 +79,16 @@ unicode-width = "0.2.2"
 proptest = { version = "1.9.0", default-features = false, features = ["std"] }
 tempfile = "3.23.0"
 
+[lints.clippy]
+perf = { level = "warn", priority = -1 }
+cloned_instead_of_copied = "warn"
+inefficient_to_string = "warn"
+rc_buffer = "warn"
+large_types_passed_by_value = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+
 [profile.dev]
 # Line tables only: backtraces and test failures keep file:line, but the
 # multi-GB full-debuginfo payload across dependency rlibs and the many

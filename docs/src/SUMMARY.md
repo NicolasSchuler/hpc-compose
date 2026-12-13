@@ -1,72 +1,64 @@
 # Summary
 
-# Start Here
+# Get started
 
 - [Overview](README.md)
-- [Support Matrix](support-matrix.md)
-- [Installation](installation.md)
-- [Choose Your Workflow](task-guide.md)
-- [Quickstart](quickstart.md)
-- [FAQ](faq.md)
+- [Install the CLI](installation.md)
+- [Preview a job offline](offline-preview.md)
+- [Your first cluster job](quickstart.md)
+- [Supported platforms](support-matrix.md)
 
-# Understand the Model
+# Write a job
 
-- [Why hpc-compose](why-hpc-compose.md)
-- [Slurm and Container Basics](slurm-container-basics.md)
-- [Command Families](command-families.md)
-- [Runtime Backends](runtime-backends.md)
-- [Execution Model](execution-model.md)
-- [Slurm Capability Scope](slurm-capability-scope.md)
+- [Choose an example](examples.md)
+  - [Full example files](example-source.md)
+- [Plan your workflow](task-guide.md)
+- [Adapt Docker Compose](docker-compose-migration.md)
+- [Choose a runtime](runtime-backends.md)
+- [Use secrets](secrets.md)
 
-# Build a Spec
+# Run and monitor
 
-- [Examples](examples.md)
-- [Migrate a docker-compose.yaml](docker-compose-migration.md)
-- [Use Secrets](secrets.md)
-
-# Run on a Cluster
-
-- [Operate a Real Cluster Run](runbook.md)
-- [Production Readiness](production-readiness.md)
-- [Worked Failure Recovery](failure-recovery.md)
-- [Monitor a Run](runtime-observability.md)
-- [Menu Bar and Status Line Companion](menu-bar-companion.md)
-- [Manage the Cache and Clean Up](cache-management.md)
-- [Manage Cluster Workspaces](workspaces.md)
-- [Troubleshoot a Failed Run](troubleshooting.md)
-- [Develop and Smoke-Test Locally](development-workflow.md)
-- [Local Slurm Dev Cluster](local-slurm-dev-cluster.md)
-- [Run a Notebook or IDE Session](notebook.md)
-
-# Optimize and Scale
-
-- [Artifacts and Resume](artifacts-and-resume.md)
-- [Wire Up CI](ci-integration.md)
+- [Submit a job](runbook.md)
+  - [Production checklist](production-readiness.md)
+  - [Continuous integration](ci-integration.md)
+- [Watch services and logs](runtime-observability.md)
+  - [Menu bar and status line](menu-bar-companion.md)
+- [Start a notebook or IDE](notebook.md)
+- [Troubleshoot a run](troubleshooting.md)
+  - [Recover a failed job](failure-recovery.md)
+- [Save and resume](artifacts-and-resume.md)
+- [Manage storage](cache-management.md)
+  - [Cluster workspaces](workspaces.md)
+- [Develop locally](development-workflow.md)
+  - [Local Slurm cluster](local-slurm-dev-cluster.md)
 
 # Reference
 
-- [CLI Reference](cli-reference.md)
-- [Lint Rules](lint-rules.md)
-- [Exit Codes](exit-codes.md)
-- [JSON Output Stability](json-output-stability.md)
-- [Spec Reference](spec-reference.md)
-- [Files and Directories](files-and-directories.md)
+- [CLI commands](cli-reference.md)
+  - [Commands by task](command-families.md)
+  - [JSON output](json-output-stability.md)
+- [YAML fields](spec-reference.md)
+  - [Lint rules](lint-rules.md)
+- [Exit codes](exit-codes.md)
+- [Files and directories](files-and-directories.md)
 - [Glossary](glossary.md)
-- [Full Example Specs](example-source.md)
+- [FAQ](faq.md)
 
-# Cluster Sites
+# Learn more
 
-- [Onboard a Cluster Site](cluster-profiles.md)
-- [HAICORE@KIT Guide](haicore-guide.md)
-
-# AI Agents
-
-- [Set Up With an AI Agent](ai-agent-setup.md)
-- [Agent Command Safety](agent-command-safety.md)
+- [How it works](execution-model.md)
+  - [Why hpc-compose](why-hpc-compose.md)
+  - [Slurm and container basics](slurm-container-basics.md)
+  - [Supported Slurm features](slurm-capability-scope.md)
+- [Cluster guides](cluster-profiles.md)
+  - [HAICORE at KIT](haicore-guide.md)
+- [AI agents](ai-agent-setup.md)
+  - [Command safety](agent-command-safety.md)
 
 # Project
 
-- [Roadmap and Non-Goals](roadmap.md)
-- [Living Product Backlog](backlog.md)
-- [Architecture for Contributors](architecture.md)
-- [Brand Assets](brand-assets.md)
+- [Roadmap](roadmap.md)
+- [Backlog](backlog.md)
+- [Architecture](architecture.md)
+- [Brand assets](brand-assets.md)

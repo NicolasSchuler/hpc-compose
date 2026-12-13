@@ -5,8 +5,9 @@
 //!   (`●`, `◐`, `▲`, `✗`, `✓`; outlined when the state is only last known) on
 //!   a knocked-out ring, hollow squares when the data is delayed, a slash when
 //!   offline, and a key glyph when sign-in is required.
-//! - Opt-in ear-tufted cluster creature pet with expressive poses and a
-//!   3-frame one-shot transition blink.
+//! - Batch the lynx: the eyes show attention, the silhouette shows freshness,
+//!   and a confirmed completion earns a ticket. The macOS companion also
+//!   uses expressive poses and a three-frame transition blink.
 //!
 //! Vector geometry (points, y down) is mirrored exactly by
 //! `MenuBarIconRenderer` in `macos/Sources/HpcComposeBarCore/MenuBarIcons.swift`:
@@ -86,13 +87,13 @@ impl PetPose {
     /// `(left ear tip, right ear tip, vertical offset, eye glance offset)`.
     const fn geometry(self) -> ((f64, f64), (f64, f64), f64, f64) {
         match self {
-            Self::Rest => ((2.5, 1.0), (15.5, 1.0), 0.0, 0.0),
-            Self::WorkingA => ((3.5, 2.0), (15.5, 1.0), 0.0, -0.6),
-            Self::WorkingB => ((2.5, 1.0), (14.5, 2.0), 0.0, 0.6),
-            Self::HoverPerk => ((3.0, 0.0), (15.0, 0.0), 0.0, 0.0),
-            Self::AlertBounce => ((0.5, 5.0), (17.5, 5.0), 0.5, 0.0),
-            Self::CelebrateHop => ((2.5, 1.0), (15.5, 1.0), -1.0, 0.0),
-            Self::SleepingZ => ((3.0, 2.5), (15.0, 2.5), 0.0, 0.0),
+            Self::Rest => ((1.2, 1.0), (16.8, 1.0), 0.0, 0.0),
+            Self::WorkingA => ((2.8, 2.5), (16.8, 1.0), 0.0, -0.5),
+            Self::WorkingB => ((1.2, 1.0), (15.2, 2.5), 0.0, 0.5),
+            Self::HoverPerk => ((2.5, 0.6), (15.5, 0.6), 0.0, 0.0),
+            Self::AlertBounce => ((0.7, 5.0), (17.3, 5.0), 0.5, 0.0),
+            Self::CelebrateHop => ((1.2, 1.6), (16.8, 1.6), -1.0, 0.0),
+            Self::SleepingZ => ((2.0, 2.5), (16.0, 2.5), 0.0, 0.0),
         }
     }
 }
@@ -149,7 +150,7 @@ pub fn pet_text_twin(
 }
 
 /// Renders an 18x18pt monochrome template SVG (`viewBox="0 0 18 18"`) for either
-/// the default GPU chip icon or the opt-in cluster creature pet at rest.
+/// the default GPU chip icon or Batch the lynx at rest.
 #[must_use]
 pub fn render_icon_svg(
     attention: VisualAttention,
@@ -274,8 +275,20 @@ fn render_stack_svg(attention: VisualAttention, freshness: Freshness) -> String 
     )
 }
 
-/// Renders the 18x18pt pet in `pose` (see [`PetPose`]); `blink` squashes or
-/// closes the eyes for the one-shot transition blink.
+/// Resting expressions are shared by the SVG and Linux tray renderers.
+fn lynx_eyes(attention: VisualAttention) -> (char, char) {
+    match attention {
+        VisualAttention::None => ('-', '-'),
+        VisualAttention::Progressing => ('o', '-'),
+        VisualAttention::Healthy => ('o', 'o'),
+        VisualAttention::Degraded => ('O', 'o'),
+        VisualAttention::ActionRequired => ('O', 'O'),
+        VisualAttention::Completed => ('^', '^'),
+    }
+}
+
+/// Renders Batch in an 18pt square. Only a live completion carries a ticket,
+/// even if a click triggers the celebratory pose on another job.
 #[must_use]
 pub fn render_pet_pose_svg(
     attention: VisualAttention,
@@ -284,37 +297,29 @@ pub fn render_pet_pose_svg(
     blink: Option<BlinkFrame>,
 ) -> String {
     let ((lx, ly), (rx, ry), dy, eye_dx) = pose.geometry();
-    let body_d = format!(
-        "M{lx},{ly}L7,{t}H11L{rx},{ry}L17,{s}V{b}A4.5,4.5 0 0 1 12.5,{f}H5.5A4.5,4.5 0 0 1 1,{b}V{s}Z",
-        ly = ly + dy,
-        ry = ry + dy,
-        t = 4.0 + dy,
-        s = 8.5 + dy,
-        b = 12.5 + dy,
-        f = 17.0 + dy,
-    );
+    // Leave room for the key or slash without crossing the expression.
     let hollow = freshness.is_hollow();
     let auth = freshness == Freshness::AuthRequired;
+    let mut body_d = format!("M0.7,10.6L2,6L{lx},{ly}L7,4H11L{rx},{ry}L16,6L17.3,10.6");
+    if !auth {
+        body_d.push_str(if freshness == Freshness::Offline {
+            "M11.3,15.3"
+        } else {
+            "L15.6,10.6L17.3,14L13.9,13.2L14.5,16L11.3,15.3"
+        });
+        body_d.push_str("L9,16.8L6.7,15.3L3.5,16L4.1,13.2L0.7,14L2.4,10.6L0.7,10.6");
+    }
+    let ticket = !hollow && attention == VisualAttention::Completed;
     let (left_eye, right_eye) = match (blink, pose) {
         (Some(BlinkFrame::ClosedNew), _) => ('-', '-'),
-        (_, PetPose::HoverPerk) => ('B', 'B'),
+        (_, PetPose::HoverPerk) if attention == VisualAttention::Healthy => ('B', 'B'),
         (_, PetPose::AlertBounce) => ('O', 'O'),
-        (_, PetPose::CelebrateHop) => ('^', '^'),
+        (_, PetPose::CelebrateHop) if attention != VisualAttention::ActionRequired => ('^', '^'),
         (_, PetPose::SleepingZ) => ('u', 'u'),
-        _ => match attention {
-            VisualAttention::None => ('-', '-'),
-            VisualAttention::Progressing => ('o', '-'),
-            VisualAttention::Healthy => ('o', 'o'),
-            VisualAttention::Degraded => ('O', 'o'),
-            VisualAttention::ActionRequired => ('O', 'O'),
-            VisualAttention::Completed => ('^', '^'),
-        },
+        _ => lynx_eyes(attention),
     };
-    let belly_x = attention == VisualAttention::ActionRequired
-        && !auth
-        && !matches!(pose, PetPose::CelebrateHop | PetPose::SleepingZ);
     let squashed = matches!(blink, Some(BlinkFrame::SquashOld | BlinkFrame::SquashNew));
-    let ey = 8.0 + dy;
+    let ey = 8.0;
 
     // `cut` is the colour for the eye in the solid silhouette's mask (`#000`)
     // or the ink in the hollow outline; `keep` re-adds a highlight (`#fff`).
@@ -326,7 +331,7 @@ pub fn render_pet_pose_svg(
                 y = ey - 0.5
             ),
             '^' => format!(
-                r#"  <path d="M{x0:.2},{y1:.2}L{cx:.2},{y0:.2}L{x1:.2},{y1:.2}" fill="none" stroke="{ink}" stroke-width="1.5" stroke-linecap="round"/>"#,
+                r#"  <path d="M{x0:.2},{y1:.2}L{cx:.2},{y0:.2}L{x1:.2},{y1:.2}" fill="none" stroke="{ink}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
                 x0 = cx - 1.75,
                 x1 = cx + 1.75,
                 y0 = ey - 1.5,
@@ -348,7 +353,10 @@ pub fn render_pet_pose_svg(
                 )
             }
             'o' => format!(r#"  <circle cx="{cx:.2}" cy="{ey:.2}" r="1.5" fill="{ink}"/>"#),
-            'O' | 'B' if hollow => format!(
+            'B' if hollow => {
+                format!(r#"  <circle cx="{cx:.2}" cy="{ey:.2}" r="1.85" fill="{ink}"/>"#)
+            }
+            'O' if hollow => format!(
                 r#"  <circle cx="{cx:.2}" cy="{ey:.2}" r="1.8" fill="none" stroke="{ink}" stroke-width="1.1"/>"#
             ),
             'O' => format!(r#"  <circle cx="{cx:.2}" cy="{ey:.2}" r="2.25" fill="{ink}"/>"#),
@@ -361,46 +369,37 @@ pub fn render_pet_pose_svg(
             _ => String::new(),
         }
     };
-    let belly_svg = |ink: &str, width: f64| -> String {
-        format!(
-            r#"  <path d="M7.5,{y0:.2}L10.5,{y1:.2}M10.5,{y0:.2}L7.5,{y1:.2}" fill="none" stroke="{ink}" stroke-width="{width}" stroke-linecap="round"/>"#,
-            y0 = 11.8 + dy,
-            y1 = 14.8 + dy
-        )
+    let (ink, keep) = if hollow {
+        ("currentColor", "none")
+    } else {
+        ("#000", "#fff")
     };
     let (lcx, rcx) = (5.5 + eye_dx, 12.5 + eye_dx);
-
-    let mut content = String::new();
-    if hollow {
-        let outline_d = if auth {
-            format!(
-                "M1,{b}V{s}L{lx},{ly}L7,{t}H11L{rx},{ry}L17,{s}V{b}",
-                b = 11.5 + dy,
-                s = 8.5 + dy,
-                ly = ly + dy,
-                ry = ry + dy,
-                t = 4.0 + dy,
-            )
-        } else {
-            body_d.clone()
-        };
-        content.push_str(&format!(
-            r#"  <path d="{outline_d}" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
+    let mut face = format!(
+        "{}\n{}\n",
+        eye_svg(lcx, left_eye, ink, keep),
+        eye_svg(rcx, right_eye, ink, keep)
+    );
+    if !auth && attention == VisualAttention::ActionRequired {
+        face.push_str(&format!(
+            r#"  <path d="M7.65,11L10.35,13.7M10.35,11L7.65,13.7" fill="none" stroke="{ink}" stroke-width="1.4" stroke-linecap="round"/>"#
         ));
-        content.push('\n');
-        for (cx, kind) in [(lcx, left_eye), (rcx, right_eye)] {
-            content.push_str(&eye_svg(cx, kind, "currentColor", "none"));
-            content.push('\n');
-        }
-        if belly_x {
-            content.push_str(&belly_svg("currentColor", 1.35));
-            content.push('\n');
-        }
+    } else {
+        face.push_str(&format!(
+            r#"  <path d="M7.3,11.4L9,10.25L10.7,11.4L9,12.7Z" fill="{ink}"/>"#
+        ));
+    }
+
+    let mut content = format!("  <g transform=\"translate(0 {dy})\">\n");
+    if hollow {
+        content.push_str(&format!(
+            r#"  <path d="{body_d}" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+{face}
+"#
+        ));
         if freshness == Freshness::Offline {
-            // Offline, unlike merely stale: the chip's slash, across the
-            // lower right of the outline.
             content.push_str(
-                r#"  <path d="M11.4,17.3L17.3,11.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
+                r#"  <path d="M12,16.8L17,11.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
             );
             content.push('\n');
         }
@@ -427,22 +426,26 @@ pub fn render_pet_pose_svg(
             freshness.as_str(),
             pose.as_str()
         );
-        let mut mask_cutouts = String::new();
-        for (cx, kind) in [(lcx, left_eye), (rcx, right_eye)] {
-            mask_cutouts.push_str(&eye_svg(cx, kind, "#000", "#fff"));
-            mask_cutouts.push('\n');
+        if ly < 2.5 {
+            face.push_str(r##"  <path d="M3.3,3.3L5.7,4.9L3.4,5.6Z" fill="#000"/>"##);
         }
-        if belly_x {
-            mask_cutouts.push_str(&belly_svg("#000", 1.4));
-            mask_cutouts.push('\n');
+        if ry < 2.5 {
+            face.push_str(r##"  <path d="M14.7,3.3L12.3,4.9L14.6,5.6Z" fill="#000"/>"##);
+        }
+        if ticket {
+            face.push_str(r##"  <rect x="-3.8" y="-3.1" width="7.6" height="6.2" rx="1" transform="translate(14.35 14.1) rotate(20)" fill="#000"/>"##);
         }
         content.push_str(&format!(
             r##"  <defs><mask id="{mask_id}"><rect width="18" height="18" fill="#fff"/>
-{mask_cutouts}  </mask></defs>
+{face}  </mask></defs>
   <path d="{body_d}" fill="currentColor" mask="url(#{mask_id})"/>"##
         ));
+        if ticket {
+            content.push_str(r#"  <path transform="translate(14.35 14.1) rotate(20)" fill="currentColor" fill-rule="evenodd" d="M-3-2.25H3V-0.8Q1.5,0 3,0.8V2.25H-3V0.8Q-1.5,0 -3,-0.8Z M-1.5-1.4H1.5V-0.4H-1.5Z M-1.5,0.4H0.6V1.4H-1.5Z"/>"#);
+        }
         content.push('\n');
     }
+    content.push_str("  </g>\n");
     match pose {
         PetPose::SleepingZ => content.push_str(
             r#"  <path d="M7.6,0.6H10.2L7.6,3H10.4" fill="none" stroke="currentColor" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round"/>
@@ -456,7 +459,7 @@ pub fn render_pet_pose_svg(
     }
 
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" width="18" height="18" role="img" aria-label="hpc-compose pet {a} {f} {p}">
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" width="18" height="18" role="img" aria-label="hpc-compose Batch the lynx, {a}, {f}, {p}">
 {content}</svg>
 "#,
         a = attention.as_str(),
@@ -770,28 +773,36 @@ fn draw_pet_bitmap_24(
     freshness: Freshness,
 ) {
     let mut body = [[false; 24]; 24];
-    // Ear tufts + rounded head/body silhouette (rows 1..22).
-    for (r, cols) in [
-        (1usize, [(3usize, 5usize), (19, 21)].as_slice()),
-        (2, [(3, 6), (18, 21)].as_slice()),
-        (3, [(2, 8), (16, 22)].as_slice()),
-        (4, [(2, 9), (15, 22)].as_slice()),
-        (5, [(2, 22)].as_slice()),
-    ] {
-        for &(lo, hi) in cols {
-            body[r][lo..hi].fill(true);
-        }
-    }
-    for row in body.iter_mut().take(19).skip(6) {
-        for cell in row.iter_mut().take(23).skip(1) {
-            *cell = true;
-        }
-    }
-    for (r, range) in [(19usize, 2..22), (20, 3..21), (21, 4..20), (22, 6..18)] {
-        for c in range {
-            body[r][c] = true;
-        }
-    }
+    // Pixel-align the flared ears, cheek tufts and pointed chin on the tray.
+    stamp(
+        &mut body,
+        0,
+        1,
+        &[
+            ".XX..................XX.",
+            ".XXXX..............XXXX.",
+            "..XXXXX..........XXXXX..",
+            "..XXXXXXX......XXXXXXX..",
+            "..XXXXXXXXXXXXXXXXXXXX..",
+            "..XXXXXXXXXXXXXXXXXXXX..",
+            "..XXXXXXXXXXXXXXXXXXXX..",
+            "..XXXXXXXXXXXXXXXXXXXX..",
+            "..XXXXXXXXXXXXXXXXXXXX..",
+            ".XXXXXXXXXXXXXXXXXXXXXX.",
+            ".XXXXXXXXXXXXXXXXXXXXXX.",
+            ".XXXXXXXXXXXXXXXXXXXXXX.",
+            "XXXXXXXXXXXXXXXXXXXXXXXX",
+            "....XXXXXXXXXXXXXXXX....",
+            "...XXXXXXXXXXXXXXXXXX...",
+            "..XXXXXXXXXXXXXXXXXXXX..",
+            ".XXXXXXXXXXXXXXXXXXXXXX.",
+            ".XXXXXXXXXXXXXXXXXXXXXX.",
+            ".....XXXXXXXXXXXXXX.....",
+            ".....XXX.XXXXXX.XXX.....",
+            "....XX....XXXX....XX....",
+            "...........XX...........",
+        ],
+    );
 
     let hollow = freshness.is_hollow();
     let auth = freshness == Freshness::AuthRequired;
@@ -819,36 +830,63 @@ fn draw_pet_bitmap_24(
         }
     } else {
         *mask = body;
+        for (y, row) in mask.iter_mut().enumerate().take(7).skip(4) {
+            for x in 4..=y {
+                row[x] = false;
+                row[23 - x] = false;
+            }
+        }
     }
 
     let ink = hollow; // On live solid silhouette, eyes are cut out (false); on hollow outline, ink (true).
-    let (l_eye, r_eye, belly) = match attention {
-        VisualAttention::None => ('-', '-', false),
-        VisualAttention::Progressing => ('o', '-', false),
-        VisualAttention::Healthy => ('o', 'o', false),
-        VisualAttention::Degraded => ('O', 'o', false),
-        VisualAttention::ActionRequired => ('O', 'O', !auth),
-        VisualAttention::Completed => ('^', '^', false),
-    };
+    let (l_eye, r_eye) = lynx_eyes(attention);
     let stamp_eye = |m: &mut [[bool; 24]; 24], x0: usize, kind: char| match kind {
         '-' => fill_rect(m, x0, 10, 6, 2, ink),
-        'o' => fill_rect(m, x0 + 1, 8, 4, 4, ink),
-        'O' => fill_rect(m, x0, 7, 6, 6, ink),
+        'o' => fill_disc(m, x0 as f64 + 3.0, 11.0, 2.0, ink),
+        'O' => {
+            fill_disc(m, x0 as f64 + 3.0, 11.0, 3.0, ink);
+            if hollow {
+                fill_rect(m, x0 + 2, 10, 2, 2, false);
+            }
+        }
         '^' => {
-            fill_rect(m, x0 + 2, 8, 2, 1, ink);
-            fill_rect(m, x0 + 1, 9, 4, 1, ink);
-            fill_rect(m, x0, 10, 2, 1, ink);
-            fill_rect(m, x0 + 4, 10, 2, 1, ink);
+            fill_rect(m, x0 + 2, 9, 2, 2, ink);
+            fill_rect(m, x0 + 1, 10, 4, 2, ink);
+            fill_rect(m, x0, 11, 2, 2, ink);
+            fill_rect(m, x0 + 4, 11, 2, 2, ink);
         }
         _ => {}
     };
     stamp_eye(mask, 4, l_eye);
     stamp_eye(mask, 14, r_eye);
-    if belly {
-        for i in 0..6 {
-            mask[15 + i][9 + i] = ink;
-            mask[15 + i][14 - i] = ink;
+    if attention == VisualAttention::ActionRequired && !auth {
+        for (i, inset) in [0, 1, 1, 0].into_iter().enumerate() {
+            fill_rect(mask, 9 + inset, 15 + i, 2, 1, ink);
+            fill_rect(mask, 13 - inset, 15 + i, 2, 1, ink);
         }
+    } else {
+        fill_rect(mask, 11, 14, 2, 3, ink);
+        fill_rect(mask, 9, 15, 6, 1, ink);
+        fill_rect(mask, 10, 16, 4, 1, ink);
+    }
+    if attention == VisualAttention::Completed && !hollow {
+        // The small ticket has two punched lines and a clear margin.
+        fill_rect(mask, 14, 14, 10, 10, false);
+        stamp(
+            mask,
+            15,
+            15,
+            &[
+                ".XXX.....",
+                ".XXXXXX..",
+                ".XX...XXX",
+                "..XXX..XX",
+                "XX..XXXX.",
+                "XXXX..X..",
+                "..XXXXX..",
+                ".....XX..",
+            ],
+        );
     }
     if auth {
         fill_rect(mask, 1, 17, 5, 5, true);
@@ -893,18 +931,70 @@ mod tests {
     ];
 
     #[test]
-    fn renders_all_18_stack_and_pet_svgs_and_24x24_48x48_argb32_pixmaps() {
+    fn lynx_states_have_distinct_svg_geometry_and_transparent_tray_pixels() {
+        let mut svgs = std::collections::BTreeSet::new();
+        let mut bitmaps = std::collections::BTreeSet::new();
         for s in STATES {
-            for f in [Freshness::Live, Freshness::Stale, Freshness::AuthRequired] {
-                let s_svg = render_icon_svg(s, f, false, None);
-                assert!(s_svg.contains(r#"viewBox="0 0 18 18""#));
-                let p_svg = render_icon_svg(s, f, true, None);
-                assert!(p_svg.contains(r#"viewBox="0 0 18 18""#));
+            for f in FRESHES {
+                for pose in [PetPose::Rest, PetPose::HoverPerk] {
+                    let svg = render_pet_pose_svg(s, f, pose, None);
+                    assert!(svg.contains(r#"viewBox="0 0 18 18""#));
+                    assert!(svg.contains("Batch the lynx"));
+                    let mask = format!(
+                        "hpc-pet-cut-{}-{}-{}",
+                        s.as_str(),
+                        f.as_str(),
+                        pose.as_str()
+                    );
+                    let geometry = svg.split_once('>').unwrap().1.replace(&mask, "mask");
+                    assert!(svgs.insert(geometry), "duplicate {s:?} {f:?} {pose:?}");
+                }
                 let px24 = rasterize_argb32_24(s, f, true, [245, 245, 247]);
                 assert_eq!(px24.len(), 24 * 24 * 4);
+                assert!(
+                    px24.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|p| *p == [0; 4] || *p == [255, 245, 245, 247])
+                );
+                assert_eq!(&px24[..4], &[0; 4]);
                 let px48 = upscale_argb32_24_to_48(&px24);
                 assert_eq!(px48.len(), 48 * 48 * 4);
-                assert_eq!(pet_text_twin(s, f, true).chars().count(), 5);
+                assert!(bitmaps.insert(px24), "duplicate {s:?} {f:?}");
+                for ascii in [true, false] {
+                    assert_eq!(pet_text_twin(s, f, ascii).chars().count(), 5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_live_completion_carries_a_ticket_even_during_a_hop_or_blink() {
+        for state in STATES {
+            for freshness in FRESHES {
+                let ticket = state == VisualAttention::Completed && freshness == Freshness::Live;
+                let px = rasterize_argb32_24(state, freshness, true, [0; 3]);
+                assert_eq!(
+                    px[(22 * 24 + 20) * 4] == 255,
+                    ticket,
+                    "{state:?} {freshness:?}"
+                );
+                for pose in PetPose::ALL {
+                    for blink in [
+                        None,
+                        Some(BlinkFrame::SquashOld),
+                        Some(BlinkFrame::ClosedNew),
+                        Some(BlinkFrame::SquashNew),
+                    ] {
+                        let svg = render_pet_pose_svg(state, freshness, pose, blink);
+                        assert_eq!(svg.contains("rotate(20)"), ticket);
+                        assert_eq!(
+                            svg.contains("M7.65,11L10.35,13.7"),
+                            state == VisualAttention::ActionRequired
+                                && freshness != Freshness::AuthRequired
+                        );
+                    }
+                }
             }
         }
         for blink in [
@@ -1091,11 +1181,12 @@ mod tests {
                 "svg {attention:?}"
             );
         }
-        // The slash spares the eyes and the belly cross of a failure.
+        // The slash spares the eyes and the cross of a failure.
         let alpha = |px: &[u8], x: usize, y: usize| px[(y * 24 + x) * 4];
         let failed = |f| rasterize_argb32_24(VisualAttention::ActionRequired, f, true, [1, 2, 3]);
         let (stale, offline) = (failed(Freshness::Stale), failed(Freshness::Offline));
-        for (x, y) in [(4, 7), (19, 12), (9, 15), (14, 20), (14, 15), (9, 20)] {
+        for (x, y) in [(4, 10), (19, 12), (9, 15), (14, 18), (14, 15), (9, 18)] {
+            assert_eq!(alpha(&stale, x, y), 255);
             assert_eq!(alpha(&stale, x, y), alpha(&offline, x, y), "({x}, {y})");
         }
         assert_eq!((alpha(&offline, 19, 19), alpha(&stale, 19, 19)), (255, 0));
@@ -1181,17 +1272,16 @@ mod tests {
             None,
         );
         assert!(hover.contains(r##"r="0.65" fill="#fff""##), "eye sparkle");
-        assert!(hover.contains("M3,0L7,4"), "tall perked ears");
+        assert!(hover.contains("L2.5,0.6L7,4"), "tall perked ears");
         let alert = render_pet_pose_svg(
             VisualAttention::ActionRequired,
             Freshness::Live,
             PetPose::AlertBounce,
             None,
         );
-        assert!(alert.contains("M0.5,5.5L7,4.5"), "flattened ears, crouched");
         assert!(
-            alert.contains("M7.5,12.30L10.5,15.30"),
-            "belly X still marks failure"
+            alert.contains("L0.7,5L7,4") && alert.contains("translate(0 0.5)"),
+            "flattened ears, crouched"
         );
         assert_eq!(
             render_pet_pose_svg(

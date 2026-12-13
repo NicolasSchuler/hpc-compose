@@ -1,9 +1,8 @@
-# Operate a Real Cluster Run
+# Submit and manage a job
 
-This runbook starts **after** the canonical [Quickstart](quickstart.md) has
-succeeded on the target cluster. It owns repeat launches, remote delegation,
-monitoring, change handling, and recovery. It does not repeat the first-run
-checklist or the example catalog.
+Once [your first cluster job](quickstart.md) succeeds, use this guide to
+launch your own workload, monitor it and recover from failures. You can
+run commands on a login node or delegate them over SSH.
 
 Commands assume `hpc-compose` is on `PATH`. Global `--profile <NAME>` selects a
 settings profile; `--settings-file <PATH>` bypasses upward settings discovery.

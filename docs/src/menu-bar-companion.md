@@ -9,6 +9,9 @@ command, so the CLI stays the source of truth.
 The companion ships in the source tree under `companions/hpc-compose-bar/`; it
 is not part of the release installers.
 
+You can keep the GPU waveform or [choose Batch the lynx](#choose-batch-the-lynx)
+to see job status and connection problems at a glance.
+
 ## Supported Platforms
 
 | Surface | Platform | How it runs |
@@ -62,6 +65,93 @@ The macOS app keeps polling on its own (every 30 seconds by default,
 `poll_interval_seconds` in `~/.config/hpc-compose-bar/config.toml`). The Linux
 tray and the status lines only display the last snapshot, so run
 `hpc-compose-bar poll` periodically for them, for example from a user timer.
+
+## Choose Batch the lynx
+
+On **macOS**, open the menu bar popover, click **Options** (⋯) and choose
+**Menu bar icon → Batch the lynx**. Select **GPU waveform** to switch back.
+**Show Batch in popover** controls the small companion beside Refresh
+independently of the menu bar icon.
+
+On **Linux**, run `hpc-compose-bar tray --pet`. Add `--light` for a light
+panel. For a **status line**, try `hpc-compose-bar render tmux --pet`
+or substitute `swiftbar` or `waybar` for `tmux`. To keep Batch enabled in
+the tray and status lines, set `pet_enabled = true` at the top level of
+`~/.config/hpc-compose-bar/config.toml`.
+
+### Read the face
+
+**The eyes show the most urgent job state.** Closed eyes mean idle,
+one open eye means progressing and two open eyes mean healthy. One wide
+eye signals degradation. Two wide eyes call for action. Smiling eyes
+mean completion. Batch carries a ticket only for a live completion.
+
+[![Six job states shown with live, delayed, offline and sign-in icons](brand/batch-states.svg)](brand/batch-states.svg)
+
+**The outline tells you how current the observation is.** A solid face
+means live. An outline means the information is delayed. A slash across
+one cheek means offline. A key means a cluster needs you to sign in.
+In the last three cases, the eyes show the last known state.
+
+On a text panel, `(o.o)` means healthy and `(^.^)` means completed.
+A question mark replaces the nose for delayed or offline data. A key
+or an ASCII `K` means sign-in is needed.
+
+<details>
+<summary>Compare the Linux tray and macOS menu bar</summary>
+
+The Linux tray supplies transparent 24 and 48 pixel icons.
+
+[![The Linux tray uses the same expressions, slash and sign-in key on a dark panel](brand/batch-linux.svg)](brand/batch-linux.svg)
+
+The native macOS sheets show the GPU waveform first, then Batch. In each
+group, rows show live, delayed, offline and sign-in data. Columns show
+idle, healthy, progressing, degraded, action required and completed.
+The final rows show poses and a blink.
+
+<div class="batch-gallery">
+  <div><a href="brand/macos-light.png"><img src="brand/macos-light.png" alt="All native icons on a light menu bar" width="300" loading="lazy"></a></div>
+  <div><a href="brand/macos-dark.png"><img src="brand/macos-dark.png" alt="All native icons on a dark menu bar" width="300" loading="lazy"></a></div>
+</div>
+
+</details>
+
+### Poses and blinks
+
+Batch rests in the menu bar and perks up on hover. A change in the most
+urgent state can trigger one short blink. In the popover, Batch looks
+left and right while working, flattens both ears for an alert, hops on
+completion and sleeps when idle. Reduce Motion and Low Power Mode
+suppress animation.
+
+[![Seven poses from rest through sleep, followed by three 30 millisecond blink frames](brand/batch-poses.svg)](brand/batch-poses.svg)
+
+<details>
+<summary>See Batch in the macOS popover with example jobs</summary>
+
+<div class="batch-gallery">
+  <div><a href="brand/popover-running.png"><img src="brand/popover-running.png" alt="A running example job with Batch looking left" width="350" loading="lazy"></a></div>
+  <div><a href="brand/popover-completed.png"><img src="brand/popover-completed.png" alt="A completed example job with Batch carrying the ticket" width="350" loading="lazy"></a></div>
+</div>
+
+</details>
+
+### Export a transparent icon
+
+The `icon` command works offline. Pick a state and freshness, or use
+`--pose` to select a pose directly. Use `--blink-frame` with `1`, `2`
+or `3` for the individual frames.
+
+```bash
+hpc-compose-bar icon --pet --state completed > batch.svg
+hpc-compose-bar icon --pet --state degraded --freshness offline > offline.svg
+hpc-compose-bar icon --pose hover-perk > hover.svg
+hpc-compose-bar icon --pet --blink-frame 2 > blink.svg
+hpc-compose-bar icon --help
+```
+
+See [Brand assets](brand-assets.md) for the full-color artwork and
+ready-to-use transparent icons.
 
 ## Try It Without a Cluster
 
@@ -154,6 +244,7 @@ acknowledgement, and rerun checks in detail.
 
 ## Related Docs
 
+- [Batch the lynx and brand assets](brand-assets.md)
 - [Monitor a Run](runtime-observability.md)
 - [Operate a Real Cluster Run](runbook.md)
 - [CLI Reference](cli-reference.md#remote-controlmaster-sessions)

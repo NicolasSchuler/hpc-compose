@@ -22,6 +22,8 @@ globs:
   - "llms.txt"
   - "README.md"
   - "AGENTS.md"
+  - "ARCHITECTURE.md"
+  - ".agents/reviews/**/*.md"
   - "CHANGELOG.md"
   - "CONTRIBUTING.md"
   - "GOVERNANCE.md"

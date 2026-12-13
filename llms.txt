@@ -1,50 +1,52 @@
 # hpc-compose
 
-> hpc-compose turns a Compose-style YAML specification into one inspectable Slurm allocation and launcher script for single-job, multi-service, and distributed HPC workflows.
+> hpc-compose is a CLI that turns Compose-style YAML into one inspectable Slurm batch script. Related services share an allocation. You can preview startup order offline, wait for a service to become ready, follow logs and metrics, compare runs, and export run artifacts.
 
-Invariant: services in one spec share one allocation. Establish the installed CLI version and execution context before authoring. Use version-matched help, schemas, and machine-readable JSON, and apply the command policy before every action. Discovery is not authorization.
+Use it for a batch task, a set of cooperating services, or a distributed job. The runtime can use Pyxis/Enroot, Apptainer, Singularity, or host software. Docker image builds, published ports and custom networks are outside the supported Compose subset.
+
+Check the installed version and use its help and schemas. Confirm the intended file. For an offline preview of `compose.yaml`, use `hpc-compose --offline plan -f compose.yaml --format json` when supported. A plan does not verify cluster access or runtime readiness.
+
+Match the command policy to the installed CLI before taking action. Check the flags and redact sensitive output. Stop before any action that needs approval. This index grants no permission.
 
 ## Start here
 
-- [Overview](https://nicolasschuler.github.io/hpc-compose/raw/README.md): Choose the workflow and understand the one-allocation model.
-- [Quickstart](https://nicolasschuler.github.io/hpc-compose/raw/quickstart.md): Prove the site and runtime path with the canonical minimal cluster smoke.
-- [Choose your workflow](https://nicolasschuler.github.io/hpc-compose/raw/task-guide.md): Select a backend, topology, execution mode, run shape, and launch context.
-- [Install hpc-compose](https://nicolasschuler.github.io/hpc-compose/raw/installation.md): Install a versioned release and verify the binary.
-
-## Authoring and interfaces
-
-- [Examples guide](https://nicolasschuler.github.io/hpc-compose/raw/examples.md): Choose a starting spec from curated examples and prerequisites.
-- [Specification reference](https://nicolasschuler.github.io/hpc-compose/raw/spec-reference.md): Author every supported YAML field.
-- [CLI reference](https://nicolasschuler.github.io/hpc-compose/raw/cli-reference.md): Inspect every public command and flag.
-- [Compose authoring schema](https://nicolasschuler.github.io/hpc-compose/schema/hpc-compose.schema.json): Validate authoring shape and keys.
-- [Settings authoring schema](https://nicolasschuler.github.io/hpc-compose/schema/hpc-compose-settings.schema.json): Validate project settings and profiles.
-- [JSON output stability](https://nicolasschuler.github.io/hpc-compose/raw/json-output-stability.md): Interpret versioned command outputs and inspect their published schemas.
-
-## Operations and recovery
-
-- [Real-cluster runbook](https://nicolasschuler.github.io/hpc-compose/raw/runbook.md): Operate submission, observation, logs, and cleanup.
-- [Runtime observability](https://nicolasschuler.github.io/hpc-compose/raw/runtime-observability.md): Use status, logs, watch, stats, and ps.
-- [Troubleshooting](https://nicolasschuler.github.io/hpc-compose/raw/troubleshooting.md): Diagnose symptoms with evidence and safe next commands.
-- [Artifacts and resume](https://nicolasschuler.github.io/hpc-compose/raw/artifacts-and-resume.md): Export recovery artifacts and preserve restart contracts.
+- [Overview](https://nicolasschuler.github.io/hpc-compose/raw/README.md): How services share an allocation and an inspectable Slurm script.
+- [Install the CLI](https://nicolasschuler.github.io/hpc-compose/raw/installation.md): Release binaries, source builds and version matching.
+- [Preview a job offline](https://nicolasschuler.github.io/hpc-compose/raw/offline-preview.md): Inspect a Redis readiness check and worker dependency without submitting a job.
+- [Your first cluster job](https://nicolasschuler.github.io/hpc-compose/raw/quickstart.md): Check one small CPU job offline, run preflight and submit it deliberately.
+- [Plan your workflow](https://nicolasschuler.github.io/hpc-compose/raw/task-guide.md): Choose a runtime, node layout and execution mode.
 
 ## AI agents
 
-- [Set up with an AI agent](https://nicolasschuler.github.io/hpc-compose/raw/ai-agent-setup.md): Match guidance to the installed binary and use the copy-paste prompt.
-- [Command safety](https://nicolasschuler.github.io/hpc-compose/raw/agent-command-safety.md): Apply flag-aware effects, authorization tiers, and the independent sensitive-output guard.
-- [Machine-readable command policy](https://nicolasschuler.github.io/hpc-compose/agent-command-policy.json): Read the current-main policy JSON and compare its `cli_version` with the installed binary.
-- [Essential documentation context](https://nicolasschuler.github.io/hpc-compose/llms-ctx.txt): Use the expanded essential Markdown pages as one context file.
-- [Full documentation context](https://nicolasschuler.github.io/hpc-compose/llms-ctx-full.txt): Include the optional pages below in one context file.
+- [Set up with an AI agent](https://nicolasschuler.github.io/hpc-compose/raw/ai-agent-setup.md): Find the matching release skill and a starter prompt.
+- [Command safety](https://nicolasschuler.github.io/hpc-compose/raw/agent-command-safety.md): Check effects, flag overrides, approval requirements and sensitive output.
+- [Machine-readable command policy](https://nicolasschuler.github.io/hpc-compose/agent-command-policy.json): Compare the published snapshot’s `cli_version` with the installed binary.
+- [Essential documentation](https://nicolasschuler.github.io/hpc-compose/llms-ctx.txt): Read the selected Markdown guides in one file.
+- [Full documentation context](https://nicolasschuler.github.io/hpc-compose/llms-ctx-full.txt): Read the same guides plus the optional chapters below.
 
-## Cluster sites
+## Authoring and interfaces
 
-- [Cluster profiles and onboarding](https://nicolasschuler.github.io/hpc-compose/raw/cluster-profiles.md): Separate advisory policy from provisioning and runtime setup.
-- [HAICORE at KIT](https://nicolasschuler.github.io/hpc-compose/raw/haicore-guide.md): Apply the verified generated site guide and its support boundary.
-- [Runtime backends](https://nicolasschuler.github.io/hpc-compose/raw/runtime-backends.md): Choose Pyxis/Enroot, Apptainer, Singularity, or host execution.
+- [Examples guide](https://nicolasschuler.github.io/hpc-compose/raw/examples.md): Choose an example by workload and review prerequisites.
+- [Compose authoring schema](https://nicolasschuler.github.io/hpc-compose/schema/hpc-compose.schema.json): Look up supported YAML fields and types.
+- [Settings authoring schema](https://nicolasschuler.github.io/hpc-compose/schema/hpc-compose-settings.schema.json): Check project settings and profiles.
+- [JSON output stability](https://nicolasschuler.github.io/hpc-compose/raw/json-output-stability.md): Interpret versioned command outputs.
+
+## Operations and recovery
+
+- [Cluster profiles](https://nicolasschuler.github.io/hpc-compose/raw/cluster-profiles.md): Check site policy, required storage and onboarding steps.
+- [Runtime backends](https://nicolasschuler.github.io/hpc-compose/raw/runtime-backends.md): Compare runtime prerequisites and local execution limits.
+- [Submit and manage a job](https://nicolasschuler.github.io/hpc-compose/raw/runbook.md): Submit jobs, monitor services and recover interrupted work.
+- [Troubleshooting](https://nicolasschuler.github.io/hpc-compose/raw/troubleshooting.md): Match symptoms to checks and next steps.
+- [Artifacts and resume](https://nicolasschuler.github.io/hpc-compose/raw/artifacts-and-resume.md): Export results and resume interrupted work.
 
 ## Optional
 
-- [Execution model](https://nicolasschuler.github.io/hpc-compose/raw/execution-model.md): Follow validation, planning, rendering, preparation, and launch data flow.
-- [Docker Compose migration](https://nicolasschuler.github.io/hpc-compose/raw/docker-compose-migration.md): Translate a service-oriented local spec into HPC semantics.
-- [Secrets](https://nicolasschuler.github.io/hpc-compose/raw/secrets.md): Source secrets without exposing values in generated artifacts or agent output.
-- [Files and directories](https://nicolasschuler.github.io/hpc-compose/raw/files-and-directories.md): Understand local state, cache, runtime, and artifact paths.
-- [Support matrix](https://nicolasschuler.github.io/hpc-compose/raw/support-matrix.md): Distinguish authoring support from real-cluster runtime evidence.
+- [CLI reference](https://nicolasschuler.github.io/hpc-compose/raw/cli-reference.md): Look up commands and flags.
+- [YAML reference](https://nicolasschuler.github.io/hpc-compose/raw/spec-reference.md): Check the meaning of each supported field.
+- [Logs, metrics and reports](https://nicolasschuler.github.io/hpc-compose/raw/runtime-observability.md): Follow individual services and compare runs offline.
+- [HAICORE at KIT](https://nicolasschuler.github.io/hpc-compose/raw/haicore-guide.md): Prepare a job for this specific cluster.
+- [Execution model](https://nicolasschuler.github.io/hpc-compose/raw/execution-model.md): Trace validation, planning, preparation and launch.
+- [Docker Compose migration](https://nicolasschuler.github.io/hpc-compose/raw/docker-compose-migration.md): Adapt an existing application to the supported Compose subset.
+- [Secrets](https://nicolasschuler.github.io/hpc-compose/raw/secrets.md): Handle credentials and redact sensitive output.
+- [Files and directories](https://nicolasschuler.github.io/hpc-compose/raw/files-and-directories.md): Locate project state, logs, caches and artifacts.
+- [Support matrix](https://nicolasschuler.github.io/hpc-compose/raw/support-matrix.md): Check platform support, release builds and tested configurations.

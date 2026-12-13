@@ -162,6 +162,7 @@ enum Commands {
         styled: bool,
         #[arg(long)]
         light: bool,
+        /// Prefix the status line with Batch the lynx's five-character face
         #[arg(long)]
         pet: bool,
         #[arg(long)]
@@ -169,17 +170,19 @@ enum Commands {
         #[arg(long)]
         demo: bool,
     },
-    /// Emit a deterministic 18x18pt monochrome SVG icon or opt-in status pet frame
+    /// Emit an 18pt monochrome SVG of the GPU waveform or Batch the lynx
     Icon {
         #[arg(long, value_enum, default_value_t = StateArg::Healthy)]
         state: StateArg,
         #[arg(long, value_enum, default_value_t = FreshArg::Live)]
         freshness: FreshArg,
+        /// Draw Batch the lynx instead of the GPU waveform
         #[arg(long)]
         pet: bool,
-        /// Pet pose (implies --pet)
+        /// Draw Batch in this pose (implies --pet)
         #[arg(long, value_enum)]
         pose: Option<PoseArg>,
+        /// Blink frame for Batch (1 and 3 squint, 2 closes the eyes)
         #[arg(long)]
         blink_frame: Option<u8>,
     },
@@ -230,8 +233,10 @@ enum Commands {
     },
     /// Run the Linux D-Bus StatusNotifierItem tray adapter (Linux only)
     Tray {
+        /// Show Batch the lynx instead of the GPU waveform
         #[arg(long)]
         pet: bool,
+        /// Use dark ink for a light panel
         #[arg(long)]
         light: bool,
         #[arg(long)]

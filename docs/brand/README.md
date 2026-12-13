@@ -1,30 +1,55 @@
-# hpc-compose Brand Assets
+# Batch the lynx
 
-These files provide the tracked brand kit for README, docs, release notes, and conference or paper material.
+[Browse the artwork and downloads](../src/brand-assets.md) or
+[see the menu bar states](../src/menu-bar-companion.md#choose-batch-the-lynx).
 
-## Assets
+<p>
+  <img src="hpc-compose-mark.png" width="148" alt="Batch carrying one ticket for three services">
+  <img src="../src/favicon.svg" width="148" alt="Compact face">
+  <img src="../src/brand/batch-pin.png" width="148" alt="Transparent enamel pin">
+</p>
 
-| File | Use |
+## Choose an asset
+
+| For | File |
 | --- | --- |
-| `hpc-compose-logo.png` | Full logo and wordmark for README-style hero placement. |
-| `hpc-compose-mark.png` | Square mark for icons, favicons, and compact layouts. |
-| `hpc-compose-wordmark-on-light.png` | Wordmark for light backgrounds. |
-| `hpc-compose-wordmark-on-dark.png` | Wordmark for dark backgrounds. |
-| `hpc-compose-social-preview.png` | `1200x630` social preview for GitHub and link sharing. |
+| README and slides | [Transparent square mark](hpc-compose-mark.png) or [stacked logo](hpc-compose-logo.png) |
+| Browser tabs and small app icons | [Compact face](../src/favicon.svg) |
+| Profile pictures | [Light](../src/brand/batch-light.png) or [navy](../src/brand/batch-navy.png) |
+| Horizontal placement | [On light](hpc-compose-wordmark-on-light.png) or [on dark](hpc-compose-wordmark-on-dark.png) |
+| Link previews | [1200 × 630 social image](hpc-compose-social-preview.png) |
 
-## Palette
+GitHub stores its repository preview separately. Changing the tracked PNG
+updates the manual's link preview only.
 
-| Role | Hex |
-| --- | --- |
-| Teal service layer | `#2dd4bf` |
-| Deep teal | `#19a7b3` |
-| Slate layer | `#344a66` |
-| Navy layer | `#263a57` |
-| Text navy | `#263244` |
-| Dark background | `#07111f` |
+## Update the artwork
 
-## Usage
+Edit [the full SVG](../src/brand/batch.svg) or [the compact SVG](../src/favicon.svg).
+The main colors are ink navy `#102844`, turquoise `#16d3b8`, amber
+`#ffb332` and off-white `#f1faf9`. The transparent enamel pin is a
+separate illustration.
 
-- Prefer the full logo for README and landing-page hero placement.
-- Prefer the square mark for favicons, sidebar icons, and compact references.
-- Use the social preview for the GitHub repository social image. GitHub stores that setting outside the repository, so upload `hpc-compose-social-preview.png` manually in repository settings when refreshing the public preview.
+From the repository root, export the PNGs with `resvg` and Avenir Next
+on macOS. Readers and the documentation build use the checked-in files.
+
+```bash
+bash docs/brand/render.sh
+```
+
+The [Rust companion](../../companions/hpc-compose-bar/src/icons.rs)
+renders the menu and Linux tray illustrations. The [Swift renderer](../../companions/hpc-compose-bar/macos/Sources/HpcComposeBarCore/MenuBarIcons.swift)
+draws the native templates. After changing either, regenerate the sheets
+and compare them at 1× and 2×. The last two commands require macOS.
+
+```bash
+cargo run --locked --manifest-path companions/hpc-compose-bar/Cargo.toml \
+  --example lynx_gallery -- docs/src/brand
+swift run --package-path companions/hpc-compose-bar/macos hpc-compose-bar-selftest \
+  --icon-sheet docs/src/brand/macos-light.png --icon-scale 4
+swift run --package-path companions/hpc-compose-bar/macos hpc-compose-bar-selftest \
+  --icon-sheet docs/src/brand/macos-dark.png --icon-scale 4 --appearance dark
+```
+
+The popover screenshots use the app's offscreen `--render-png` mode with
+`--example-data` and a single synthetic running or completed job.
+Use example snapshots for documentation so no monitored jobs appear.

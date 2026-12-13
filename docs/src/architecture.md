@@ -1,5 +1,7 @@
 # Architecture for Contributors
 
+For the concise 1-page architectural contract (module DAG, extension axes, non-extension boundaries, and core invariants), see `ARCHITECTURE.md` at the repository root.
+
 The library crate owns the core staged pipeline. The binary entrypoint only collects arguments, handles the hidden completion endpoint, invokes the library CLI parser and dispatcher, renders terminal errors, and selects the process exit code. `src/cli/` defines the Clap command tree, `src/commands/` owns dispatch and command orchestration, and crate-private presentation lives under `src/output/`. Reusable parsing, planning, runtime-plan derivation, prepare, render, tracking, cache, and context logic stay in library modules.
 
 ## Module map

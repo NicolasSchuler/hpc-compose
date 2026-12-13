@@ -9,9 +9,10 @@ extend-exclude = [
 ]
 
 [default.extend-identifiers]
-# Product and filesystem names that must not be word-split.
+# Product, crate, and filesystem names that must not be word-split.
 BeeOND = "BeeOND"
 BEEOND = "BEEOND"
+flate2 = "flate2"
 
 [default.extend-words]
 # Domain vocabulary that looks like a typo but is correct (e.g. HPE MPI).

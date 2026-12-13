@@ -252,6 +252,13 @@ fn release_metadata_matches_cargo_package_version() {
         "README citation snippet should match Cargo.toml version {version}"
     );
 
+    let manual =
+        fs::read_to_string(repo_root().join("docs/theme/index.hbs")).expect("read manual template");
+    assert!(
+        manual.contains(&format!("{version} dev")),
+        "the development manual should identify the source version {version}"
+    );
+
     let manpage = fs::read_to_string(repo_root().join("man/man1/hpc-compose.1"))
         .expect("read hpc-compose manpage");
     assert!(

@@ -11,8 +11,7 @@ import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import quote, urlparse
-
+from urllib.parse import quote, urljoin, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 POLICY_SOURCE = ROOT / "agent-command-policy.toml"
@@ -22,19 +21,17 @@ HUMAN_SAFETY = ROOT / "docs/src/agent-command-safety.md"
 SKILL_SAFETY = ROOT / "skills/hpc-compose/references/command-safety.md"
 SKILL_VERSION = ROOT / "skills/hpc-compose/VERSION"
 LLMS_INDEX = ROOT / "llms.txt"
+LLM_ALIAS = ROOT / "llm.txt"
 DOCS_SOURCE = ROOT / "docs/src"
 MAX_LLMS_BYTES = 12 * 1024
-# Raised by 32 KiB each (from 320 and 400 KiB) when the observability page
-# gained the `watch` telemetry view and the offline HTML/SVG reports; the
-# essential context had about 2 KiB left before. Raised by 16 KiB each again
-# (from 352 and 432 KiB) when copyable examples were split so that previews and
-# state-changing commands sit in separate, labelled blocks and the reports and
-# `watch` documented the scope of their numbers; the essential context was
-# about 12 KiB over.
-MAX_ESSENTIAL_CONTEXT_BYTES = 368 * 1024
+# Keep the large reference chapters in the Optional section of llms.txt.
+MAX_ESSENTIAL_CONTEXT_BYTES = 160 * 1024
 MAX_FULL_CONTEXT_BYTES = 448 * 1024
 INCLUDE_RE = re.compile(r"\{\{#include\s+([^}\s]+)\s*\}\}")
-LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
+LINK_RE = re.compile(r"(?P<label>\[[^\]]+\])\((?P<url>[^)\s]+)\)")
+LOCAL_IMAGE_RE = re.compile(
+    r'(\]\(|\b(?:src|href)=")([\w-][\w./-]*\.(?:png|svg))(?=[")])'
+)
 
 
 class GenerationError(RuntimeError):
@@ -65,12 +62,14 @@ def string_list(value: object, context: str) -> list[str]:
 def validate_policy(policy: dict[str, object]) -> None:
     if policy.get("schema_version") != 1:
         raise GenerationError("agent-command-policy.toml schema_version must be 1")
-    if not isinstance(policy.get("policy_version"), str) or not re.fullmatch(
-        r"[0-9]+\.[0-9]+\.[0-9]+", policy["policy_version"]
+    version = policy.get("policy_version")
+    if not isinstance(version, str) or not re.fullmatch(
+        r"[0-9]+\.[0-9]+\.[0-9]+", version
     ):
         raise GenerationError("policy_version must be a semantic X.Y.Z version")
     for key in ("title", "description"):
-        if not isinstance(policy.get(key), str) or not policy[key].strip():
+        value = policy.get(key)
+        if not isinstance(value, str) or not value.strip():
             raise GenerationError(f"policy {key} must be a non-empty string")
 
     effects = policy.get("effect_tags")
@@ -239,15 +238,17 @@ def override_summary(overrides: list[dict[str, object]]) -> str:
         return "—"
     parts: list[str] = []
     for override in overrides:
-        flags = " + ".join(f"`{flag}`" for flag in override["flags"])
+        flags = " + ".join(
+            f"`{flag}`" for flag in string_list(override["flags"], "flags")
+        )
         tier = override.get("authorization_tier")
         changes: list[str] = []
         if tier:
             changes.append(f"tier `{tier}`")
-        if override.get("add_effects"):
-            changes.append("adds " + format_effects(override["add_effects"]))
-        if override.get("remove_effects"):
-            changes.append("removes " + format_effects(override["remove_effects"]))
+        for key, verb in (("add_effects", "adds"), ("remove_effects", "removes")):
+            effects = override.get(key)
+            if effects:
+                changes.append(f"{verb} {format_effects(string_list(effects, key))}")
         parts.append(f"{flags}: {', '.join(changes)}")
     return "<br>".join(parts)
 
@@ -346,7 +347,7 @@ def render_skill_safety(policy: dict[str, object]) -> bytes:
             [
                 f"## {tier['order']}. `{name}`",
                 "",
-                tier["description"],
+                str(tier["description"]),
                 "",
                 ", ".join(members) + ".",
                 "",
@@ -434,7 +435,12 @@ def validate_llms_index() -> list[tuple[str, str]]:
         if match:
             if not line.startswith("- ") or not section:
                 raise GenerationError("llms.txt links must appear in H2 file lists")
-            links.append((section, match.group(1)))
+            note = line[match.end() :].rstrip()
+            if note and not note.startswith(": "):
+                raise GenerationError(
+                    "llms.txt link notes must use [title](url): description"
+                )
+            links.append((section, match["url"]))
     urls = [url for _, url in links]
     duplicates = sorted({url for url in urls if urls.count(url) > 1})
     if duplicates:
@@ -471,7 +477,9 @@ def expand_includes(path: Path, stack: tuple[Path, ...] = ()) -> str:
 
     expanded = INCLUDE_RE.sub(replace, text)
     if "{{#include" in expanded:
-        raise GenerationError(f"unresolved mdBook include syntax in {resolved.relative_to(ROOT)}")
+        raise GenerationError(
+            f"unresolved mdBook include syntax in {resolved.relative_to(ROOT)}"
+        )
     return expanded.rstrip() + "\n"
 
 
@@ -479,15 +487,28 @@ def raw_markdown() -> dict[Path, bytes]:
     result: dict[Path, bytes] = {}
     for source in sorted(DOCS_SOURCE.rglob("*.md")):
         relative = source.relative_to(DOCS_SOURCE)
-        result[Path("raw") / relative] = expand_includes(source).encode()
+        # The policy is a sibling of the HTML pages. The Markdown copies live
+        # one directory deeper, while their links to each other stay relative.
+        markdown = expand_includes(source).replace(
+            "](agent-command-policy.json)", "](../agent-command-policy.json)"
+        )
+        # mdBook copies images beside the HTML, outside raw/. Keep a single
+        # copy and point both Markdown links and HTML galleries at it.
+        image_dir = Path("../" * len(relative.parts)) / relative.parent
+        markdown = LOCAL_IMAGE_RE.sub(rf"\g<1>{image_dir.as_posix()}/\g<2>", markdown)
+        result[Path("raw") / relative] = markdown.encode()
     return result
 
 
-def context_bytes(links: list[tuple[str, str]], raw: dict[Path, bytes], *, full: bool) -> bytes:
+def context_bytes(
+    links: list[tuple[str, str]], raw: dict[Path, bytes], *, full: bool
+) -> bytes:
     chunks = [
-        "# hpc-compose documentation context\n\n"
-        "Generated from the version-matched clean Markdown pages selected by llms.txt. "
-        "The command policy, not this context file, defines authorization.\n"
+        (
+            "# hpc-compose documentation context\n\n"
+            f"These guides describe the development branch ({crate_version()}). "
+            "Check the installed CLI version and matching command policy before acting.\n"
+        )
     ]
     seen: set[Path] = set()
     for section, url in links:
@@ -502,10 +523,19 @@ def context_bytes(links: list[tuple[str, str]], raw: dict[Path, bytes], *, full:
             continue
         content = raw.get(relative)
         if content is None:
-            raise GenerationError(f"llms.txt references missing generated Markdown: {url}")
+            raise GenerationError(
+                f"llms.txt references missing generated Markdown: {url}"
+            )
         seen.add(relative)
-        chunks.append(f"\n---\n\n<!-- source: /{relative.as_posix()} -->\n\n")
-        chunks.append(content.decode())
+        chunks.append(f"\n---\n\n<!-- source: {url} -->\n\n")
+        # Bundles are often downloaded on their own. Resolve even fragment
+        # links against the original chapter, where their headings are unique.
+        chunks.append(
+            LINK_RE.sub(
+                lambda link, base=url: f"{link['label']}({urljoin(base, link['url'])})",
+                content.decode(),
+            )
+        )
     output = "".join(chunks).encode()
     limit = MAX_FULL_CONTEXT_BYTES if full else MAX_ESSENTIAL_CONTEXT_BYTES
     label = "llms-ctx-full.txt" if full else "llms-ctx.txt"
@@ -516,6 +546,7 @@ def context_bytes(links: list[tuple[str, str]], raw: dict[Path, bytes], *, full:
 
 def checked_outputs(policy: dict[str, object]) -> dict[Path, bytes]:
     return {
+        LLM_ALIAS: LLMS_INDEX.read_bytes(),
         POLICY_JSON: json_bytes(canonical_policy(policy)),
         DOCS_POLICY_JSON: json_bytes(canonical_policy(policy)),
         HUMAN_SAFETY: render_human_safety(policy),
@@ -529,7 +560,7 @@ def site_outputs(policy: dict[str, object]) -> dict[Path, bytes]:
     raw = raw_markdown()
     outputs = dict(raw)
     version = crate_version()
-    outputs[Path("llms.txt")] = LLMS_INDEX.read_bytes()
+    outputs[Path("llms.txt")] = outputs[Path("llm.txt")] = LLMS_INDEX.read_bytes()
     outputs[Path("llms-ctx.txt")] = context_bytes(links, raw, full=False)
     outputs[Path("llms-ctx-full.txt")] = context_bytes(links, raw, full=True)
     policy_bytes = json_bytes(canonical_policy(policy))
@@ -607,7 +638,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--base-url",
-        help="Fetch and byte-check every generated site artifact from this locally served URL",
+        help="Fetch and byte-check every generated artifact from a local or published site URL",
     )
     return parser.parse_args()
 

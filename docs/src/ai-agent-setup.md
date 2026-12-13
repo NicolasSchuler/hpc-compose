@@ -1,10 +1,23 @@
-# Set Up With an AI Agent
+# Set up with an AI agent
 
-An AI agent can inspect a repository, author an hpc-compose spec, run static checks, and prepare a cluster handoff. It must use guidance that matches the installed binary and stop at the authorization tier for the next action.
+An assistant can help you choose an example, adapt the YAML and check a plan
+before you use cluster resources. Start with the [copyable prompt](#copy-paste-prompt)
+if your agent already has the hpc-compose skill.
 
-The root [`llms.txt`](https://nicolasschuler.github.io/hpc-compose/llms.txt) is the concise discovery map. It follows the [llms.txt proposal](https://github.com/AnswerDotAI/llms-txt): one H1, a summary blockquote, brief invariant notes, H2 link lists, and a skippable Optional section. It is not an authorization mechanism. The generated [command-safety page](agent-command-safety.md) and [JSON policy](agent-command-policy.json) are the command contract.
+## Find the right documentation
 
-The bundled skill follows the [Agent Skills specification](https://agentskills.io/specification): discovery metadata in `SKILL.md`, a short activated router, and focused references or scripts loaded only when needed.
+Give the agent [llms.txt](https://nicolasschuler.github.io/hpc-compose/llms.txt).
+It introduces hpc-compose and links to the guides, schemas and command policy.
+The same index is available as `llm.txt`. Each manual chapter also has a
+**View Markdown** link in the header menu.
+
+The index follows the [llms.txt proposal](https://github.com/AnswerDotAI/llms-txt).
+It grants no permissions. The [command safety guide](agent-command-safety.md)
+and [JSON policy](agent-command-policy.json) describe which operations need
+approval and which outputs may contain sensitive data.
+
+The optional [Agent Skills](https://agentskills.io/specification) bundle
+provides a workflow, examples and local checks for skill-aware clients.
 
 ## Match the binary and guidance
 

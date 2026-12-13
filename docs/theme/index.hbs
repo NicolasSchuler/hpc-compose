@@ -19,12 +19,6 @@
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="theme-color" content="#ffffff">
 
-        {{#if favicon_svg}}
-        <link rel="icon" href="{{ resource "favicon.svg" }}">
-        {{/if}}
-        {{#if favicon_png}}
-        <link rel="shortcut icon" href="{{ resource "favicon.png" }}">
-        {{/if}}
         <link rel="stylesheet" href="{{ resource "css/variables.css" }}">
         <link rel="stylesheet" href="{{ resource "css/general.css" }}">
         <link rel="stylesheet" href="{{ resource "css/chrome.css" }}">
@@ -107,7 +101,7 @@
             html.classList.add("js");
         </script>
 
-        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden" aria-label="Show table of contents">
 
         <!-- Hide / unhide sidebar before it is displayed -->
         <script>
@@ -131,7 +125,7 @@
             <!-- populated by js -->
             <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
             <noscript>
-                <iframe class="sidebar-iframe-outer" src="{{ path_to_root }}toc.html"></iframe>
+                <iframe class="sidebar-iframe-outer" title="Table of contents" src="{{ path_to_root }}toc.html"></iframe>
             </noscript>
             <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
                 <div class="sidebar-resize-indicator"></div>
@@ -153,8 +147,25 @@
                                 {{fa "solid" "bars"}}<span class="visually-hidden">Table of contents</span>
                             </label>
                         </noscript>
+                    </div>
+                    <a class="menu-title" href="{{ path_to_root }}index.html" aria-label="hpc-compose documentation home">
+                        <img src="{{ path_to_root }}brand/batch.svg" alt="" width="42" height="42">
+                        {{ book_title }} <span>Docs</span>
+                    </a>
+
+                    {{#if search_enabled}}
+                    <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (/)" aria-label="Search documentation" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                        {{fa "solid" "magnifying-glass"}}
+                        <span>Search documentation</span><kbd>/</kbd>
+                    </button>
+                    {{/if}}
+
+                    <a class="book-version" href="{{ path_to_root }}installation.html#match-the-manual-to-your-version" title="Match the manual to your CLI version">
+                        <span>main · </span>0.4.0 dev
+                    </a>
+                    <div class="right-buttons">
                         <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
-                            {{fa "solid" "paintbrush"}}
+                            <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a8 8 0 0 0 10 10Z"/></svg>
                         </button>
                         <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
                             <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
@@ -164,39 +175,20 @@
                             <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
                             <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
                         </ul>
-                        {{#if search_enabled}}
-                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
-                            {{fa "solid" "magnifying-glass"}}
-                        </button>
-                        {{/if}}
-                    </div>
-
-                    <h1 class="menu-title">{{ book_title }}</h1>
-
-                    <div class="right-buttons">
-                        <span class="menu-wide-links">
-                        {{#if print_enable}}
-                        <a href="{{ path_to_root }}print.html" title="Print this book" aria-label="Print this book">
-                            {{fa "solid" "print" "print-button"}}
-                        </a>
-                        {{/if}}
                         {{#if git_repository_url}}
-                        <a href="{{git_repository_url}}" title="Git repository" aria-label="Git repository">
+                        <a class="menu-repository" href="{{git_repository_url}}" title="GitHub" aria-label="GitHub repository">
                             {{fa git_repository_icon_class git_repository_icon}}
                         </a>
                         {{/if}}
-                        {{#if git_repository_edit_url}}
-                        <a href="{{git_repository_edit_url}}" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
-                            {{fa "solid" "pencil" "git-edit-button"}}
-                        </a>
-                        {{/if}}
-                        </span>
-                        <!-- Phone widths: the same links behind one disclosure so the book title keeps its room. -->
                         <details id="mdbook-more-menu" class="menu-more">
-                            <summary class="icon-button" title="More: print, repository, edit" aria-label="More: print, repository, edit">
+                            <summary class="icon-button" title="More options" aria-label="More options">
                                 {{fa "solid" "ellipsis-vertical"}}
                             </summary>
                             <ul class="menu-more-list">
+                                {{#if chapter_title}}
+                                <li><a href="{{ path_to_root }}raw/{{#if is_index}}README.md{{else}}{{ path }}{{/if}}">View Markdown</a></li>
+                                {{/if}}
+                                <li><a href="{{ path_to_root }}llms.txt">AI documentation index</a></li>
                                 {{#if print_enable}}
                                 <li><a href="{{ path_to_root }}print.html">Print this book</a></li>
                                 {{/if}}
@@ -215,10 +207,10 @@
                 <div id="mdbook-search-wrapper" class="hidden">
                     <form id="mdbook-searchbar-outer" class="searchbar-outer">
                         <label id="mdbook-searchbar-label" class="visually-hidden" for="mdbook-searchbar">
-                            Search this book
+                            Search documentation
                         </label>
                         <div class="search-wrapper">
-                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-label="Search this book" aria-controls="mdbook-searchresults-outer" aria-describedby="mdbook-searchresults-header">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search documentation" aria-label="Search documentation" aria-controls="mdbook-searchresults-outer" aria-describedby="mdbook-searchresults-header">
                             <div class="spinner-wrapper">
                                 {{fa "solid" "spinner" "fa-spin"}}
                             </div>
@@ -245,59 +237,26 @@
                 </script>
 
                 <div id="mdbook-content" class="content">
-                    <main>
+                    <main{{#if is_index}} class="overview"{{else}}{{#if (eq path "quickstart.md")}} class="first-job"{{/if}}{{/if}}>
                         {{{ content }}}
                     </main>
 
-                    <nav class="nav-wrapper" aria-label="Page navigation">
-                        <!-- Mobile navigation buttons -->
-                        {{#if previous}}
-                            <a rel="prev" href="{{ path_to_root }}{{previous.link}}" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
-                                {{#if (eq ../text_direction "rtl")}}
-                                {{fa "solid" "angle-right"}}
-                                {{else}}
-                                {{fa "solid" "angle-left"}}
-                                {{/if}}
-                            </a>
-                        {{/if}}
-
-                        {{#if next}}
-                            <a rel="next prefetch" href="{{ path_to_root }}{{next.link}}" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
-                                {{#if (eq ../text_direction "rtl")}}
-                                {{fa "solid" "angle-left"}}
-                                {{else}}
-                                {{fa "solid" "angle-right"}}
-                                {{/if}}
-                            </a>
-                        {{/if}}
-
-                        <div style="clear: both"></div>
-                    </nav>
                 </div>
+                {{#if chapter_title}}
+                <nav class="chapter-nav" aria-label="Page navigation">
+                    {{#if previous}}
+                    <a rel="prev" href="{{ path_to_root }}{{previous.link}}" class="nav-chapters previous" aria-keyshortcuts="Left">
+                        <span>Previous</span>{{previous.title}}
+                    </a>
+                    {{/if}}
+                    {{#if next}}
+                    <a rel="next" href="{{ path_to_root }}{{next.link}}" class="nav-chapters next" aria-keyshortcuts="Right">
+                        <span>Next</span>{{next.title}}
+                    </a>
+                    {{/if}}
+                </nav>
+                {{/if}}
             </div>
-
-            <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                {{#if previous}}
-                    <a rel="prev" href="{{ path_to_root }}{{previous.link}}" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
-                        {{#if (eq ../text_direction "rtl")}}
-                        {{fa "solid" "angle-right"}}
-                        {{else}}
-                        {{fa "solid" "angle-left"}}
-                        {{/if}}
-                    </a>
-                {{/if}}
-
-                {{#if next}}
-                    <a rel="next prefetch" href="{{ path_to_root }}{{next.link}}" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
-                        {{#if (eq text_direction "rtl")}}
-                        {{fa "solid" "angle-left"}}
-                        {{else}}
-                        {{fa "solid" "angle-right"}}
-                        {{/if}}
-                    </a>
-                {{/if}}
-            </nav>
-
         </div>
 
         <template id=fa-eye>{{fa "solid" "eye"}}</template>

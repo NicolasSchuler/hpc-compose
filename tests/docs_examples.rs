@@ -250,36 +250,82 @@ fn docs_link_checks_exclude_generated_edit_urls() {
 }
 
 #[test]
-fn onboarding_docs_keep_one_minimal_cluster_smoke_contract() {
+fn onboarding_previews_services_offline_and_submits_only_the_minimal_job() {
     let landing =
         fs::read_to_string(repo_root().join("docs/src/README.md")).expect("read docs landing");
     let quickstart =
         fs::read_to_string(repo_root().join("docs/src/quickstart.md")).expect("read quickstart");
+    let preview = fs::read_to_string(repo_root().join("docs/src/offline-preview.md"))
+        .expect("read offline preview");
     let faq = fs::read_to_string(repo_root().join("docs/src/faq.md")).expect("read FAQ");
     let root_readme = fs::read_to_string(repo_root().join("README.md")).expect("read root README");
     let task_guide =
         fs::read_to_string(repo_root().join("docs/src/task-guide.md")).expect("read task guide");
 
+    for (guide, file) in [
+        (&quickstart, "minimal-batch.yaml"),
+        (&preview, "app-redis-worker.yaml"),
+    ] {
+        let example =
+            fs::read_to_string(repo_root().join("examples").join(file)).expect("read example");
+        assert!(
+            guide.contains(&format!("```yaml\n{example}```")),
+            "readers on GitHub should be able to copy the complete {file}"
+        );
+    }
+    // An inherited HPC_COMPOSE_FILE could otherwise submit a different job.
+    let commands = quickstart
+        .lines()
+        .filter(|line| line.starts_with("hpc-compose "))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        commands,
+        [
+            "hpc-compose --version",
+            "hpc-compose --offline validate -f compose.yaml --strict-env",
+            "hpc-compose --offline lint -f compose.yaml --allow-warnings",
+            "hpc-compose --offline plan -f compose.yaml",
+            "hpc-compose --offline plan -f compose.yaml --format json",
+            "hpc-compose preflight -f compose.yaml --strict",
+            "hpc-compose up -f compose.yaml --detach --format json",
+            "hpc-compose status -f compose.yaml",
+            "hpc-compose ps -f compose.yaml",
+            "hpc-compose logs -f compose.yaml --service app --lines 100",
+        ],
+        "first-job commands should select the saved file and submit exactly once"
+    );
+    assert!(
+        quickstart.contains("```bash\nhpc-compose up -f compose.yaml --detach --format json\n```")
+    );
     for expected in [
-        "canonical `minimal-batch` cluster smoke",
-        "return to [Examples](examples.md)",
-        "selects the default, `pyxis`",
+        "`pyxis`",
+        "compute quota",
+        "COMPLETED",
+        "[app] Hello from Slurm!",
+        "(examples.md)",
     ] {
         assert!(
             quickstart.contains(expected),
-            "Quickstart should preserve the minimal-smoke contract detail '{expected}'"
+            "missing first-job guidance: {expected}"
         );
     }
+    for page in [&root_readme, &landing, &preview] {
+        assert!(page.contains("app-redis-worker.yaml"));
+        assert!(page.contains("hpc-compose --offline plan -f compose.yaml"));
+        assert!(!page.contains("hpc-compose up "));
+    }
     assert!(
-        landing.contains("examples.html#app-redis-workeryaml"),
+        landing.contains("examples.md#app-redis-workeryaml"),
         "the multi-service landing path should route through the annotated example guide"
     );
     assert!(
-        !landing.contains("example-source.html#app-redis-worker"),
+        !landing.contains("example-source.md#app-redis-worker"),
         "the landing page should not bypass example selection for the raw source appendix"
     );
     assert!(
-        !faq.contains("plan --show-script") && !root_readme.contains("plan --show-script"),
+        [&faq, &root_readme, &landing, &preview, &quickstart]
+            .iter()
+            .all(|page| !page.contains("plan --show-script")),
         "onboarding should route to the canonical redacted/offline authoring flow instead of a sensitive script preview"
     );
     assert!(
@@ -302,6 +348,12 @@ fn published_docs_are_tied_to_the_verified_commit_and_describe_version_skew() {
     assert!(
         !workflow.contains("workflow_dispatch"),
         "Pages deployment must not bypass the full CI docs gate through manual dispatch"
+    );
+    assert!(
+        workflow.contains("--check --base-url \"$PAGES_URL\"")
+            && workflow.contains("needs.deploy.outputs.page_url")
+            && workflow.contains("needs.build.outputs.index_sha256"),
+        "Pages should compare the published homepage and agent artifacts to the build"
     );
     for expected in [
         "CI-verified snapshot of the `main`",

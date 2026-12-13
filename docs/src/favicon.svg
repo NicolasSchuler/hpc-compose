@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="512" height="512" viewBox="0 0 32 32" role="img" aria-labelledby="name">
+  <title id="name">Batch the lynx</title>
+  <path fill="#102844" stroke="#f1faf9" stroke-width="1.25" stroke-linejoin="round"
+        d="M2 1 L6 3 L6 1 L14 8 H18 L26 1 L26 3 L30 1
+           L28 8 L28 14 L31 19 L28 19 L31 24 L26 23 L27 29
+           L21 27 L16 31 L11 27 L5 29 L6 23 L1 24 L4 19 L1 19 L4 14 L4 8Z"/>
+  <g id="side">
+    <path fill="#1de0c1" d="M6 6 L12 10 L6 13Z M1 24 L6 19 L13 25 L5 29 L7 23Z"/>
+    <circle cx="11" cy="16" r="3.4" fill="#fff"/>
+    <circle cx="11.8" cy="15.45" r="1.75" fill="#102844"/>
+  </g>
+  <use xlink:href="#side" transform="translate(32 0) scale(-1 1)"/>
+  <path fill="#ffb332" d="M12.5 21 L16 19 L19.5 21 L16 24Z"/>
+  <path fill="#fff" d="M11 24 L16 26 L21 24 L16 29Z"/>
+</svg>

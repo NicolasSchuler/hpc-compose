@@ -28,13 +28,13 @@ public enum PetPose: String, CaseIterable, Sendable {
     /// Left ear tip, right ear tip, vertical body offset, eye glance offset.
     var geometry: (left: CGPoint, right: CGPoint, dy: CGFloat, eyeDx: CGFloat) {
         switch self {
-        case .rest: return (CGPoint(x: 2.5, y: 1), CGPoint(x: 15.5, y: 1), 0, 0)
-        case .workingA: return (CGPoint(x: 3.5, y: 2), CGPoint(x: 15.5, y: 1), 0, -0.6)
-        case .workingB: return (CGPoint(x: 2.5, y: 1), CGPoint(x: 14.5, y: 2), 0, 0.6)
-        case .hoverPerk: return (CGPoint(x: 3, y: 0), CGPoint(x: 15, y: 0), 0, 0)
-        case .alertBounce: return (CGPoint(x: 0.5, y: 5), CGPoint(x: 17.5, y: 5), 0.5, 0)
-        case .celebrateHop: return (CGPoint(x: 2.5, y: 1), CGPoint(x: 15.5, y: 1), -1, 0)
-        case .sleepingZ: return (CGPoint(x: 3, y: 2.5), CGPoint(x: 15, y: 2.5), 0, 0)
+        case .rest: return (CGPoint(x: 1.2, y: 1), CGPoint(x: 16.8, y: 1), 0, 0)
+        case .workingA: return (CGPoint(x: 2.8, y: 2.5), CGPoint(x: 16.8, y: 1), 0, -0.5)
+        case .workingB: return (CGPoint(x: 1.2, y: 1), CGPoint(x: 15.2, y: 2.5), 0, 0.5)
+        case .hoverPerk: return (CGPoint(x: 2.5, y: 0.6), CGPoint(x: 15.5, y: 0.6), 0, 0)
+        case .alertBounce: return (CGPoint(x: 0.7, y: 5), CGPoint(x: 17.3, y: 5), 0.5, 0)
+        case .celebrateHop: return (CGPoint(x: 1.2, y: 1.6), CGPoint(x: 16.8, y: 1.6), -1, 0)
+        case .sleepingZ: return (CGPoint(x: 2, y: 2.5), CGPoint(x: 16, y: 2.5), 0, 0)
         }
     }
 }
@@ -43,9 +43,9 @@ public enum PetPose: String, CaseIterable, Sendable {
 /// the default GPU chip (frame, pins, `▂▅▇` waveform bars, hollow squares when
 /// the data is delayed, a slash when offline, a key when sign-in is required,
 /// and a 9pt bottom-right attention badge on a knocked-out ring) or the
-/// opt-in cluster creature pet (an outline when delayed, a broken outline
-/// when offline). Geometry mirrors `src/icons.rs` point for point, except
-/// the offline pet's broken outline, which the Linux pet does not draw yet.
+/// opt-in Batch the lynx. The eyes show attention, the outline shows
+/// freshness, and only a live completion carries a ticket. Geometry mirrors
+/// the companion's SVG in `src/icons.rs`.
 public enum MenuBarIconRenderer {
     public static let size = NSSize(width: 18, height: 18)
 
@@ -64,7 +64,7 @@ public enum MenuBarIconRenderer {
         }
         image.isTemplate = true
         image.accessibilityDescription = pet
-            ? "hpc-compose pet: \(attention.rawValue), \(freshness.rawValue), \(pose.rawValue)"
+            ? "hpc-compose Batch the lynx, \(attention.rawValue), \(freshness.rawValue), \(pose.rawValue)"
             : "hpc-compose: \(attention.rawValue), \(freshness.rawValue)"
         return image
     }
@@ -270,7 +270,36 @@ public enum MenuBarIconRenderer {
         }
     }
 
-    // MARK: Cluster creature pet
+    // MARK: Batch the lynx
+
+    /// Two punched lines stay legible in the six points available at 1x.
+    private static func drawTicket(_ ctx: CGContext) {
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.translateBy(x: 14.35, y: 14.1)
+        ctx.rotate(by: .pi / 9)
+        ctx.setBlendMode(.clear)
+        ctx.addPath(CGPath(
+            roundedRect: CGRect(x: -3.8, y: -3.1, width: 7.6, height: 6.2),
+            cornerWidth: 1, cornerHeight: 1, transform: nil
+        ))
+        ctx.fillPath()
+        ctx.setBlendMode(.normal)
+        let ticket = CGMutablePath()
+        ticket.move(to: CGPoint(x: -3, y: -2.25))
+        ticket.addLine(to: CGPoint(x: 3, y: -2.25))
+        ticket.addLine(to: CGPoint(x: 3, y: -0.8))
+        ticket.addQuadCurve(to: CGPoint(x: 3, y: 0.8), control: CGPoint(x: 1.5, y: 0))
+        ticket.addLine(to: CGPoint(x: 3, y: 2.25))
+        ticket.addLine(to: CGPoint(x: -3, y: 2.25))
+        ticket.addLine(to: CGPoint(x: -3, y: 0.8))
+        ticket.addQuadCurve(to: CGPoint(x: -3, y: -0.8), control: CGPoint(x: -1.5, y: 0))
+        ticket.closeSubpath()
+        ticket.addRect(CGRect(x: -1.5, y: -1.4, width: 3, height: 1))
+        ticket.addRect(CGRect(x: -1.5, y: 0.4, width: 2.1, height: 1))
+        ctx.addPath(ticket)
+        ctx.fillPath(using: .evenOdd)
+    }
 
     private enum Eye {
         case closed, caret, sleepy, dot, wide, bright
@@ -284,38 +313,41 @@ public enum MenuBarIconRenderer {
         pose: PetPose
     ) {
         let g = pose.geometry
-        let dy = g.dy
-        let body = CGMutablePath()
-        body.move(to: CGPoint(x: g.left.x, y: g.left.y + dy))
-        body.addLine(to: CGPoint(x: 7, y: 4 + dy))
-        body.addLine(to: CGPoint(x: 11, y: 4 + dy))
-        body.addLine(to: CGPoint(x: g.right.x, y: g.right.y + dy))
-        body.addLine(to: CGPoint(x: 17, y: 8.5 + dy))
-        body.addLine(to: CGPoint(x: 17, y: 12.5 + dy))
-        body.addArc(
-            tangent1End: CGPoint(x: 17, y: 17 + dy),
-            tangent2End: CGPoint(x: 12.5, y: 17 + dy),
-            radius: 4.5
-        )
-        body.addLine(to: CGPoint(x: 5.5, y: 17 + dy))
-        body.addArc(
-            tangent1End: CGPoint(x: 1, y: 17 + dy),
-            tangent2End: CGPoint(x: 1, y: 12.5 + dy),
-            radius: 4.5
-        )
-        body.addLine(to: CGPoint(x: 1, y: 8.5 + dy))
-        body.closeSubpath()
-
         let hollow = freshness.isHollow
         let auth = freshness == .authRequired
+        let body = CGMutablePath()
+        body.addLines(between: [
+            CGPoint(x: 0.7, y: 10.6), CGPoint(x: 2, y: 6), g.left,
+            CGPoint(x: 7, y: 4), CGPoint(x: 11, y: 4), g.right,
+            CGPoint(x: 16, y: 6), CGPoint(x: 17.3, y: 10.6),
+        ])
+        // The key replaces the chin. The offline slash replaces one cheek.
+        if !auth {
+            if freshness == .offline {
+                body.move(to: CGPoint(x: 11.3, y: 15.3))
+            } else {
+                body.addLine(to: CGPoint(x: 15.6, y: 10.6))
+                body.addLine(to: CGPoint(x: 17.3, y: 14))
+                body.addLine(to: CGPoint(x: 13.9, y: 13.2))
+                body.addLine(to: CGPoint(x: 14.5, y: 16))
+                body.addLine(to: CGPoint(x: 11.3, y: 15.3))
+            }
+            body.addLine(to: CGPoint(x: 9, y: 16.8))
+            body.addLine(to: CGPoint(x: 6.7, y: 15.3))
+            body.addLine(to: CGPoint(x: 3.5, y: 16))
+            body.addLine(to: CGPoint(x: 4.1, y: 13.2))
+            body.addLine(to: CGPoint(x: 0.7, y: 14))
+            body.addLine(to: CGPoint(x: 2.4, y: 10.6))
+            body.addLine(to: CGPoint(x: 0.7, y: 10.6))
+        }
         let eyes: (Eye, Eye) = {
             if blink == .closedNew { return (.closed, .closed) }
             switch pose {
-            case .hoverPerk: return (.bright, .bright)
+            case .hoverPerk where attention == .healthy: return (.bright, .bright)
             case .alertBounce: return (.wide, .wide)
-            case .celebrateHop: return (.caret, .caret)
+            case .celebrateHop where attention != .actionRequired: return (.caret, .caret)
             case .sleepingZ: return (.sleepy, .sleepy)
-            case .rest, .workingA, .workingB:
+            case .rest, .workingA, .workingB, .hoverPerk, .celebrateHop:
                 switch attention {
                 case .none: return (.closed, .closed)
                 case .progressing: return (.dot, .closed)
@@ -326,9 +358,8 @@ public enum MenuBarIconRenderer {
                 }
             }
         }()
-        let bellyX = attention == .actionRequired && !auth && pose != .celebrateHop && pose != .sleepingZ
         let squashed = blink == .squashOld || blink == .squashNew
-        let ey = 8 + dy
+        let ey: CGFloat = 8
 
         // In the solid silhouette eyes are cut out (`.clear`); in the hollow
         // outline they are drawn in ink. `bright` re-adds a sparkle in ink.
@@ -357,7 +388,9 @@ public enum MenuBarIconRenderer {
                 ctx.fillEllipse(in: CGRect(x: cx - 2.25, y: ey - 1.12, width: 4.5, height: 2.24))
             case .dot:
                 ctx.fillEllipse(in: CGRect(x: cx - 1.5, y: ey - 1.5, width: 3, height: 3))
-            case .wide where hollow, .bright where hollow:
+            case .bright where hollow:
+                ctx.fillEllipse(in: CGRect(x: cx - 1.85, y: ey - 1.85, width: 3.7, height: 3.7))
+            case .wide where hollow:
                 ctx.setLineWidth(1.1)
                 ctx.strokeEllipse(in: CGRect(x: cx - 1.8, y: ey - 1.8, width: 3.6, height: 3.6))
             case .wide:
@@ -368,70 +401,65 @@ public enum MenuBarIconRenderer {
                 ctx.fillEllipse(in: CGRect(x: cx + 0.75 - 0.65, y: ey - 0.75 - 0.65, width: 1.3, height: 1.3))
             }
         }
-        func drawBelly(width: CGFloat) {
-            ctx.saveGState()
-            defer { ctx.restoreGState() }
-            ctx.setLineWidth(width)
-            ctx.setLineCap(.round)
-            ctx.move(to: CGPoint(x: 7.5, y: 11.8 + dy))
-            ctx.addLine(to: CGPoint(x: 10.5, y: 14.8 + dy))
-            ctx.move(to: CGPoint(x: 10.5, y: 11.8 + dy))
-            ctx.addLine(to: CGPoint(x: 7.5, y: 14.8 + dy))
-            ctx.strokePath()
-        }
 
-        let (lcx, rcx) = (5.5 + g.eyeDx, 12.5 + g.eyeDx)
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: g.dy)
+        ctx.setLineJoin(.round)
+        ctx.setLineCap(.round)
+        ctx.addPath(body)
         if hollow {
-            ctx.saveGState()
             ctx.setLineWidth(1.2)
-            ctx.setLineCap(.round)
-            if auth {
-                // Open outline: the key replaces the lower body.
-                let outline = CGMutablePath()
-                outline.addLines(between: [
-                    CGPoint(x: 1, y: 11.5 + dy),
-                    CGPoint(x: 1, y: 8.5 + dy),
-                    CGPoint(x: g.left.x, y: g.left.y + dy),
-                    CGPoint(x: 7, y: 4 + dy),
-                    CGPoint(x: 11, y: 4 + dy),
-                    CGPoint(x: g.right.x, y: g.right.y + dy),
-                    CGPoint(x: 17, y: 8.5 + dy),
-                    CGPoint(x: 17, y: 11.5 + dy),
-                ])
-                ctx.addPath(outline)
-            } else {
-                ctx.addPath(body)
-                if freshness == .offline {
-                    // Offline (no signal) is a broken outline, delayed data a
-                    // whole one; the eyes and the belly keep the attention.
-                    ctx.setLineCap(.butt)
-                    ctx.setLineDash(phase: 0, lengths: [2.2, 1.6])
-                }
-            }
             ctx.strokePath()
-            ctx.restoreGState()
-            drawEye(cx: lcx, eyes.0)
-            drawEye(cx: rcx, eyes.1)
-            if bellyX { drawBelly(width: 1.35) }
-            if auth {
-                let bow = CGMutablePath()
-                bow.addEllipse(in: CGRect(x: 1, y: 12, width: 5, height: 5))
-                bow.addEllipse(in: CGRect(x: 2.5, y: 13.5, width: 2, height: 2))
-                ctx.addPath(bow)
-                ctx.fillPath(using: .evenOdd)
-                ctx.fill(CGRect(x: 5.5, y: 13.5, width: 10.5, height: 2))
-                ctx.fill(CGRect(x: 10.5, y: 15.5, width: 1.5, height: 1.5))
-                ctx.fill(CGRect(x: 14.5, y: 15.5, width: 1.5, height: 1.5))
-            }
         } else {
-            ctx.addPath(body)
             ctx.fillPath()
             ctx.setBlendMode(.clear)
-            drawEye(cx: lcx, eyes.0)
-            drawEye(cx: rcx, eyes.1)
-            if bellyX { drawBelly(width: 1.4) }
-            ctx.setBlendMode(.normal)
+            if g.left.y < 2.5 {
+                ctx.addLines(between: [CGPoint(x: 3.3, y: 3.3), CGPoint(x: 5.7, y: 4.9), CGPoint(x: 3.4, y: 5.6)])
+                ctx.fillPath()
+            }
+            if g.right.y < 2.5 {
+                ctx.addLines(between: [CGPoint(x: 14.7, y: 3.3), CGPoint(x: 12.3, y: 4.9), CGPoint(x: 14.6, y: 5.6)])
+                ctx.fillPath()
+            }
         }
+        drawEye(cx: 5.5 + g.eyeDx, eyes.0)
+        drawEye(cx: 12.5 + g.eyeDx, eyes.1)
+        if attention == .actionRequired && !auth {
+            ctx.setLineWidth(1.4)
+            ctx.move(to: CGPoint(x: 7.65, y: 11))
+            ctx.addLine(to: CGPoint(x: 10.35, y: 13.7))
+            ctx.move(to: CGPoint(x: 10.35, y: 11))
+            ctx.addLine(to: CGPoint(x: 7.65, y: 13.7))
+            ctx.strokePath()
+        } else {
+            ctx.addLines(between: [
+                CGPoint(x: 7.3, y: 11.4), CGPoint(x: 9, y: 10.25),
+                CGPoint(x: 10.7, y: 11.4), CGPoint(x: 9, y: 12.7),
+            ])
+            ctx.fillPath()
+        }
+        ctx.setBlendMode(.normal)
+        switch freshness {
+        case .offline:
+            ctx.setLineWidth(1.4)
+            ctx.move(to: CGPoint(x: 12, y: 16.8))
+            ctx.addLine(to: CGPoint(x: 17, y: 11.8))
+            ctx.strokePath()
+        case .authRequired:
+            let bow = CGMutablePath()
+            bow.addEllipse(in: CGRect(x: 1, y: 12, width: 5, height: 5))
+            bow.addEllipse(in: CGRect(x: 2.5, y: 13.5, width: 2, height: 2))
+            ctx.addPath(bow)
+            ctx.fillPath(using: .evenOdd)
+            ctx.fill(CGRect(x: 5.5, y: 13.5, width: 10.5, height: 2))
+            ctx.fill(CGRect(x: 10.5, y: 15.5, width: 1.5, height: 1.5))
+            ctx.fill(CGRect(x: 14.5, y: 15.5, width: 1.5, height: 1.5))
+        case .live where attention == .completed:
+            drawTicket(ctx)
+        case .live, .stale:
+            break
+        }
+        ctx.restoreGState()
 
         switch pose {
         case .sleepingZ:

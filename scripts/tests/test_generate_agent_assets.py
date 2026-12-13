@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
-
+from urllib.parse import urljoin, urlparse
 
 SCRIPT = Path(__file__).parents[1] / "generate_agent_assets.py"
 SPEC = importlib.util.spec_from_file_location("generate_agent_assets", SCRIPT)
@@ -26,9 +27,13 @@ class AgentAssetGeneratorTests(unittest.TestCase):
             child.write_text("child\n{{#include nested.md}}\n", encoding="utf-8")
             source = root / "source.md"
             source.write_text("start\n{{#include child.md}}\nend\n", encoding="utf-8")
-            self.assertEqual(assets.expand_includes(source), "start\nchild\nnested\nend\n")
+            self.assertEqual(
+                assets.expand_includes(source), "start\nchild\nnested\nend\n"
+            )
             source.write_text("{{#include missing.md}}\n", encoding="utf-8")
-            with self.assertRaisesRegex(assets.GenerationError, "unresolved mdBook include"):
+            with self.assertRaisesRegex(
+                assets.GenerationError, "unresolved mdBook include"
+            ):
                 assets.expand_includes(source)
 
     def test_llms_index_rejects_duplicate_urls_and_oversize(self) -> None:
@@ -44,11 +49,97 @@ class AgentAssetGeneratorTests(unittest.TestCase):
             with mock.patch.object(assets, "LLMS_INDEX", index):
                 with self.assertRaisesRegex(assets.GenerationError, "duplicate URLs"):
                     assets.validate_llms_index()
-                index.write_text("# Demo\n\n> Summary\n" + "x" * (assets.MAX_LLMS_BYTES + 1))
+                index.write_text(
+                    "# Demo\n\n> Summary\n" + "x" * (assets.MAX_LLMS_BYTES + 1)
+                )
                 with self.assertRaisesRegex(assets.GenerationError, "limit"):
                     assets.validate_llms_index()
 
-    def test_site_surface_contains_all_raw_pages_schemas_and_policy_aliases(self) -> None:
+    def test_link_descriptions_are_visible_to_llms_txt_readers(self) -> None:
+        for line in assets.LLMS_INDEX.read_text(encoding="utf-8").splitlines():
+            if line.startswith("- "):
+                self.assertRegex(line, r"^- \[[^\]]+\]\([^)]+\): \S")
+        with tempfile.TemporaryDirectory() as directory:
+            index = Path(directory) / "llms.txt"
+            index.write_text(
+                "# Demo\n\n> Summary\n\n## Optional\n\n- [A](https://example.test/a) lost note\n",
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(assets, "LLMS_INDEX", index),
+                self.assertRaisesRegex(assets.GenerationError, "link notes"),
+            ):
+                assets.validate_llms_index()
+
+    def test_agent_index_alias_is_identical_in_checkout_and_site(self) -> None:
+        policy = assets.load_toml(assets.POLICY_SOURCE)
+        canonical = assets.LLMS_INDEX.read_bytes()
+        self.assertEqual(assets.LLM_ALIAS.read_bytes(), canonical)
+        self.assertEqual(assets.checked_outputs(policy)[assets.LLM_ALIAS], canonical)
+        outputs = assets.site_outputs(policy)
+        for name in ("llms.txt", "llm.txt"):
+            self.assertEqual(outputs[Path(name)], canonical)
+
+    def test_contexts_keep_optional_guides_available_and_resolve_links(self) -> None:
+        outputs = assets.site_outputs(assets.load_toml(assets.POLICY_SOURCE))
+        essential = outputs[Path("llms-ctx.txt")].decode()
+        full = outputs[Path("llms-ctx-full.txt")].decode()
+        for section, url in assets.validate_llms_index():
+            if "/raw/" in url:
+                marker = f"<!-- source: {url} -->"
+                self.assertEqual(full.count(marker), 1, url)
+                self.assertEqual(marker in essential, section != "Optional", url)
+        self.assertIn("/raw/offline-preview.md -->", essential)
+        self.assertNotIn("/raw/cli-reference.md -->", essential)
+        self.assertIn("/hpc-compose/agent-command-policy.json)", essential)
+        for link in assets.LINK_RE.finditer(full):
+            self.assertTrue(urlparse(link["url"]).scheme, link["url"])
+
+    def test_raw_chapters_only_link_to_available_local_files(self) -> None:
+        outputs = assets.site_outputs(assets.load_toml(assets.POLICY_SOURCE))
+        # The book build supplies the static artwork at the site root.
+        available = outputs.keys() | {
+            image.relative_to(assets.DOCS_SOURCE)
+            for image in assets.DOCS_SOURCE.rglob("*")
+            if image.suffix in {".svg", ".png"} and image.is_file()
+        }
+        for path, content in outputs.items():
+            if path.suffix != ".md":
+                continue
+            text = content.decode()
+            urls = [link["url"] for link in assets.LINK_RE.finditer(text)]
+            urls.extend(re.findall(r'\b(?:src|href)="([^"]+)"', text))
+            for url in urls:
+                target = urlparse(urljoin(str(path), url))
+                if not target.scheme and not target.netloc:
+                    self.assertIn(Path(target.path), available, f"{path}: {url}")
+
+    def test_raw_gallery_resolves_images_without_rewriting_external_links(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "nested").mkdir()
+            (root / "nested/guide.md").write_text(
+                '![Batch](icon.svg) <a href="icon.png"><img src="icon.svg"></a>\n'
+                "[Site](https://example.org/icon.png) [Guide](other.md)\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(assets, "DOCS_SOURCE", root):
+                page = assets.raw_markdown()[Path("raw/nested/guide.md")].decode()
+            self.assertIn("![Batch](../../nested/icon.svg)", page)
+            self.assertIn('href="../../nested/icon.png"', page)
+            self.assertIn('src="../../nested/icon.svg"', page)
+            self.assertIn(
+                "[Site](https://example.org/icon.png) [Guide](other.md)", page
+            )
+
+    def test_missing_index_target_fails_before_publication(self) -> None:
+        url = "https://nicolasschuler.github.io/hpc-compose/raw/absent.md"
+        with self.assertRaisesRegex(assets.GenerationError, "absent.md"):
+            assets.context_bytes([("Optional", url)], {}, full=True)
+
+    def test_site_surface_contains_all_raw_pages_schemas_and_policy_aliases(
+        self,
+    ) -> None:
         policy = assets.load_toml(assets.POLICY_SOURCE)
         assets.validate_policy(policy)
         outputs = assets.site_outputs(policy)
@@ -72,7 +163,13 @@ class AgentAssetGeneratorTests(unittest.TestCase):
             for path in (assets.ROOT / "schema/outputs").glob("*.schema.json")
         }
         self.assertTrue(expected_output_schemas <= set(outputs))
-        self.assertTrue(all(b"{{#include" not in content for path, content in outputs.items() if path.parts[0] == "raw"))
+        self.assertTrue(
+            all(
+                b"{{#include" not in content
+                for path, content in outputs.items()
+                if path.parts[0] == "raw"
+            )
+        )
 
     def test_compact_skill_reference_contains_every_policy_override(self) -> None:
         policy = assets.load_toml(assets.POLICY_SOURCE)

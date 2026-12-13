@@ -46,6 +46,28 @@ cargo run --locked --features manpage-bin --bin gen-manpages -- --check
 
 Local `just` recipes keep Cargo's default incremental compilation so iterative `cargo check`, `cargo test`, and `just check` runs share one warm artifact set instead of duplicating `target/debug` fingerprints. Ephemeral CI jobs set `CARGO_INCREMENTAL=0` because one-shot runners do not reuse incremental state.
 
+## Preview the manual
+
+Run these commands from the repository root with the documentation tools
+installed. The last command starts a loopback-only server. Open
+`http://127.0.0.1:8000/` and stop the server with Ctrl+C.
+
+```bash
+mdbook build docs
+python3 scripts/generate_agent_assets.py --site-dir target/mdbook
+python3 -m http.server 8000 --bind 127.0.0.1 --directory target/mdbook
+```
+
+Rebuild after editing. A plain mdBook build covers the HTML. The generator
+also publishes the Markdown alternatives, schemas, command policy, both
+`llms.txt` and `llm.txt`, and the two context files. Edit the index in
+`llms.txt` and run `python3 scripts/generate_agent_assets.py` to refresh
+the tracked `llm.txt` copy. Place long or specialized guides under
+`## Optional` to include them only in the full context.
+
+Use `just docs-check` before submitting changes. After successful CI on
+`main`, Pages builds that commit and checks the public files against it.
+
 ## Build artifact budget
 
 The development profile keeps line tables for useful panic source locations without forcing a cross-platform split-debug format and optimizes third-party crates without debuginfo. To inspect the main artifact categories before changing the policy:
@@ -111,6 +133,9 @@ done
 
 ## Releases
 
+- When bumping the crate version, update the citation in `README.md` and
+  the development version in `docs/theme/index.hbs`. The release metadata
+  tests check both against `Cargo.toml`.
 - Before tagging, run what a macOS checkout cannot cover on its own: `just test-linux` (the Rust suite on Linux, including the Linux-only `--local` tests) and the real-Slurm suites `just dev-cluster-e2e`, `just dev-cluster-remote-e2e`, and `just dev-cluster-otp-e2e`. The release workflow reruns the three dev-cluster suites on the tagged commit and builds nothing if one fails.
 - Create an annotated `vX.Y.Z` tag. The tag body becomes the curated summary block in the published release notes.
 - Tagging `vX.Y.Z` publishes GitHub release tarballs plus Linux `.deb` and `.rpm` assets.

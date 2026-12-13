@@ -77,7 +77,7 @@ enum MenuBarIconStyle: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .chip: return "GPU waveform"
-        case .pet: return "Cluster pet"
+        case .pet: return "Batch the lynx"
         }
     }
 }

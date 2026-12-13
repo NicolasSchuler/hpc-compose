@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-labelledby="name">
+  <title id="name">Batch, the hpc-compose lynx, carrying one ticket for three services</title>
+  <defs>
+    <path id="head" d="M128 66 Q120 66 112 67
+      C95 37 66 35 60 8 Q53 13 54 28 Q42 23 32 14 Q32 35 47 49
+      Q35 80 46 107 Q34 119 26 137 L40 134 Q24 148 18 168
+      L43 163 Q31 176 27 198 L59 184 Q50 198 51 219 L90 197
+      Q113 207 128 224 Q143 207 166 197 L205 219 Q206 198 197 184
+      L229 198 Q225 176 213 163 L238 168 Q232 148 216 134 L230 137
+      Q222 119 210 107 Q221 80 209 49 Q224 35 224 14 Q214 23 202 28
+      Q203 13 196 8 C190 35 161 37 144 67 Q136 66 128 66Z"/>
+    <path id="ticket" d="M-34-23 H34 Q38-23 38-19 V-7
+      A7 7 0 0 0 38 7 V19 Q38 23 34 23 H-34 Q-38 23-38 19 V7
+      A7 7 0 0 0-38-7 V-19 Q-38-23-34-23Z"/>
+  </defs>
+  <g stroke-linejoin="round">
+    <use xlink:href="#head" fill="#102844" stroke="#f1faf9" stroke-width="9"/>
+    <use xlink:href="#head" fill="#102844" stroke="#102844" stroke-width="3"/>
+    <path fill="#fff" d="M91 177 Q114 189 128 175 Q142 189 165 177
+      Q141 192 128 211 Q115 192 91 177Z"/>
+    <g id="tufts">
+      <path fill="#12d7bb" d="M58 48 Q43 73 58 102 Q71 87 95 81 Q78 57 58 48Z"/>
+      <path fill="#0cafa7" d="M58 48 Q54 67 72 90 L58 102 Q43 73 58 48Z"/>
+      <path fill="#087d8e" d="M69 129 Q53 132 40 136 Q24 150 18 168
+        L43 163 Q31 176 27 198 L59 184 Q50 198 51 219 L100 191
+        L86 164Z"/>
+      <path fill="#16d3b8" d="M69 129 Q33 136 18 168 L75 150Z"/>
+      <path fill="#11bfae" d="M75 150 Q41 158 27 198 L88 168Z"/>
+      <path fill="#17d4b8" d="M88 168 Q57 182 51 219 L100 191Z"/>
+      <path fill="#fff" d="M96 105 A18 18 0 1 1 96 141 A18 18 0 1 1 96 105Z"/>
+      <circle cx="100" cy="121" r="11.5" fill="#102844"/>
+    </g>
+    <use xlink:href="#tufts" transform="translate(256 0) scale(-1 1)"/>
+    <g fill="#fff">
+      <circle cx="97" cy="117" r="3.6"/>
+      <circle cx="153" cy="117" r="3.6"/>
+    </g>
+    <g transform="translate(177 204) rotate(28)">
+      <use xlink:href="#ticket" fill="#ffb332" stroke="#f1faf9" stroke-width="10"/>
+      <use xlink:href="#ticket" fill="#ffb332" stroke="#102844" stroke-width="4"/>
+      <path stroke="#102844" stroke-width="5.5" stroke-linecap="round"
+            d="M-17-10H18 M-17 0H11 M-17 10H4"/>
+    </g>
+    <path id="muzzle" fill="#fff" stroke="#102844" stroke-width="3"
+          d="M67 128 C75 149 109 144 126 165 C124 183 89 181 91 162
+             Q57 155 67 128Z"/>
+    <use xlink:href="#muzzle" transform="translate(256 0) scale(-1 1)"/>
+    <path fill="#ffb332" d="M114 151 L128 142 L142 151 L128 162Z"/>
+  </g>
+</svg>

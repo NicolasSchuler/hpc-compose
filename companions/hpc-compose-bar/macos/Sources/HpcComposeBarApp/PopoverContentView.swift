@@ -241,7 +241,7 @@ struct PopoverHeader: View {
 
             Menu {
                 Toggle("Fleet summary", isOn: $vm.showFleetSummary)
-                Toggle("Companion pet in popover", isOn: $petEnabled)
+                Toggle("Show Batch in popover", isOn: $petEnabled)
                 Picker("Menu bar icon", selection: $menuBarIcon) {
                     ForEach(MenuBarIconStyle.allCases) { style in
                         Text(style.title).tag(style.rawValue)
@@ -1126,7 +1126,7 @@ struct BarSettingsView: View {
     var body: some View {
         Form {
             Toggle("Fleet summary", isOn: $fleetSummary)
-            Toggle("Companion pet in popover", isOn: $petEnabled)
+            Toggle("Show Batch in popover", isOn: $petEnabled)
             Picker("Menu bar icon", selection: $menuBarIcon) {
                 ForEach(MenuBarIconStyle.allCases) { style in
                     Text(style.title).tag(style.rawValue)

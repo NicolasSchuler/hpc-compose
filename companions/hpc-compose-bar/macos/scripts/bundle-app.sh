@@ -77,10 +77,30 @@ if [[ -z "${version}" ]]; then
   exit 1
 fi
 
+# The Finder and notification icon is in colour. AppKit draws the live
+# menu bar template separately. Use the simpler face at small pixel sizes.
+art="${package_dir}/../../../docs/src"
+icons="$(mktemp -d)"
+trap 'rm -rf "${icons}"' EXIT
+mkdir "${icons}/Batch.iconset"
+for size in 16 32 128 256 512; do
+  for scale in 1 2; do
+    pixels=$((size * scale))
+    source_png="${art}/brand/batch.png"
+    if (( pixels <= 32 )); then source_png="${art}/favicon.png"; fi
+    suffix=""
+    if (( scale == 2 )); then suffix="@2x"; fi
+    sips -z "${pixels}" "${pixels}" "${source_png}" \
+      --out "${icons}/Batch.iconset/icon_${size}x${size}${suffix}.png" >/dev/null
+  done
+done
+iconutil -c icns "${icons}/Batch.iconset" -o "${icons}/Batch.icns"
+
 app="${output_dir}/HpcComposeBar.app"
 rm -rf "${app}"
 mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources"
 cp "${executable}" "${app}/Contents/MacOS/hpc-compose-bar-app"
+cp "${icons}/Batch.icns" "${app}/Contents/Resources/"
 
 cat >"${app}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -93,6 +113,8 @@ cat >"${app}/Contents/Info.plist" <<EOF
   <string>hpc-compose bar</string>
   <key>CFBundleExecutable</key>
   <string>hpc-compose-bar-app</string>
+  <key>CFBundleIconFile</key>
+  <string>Batch.icns</string>
   <key>CFBundleIdentifier</key>
   <string>io.github.nicolasschuler.hpc-compose-bar</string>
   <key>CFBundleInfoDictionaryVersion</key>

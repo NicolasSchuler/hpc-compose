@@ -1,8 +1,6 @@
 # Glossary
 
-Core `hpc-compose` terms, in one place. The short version of this list also appears on the Overview page; this page is the fuller reference.
-
-One-line definitions; follow the link for the owning reference section.
+Use these definitions to find the guide that explains each term in detail.
 
 <dl>
 

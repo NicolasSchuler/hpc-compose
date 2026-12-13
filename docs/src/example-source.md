@@ -1,14 +1,14 @@
-# Full Example Specs
+# Full example files
 
-This appendix embeds the runnable repository example YAML files directly from `examples/`.
+Each file comes from the [examples directory](https://github.com/NicolasSchuler/hpc-compose/tree/main/examples).
+Use the [examples guide](examples.md) to choose one and check its requirements.
+If you are reading the Markdown on GitHub, follow the directory link to see
+the YAML. The built manual includes the files below.
 
-Some repository examples keep an explicit `${CACHE_DIR:-/cluster/shared/hpc-compose-cache}` for portability, while starter examples rely on the settings/builtin cache default. Before running on a real cluster, configure a shared path visible from both the submission host and the compute nodes:
-
-```bash
-export CACHE_DIR=/cluster/shared/hpc-compose-cache
-mkdir -p "$CACHE_DIR"
-test -w "$CACHE_DIR"
-```
+Some examples use `${CACHE_DIR:-/cluster/shared/hpc-compose-cache}`. Set
+`CACHE_DIR` to an approved shared directory before running those examples.
+Others use your [configured cache](files-and-directories.md#cache-directory).
+Check the path from the login and compute nodes.
 
 ## App Redis Worker
 

@@ -68,7 +68,7 @@ pub struct BarConfig {
     pub poll_interval_seconds: u64,
     #[serde(default)]
     pub glance_mode: GlanceMode,
-    /// Opt-in monochrome status pet (off by default).
+    /// Show Batch the lynx in the Linux tray and status lines (off by default).
     #[serde(default)]
     pub pet_enabled: bool,
     #[serde(default)]

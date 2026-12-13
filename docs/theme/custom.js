@@ -5,6 +5,12 @@
 
 const HPC_SHELL_LANGUAGES = new Set(["bash", "sh", "shell", "console", "zsh"]);
 
+function hpcCodeLanguage(code) {
+  const prefix = "language-";
+  const name = Array.from(code.classList).find((token) => token.startsWith(prefix));
+  return name?.slice(prefix.length) ?? "";
+}
+
 // Splits a shell snippet into the commands a paste would run: comments and
 // blank lines are skipped, backslash continuations are joined, and heredoc
 // bodies stay with the command that opened them.
@@ -42,17 +48,76 @@ function hpcShellCommands(text) {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  const title = document.querySelector(".menu-title");
-  if (title && title.dataset.hpcComposeLogo !== "true") {
-    const logo = document.createElement("img");
-    logo.src = `${window.HPC_COMPOSE_ROOT || ""}favicon.png`;
-    logo.alt = "";
-    logo.setAttribute("aria-hidden", "true");
-    logo.className = "hpc-compose-header-logo";
+  const main = document.querySelector("main");
+  const content = document.getElementById("mdbook-content");
+  const active = document.querySelector("#mdbook-sidebar a.active");
+  active?.setAttribute("aria-current", "page");
 
-    title.prepend(logo);
-    title.dataset.hpcComposeLogo = "true";
+  // mdBook listens for keyup. Pasting from a menu, using the clear button
+  // or dictating a query can change the input without a physical key.
+  const search = document.getElementById("mdbook-searchbar");
+  search?.addEventListener("input", (event) => {
+    if (!event.isComposing) {
+      search.dispatchEvent(new Event("keyup"));
+    }
+  });
+
+  // Reuse mdBook's section links and scroll tracking. Keep the outline inside
+  // the contents drawer until the article has room for a second column.
+  const outline = document.querySelector("#mdbook-sidebar .on-this-page");
+  if (outline && content && !main?.classList.contains("overview")) {
+    const home = outline.previousElementSibling;
+    const rail = document.createElement("nav");
+    rail.className = "chapter page-outline";
+    rail.setAttribute("aria-label", "On this page");
+    const title = document.createElement("strong");
+    title.textContent = "On this page";
+    rail.append(title);
+    new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width >= 960 && !rail.isConnected) {
+        rail.append(outline);
+        content.append(rail);
+      } else if (entry.contentRect.width < 960 && rail.isConnected) {
+        home?.after(outline);
+        rail.remove();
+      }
+    }).observe(content);
   }
+
+  // Keep the step number in the source heading and in copied links.
+  document.querySelectorAll(".first-job h2 > a.header").forEach((link) => {
+    const number = link.textContent.match(/^(\d+)\. /);
+    if (!number) return;
+    const badge = document.createElement("span");
+    badge.className = "step-number";
+    badge.textContent = number[1];
+    link.replaceChildren(badge, " " + link.textContent.slice(number[0].length));
+  });
+
+  // mdBook renders fold controls as anchors without an href. Keep its click
+  // handling and make the controls usable with the keyboard as well.
+  document.querySelectorAll(".chapter-fold-toggle").forEach((toggle) => {
+    const item = toggle.closest("li");
+    if (!item) return;
+    const label = toggle.previousElementSibling?.textContent?.trim() ?? "";
+    const update = () => {
+      toggle.setAttribute("aria-expanded", item.classList.contains("expanded"));
+    };
+    toggle.setAttribute("role", "button");
+    toggle.setAttribute("aria-label", `Toggle sections under ${label}`);
+    toggle.tabIndex = 0;
+    toggle.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        toggle.click();
+      }
+    });
+    update();
+    new MutationObserver(update).observe(item, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+  });
 
   // ---------------------------------------------------------------------
   // Scroll regions: wide tables and long code lines scroll sideways. Each
@@ -137,6 +202,22 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   document.querySelectorAll("main pre > code").forEach((code) => {
+    // Narrow browsers can wrap immediately after a hyphen, even in "-f".
+    // Group shell flags without changing the text used by Copy or search.
+    if (HPC_SHELL_LANGUAGES.has(hpcCodeLanguage(code))) {
+      for (const node of Array.from(code.childNodes)) {
+        if (node.nodeType !== Node.TEXT_NODE) continue;
+        const parts = node.data.split(/\B(--?[a-zA-Z][\w-]*)/g);
+        if (parts.length === 1) continue;
+        node.replaceWith(...parts.map((text, index) => {
+          if (index % 2 === 0) return text;
+          const flag = document.createElement("span");
+          flag.className = "shell-flag";
+          flag.textContent = text;
+          return flag;
+        }));
+      }
+    }
     const pre = code.parentElement;
     pre.classList.add("scroll-cue-host");
     scrollRegions.push({
@@ -223,6 +304,10 @@ document.addEventListener("DOMContentLoaded", () => {
   scheduleScrollUpdate();
   window.addEventListener("resize", scheduleScrollUpdate);
   window.addEventListener("load", scheduleScrollUpdate);
+  document.addEventListener("toggle", scheduleScrollUpdate, true);
+  if (content) {
+    new ResizeObserver(scheduleScrollUpdate).observe(content);
+  }
   document.fonts?.ready.then(scheduleScrollUpdate);
 
   // ---------------------------------------------------------------------
@@ -344,9 +429,28 @@ document.addEventListener("DOMContentLoaded", () => {
   };
 
   if (sidebarToggle && sidebarAnchor && sidebar) {
+    const syncSidebar = () => {
+      sidebar.inert = !sidebarAnchor.checked;
+    };
+    syncSidebar();
+    sidebarAnchor.addEventListener("change", syncSidebar);
+
+    // Close the overlay on a link, an outside click or focus moving to
+    // another control, including mdBook's keyboard shortcut for search.
+    const dismissDrawer = (event) => {
+      if (!narrowQuery.matches || !sidebarAnchor.checked || sidebarToggle.contains(event.target)) {
+        return;
+      }
+      if (!sidebar.contains(event.target) ||
+          (event.type === "click" && event.target.closest("a[href]"))) {
+        setSidebarVisible(false, { persist: false });
+      }
+    };
+    document.addEventListener("click", dismissDrawer);
+    document.addEventListener("focusin", dismissDrawer);
     sidebarToggle.addEventListener("click", () => {
       const opening = !sidebarAnchor.checked;
-      setSidebarVisible(opening, { persist: true });
+      setSidebarVisible(opening, { persist: !narrowQuery.matches });
       if (opening) {
         focusCurrentChapterLink();
       }
@@ -442,7 +546,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // ---------------------------------------------------------------------
-  // Phone-width "More" disclosure for print, repository and edit links.
+  // Secondary actions including print, Markdown and edit links.
   // ---------------------------------------------------------------------
   const moreMenu = document.getElementById("mdbook-more-menu");
   if (moreMenu) {
@@ -481,10 +585,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!button || !code) {
       return;
     }
-    const language =
-      Array.from(code.classList)
-        .find((name) => name.startsWith("language-"))
-        ?.slice("language-".length) ?? "";
+    const language = hpcCodeLanguage(code);
     const text = code.textContent;
     const commands = HPC_SHELL_LANGUAGES.has(language)
       ? hpcShellCommands(text)

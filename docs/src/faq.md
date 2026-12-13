@@ -8,16 +8,14 @@ Use [Why hpc-compose](why-hpc-compose.md) and [Slurm Capability Scope](slurm-cap
 
 ## What can I run before touching Slurm?
 
-Everything through [Quickstart step 4](quickstart.md#4-inspect-the-static-execution-plan)
-is static authoring and can be forced offline with the global `--offline` flag.
-That path validates, lints, plans, and inspects without contacting Slurm,
-importing images, or writing a batch script.
+The [offline preview](offline-preview.md) reads your YAML and shows the
+service order without starting services, downloading images or contacting
+Slurm. Steps 1 and 2 of [your first cluster job](quickstart.md#2-preview-the-job-offline)
+also work on a laptop.
 
-On the submission host, [strict preflight](quickstart.md#6-run-strict-preflight)
-may read scheduler and backend capability state but does not submit a job unless
-you add the allocation-consuming `--fs-probes` flag. Follow the Quickstart
-boundary labels instead of treating every diagnostic command as equally safe;
-full rendered scripts and verbose plans can contain sensitive values.
+On the submission host, [strict preflight](quickstart.md#run-preflight)
+may query Slurm. Adding `--fs-probes` submits a job and can consume quota.
+Treat full scripts and verbose plans as sensitive even when generated offline.
 
 ## Why must the cache directory be shared storage?
 
@@ -65,7 +63,7 @@ For sensitive security issues, use the private reporting process in [SECURITY.md
 
 ## Related Docs
 
-- [Overview](./)
+- [Preview a job offline](offline-preview.md)
 - [Choose Your Workflow](task-guide.md)
 - [Quickstart](quickstart.md)
 - [Why hpc-compose](why-hpc-compose.md)

@@ -1,52 +1,57 @@
 # Contributor and In-Repo Agent Guide
 
-This guide is for working **inside this repository** — contributors and coding agents changing hpc-compose's code, tests, and docs. To instead help a user **set up hpc-compose on their own cluster**, use the agent skill at `skills/hpc-compose/` and the [Set Up With an AI Agent](docs/src/ai-agent-setup.md) page.
+This guide is for working **inside this repository**. To help a user **set up hpc-compose on their own cluster**, use [`skills/hpc-compose/`](skills/hpc-compose/SKILL.md) and [Set Up With an AI Agent](docs/src/ai-agent-setup.md).
 
-## Project Structure & Module Organization
+## Layout & Architecture
 
-`hpc-compose` is a Rust CLI for turning a Compose-like spec into a single Slurm job. [`src/main.rs`](src/main.rs) is the CLI entrypoint; core behavior lives in [`src/spec/`](src/spec/), [`src/planner.rs`](src/planner.rs), [`src/prepare.rs`](src/prepare.rs), [`src/preflight.rs`](src/preflight.rs), [`src/render.rs`](src/render.rs), [`src/cache/`](src/cache/) (`mod.rs`, `dataset.rs`, `source.rs`), and [`src/job/mod.rs`](src/job/mod.rs). For the fuller contributor module map and execution flow, see [Architecture for Contributors](docs/src/architecture.md). Integration-test sources live in `tests/` and are registered through the three shared harnesses in `tests/harnesses/` (`cli_authoring`, `cli_runtime`, and `project_contracts`). User-facing docs belong in [`docs/`](docs/), and runnable sample specs live in [`examples/`](examples/).
+`hpc-compose` is a Rust CLI (Edition 2024, MSRV `1.88`) turning a Compose-like spec into one inspectable Slurm job. Keep [`src/main.rs`](src/main.rs) thin (parse, dispatch, render errors, exit); reusable logic lives in [`src/`](src/lib.rs). Integration tests in `tests/` register once through the three harnesses in `tests/harnesses/` (`cli_authoring`, `cli_runtime`, `project_contracts`). Companions live in [`companions/`](companions/README.md), docs in [`docs/`](docs/src/README.md), and sample specs in [`examples/`](examples/README.md).
 
-## Build, Test, and Development Commands
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the 1-page module DAG, extension axes, and invariants, and [`docs/src/architecture.md`](docs/src/architecture.md) for the full module walkthrough.
 
-- `cargo build --release --locked`: build the production binary with the checked-in dependency graph.
-- `cargo test --locked`: run the configured Rust test suite, including explicit integration targets.
-- `cargo test --locked --test cli_runtime cli_runtime::up_command_runs_end_to_end_with_fake_tools -- --exact`: run one integration test while debugging.
-- `cargo run --locked -- inspect --verbose -f examples/dev-python-app.yaml`: inspect a sample spec without producing a release build.
-- `just check`: run the fast Rust and workflow gate (workflow lint, formatting, Clippy, and Rust tests).
-- `just docs-check`: verify documentation, generated agent assets, manpages, links, spelling, and accessibility.
-- `just examples-check`: validate shipped examples and shellcheck rendered batch scripts plus 17 repository shell scripts.
-- `just release-check`: verify release metadata, dependency policy, and coverage thresholds.
-- `just ci`: run the local CI gates above (skips the container-backed dev-cluster suites that CI runs in `dev-cluster-e2e`).
-- `just dev-cluster-e2e`, `just dev-cluster-remote-e2e`, `just dev-cluster-otp-e2e`, `just dev-cluster-cases`, `just dev-cluster-case <name>`, `just dev-cluster-profile`: run the real three-node Slurm dev-cluster suites (requires Docker or Podman).
-- `just test-linux`: run the Rust test suite on Linux inside the dev-cluster toolchain image (exercises Linux-only tests compiled out on macOS).
+## Verification Gate & Commands
 
-Local development and tests (`cargo test` / `just docs-check`) require **Python 3.11+** (for `tomllib` in `scripts/generate_agent_assets.py` and `tests/agent_policy.rs`).
-The browser-parity tests of the HTML reports also need **Node.js** (CI installs Node 20); without it they fail with a message naming `HPC_COMPOSE_SKIP_NODE_TESTS=1`, which skips them and prints one line per skipped test, and `just test-linux` sets it because its toolchain image has no Node.
+Run **`just check`** before finishing any Rust change (`actionlint`, `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and workspace + doc tests).
 
-## Coding Style & Naming Conventions
+- **Scoped gates:** `just companions-check` (bar/MCP/Swift/CLI contracts), `just docs-check` (mdBook, rustdoc `-D warnings`, manpages, generated agent assets, typos, markdownlint, links, a11y), `just examples-check` (validate/render + shellcheck), `just release-check` (`cargo deny` + dual coverage floors), `just deps-check` (`cargo deny` + `cargo machete`/`outdated`), `just ci` (all local gates above).
+- **Focused runs:** `cargo build --release --locked`; `cargo test --locked --test cli_runtime cli_runtime::up_command_runs_end_to_end_with_fake_tools -- --exact`; `cargo run --locked -- inspect --verbose -f examples/dev-python-app.yaml`.
+- **Container-backed suites (Docker/Podman):** `just test-linux` (Linux-only tests); `just dev-cluster-e2e`, `just dev-cluster-remote-e2e`, `just dev-cluster-otp-e2e`, `just dev-cluster-cases`, `just dev-cluster-case <name>`, `just dev-cluster-profile`.
+- **Prerequisites:** Python **3.11+** (`tomllib`) and **Node.js** (HTML report browser-parity tests; `HPC_COMPOSE_SKIP_NODE_TESTS=1` skips them with one line per test, as `just test-linux` does).
 
-Use standard Rust style with `cargo fmt`; keep default 4-space indentation and avoid custom formatting. Follow Rust naming conventions: snake_case for modules, files, and functions; PascalCase for structs and enums; SHOUTY_SNAKE_CASE for constants. Keep `src/main.rs` thin and move reusable behavior into library modules. Prefer explicit validation in `src/spec/validation.rs` over silently accepting unsupported Compose keys.
+## Interface-First Design Gate
 
-## Testing Guidelines
+Before editing code for any change touching multiple modules, public APIs, or new capabilities, state a **<=15-line proposal** covering:
 
-Add tests whenever behavior changes in parsing, planning, preparation, rendering, or job tracking. Integration tests in `tests/cli_*.rs` use fake `enroot`, `srun`, `sbatch`, `squeue`, and `sacct` binaries; extend that pattern for end-to-end scenarios. Name tests by observed behavior, for example `up_command_runs_end_to_end_with_fake_tools`.
+1. Affected modules and dependency direction (consistent with `ARCHITECTURE.md` and `tests/architecture_contracts.rs`).
+2. Exact new or changed public/crate-boundary types and function signatures.
+3. How a second variant or caller plugs in later without modifying core code.
+4. Key behavioral tests (contracts, invariants, failure modes) to add or update.
 
-## Commit & Pull Request Guidelines
+## Architecture & Rust Conventions
 
-Match the existing history: short, imperative subjects such as `Fix SBATCH directive ordering in rendered scripts` or `Cut v0.1.46 release`. Pull requests should describe the user-visible effect, list verification commands run, and note any coordinated updates to docs or examples. Link the relevant issue when one exists.
+- **Branching:** Extract a `trait` or closed `enum` on the 3rd `match`/`if-else` switching on a mode, backend, or strategy.
+- **Boundary purity:** Keep core modules (`domain`, `findings`, `spec`, `planner`, `insight`, `diagnostics`) free of CLI, subprocess, SSH, or presentation imports; depend on core-defined interfaces wired at the boundary (`commands`, `prepare`, `preflight`, `job`). Preserve all acyclic DAGs enforced by [`tests/architecture_contracts.rs`](tests/architecture_contracts.rs).
+- **Data clumps:** Group 3+ recurring co-traveling parameters into a typed options or domain struct.
+- **Visibility:** Default to private or `pub(crate)`; expose `pub` only at intentional library seams (`#![warn(unreachable_pub)]`).
+- **Anti-bloat:** Do not add speculative traits or abstractions outside the extension axes declared in [`ARCHITECTURE.md`](ARCHITECTURE.md).
+- **Rust data types & errors:** Prefer newtypes/validated domain types for IDs and units, closed `enum`s for bounded internal variants vs. `trait`s at extension seams, explicit validation in [`src/spec/validation.rs`](src/spec/validation.rs) (never silently accept unsupported Compose keys), structured `thiserror` error carriers mapped at [`src/exit.rs`](src/exit.rs) / `src/spec_error.rs`, and explicit borrowing/ownership (avoid reflexive `.clone()`).
 
-## Scope & Configuration Notes
+## Testing, Performance, Dependencies & Docs
 
-Preserve the project’s intended scope: one Slurm allocation per application, supporting single-node jobs, full-allocation distributed steps, and explicit node-index partitioning within the allocation. Do not broaden it into dynamic scheduling or bin packing across nodes, heterogeneous jobs, or cluster administration. Keep README, docs, examples, and parser behavior aligned when spec semantics change. Treat `x-slurm.cache_dir` as shared storage visible to login and compute nodes; do not assume `/tmp`-style local paths are valid. In examples and docs, prefer the backend-neutral `x-runtime.prepare.commands`; `x-enroot.prepare` is a valid Pyxis/Enroot compatibility alias, not the default spelling.
+- **Behavioral testing:** Test observable contracts, invariants, edge cases, and failure modes through public/CLI interfaces and fake `enroot`, `srun`, `sbatch`, `squeue`, and `sacct` binaries (`tests/cli_*.rs`) rather than brittle mock-heavy internal tests. Name tests by observed behavior (e.g., `up_command_runs_end_to_end_with_fake_tools`).
+- **Performance:** Prioritize algorithmic clarity and sound complexity first; require benchmark or profiler evidence (`cargo bench --locked --bench plan_render`, `samply`, `cargo flamegraph`, `perf`) before low-level micro-optimizations.
+- **Dependencies & changelogs:** Prefer `std` or existing dependencies; when adding or upgrading major/core crates, inspect changelogs for breaking changes, MSRV `1.88`, and newly available idioms/optimizations, and keep [`deny.toml`](deny.toml) passing.
+- **Docs & generated assets:** Update rustdoc (do not add new `#[allow(missing_docs)]`), [`ARCHITECTURE.md`](ARCHITECTURE.md), `docs/src/`, `README.md`, `examples/`, and generated manpages/schemas in the same change whenever public APIs, module boundaries, or CLI/spec options change.
+- **On-demand audits:** Run periodic deep checks via [`.agents/reviews/architecture-audit.md`](.agents/reviews/architecture-audit.md), [`.agents/reviews/dependency-upgrade.md`](.agents/reviews/dependency-upgrade.md), and [`.agents/reviews/perf-audit.md`](.agents/reviews/perf-audit.md).
+
+## Scope, Config & Commits
+
+- **Scope:** One Slurm allocation per application (single-node, full-allocation distributed steps, explicit node-index partitioning). Do not broaden into dynamic bin-packing across nodes, heterogeneous jobs, cluster administration, or a core daemon/HTTP client/LLM.
+- **Config quirks:** Treat `x-slurm.cache_dir` as shared storage visible to login and compute nodes (never `/tmp`-style node-local paths). In examples and docs, prefer backend-neutral `x-runtime.prepare.commands`; `x-enroot.prepare` is a Pyxis/Enroot compatibility alias, not the default spelling.
+- **Commits & PRs:** Short, imperative subjects (e.g., `Fix SBATCH directive ordering in rendered scripts`, `Cut v0.1.46 release`). PRs describe the user-visible effect, list verification commands run, note coordinated doc/example updates, and link any relevant issue.
 
 ## Current Development & Research Status
 
-Use the following status when orienting in this repository for future sessions:
-
-- **Background:** `hpc-compose` started as a core tool for running reproducible, multi-service containerized workloads inside a single Slurm allocation. An earlier Slurm anti-patterns SLR, mining/pilot scripts, and temporary static-analysis/scan modules (`src/shell_scan/`, `src/rules/`, `src/static_analysis/`) were archived at git tag `archive/slr-2026` and removed from `main`. The CLI was streamlined to 39 visible core commands and the core library was refactored into strict acyclic module DAGs (enforced by `tests/architecture_contracts.rs`).
-- **Committed target:** **ICPE 2027 Artifact Evaluation Track — Standalone Tool Artifact** (`https://icpe2027.spec.org/tracks-and-submissions/artifact-evaluation-track/`), targeting the **Artifacts Available** and **Artifacts Evaluated – Reusable** ACM badges plus the **SPEC Research Group (SPEC RG) Fast-Track** option.
-  - **Submission deadline:** Thursday, February 4, 2027 (`https://icpe2027artifact.hotcrp.com/`)
-  - **Notification:** Friday, March 5, 2027
-  - **Camera-ready (with permanent archival DOI, e.g., Zenodo):** Friday, March 12, 2027
-  - **Format:** Up to 4 pages in ACM Proceedings format (+ 1 page references) published in the ICPE 2027 Companion Proceedings, plus an optional <=5-minute demo video and a self-contained reviewer artifact package.
-- **Current priority:** Execute the ICPE 2027 Tool Artifact plan in [`docs/plans/icpe2027-artifact-plan.md`](docs/plans/icpe2027-artifact-plan.md): release `v0.4.0` once CI is green, package a fast reviewer-verifiable artifact (using `dev-cluster/`, fake-Slurm tests, and a bundled real Pyxis/Enroot GPU run archive replayed offline via `--archive-root`), record the three real multi-service performance-experiment case studies on Slurm, and write the 4-page ACM Tool Artifact paper framed around reproducible, instrumented multi-service performance experimentation on HPC clusters.
+- **Background:** Earlier Slurm anti-patterns SLR, mining/pilot scripts, and scan modules (`src/shell_scan/`, `src/rules/`, `src/static_analysis/`) are archived at tag `archive/slr-2026`. The CLI was streamlined to 39 visible core commands over strict acyclic module DAGs.
+- **Target:** **ICPE 2027 Artifact Evaluation Track — Standalone Tool Artifact** (`https://icpe2027.spec.org/tracks-and-submissions/artifact-evaluation-track/`), targeting **Artifacts Available**, **Artifacts Evaluated – Reusable**, and **SPEC RG Fast-Track** (<=4 pages ACM Proceedings + 1 page refs, optional <=5-min demo video, self-contained reviewer artifact).
+  - **Deadlines:** Submission **Thu Feb 4, 2027** (`https://icpe2027artifact.hotcrp.com/`) · Notification **Fri Mar 5, 2027** · Camera-ready with archival DOI **Fri Mar 12, 2027**.
+- **Current priority:** Execute [`docs/plans/icpe2027-artifact-plan.md`](docs/plans/icpe2027-artifact-plan.md): release `v0.4.0` once CI is green, package the fast reviewer-verifiable artifact (`dev-cluster/`, fake-Slurm tests, bundled real Pyxis/Enroot GPU archive replayed offline via `--archive-root`), record the three multi-service Slurm performance-experiment case studies, and write the 4-page ACM Tool Artifact paper.
