@@ -1,6 +1,9 @@
 # Use Secrets
 
-`hpc-compose` resolves named secrets from local files or environment variables and feeds them into the interpolation map as first-class, redacted values. This keeps secrets out of the rendered batch script's `environment:` block authoring surface and ensures they are hidden in `config`/`context`/inspect output.
+Reference credentials by name in your YAML. `hpc-compose` resolves their
+values from files or environment variables. Diagnostic commands redact
+secrets by default, but **rendered scripts and tracked files can contain
+the actual values**. Keep those files private.
 
 ## Declaring secrets
 
@@ -38,14 +41,16 @@ The resolved value flows through the normal `environment:` render path (`--conta
 
 ## Redaction
 
-A value resolved through `secrets:` is tagged as a secret source. It is **always redacted** in diagnostic output regardless of its name:
+A value resolved through `secrets:` is tagged as a secret source. By
+default `config` redacts it regardless of its name.
+
+In the output from `hpc-compose config -f compose.yaml`, the example
+above shows both values hidden.
 
 ```text
-$ hpc-compose config -f compose.yaml
-...
     environment:
+      DB_PASSWORD: <redacted>
       HF_TOKEN: <redacted>
-      MODEL: llama
 ```
 
 Name-based redaction also still applies to any sensitive-named value, even when it was not declared as a secret. A name triggers redaction when (after upper-casing) it **contains** any of these substrings:
@@ -56,15 +61,20 @@ API_KEY  ACCESS_KEY  PRIVATE_KEY  CREDENTIAL
 AUTH     COOKIE    SESSION    BEARER
 ```
 
-Matching is a case-insensitive substring test, so names such as `SESSION_DIR`, `AUTH_MODE`, or `MY_API_KEY_PATH` are redacted too. Pass `--show-values` on `config` or `context` to reveal secrets when you have a legitimate need:
+Matching is case-insensitive, so `SESSION_DIR`, `AUTH_MODE` and
+`MY_API_KEY_PATH` also match. From the project directory with
+`compose.yaml` selected, check the source of each variable and the
+settings in use with redaction enabled.
 
 ```bash
-hpc-compose config -f compose.yaml --show-values
-hpc-compose config -f compose.yaml --variables   # table of interpolation vars; secret-sourced values show SOURCE 'secret' and are redacted
-hpc-compose context                              # shows resolved settings, env files, and redacted interpolation values
+hpc-compose config -f compose.yaml --variables
+hpc-compose context
 ```
 
-The raw secret value never appears in `config`, `context`, or `inspect` output by default. `inspect` does not expose a `--show-values` escape hatch; use `config --show-values` or `context --show-values` for trusted local diagnostics.
+Look for `secret` in the source column. If you need the resolved value,
+`config --show-values` or `context --show-values` reveals it. Use these
+options only in a private terminal, away from logs, screen sharing and CI.
+`inspect` has no `--show-values` option.
 
 A bundle written by `hpc-compose jobs export` hides secrets by name and by value. The value of a credential-named key (the list above) is always replaced with `<redacted>`. A value is also hidden under any key, as a whole value and, from 4 characters on, inside longer text, when it was declared through `secrets:` (at any length) or when it belongs to a credential-named variable from `.env`, settings, profiles, or the process environment and is at least 8 characters long. Shorter values of credential-named variables are not hidden by value: login-node variables such as `XDG_SESSION_ID=3` or `XDG_SESSION_TYPE=tty` match the name list without holding credentials, and hiding their values would blank every `"3"` or `"tty"` in the exported spec and records.
 
@@ -72,7 +82,14 @@ A bundle written by `hpc-compose jobs export` hides secrets by name and by value
 
 Redaction only governs *diagnostic* output. The rendered Slurm script and the persisted job state can carry **resolved** secret values, because the environment is materialized so the job can run. These files are written owner-only (mode `0600`); even so, keep secret-bearing compose specs, rendered scripts, and tracked state under a non-group-readable directory (for example a private cache or scratch path), and avoid committing them to shared or version-controlled locations.
 
-Notebook access tokens remain in the private launcher and the explicit connection instructions. Treat the URL printed by `notebook`, including its JSON output, as a credential. New tracking records omit notebook and one-off commands. Public job observations omit launch arguments, the configuration snapshot, image references, staged input URIs and Git branch names even for old records. These projections do not rewrite existing records or cache sidecars. Keep the original files private.
+Treat the URL printed by `notebook`, including its JSON output, as a
+credential. Tokens can appear in the private launcher, connection
+instructions, logs and older records, including those from 0.2.4.
+On `main`, new tracking records omit notebook and one-off commands.
+Public job observations on `main` omit launch arguments, the configuration
+snapshot, image references, staged input URIs and Git branch names even
+for old records. This leaves existing records and cache sidecars unchanged.
+Keep the original files private.
 
 ## Comparing and sharing runs
 

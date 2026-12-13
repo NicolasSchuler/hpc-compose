@@ -1,41 +1,28 @@
 # Monitor a Run
 
-Status, watch, logs.
-
-After a real submission, `hpc-compose` writes per-job runtime artifacts under:
-
-```text
-<runtime-root>/<job-id>/
-```
-
-`<runtime-root>` defaults to `<submit-dir>/.hpc-compose` and can be overridden with `x-slurm.runtime_root`. The tracked submission record lives next to the compose file under `.hpc-compose/jobs/<job-id>.json`, and together those paths let follow-up commands reconnect without resubmitting.
+For a first look at a running job, [watch services and logs](watch.md).
+To investigate a change in performance, [compare two runs](compare-runs.md).
+This reference explains the displays, shortcuts and measurements in the
+[development build](installation.md#match-the-manual-to-your-version).
 
 ## Common Commands
 
-```bash
-hpc-compose status -f compose.yaml
-hpc-compose status -f compose.yaml --verify
-hpc-compose ps -f compose.yaml
-hpc-compose watch -f compose.yaml
-hpc-compose watch -f compose.yaml --hold-on-exit always
-hpc-compose watch -f compose.yaml --watch-mode line
-hpc-compose logs -f compose.yaml --follow
-hpc-compose logs -f compose.yaml --grep 'error|oom' --since 30m
-hpc-compose stats -f compose.yaml
-hpc-compose stats -f compose.yaml --accounting
-hpc-compose diff 12345 12346 -f compose.yaml
-```
+Use the project folder from submission. The CLI finds the tracked job in
+`.hpc-compose/jobs/<job-id>.json` next to the compose file. Logs and state
+live in `<runtime-root>/<job-id>/`. The runtime root defaults to
+`<submit-dir>/.hpc-compose` and can be set with `x-slurm.runtime_root`.
 
-| Command | Use it for |
-| --- | --- |
-| `status` | Scheduler state, batch log path, runtime paths, and failure-policy state. Add `--verify` when reconnecting after a laptop, SSH, or watch session was interrupted. |
-| `ps` | Stable per-service snapshot with readiness, status, restart counters, and log path. |
-| `watch` | Live terminal UI; falls back to line-oriented output on non-interactive terminals. |
-| `logs` | Text log output, optionally focused, searched, or coarsely time-filtered. |
-| `stats` | Tracked metrics, Slurm step statistics, and optional accounting rollups. |
-| `diff` | Compact comparison between two tracked submissions. |
+| What do you need? | Command | Useful options |
+| --- | --- | --- |
+| Scheduler state, paths and failure policy | `hpc-compose status -f compose.yaml` | [`--verify`](#status-verification) checks for conflicting evidence. |
+| Readiness, exit codes and restarts by service | `hpc-compose ps -f compose.yaml` | `--job-id 12345` selects a specific job. |
+| A [live terminal view](#watch-ui) | `hpc-compose watch -f compose.yaml` | `--hold-on-exit always` keeps the final screen open. |
+| [Log lines](#logs) | `hpc-compose logs -f compose.yaml` | `--follow` streams new output. `--grep 'error\|oom' --since 30m` narrows the search. |
+| [Metrics](#metrics) and step statistics | `hpc-compose stats -f compose.yaml` | `--accounting` adds Slurm accounting data. |
+| [Changes between jobs](#diffing-runs) | `hpc-compose diff 12345 12346 -f compose.yaml` | Replace both IDs with yours. |
 
-Use `--format json` on non-streaming commands when automation needs stable fields. `stats` also supports `--format csv` and `--format jsonl`.
+For automation, use `--format json` on non-streaming commands.
+`stats` also supports `--format csv` and `--format jsonl`.
 
 ## Status Verification
 
@@ -43,11 +30,88 @@ Use `--format json` on non-streaming commands when automation needs stable field
 
 Verification findings are diagnostic only. The command does not remove tracked records, rewrite latest pointers, cancel jobs, export artifacts, or clean runtime directories. Suggested fixes are printed as explicit follow-up commands so the user can decide whether to run `debug`, `logs`, `artifacts`, `down`, `clean`, or `clean --deep`.
 
-## Watch UI
+<a name="watch-ui"></a>
 
-On an interactive terminal, `watch` and the default `up` follow mode open a live view. `run` streams line output by default; pass `--watch-mode tui` (or `--hold-on-exit`, which selects `auto`) to get the live view there. Use `--readonly` to disable mutating controls (`r` and `c`), `--glyphs ascii` to force 7-bit ASCII glyphs, and `--archive-root <DIR>` to replay a sealed archive offline without scheduler contact. Over SSH, `watch --remote --watch-mode tui` opens the alternate-screen TUI over an interactive PTY (`ssh -t`) while preserving laptop-local `-f` overlays, `--profile`, `--glyphs`, and `NO_COLOR`. The header shows the spec, job ID, scheduler state with elapsed time, a walltime gauge, GPU/VRAM/power/CPU/RSS telemetry when the sampler or Slurm reports it, a dedicated never-truncated attention row (incomplete telemetry, watchdog alerts, probe errors, or factual service state counts), a phase strip (the declared `x-slurm.phases`, otherwise `queue` → `boot_to_ready` → `active_run` → `teardown`), and, on terminals of at least 100×30, a framed telemetry panel with one chart per metric in which stretches without samples are hatched. Elapsed time and the walltime gauge count from the job's start (the scheduler start, else the start the supervisor recorded), never from submission. A right-aligned badge says how current the data is: `● LIVE · updated 3s ago`, `● LIVE · state 2s ago · metrics 30s old` when the scheduler is current but the telemetry collector has not written for more than two sampler intervals (the gauge row then starts with `as of 30s ago`), `○ DELAYED` with the age of the data or the failed probe (for example `squeue ✗ timeout`), `■ FINAL · completed` once the job ended, and `▶ ARCHIVE · offline replay` under `--archive-root` (`*`, `o`, `#`, and `>` on ASCII terminals). A live job without a recorded walltime limit reads `WALL limit unknown`. A failed probe or unreadable runtime state never closes the view: the last good state stays on screen, the badge reads `○ DELAYED · state 12s old · read failed`, and the error is stated once (in the attention row, else in the footer) with the age of the state shown. A `state.json` caught mid-write never prints a warning over the screen. While the state cannot be read, `r` and `c` cannot be armed.
+## Watch screen and controls
 
-At 90 columns or wider the services table (state, service, the services it needs, readiness, node, uptime, restarts, exit code), the selected service's details, and per-node GPU bars sit to the left of the log pane; narrower terminals such as 80×24 stack the services above the logs. The split follows the content: the table takes the width its columns need and the log pane keeps at least 60 columns or half the screen. Long service names are shortened in the middle, so siblings such as `dist…worker-a` and `dist…worker-b` stay apart; they shrink (down to 12 cells, as long as they stay distinct) before the `NODE` and `UP` columns are dropped. The `NEEDS` column lists prerequisites with an arrow toward the service (`db ═▶`), the same direction as the dependency graph's `UNLOCKS` column (`═▶ api`). The focused pane's title is bracketed (`[Services]`) on every terminal; colour only reinforces it. After a failed job, a service with no evidence that it ever started reads `NOTRUN` instead of a run state, the attention row counts them (`1 not started`), the dependency graph's lifecycle leaves their track empty (`not started`) instead of giving a duration, and the phase strip marks the phase the job failed in with `✗` and leaves later phases unreached. A queued job shows its pending reason, estimated start, and time waited instead of an empty log pane. Services without a readiness probe show a neutral `-` instead of an unhealthy marker. A service that waits for a dependency reads `WAIT`, and its details say `waiting for <service>`; a service that ended keeps its probe with a muted `—` and reads `ready  - (ended)`. Node names take at most 14 cells and are cut from the front, so the distinguishing tail stays (`…cn[0214-0215]`). Without `--service`, the view opens on the first failing service, else on the first running service whose readiness probe fails, else on the first service. The view holds the final screen on failures by default so the failing service, final scheduler state, and next diagnostic commands stay visible.
+[Follow a service and its logs](watch.md) or go straight to the
+[keyboard shortcuts](#keyboard-shortcuts). Press `q` to leave a normal
+session. The job continues. In `dev --tui`, check the footer first
+because quitting can stop the development job.
+
+### Choose a view
+
+- **Interactive terminal.** `watch` and the default `up` follow mode open a
+  live view. `run` streams lines by default. Add `--watch-mode tui` to
+  request the interactive view or use `--hold-on-exit` to select `auto`.
+- **Read-only session.** Use `--readonly` to disable restart and stop
+  controls. Use `--glyphs ascii` for a terminal with limited character support.
+- **SSH.** `watch --remote` defaults to lines. With `--watch-mode tui`, SSH
+  allocates an interactive terminal (`ssh -t`). Local `-f` overlays,
+  `--profile`, `--glyphs` and `NO_COLOR` still apply.
+- **Archive.** [Replay recorded data](#offline-archive-replay---archive-root)
+  using `--archive-root` and `--offline`.
+
+### Check how current the data is
+
+The header identifies the spec, job and scheduler state. Elapsed time
+starts when the job starts, using the scheduler time or the supervisor’s
+recorded start. A live job with no known limit shows `WALL limit unknown`.
+
+| Badge | Meaning |
+| --- | --- |
+| `● LIVE` | State is current. If metrics are older than two sampling intervals, Watch shows both ages and labels the gauges with the last observation time. |
+| `○ DELAYED` | A probe or read failed. The view shows the last good state, its age and the error. |
+| `■ FINAL` | The job ended. The summary describes the run as a whole. |
+| `▶ ARCHIVE` | Watch is replaying recorded files. |
+
+ASCII terminals use `*`, `o`, `#` and `>` for these badges. Watch shows
+the error once in the attention row or footer, even if it reads
+`state.json` in the middle of an update. Restart and stop controls are
+disabled while the state is unreadable.
+
+### Read the services table
+
+For a queued job, the log area shows the pending reason, estimated start
+when available and time waited. Once services start, the table shows
+state, dependencies, readiness, node, uptime, restarts and exit code.
+
+| Display | How to read it |
+| --- | --- |
+| `[Services]` | Brackets identify the focused pane, including on terminals without color. |
+| `db ═▶` in **NEEDS** | The selected service depends on `db`. In the graph, `═▶ api` under **UNLOCKS** points to the service that can start next. |
+| `WAIT` | Details name the dependency that must start or become ready. |
+| `-` in **READY** | No readiness check is configured. An ended service keeps the probe name and shows `ready  - (ended)` in its details. |
+| `NOTRUN` | After a failure, there’s no evidence this service started. The attention row counts it and the graph shows an empty track. The phase strip marks the failed phase with `✗`. |
+
+Without `--service`, Watch selects the first failing service, then the
+first running service with a failing probe, then the first service.
+By default a failure keeps the final screen open for diagnosis.
+
+<details>
+<summary>How the layout adapts to a small terminal</summary>
+
+At 90 columns or more, the service table, selected details and per-node
+GPU bars sit beside the logs. The log pane keeps at least 60 columns or
+half the screen when space allows. Narrower terminals stack the panes.
+Long service names shrink in the middle to preserve distinguishing
+suffixes, down to 12 cells if still distinct, before Watch drops **NODE**
+and **UP**. Node names keep up to 14 cells from the end, for example
+`…cn[0214-0215]`.
+
+The list scrolls with the selection. `(+N more)` counts hidden entries.
+Below 20×7 the view shows the space it needs and the effect of `q`. Use
+line mode or `logs --lines 200` for more context on a small screen.
+
+</details>
+
+### Read the telemetry panel
+
+The header shows GPU, VRAM, power, CPU and RSS when available. Check the
+attention row for gaps, warnings and probe failures. The phase strip uses
+`x-slurm.phases` or the default sequence of `queue`, `boot_to_ready`,
+`active_run` and `teardown`. Charts appear automatically at 100×30 or
+larger, with gaps hatched.
 
 A finished or archived run shows the same numbers as the [HTML report](#n-way-comparison-matrix--offline-htmlsvg-reports), because both read one shared derivation of the run's telemetry. The attention row becomes a summary line, the gauges show the run mean and peak, the totals carry their evidence class, and the walltime gauge shows the limit rather than the time taken:
 
@@ -67,7 +131,11 @@ When part of the allocation goes unobserved, the panel hatches stretches nobody 
 
 `watch` exits promptly when its terminal goes away: on a hangup of the terminal or on SIGHUP it ends with status 129, on SIGTERM with status 143, after restoring the terminal where it still can. A dropped SSH session therefore no longer leaves a `watch` process behind.
 
-Keybindings:
+### Keyboard shortcuts
+
+Press `?` for the actions available in the active view. The table covers
+the development build. In 0.2.4, for instance, `Tab` selects the next
+service and `y` copies a logs command.
 
 | Key | Action |
 | --- | --- |
@@ -104,7 +172,19 @@ Keybindings:
 | `Esc` | Close the help or detail overlay, then clear the search or filter, then leave zoom. |
 | `q` / `Ctrl-C` | Leave the watch view without cancelling the job (the footer says `q detach (job keeps running)`). In `dev --tui`, `q` stops the dev job unless `--keep-running` is set, and the footer says `q stop & quit`; below 20×7 the view still says `q stops job`, and a screen too narrow to say so holds `q` back until it is enlarged (`Ctrl-C` always leaves). |
 
-The confirmation for `r` and `c` shows its whole target, the service and the job (and the cluster profile when one is set), wrapped rather than cut. `r` and `c` cannot be armed below 20×7, while the runtime state cannot be read, or once the job is terminal. A prompt the screen can no longer show in full, for example after the terminal shrinks, is dismissed (`Restart dismissed (terminal too small). No request sent.`), and a `y` that arrives after a resize answers what is on screen at the new size. Right before writing the request, the job's state is read again: a job that ended or a service that left the job is reported (`restart: job already terminal; no request sent`). `n` or `Esc` closes the prompt with `Restart dismissed. No request sent.` or `Stop dismissed. No request sent.`; `Enter` is ignored.
+### Restart and stop confirmation
+
+In the development build, `r` and `c` display the service, job and cluster
+profile when set. Check the complete target. Only `y` confirms. Use
+`n` or `Esc` to dismiss the prompt. `Enter` has no effect.
+
+The controls are unavailable below 20×7, when state is unreadable or
+after the job ends. If resizing hides any part of a prompt, Watch
+dismisses it and sends no request. A key after a resize answers the
+prompt currently visible. Watch rechecks job and service state immediately
+before writing a request.
+
+### Log markers and history
 
 Each log row carries a marker column: `E` for lines mentioning `error`/`fatal`/`panic`/`traceback`, `W` for `warn`/`warning` (colored subject to the active color policy). Logs keep their own ANSI colors, but other terminal control sequences (cursor movement, screen clears, clipboard writes) are removed. Progress bars that redraw with carriage returns, such as `tqdm` and PyTorch, show their latest state live, before the line ends with a newline. Each view keeps the newest 2000 lines; `L` opens the full file. Following survives log rotation: when another file replaces the log (an atomic rename, even one of the same size), or the log is truncated or rewritten in place, the pane marks the point (`--- log file replaced; following the new file from its start ---`) and reads the new content from its start instead of skipping it. Opening a detail view, the graph or an overlay keeps a paused log position. In an archive replay the log title reads `END OF RECORDED LOG` instead of `FOLLOW`, and a log missing from the bundle reads `no log for <service> in this bundle` instead of promising output.
 
@@ -112,7 +192,18 @@ Use `--hold-on-exit never|failure|always` on `up` or `watch` to control whether 
 
 The `r` restart action writes a request under `<job>/control/restart/` consumed by the in-allocation Slurm batch supervisor or the local supervisor — the same protocol used by `hpc-compose restart` and `hpc-compose dev` file-watch reloads. Run `hpc-compose dev --tui` to get this live view during a dev session: file-watching keeps reloading changed services in the background while the watch UI (including `r` for an on-demand restart) runs in the foreground. Without `--tui`, `dev` keeps its line-oriented output, which is friendlier for CI and logs: service output streams with `[service]` prefixes, and each reload names the changed files and the services it restarts (for example `dev reload: changed src/app.py -> restarting api, worker`). The watcher ignores `.hpc-compose`, the cache directory, version-control directories such as `.git`, `target`, and dependency and tool-cache directories such as `node_modules`, `.venv`, and `__pycache__`.
 
-The watch view is flicker-free: every frame is written in one synchronized terminal update that repaints only the rows that changed, which also keeps the bytes sent over SSH small. Log files are tailed every 250 ms and runtime state is re-read every second. Slurm is polled every 5 seconds while the job runs, every 15 seconds while it is pending (30 seconds after two minutes in the queue), and not at all once a terminal state is confirmed. Telemetry follows the metrics cadence, but a job without sampler step data is never queried with `sstat` more often than every 30 seconds. Environment variables tune the live view:
+### Refresh intervals and settings
+
+Watch repaints only changed rows in one synchronized terminal update.
+
+- Log files refresh every 250 ms and runtime state every second.
+- Slurm polling runs every 5 seconds for a running job, every 15 seconds
+  for a pending job and every 30 seconds after two minutes in the queue.
+  It stops once a terminal state is confirmed.
+- Telemetry follows the metrics interval. Without sampler step data,
+  Watch waits at least 30 seconds between `sstat` requests.
+
+Use the following variables to adjust the view.
 
 | Variable | Effect |
 | --- | --- |
@@ -142,11 +233,11 @@ the scheduler supplies them, even while the job remains pending. A pending
 reason explains what the scheduler is waiting for; it does not establish that
 the application has stalled.
 
-In `watch`, the service list follows keyboard selection when the services do not all fit and shows how many are hidden (`(+N more)`). Below 20×7 the view only shows the size it needs and what `q` does there (`q detach`, `q exit`, or `q stops job` in `dev --tui`). Use line mode or `logs --lines 200` when a very small terminal cannot show enough context.
-
 ## Logs
 
-Runtime logs live under:
+To follow a service in a terminal, [open Watch](watch.md#3-follow-the-logs).
+For a job that produced no output, [find the job and its logs](troubleshooting.md#first-triage).
+The CLI stores one log per service.
 
 ```text
 <runtime-root>/<job-id>/logs/<service>.log
@@ -291,12 +382,29 @@ Add `--accounting` to `stats` when you need post-run `sacct` rollups for reporti
 
 ### Semantic Phase Attribution (`stats --by-phase` & `diff --jobs --by-phase`)
 
-Pass `--by-phase` to `stats` (`text`/`json`/`csv`/`jsonl`) or `diff --jobs <ids>` for per-phase duration, telemetry uptime, GPU/CPU utilization, `declared_idle_gpu_seconds` vs. `undeclared_idle_gpu_seconds`, and boundary-clipped trapezoidal `gpu_energy_wh`:
+Use `--by-phase` to see the duration, telemetry uptime and GPU and CPU
+utilization for each phase. Check `declared_idle_gpu_seconds` and
+`undeclared_idle_gpu_seconds` for idle time. The CLI integrates power
+with the trapezoidal rule, clipping intervals at phase boundaries to
+compute `gpu_energy_wh`.
+
+For a single job, `stats` supports text, JSON, CSV and JSONL.
 
 ```bash
 hpc-compose stats --by-phase --job-id 12345
+```
+
+For a comparison, replace both job IDs with your own.
+
+```bash
 hpc-compose diff --jobs 12345,12346 --by-phase --format csv
-hpc-compose doctor phases --log-file ./.hpc-compose/<job-id>/logs/client.log
+```
+
+To check how the CLI recognizes phases in your service output, replace
+`./client.log` with the path to your service log.
+
+```bash
+hpc-compose doctor phases --log-file ./client.log
 ```
 
 The text view of a finished run with declared phases looks like this:
@@ -318,11 +426,19 @@ Phases (declared, sampler 5s):
 
 ## Diffing Runs
 
-Use `hpc-compose diff <job-id-1> <job-id-2>` to compare two tracked submissions. The compact text view highlights outcome, resource, and config changes; `--format json` returns the full uncapped diff for notebooks or automation. Older tracked jobs without config snapshots still compare outcome metadata and report a note that config comparison is unavailable.
+[Compare two tracked jobs](compare-runs.md) with
+`hpc-compose diff <job-id-1> <job-id-2>`. The compact view highlights
+changes in outcomes, resources and configuration. Use `--format json`
+for the full diff. Older jobs without configuration snapshots still
+provide outcome metadata. The CLI flags missing snapshots.
 
 ### N-Way Comparison Matrix & Offline HTML/SVG Reports
 
-Pass `--jobs a,b,c` to compare runs in a diff-only matrix (`--format text|csv|json`; `host` and `evidence` rows highlight hardware/telemetry confounders). The matrix ends with notes such as:
+Start with [Compare runs](compare-runs.md) for a worked example. On the
+development build, add `--jobs 12345,12346,12347` to compare several runs.
+The matrix lists only fields that differ. Check the `host` and `evidence`
+rows for differences in hardware or measurement coverage. Choose
+`--format text`, `csv` or `json`. A text matrix can end with these notes.
 
 ```text
 note: hardware confounder detected across compared runs (host.gpu_driver)
@@ -330,11 +446,37 @@ note: incomplete telemetry on job(s) 4252211; treat integrated metrics on degrad
 note: unequal telemetry uptime across compared runs
 ```
 
-Pass `--html <FILE>` or `--svg <FILE>` to `stats` (with optional `--window <start_unix>..<end_unix>` and opt-in `--include-annotations`, which adds a panel of the local, non-authoritative `annotations.jsonl` notes) or to `diff --jobs` (with optional `--factor <path>`), or `--report` to `jobs export`. The HTML page is a single self-contained file that loads nothing from the network (`CSP: default-src 'none'`, the MIT-licensed `uPlot` chart library inline); the SVG is a vector figure for papers. Rendering the same data twice gives byte-identical files:
+#### Choose report files
+
+The development build can write a self-contained HTML page and an SVG
+figure from the same data. The HTML embeds the MIT-licensed uPlot library
+and loads nothing from the network. The SVG is suitable for papers.
+Repeated renders of the same data produce identical files.
+
+For one archived job, replace the path and job ID below.
+Use `--window <start_unix>..<end_unix>` to restrict the time range.
+Add `--include-annotations` only if you want to include local notes from
+`annotations.jsonl`. Check the notes for private information first.
 
 ```bash
-hpc-compose --offline stats --archive-root ./archive --job-id 12345 --html run.html --svg run.svg
-hpc-compose --offline diff --jobs 12345,12346,12347 --archive-root ./archive --html cmp.html
+hpc-compose --offline stats --archive-root ./archive \
+  --job-id 12345 --html run.html --svg run.svg
+```
+
+For multiple jobs, choose the IDs present in your archive and a new filename.
+Use `--factor <path>` to select the setting to compare.
+
+```bash
+hpc-compose --offline diff --jobs 12345,12346,12347 \
+  --archive-root ./archive --html comparison.html
+```
+
+To create a new bundle from tracked runs instead, choose an unused output
+directory. This writes the run records, a report and RO-Crate metadata.
+[Review the contents](artifacts-and-resume.md#provenance-lineage-and-publish-safe-run-bundles)
+before sharing them.
+
+```bash
 hpc-compose jobs export --jobs 12345,12346 --out ./bundle --report --ro-crate
 ```
 
@@ -396,14 +538,9 @@ The next command in an archived `debug` summary keeps `--archive-root` and point
 hpc-compose diff --against-spec --job-id 12345 -f compose.yaml
 ```
 
-Add `--fail-on-change` to exit non-zero on any drift. **Submits a Slurm job when
-the spec is unchanged.** As a CI gate, chain `up` so it runs only when nothing
-changed since the latest tracked run:
-
-```bash
-hpc-compose diff --against-spec \
-  --fail-on-change && hpc-compose up
-```
+Add `--fail-on-change` to exit with a nonzero status on any drift. In
+[CI](ci-integration.md), keep submission in a separate, approved step.
+An unchanged spec alone doesn’t establish that a job should run again.
 
 ## Live Slurm Control & Interactive Inspection
 
@@ -423,7 +560,9 @@ Running allocations poll `<runtime-root>/<job-id>/control/` on shared storage (n
 
 ## Related Docs
 
-- [Operate a Real Cluster Run](runbook.md)
-- [Troubleshoot a Failed Run](troubleshooting.md)
+- [Watch services and logs](watch.md)
+- [Compare runs](compare-runs.md)
+- [Export results](export-results.md)
+- [Troubleshoot a run](troubleshooting.md)
 - [Manage the Cache and Clean Up](cache-management.md)
 - [Artifacts and Resume](artifacts-and-resume.md)

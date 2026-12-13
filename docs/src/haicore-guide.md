@@ -30,7 +30,7 @@ channel.
 Published login endpoint: `haicore.scc.kit.edu`.
 
 ```bash
-ssh <username>@haicore.scc.kit.edu
+ssh "${HAICORE_USER:?Set HAICORE_USER to your FeLS username}@haicore.scc.kit.edu"
 ```
 
 - Use the login username shown by FeLS, not an assumed institutional username.
@@ -76,8 +76,6 @@ ssh <username>@haicore.scc.kit.edu
 ```bash
 module -t avail
 module spider
-module spider <name>
-module show <category/name/version>
 ```
 
 A reproducible host-runtime setup belongs in the spec:
@@ -86,11 +84,12 @@ A reproducible host-runtime setup belongs in the spec:
 x-slurm:
   setup:
     - module purge
-    - module load <category/name/version>
+    - module load category/name/version
     - module list
 ```
 
-- Prefer declarative `x-env.modules` (with optional `purge: true` and `load: [...]`) so `hpc-compose` initializes the site module system and checks module availability during preflight; use `x-slurm.setup` only for extra shell steps.
+- Look up a specific package with `module spider NAME`. Replace `category/name/version` with the exact installed module name and check it with `module show` before using this setup fragment.
+- Prefer declarative `x-env.modules` (with optional `purge: true` and `load: [...]`) so `hpc-compose` initializes the site module system and checks module availability during preflight. Use `x-slurm.setup` only for extra shell steps.
 - The HoreKa 2 transition page says the software environment moves to EasyBuild and module names differ; discover names on the actual target login node instead of copying legacy examples.
 - Do not leave a noisy `module avail` in production job scripts.
 
@@ -106,6 +105,12 @@ x-slurm:
 
 ## Provisioning Before `up`
 
+Choose the configured workspace commands or the direct site tools.
+`workspace status` only reads the workspace but refreshes local state.
+Before creating directories, check the resolved workspace path and set
+`CACHE_DIR`, `CHECKPOINT_DIR` and `EXPORT_DIR` to the absolute paths you
+intend to use in the spec.
+
 ### 1. Inspect the configured workspace through hpc-compose (read-only)
 
 ```bash
@@ -118,29 +123,28 @@ hpc-compose workspace status --format json
 
 ```bash
 hpc-compose workspace allocate --duration-days 30
-hpc-compose workspace extend --days 30
 ```
 
-- `allocate` creates the workspace when it does not exist yet; `extend` uses one of the site's limited extensions.
+- `allocate` creates a missing workspace and leaves an existing one unchanged. For an existing workspace nearing expiry, [check the remaining extensions before renewing](workspaces.md#the-four-commands). Each `workspace extend` consumes one of the site's limited extensions.
 - `workspace release` is destructive and deliberately omitted from setup steps.
 
 ### 3. Use the site tools directly when hpc-compose is not configured
 
 ```bash
-ws_allocate <workspace-name> 30
-ws_find <workspace-name>
 ws_list
+ws_find "${WORKSPACE_NAME:?Set WORKSPACE_NAME to your workspace name}"
 ```
 
-- The legacy site page documents 60 days as the maximum initial lifetime; choose the shortest useful duration and confirm current limits.
-- Record the path returned by `ws_find`; do not guess it.
+- Only for a missing workspace, `ws_allocate NAME 30` requests 30 days. Replace `NAME` with your workspace name. The legacy site page documents 60 days as the maximum initial lifetime. Choose the shortest useful duration and confirm current limits.
+- Record the path returned by `ws_find` after allocation. If lookup fails, stop and check the workspace name and permissions.
 
 ### 4. Create the directories referenced by the spec
 
 ```bash
-export CACHE_DIR="$(ws_find <workspace-name>)/hpc-compose-cache"
-mkdir -p "$CACHE_DIR" "$(dirname <checkpoint-path>)" <artifact-export-dir>
-test -w "$CACHE_DIR"
+mkdir -p "${CACHE_DIR:?Set CACHE_DIR to your shared cache directory}" \
+  "${CHECKPOINT_DIR:?Set CHECKPOINT_DIR to the checkpoint directory}" \
+  "${EXPORT_DIR:?Set EXPORT_DIR to the artifact export directory}" &&
+  test -w "$CACHE_DIR"
 ```
 
 - A successful login-node write test is necessary but does not prove compute-node visibility; use the allocation-backed filesystem probe below before production.
@@ -165,6 +169,12 @@ the cluster resources referenced by the staged spec.
 
 ## Smoke Probes
 
+Run only the checks that apply to your runtime. Ordinary `preflight` can
+create the cache directory and write a test file there. Before an
+allocation-consuming probe, confirm your site's resource limits and costs.
+For the GPU smoke test, first adapt a finite CUDA probe to your site and
+save it as `site-adapted-cuda-probe.yaml`.
+
 ### 1. Static plan
 
 **Allocation-consuming:** no.
@@ -172,10 +182,11 @@ the cluster resources referenced by the staged spec.
 ```bash
 hpc-compose --offline validate -f compose.yaml
 hpc-compose --offline lint --allow-warnings -f compose.yaml
-hpc-compose --offline plan -f compose.yaml
+hpc-compose --offline plan -f compose.yaml --quiet
+hpc-compose --offline explain -f compose.yaml --field x-slurm
 ```
 
-Expected signal: valid spec, understood lint findings, and the intended partition/account/GRES in the plan.
+Expected signal: a valid spec, understood lint findings, the intended service order and the expected partition, account and GRES in the generated `#SBATCH` directives.
 
 ### 2. Login-node capability snapshot
 
@@ -184,10 +195,10 @@ Expected signal: valid spec, understood lint findings, and the intended partitio
 ```bash
 scontrol show partition normal
 srun --help | grep container-image
-hpc-compose doctor cluster-report
+hpc-compose doctor cluster-report --out -
 ```
 
-Expected signal: the target partition is visible, the selected backend is discoverable, and .hpc-compose/cluster.toml is written where preflight loads it automatically.
+Expected signal: the target partition is visible, the selected backend is discoverable and the profile prints as TOML. Review the output before [saving or refreshing the cluster profile](cluster-profiles.md) for preflight.
 
 ### 3. Strict preflight
 
@@ -214,7 +225,7 @@ Expected signal: the compute-node probe can see and safely rename data on cache,
 **Allocation-consuming:** yes. This submits or runs work through Slurm and can consume quota.
 
 ```bash
-hpc-compose test --submit --time 00:02:00 -f <site-adapted-cuda-probe.yaml>
+hpc-compose test --submit --time 00:02:00 -f site-adapted-cuda-probe.yaml
 ```
 
 Expected signal: the requested device is visible and the finite assertion completes.
@@ -224,7 +235,9 @@ Expected signal: the requested device is visible and the finite assertion comple
 **Allocation-consuming:** yes. This submits or runs work through Slurm and can consume quota.
 
 ```bash
-hpc-compose doctor fabric-smoke -f compose.yaml --service <distributed-service> --checks auto --submit
+hpc-compose doctor fabric-smoke -f compose.yaml \
+  --service "${DISTRIBUTED_SERVICE:?Set DISTRIBUTED_SERVICE to your service name}" \
+  --checks auto --submit
 ```
 
 Expected signal: requested MPI/NCCL probes complete on the actual runtime path.

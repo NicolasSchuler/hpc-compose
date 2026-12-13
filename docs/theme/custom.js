@@ -85,13 +85,15 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // Keep the step number in the source heading and in copied links.
-  document.querySelectorAll(".first-job h2 > a.header").forEach((link) => {
-    const number = link.textContent.match(/^(\d+)\. /);
+  document.querySelectorAll(".guide h2 > a.header").forEach((link) => {
+    const first = link.firstChild;
+    const number = first?.nodeValue?.match(/^(\d+)\. /);
     if (!number) return;
     const badge = document.createElement("span");
     badge.className = "step-number";
     badge.textContent = number[1];
-    link.replaceChildren(badge, " " + link.textContent.slice(number[0].length));
+    first.replaceData(0, number[0].length, " ");
+    link.prepend(badge);
   });
 
   // mdBook renders fold controls as anchors without an href. Keep its click
@@ -127,7 +129,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const headings = Array.from(
     document.querySelectorAll("main h1, main h2, main h3, main h4"),
   );
-  const headingBefore = (element) => {
+  const sectionBefore = (element) => {
     let found = null;
     for (const heading of headings) {
       if (heading.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) {
@@ -136,8 +138,10 @@ document.addEventListener("DOMContentLoaded", () => {
         break;
       }
     }
-    return (found ? found.textContent : document.title).trim();
+    return found;
   };
+  const headingBefore = (element) =>
+    (sectionBefore(element)?.textContent ?? document.title).trim();
 
   const scrollRegions = [];
   document.querySelectorAll("main table").forEach((table) => {
@@ -592,7 +596,14 @@ document.addEventListener("DOMContentLoaded", () => {
       : [];
     let label;
     let detail;
-    if (commands.length === 1) {
+    const section = language === "text" ? sectionBefore(pre)?.id : null;
+    if (section === "start-in-a-chat" || section === "copy-paste-prompt") {
+      pre.classList.add("prompt");
+      label = section === "start-in-a-chat"
+        ? "Copy prompt: Start in a chat"
+        : "Copy prompt: Review a project with an installed skill";
+      detail = label;
+    } else if (commands.length === 1) {
       label = `Copy command: ${commands[0]}`;
       detail = label;
     } else if (commands.length > 1) {

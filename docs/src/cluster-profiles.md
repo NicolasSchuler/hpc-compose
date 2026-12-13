@@ -6,13 +6,20 @@ snapshots, not provisioning or authorization records.
 
 For HAICORE-specific resource, workspace, and container notes, see [HAICORE Guide](haicore-guide.md).
 
-Generate a best-effort profile on the target login node:
+On the target login node, inspect the detected profile first. This queries
+local tools and prints TOML without replacing a saved profile.
+
+```bash
+hpc-compose doctor cluster-report --out -
+```
+
+When ready, write or refresh the profile. The default destination is
+`.hpc-compose/cluster.toml`. If a selected settings profile defines
+`cluster_profile`, the command writes to that path.
 
 ```bash
 hpc-compose doctor cluster-report
 ```
-
-This writes `.hpc-compose/cluster.toml` by default (or the active settings profile's `cluster_profile` path when `--profile <name>` is selected). Use `--out -` to print TOML instead.
 
 ## What Gets Discovered
 
@@ -74,11 +81,27 @@ During `preflight`, `[containers].approved_backends`, `[slurm.defaults]`, and `[
 
 ## Drift Checks and Multi-Cluster Profiles
 
-After maintenance windows or Slurm upgrades, compare the live cluster against the checked-in profile without mutating files:
+The `--diff`, `--check` and `--remote` options here require `main`.
+On 0.2.4, run `hpc-compose doctor cluster-report --out -` on the login
+node and compare the printed TOML to your saved file.
+
+After maintenance or a Slurm upgrade, compare the current login node with
+the saved profile. This checks live capabilities without rewriting the profile.
 
 ```bash
 hpc-compose doctor cluster-report --diff
+```
+
+For a check against a specific saved file, use `--check`.
+
+```bash
 hpc-compose doctor cluster-report --check --against .hpc-compose/haicore.toml
+```
+
+From a laptop, this alternative opens an SSH connection to the login host
+in the `haicore` profile.
+
+```bash
 hpc-compose doctor cluster-report --remote --profile haicore --diff
 ```
 
@@ -125,7 +148,9 @@ and [Manage Cluster Workspaces](workspaces.md).
 
 ## MPI Smoke Probe
 
-For MPI services, render a small rank-count probe against the service's real runtime path:
+Replace `trainer` with your MPI service. This writes a script to
+`mpi-smoke.sbatch` without submitting it. Keep the script private as
+it can contain resolved environment values.
 
 ```bash
 hpc-compose doctor mpi-smoke -f compose.yaml --service trainer --script-out mpi-smoke.sbatch
@@ -141,7 +166,9 @@ The smoke plan keeps allocation and MPI launch settings but strips application w
 
 ## Fabric Smoke Probe
 
-For distributed GPU or fabric-sensitive services, render a broader smoke probe:
+For distributed GPU or fabric-sensitive services, preview a broader
+probe. This writes `fabric-smoke.sbatch` without submitting it. Keep
+the script private.
 
 ```bash
 hpc-compose doctor fabric-smoke -f compose.yaml --service trainer --checks auto --script-out fabric-smoke.sbatch

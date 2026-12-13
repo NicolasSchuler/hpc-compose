@@ -1,14 +1,21 @@
-# Worked Failure Recovery
+<a name="worked-failure-recovery"></a>
 
-This narrative follows one spec through five distinct failures. Each stage keeps
-the previous fix, so the evidence advances from authoring to environment,
-scheduler, runtime, and recovery. Use [Troubleshooting](troubleshooting.md) as
-the symptom lookup reference after you understand the flow.
+# Recover a failed job
 
-## Starting Point
+A Python service starts, but its readiness check times out. Follow one job
+from validation to recovery and see how a single port number explains the
+failure. For a different symptom, [start with troubleshooting](troubleshooting.md).
 
-The workload should start a small HTTP service and retain diagnostics if the
-run fails:
+> **Before you start** · This is a worked example. You can read it without
+> cluster access. The YAML below includes the fixes. You can validate it
+> offline without reproducing the failures or submitting a job.
+
+## Starting point
+
+Save this as `compose.yaml` in a new folder. Set `CACHE_DIR` to an approved
+shared directory for your project. The service writes a diagnostic file,
+listens on the local interface for 45 seconds, then exits. A failed job
+should collect the file during shutdown.
 
 ```yaml
 name: recovery-demo
@@ -31,146 +38,156 @@ services:
   api:
     image: python:3.12-slim
     command:
-      - /bin/sh
-      - -lc
+      - python
+      - -u
+      - -c
       - |
-        mkdir -p /hpc-compose/job/diagnostics
-        python --version > /hpc-compose/job/diagnostics/python.txt 2>&1
-        exec python -m http.server 8000
+        import os
+        import platform
+        from http.server import HTTPServer, SimpleHTTPRequestHandler
+        from pathlib import Path
+        from threading import Timer
+
+        folder = Path("/hpc-compose/job/diagnostics")
+        folder.mkdir(parents=True, exist_ok=True)
+        os.chdir(folder)
+        Path("python.txt").write_text(platform.python_version())
+        with HTTPServer(("127.0.0.1", 8000), SimpleHTTPRequestHandler) as server:
+            print("Listening on", server.server_port)
+            Timer(45, server.shutdown).start()
+            server.serve_forever()
     readiness:
       type: tcp
       port: 8000
       timeout_seconds: 30
 ```
 
-The snippets below show only the field that changes.
+<a name="stage-1-invalid-field"></a>
 
-## Stage 1: Invalid Field
+## Validation rejects a field
 
-An author adds a familiar Docker Compose key:
+The first draft used Docker Compose’s `ports` field. Validation stopped
+at `services.api.ports`. Services here share the host network, so the
+server chooses its own port. The corrected file keeps `readiness.port`
+and removes `ports`.
 
-```yaml
-services:
-  api:
-    ports:
-      - "8000:8000"
+```bash
+hpc-compose --offline validate -f compose.yaml \
+  --strict-env --quiet
 ```
 
-| Step | Result |
-| --- | --- |
-| Symptom | `validate` exits before planning and names unsupported `services.api.ports`. |
-| Evidence | `hpc-compose --offline validate -f compose.yaml` |
-| Interpretation | This is not legal hpc-compose YAML. One allocation uses explicit host-network semantics; Docker port publishing is outside scope. |
-| Fix | Remove `ports`; keep the explicit readiness port and use `reach`/SSH tunneling when external access is needed. |
-| Expected next signal | `validate` succeeds and `plan --format json` contains service `api`. |
+Expect `spec is valid`. If a variable is missing, check `CACHE_DIR` in
+your shell. To access a supported service from another machine, review
+[SSH tunneling](notebook.md) and its network requirements.
 
-No Slurm contact or quota is involved. Do not move to preflight until the static
-contract is valid.
+<a name="stage-2-preflight-finds-node-local-storage"></a>
 
-## Stage 2: Preflight Finds Node-Local Storage
+## Preflight flags the cache location
 
-To get past a missing path quickly, the cache was changed to:
+An earlier attempt used a cache under `/tmp`. The login node could write
+there, but compute nodes need to read the same prepared image. The
+corrected path is on shared storage.
 
-```yaml
-x-slurm:
-  cache_dir: /tmp/hpc-compose-cache
+**On the login node**, preflight may query Slurm, create the cache
+directory and write a temporary test file. It does not submit a job.
+
+```bash
+hpc-compose preflight --strict --format json -f compose.yaml
 ```
 
-| Step | Result |
-| --- | --- |
-| Symptom | Strict preflight rejects or warns about an unsafe node-local cache. |
-| Evidence | `hpc-compose preflight --strict --format json -f compose.yaml` |
-| Interpretation | Image preparation occurs before the job, while compute-node runtime must see the result later. `/tmp` does not establish that shared contract. |
-| Fix | Allocate or locate approved shared storage, create the directory, persist it through the selected profile, and restore `cache_dir: ${CACHE_DIR}`. |
-| Expected next signal | Strict preflight reports no cache policy failure. With explicit quota approval, `preflight --fs-probes` confirms compute-node visibility. |
+Resolve any warnings, including storage warnings, before continuing.
+A [compute-node filesystem probe](production-readiness.md#shared-storage)
+needs a separate allocation. Its default client deadline is 120 seconds
+(`HPC_COMPOSE_FS_PROBE_TIMEOUT_MS` overrides it). On timeout the CLI
+attempts to cancel the probe job and reports the retained probe directory.
 
-The filesystem probe submits a tiny job. The ordinary strict check does not. The active probe has a 120-second client deadline by default (`HPC_COMPOSE_FS_PROBE_TIMEOUT_MS` overrides it); on timeout hpc-compose cancels the tracked Slurm job and retains the probe directory named in the error.
+<a name="stage-3-the-job-is-pending"></a>
 
-## Stage 3: The Job Is Pending
+## The job stays pending
 
-**Submits a Slurm job.** Submission now succeeds:
+**Only submit if you intend to use compute quota.** Check the account,
+partition, runtime and time limit. If a job ID already exists, skip this
+command and inspect that job.
 
 ```bash
 hpc-compose up --detach --format json -f compose.yaml
 ```
 
-Then read its scheduler state:
+Save the returned `job_id`. In this example it is `12345`. Substitute your
+own ID in all remaining commands.
 
 ```bash
-hpc-compose status --format json -f compose.yaml
+hpc-compose status --format json -f compose.yaml --job-id 12345
 ```
 
-| Step | Result |
-| --- | --- |
-| Symptom | The tracked job remains `PENDING`; no service log exists yet. |
-| Evidence | Status JSON includes the scheduler reason. |
-| Interpretation | A reason such as `Priority` or `Resources` means the scheduler accepted the job and is waiting for capacity. However, never-start reasons such as `PartitionTimeLimit`, `BadConstraints`, or `DependencyNeverSatisfied` mean the job will not start as submitted — `hpc-compose status` and `hpc-compose debug` print a `Diagnosis:` block advising you to cancel and fix the spec. Queue observations are not reservations or start-time guarantees. |
-| Fix | For `Priority`/`Resources`, wait (or deliberately reduce geometry/walltime if policy permits; do not submit duplicate copies). For a never-start `Diagnosis:`, cancel the job, fix the offending spec field, and resubmit. |
-| Expected next signal | The same job id moves to `RUNNING`, then service state and logs appear. |
+The example shows `PENDING` with reason `Resources`. Slurm accepted the job
+and is waiting for capacity. Wait for the same ID to reach `RUNNING`
+before looking for service logs.
 
-`status` reads scheduler state and does not create another allocation.
-The pending job begins consuming compute quota only when Slurm starts it.
+If the reason is `PartitionTimeLimit`, `BadConstraints` or
+`DependencyNeverSatisfied`, check the limit, constraints or prerequisite.
+Review [the effect of cancellation](runbook.md#clean-up-deliberately)
+before replacing the job. A second submission could leave two jobs queued.
 
-## Stage 4: Runtime and Readiness Disagree
+<a name="stage-4-runtime-and-readiness-disagree"></a>
 
-Suppose the command accidentally serves on `8001` while readiness still checks
-`8000`:
+## The service starts but readiness fails
 
-```yaml
-command: /bin/sh -lc 'mkdir -p /hpc-compose/job/diagnostics; python --version > /hpc-compose/job/diagnostics/python.txt 2>&1; exec python -m http.server 8001'
-readiness:
-  type: tcp
-  port: 8000
-  timeout_seconds: 30
-```
-
-| Step | Result |
-| --- | --- |
-| Symptom | Slurm runs the batch job, the process starts, but readiness times out and the tracked run fails. |
-| Evidence | `hpc-compose debug -f compose.yaml` joins scheduler state, launcher/service state, and bounded log tails. `doctor readiness -f compose.yaml --service api` explains the normalized probe. |
-| Interpretation | Backend and scheduling succeeded. The application contract is inconsistent: producer port `8001`, consumer probe `8000`. |
-| Fix | Make command and readiness use the same port, then run a finite `test --submit` before another production launch. |
-| Expected next signal | Readiness becomes ready, the finite test completes, and a later normal run reaches `COMPLETED`. |
-
-The failed run consumed quota while it waited for readiness. A short explicit
-timeout bounded the cost.
-
-## Stage 5: Recover On-Failure Artifacts
-
-The failed attempt already used `collect: on_failure`, so teardown should have
-copied `/hpc-compose/job/diagnostics/**` into tracked artifact state.
+The failed job reached `RUNNING`, then stopped after the 30-second readiness
+timeout. Inspect the batch and service logs. This can query Slurm and show
+sensitive output.
 
 ```bash
-hpc-compose status --verify --format json -f compose.yaml
-hpc-compose artifacts --tarball -f compose.yaml
+hpc-compose debug -f compose.yaml --job-id 12345
 ```
 
-| Step | Result |
-| --- | --- |
-| Symptom | The application failed, but the diagnostic payload is needed after the allocation exited. |
-| Evidence | `status --verify` checks tracked artifact metadata; `artifacts` prints the export manifest and destination. |
-| Interpretation | Collection during teardown and later export are separate. A missing payload is recovery evidence, not proof that the application never wrote it. |
-| Fix | Inspect the tracked manifest, source path, collect policy, and export destination. Keep canonical checkpoints outside the exported bundle. |
-| Expected next signal | `./recovered/<job-id>/` contains bundle metadata and the collected diagnostic file; the tarball can be moved to durable storage. |
+The failed run logged `Listening on 8001`. Inspect the probe in the file
+that was submitted. This command explains the probe without running it.
 
-Artifact export is a local/shared-storage write and does not submit compute. Do
-not delete tracked runtime state or release the workspace until the recovered
-payload and canonical resume data are verified.
-
-## What the Sequence Established
-
-```text
-validate ─► preflight ─► status ─► debug/readiness ─► verify/artifacts
- syntax       environment  queue        runtime          recovery
+```bash
+hpc-compose doctor readiness -f compose.yaml --service api
 ```
 
-Each command narrows the failure boundary. Repeating submission before that
-boundary is understood adds cost without adding discriminating evidence.
+The probe targets port `8000`. It waited on a different port from the
+server. The corrected YAML uses `8000` in both places. On a successful run,
+the probe passes, the timer stops the server and the job can reach
+`COMPLETED`.
+
+<a name="stage-5-recover-on-failure-artifacts"></a>
+
+## Recover the diagnostic file
+
+Use the ID of the **failed** attempt. The corrected example’s successful
+run skips collection because `collect` is set to `on_failure`.
+
+```bash
+hpc-compose status -f compose.yaml \
+  --job-id 12345 --verify --format json
+```
+
+If `artifacts-manifest` passed, export the files. This writes to the
+configured destination and can replace a previous export for that job.
+
+```bash
+hpc-compose artifacts -f compose.yaml --job-id 12345 --tarball
+```
+
+Check for `recovered/12345/diagnostics/python.txt` and `default.tar.gz`.
+The file records the Python version used in the failed run. If it’s
+missing, check [the collection policy and logs](troubleshooting.md#missing-results).
+Keep the job directory and any live checkpoint until you have verified
+your copy.
+
+## What the sequence established
+
+Validation caught an unsupported field. Preflight found the storage problem.
+The queue reason explained the wait. Only the service log and the probe
+together revealed the port mismatch. The diagnostic file survived the failed
+allocation because collection was configured before submission.
 
 ## Related Docs
 
-- [Quickstart](quickstart.md)
-- [Troubleshooting](troubleshooting.md)
-- [Runtime Observability](runtime-observability.md)
-- [Artifacts and Resume](artifacts-and-resume.md)
-- [Production Readiness](production-readiness.md)
+- [Troubleshoot another symptom](troubleshooting.md)
+- [Export results](export-results.md)
+- [Read service logs](watch.md)
+- [Prepare for an expensive run](production-readiness.md)

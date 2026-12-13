@@ -101,7 +101,7 @@ companions-check:
     cargo build --locked
     (cd companions/hpc-compose-bar && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo build --locked && cargo test --locked)
     (cd companions/hpc-compose-mcp && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo build --locked && cargo test --locked && cargo run --locked -- benchmark)
-    if cargo deny --version >/dev/null 2>&1; then cargo deny --config deny.toml --manifest-path companions/hpc-compose-bar/Cargo.toml check && cargo deny --config deny.toml --manifest-path companions/hpc-compose-mcp/Cargo.toml check; fi
+    if cargo deny --version >/dev/null 2>&1; then cargo deny --manifest-path companions/hpc-compose-bar/Cargo.toml check && cargo deny --manifest-path companions/hpc-compose-mcp/Cargo.toml check; fi
     if [[ "$(uname -s)" == "Darwin" ]] && command -v swift >/dev/null 2>&1; then (cd companions/hpc-compose-bar/macos && swift build && swift run hpc-compose-bar-selftest); fi
     python3 companions/tests/verify_cli_contracts.py
 
@@ -109,8 +109,8 @@ companions-check:
 # unused-dependency and outdated-crate reports when those subcommands exist).
 deps-check:
     cargo deny check
-    cargo deny --config deny.toml --manifest-path companions/hpc-compose-bar/Cargo.toml check
-    cargo deny --config deny.toml --manifest-path companions/hpc-compose-mcp/Cargo.toml check
+    cargo deny --manifest-path companions/hpc-compose-bar/Cargo.toml check
+    cargo deny --manifest-path companions/hpc-compose-mcp/Cargo.toml check
     @if cargo machete --version >/dev/null 2>&1; then cargo machete . companions/hpc-compose-bar companions/hpc-compose-mcp || echo "note: cargo-machete reported unused dependencies above" >&2; else echo "skip: cargo-machete not installed" >&2; fi
     @if cargo outdated --version >/dev/null 2>&1; then cargo outdated --root-deps-only; else echo "skip: cargo-outdated not installed" >&2; fi
 
@@ -203,8 +203,8 @@ fuzz-check:
 
 release-check: _require-cargo-subcommands
     cargo deny check
-    cargo deny --config deny.toml --manifest-path companions/hpc-compose-bar/Cargo.toml check
-    cargo deny --config deny.toml --manifest-path companions/hpc-compose-mcp/Cargo.toml check
+    cargo deny --manifest-path companions/hpc-compose-bar/Cargo.toml check
+    cargo deny --manifest-path companions/hpc-compose-mcp/Cargo.toml check
     if cargo nextest --version >/dev/null 2>&1; then cargo llvm-cov nextest --workspace --locked --no-report && cargo test --workspace --doc --locked; else cargo llvm-cov --workspace --locked --no-report; fi
     # Broad core-logic gate (mirrors the CI Coverage job): excludes presentation
     # surfaces so a regression in core planner/runtime/job logic trips here first.

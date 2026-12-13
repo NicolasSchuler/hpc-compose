@@ -162,9 +162,20 @@ effects = ["local-read", "scheduler-read", "sensitive-output"]
 summary = "Collect tracked state, scheduler state, and log tails for diagnosis."
 
 [[commands.overrides]]
+flags = ["--preflight"]
+authorization_tier = "scoped-local-mutation"
+add_effects = ["local-write"]
+description = "Creates the selected cache directory if needed and writes a temporary file there. Debug output remains sensitive."
+
+[[commands.overrides]]
 flags = ["--remote"]
 add_effects = ["network-or-ssh"]
 description = "Delegates the diagnosis over SSH."
+
+[[commands.overrides]]
+flags = ["--remote", "--preflight"]
+authorization_tier = "explicit-runtime-or-external-mutation"
+description = "Runs the cache write check on the login host over SSH. Obtain explicit permission for that remote write."
 
 [[commands]]
 path = "dev"
@@ -442,14 +453,14 @@ description = "Prints the generated script, which can contain commands, paths, a
 
 [[commands]]
 path = "preflight"
-authorization_tier = "automatic-read-only"
-effects = ["local-read", "scheduler-read"]
-summary = "Check submission-host prerequisites without submitting by default."
+authorization_tier = "scoped-local-mutation"
+effects = ["local-read", "local-write", "scheduler-read"]
+summary = "Check submission-host prerequisites, create the selected cache directory if needed and write a temporary file there. Only --fs-probes submits a job."
 
 [[commands.overrides]]
 flags = ["--fs-probes"]
 authorization_tier = "explicit-quota"
-add_effects = ["local-write", "executes-user-code", "scheduler-submit", "scheduler-cancel", "polls"]
+add_effects = ["executes-user-code", "scheduler-submit", "scheduler-cancel", "polls"]
 description = "Submits a tiny Slurm job to probe shared filesystem behavior."
 
 [[commands]]

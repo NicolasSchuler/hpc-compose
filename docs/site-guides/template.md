@@ -32,6 +32,12 @@ $storage
 
 ## Provisioning Before `up`
 
+Choose the configured workspace commands or the direct site tools.
+`workspace status` only reads the workspace but refreshes local state.
+Before creating directories, check the resolved workspace path and set
+`CACHE_DIR`, `CHECKPOINT_DIR` and `EXPORT_DIR` to the absolute paths you
+intend to use in the spec.
+
 $provisioning
 
 Cluster profiles are **advisory policy snapshots**: `doctor cluster-report`
@@ -50,6 +56,12 @@ the cluster resources referenced by the staged spec.
 $cache_policy
 
 ## Smoke Probes
+
+Run only the checks that apply to your runtime. Ordinary `preflight` can
+create the cache directory and write a test file there. Before an
+allocation-consuming probe, confirm your site's resource limits and costs.
+For the GPU smoke test, first adapt a finite CUDA probe to your site and
+save it as `site-adapted-cuda-probe.yaml`.
 
 $smoke_probes
 

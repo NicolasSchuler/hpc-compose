@@ -39,7 +39,7 @@ saved state from the resume directory.
 - [dev-python-app.yaml](example-source.md#dev-python-app) mounts Python source and prepares dependencies separately for fast iteration.
 - [dev-python-smoke.yaml](example-source.md#dev-python-smoke) runs a finite test of that app.
 - [env-file.yaml](example-source.md#env-file) shows how multiple environment files and inline values interact.
-- [jupyter.yaml](example-source.md#jupyter) starts JupyterLab on a GPU node and checks the log for readiness.
+- [jupyter.yaml](example-source.md#jupyter) starts JupyterLab on a GPU node and checks the log for readiness. Set a fresh, private `JUPYTER_TOKEN` before submitting. The fallback `change-me` is public. See the [notebook guide](notebook.md).
 - [healthcheck-compat.yaml](example-source.md#healthcheck-compat) translates supported Compose `nc` and `curl` health checks into readiness conditions.
 - [restart-policy.yaml](example-source.md#restart-policy) limits restarts when a service fails repeatedly.
 - [secrets-hf-token.yaml](example-source.md#secrets-hf-token) loads a token from a file and rejects a missing or empty value.
@@ -116,9 +116,9 @@ stage sets `OMP_NUM_THREADS` to match its CPU request.
 From the repository root, check the example without contacting Slurm.
 
 ```bash
-hpc-compose --offline validate -f examples/static-checks.yaml
+hpc-compose --offline validate -f examples/static-checks.yaml --quiet
 hpc-compose --offline lint --format json -f examples/static-checks.yaml
-hpc-compose --offline plan -f examples/static-checks.yaml
+hpc-compose --offline plan -f examples/static-checks.yaml --quiet
 ```
 
 An empty `findings` array means no supported rule found a mismatch. Read
@@ -145,3 +145,4 @@ requests. See [what static checks establish](cli-reference.md#what-static-resour
 - [Adapt Docker Compose](docker-compose-migration.md)
 - [YAML fields](spec-reference.md)
 - [Run and monitor a job](runbook.md)
+- [Watch services and logs](watch.md)

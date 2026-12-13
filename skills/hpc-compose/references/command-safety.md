@@ -8,13 +8,13 @@ Apply the highest matching authorization tier. `sensitive-output` is an independ
 
 May run automatically when its independent sensitive-output guard is also satisfied.
 
-`cache`, `cache inspect`, `cache list`, `completions`, `config`, `context`, `debug`, `diff`, `doctor`, `doctor fabric-smoke`, `doctor mpi-smoke`, `doctor phases`, `doctor readiness`, `events`, `explain`, `inspect`, `jobs`, `jobs list`, `lint`, `logs`, `plan`, `preflight`, `ps`, `pull`, `reach`, `remote`, `remote status`, `render`, `schema`, `stats`, `status`, `validate`, `watch`, `workspace`.
+`cache`, `cache inspect`, `cache list`, `completions`, `config`, `context`, `debug`, `diff`, `doctor`, `doctor fabric-smoke`, `doctor mpi-smoke`, `doctor phases`, `doctor readiness`, `events`, `explain`, `inspect`, `jobs`, `jobs list`, `lint`, `logs`, `plan`, `ps`, `pull`, `reach`, `remote`, `remote status`, `render`, `schema`, `stats`, `status`, `validate`, `watch`, `workspace`.
 
 ## 2. `scoped-local-mutation`
 
 Requires authorization for the named local write scope.
 
-`artifacts`, `doctor cluster-report`, `jobs export`, `notebook promote`, `workspace status`.
+`artifacts`, `doctor cluster-report`, `jobs export`, `notebook promote`, `preflight`, `workspace status`.
 
 ## 3. `explicit-runtime-or-external-mutation`
 
@@ -50,7 +50,9 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `clean` | `--dry-run` | `automatic-read-only` | removes `local-write`, `local-delete` | Preview the cleanup plan without deleting files. |
 | `config` | `--show-values` | unchanged | adds `sensitive-output` | Disables redaction of sensitive-looking values. Agents must not use or ingest this output. |
 | `context` | `--show-values` | unchanged | adds `sensitive-output` | Disables redaction of sensitive-looking interpolation values. Agents must not use or ingest this output. |
+| `debug` | `--preflight` | `scoped-local-mutation` | adds `local-write` | Creates the selected cache directory if needed and writes a temporary file there. Debug output remains sensitive. |
 | `debug` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the diagnosis over SSH. |
+| `debug` | `--remote` + `--preflight` | `explicit-runtime-or-external-mutation` | none | Runs the cache write check on the login host over SSH. Obtain explicit permission for that remote write. |
 | `diff` | `--remote` | unchanged | adds `network-or-ssh` | Delegates pairwise/matrix diff over SSH, or fetches the remote snapshot read-only for laptop-side --against-spec comparison. |
 | `diff` | `--html` | `scoped-local-mutation` | adds `local-write` | Writes a standalone offline comparison HTML report to the given path. |
 | `diff` | `--svg` | `scoped-local-mutation` | adds `local-write` | Writes a deterministic comparison SVG figure to the given path. |
@@ -78,7 +80,7 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `notebook` | `--dry-run` | `scoped-local-mutation` | removes `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` | Skips preparation and submission but writes an owner-only notebook script to the explicit or default path. |
 | `notebook` | `--local` | `explicit-runtime-or-external-mutation` | removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel` | Runs the interactive service through the local supervisor instead of Slurm. |
 | `plan` | `--show-script` | unchanged | adds `sensitive-output` | Prints the generated script, which can contain commands, paths, and expanded values. Prefer explain; do not ingest unredacted script output. |
-| `preflight` | `--fs-probes` | `explicit-quota` | adds `local-write`, `executes-user-code`, `scheduler-submit`, `scheduler-cancel`, `polls` | Submits a tiny Slurm job to probe shared filesystem behavior. |
+| `preflight` | `--fs-probes` | `explicit-quota` | adds `executes-user-code`, `scheduler-submit`, `scheduler-cancel`, `polls` | Submits a tiny Slurm job to probe shared filesystem behavior. |
 | `ps` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
 | `pull` | `--remote` | unchanged | adds `network-or-ssh` | Delegates command resolution over SSH. |
 | `reach` | `--open` | `explicit-runtime-or-external-mutation` | adds `network-or-ssh`, `polls` | Opens the SSH tunnel in the foreground. |

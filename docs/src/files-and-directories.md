@@ -181,7 +181,11 @@ Lock sidecars carry no data and remain persistent so every process coordinates t
 
 The three roots above are written by `hpc-compose` itself. They are **not** the same as the cluster workspaces and site storage directories your job reads and writes — those you provision yourself.
 
-When you submit from a laptop with `hpc-compose up --remote`, the project is first staged to a per-project directory on the login node:
+When you [submit from a laptop](remote-submission.md), `up --remote` stages
+your project on the login node. **Check the CLI version before staging.**
+Version 0.2.4 uses only the project directory name and can delete files in
+the destination without a preview. Two projects with the same name can
+share a destination. On `main` the default path includes a digest.
 
 ```text
 ~/.hpc-compose-remote/<project>-<hash>/   # default remote stage (or <remote_dir>/<project>-<hash>/ when settings `remote_dir` is set)
@@ -189,23 +193,28 @@ When you submit from a laptop with `hpc-compose up --remote`, the project is fir
 
 `<hash>` is a short digest of the local project path, so two local projects with the same directory name never share (or delete each other's) remote stage. The staged root is the **settings base**: the directory that contains `.hpc-compose/settings.toml`. Keep that file at the repo root so your whole source tree is staged. If your compose file sits in a subdirectory with no repo-root settings file, only that subdirectory is staged and the rest of your tree is hidden from the job (`hpc-compose` warns when it stages only a subdir). The stage includes project settings (`.hpc-compose/settings.toml`, `.hpc-compose/cluster.toml`) but excludes tracked job/runtime state. See [Submit From Your Laptop With `up --remote`](runbook.md#5b-submit-from-your-laptop-with-up---remote).
 
-Staging copies your **repo**. It does **not** allocate cluster workspaces (for example `ws_allocate`) or create site storage directories. You must create cache, dataset, checkpoint, and other site storage paths yourself before the run — a missing host bind-mount or storage directory blocks preflight.
-
-Preflight remediation reflects this boundary. For a relative or in-repo missing path it tells you to create the directory; for an absolute missing path it notes that the path may be a cluster workspace or site storage location and should be provisioned with your site's allocation command (for example `ws_allocate`) or an `x-slurm.setup` step, because `hpc-compose` stages your repo but does not allocate workspaces or create site storage directories.
+Staging copies your project. Provision the cluster workspace separately.
+If preflight reports a missing bind source, create the file or directory
+on the submission host or fix the mount path before repeating the check.
+Job setup runs inside the allocation, too late to supply files needed by
+preflight or image preparation. Preflight can create its own cache
+directory and write a test file there.
 
 For storage that must be visible from both the login node and compute nodes, `hpc-compose preflight -f compose.yaml --fs-probes` submits a tiny Slurm job with `sbatch --parsable`, tracks the returned job ID, and polls an atomic result file. The probe checks the cache directory, explicit runtime root, resume directory, and shared scratch path for login-to-compute visibility, compute-to-login visibility, atomic rename behavior, and compute-node filesystem headroom. The default `preflight` command stays a cheap login-node check; use `--fs-probes` only when you are on a Slurm login node and want active evidence about a shared filesystem. If the client deadline expires, hpc-compose terminates a stalled local submit process, cancels the accepted job through the resolved `scancel` binary, and retains the probe directory for diagnosis.
 
 ### Bootstrapping required directories
 
-`x-slurm.setup` is the declarative bootstrap phase: its commands run on the allocated node before any service starts, so it is the right place to create the cache/data/results sub-directories your bind mounts expect. Allocate (or look up) the workspace first, then create the layout declaratively:
+On the login node, [allocate or look up the workspace](workspaces.md)
+and verify its path. Set `WORKSPACE` to that absolute path. Create only
+the directories your spec needs, for example these four shared paths.
 
-```yaml
-x-slurm:
-  setup:
-    # $WORKSPACE is resolved on the node (e.g. exported by an earlier step or your shell rc);
-    # ws_allocate / ws_find belong in your session, not here, because they allocate quota.
-    - mkdir -p "$WORKSPACE"/{cache,data,results,runtime}
+```bash
+mkdir -p "${WORKSPACE:?Set WORKSPACE to your shared workspace}"/cache \
+  "$WORKSPACE/data" "$WORKSPACE/results" "$WORKSPACE/runtime"
 ```
+
+Reserve `x-slurm.setup` for steps that can wait until the allocation
+starts, such as creating a job-specific subdirectory under a mounted path.
 
 For **in-repo** directories (relative bind-mount sources such as `./results`), commit them with a `.gitkeep` so they exist and are staged, rather than relying on them being created at runtime. Use absolute cluster paths for large/scratch data that should *not* be staged, and relative in-repo paths for small inputs that travel with the project.
 

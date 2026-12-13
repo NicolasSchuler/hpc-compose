@@ -4,15 +4,17 @@ The resolved cache directory stores imported and prepared runtime artifacts. It 
 
 ## Choose A Cache Path
 
-Use a project scratch, work, or shared filesystem path:
+Set `CACHE_DIR` to an approved path on shared storage. On the login node,
+create the directory and check that you can write there.
 
 ```bash
-export CACHE_DIR=/cluster/shared/hpc-compose-cache
-mkdir -p "$CACHE_DIR"
-test -w "$CACHE_DIR"
+mkdir -p "${CACHE_DIR:?Set CACHE_DIR to your shared cache}" &&
+  test -w "$CACHE_DIR"
 ```
 
-You can record that path in `.hpc-compose/settings.toml` instead of every compose file:
+Export `CACHE_DIR` if your spec uses `x-slurm.cache_dir: ${CACHE_DIR}`.
+Otherwise, set `x-slurm.cache_dir` directly or replace `<shared-cache-dir>`
+below with the absolute path in `.hpc-compose/settings.toml`.
 
 ```toml
 default_profile = "dev"
@@ -77,17 +79,24 @@ scratch parent. The layer cache and final images stay on shared storage.
 
 ## Prune Cache Entries
 
+> **Check your version before pruning.** The previews in this section and
+> [After Upgrading](#after-upgrading) require `main`. Version 0.2.4 lacks
+> `cache prune --dry-run`. If that flag is rejected, stop and use
+> `hpc-compose cache list` to inspect the cache. Dropping the flag requests
+> deletion.
+
 Pruning deletes cached image artifacts and staged dataset and model entries.
 Select entries either by age (`--age <days>`) or as everything the current plan
 does not reference (`--all-unused`); the two are mutually exclusive.
 
-Preview a selection first. This lists the exact entries, their count, and total
-size, and deletes nothing:
+Set `CACHE_DIR` to the absolute path of your shared cache. Preview the
+selection first. This lists the exact entries, their count and total size
+without deleting anything.
 
 ```bash
 hpc-compose cache prune --dry-run \
   --age 7 \
-  --cache-dir '<shared-cache-dir>'
+  --cache-dir "${CACHE_DIR:?Set CACHE_DIR to your shared cache}"
 ```
 
 **Deletes cache entries.** Prune entries older than 7 days from one cache
@@ -95,11 +104,12 @@ directory:
 
 ```bash
 hpc-compose cache prune --age 7 \
-  --cache-dir '<shared-cache-dir>'
+  --cache-dir "${CACHE_DIR:?Set CACHE_DIR to your shared cache}"
 ```
 
-**Deletes cache entries.** Prune entries older than 14 days from the cache of
-the `dev` settings profile:
+**Deletes cache entries.** This alternative prunes entries older than 14
+days from the `dev` profile's cache. Preview that specific selection first
+with `hpc-compose --profile dev cache prune --age 14 --dry-run`.
 
 ```bash
 hpc-compose --profile dev \
@@ -115,7 +125,7 @@ hpc-compose cache prune \
   --all-unused -f compose.yaml
 ```
 
-Each prune shows the same preview as `--dry-run` and asks before deleting
+On `main` each prune shows the same preview as `--dry-run` and asks before deleting
 anything. In a non-interactive shell (stdin or stderr not a terminal) it refuses
 with exit code 2 instead of prompting; add `--yes` there only to a command whose
 `--dry-run` output you reviewed.
@@ -166,8 +176,10 @@ It does not prune content-addressed cache artifacts; use `cache prune` for `base
 
 ## After Upgrading
 
-Cache keys include the tool version, so upgrading `hpc-compose` invalidates existing cached artifacts. Expect a full rebuild on the next `prepare` or `up`. Afterward, preview the entries your current spec no longer uses; this deletes
-nothing:
+Cache keys include the tool version, so upgrading `hpc-compose` invalidates
+existing cached artifacts. Expect a full rebuild on the next `prepare` or
+`up`. On `main`, preview the entries your current spec no longer uses
+without deleting anything. [Check your version first](#prune-cache-entries).
 
 ```bash
 hpc-compose cache prune --dry-run \

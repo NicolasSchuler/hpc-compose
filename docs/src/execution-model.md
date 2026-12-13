@@ -122,11 +122,18 @@ produced it:
   `--line N` names the field behind one script line, and the bare command
   prints the full line-range map.
 
+Start with the redacted field map. Use `--field x-slurm.time` to trace a
+time limit or `--line 42` to look up a specific script line.
+
 ```bash
-hpc-compose render --annotate -f compose.yaml
-hpc-compose explain -f compose.yaml                        # full map
-hpc-compose explain -f compose.yaml --field x-slurm.time   # field -> lines
-hpc-compose explain -f compose.yaml --line 42              # line -> field
+hpc-compose --offline explain -f compose.yaml
+```
+
+**Private output.** Render the annotated script only where you can safely
+view resolved secrets.
+
+```bash
+hpc-compose --offline render --annotate -f compose.yaml
 ```
 
 Two caveats. First, coverage is deliberately best-effort: SBATCH directives,

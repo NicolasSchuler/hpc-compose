@@ -18,8 +18,8 @@ older or the command is missing, [check the installation guide](installation.md)
 ## 2. Preview the job offline
 
 Save [minimal-batch.yaml](https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/examples/minimal-batch.yaml)
-as `compose.yaml` in a new folder. The file defines one service named `app`
-and sets a ten-minute time limit.
+as `compose.yaml` in a **new folder**, separate from the Redis preview.
+The file defines one service named `app` and sets a ten-minute time limit.
 
 <details>
 <summary>View the complete YAML</summary>
@@ -46,13 +46,14 @@ preview the job. The `-f compose.yaml` flag selects this file even if you
 have set `HPC_COMPOSE_FILE` for another project.
 
 ```bash
-hpc-compose --offline validate -f compose.yaml --strict-env
-hpc-compose --offline lint -f compose.yaml --allow-warnings
-hpc-compose --offline plan -f compose.yaml
+hpc-compose --offline validate -f compose.yaml --strict-env --quiet
+hpc-compose --offline lint -f compose.yaml --allow-warnings --quiet
+hpc-compose --offline plan -f compose.yaml --quiet
 ```
 
-Skip the CLI’s **Next** suggestions for now. Check that the plan shows
-`minimal-batch`, one node, the `app` service and the default `pyxis` runtime.
+Look for `spec is valid` and resolve any errors. On older versions, skip
+any **Next** suggestions. Check that the plan shows `minimal-batch`, one
+node, the `app` service and the default `pyxis` runtime.
 If your cluster uses Apptainer, Singularity or host software,
 [choose the matching runtime](runtime-backends.md) and check the plan again.
 For the [host runtime](runtime-backends.md#host-runtime-notes), remove
@@ -83,12 +84,12 @@ and compute nodes can both access.
 
 ### Choose shared storage
 
-Ask your site for a writable cache directory. Add `cache_dir` inside the
-existing `x-slurm` section. Replace the path below with your actual directory
-and keep the existing time, memory and CPU settings.
+Ask your site for a writable cache directory. Insert this line under
+`x-slurm`, aligned with `cpus_per_task`. Replace the example path with
+your directory. This is also where you resolve a cache warning (`HPC004`)
+from the offline check.
 
 ```yaml
-x-slurm:
   cache_dir: /cluster/shared/your-project/hpc-compose-cache
 ```
 
@@ -111,13 +112,14 @@ unspecified account or partition can use a site default.
 
 ### Run preflight
 
+Preflight checks local prerequisites and may query Slurm. It can create
+the cache directory and write a temporary test file. It won’t submit a job.
+
 ```bash
 hpc-compose preflight -f compose.yaml --strict
 ```
 
-Preflight checks local prerequisites and may query Slurm. It can create
-the cache directory and write a temporary test file. It does not submit a
-job. With `--strict`, warnings also stop the check. If it fails, resolve
+With `--strict`, warnings also stop the check. If it fails, resolve
 the first reported problem and repeat the check.
 See [troubleshooting](troubleshooting.md) for missing tools, runtime support
 and storage errors.
@@ -177,5 +179,6 @@ values before sharing them.
 ## Read Next
 
 - [Choose an example for your workload](examples.md)
+- [Watch services and logs](watch.md)
 - [Submit and monitor subsequent jobs](runbook.md)
 - [Prepare for longer or more expensive jobs](production-readiness.md)

@@ -27,12 +27,13 @@ If you only remember one distinction: `sbatch` gets the allocation; `srun` start
 
 ## A Minimal `sbatch` Script
 
-A traditional Slurm script often looks like this:
+Save this example as `hello.sbatch`. It uses the site's default partition
+and assumes Python is available on the compute node. If your site requires
+an explicit partition or account, add the appropriate `#SBATCH` directives.
 
 ```bash
 #!/usr/bin/env bash
 #SBATCH --job-name=hello-slurm
-#SBATCH --partition=<partition>
 #SBATCH --time=00:10:00
 #SBATCH --cpus-per-task=2
 #SBATCH --mem=4G
@@ -43,7 +44,9 @@ hostname
 python -c 'print("hello from a Slurm job")'
 ```
 
-Submit it from a Slurm login node:
+**Optional submission.** Run this from a Slurm login node only when you
+intend to spend allocation time on the script. Skip it if you're trying
+the hpc-compose version below.
 
 ```bash
 sbatch hello.sbatch
@@ -53,14 +56,15 @@ sbatch hello.sbatch
 
 ## Where `hpc-compose` Fits
 
-The equivalent `hpc-compose` starting point is a spec:
+For the container version, save this as `compose.yaml`. It also uses the
+site's default partition. Add `x-slurm.partition` and `x-slurm.account`
+if your site requires them.
 
 ```yaml
 name: hello-slurm
 
 x-slurm:
   job_name: hello-slurm
-  partition: <partition>
   time: "00:10:00"
   cpus_per_task: 2
   mem: 4G
@@ -71,14 +75,16 @@ services:
     command: python -c "import socket; print('hello from', socket.gethostname())"
 ```
 
-Preview the generated Slurm script before submitting:
+Check the plan and the generated time limit offline.
 
 ```bash
-hpc-compose plan -f compose.yaml
-hpc-compose plan --show-script -f compose.yaml
+hpc-compose --offline plan -f compose.yaml --tree --quiet
+hpc-compose --offline explain -f compose.yaml --field x-slurm.time
 ```
 
-Run it on a supported Slurm login node:
+**Optional submission.** This submits a separate job and can consume
+quota. First check [runtime support](runtime-backends.md) and configure
+a [shared cache](cache-management.md) on the login node.
 
 ```bash
 hpc-compose up -f compose.yaml
@@ -90,10 +96,11 @@ hpc-compose up -f compose.yaml
 
 `hpc-compose` translates top-level and service `x-slurm` fields into `#SBATCH` directives and `srun` arguments. For the exact field-by-field mapping and the full command surface (`sbatch`, `srun`, `render`, `up`, tracked follow-ups), see [Spec Reference](spec-reference.md) and [CLI Reference](cli-reference.md). Prefer first-class fields when they exist; use raw `submit_args` or `extra_srun_args` only for site-specific options that `hpc-compose` does not model directly.
 
-When debugging, inspect the generated script:
+For a complete script preview, use a private terminal. The script can
+contain [resolved secrets](secrets.md#secrets-at-rest).
 
 ```bash
-hpc-compose plan --show-script -f compose.yaml
+hpc-compose --offline plan --show-script -f compose.yaml
 ```
 
 If a job was submitted but failed before service logs appeared, inspect Slurm state and batch output through:
@@ -116,11 +123,11 @@ The same rule applies to host paths mounted through `volumes`: the compute node 
 
 ## Small Checks That Explain A Lot
 
-These commands are useful in tiny smoke tests:
+Inside a smoke test, check the host, job ID and operating system.
 
 ```bash
 hostname
-env | grep '^SLURM_' | sort
+printf 'Slurm job ID: %s\n' "${SLURM_JOB_ID:-unset}"
 python -c 'import socket; print(socket.gethostname())'
 cat /etc/os-release
 ```
@@ -131,7 +138,7 @@ Inside a container, `cat /etc/os-release` should describe the container image. O
 
 | Symptom | Likely misunderstanding | Next step |
 | --- | --- | --- |
-| `plan` looks fine but `up` fails immediately | Static validation is not the same as cluster readiness. | Run `hpc-compose debug -f compose.yaml --preflight` on the login node. |
+| `plan` looks fine but `up` fails immediately | Static validation cannot check the cluster. | On the login node, `hpc-compose debug -f compose.yaml --preflight` can create the cache directory and write a test file there. |
 | `srun` does not accept `--container-image` | Pyxis is not available or not loaded in Slurm. | Read [Runtime Backends](runtime-backends.md) and use the site-supported backend. |
 | Cache warnings mention local paths | The cache path is not shared between login and compute nodes. | Configure `x-slurm.cache_dir` or `[profiles.<name>.cache]` (`dir = "..."`) in `.hpc-compose/settings.toml` with shared storage. |
 | A GPU job waits longer than expected | The request may be larger than available idle resources. | Check site queue policy and start with the smallest useful request. |

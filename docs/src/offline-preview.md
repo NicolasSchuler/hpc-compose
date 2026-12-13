@@ -1,18 +1,18 @@
 # Preview a job offline
 
-Start with two services. Redis accepts connections and a worker sends it
-commands. If the worker starts too early, its first request can fail. The
-plan shows how hpc-compose orders the services and what it waits for.
+If a worker connects while Redis is starting, its first request can fail.
+Use the offline preview to check when the worker can start, then trace
+a time limit from your YAML to the Slurm batch script.
 
-You can follow this guide on Linux or macOS with
-[hpc-compose 0.2.1 or later](installation.md). You won’t need an account
-on a cluster, a container runtime or any compute quota.
+> **Before you start** · Use [hpc-compose 0.2.1 or later](installation.md)
+> on Linux or macOS. You won’t need a cluster account, a container runtime
+> or any compute quota.
 
 ## Save the example
 
 Save [app-redis-worker.yaml](https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/examples/app-redis-worker.yaml)
 as `compose.yaml` in an empty folder. Open a terminal in that folder.
-If you already have the repository, you can use the copy under `examples/`.
+You can also copy the complete file below.
 
 <details>
 <summary>View the complete YAML</summary>
@@ -62,34 +62,57 @@ services:
 ## Check the service order
 
 ```bash
-hpc-compose --offline plan -f compose.yaml
+hpc-compose --offline plan \
+  -f compose.yaml --tree --quiet
 ```
 
-Look for `redis -> worker` on the `service order` line. Both services share a single Slurm
-allocation. The plan lists their images and reports whether they are cached.
-A `cache miss` means the image would need preparation before the job runs.
-Skip any commands under **Next**. This walkthrough stays offline.
+Look for `spec is valid`, then read the tree from the top. Both services
+share one Slurm allocation.
 
-If the command cannot find the file, check the current folder and the filename.
-From the root of a source checkout, use
-`hpc-compose --offline plan -f examples/app-redis-worker.yaml` instead.
+```text
+spec is valid
+redis cache miss
+    ├── readiness: tcp 127.0.0.1:6379 (timeout 30s)
+    └── worker cache miss
+        └── depends_on: redis [service_healthy]
+```
+
+A `cache miss` means the image needs preparation before the job runs.
+It’s normal during this preview. Some terminals use plain lines such as
+`|--` to draw the tree.
+
+<details>
+<summary>Can’t find the file?</summary>
+
+Make sure your terminal is in the folder where you saved `compose.yaml`.
+From a repository checkout, you can also replace `-f compose.yaml` with
+`-f examples/app-redis-worker.yaml` in both commands.
+
+</details>
 
 ## See what the worker waits for
 
+- **Redis** gets up to 30 seconds to accept a TCP connection on `127.0.0.1:6379`.
+- **The worker** waits for that check to succeed because its `depends_on`
+  entry specifies `service_healthy`. Once started, it sends `PING` to check
+  that Redis can answer a request.
+
+Try changing `service_healthy` to `service_started` in your copy and preview
+it again. The worker now waits only for startup. Restore `service_healthy`
+before continuing.
+
+## Find the time limit in the batch script
+
+The YAML requests 15 minutes under `x-slurm.time`. Ask the CLI which part of
+the script that field controls.
+
 ```bash
-hpc-compose --offline plan -f compose.yaml --tree
+hpc-compose --offline explain \
+  -f compose.yaml --field x-slurm.time
 ```
 
-The tree connects two parts of the YAML.
-
-- Redis defines a TCP readiness check on `127.0.0.1:6379` with a 30-second timeout.
-- The worker’s `depends_on` entry sets `condition: service_healthy`. At runtime
-  the worker waits for the TCP check to succeed. A listening port establishes
-  that Redis accepts connections. A successful application request is a separate check.
-
-For comparison, change `service_healthy` to `service_started` in your copy and
-preview it again. The worker now waits only for startup. Restore
-`service_healthy` before using the example on a cluster.
+Look for `#SBATCH --time=00:15:00`. Slurm applies this limit to the whole
+job, so both services share the same 15 minutes.
 
 ## What the preview establishes
 

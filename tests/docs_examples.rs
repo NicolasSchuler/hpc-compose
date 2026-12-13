@@ -282,9 +282,9 @@ fn onboarding_previews_services_offline_and_submits_only_the_minimal_job() {
         commands,
         [
             "hpc-compose --version",
-            "hpc-compose --offline validate -f compose.yaml --strict-env",
-            "hpc-compose --offline lint -f compose.yaml --allow-warnings",
-            "hpc-compose --offline plan -f compose.yaml",
+            "hpc-compose --offline validate -f compose.yaml --strict-env --quiet",
+            "hpc-compose --offline lint -f compose.yaml --allow-warnings --quiet",
+            "hpc-compose --offline plan -f compose.yaml --quiet",
             "hpc-compose --offline plan -f compose.yaml --format json",
             "hpc-compose preflight -f compose.yaml --strict",
             "hpc-compose up -f compose.yaml --detach --format json",
@@ -309,11 +309,7 @@ fn onboarding_previews_services_offline_and_submits_only_the_minimal_job() {
             "missing first-job guidance: {expected}"
         );
     }
-    for page in [&root_readme, &landing, &preview] {
-        assert!(page.contains("app-redis-worker.yaml"));
-        assert!(page.contains("hpc-compose --offline plan -f compose.yaml"));
-        assert!(!page.contains("hpc-compose up "));
-    }
+    check_offline_preview(&root_readme, &landing, &preview);
     assert!(
         landing.contains("examples.md#app-redis-workeryaml"),
         "the multi-service landing path should route through the annotated example guide"
@@ -332,6 +328,86 @@ fn onboarding_previews_services_offline_and_submits_only_the_minimal_job() {
         task_guide.contains("runtime-backends.md#host-runtime-notes"),
         "host-backend selection should link a shipped guide instead of a phantom example"
     );
+}
+
+fn check_offline_preview(readme: &str, landing: &str, preview: &str) {
+    // The UTF-8 locale selects the line drawing used in all three excerpts.
+    let project = tempfile::tempdir().expect("create preview project");
+    fs::copy(
+        repo_root().join("examples/app-redis-worker.yaml"),
+        project.path().join("compose.yaml"),
+    )
+    .expect("copy Redis example");
+    let run_offline = |args: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_hpc-compose"))
+            .current_dir(project.path())
+            .env_clear()
+            .env("HOME", project.path())
+            .env("CACHE_DIR", project.path().join("cache"))
+            .env("LANG", "en_US.UTF-8")
+            .arg("--offline")
+            .args(args.split_whitespace())
+            .output()
+            .expect("run offline walkthrough");
+        assert!(
+            output.status.success(),
+            "{args}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("UTF-8 preview")
+    };
+    let plan = "plan -f compose.yaml --tree --quiet";
+    let tree = run_offline(plan);
+    let normalize = |page: &str| page.replace("\n> ", "\n").replace("\\\n  ", "");
+    for page in [readme, landing, preview] {
+        let page = normalize(page);
+        assert!(page.contains("app-redis-worker.yaml"));
+        assert!(page.contains(&format!("```bash\nhpc-compose --offline {plan}\n```")));
+        assert!(
+            page.contains(&format!("```text\n{tree}```")),
+            "expected {tree}"
+        );
+        assert!(!page.contains("hpc-compose up "));
+    }
+    let explain = "explain -f compose.yaml --field x-slurm.time";
+    assert!(normalize(preview).contains(&format!("hpc-compose --offline {explain}")));
+    let directive = "#SBATCH --time=00:15:00";
+    assert!(run_offline(explain).contains(directive) && preview.contains(directive));
+}
+
+#[test]
+fn copying_an_operational_example_does_not_run_another_cli_action() {
+    // GitHub and mdBook copy the entire fence, including any alternatives.
+    let fence = Regex::new(r"(?ms)^```(?:bash|sh|shell|zsh|console)\n(.*?)^```").unwrap();
+    let action = Regex::new(
+        r"(?x)\bhpc-compose\s+(?:
+            (?:up|run|alloc|dev|notebook|shell|test|prepare|preflight|cancel|down|restart|clean)\b
+            | (?:cache\s+prune|jobs\s+export|workspace\s+(?:allocate|extend|release))\b
+            | .*?--(?:submit|run|fs-probes|preflight|preemption|remote|show-values|show-script)\b
+        )",
+    )
+    .unwrap();
+    for (name, content) in docs_src_markdown_files() {
+        let content = content.replace("\n> ", "\n").replace("\\\n", " ");
+        for block in fence.captures_iter(&content) {
+            let commands = &block[1];
+            // A single `alloc` command can run another CLI inside the allocation.
+            let invocations = commands
+                .lines()
+                .filter(|line| !line.trim_start().starts_with('#'))
+                .flat_map(|line| line.split([';', '&', '|']))
+                .filter(|line| line.contains("hpc-compose "));
+            if invocations.clone().count() < 2 {
+                continue;
+            }
+            for line in invocations {
+                assert!(
+                    !action.is_match(line) || line.contains("--dry-run"),
+                    "docs/src/{name}: give the action its own copy target\n{commands}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -394,7 +470,7 @@ fn runtime_observability_documents_watch_ui_controls_and_line_mode() {
         fs::read_to_string(repo_root().join("docs/src/runtime-observability.md"))
             .expect("runtime observability docs");
     for expected in [
-        "Keybindings:",
+        "### Keyboard shortcuts",
         "`Tab`",
         "`j` / `Down`",
         "`n` / `N`",
@@ -442,6 +518,12 @@ fn markdown_heading_anchors(content: &str) -> BTreeSet<String> {
         .lines()
         .filter_map(|line| {
             let trimmed = line.trim_start();
+            if let Some(anchor) = trimmed
+                .strip_prefix(r#"<a name=""#)
+                .and_then(|value| value.strip_suffix(r#""></a>"#))
+            {
+                return Some(anchor.to_string());
+            }
             let level = trimmed.chars().take_while(|ch| *ch == '#').count();
             if level == 0
                 || level > 6
@@ -452,16 +534,7 @@ fn markdown_heading_anchors(content: &str) -> BTreeSet<String> {
             {
                 return None;
             }
-            let mut heading = trimmed[level..].trim().trim_end_matches('#').trim();
-            if let Some(without_brace) = heading.strip_suffix('}')
-                && let Some(marker) = without_brace.rfind(" {#")
-            {
-                let anchor = &without_brace[marker + 3..];
-                if !anchor.is_empty() {
-                    return Some(anchor.to_string());
-                }
-                heading = heading[..marker].trim();
-            }
+            let heading = trimmed[level..].trim().trim_end_matches('#').trim();
 
             let mut anchor = String::new();
             let mut previous_dash = false;
@@ -1142,11 +1215,46 @@ fn documented_shorthand_commands_do_not_reference_removed_commands_or_flags() {
 }
 
 #[test]
+fn migration_alternatives_are_valid_service_fragments_when_copied_individually() {
+    let migration = include_str!("../docs/src/docker-compose-migration.md");
+    let mut readiness = 0;
+    let mut preparation = 0;
+    for block in migration.split("```yaml\n").skip(1) {
+        let (fragment, _) = block.split_once("```").expect("end of YAML block");
+        let mut yaml = String::from("services:\n  app:\n    command: echo ready\n");
+        if fragment.starts_with("readiness:") {
+            readiness += 1;
+            yaml.push_str("    image: redis:7\n");
+        } else if fragment.starts_with("image:") && fragment.contains("x-runtime:") {
+            preparation += 1;
+        } else {
+            continue;
+        }
+        for line in fragment.lines() {
+            yaml.push_str(&format!("    {line}\n"));
+        }
+        hpc_compose::spec::ComposeSpec::load_with_interpolation_vars_from_str(
+            &repo_root().join("compose.yaml"),
+            &yaml,
+            &BTreeMap::new(),
+        )
+        .unwrap_or_else(|err| panic!("unusable migration fragment: {err:#}\n{yaml}"));
+    }
+    assert_eq!(readiness, 4, "separate TCP, HTTP, log and sleep checks");
+    assert_eq!(
+        preparation, 1,
+        "separate Docker build and hpc-compose preparation"
+    );
+}
+
+#[test]
 fn documented_full_yaml_worked_specs_parse_cleanly() {
     // Worked full-spec examples in operational guides (such as failure-recovery.md)
     // must parse cleanly under ComposeSpec so broken readiness/schema blocks are caught.
     let target_files = [
+        "docker-compose-migration.md",
         "failure-recovery.md",
+        "offline-preview.md",
         "quickstart.md",
         "secrets.md",
         "spec-reference.md",

@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 from unittest import mock
 from urllib.parse import urljoin, urlparse
@@ -15,6 +18,24 @@ assert SPEC is not None and SPEC.loader is not None
 assets = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = assets
 SPEC.loader.exec_module(assets)
+
+
+class ChapterLinks(HTMLParser):
+    """Collect discovery links from the rendered book, independent of attribute order."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.metadata = set()
+        self.anchors = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        fields = dict(attrs)
+        if tag == "link":
+            self.metadata.add(
+                (fields.get("rel"), fields.get("type"), fields.get("href"))
+            )
+        elif tag == "a":
+            self.anchors.add(fields.get("href"))
 
 
 class AgentAssetGeneratorTests(unittest.TestCase):
@@ -87,13 +108,87 @@ class AgentAssetGeneratorTests(unittest.TestCase):
         for section, url in assets.validate_llms_index():
             if "/raw/" in url:
                 marker = f"<!-- source: {url} -->"
-                self.assertEqual(full.count(marker), 1, url)
-                self.assertEqual(marker in essential, section != "Optional", url)
-        self.assertIn("/raw/offline-preview.md -->", essential)
+                self.assertEqual(
+                    full.count(marker), int(section != "Browse on demand"), url
+                )
+                self.assertEqual(
+                    marker in essential,
+                    section not in {"Optional", "Browse on demand"},
+                    url,
+                )
+        for guide in (
+            "SUMMARY",
+            "offline-preview",
+            "remote-submission",
+            "watch",
+            "compare-runs",
+            "export-results",
+            "troubleshooting",
+        ):
+            self.assertIn(f"/raw/{guide}.md -->", essential)
+        self.assertNotIn("/raw/example-source.md -->", full)
         self.assertNotIn("/raw/cli-reference.md -->", essential)
         self.assertIn("/hpc-compose/agent-command-policy.json)", essential)
-        for link in assets.LINK_RE.finditer(full):
+        for link in assets.LINK_TARGET_RE.finditer(full):
             self.assertTrue(urlparse(link["url"]).scheme, link["url"])
+
+    def test_downloads_preserve_shell_commands_and_resolve_guide_images(self) -> None:
+        outputs = assets.site_outputs(assets.load_toml(assets.POLICY_SOURCE))
+        for file in ("llms-ctx.txt", "llms-ctx-full.txt"):
+            context = outputs[Path(file)].decode()
+            for name in re.findall(r"<!-- source: .*/raw/(.+?\.md) -->", context):
+                chapter = outputs[Path("raw") / name].decode()
+                for block in re.findall(
+                    r"^```(?:bash|sh|shell)\n.*?^```$",
+                    chapter,
+                    re.MULTILINE | re.DOTALL,
+                ):
+                    self.assertIn(block, context, f"{file} changed a command in {name}")
+            for guide, image in (("watch", "watch"), ("compare-runs", "comparison")):
+                chapter = outputs[Path(f"raw/{guide}.md")].decode()
+                relative = f"../images/{image}.png"
+                absolute = (
+                    f"https://nicolasschuler.github.io/hpc-compose/images/{image}.png"
+                )
+                self.assertIn(relative, chapter)
+                self.assertIn(absolute, context)
+                self.assertEqual(
+                    context.count(relative), 0, f"{file} still uses {relative}"
+                )
+
+    @unittest.skipUnless(shutil.which("mdbook"), "requires mdBook")
+    def test_every_chapter_advertises_its_markdown_and_agent_index(self) -> None:
+        raw = assets.raw_markdown()
+        chapters = {
+            Path("raw") / link["url"]
+            for link in assets.LINK_RE.finditer(raw[Path("raw/SUMMARY.md")].decode())
+        }
+        self.assertEqual(chapters, raw.keys() - {Path("raw/SUMMARY.md")})
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run(
+                [
+                    "mdbook",
+                    "build",
+                    str(assets.DOCS_SOURCE.parent),
+                    "--dest-dir",
+                    directory,
+                ],
+                check=True,
+            )
+            for chapter in chapters:
+                page = chapter.relative_to("raw").with_suffix(".html")
+                if page.name == "README.html":
+                    page = page.with_name("index.html")
+                links = ChapterLinks()
+                links.feed((Path(directory) / page).read_text(encoding="utf-8"))
+                prefix = "../" * len(page.parent.parts)
+                for rel, mime, filename in (
+                    ("alternate", "text/markdown", chapter.as_posix()),
+                    ("describedby", "text/plain", "llms.txt"),
+                ):
+                    href = prefix + filename
+                    self.assertIn((rel, mime, href), links.metadata, str(page))
+                    self.assertIn(href, links.anchors, str(page))
 
     def test_raw_chapters_only_link_to_available_local_files(self) -> None:
         outputs = assets.site_outputs(assets.load_toml(assets.POLICY_SOURCE))
@@ -107,7 +202,7 @@ class AgentAssetGeneratorTests(unittest.TestCase):
             if path.suffix != ".md":
                 continue
             text = content.decode()
-            urls = [link["url"] for link in assets.LINK_RE.finditer(text)]
+            urls = [link["url"] for link in assets.LINK_TARGET_RE.finditer(text)]
             urls.extend(re.findall(r'\b(?:src|href)="([^"]+)"', text))
             for url in urls:
                 target = urlparse(urljoin(str(path), url))
@@ -136,6 +231,13 @@ class AgentAssetGeneratorTests(unittest.TestCase):
         url = "https://nicolasschuler.github.io/hpc-compose/raw/absent.md"
         with self.assertRaisesRegex(assets.GenerationError, "absent.md"):
             assets.context_bytes([("Optional", url)], {}, full=True)
+        with (
+            mock.patch.object(
+                assets, "validate_llms_index", return_value=[("Browse on demand", url)]
+            ),
+            self.assertRaisesRegex(assets.GenerationError, "absent.md"),
+        ):
+            assets.site_outputs(assets.load_toml(assets.POLICY_SOURCE))
 
     def test_site_surface_contains_all_raw_pages_schemas_and_policy_aliases(
         self,
@@ -163,13 +265,14 @@ class AgentAssetGeneratorTests(unittest.TestCase):
             for path in (assets.ROOT / "schema/outputs").glob("*.schema.json")
         }
         self.assertTrue(expected_output_schemas <= set(outputs))
-        self.assertTrue(
-            all(
-                b"{{#include" not in content
-                for path, content in outputs.items()
-                if path.parts[0] == "raw"
-            )
-        )
+        for path, content in outputs.items():
+            if path.parts[0] == "raw":
+                with self.subTest(page=path):
+                    self.assertNotIn(b"{{#include", content)
+                    # Readers on GitHub see mdBook heading attributes as text.
+                    self.assertIsNone(
+                        re.search(rb"(?m)^#{1,6} .+ \{#[^}\n]+\}$", content)
+                    )
 
     def test_compact_skill_reference_contains_every_policy_override(self) -> None:
         policy = assets.load_toml(assets.POLICY_SOURCE)

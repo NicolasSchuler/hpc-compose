@@ -1,24 +1,27 @@
 # Run multiple services in one Slurm job
 
-Define your services in Compose-style YAML. Inspect the batch script before
-you submit, then follow each service’s logs.
+Describe your services in Compose-style YAML. Inspect the batch script
+before you submit, then follow each service’s logs.
 
 [Install the CLI](installation.md) [First cluster job](quickstart.md)
 
-## Preview a job offline
+<a name="preview-a-job-offline"></a>
+
+## Try it without a cluster
 
 Save [the Redis example](https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/examples/app-redis-worker.yaml)
-as `compose.yaml` in a new folder. Run the command there to see why the worker
-waits for Redis to accept connections on port 6379.
+as `compose.yaml` in a new folder. Run the command there with hpc-compose
+0.2.1 or later. The worker waits for Redis to accept connections on port 6379.
 
 A `cache miss` is normal. This preview won’t download images or contact Slurm.
 
 [Read the plan](offline-preview.md)
 
-> **Plan excerpt** *Offline*
+> **Service plan** *Offline*
 >
 > ```bash
-> hpc-compose --offline plan -f compose.yaml --tree
+> hpc-compose --offline plan \
+>   -f compose.yaml --tree --quiet
 > ```
 >
 > ```text
@@ -39,9 +42,9 @@ A `cache miss` is normal. This preview won’t download images or contact Slurm.
   Adapt a PyTorch launch with torchrun.
 - [Start a notebook](notebook.md)
   Connect to JupyterLab on a compute node.
-- [Compare runs](runtime-observability.md#n-way-comparison-matrix--offline-htmlsvg-reports)
-  Review metrics in an offline HTML report.
+- [Compare runs](compare-runs.md)
+  Check what changed between two jobs.
 
 [CLI reference](cli-reference.md) · [YAML reference](spec-reference.md) ·
 [Troubleshooting](troubleshooting.md) · [For AI agents](ai-agent-setup.md) ·
-[llms.txt](https://nicolasschuler.github.io/hpc-compose/llms.txt)
+[llms.txt](https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/llms.txt)

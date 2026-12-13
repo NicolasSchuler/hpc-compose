@@ -64,34 +64,57 @@ The cluster has a small site policy, enforced by Slurm:
 
 ## Quickstart
 
-From the repository root:
+From the repository root, start the three local containers. The first run
+builds the image.
 
 ```bash
 scripts/devcluster.sh up
-scripts/devcluster.sh sinfo
-scripts/devcluster.sh run dev-cluster/specs/hello.yaml
-hpc-compose test --submit --dev-cluster -f dev-cluster/specs/_extra/test-pass.yaml
-scripts/devcluster.sh down
 ```
 
-`up` builds the image on first use, starts the three containers, and returns
-once both compute nodes are idle. `down` removes the containers and their
-volumes.
-
-To smoke-test another project tree with the same cluster:
+Check that both compute nodes are idle.
 
 ```bash
-scripts/devcluster.sh up --project /path/to/project
-scripts/devcluster.sh run compose.yaml
-hpc-compose test --submit --dev-cluster -f compose.smoke.yaml
-scripts/devcluster.sh down
+scripts/devcluster.sh sinfo
 ```
 
-`test --submit --dev-cluster` is a source-checkout convenience wrapper: it starts
-the checked-in dev cluster with the current project mounted at `/workspace`, then
-runs `hpc-compose test --submit` on the login node. It is useful on macOS for
-a real local `sbatch` smoke test, but it does not make macOS a real runtime
-execution host.
+Submit the hello job to the local scheduler.
+
+```bash
+scripts/devcluster.sh run dev-cluster/specs/hello.yaml
+```
+
+Alternatively, run a finite smoke test. This starts the cluster if necessary
+and submits a separate test job.
+
+```bash
+hpc-compose test --submit --dev-cluster -f dev-cluster/specs/_extra/test-pass.yaml
+```
+
+### Test another project
+
+To use your own project in place of this repository, first finish any running
+jobs. From the hpc-compose checkout, mount your project at `/workspace`.
+
+```bash
+scripts/devcluster.sh up --project "${PROJECT_DIR:?Set PROJECT_DIR to your project directory}"
+```
+
+Submit the mounted project's `compose.yaml`.
+
+```bash
+scripts/devcluster.sh run compose.yaml
+```
+
+Alternatively, run this smoke test **from your project's root** with a
+source-checkout build of hpc-compose. The wrapper selects the project to
+mount from the current directory and submits the test on the login node.
+
+```bash
+hpc-compose test --submit --dev-cluster -f compose.smoke.yaml
+```
+
+This lets you exercise a real `sbatch` from macOS while the Linux containers
+run the job.
 
 Specs run in the dev cluster should use `runtime.backend: host`. That keeps the
 local loop tractable and avoids nesting Pyxis/Enroot or Apptainer inside
@@ -99,34 +122,61 @@ Docker/Podman. If your production spec uses a container backend, keep a small
 host-backend smoke variant for local scheduler validation and revalidate the
 container runtime on the real cluster.
 
+### Remove the local cluster
+
+Skip this step if you're continuing the tour with the repository mounted.
+When finished, save any results you need outside the cluster volumes.
+From the hpc-compose checkout, `down` removes the containers and **deletes
+their volumes**, including the cluster home directories and shared cache.
+
+```bash
+scripts/devcluster.sh down
+```
+
 ## A Short Tour
 
 Each step shows something a single-node toy scheduler cannot. The cluster stays
 up between steps.
 
-Two services on two nodes. The client reaches the server by node hostname, and
-`stats` reports CPU use for both nodes:
+Submit two services on two nodes. The client reaches the server by node
+hostname.
 
 ```bash
 scripts/devcluster.sh run dev-cluster/specs/multi-node.yaml
+```
+
+Check CPU use for both nodes.
+
+```bash
 scripts/devcluster.sh exec hpc-compose stats -f dev-cluster/specs/multi-node.yaml
 ```
 
-A job on the `gpu` partition that asks for both simulated GPUs and uses one.
-The summary reports the idle GPU time of the over-requested device:
+Submit a job on the `gpu` partition that asks for both simulated GPUs and
+uses one.
 
 ```bash
 scripts/devcluster.sh run dev-cluster/specs/simulated-gpu.yaml
+```
+
+On the current `main` checkout, look for idle GPU time on the unused
+device in the summary.
+
+```bash
 scripts/devcluster.sh exec hpc-compose stats -f dev-cluster/specs/simulated-gpu.yaml --summary
 ```
 
-Site policy. Write the cluster profile next to the policy specs, then let
-`validate` compare a request against it before anything is submitted; the
-overlay asks for thirty minutes in a partition that allows five:
+Write the cluster profile next to the policy specs.
 
 ```bash
 scripts/devcluster.sh exec hpc-compose doctor cluster-report \
   --out dev-cluster/specs/_policy/.hpc-compose/cluster.toml
+```
+
+Validate a request against the profile before submission. Expect a time
+limit error because the overlay asks for thirty minutes in a partition
+that allows five.
+
+```bash
 scripts/devcluster.sh exec hpc-compose validate \
   -f dev-cluster/specs/_policy/base.yaml \
   -f dev-cluster/specs/_policy/time-over-partition-limit.yaml
@@ -177,14 +227,16 @@ stand-in `nvidia-smi` on that node answers the queries of the hpc-compose GPU
 metrics collector. This exercises GPU scheduling, the GPU sampler, host facts,
 and the idle-GPU accounting in `stats`.
 
-**None of the numbers is a measurement.** A simulated GPU reports constants,
-and it reads as busy only while a live process claims it:
+**None of the numbers is a measurement.** A simulated GPU reports constants
+and reads as busy only while a live process claims it. Inside a simulated
+GPU job, this shell command claims GPU 0 for the life of the shell.
 
 ```bash
-echo "<gpu index> [<memory MiB> [<utilization %>]]" > /run/simgpu/claims/$$
+printf '%s\n' '0 4096 90' > "/run/simgpu/claims/$$"
 ```
 
-(Defaults are `4096` MiB and `90` % when omitted.)
+The fields are GPU index, memory in MiB and utilization in percent. The last
+two default to `4096` and `90` when omitted.
 
 Do not use dev-cluster GPU output as evidence about a workload. Real
 utilization, per-process attribution by Slurm, MIG devices, and AMD GPUs need a
@@ -205,31 +257,38 @@ real cluster.
 
 ## Selectable Local Cases
 
-Use the opt-in case runner when changing scheduler behavior that the ordinary
-fake-tool tests cannot prove:
+List the cases supported by the local scheduler.
 
 ```bash
 just dev-cluster-cases
-just dev-cluster-case preemption
-just dev-cluster-case partition-preemption
-just dev-cluster-case node-failure
-just dev-cluster-case fs-probes
-just dev-cluster-case remote-reads
 ```
 
-These cases are local developer tools and are not part of CI. They cover a
-signal/checkpoint/requeue/resume cycle driven by `scontrol requeue`, the same
-cycle driven by Slurm itself when a job in a higher-priority partition preempts
-`scavenger` work, a compute node that fails under a running job and returns,
-the active shared-filesystem probe, and remote read commands over the SSH
-login-node stand-in. The cluster stays up by default so consecutive cases reuse
-it; set `DEVCLUSTER_E2E_DOWN=1` to tear it down after one case. Failed runs
+Run one case at a time. This example submits work to test the checkpoint
+and resume cycle.
+
+```bash
+just dev-cluster-case preemption
+```
+
+Replace `preemption` with the case you want to exercise.
+
+| Case | What it checks |
+| --- | --- |
+| `preemption` | Signal, checkpoint, requeue and resume driven by `scontrol requeue` |
+| `partition-preemption` | Slurm preempts `scavenger` work for a higher-priority partition |
+| `node-failure` | A compute node fails under a running job and returns |
+| `fs-probes` | Active shared-filesystem probe |
+| `remote-reads` | Remote reads over SSH to the local login node |
+
+These developer cases run outside CI. The cluster stays up by default.
+Set `DEVCLUSTER_E2E_DOWN=1` to remove it and its volumes after one case. Failed runs
 retain diagnostics under `.tmp/devcluster-cases/` while successful runs clean
 their temporary state.
 
 ## Automated Check
 
-Maintainers can run the checked-in real-scheduler suite with:
+This maintainer suite runs jobs on the local scheduler, then removes the
+cluster and its volumes.
 
 ```bash
 DEVCLUSTER_E2E_DOWN=1 scripts/devcluster_e2e.sh
@@ -246,12 +305,18 @@ workflow does not publish unless it passes.
 
 ### Remote and OTP Harnesses
 
-The login node is also reachable over SSH (`sshd` + `rsync`, host port `2222`),
-so two further harnesses exercise the laptop thin client:
+The login node is also reachable over SSH (`sshd` + `rsync`, host port `2222`).
+Test remote submission to this local cluster with the first harness.
 
 ```bash
-just dev-cluster-remote-e2e   # scripts/devcluster_remote_e2e.sh
-just dev-cluster-otp-e2e      # scripts/devcluster_otp_e2e.sh
+just dev-cluster-remote-e2e
+```
+
+The second harness changes login-node authentication and submits a job to
+test one-time passwords.
+
+```bash
+just dev-cluster-otp-e2e
 ```
 
 - **Remote submit** (`devcluster_remote_e2e.sh`) drives `hpc-compose up --remote`

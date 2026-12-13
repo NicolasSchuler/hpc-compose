@@ -24,7 +24,9 @@ For Pyxis, check support with:
 srun --help | grep container-image
 ```
 
-For all backends, `preflight` checks the selected backend tools:
+For all backends, `preflight` checks the selected tools on the login node.
+It may query Slurm, create the cache directory and write a temporary test
+file. The following check submits no job.
 
 ```bash
 hpc-compose preflight -f compose.yaml
@@ -41,27 +43,39 @@ How you install dependencies in `prepare` depends on the base image's Python:
 - **`pip install` works** on the official `python:*`/`python:*-slim` images (Python from python.org, installed under `/usr/local`) and on Conda-based images such as `pytorch/pytorch:*`. The shipped Python examples use these, so a plain `pip install --no-cache-dir <pkgs>` is fine.
 - **`pip install` is blocked** on images whose Python comes from the distribution package manager — e.g. `apt install python3` on an `ubuntu`/`debian` or `nvidia/cuda:*-ubuntu*` base. These ship an `EXTERNALLY-MANAGED` marker (PEP 668), so `python -m pip install …` fails with *"externally managed environment"*.
 
-For an externally-managed image, do **not** reach for `pip install --break-system-packages`. Use one of:
+For an externally managed image, create a virtual environment inside
+the service's `x-runtime.prepare` block. The following complete example
+uses an image with `python3`, `venv` and `pip`. Substitute your own image
+with those tools and the packages you need.
+
+```yaml
+services:
+  trainer:
+    image: python:3.11-slim
+    x-runtime:
+      prepare:
+        commands:
+          - python3 -m venv --system-site-packages /opt/venv
+          - /opt/venv/bin/pip install --no-cache-dir numpy
+    command: ["/opt/venv/bin/python", "-c", "import numpy; print(numpy.__version__)"]
+```
+
+`--system-site-packages` keeps the image’s existing framework packages,
+such as a CUDA-matched PyTorch, visible inside the virtual environment.
+Run your own training script with `/opt/venv/bin/python train.py` once
+the script is available inside the container.
+
+If your base image already includes `uv`, replace just the `x-runtime`
+block under `services.trainer` with this alternative. Both approaches
+use the same interpreter path and leave the system Python untouched.
 
 ```yaml
 x-runtime:
   prepare:
     commands:
-      # Option A — a dedicated venv that can still see the image's system packages
-      # (e.g. a CUDA build of torch baked into the base image):
-      - python3 -m venv --system-site-packages /opt/venv
-      - /opt/venv/bin/pip install --no-cache-dir <your-extra-deps>
-      # Option B — uv, installed without pip via its standalone installer, then
-      # installing into the system environment (uv does not honor PEP 668):
-      - curl -LsSf https://astral.sh/uv/install.sh | sh
-      - $HOME/.local/bin/uv pip install --system --no-cache <your-extra-deps>
-services:
-  trainer:
-    # With Option A, run the venv's interpreter so the extra deps are importable:
-    command: ["/opt/venv/bin/python", "train.py"]
+      - uv venv --system-site-packages /opt/venv
+      - uv pip install --python /opt/venv/bin/python --no-cache numpy
 ```
-
-`--system-site-packages` keeps framework packages that are baked into the base image (such as a CUDA-matched PyTorch) visible inside the venv, so you only install the extras on top.
 
 ## Local Mode
 

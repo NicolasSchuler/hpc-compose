@@ -1,84 +1,93 @@
 <h1 align="center">
-  <img src="docs/brand/hpc-compose-mark.png" width="60" height="60" alt="" align="absmiddle">
-  hpc-compose
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/hpc-compose-wordmark-on-dark.png">
+    <img src="docs/brand/hpc-compose-wordmark-on-light.png" width="370" alt="hpc-compose">
+  </picture>
 </h1>
 
 <p align="center">
-  <strong>Run multiple services in one Slurm job.</strong><br>
-  Write one Compose-style YAML file.<br>
-  Inspect the batch script before you submit, then follow logs and compare runs.
+  <strong>Run multiple services in one&nbsp;Slurm&nbsp;job.</strong><br>
+  Turn Compose-style YAML into a batch script you can inspect before submitting.
 </p>
 
 <p align="center">
-  <a href="docs/src/installation.md"><strong>Install</strong></a> &nbsp;·&nbsp;
-  <a href="https://nicolasschuler.github.io/hpc-compose/"><strong>Docs</strong></a> &nbsp;·&nbsp;
-  <a href="examples/README.md"><strong>Examples</strong></a> &nbsp;·&nbsp;
-  <a href="docs/src/ai-agent-setup.md"><strong>AI agents</strong></a>
+  <a href="docs/src/installation.md"><strong>Install</strong></a> ·
+  <a href="https://nicolasschuler.github.io/hpc-compose/"><strong>Docs</strong></a> ·
+  <a href="docs/src/examples.md"><strong>Examples</strong></a> ·
+  <a href="docs/src/ai-agent-setup.md"><strong>AI&nbsp;guide</strong></a>
 </p>
 
 ## Try it without a cluster
 
-Starting Redis first doesn’t guarantee it’s ready. In the
-[Redis and worker example](examples/app-redis-worker.yaml), hpc-compose
-starts the worker only after Redis accepts a connection on port 6379.
+A worker can fail if it connects while Redis is still starting. You can
+check what the worker waits for before running either service.
 
-```yaml
-# From the worker service
-depends_on:
-  redis:
-    condition: service_healthy
-```
-
-[Install the CLI](docs/src/installation.md) and save the
-[full example](https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/examples/app-redis-worker.yaml)
-as `compose.yaml` in a new folder. Run this command there with hpc-compose
-0.2.1 or later.
+[Install the CLI](docs/src/installation.md) (0.2.1 or later) on Linux or macOS.
+Save the [Redis example](https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/examples/app-redis-worker.yaml)
+as `compose.yaml` in an empty folder and run the preview there.
 
 ```bash
-hpc-compose --offline plan -f compose.yaml
+hpc-compose --offline plan \
+  -f compose.yaml \
+  --tree --quiet
 ```
 
-Look for `redis -> worker` in the service order. Add `--tree` to see the
-readiness check. Both previews run locally without contacting Slurm,
-downloading images or starting either service. Stop before any suggested
-submission commands.
+- **Redis** has up to 30 seconds to accept a TCP connection on port `6379`.
+- **The worker** starts only after that check passes (`service_healthy`).
+
+<details>
+<summary>See the expected plan</summary>
+
+```text
+spec is valid
+redis cache miss
+    ├── readiness: tcp 127.0.0.1:6379 (timeout 30s)
+    └── worker cache miss
+        └── depends_on: redis [service_healthy]
+```
+
+A `cache miss` means the image still needs to be prepared. You can continue
+the preview without it.
+
+</details>
+
+The preview reads your YAML locally. It won’t contact Slurm, download
+images or start services.
+
+**[Read the plan step by step →](docs/src/offline-preview.md)**
 
 ## Run on a cluster
 
-Follow the [first job guide](docs/src/quickstart.md) to check your setup
-with a small CPU job. Submitting it can use compute quota. When the job
-reaches `COMPLETED`, look for `[app] Hello from Slurm!` in the log.
+[Start with a short CPU job](docs/src/quickstart.md) that prints
+`Hello from Slurm!` and exits. Submission can use compute quota.
 
-- [Adapt a Docker Compose file](docs/src/docker-compose-migration.md) or
-  [pair a model server with a client](examples/llm-curl-workflow-workdir.yaml).
-- [Adapt a distributed training example](docs/src/examples.md#distributed-workloads) or
-  [start a notebook](docs/src/notebook.md).
-- [Watch a job](docs/src/runtime-observability.md#watch-ui),
+- [Adapt a Docker Compose file](docs/src/docker-compose-migration.md) to your cluster.
+- [Choose a workload](docs/src/examples.md) such as model serving, distributed
+  training or a notebook.
+- [Watch a job](docs/src/watch.md),
   [diagnose a failure](docs/src/troubleshooting.md) or
-  [compare runs](docs/src/runtime-observability.md#n-way-comparison-matrix--offline-htmlsvg-reports).
+  [compare two runs](docs/src/compare-runs.md).
 
 ## Will it fit my cluster?
 
-Preview jobs on Linux or macOS. Submit from a Linux Slurm host with shared
-storage and Pyxis/Enroot, Apptainer, Singularity or host software.
-See [supported configurations](docs/src/support-matrix.md).
-
-The services share one Slurm allocation. If you rely on Docker networks,
-published ports or image builds, check the
-[migration guide](docs/src/docker-compose-migration.md) before adapting your file.
+Submit from a Linux Slurm host with shared storage and
+[Pyxis/Enroot, Apptainer, Singularity or host software](docs/src/support-matrix.md).
+Services share one allocation. If you use Docker builds, published ports or
+custom networks, check the [migration guide](docs/src/docker-compose-migration.md) first.
 
 ## Project
 
-[Manual source](docs/src/SUMMARY.md) · [AI setup](docs/src/ai-agent-setup.md) ·
-[llms.txt](llms.txt) · [Releases](https://github.com/NicolasSchuler/hpc-compose/releases) ·
-[Get help](docs/src/faq.md) · [Contribute](CONTRIBUTING.md) ·
-[MIT license](LICENSE) · [Security](SECURITY.md) ·
-[Batch the lynx and brand assets](docs/src/brand-assets.md)
+[Get help](docs/src/faq.md) · [Manual for this checkout](docs/src/SUMMARY.md) ·
+[llms.txt](llms.txt) · [llm.txt](llm.txt) ·
+[Releases](https://github.com/NicolasSchuler/hpc-compose/releases) ·
+[Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) ·
+[MIT license](LICENSE) · [Brand assets](docs/src/brand-assets.md)
 
 <details>
 <summary>Cite hpc-compose</summary>
 
-If you use `hpc-compose` in research, please cite the software. GitHub also exposes the same metadata through the repository citation UI via [`CITATION.cff`](CITATION.cff).
+If you use hpc-compose in research, please cite the version you ran.
+GitHub’s **Cite this repository** menu uses [`CITATION.cff`](CITATION.cff).
 
 ```bibtex
 @software{schuler_hpc_compose_2026,

@@ -346,6 +346,8 @@ html:not(.js) .chapter li > ol { display: block; }
 .content h4 { font-size: 1.7rem; }
 .content :is(p, ol, ul) { line-height: inherit; margin-block: 0.9em; }
 .content p { text-wrap: pretty; }
+/* Named links keep old bookmarks working after a heading changes. */
+.content main p:has(> a[name]:only-child) { margin: 0; }
 .content main li + li { margin-top: 0.55em; }
 .content main :is(ul, ol) { padding-inline-start: 1.55em; }
 .content main li::marker { color: var(--links); }
@@ -378,16 +380,17 @@ blockquote > :last-child { margin-bottom: 0 !important; }
 }
 .content summary:hover { text-decoration: underline; }
 .content main hr { border: 0; border-top: 1px solid var(--rule); margin: 3rem 0; }
-.content .first-job h2 {
+.content .guide h2 {
   border-top: 1px solid var(--rule);
   padding-top: 2.9rem;
   margin-top: 3rem;
 }
-.content .first-job h2:first-of-type { border: 0; padding-top: 0; }
-.content .first-job > blockquote:first-of-type { background: var(--active); }
-.content .first-job h1 + p { font-size: 1.8rem; }
-.content .first-job h1 + p code { display: inline-block; }
-.content .first-job h2 .step-number {
+.content .guide h2:first-of-type { border: 0; padding-top: 0; }
+.content .guide > blockquote:first-of-type { background: var(--active); }
+.content .guide h1 + p { font-size: 1.8rem; }
+.content .guide h1 + p code { display: inline-block; }
+.guide #start-in-a-chat ~ blockquote code { white-space: nowrap; }
+.content .guide h2 .step-number {
   display: inline-grid;
   place-items: center;
   font-size: 0.64em;
@@ -399,6 +402,16 @@ blockquote > :last-child { margin-bottom: 0 !important; }
   border-radius: 50%;
   margin-right: 1rem;
 }
+.guide a > img {
+  display: block;
+  width: 100%;
+  height: auto;
+  box-sizing: border-box;
+  border: 1px solid var(--rule);
+  border-radius: 0.8rem;
+  cursor: zoom-in;
+}
+.guide p:has(a > img) + p { font-size: 0.92em; color: var(--muted); }
 :is(#read-next, #related-docs) + ul { list-style-type: none; }
 .content main :is(#read-next, #related-docs) + ul { padding: 0; }
 .content main :is(#read-next, #related-docs) + ul li { margin-block: 0.4em; }
@@ -504,8 +517,9 @@ main pre > .buttons button.clip-button svg { width: 1.8rem; height: 1.8rem; }
 main pre > .buttons button.clip-button::before,
 main pre > .buttons button.clip-button:hover::before { filter: brightness(0) invert(0.9); }
 main pre > .buttons button.clip-button:focus-visible { outline-color: var(--terminal-accent); }
-main pre:has(> code.language-text) > .buttons { opacity: 0; }
+main pre:not(.prompt):has(> code.language-text) > .buttons { opacity: 0; }
 main pre:has(> code.language-text):is(:hover, :focus-within) > .buttons { opacity: 1; }
+main pre.prompt > code { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Leave a fixed column for Copy so a long line never scrolls behind it. */
 @media screen {
   main:not(.overview) pre:has(> .buttons) > code {
@@ -681,7 +695,7 @@ main table code { font-size: 0.94em; }
 .overview li:has(a[href^="notebook"]) {
   --task-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linejoin='round'%3E%3Cpath d='M5 19V5q0-2 2-2h13v18H7a2 2 0 0 1 0-4h13M10 3v14M3 8h4m-4 4h4'/%3E%3C/svg%3E");
 }
-.overview li:has(a[href^="runtime-observability"]) {
+.overview li:has(a[href^="compare-runs"]) {
   --task-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M3 21h18M5 17v-6m5 6V4m5 13V9m5 8v-4'/%3E%3C/svg%3E");
 }
 .content .overview > p:last-child {
@@ -699,7 +713,8 @@ main table code { font-size: 0.94em; }
   }
   .overview > * { grid-column: 1 / -1; }
   .overview > h2:first-of-type, .overview h2 ~ p:has(~ blockquote) { grid-column: 1; }
-  .content .overview > blockquote { grid-area: 4 / 2 / 8 / 3; margin-top: 0; }
+  /* The named link before the preview heading occupies an empty row. */
+  .content .overview > blockquote { grid-area: 5 / 2 / 9 / 3; margin-top: 0; }
 }
 .content .overview > h2:last-of-type + p {
   margin: -3.1rem 0 0 auto;
@@ -749,8 +764,8 @@ body:has(.overview) .chapter-nav { max-width: 108rem; }
   #mdbook-menu-bar .icon-button { min-width: 3.8rem; min-height: 4.4rem; }
   .content { padding: 3rem 0; line-height: 1.55; }
   .content h1 { margin-bottom: 1.5rem; }
-  .content .first-job h1 + p { font-size: 1.65rem; }
-  .content .first-job h2 { margin-top: 2.4rem; padding-top: 2.4rem; }
+  .content .guide h1 + p { font-size: 1.65rem; }
+  .content .guide h2 { margin-top: 2.4rem; padding-top: 2.4rem; }
   .content main:not(.overview) li + li { margin-top: 0.8em; }
   main pre > code {
     padding: 1.4rem 4.6rem 1.4rem 1.4rem !important;
@@ -987,8 +1002,23 @@ textarea:focus-visible {
   #mdbook-menu-bar, #mdbook-menu-bar-hover-placeholder, .chapter-nav, .page-outline {
     display: none !important;
   }
+
+  /* Keep the overview on one sheet and screenshots with their captions. */
   .content:has(> .page-outline), .content main.overview { display: block; }
-  main pre { background: white; }
+  .content { font-size: 11pt; line-height: 1.45; }
+  .content :is(p, ol, ul) { margin-block: 0.65em; }
+  .content .guide h1 + p { font-size: 12pt; }
+  .content .guide h2 { margin-top: 1.1em; padding-top: 0.8em; }
+  .content :is(h3, h4) { margin-top: 1em; }
+  .content .overview ul { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 2rem; }
+  .content .overview li { padding-block: 0.9rem; break-inside: avoid; }
+  .overview h1 + p + p { padding-bottom: 1.5rem; }
+  .overview h2:last-of-type, .overview h2:last-of-type + p { margin-top: 1.8rem; padding-top: 1.5rem; }
+  .content summary, .guide p:has(a > img) { break-after: avoid; }
+  .content main :is(#read-next, #related-docs) + ul { columns: 2; }
+  .content main :is(#read-next, #related-docs) + ul li { break-inside: avoid; margin-block: 0; }
+  main pre { background: white; margin-block: 0.8em; }
+  main pre > code { font-size: 10pt; line-height: 1.25; }
   main pre > code, main pre code * { color: black !important; padding: 0 !important; }
   main details::details-content { content-visibility: visible; }
   .table-wrapper,

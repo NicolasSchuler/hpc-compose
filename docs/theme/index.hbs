@@ -237,7 +237,12 @@
                 </script>
 
                 <div id="mdbook-content" class="content">
-                    <main{{#if is_index}} class="overview"{{else}}{{#if (eq path "quickstart.md")}} class="first-job"{{/if}}{{/if}}>
+                    <main{{#if is_index}} class="overview"{{else}}{{#if (or
+                        (eq path "offline-preview.md") (eq path "quickstart.md")
+                        (eq path "task-guide.md") (eq path "watch.md")
+                        (eq path "compare-runs.md") (eq path "export-results.md")
+                        (eq path "remote-submission.md") (eq path "troubleshooting.md")
+                        (eq path "ai-agent-setup.md"))}} class="guide"{{/if}}{{/if}}>
                         {{{ content }}}
                     </main>
 

@@ -62,8 +62,14 @@ Rebuild after editing. A plain mdBook build covers the HTML. The generator
 also publishes the Markdown alternatives, schemas, command policy, both
 `llms.txt` and `llm.txt`, and the two context files. Edit the index in
 `llms.txt` and run `python3 scripts/generate_agent_assets.py` to refresh
-the tracked `llm.txt` copy. Place long or specialized guides under
-`## Optional` to include them only in the full context.
+the tracked `llm.txt` copy. Link essential guides in the main sections.
+Use `## Optional` for chapters needed only in the extended context and
+`## Browse on demand` for files people can fetch separately, such as a
+site guide or the full example collection. All three groups get link checks.
+
+When renaming a heading, keep existing bookmarks working in the book and on
+GitHub. Put `<a name="previous-heading"></a>` on its own line above the
+new heading, with a blank line on each side.
 
 Use `just docs-check` before submitting changes. After successful CI on
 `main`, Pages builds that commit and checks the public files against it.

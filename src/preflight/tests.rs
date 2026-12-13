@@ -235,7 +235,16 @@ fn preflight_reports_missing_mounts() {
         },
     );
     assert!(report.has_errors());
-    assert!(report.render().contains("runtime volume"));
+    for kind in ["runtime volume", "prepare mount"] {
+        let item = report
+            .items
+            .iter()
+            .find(|item| item.level == Level::Error && item.message.starts_with(kind))
+            .unwrap_or_else(|| panic!("missing {kind} should block preflight"));
+        let advice = item.remediation.as_deref().expect("mount guidance");
+        assert!(advice.contains("before preflight"), "{advice}");
+        assert!(!advice.contains("x-slurm.setup"), "{advice}");
+    }
 }
 
 #[test]

@@ -1,117 +1,317 @@
-# Troubleshoot a Failed Run
+<a name="troubleshoot-a-failed-run"></a>
 
-Use this page when the safe authoring path worked but the first real cluster run failed.
+# Troubleshoot a run
 
-For background on Slurm allocations, `sbatch`, `srun`, Pyxis, and Enroot, see [Slurm And Container Basics](slurm-container-basics.md). For HAICORE-specific storage and runtime checks, see [HAICORE Guide](haicore-guide.md).
+Start with the symptom you can see. Keep the job ID, logs and working
+directory until you know what happened. If the connection dropped during
+submission, check the queue before retrying. The job may already be running.
 
-## First Triage
+<a name="common-symptoms"></a>
+
+## Find your symptom
+
+- [I can’t find my job or its logs](#first-triage)
+- [The YAML or resource checks fail](#configuration)
+- [The login node is missing a tool or can’t use the cache](#preflight)
+- [Image preparation or a mount fails](#preparation)
+- [SSH fails or my remote job can’t see the project](#remote-access)
+- [My job stays pending or stops early](#scheduler)
+- [My job ran out of memory](#the-job-ran-out-of-memory)
+- [Services start out of order or never become ready](#readiness-issues)
+- [My results are missing](#missing-results)
+- [Local development or a smoke test fails](#development)
+
+<a name="first-triage"></a>
+
+## Find the job and its logs
+
+On the login node, open the same folder and use the same profile as when
+you submitted. If you launched from a laptop, use the
+[remote status command](remote-submission.md#3-reconnect-over-ssh).
 
 ```bash
-hpc-compose validate -f compose.yaml
-hpc-compose validate -f compose.yaml --strict-env
-hpc-compose plan --verbose -f compose.yaml
-hpc-compose lint --fix --dry-run -f compose.yaml
-hpc-compose debug -f compose.yaml --preflight
+hpc-compose jobs list
 ```
 
-`plan --verbose` can print resolved environment values and final mount mappings. Treat its output as sensitive when the spec contains secrets. `validate` and `lint` emit "Did you mean ..." suggestions for misspelled service keys and dependency conditions. `lint --fix --dry-run` previews auto-fixes (for example, making an implicit `depends_on` condition explicit) without writing. `debug` is read-only unless `--preflight` is passed; with `--preflight`, it reruns prerequisite checks and includes those findings in the triage report.
+If the job is missing, confirm the file and profile with
+`hpc-compose context`. Check the scheduler directly if submission returned
+`tracking_persisted: false`. For a tracked job, replace `12345` with its ID.
+This reads scheduler state and log excerpts. Treat the output as private.
 
-For opaque CLI failures, add global `-v` or `--debug`; set `RUST_LOG` when you need an explicit tracing filter such as `RUST_LOG=hpc_compose=debug`. JSON-output commands keep stdout machine-readable and emit warning notices as one JSON object per line on stderr.
+```bash
+hpc-compose debug -f compose.yaml --job-id 12345
+```
 
-## Common Symptoms
+- **No service logs.** Check [the scheduler state](#scheduler) first.
+  A pending job has no service output. For a failed job, look at the batch
+  log tail for an error before a service started.
+- **Service logs exist.** Look for a failed command, exit code or readiness
+  timeout. Focus on the affected service by replacing `api` below.
 
-| Symptom | Likely cause | Next step |
-| --- | --- | --- |
-| `required binary '...' was not found` | Selected backend or Slurm client tool is not on `PATH`. | Run `debug --preflight`; pass `--enroot-bin`, `--apptainer-bin`, `--singularity-bin`, `--srun-bin`, or `--sbatch-bin` as needed. |
-| `srun does not advertise --container-image` | Pyxis support is unavailable or not loaded. | Move to a supported login node, load the site module, or choose another backend. |
-| Cache directory warning/error | The resolved cache directory is not shared, writable, or policy-safe. | Choose a shared project/work/scratch path through `x-slurm.cache_dir` or `[profiles.<name>.cache]` (`dir = "..."`) in `.hpc-compose/settings.toml`, then rerun `debug --preflight`. |
-| Missing local mount or image path | Relative paths are resolved from the compose file directory. | Check paths relative to the copied `compose.yaml`. |
-| Mounted symlink exists on the host but fails in the container | The symlink target is outside the mounted directory. | Copy the real file into the mounted directory or mount the target directory. |
-| Anonymous pull or registry warning | Registry credentials are missing or rate limits apply. | Configure credentials before relying on private or rate-limited images. |
-| Services start in the wrong order | Dependency condition or readiness is too weak. | Use `service_healthy` with `readiness`, or `service_completed_successfully` for DAG stages. |
-| `HPC010` or `HPC011`: declared concurrent requests exceed a declared budget | Potentially concurrent service steps request more CPUs or GPUs than the comparable explicit budget. | Review the named services and arithmetic; correct requests, placement, or completion dependencies. This finding does not measure utilization or prove runtime oversubscription. |
-| `HPC012`: OpenMP thread setting exceeds the service CPU request | Explicit scalar `OMP_NUM_THREADS` is larger than the service's explicit `cpus_per_task`. | Align the launch setting and CPU request with the workload; also inspect commands and hooks that may change the environment. |
-| `HPC014`: submission resource override differs or adds a request | A supported resource-related `SBATCH_*` input variable differs from the configured directive or supplies a resource option outside the spec. | Unset unintended overrides and encode the intended request in the spec where supported, then rerun preflight on the submission host. Matching values are benign; the advisory shows the override and the configured value (cut to 96 characters). |
-| Static analysis reports limitations but no findings | Missing declarations, unsupported request forms, or raw options leave a comparison unknown. | Read `lint --verbose` or `lint --format json`; make declarations explicit where practical. Absence of a finding is not a resource-fit guarantee. |
-| No service logs exist | The batch script failed before launching a service. | Use `debug` to see scheduler state, the tracked top-level batch log tail, and missing-log hints. |
-| `dev` reports no watchable source directories | Services only mount files, missing paths, cache paths, or container-only paths. | Mount the source as a host directory or pass `hpc-compose dev --watch-paths ./src -f compose.yaml`. |
-| Readiness never passes | Probe target, pattern, host, or dependency timing does not match the real service. | Inspect the service log with `logs --service <name>` and try a finite `hpc-compose test --local` or short `test --submit` spec. |
-| Smoke test times out | The spec is long-running, readiness blocks forever, or the scheduler job never reaches terminal state. | Make the smoke spec finite, lower service readiness timeouts, and use `--format json` to inspect the failed phase and service reason. |
-| `logs --tmux` is unavailable or attach fails | `tmux` is not installed or the shell is non-interactive. | Install `tmux`, pass `--tmux-bin <PATH>`, or create the dashboard with `--no-attach`. |
-| Local mode is unsupported | Local workflows require Linux plus either Pyxis-compatible Enroot behavior or Apptainer. | Use authoring commands on non-Linux hosts; on macOS use `test --submit --dev-cluster` from a source checkout for local Slurm smoke tests, then run `test --submit` or `up` on a supported Slurm login node for real runtime execution. |
-| `up --remote` reports the remote `hpc-compose` is missing or older | The login node has no `hpc-compose` on `PATH` or `~/.local/bin`, or has an older version than your local one. | Default `--remote-install auto` downloads and installs the matching version (`v<local>`) into `~/.local/bin` over the same SSH connection (or latest for dirty dev builds). If your local version has no published release yet, or on a locked-down/air-gapped node, use `--remote-install never` and copy a matching Linux binary to `~/.local/bin` on the login node. |
-| `up --remote` job cannot see part of your source tree | The compose file lives in a subdirectory with no repo-root settings, so only that subdir was staged (watch for the `note: staging only '<dir>'; …` notice). | Put `.hpc-compose/settings.toml` at the repo root so the whole source tree is staged. |
-| `--remote` fails with `Permission denied (publickey)`, a host-key mismatch, or `Connection refused`/timeout (exit `3`) | SSH itself cannot reach or authenticate to the login node; hpc-compose delegates all authentication to your SSH setup. | Confirm `ssh <login-node>` works on its own first; fix keys/`~/.ssh/config` there, then rerun. See [exit codes](exit-codes.md). |
-| OTP/2FA login node prompts on every command, or the OTP prompt never appears | Each SSH connection re-authenticates; without connection multiplexing every remote command costs one OTP, and a broken `ControlMaster` socket can swallow the prompt. | Set up `ControlMaster`/`ControlPersist` so one interactive login is reused, as shown in [OTP / 2FA login nodes](notebook.md#login-nodes-that-require-an-otp--2fa); remove a stale `ControlPath` socket file if the prompt never appears. |
-| Job sits in `PENDING` and nothing happens | Queue wait is normal (`Priority`/`Resources`), unless Slurm reports a never-start reason (`PartitionTimeLimit`, `BadConstraints`, `DependencyNeverSatisfied`, `QOSMaxJobsPerUserLimit`, etc.). | Follow [Stage 3: The Job Is Pending](failure-recovery.md#stage-3-the-job-is-pending). Run `hpc-compose status` or `hpc-compose debug`: never-start reasons print a `Diagnosis:` block advising you to cancel and adjust the spec. For normal queue waits, use `up --watch-queue --queue-warn-after`. |
-| Job ends `OUT_OF_MEMORY` (exit `137`) | A service exceeded `x-slurm.mem` / `mem_per_gpu` or a cgroup/host memory limit (`SIGKILL`). | Run `hpc-compose debug` and `hpc-compose stats --accounting` to compare peak RSS against the allocation; raise `x-slurm.mem` or reduce batch/model size. |
-| Job ends `TIMEOUT` (exit `143` or `137`) | Walltime (`x-slurm.time`) expired before services finished. | Increase `x-slurm.time`, configure `x-slurm.signal` + `x-slurm.resume` for checkpointing, or use `x-slurm.complete_on` so companion servers stop once driver services finish. |
-| Job ends `NODE_FAIL` or `PREEMPTED` | Hardware/node failure or higher-priority preemption interrupted the allocation. | Inspect `hpc-compose debug` and `hpc-compose status --history`. Configure `x-slurm.resume` + `x-slurm.signal` (`USR1`) so Slurm requeues and resumes from the last checkpoint. |
-| Service exits with `127`, `137`, or `143` | `127`: executable not found in container/host `PATH`; `137`: killed by `SIGKILL` (often OOM or teardown grace expiry); `143`: terminated by `SIGTERM` (cancel, walltime, or `complete_on` teardown). | Run `hpc-compose debug` and `hpc-compose logs --service <name>` to see the `stop_reason` and log tail. |
-| Files disappeared after some days, or the cache path no longer exists | The site workspace (`ws_*`-managed storage) expired and was cleaned up. | Check `hpc-compose workspace status`, re-allocate or extend via [workspaces](workspaces.md), and export results you need to keep (see `artifacts`). |
-| `--skip-prepare` reports the runtime image is not prepared | `--skip-prepare` reuses an existing image cache and builds nothing; on a first run (or after cache eviction) the image does not exist yet. | Run `hpc-compose up` or `hpc-compose prepare` once without `--skip-prepare`, then reuse the cache with `--skip-prepare`. |
-| enroot import fails at `Creating squashfs filesystem...` with `Stale file handle` | The default extraction scratch (`<cache_dir>/enroot/tmp`) is on a shared NFS/Lustre/GPFS filesystem, where the extract-then-`mksquashfs` import triggers ESTALE. | Point the prepare scratch at node-local storage (opt-in): set `x-slurm.enroot_temp_dir` in the spec (e.g. `/tmp/${USER}-hpc-compose-enroot`), `cache.enroot_temp_dir` in `.hpc-compose/settings.toml`, or `HPC_COMPOSE_ENROOT_TEMP_DIR`. `hpc-compose` retries once on a clean temp dir before failing. |
-| prepare command fails when a `prepare.mounts` source is on a network filesystem | The prepare step binds that source on the login node, where a network/shared-FS mount can fail. | Use a dependency-only prepare (install deps into the image, mount the source as a runtime `volumes` entry), or ensure the mount source is stable on the login node. `examples/dev-python-app.yaml` shows the pattern. |
-| enroot import fails with `manifest unknown` / `manifest not found` / `401 Unauthorized` | The image tag does not exist on the registry (often a typo, or a tag that was never published), or the pull needs credentials. | Verify the reference exists before submitting: `skopeo inspect docker://<image>` or `docker manifest inspect <image>`. `hpc-compose lint` (HPC007) warns about mutable/`latest` tags but cannot confirm a tag exists on the registry; for private images configure registry credentials. |
+```bash
+hpc-compose logs -f compose.yaml \
+  --job-id 12345 --service api --lines 100
+```
 
-## Readiness Issues
+<details>
+<summary>The CLI itself fails</summary>
 
-Use `depends_on` with `condition: service_healthy` when a dependent must wait for a dependency's readiness probe. Plain list form means `service_started`.
+Use `hpc-compose --version` and the command’s `--help` to check for
+[version differences](installation.md#match-the-manual-to-your-version).
+For more diagnostics add global `-v` or `--debug`. An explicit filter such
+as `RUST_LOG=hpc_compose=debug` takes precedence. With JSON output, inspect
+stderr for notices and [exit codes](exit-codes.md). Review diagnostic text
+for sensitive values before sharing.
 
-Use `condition: service_completed_successfully` for one-shot DAG stages where the next service should start only after the previous stage exits with status `0`, such as preprocess -> train -> postprocess.
+</details>
 
-When a TCP port opens before the service is fully usable, prefer HTTP or log-based readiness over TCP readiness.
+<a name="configuration"></a>
 
-`readiness.type: sleep` only waits for a fixed duration. If a `service_healthy`
-dependency uses it, `HPC013` recommends an observed readiness signal. Increasing
-the delay does not establish readiness.
+## YAML or resource checks fail
 
-Inspect the normalized readiness probe without starting or submitting anything:
+Start with a local check for unsupported fields and missing variables.
+
+```bash
+hpc-compose --offline validate -f compose.yaml \
+  --strict-env --quiet
+```
+
+Follow any `Did you mean` suggestion for a field or dependency condition.
+Once you see `spec is valid`, preview lint fixes without changing files.
+
+```bash
+hpc-compose --offline lint --fix --dry-run -f compose.yaml
+```
+
+A warning can make lint exit with code 4. Use `lint --format json` to
+see which checks ran. An unknown resource limit or unsupported request
+can prevent a comparison even when there are no findings.
+
+| Finding | What to check |
+| --- | --- |
+| `HPC010` or `HPC011` | Compare declared CPU or GPU requests from concurrent services with the job and per-node budgets. Check placement and completion dependencies. Use `stats` to see actual usage. |
+| `HPC012` | Compare `OMP_NUM_THREADS` with the service’s `cpus_per_task`. Check overrides in commands and hooks. |
+| `HPC013` | Replace a fixed delay with [a readiness signal](#readiness-issues). |
+| `HPC014` during preflight or submission | Look for a resource override in `SBATCH_*` on the submission host. Remove unintended overrides, express the request in YAML and recheck. |
+
+See the [lint rules](lint-rules.md) for examples and limits.
+
+<a name="preflight"></a>
+
+## A tool or the cache is unavailable
+
+**On the login node**, repeat the host checks after reviewing the cache
+path. This can query Slurm, create the cache directory and write a temporary
+test file. It does not submit a job.
+
+```bash
+hpc-compose preflight -f compose.yaml --strict
+```
+
+- **`required binary … was not found`**. Check `PATH` and site modules.
+  Use a tool override such as `--enroot-bin`, `--apptainer-bin`,
+  `--singularity-bin`, `--srun-bin` or `--sbatch-bin` if needed.
+- **`srun does not advertise --container-image`**. Check that the selected
+  login node provides Pyxis and the required module is loaded. Otherwise
+  [choose a supported runtime](runtime-backends.md).
+- **Cache path warning**. Choose writable shared storage visible to the
+  login and compute nodes. Set `x-slurm.cache_dir` or the profile’s
+  [cache directory](files-and-directories.md#cache-directory). A login-node
+  test alone cannot establish compute-node visibility.
+
+With `--strict`, warnings stop the check too. `debug --preflight` can include
+these checks in a job diagnosis and has the same cache write effects.
+An active [filesystem probe](production-readiness.md#shared-storage)
+uses a separate allocation.
+
+<a name="preparation"></a>
+
+## Image preparation or a mount fails
+
+**Missing image in the cache.** `--skip-prepare` needs an existing image.
+[Prepare the image](runbook.md#isolate-preparation-or-rendering) after a
+first install or cache eviction.
+
+**`manifest unknown`, `manifest not found` or `401 Unauthorized`.** Check
+the image name and tag. If registry access is allowed, verify the reference
+with `skopeo inspect` or `docker manifest inspect`. Check credentials and
+anonymous pull limits. `HPC007` warns about mutable tags but cannot tell
+you if the registry has that image.
+
+**Enroot reports `Stale file handle` while creating a squashfs image.**
+Extraction on NFS, Lustre or GPFS can fail. Point only the temporary
+extraction directory at node-local storage with `x-slurm.enroot_temp_dir`,
+`cache.enroot_temp_dir` or `HPC_COMPOSE_ENROOT_TEMP_DIR`. Keep the final
+image in the [shared cache](files-and-directories.md#cache-directory).
+
+**Missing mount or symlink target.** Resolve relative paths from the
+compose file’s folder. A symlink pointing outside a mounted directory also
+needs its target mounted. If `prepare.mounts` fails on network storage, try
+preparing dependencies only and mounting source at runtime through
+`volumes`. See [the development examples](examples.md).
+
+<a name="remote-access"></a>
+
+## Remote access fails
+
+- **`Permission denied (publickey)`, host key mismatch, refused connection
+  or timeout.** Verify the destination and test SSH separately. Check keys,
+  ports and jump hosts in `~/.ssh/config`. Confirm unexpected host-key
+  changes with your site before proceeding. See [exit code 3](exit-codes.md#code-3--preflight-and-environment).
+- **Repeated or missing OTP prompt.** Check `ControlMaster`,
+  `ControlPersist` and the configured socket. See
+  [OTP and two-factor login](notebook.md#login-nodes-that-require-an-otp--2fa).
+- **Remote CLI missing or older.** Check the login node’s `PATH` and
+  `~/.local/bin`. Install a matching Linux build on restricted hosts or
+  when the laptop build has no published release. Review
+  [remote installation options](runbook.md#remote-binary-and-connection).
+- **Part of the source tree is missing.** Check `.hpcignore`. A message
+  about staging only one folder often means the compose file is nested.
+  Put `.hpc-compose/settings.toml` at the project root and review
+  [what will be synced](remote-submission.md) before the next submission.
+
+<a name="scheduler"></a>
+
+## A job stays pending or stops early
+
+Read the scheduler reason in `status` or `debug` alongside the batch and
+service logs. A service exit code alone rarely explains the cause.
+
+| Slurm state or reason | First response |
+| --- | --- |
+| `PENDING` with `Priority` or `Resources` | Wait for capacity. Avoid duplicate submissions. |
+| `PartitionTimeLimit`, `BadConstraints` or `DependencyNeverSatisfied` | Check the partition limit, node constraints or upstream job. [Review the pending job](failure-recovery.md#stage-3-the-job-is-pending) before deciding whether to replace it. |
+| `QOSMaxJobsPerUserLimit` | Check the site’s concurrent-job limit and other jobs under your account. |
+| `OUT_OF_MEMORY` | [Check peak memory and step limits](#the-job-ran-out-of-memory) before resizing the job. |
+| `TIMEOUT` | Compare elapsed time with `x-slurm.time`. For companion servers, check `x-slurm.complete_on` so they stop with the driver. |
+| `NODE_FAIL` or `PREEMPTED` | Check for a requeue and a usable checkpoint before restarting. Review [resume settings](artifacts-and-resume.md#resume-aware-runs). |
+
+**Exit 127** usually means an executable was missing inside the container
+or on the host. **137** indicates `SIGKILL` in the usual shell convention.
+Check memory and shutdown grace periods. **143** indicates `SIGTERM`.
+Look for cancellation, a time limit or normal `complete_on` teardown.
+
+### The job ran out of memory
+
+When Slurm reports `OUT_OF_MEMORY`, check its accounting records. Replace
+`12345` with the affected job ID. This queries Slurm without running the
+job again.
+
+```bash
+hpc-compose stats -f compose.yaml --job-id 12345 --accounting
+```
+
+Look for `max rss`, the highest reported resident memory value across the
+accounting rows. This is a peak for one row, so several processes together
+can exceed the job’s memory limit even if this number looks small. A dash
+means the value is unavailable.
+
+Check `x-slurm.mem` or `mem_per_gpu` and any limits on the failing step.
+Consider a smaller batch or a larger memory request for the next run.
+
+<a name="readiness-issues"></a>
+
+## Services never become ready
+
+Inspect the configured probe for the affected service. Replace `api` with
+its name. This prints the target without running the probe.
 
 ```bash
 hpc-compose doctor readiness -f compose.yaml --service api
 ```
 
-If the service is already running, tunneled, or otherwise reachable from the current host, run the same probe host-side:
+Compare the target with the service log. Check the host, port, log
+pattern and timeout. If services start too soon, check `depends_on`.
+
+- A plain list means `service_started`. It only waits for startup.
+- Use `service_healthy` with an observed readiness signal. If the port opens
+  too early, try an HTTP response or a log message. A fixed sleep only
+  measures elapsed time.
+- Use `service_completed_successfully` for a one-time step that must exit
+  successfully before the next service starts.
+
+<details>
+<summary>Run the probe from this machine</summary>
+
+Only run an active check against an approved target reachable from the
+current host. This may contact the service. It does not start the service,
+prepare images or submit a job.
 
 ```bash
-hpc-compose doctor readiness -f compose.yaml --service api --run
-hpc-compose doctor readiness -f compose.yaml --service api --run --log-file .hpc-compose/<job-id>/logs/api.log
+hpc-compose doctor readiness -f compose.yaml \
+  --service api --run
 ```
 
-`doctor readiness --run` does not launch services, prepare images, or call Slurm. It only checks the selected readiness target from the current host, which makes it useful before testing a dependent service or while debugging an already tracked run.
-
-For `hpc-compose test`, readiness failures are terminal smoke-test failures. A service with configured readiness must become healthy and then complete successfully; ignored sidecars are still expected to pass in a smoke spec.
-
-## Preview A Run
-
-Use `plan` for the static preview. It never prepares images, runs preflight, calls `sbatch`, or writes `hpc-compose.sbatch`:
+For a log probe, point at the actual file from the tracked job. Replace
+the example path with the one from `status`.
 
 ```bash
-hpc-compose plan --show-script -f compose.yaml
+hpc-compose doctor readiness -f compose.yaml \
+  --service api --run --log-file ./api.log
 ```
 
-Use `up --dry-run` when you need static findings and an owner-only rendered
-script without host probes, preparing images, contacting SSH or Slurm,
-launching, or writing tracked job state:
+</details>
+
+<a name="missing-results"></a>
+
+## My results are missing
+
+A completed job can leave `export_dir` empty. Check the
+[artifact manifest](export-results.md#1-check-what-the-job-collected),
+collection policy and source paths. Use `artifacts` to copy collected files.
+`pull` only prints a transfer command.
+
+If a previously working path has disappeared, check
+`hpc-compose workspace status` for expiry. Follow the site’s
+[workspace policy](workspaces.md) and move recovered results to durable
+storage.
+
+<a name="development"></a>
+
+## Local development or a smoke test fails
+
+- **Local mode is unsupported.** Use Linux with Pyxis/Enroot or Apptainer.
+  On macOS, preview the job locally and use a
+  [development cluster](local-slurm-dev-cluster.md) from a source checkout
+  or [submit remotely](remote-submission.md).
+- **`dev` finds no source folders.** Mount a host directory or use
+  `--watch-paths ./src`. Files, missing paths, cache paths and
+  container-only paths don’t provide watchable source directories.
+- **`logs --tmux` fails.** Check the `tmux` installation and
+  `--tmux-bin`. In a non-interactive shell, `--no-attach` creates a
+  session without attaching to it.
+- **The smoke test times out.** Check the failed phase and service reason
+  in JSON output. Use a finite command with bounded readiness timeouts.
+  Every service with readiness must become healthy and complete
+  successfully, including ignored sidecars. A new `test --submit` uses
+  compute quota.
+
+## Preview a run
+
+Check your fix without downloading images, submitting a job or writing a
+script.
 
 ```bash
-hpc-compose up --dry-run -f compose.yaml
+hpc-compose --offline plan -f compose.yaml --tree --quiet
 ```
 
-This static preview does not prove that runtime prerequisites or prepared images
-exist. Run explicit preflight and preparation checks separately when you need
-evidence from those boundaries.
+For a full script, the following preview writes or replaces an owner-only
+`hpc-compose.sbatch` beside the compose file. It can contain credentials.
+This static check skips preflight and image preparation.
 
-## Clean Old Tracked Runs
+```bash
+hpc-compose --offline up --dry-run -f compose.yaml
+```
 
-Cleaning up accumulated tracked job metadata and logs is covered in [Manage the Cache and Clean Up](cache-management.md#clean-up-old-tracked-runs).
+## Clean old tracked runs
+
+[Review the cleanup preview](cache-management.md#clean-up-old-tracked-runs)
+only after saving the logs, checkpoints and results you need.
 
 ## Related Docs
 
-- [Operate a Real Cluster Run](runbook.md)
-- [Monitor a Run](runtime-observability.md)
-- [Manage the Cache and Clean Up](cache-management.md)
-- [Develop and Smoke-Test Locally](development-workflow.md)
-- [Slurm And Container Basics](slurm-container-basics.md)
-- [HAICORE@KIT Guide](haicore-guide.md)
+- [Recover a failed job step by step](failure-recovery.md)
+- [Watch services and logs](watch.md)
+- [Develop and test locally](development-workflow.md)
+- [Slurm and container basics](slurm-container-basics.md)
+- [HAICORE at KIT](haicore-guide.md)

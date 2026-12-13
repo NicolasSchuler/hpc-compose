@@ -480,8 +480,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo deny --config deny.toml --manifest-path companions/hpc-compose-bar/Cargo.toml check
-          cargo deny --config deny.toml --manifest-path companions/hpc-compose-mcp/Cargo.toml check
+          # Both manifests use the root deny.toml from this working directory.
+          cargo deny --manifest-path companions/hpc-compose-bar/Cargo.toml check
+          cargo deny --manifest-path companions/hpc-compose-mcp/Cargo.toml check
 
   installer-smoke:
     name: Installer Smoke (${{ matrix.os }})

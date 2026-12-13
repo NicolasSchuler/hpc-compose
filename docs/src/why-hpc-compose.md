@@ -57,21 +57,19 @@ If you want the smallest possible first run, start with [`minimal-batch.yaml`](e
 
 ## Why the Inspectable Path Matters
 
-The authoring flow is designed to answer the practical questions before you launch:
+Check service order and trace a time limit to its Slurm directive before
+you launch. Both commands work offline. The second assumes you've set
+`x-slurm.time` in the spec.
 
 ```bash
-hpc-compose plan -f compose.yaml
-hpc-compose plan --show-script -f compose.yaml
+hpc-compose --offline plan -f compose.yaml --tree --quiet
+hpc-compose --offline explain -f compose.yaml --field x-slurm.time
 ```
 
-That lets you confirm:
-
-- whether the spec is valid
-- what service order will run
-- what image and cache behavior the planner inferred
-- what batch script you are actually handing to Slurm
-
-For a Slurm-first tool, that inspectability matters more than feature breadth.
+Omit `--tree` to see image and cache details. If you need the full script,
+use `plan --show-script` in a private terminal. The
+[script preview](execution-model.md) can contain resolved secrets and
+uses portable paths that are resolved at submission.
 
 ## When Not To Use `hpc-compose`
 

@@ -14,7 +14,8 @@ Slurm. Steps 1 and 2 of [your first cluster job](quickstart.md#2-preview-the-job
 also work on a laptop.
 
 On the submission host, [strict preflight](quickstart.md#run-preflight)
-may query Slurm. Adding `--fs-probes` submits a job and can consume quota.
+may query Slurm, create the cache directory and write a temporary test
+file. Adding `--fs-probes` submits a job and can consume quota.
 Treat full scripts and verbose plans as sensitive even when generated offline.
 
 ## Why must the cache directory be shared storage?
@@ -49,7 +50,9 @@ Use [Migrate a docker-compose.yaml](docker-compose-migration.md) for the migrati
 
 Tracked job state lives under `.hpc-compose/` by default. `hpc-compose status`, `ps`, `logs`, `stats`, and `artifacts` read that tracked state so you do not have to reconstruct scheduler paths by hand.
 
-See [Monitor a Run](runtime-observability.md), [Artifacts and Resume](artifacts-and-resume.md), and [Files and Directories](files-and-directories.md).
+To find a service’s output, [watch its logs](watch.md). To keep a copy
+after cleanup, [export results](export-results.md). The
+[file reference](files-and-directories.md) lists the paths on disk.
 
 ## How should I report bugs or adoption friction?
 

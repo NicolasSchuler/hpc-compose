@@ -18,7 +18,7 @@ uname -sm
 pwd
 ```
 
-Read `VERSION` and compare it with the installed CLI version. If they differ, treat the installed binary's help and schemas as authoritative; do not apply a command or field only because this skill mentions it. Offer the matching release skill archive or a CLI upgrade, but do not download or install without authorization.
+Compare this skill's `VERSION` file with the installed CLI version. When they differ, use the installed binary's help and schemas for supported commands and fields. Check for a release-matched skill or policy before acting. Do not download or install anything without authorization.
 
 Classify the current machine as one of: authoring workstation, Slurm login/submission host, active allocation, local Linux runtime host, or checked-in dev cluster. Then inspect the redacted context:
 
@@ -52,7 +52,9 @@ Run the bounded evidence-only probe bundled with this skill when adapting an exi
 python3 <skill-dir>/scripts/hpc_compose_repo_probe.py /path/to/repository
 ```
 
-The JSON output contains confidence-labelled signals, evidence paths, scan limits, and derived `workload_phrases`; it contains no snippets or secret-file contents. Confirm material signals against the named files and match against curated examples by entrypoints, topology, and prerequisites rather than keywords alone.
+The JSON output contains confidence-labelled signals, evidence paths, scan limits and derived `workload_phrases`. It omits snippets and secret-file contents. Confirm material signals against the named files and match examples by entrypoints, topology and prerequisites.
+
+The skill archive omits the example files. Use the `examples/` directory in an hpc-compose checkout or the published [examples guide](https://nicolasschuler.github.io/hpc-compose/raw/examples.md) and [full YAML files](https://nicolasschuler.github.io/hpc-compose/raw/example-source.md). The user's repository may have its own unrelated examples. If you cannot open the published examples, ask for a suitable file.
 
 Preserve existing Docker Compose, sbatch, CI, and user files unless replacement is explicitly requested. Prefer a separate `compose.hpc.yaml` for migration.
 
@@ -81,7 +83,11 @@ Do not use `plan --show-script`, `render` to stdout, `--show-values`, verbose pl
 
 ## 6. Stop and hand off
 
-Before any allocation-consuming preflight probe such as `preflight --fs-probes`, preparation, local runtime, SSH (note: read-only `--remote` commands are Tier 1 `automatic-read-only` in the policy, but they open SSH and can trigger interactive OTP/2FA prompts on OTP-gated sites — confirm before invoking `--remote` on OTP sites), workspace lifecycle, submission, allocation, cancellation, cleanup, or deletion, resolve the exact flags through the policy and stop if its tier lacks authorization. Ordinary non-submitting `preflight` is a scheduler-read action and follows its base policy classification.
+Check the exact flags against the policy before proceeding beyond static authoring. Stop when the required authorization is missing.
+
+- `preflight` and `debug --preflight` can create the selected cache directory and write a temporary file. Obtain scoped permission for that path. All debug output remains sensitive.
+- `debug --preflight --remote` can write on the login host and requires explicit approval for that external change. Even read-only `--remote` commands open SSH. Confirm before connecting to sites that use one-time passwords or two-factor authentication.
+- `preflight --fs-probes` submits work and requires explicit quota approval. Check preparation, workload execution, workspace changes, submissions, cancellations and cleanup separately.
 
 Report:
 

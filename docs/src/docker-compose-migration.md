@@ -1,6 +1,13 @@
 # Migrate a docker-compose.yaml
 
-This guide helps you convert an existing `docker-compose.yaml` into an `hpc-compose` spec for Slurm clusters using Pyxis/Enroot, Apptainer, Singularity, or host runtimes.
+Keep your original file. In a separate `compose.yaml`, describe the
+services that will share one Slurm allocation. Start with the
+[web app and Redis example](#side-by-side-web-app--redis) below, or use
+the table to check a particular key.
+
+The example assumes two services on one node and a container runtime.
+For [host software](runtime-backends.md#host-runtime-notes), use a command
+available on the compute node and omit image preparation and bind mounts.
 
 ## At a glance
 
@@ -10,7 +17,7 @@ This guide helps you convert an existing `docker-compose.yaml` into an `hpc-comp
 | `command` | `command` (string or list, same syntax) |
 | `entrypoint` | `entrypoint` (string or list, same syntax) |
 | `environment` | `environment` (map of string values or list of `KEY=VALUE` strings; bare pass-through names and null values are not supported) |
-| `env_file` | `env_file` (string or list, same syntax; read on the submit host, later files win, inline `environment` wins) |
+| `env_file` | A path or list of paths read on the submit host. Later files win, then inline `environment`. Check [how values are read](#per-service-env_file). |
 | `volumes` | `volumes` (host:container bind mounts, same syntax) |
 | `depends_on` | `depends_on` (list or map with `condition: service_started` / `service_healthy` / `service_completed_successfully`) |
 | `working_dir` | `working_dir` (requires explicit `command` or `entrypoint`) |
@@ -25,6 +32,9 @@ This guide helps you convert an existing `docker-compose.yaml` into an `hpc-comp
 ## Side-by-side: web app + Redis
 
 ### Docker Compose
+
+This is the original Docker Compose file. The web app uses a local build
+and talks to Redis by service name.
 
 ```yaml
 version: "3.9"
@@ -55,6 +65,10 @@ services:
 ```
 
 ### hpc-compose
+
+Copy this version into `compose.yaml`. It assumes `./app` contains your
+Python application. Before submitting, replace the cache path with shared
+storage and adjust the resources for your cluster.
 
 ```yaml
 version: "1"
@@ -100,9 +114,22 @@ services:
 2. **`build: .`** → `image: python:3.11-slim` + `x-runtime.prepare.commands` for dependencies.
 3. **`ports`** → Removed. Services communicate via `127.0.0.1` because they run on the same node.
 4. **`REDIS_HOST: redis`** → `REDIS_HOST: 127.0.0.1`. No DNS service names; use localhost.
-5. **`healthcheck`** → `readiness` with `type: tcp`.
+5. **`healthcheck`** → `readiness` with `type: tcp`. This tests that the
+   port accepts connections. A successful Redis `PING` is a stronger check.
 6. **Added `x-slurm`** block for Slurm resource allocation (time, memory, CPUs).
 7. **Configured a shared cache** for image storage, either through `x-slurm.cache_dir` as shown or project settings.
+
+Preview the conversion without contacting Slurm or downloading images.
+
+```bash
+hpc-compose --offline validate -f compose.yaml
+hpc-compose --offline plan -f compose.yaml --tree --quiet
+```
+
+Look for `app` under `redis` with `service_healthy`. The plan checks the
+dependency. It cannot confirm that your Python module exists, the shared
+path is writable or the server will respond. Check those on the cluster
+before [submitting your job](runbook.md).
 
 ## Key differences
 
@@ -112,60 +139,78 @@ Docker Compose creates isolated networks where services find each other by name.
 
 ### Building images
 
-Docker Compose uses `build:` to run a `Dockerfile`. `hpc-compose` uses `x-runtime.prepare.commands` instead:
+Find the `build` entry inside your Docker Compose service. For example,
+this fragment builds from a local Dockerfile.
 
 ```yaml
-# Docker Compose
-app:
-  build:
-    context: .
-    dockerfile: Dockerfile
+build:
+  context: .
+  dockerfile: Dockerfile
+```
 
-# hpc-compose
-app:
-  image: python:3.11-slim
-  x-runtime:
-    prepare:
-      commands:
-        - pip install --no-cache-dir -r /tmp/requirements.txt
-      mounts:
-        - ./requirements.txt:/tmp/requirements.txt
+In the hpc-compose copy, replace that entry under `services.app` with a
+base image and the commands needed to install dependencies. This fragment
+expects `requirements.txt` next to the YAML file. During preparation it
+mounts just that file.
+
+```yaml
+image: python:3.11-slim
+x-runtime:
+  prepare:
+    commands:
+      - pip install --no-cache-dir -r /tmp/requirements.txt
+    mounts:
+      - ./requirements.txt:/tmp/requirements.txt
 ```
 
 Prefer `volumes` for fast-changing source code and `x-runtime.prepare.commands` for slower-changing dependencies. `x-enroot.prepare` remains accepted as a Pyxis/Enroot compatibility spelling, but new specs should use `x-runtime.prepare`.
 
 ### Health checks vs readiness
 
-Docker Compose uses `healthcheck` with a test command, interval, timeout, and retries. `hpc-compose` now accepts a constrained `healthcheck` subset and normalizes it into `readiness`:
+Choose **one** check for the service that must be ready. Replace its
+`healthcheck` with one of the following fragments at the same indentation.
+On the dependent service, use `condition: service_healthy`.
+
+**TCP.** Wait for a port to accept connections on this node.
 
 ```yaml
-# TCP: wait for a port to accept connections
 readiness:
   type: tcp
   host: 127.0.0.1
   port: 6379
   timeout_seconds: 30
+```
 
-# HTTP: wait for an endpoint to return an expected status
+**HTTP.** Wait for a health endpoint to return the expected status.
+
+```yaml
 readiness:
   type: http
   url: http://127.0.0.1:8080/health
   status_code: 200
   timeout_seconds: 30
+```
 
-# Log: wait for a pattern in service output
+**Log.** Wait for a message in the service output.
+
+```yaml
 readiness:
   type: log
   pattern: "Server started"
   timeout_seconds: 60
+```
 
-# Sleep: fixed delay
+**Fixed delay.** Wait a set number of seconds. The delay can expire
+while the service is still starting.
+
+```yaml
 readiness:
   type: sleep
   seconds: 5
 ```
 
-Supported `healthcheck` migration patterns:
+If you keep a supported `healthcheck` instead, hpc-compose translates it
+into `readiness`. It recognizes the following forms.
 
 - `["CMD", "nc", "-z", HOST, PORT]`
 - `["CMD-SHELL", "nc -z HOST PORT"]`
@@ -200,7 +245,11 @@ Still unsupported:
 
 ### Resource allocation
 
-Docker Compose uses `deploy.resources` or top-level `cpus`/`mem_limit`. `hpc-compose` uses Slurm-native resource settings:
+Move `deploy.resources` or top-level `cpus` and `mem_limit` into
+`x-slurm`. The top-level block requests the allocation. The block
+under `app` assigns four of those CPUs and the GPU to the service.
+This example checks device visibility. Adjust the resources and time
+limit before any submission.
 
 ```yaml
 x-slurm:
@@ -211,6 +260,8 @@ x-slurm:
 
 services:
   app:
+    image: nvidia/cuda:12.4.1-base-ubuntu22.04
+    command: nvidia-smi -L
     x-slurm:
       cpus_per_task: 4
       gpus: 1
@@ -245,7 +296,10 @@ The rolling-window fields have no direct Docker Compose equivalent. They exist t
 
 ### Per-service env_file
 
-`env_file:` is supported with docker-compose semantics: a single path or a list of paths, read on the **submit host** relative to the compose file's directory, and folded into the service `environment` at load time.
+Provide a single path or list of paths relative to the compose file's
+directory. The **submit host** reads the files and merges the entries
+into the service environment. This example needs both files and a
+`RUN_ID` in the submit environment.
 
 ```yaml
 services:
@@ -258,7 +312,10 @@ services:
       RUN_ID: ${RUN_ID}       # inline environment wins over env_file
 ```
 
-Precedence is lowest-to-highest: `env_file` entries in list order, then inline `environment:`. File **contents are literal** (no `${...}` expansion, matching docker-compose and the `.env` loader), while the env_file **paths are interpolated** so `config/${STAGE}.env` works. A missing file or a malformed line fails at load with a diagnostic. See [`spec-reference.md`](spec-reference.md#env_file) for the full rules.
+Later files override earlier files. Inline `environment` values take
+precedence over both. hpc-compose reads file **contents literally** and
+interpolates the **paths**, so `config/${STAGE}.env` works. A missing
+file or malformed line stops loading. See the [`env_file` reference](spec-reference.md#env_file).
 
 Unlike the `.env` loader, `env_file:` values are per-service and do **not** feed the global interpolation map, so you cannot reference them as `${VAR}` elsewhere in the spec.
 
@@ -292,8 +349,8 @@ Unlike the `.env` loader, `env_file:` values are per-service and do **not** feed
 8. **Replace `healthcheck:`** — Convert to `readiness:` with `type: tcp`, `type: http`, `type: log`, or `type: sleep`.
 9. **Add `x-slurm:`** — Set `time`, `mem`, `cpus_per_task`, and optionally `gpus`, `partition`, `account`.
 10. **Set cache storage** — Point `x-slurm.cache_dir` or `.hpc-compose/settings.toml` `[profiles.<name>.cache]` (`dir = "..."`) to shared storage visible from login and compute nodes.
-11. **Validate** — Run `hpc-compose validate -f compose.yaml` to check the converted spec.
-12. **Inspect** — Run `hpc-compose inspect --verbose -f compose.yaml` to confirm the planner understood your intent.
+11. **Validate** the converted spec with `hpc-compose --offline validate -f compose.yaml`.
+12. **Inspect** the dependencies with `hpc-compose --offline plan -f compose.yaml --tree --quiet`.
 
 ## Related Docs
 

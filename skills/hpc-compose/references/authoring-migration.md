@@ -13,7 +13,7 @@ Do not infer a shipped field or command from a newer skill or `main` checkout wh
 
 ## Choose a starting point
 
-Use the probe's derived `workload_phrases` and repository evidence to match a checked-in example in `examples/` and adapt its pattern. Do not hard-code an example from framework keywords alone. Confirm the actual entrypoint, image, data paths, topology, runtime, CPU/GPU/memory, walltime, readiness, and completion behavior.
+Use the probe's `workload_phrases` and repository evidence to choose a pattern from the hpc-compose [examples guide](https://nicolasschuler.github.io/hpc-compose/raw/examples.md) or an hpc-compose source checkout. Confirm the actual entrypoint, image, data paths, topology, runtime, CPU/GPU/memory, walltime, readiness and completion behavior. Framework keywords alone cannot establish the match.
 
 Keep application intent in the spec and user/site policy in settings, a selected profile, environment inputs, or cluster documentation. Never commit secrets, personal absolute paths, or account values without an explicit request.
 

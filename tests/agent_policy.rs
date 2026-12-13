@@ -272,6 +272,7 @@ fn effect_sensitive_flags_are_classified_or_covered_by_the_base() {
         ("--fix", "local-write"),
         ("--submit", "scheduler-submit"),
         ("--preemption", "scheduler-cancel"),
+        ("--preflight", "local-write"),
         ("--fs-probes", "scheduler-submit"),
         ("--run", "executes-user-code"),
         ("--open", "network-or-ssh"),
@@ -297,6 +298,62 @@ fn effect_sensitive_flags_are_classified_or_covered_by_the_base() {
                 command.path
             );
         }
+    }
+}
+
+#[test]
+fn checking_cache_access_requires_write_permission_even_without_submission() {
+    let policy = load_policy();
+
+    for (path, flags) in [
+        ("preflight", &[][..]),
+        ("preflight", &["--strict"]),
+        ("debug", &["--preflight"]),
+    ] {
+        let decision = decide(&policy, path, flags);
+        assert_eq!(decision.tier, "scoped-local-mutation", "{path} {flags:?}");
+        assert!(decision.effects.contains("local-write"));
+        assert!(decision.effects.contains("scheduler-read"));
+        assert!(!decision.effects.contains("scheduler-submit"));
+        assert!(!decision.effects.contains("network-or-ssh"));
+    }
+
+    let probe = decide(&policy, "preflight", &["--fs-probes"]);
+    assert_eq!(probe.tier, "explicit-quota");
+    for effect in [
+        "local-write",
+        "scheduler-submit",
+        "scheduler-cancel",
+        "polls",
+    ] {
+        assert!(probe.effects.contains(effect), "missing {effect}");
+    }
+}
+
+#[test]
+fn debug_keeps_sensitive_output_guard_when_preflight_writes_locally_or_over_ssh() {
+    let policy = load_policy();
+    for (flags, tier) in [
+        (&[][..], "automatic-read-only"),
+        (&["--remote"], "automatic-read-only"),
+        (&["--preflight"], "scoped-local-mutation"),
+        (
+            &["--preflight", "--remote"],
+            "explicit-runtime-or-external-mutation",
+        ),
+    ] {
+        let decision = decide(&policy, "debug", flags);
+        assert_eq!(decision.tier, tier, "debug {flags:?}");
+        assert!(decision.effects.contains("sensitive-output"));
+        assert_eq!(
+            decision.effects.contains("network-or-ssh"),
+            flags.contains(&"--remote")
+        );
+        assert_eq!(
+            decision.effects.contains("local-write"),
+            flags.contains(&"--preflight")
+        );
+        assert!(!decision.effects.contains("scheduler-submit"));
     }
 }
 

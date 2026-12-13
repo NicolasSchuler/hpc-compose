@@ -112,9 +112,10 @@ Labels state the operational boundary in text as well as color:
 
 ## Cleanup Plan
 
-- [ ] <span class="risk-label safe">NO ALLOCATION</span> Preview cache and state
-  cleanup with `cache prune --dry-run` and `clean --dry-run`; record what must be retained for
-  reproducibility and recovery.
+- [ ] <span class="risk-label safe">NO ALLOCATION</span> Preview state cleanup
+  with `clean --dry-run`. Use [the cache preview](cache-management.md)
+  only if your CLI supports `cache prune --dry-run`. Version 0.2.4 lacks
+  that flag. Record what you need for reproducibility and recovery.
 - [ ] <span class="risk-label destructive">DESTRUCTIVE</span> Run cache pruning,
   `clean`, `down`, or `workspace release` only as a separate
   confirmed operation after artifacts and canonical checkpoints are safe.

@@ -138,17 +138,17 @@ suppress animation.
 
 ### Export a transparent icon
 
-The `icon` command works offline. Pick a state and freshness, or use
-`--pose` to select a pose directly. Use `--blink-frame` with `1`, `2`
-or `3` for the individual frames.
+The `icon` command works offline. This example writes a completed
+job icon to `batch.svg`. Choose a new filename to keep an existing file.
 
 ```bash
 hpc-compose-bar icon --pet --state completed > batch.svg
-hpc-compose-bar icon --pet --state degraded --freshness offline > offline.svg
-hpc-compose-bar icon --pose hover-perk > hover.svg
-hpc-compose-bar icon --pet --blink-frame 2 > blink.svg
-hpc-compose-bar icon --help
 ```
+
+For an offline job, use `--pet --state degraded --freshness offline`.
+Choose a pose with `--pose hover-perk` or a blink frame with
+`--pet --blink-frame 2` (frames 1 to 3). Run `hpc-compose-bar icon --help`
+for all options.
 
 See [Brand assets](brand-assets.md) for the full-color artwork and
 ready-to-use transparent icons.
@@ -165,6 +165,12 @@ example data.
 ```bash
 hpc-compose-bar poll --demo
 hpc-compose-bar render tmux
+```
+
+**Resume live polling** only when you want to check your configured
+projects. This can contact remote clusters and send job notifications.
+
+```bash
 hpc-compose-bar poll
 ```
 
@@ -173,8 +179,9 @@ seconds. To look at the demo there, use a throwaway state directory and start
 the app's executable from the same shell so it inherits the variable:
 
 ```bash
-export HPC_COMPOSE_BAR_STATE_DIR="$(mktemp -d)"
-hpc-compose-bar poll --demo
+HPC_COMPOSE_BAR_STATE_DIR="$(mktemp -d)" &&
+  export HPC_COMPOSE_BAR_STATE_DIR &&
+  hpc-compose-bar poll --demo
 ```
 
 The executable is
@@ -182,6 +189,11 @@ The executable is
 Close that shell, or unset the variable, to return to real data.
 
 ## What the Actions Do
+
+Use the companion with its matching development CLI. **In hpc-compose
+0.2.4, `cancel` removes tracked state, including logs.** Check
+[which records your version keeps](cli-reference.md#stop-a-job-or-remove-tracked-state)
+before stopping a job.
 
 Each card action hands an `hpc-compose` command to your terminal or clipboard
 for the exact job, profile, and remote host of that card, run in the card's

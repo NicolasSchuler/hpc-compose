@@ -379,16 +379,12 @@ fn check_mount_path(report: &mut Report, service_name: &str, mount: &str, kind: 
         });
     } else {
         let remediation = if path.is_absolute() {
-            "If this is a cluster workspace or site storage path (not a file in your repo), \
-             provision it first with your site's allocation command (e.g. ws_allocate), then \
-             create the sub-directories declaratively in an x-slurm.setup step (e.g. `mkdir -p \
-             $WORKSPACE/{cache,data,results}`): hpc-compose stages your repo but does not allocate \
-             cluster workspaces or create site storage directories. Otherwise create the host \
-             directory/file or fix the mount path in compose.yaml."
+            "Check the mount path in compose.yaml. The source file or directory must exist \
+             on the submission host before preflight. For site storage, provision the workspace \
+             first (for example with ws_allocate), then create the required paths there."
         } else {
-            "Create the host directory/file (commit an in-repo directory with a .gitkeep so it \
-             stages), declare it in an x-slurm.setup `mkdir -p` step, or fix the mount path in \
-             compose.yaml."
+            "Check the mount path in compose.yaml. Create the source file or directory before \
+             preflight. For remote runs, make sure the project includes it when staged."
         };
         report.items.push(Item {
             level: Level::Error,

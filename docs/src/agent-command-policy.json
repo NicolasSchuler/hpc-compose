@@ -266,12 +266,30 @@
       "overrides": [
         {
           "flags": [
+            "--preflight"
+          ],
+          "authorization_tier": "scoped-local-mutation",
+          "add_effects": [
+            "local-write"
+          ],
+          "description": "Creates the selected cache directory if needed and writes a temporary file there. Debug output remains sensitive."
+        },
+        {
+          "flags": [
             "--remote"
           ],
           "add_effects": [
             "network-or-ssh"
           ],
           "description": "Delegates the diagnosis over SSH."
+        },
+        {
+          "flags": [
+            "--remote",
+            "--preflight"
+          ],
+          "authorization_tier": "explicit-runtime-or-external-mutation",
+          "description": "Runs the cache write check on the login host over SSH. Obtain explicit permission for that remote write."
         }
       ]
     },
@@ -770,12 +788,13 @@
     },
     {
       "path": "preflight",
-      "authorization_tier": "automatic-read-only",
+      "authorization_tier": "scoped-local-mutation",
       "effects": [
         "local-read",
+        "local-write",
         "scheduler-read"
       ],
-      "summary": "Check submission-host prerequisites without submitting by default.",
+      "summary": "Check submission-host prerequisites, create the selected cache directory if needed and write a temporary file there. Only --fs-probes submits a job.",
       "overrides": [
         {
           "flags": [
@@ -783,7 +802,6 @@
           ],
           "authorization_tier": "explicit-quota",
           "add_effects": [
-            "local-write",
             "executes-user-code",
             "scheduler-submit",
             "scheduler-cancel",

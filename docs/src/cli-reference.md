@@ -1,6 +1,14 @@
 # CLI Reference
 
-This page maps the public `hpc-compose` CLI by workflow. Use [Quickstart](quickstart.md) for the shortest install-and-run path, [Runbook](runbook.md) for real-cluster operations, and [Spec Reference](spec-reference.md) for YAML field behavior.
+Use this page to look up commands and flags on the development branch.
+For a walkthrough, start with the [offline preview](offline-preview.md),
+[your first cluster job](quickstart.md) or the [runbook](runbook.md).
+The [YAML reference](spec-reference.md) explains the fields in `compose.yaml`.
+
+> **Check your version before submitting or stopping a job.** Run
+> `hpc-compose --version` and [find the matching manual](installation.md#match-the-manual-to-your-version).
+> In 0.2.4, `cancel` removes tracked state and `up --remote` can delete
+> files in the remote copy without asking. Both behaviors differ on `main`.
 
 ## Command Index
 
@@ -39,10 +47,10 @@ Global flags work before or after the subcommand (`hpc-compose -f job.yaml up` a
 | `--settings-file <PATH>` | Use an explicit settings file | Bypasses upward discovery of `.hpc-compose/settings.toml`. Environment default: `HPC_COMPOSE_SETTINGS_FILE`. |
 | `-f`, `--file <FILE>` | Select one or more compose files (repeat `-f` for overlays) | Repeat `-f base.yaml -f site.yaml` to merge overlays left-to-right (Docker Compose semantics, including `!reset` and `!override` YAML tags; the first file anchors `.env`, relative mounts, and `.hpc-compose/`). When omitted, `hpc-compose` uses the active context `compose_files`/`compose_file`, then `./compose.yaml`, then `./compose.yml`. Environment default: `HPC_COMPOSE_FILE` (split on the platform path separator — `:` on Unix, `;` on Windows; an explicit `-f` wins). `notebook` and `run --image` synthesize their own spec: they reject `-f` but ignore `HPC_COMPOSE_FILE`. |
 | `--color auto\|always\|never` | Control ANSI color output | Use `--color never` for logs, CI captures, or assistive tooling that should receive plain text. |
-| `-q`, `--quiet` | Suppress non-essential progress labels and follow-up hints | Useful when a wrapper only needs command output and errors. `up --detach` then prints only the job id. |
+| `-q`, `--quiet` | Suppress non-essential progress labels and follow-up hints | On `main`, `up --detach` then prints only the job ID. Use `--format json` for scripts that also run on 0.2.4. |
 | `-v`, `--verbose` / `--debug` | Show detail sections and diagnostics | `plan`, `inspect`, `preflight`, `lint`, and `ps` show their detailed views with either flag. |
 | `--offline` | Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels | Static authoring commands still work. External/scheduler paths fail before tool invocation; explicit dry-run previews such as `up --dry-run`, `up --remote --dry-run`, and `notebook --dry-run` remain local previews. Environment default: `HPC_COMPOSE_OFFLINE=1` (also `true`, `yes`, `on`). |
-| `-y`, `--yes` | Confirm a destructive action without prompting | Accepted by `up` (remote sync deletions), `cancel`, `down`, `clean`, `cache prune`, and `workspace release`; required when stdin or stderr is not a terminal. |
+| `-y`, `--yes` | Confirm a destructive action without prompting | Accepted by `up` (remote sync deletions), `cancel`, `down`, `clean`, `cache prune` and `workspace release`. When a confirmation is required, a non-interactive shell must provide `--yes`. Review the exact target first. |
 | `--format json` | Machine-readable output | Preferred on non-streaming commands. |
 
 An empty `HPC_COMPOSE_FILE`, `HPC_COMPOSE_PROFILE`, or `HPC_COMPOSE_SETTINGS_FILE` counts as unset, so `export HPC_COMPOSE_PROFILE=` clears a default. An explicit empty flag such as `--file ""` is still a usage error (exit `2`).
@@ -79,9 +87,17 @@ and common practice.
 | `context` | Print the resolved execution context | Shows the selected profile, binaries, interpolation vars, runtime paths, and value sources. |
 | `completions` | Generate shell completion scripts | Bash, Zsh, and Fish include live local values for service names, settings profiles (`--profile`), resource profiles, partitions, tracked job ids, and artifact bundles. PowerShell and Elvish use static command/flag completions from Clap. |
 
+Check the selected profile, file and paths. Sensitive values are hidden by
+default. Adding `--show-values` can expose credentials in your terminal or CI
+logs. See [how redaction works](secrets.md#redaction).
+
 ```bash
 hpc-compose context --format json
-hpc-compose context --show-values --format json
+```
+
+Print the completion script for Zsh.
+
+```bash
 hpc-compose completions zsh
 ```
 
@@ -114,7 +130,7 @@ In text mode, a failure prints `error: <message>` followed by one indented `caus
 | `config` | Show the fully interpolated effective config | Use `--format json` when you need stable machine-readable snapshots or resume diffs. `config --variables` reports only interpolation variables referenced by the compose file and redacts sensitive-looking names unless `--show-values` is passed. |
 | `schema` | Print the checked-in JSON Schema | Use it for editor integration and authoring tools. Defaults to the compose schema; pass `--kind settings` for the `settings.toml` authoring schema or `--output <NAME>` for a command output schema. The compose and output schemas are also published with the docs site. |
 | `inspect` | View the normalized runtime plan | `--verbose` shows resolved argv and final mount mappings with secret values redacted. Add `--tree` for a dependency tree or `--dependencies` for a service DAG in text, DOT, or JSON form. |
-| `preflight` | Check static findings, host and cluster prerequisites | Includes the shared static checks and recognized `SBATCH_*` resource overrides from the submission environment. Use `--strict` when warnings should block a later run; analysis limitations do not fail the command. Add `--fs-probes` on a Slurm login node to submit a tiny active shared-filesystem probe; accepted probes are tracked by job ID and canceled through `scancel` if the client deadline expires. The report goes to stdout: a one-line verdict, then blockers, warnings to review, checks expected to fail on this node, and the passed count (`--verbose` lists passed checks and repeats the verdict). The preflight gate inside `up` and other launch commands prints the same report on stderr. |
+| `preflight` | Check static findings, host and cluster prerequisites | Can query Slurm, create the cache directory and write a temporary test file. Includes shared static checks and recognized `SBATCH_*` resource overrides. Use `--strict` to stop on warnings. Analysis limitations do not fail the command. Adding `--fs-probes` submits a filesystem test job, tracked by ID and canceled through `scancel` if the client deadline expires. The report on stdout gives a verdict, blockers, warnings, checks expected to fail on this node and the passed count. `--verbose` lists passed checks and repeats the verdict. Launch commands print this report on stderr. |
 | `doctor` | Check this host for Slurm, container runtimes, the cache directory, and shell completions | Read-only: it never creates the cache directory, only reports whether it could. Enroot+Pyxis, Apptainer, and Singularity are treated as alternatives, so a missing backend is a blocker only when the compose file (`-f`) selects it. Exits `3` when it finds blockers and ends with a `Next:` command. |
 | `doctor cluster-report` | Generate, refresh, or diff a cluster capability profile | Writes `.hpc-compose/cluster.toml` by default while preserving human-maintained site policy sections (`--replace-policy` overrides). Use `--out -` to print TOML, `--diff` / `--check` (`--against`, `--include-volatile`) to inspect capability drift without writing, or `--remote[=<HOST>]` to probe a remote login node over SSH. |
 | `doctor readiness` | Explain or run one service readiness probe from the current host | Does not start services or submit jobs. Use `--run` only against an already reachable endpoint, tracked log, tunnel, or login-node-visible service. |
@@ -131,94 +147,135 @@ In text mode, a failure prints `error: <message>` followed by one indented `caus
 | `shell` | Open an interactive container or sibling shell | Standalone `--image <IMAGE>` launches a fresh `srun --pty --container-image` shell; `--service <SERVICE>` (with optional `--remote`) opens a sibling `srun --overlap --pty` step inside an active tracked job. |
 | `notebook` | Launch a tracked JupyterLab or VS Code notebook server | Submits a single-service Slurm job (or `--local`), waits for readiness, and prints the connection URL plus an SSH tunnel hint for Jupyter. `--format json` emits `{url, tunnel_hint, compute_node, login_host, job_id, next_commands}` as a single object. Set `login_host` in settings so the tunnel names your real SSH login host. Stop with `hpc-compose cancel`. |
 
-The examples below are grouped by effect. Each block is a menu of variants to
-pick from, not a script to paste whole.
+### Check a file offline
 
-Static checks read the spec only. They contact no scheduler and change no
-files:
+Validate the file, check for risky settings and inspect the service order
+without submitting a job or starting any services.
 
 ```bash
-hpc-compose plan -f compose.yaml
-hpc-compose plan --explain -f compose.yaml
-hpc-compose plan --show-script -f compose.yaml
-hpc-compose plan --show-script --annotate -f compose.yaml
-hpc-compose validate -f compose.yaml
-hpc-compose lint -f compose.yaml
-hpc-compose lint -f compose.yaml --allow-warnings
-hpc-compose lint -f compose.yaml --fix --dry-run
-hpc-compose lint -f compose.yaml --format json
-hpc-compose config -f compose.yaml
-hpc-compose config -f compose.yaml --variables
-hpc-compose inspect --verbose -f compose.yaml
-hpc-compose inspect --dependencies -f compose.yaml
-hpc-compose inspect --dependencies --dependencies-format dot -f compose.yaml
-hpc-compose render -f compose.yaml --annotate
-hpc-compose explain -f compose.yaml
-hpc-compose explain -f compose.yaml --field x-slurm.time
-hpc-compose explain -f compose.yaml --line 42
-hpc-compose explain -f compose.yaml --format json
+hpc-compose --offline validate -f compose.yaml
+hpc-compose --offline lint -f compose.yaml
+hpc-compose --offline plan -f compose.yaml --tree --quiet
 ```
 
-Host checks read the submission host, the scheduler, or an already reachable
-endpoint. They submit no job:
+| Question | Command or option |
+| --- | --- |
+| What does the plan assume? | `plan --explain` shows cache and runtime hints. |
+| Which settings did the CLI read? | `config` prints the effective YAML. `config --variables` lists the interpolation inputs. |
+| Which service depends on which? | `inspect --dependencies` shows the graph. Add `--dependencies-format dot` for Graphviz or use `inspect --verbose` for commands and mounts. |
+| Which line came from this field? | `explain --field x-slurm.time` traces the time limit. `explain --line 42` looks up a preview line. `explain --format json` returns the full map. |
+| Which warnings can I fix? | `lint --format json` lists findings. [Preview fixes](#auto-fixable-findings) before editing the file. |
+
+**Full scripts can contain secrets.** Inspect them only in a private
+terminal. `plan --show-script` prints the preview below the plan.
+Add `--annotate` to trace its lines back to YAML. To print just the
+annotated script, use the following command.
+
+```bash
+hpc-compose --offline render -f compose.yaml --annotate
+```
+
+### Check the login node and service readiness
+
+Preflight may query Slurm, create the cache directory and write a temporary
+file. This check uses no allocation.
 
 ```bash
 hpc-compose preflight -f compose.yaml
-hpc-compose doctor readiness -f compose.yaml --service api
-hpc-compose doctor readiness -f compose.yaml --service api --run
-hpc-compose doctor readiness -f compose.yaml --service api --run --log-file .hpc-compose/<job-id>/logs/api.log
 ```
 
-**Writes files.** `lint --fix` rewrites `compose.yaml`; the others write
-`.hpc-compose/cluster.toml`, a schema, a batch script, or cached images
-(`prepare`). None submits a job:
+Replace `api` with a service that defines `readiness`. Inspect the check
+without running it.
 
 ```bash
-hpc-compose lint -f compose.yaml --fix
+hpc-compose doctor readiness -f compose.yaml --service api
+```
+
+To run the check from this host, first confirm that the endpoint is reachable
+here. For a log check, add `--log-file .hpc-compose/<job-id>/logs/api.log`
+with the actual job ID and log path.
+
+```bash
+hpc-compose doctor readiness -f compose.yaml --service api --run
+```
+
+### Write files or prepare images
+
+Each action below writes files without submitting a job. Choose the output
+path before running a command.
+
+Save the editor schema. The shell replaces any file at the chosen path.
+
+```bash
 hpc-compose schema > hpc-compose.schema.json
+```
+
+Generate or refresh [the cluster profile](cluster-profiles.md) on the login
+node. The default destination is `.hpc-compose/cluster.toml`.
+
+```bash
 hpc-compose doctor cluster-report
+```
+
+Save the private script preview. Keep this file out of version control.
+
+```bash
 hpc-compose render -f compose.yaml --output job.sbatch
-hpc-compose doctor mpi-smoke -f compose.yaml --service trainer --script-out mpi-smoke.sbatch
-hpc-compose doctor fabric-smoke -f compose.yaml --service trainer --checks auto --script-out fabric-smoke.sbatch
+```
+
+Prepare the images. This can download large files, run the preparation
+commands in your spec and populate the shared cache.
+
+```bash
 hpc-compose prepare -f compose.yaml
 ```
 
-**Submits a Slurm job and uses allocation quota.** Each probe below submits a
-small job of its own:
+### Submit a diagnostic job
+
+**Each command submits one job and can use compute quota.** Choose the
+check you need on a Slurm login node. For MPI and fabric tests, replace
+`trainer` with your service. To inspect the scripts before submitting,
+use the [MPI](cluster-profiles.md#mpi-smoke-probe) or
+[fabric](cluster-profiles.md#fabric-smoke-probe) preview.
+
+Check whether compute nodes see the shared storage.
 
 ```bash
 hpc-compose preflight -f compose.yaml --fs-probes
-hpc-compose doctor mpi-smoke -f compose.yaml --service trainer --submit
-hpc-compose doctor fabric-smoke -f compose.yaml --service trainer --checks mpi,nccl --submit
 ```
 
-**Submits a Slurm job and uses allocation quota.** Each `up` variant submits
-the whole spec once:
+Check the MPI rank count.
+
+```bash
+hpc-compose doctor mpi-smoke -f compose.yaml --service trainer --submit
+```
+
+Test MPI and NCCL together.
+
+```bash
+hpc-compose doctor fabric-smoke -f compose.yaml --service trainer \
+  --checks mpi,nccl --submit
+```
+
+### Submit your application
+
+**Running `up` submits the job and can use compute quota.** Pick the
+options you need before submitting. Running the command again requests
+another job.
+
+| Goal | Add to `up` |
+| --- | --- |
+| Keep the final watch screen open | `--hold-on-exit always` |
+| Show the queue and warn after 15 minutes | `--watch-queue --queue-warn-after 15m` |
+| Return the submission result immediately | `--detach --format json` |
+| Include service endpoints in that result | `--detach --format json --print-endpoints` |
 
 ```bash
 hpc-compose up -f compose.yaml
-hpc-compose up --hold-on-exit always -f compose.yaml
-hpc-compose up --watch-queue --queue-warn-after 15m -f compose.yaml
-hpc-compose up --detach --format json -f compose.yaml
-hpc-compose up --detach --format json --print-endpoints -f compose.yaml
 ```
 
-**Starts containers locally or requests a Slurm allocation.** `--local`, `dev`
-and `notebook --local` run on the current host; the others submit or allocate:
-
-```bash
-hpc-compose test --local -f compose.yaml
-hpc-compose test --submit --time 00:01:00 -f compose.yaml
-hpc-compose dev -f examples/dev-python-app.yaml
-hpc-compose alloc -f compose.yaml
-hpc-compose run app -- python -m smoke_test
-hpc-compose run --image docker://python:3.12 --resources cpu-small -- python -V
-hpc-compose shell --image docker://ubuntu:24.04
-hpc-compose notebook --kind jupyter --gpus 1 --volume ./project:/workspace
-hpc-compose notebook --kind vscode --image ghcr.io/example/code:1 --gpus 1
-hpc-compose notebook --local --kind jupyter
-hpc-compose notebook --kind jupyter --format json
-```
+For other launch modes see [local development and smoke tests](#development-workflow),
+[one-off commands and shells](#run-and-shell) or [notebook sessions](notebook.md).
 
 ### Lint rules
 
@@ -302,9 +359,16 @@ spec with explicit CPU requests and a completion dependency.
 
 `hpc-compose lint --fix` applies every fixable finding directly to the compose file. Today only leaf-local `HPC006` findings (implicit `depends_on` conditions) are auto-fixable, because the rewrite is deterministic and semantics-preserving: the implicit `service_started` default is written out verbatim. Each proposed rewrite and the combined result are resolved in memory before preview or writing; dependency names and conditions must remain unchanged. Inherited `HPC006` findings remain advisory and have no `fix` metadata in JSON output; change their source file directly. A leaf list is also advisory when converting it to mapping form would drop merged dependencies or restore dependencies from an inherited mapping that the list currently overrides.
 
+Preview the diff without modifying `compose.yaml`.
+
 ```bash
-hpc-compose lint -f compose.yaml --fix --dry-run   # preview the diff
-hpc-compose lint -f compose.yaml --fix              # apply in place
+hpc-compose lint -f compose.yaml --fix --dry-run
+```
+
+After reviewing the diff, apply the changes **in place**.
+
+```bash
+hpc-compose lint -f compose.yaml --fix
 ```
 
 The rewriter edits only the located `depends_on` block; comments, blank lines, and author formatting elsewhere are preserved byte-for-byte. A safety gate re-parses and re-plans the file after each run; if anything fails to reload the original file is restored. Path findings (`HPC004`, `HPC005`) are intentionally not auto-fixed because the correct replacement is cluster-specific. Resource, thread, readiness, and submission-environment findings (`HPC008`, `HPC010`–`HPC014`) also have no automatic fix: changing these declarations requires a workload-specific decision.
@@ -332,7 +396,14 @@ Useful workflow flags:
 - `--parent-job <job-id>` and `--relation resume|rerun|derived` (default `rerun`) explicitly link the new submission's lineage edge to a predecessor job (`jobs list --lineage`); resume-aware submissions automatically link to the prior tracked job sharing the same `x-slurm.resume` directory.
 - `--script-out <PATH>` keeps a copy of the rendered batch script.
 - `--remote[=<DEST>]` delegates submission to a login node over SSH; without `<DEST>` it uses `login_host` from settings. `<DEST>` may be a host, an `~/.ssh/config` alias, or `user@host`. Without an inline `user@`, the SSH user is taken from `HPC_COMPOSE_REMOTE_USER`, then settings `login_user` (profile over defaults), then your `~/.ssh/config`. It cannot be combined with `--local`, `--watch-queue`, `--script-out`, or non-detached `--watch-mode tui`. See [Submit From Your Laptop With `up --remote`](runbook.md#5b-submit-from-your-laptop-with-up---remote).
-- `--remote-install <auto|never|force>` (default `auto`; env `HPC_COMPOSE_REMOTE_INSTALL`) controls remote auto-install. `up --remote` probes the login node for `hpc-compose` and, under `auto`, installs the newest release into `~/.local/bin` when it is missing or older than your local version. `force` always reinstalls before delegating; `never` only probes and fails with the manual install command when the binary is missing or old (use on locked-down or air-gapped login nodes).
+- `--remote-install <auto|never|force>` controls installation into `~/.local/bin`
+  on the login node. The default `auto` installs if the CLI is missing or
+  older than your local version. `force` always reinstalls. `never` only
+  probes and reports a manual install command if needed. The environment
+  override is `HPC_COMPOSE_REMOTE_INSTALL`. On `main`, the installer requests
+  the matching local release, or the latest release for a dirty development
+  build. Version 0.2.4 requests the latest release. Check the
+  [remote submission guide](remote-submission.md) before syncing any files.
 - `--force-rebuild` refreshes imported and prepared artifacts before launch.
 - `--prepare-verbose` streams the raw image-prepare tool output (enroot/apptainer) live instead of summarized phase lines; with `--remote` it enables verbose prepare on the login node.
 - `--metrics-interval <SECONDS>` enables runtime metrics sampling and overrides `x-slurm.metrics.interval_seconds` for this run; `--no-metrics` disables metrics sampling for this run.
@@ -406,14 +477,35 @@ In local mode the batch script also exports `HPC_COMPOSE_BACKEND_OVERRIDE=local`
 
 `test` and `dev` are intentionally small workflows layered over the same render/prepare/tracking machinery as `up`. See [Development Workflow](development-workflow.md) for the smoke-test guide, hot-reload behavior, and local-mode constraints.
 
-`test` is for finite smoke specs:
+Use `test` for a job that exits on its own. Choose **one** execution mode.
+
+**Local Linux host.** Run the workload on this machine with Pyxis/Enroot
+or Apptainer.
 
 ```bash
 hpc-compose test --local -f compose.yaml
+```
+
+**Slurm login node.** Submit one job that uses compute quota. Add
+`--format json` for machine-readable results.
+
+```bash
 hpc-compose test --submit --time 00:01:00 --timeout 180s -f compose.yaml
-hpc-compose test --submit --dev-cluster -f compose.yaml
+```
+
+**Local Slurm cluster.** From a source checkout, use the
+[containerized scheduler](local-slurm-dev-cluster.md) and a host-runtime
+example. This starts containers and submits to their local scheduler.
+
+```bash
+hpc-compose test --submit --dev-cluster -f dev-cluster/specs/_extra/test-pass.yaml
+```
+
+**Preemption drill.** This submits, signals and requeues a Slurm job.
+Check the resume requirements below and allow quota for both attempts.
+
+```bash
 hpc-compose test --preemption --preemption-grace 10s -f compose.yaml
-hpc-compose test --submit --format json -f compose.yaml
 ```
 
 Success means all tracked services appear in runtime state, launched at least once, passed readiness when `readiness` is configured, and completed successfully. Long-running application specs should use a smoke-test variant of the command or service entrypoint that exits after proving the workflow.
@@ -425,7 +517,7 @@ Useful `test` options:
 | Option | Use it for |
 | --- | --- |
 | `--local` | Run the finite smoke spec through the local supervisor. |
-| `--submit` | Submit the finite smoke spec to Slurm; required before any scheduler submission happens. |
+| `--submit` | Submit the finite smoke spec to Slurm for an ordinary test. The separate `--preemption` mode also submits a job. |
 | `--dev-cluster` | With `--submit`, run the smoke test on the login node of the checked-in three-node local Slurm dev cluster (requires `runtime.backend: host`). |
 | `--preemption` | Run the synthetic preemption drill through Slurm; it submits, signals, requeues, and verifies resume behavior. |
 | `--time <TIME>` | Override Slurm wall time for `--submit` and `--preemption`; defaults to `00:01:00`. |
@@ -433,12 +525,17 @@ Useful `test` options:
 | `--preemption-grace <DURATION>` | Time to wait between the synthetic signal and `scontrol requeue`; defaults to `10s`. |
 | `--format json` | Emit phase status, job id, script path, per-service results, and failure reason for automation. |
 
-`dev` is local-only and watches host directories from service `volumes`:
+`dev` runs the workload on the current Linux host and watches directories
+from service `volumes`. For the source checkout example, use the following
+command.
 
 ```bash
 hpc-compose dev -f examples/dev-python-app.yaml
-hpc-compose dev -f compose.yaml --watch-paths ./src --debounce-ms 500
 ```
+
+For your own file, replace the example path with `compose.yaml`. Add
+`--watch-paths ./src --debounce-ms 500` to watch a source directory
+explicitly and group changes within half a second.
 
 Directory bind mounts are mapped back to affected services. File mounts, missing paths, container-only paths, cache paths, and non-directory paths are ignored. `--watch-paths` adds an explicit directory and restarts all services when it changes. By default, leaving `dev` stops the local supervisor; use `--keep-running` when you want the tracked local job to continue.
 
@@ -453,53 +550,94 @@ Useful `dev` options:
 
 ### `run` and `shell`
 
-`run` has two forms:
+`run` usually submits a new job and uses quota. Pick a service from your
+spec or supply an image directly.
+
+**Service mode.** Run the `smoke_test` Python module in the environment
+of `app`. Use an existing service and a module available in that service.
 
 ```bash
-hpc-compose run [OPTIONS] [-f compose.yaml] SERVICE -- CMD [ARGS...]
-hpc-compose run --image IMAGE [--resources NAME] [--time T] [--mem M] [--cpus-per-task N] [--gpus N] [--partition P] [--env K=V] [--dataset PATH] [--output DIR] [--local] -- CMD [ARGS...]
+hpc-compose run -f compose.yaml app -- python -m smoke_test
 ```
 
 In service mode the `--` separator is required: hpc-compose flags go before `SERVICE`, and everything after `--` is the command, so a flag typed after the service name is reported instead of being forwarded to the container. Unlike `up`, `run` watches in line mode by default so a short command's output stays in the terminal scrollback; pass `--watch-mode auto|tui|line` to choose another view. `--hold-on-exit never|failure|always` keeps the final TUI open as it does for `up`, and given without `--watch-mode` it selects `auto`.
 
 Service mode reuses the named service's image, environment, mounts, working directory, and prepare rules, clears `depends_on`, and submits a fresh tracked run job. When launched inside `hpc-compose alloc`, service mode detects `HPC_COMPOSE_ALLOCATION=1` and `SLURM_JOB_ID`, prints the active allocation id, runs the one-service launcher inside the allocation with `srun`, and records the latest run metadata against the allocation job id. Image mode creates an ephemeral one-service plan from CLI flags, then follows the normal render/prepare/submit path. `--resources` refers to `[resource_profiles.<name>]` in settings; it is not the global `--profile` selector.
 
-Image mode also accepts two batch-inference flags (both image-mode-only; using either without `--image` is an error):
+**Image mode.** Submit a separate job to print the Python version. This
+example assumes a `cpu-small` resource profile in settings.
+
+```bash
+hpc-compose run --image docker://python:3.12 --resources cpu-small -- python -V
+```
+
+Use `--time`, `--mem`, `--cpus-per-task`, `--gpus`, `--partition` and
+`--env KEY=VALUE` to set individual options before `--`. Adding `--local`
+runs the workload on this Linux host. Two other options require `--image`.
 
 - `--dataset <PATH>` binds an existing shared-filesystem path read-only into the container and exposes its in-container location as `HPC_COMPOSE_DATASET_DIR`. The path is filesystem-based only; remote or registry schemes such as `hf://` are rejected, and a non-existent path fails before any submission. Copy datasets onto the shared filesystem first.
 - `--output <DIR>` turns on artifact export: the in-container path exposed as `HPC_COMPOSE_OUTPUT_DIR` is collected after the job and exported into `<DIR>` (recorded as the run's `artifact_export_dir`). Have the in-job command write its results under `$HPC_COMPOSE_OUTPUT_DIR`.
 
+For batch inference, submit one job with the data and export paths below.
+Use an image containing `infer.py` in its working directory. Set
+`INFERENCE_IMAGE` to its image reference and adjust both paths.
+
 ```bash
-hpc-compose run --image docker://python:3.12 --dataset /scratch/data --output ./results -- python infer.py
+hpc-compose run --image "${INFERENCE_IMAGE:?Set INFERENCE_IMAGE first}" \
+  --dataset /scratch/data --output ./results -- python infer.py
 ```
 
-`alloc` requests an interactive allocation through `salloc`:
+**Interactive allocation.** `alloc` requests resources through `salloc`.
+The allocation consumes quota while the shell is open, even when idle.
 
 ```bash
 hpc-compose alloc -f compose.yaml
-hpc-compose alloc -f compose.yaml -- bash -lc 'hpc-compose run app -- python -m pytest'
+```
+
+To run tests instead of opening a shell, request an allocation with a
+command. The inner `run` reuses that allocation.
+
+```bash
+hpc-compose alloc -f compose.yaml -- \
+  bash -lc 'hpc-compose run -f compose.yaml app -- python -m pytest'
 ```
 
 It runs preflight and image preparation by default, accepts the matching `up` preparation flags (`--no-preflight`, `--skip-prepare`, `--force-rebuild`, and `--keep-failed-prep`), rejects `x-slurm.array`, and exports allocation metadata such as `HPC_COMPOSE_COMPOSE_FILE`, `HPC_COMPOSE_CACHE_DIR`, `HPC_COMPOSE_NODELIST_FILE`, and `HPC_COMPOSE_PRIMARY_NODE`.
 
-`shell` has two forms:
+**Standalone shell.** Request an interactive Pyxis step with a new image.
+This can consume allocation quota. Supply resources with `--resources` or
+the individual options `--time`, `--mem`, `--cpus-per-task`, `--gpus` and
+`--partition`.
 
 ```bash
-hpc-compose shell --image IMAGE [--resources NAME] [--time T] [--mem M] [--cpus-per-task N] [--gpus N] [--partition P] [--env K=V] [-- CMD...]
-hpc-compose shell --service SERVICE [-f compose.yaml] [--job-id ID] [--env K=V] [-- CMD...]
+hpc-compose shell --image docker://ubuntu:24.04
+```
+
+**Shell alongside a running service (on `main`).** Open a step inside the allocation
+of `app`. Use `--job-id` to select a specific job. Both shell modes accept
+`--env KEY=VALUE` and an optional command after `--`.
+
+```bash
+hpc-compose shell --service app -f compose.yaml
 ```
 
 With `--image`, it calls `srun --pty` directly with Pyxis `--container-image` and defaults to `bash -l` without creating tracked job metadata. With `--service`, it launches an interactive **sibling** `srun --jobid=<ID> --overlap --pty` step inside the tracked job's running allocation on the service's compute node, reusing the service's prepared runtime image, active attempt directory mount (`/hpc-compose/job`), `/hpc-compose/resume`, `volumes`, environment, and working directory across Pyxis/Enroot, Apptainer, Singularity, and Host backends, and checking for structural config drift against the submitted snapshot (`--allow-drift` overrides). Pass `--remote[=<HOST>]` with `--service` to delegate interactively over the active SSH ControlMaster socket (`ssh -t` with `RemoteCommand=none`, zero second OTP). It prints a clear notice that it is a sibling step and does not attach to the live service process namespace.
 
-`notebook` launches a tracked interactive server:
+### Notebook options
 
-```bash
-hpc-compose notebook [--kind jupyter|vscode] [--image IMAGE] [--port N] [--token TOKEN]
-                     [--volume HOST:CONTAINER]... [--working-dir PATH] [--tunnel-name NAME]
-                     [--timeout DURATION] [--follow] [--dry-run] [--local] [-- ARGS...]
-                     [--resources NAME] [--time T] [--mem M] [--cpus-per-task N] [--gpus N]
-                     [--partition P] [--env K=V]
-```
+Use [the notebook guide](notebook.md#quickstart) to start **one** server.
+The default submits to Slurm and uses compute quota. Keep the printed URL
+private, including when you request `--format json`.
+
+| Goal | Options for `hpc-compose notebook` |
+| --- | --- |
+| Choose a server | `--kind jupyter` (default) or `--kind vscode` with `--image IMAGE` |
+| Configure access | `--port N` and `--token TOKEN` for Jupyter, `--tunnel-name NAME` for VS Code |
+| Mount a project | Repeat `--volume HOST:CONTAINER` as needed and set `--working-dir PATH` |
+| Request resources | `--resources NAME`, `--time T`, `--mem M`, `--cpus-per-task N`, `--gpus N`, `--partition P` |
+| Pass server settings | `--env KEY=VALUE` and extra server arguments after `--` |
+| Control startup and logs | `--timeout DURATION` and `--follow` |
+| Preview or run locally | `--dry-run` writes a private launcher. `--local` starts a server on this Linux host. |
 
 It synthesizes a one-service compose job from the preset, runs the normal preflight/prepare/render path, submits (or launches locally with `--local`), waits for a log readiness signal, then prints the connection URL — a localhost Jupyter URL plus an SSH tunnel hint for Jupyter on Slurm, or the scraped `vscode.dev` link for VS Code. The session is a tracked job of kind `notebook` (see [Notebook Sessions](notebook.md)); stop it with `hpc-compose cancel`. `--kind vscode` requires `--image` because no universal default `code` image is shipped.
 
@@ -524,25 +662,48 @@ command prints a warning so the generated spec can be reviewed before launch.
 
 ## Accessible and Automation-Friendly Output
 
-Use plain or structured output when terminal styling, progress labels, or alternate-screen interfaces make automation or assistive tooling harder:
+Use plain terminal output for a plan and suppress extra progress labels
+when validating a file.
 
 ```bash
 hpc-compose --color never plan -f compose.yaml
 hpc-compose --quiet validate -f compose.yaml
+```
+
+For a live job, follow updates in the terminal scrollback.
+
+```bash
 hpc-compose watch -f compose.yaml --watch-mode line
+```
+
+To follow one service, replace `app` with its name. Logs may contain
+sensitive data. For a finite search, replace `--follow` with
+`--grep 'error|oom' --since 30m`. The time filter uses file modification
+times.
+
+```bash
 hpc-compose logs -f compose.yaml --service app --follow
-hpc-compose logs -f compose.yaml --grep 'error|oom' --since 30m
+```
+
+For a single machine-readable status snapshot, request JSON.
+
+```bash
 hpc-compose status -f compose.yaml --format json
 ```
 
-**Submits a Slurm job.** In scripts, `--quiet` with `--detach` leaves only the
-job ID on stdout:
+**Submits a Slurm job.** For scripts, request JSON and read the `job_id`
+field. On `main`, `--quiet up --detach` in text mode prints just the ID.
+Version 0.2.4 also prints submission details in text mode.
 
 ```bash
-job=$(hpc-compose --quiet up --detach -f compose.yaml)
+hpc-compose up --detach --format json -f compose.yaml
 ```
 
-Human output is stream-bound: command results go to stdout, while progress, warnings, notices, and the raw `sbatch` reply go to stderr. Each stream is colored only when it is a terminal (or with `--color always`), so piping stdout never captures escape codes. `NO_COLOR` disables color only when set to a non-empty value. Status glyphs fall back to ASCII (`+`, `x`, `!`, `*`) when the locale is not UTF-8 or `TERM=dumb`, and tables are never truncated when stdout is piped.
+On `main`, command results go to stdout while progress, warnings, notices
+and the raw `sbatch` reply go to stderr. See the [color settings](#color-environment-variables)
+for how to suppress escape codes. Status glyphs fall back to ASCII
+(`+`, `x`, `!`, `*`) when the locale is not UTF-8 or `TERM=dumb`.
+Tables are never truncated when stdout is piped.
 
 `context` and `config --variables` intentionally scope interpolation variables to names referenced by the effective compose file, including inherited fields after `extends` merges and overrides. Values whose names look secret-bearing are shown as `<redacted>` by default; add `--show-values` only in trusted local diagnostics. A name triggers redaction when, after upper-casing, it **contains** any of these case-insensitive substrings: `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `API_KEY`, `ACCESS_KEY`, `PRIVATE_KEY`, `CREDENTIAL`, `AUTH`, `COOKIE`, `SESSION`, `BEARER`. Because the test is a substring match, names such as `SESSION_DIR` or `AUTH_MODE` also match.
 
@@ -562,7 +723,7 @@ drift. Update the CLI on both hosts before using remote spec comparison.
 
 | Command | Use it for | Notes |
 | --- | --- | --- |
-| `debug` | Diagnose the latest tracked run | Starts with a summary naming the likely cause, the fix, and the next command (for example OOM kills, time limits, a missing executable, or a pending reason), then shows scheduler state, per-service state, batch and service log tails, and missing-log hints. Add `--preflight` to rerun prerequisite checks. |
+| `debug` | Diagnose the latest tracked run | Starts with a likely cause, a fix and the next command, then shows scheduler and service state, batch and service log tails and missing-log hints. Logs can reveal sensitive values. Adding `--preflight` reruns prerequisite checks and can write to the cache. |
 | `status` | Summarize scheduler state, the top-level batch log, per-service outcomes, and failure-policy state | Prefer `--format json` for automation. Add `--array` to include merged `squeue --array` and `sacct --array` task rows, and the indices of tasks that did not complete as an `x-slurm.array` value for rerunning only those (`rerun_array` in JSON). Add `--verify` to cross-check scheduler state, tracked runtime files, logs, checkpoint history, and artifact metadata for contradictions; it reports findings and suggested next commands but does not repair state. |
 | `ps` | Show a stable per-service runtime snapshot | Useful when you want a point-in-time view instead of the live TUI. Like `status`, it adds the likely cause, fix, and next command when the job failed or is pending for a known reason. |
 | `watch` | Reconnect to the live watch UI | Falls back to line-oriented output on non-interactive terminals. The final summary names the failed service, likely cause, and fix. |
@@ -572,7 +733,7 @@ drift. Update the CLI on both hosts before using remote spec comparison.
 | `diff` | Compare two tracked job submissions, an N-way matrix of several runs, or the current spec against a past run | Pairwise: two positional job ids, compact text by default, `--format json` for full detail. N-way matrix: `--jobs a,b,c` compares an explicit list, showing one column per run, one row per differing config/resource/outcome field, plus measured telemetry rows (`metrics` section: `queue_wait_s`, `time_to_ready_s`, `wall_s`, `gpu_util_mean_pct`, `gpu_mem_peak_mib`, `idle_gpu_s`, `gpu_energy_j`, `gpu_energy_wh`, `observed_s`, `uncovered_s`) when telemetry is present; pick `--format text\|csv\|json` (CSV emits `section,field,<job_id>...` for spreadsheets; matrix-only). With `--jobs`, `--by-phase` adds phase-aligned rows, `--factor <PATH>` names the setting under study, and `--html <FILE>` / `--svg <FILE>` write the comparison report and figure, whose verdict gives a 95 % confidence interval from 3 counted runs per level (the observed range with 2). Pre-submit: `--against-spec` compares the current compose file's effective config (interpolated and profile-merged) against the snapshot recorded on a tracked run (`--job-id <ID>`, default: the latest tracked run); `--fail-on-change` exits non-zero when anything differs. Supports `--archive-root <DIR>` for read-only offline replay. |
 | `artifacts` | Export tracked artifact bundles after a run | Use `--bundle <name>`, `--tarball`, and `--remote[=<HOST>]` when needed. |
 | `pull` | Print the `rsync` command to copy a tracked job's artifacts to a laptop | Resolves the artifact payload directory (or the populated `export_dir` including tarballs and `.sha256` sidecars with `--exported`) from tracked state and prints an `rsync` line (with `ControlMaster` multiplexing so an OTP login node prompts once); `--into <DIR>` sets the local destination, `--remote[=<HOST>]` preserves the laptop's SSH destination and effective `HPC_COMPOSE_REMOTE_SSH_OPTS`/`ControlMaster` options, and `--format json` emits `{job_id, exported?, bundles, login_host, cluster_path, into, files, bytes, suggested_command, ssh_multiplex_hint}`. Read-only: copies nothing and opens no connection (other than resolving metadata over SSH when `--remote` is passed). |
-| `cancel` | Stop the latest tracked job or an explicit job id | Non-destructive: keeps tracked metadata, logs, and the runtime root so `logs`/`debug` still work afterwards. Add `--graceful` to request an in-allocation graceful stop via the job's shared file-based control directory (`<job>/control/stop.request`, zero daemon/sockets) so `cleanup()`, artifact collection, and stage-out finish before exit instead of immediately running `scancel`. Prompts for confirmation when omitting `--job-id` (latest job), passing an untracked `--job-id`, or using `--purge-cache`; `--yes` is required when stdin or stderr is not a terminal. |
+| `cancel` | Stop the latest tracked job or an explicit job ID | On `main` this keeps metadata, logs and the runtime directory. **In 0.2.4 it removes tracked state.** With `--graceful` on `main`, the supervisor receives `<job>/control/stop.request` so it can finish cleanup, artifact collection and stage-out. Otherwise a Slurm cancellation calls `scancel`. [Check the version and job first](#stop-a-job-or-remove-tracked-state). |
 | `restart` | Restart one or more running services inside an active allocation | Non-TUI counterpart to `watch`'s `r restart`: writes a file-based restart request under `<job>/control/restart/` (zero login-node daemon) so the in-allocation supervisor stops and relaunches the named `SERVICE`s (or `--all`). Pass `--wait` (with optional `--timeout`, default `30s`) to wait for the supervisor's acknowledgement file, or `--remote[=<HOST>]` to delegate over ControlMaster SSH. |
 | `down` | Stop a tracked job, export artifacts, and remove tracked state | Destructive: deletes tracked metadata, logs, and the runtime root after exporting artifacts (skip with `--no-export`). Add `--graceful` to request file-based in-allocation shutdown (`stop.request`) and wait for supervisor `cleanup()` / artifact collection before auto-exporting and reaping metadata. Use `--purge-cache` for [verified generated images](files-and-directories.md#cleanup-scope) when the tracked snapshot identifies them. The prompt lists what will be deleted and its size. |
 | `jobs` / `jobs list` | Scan the current repo tree or remote profiles for tracked runs | Start here when you need to rediscover an older run. Bare `jobs` is the same as `jobs list`. Pass `--lineage` to display parent-child resume/rerun edges, `--remote[=<HOST>]` to inspect one remote cluster, or `--all-profiles` to query every configured remote profile in `.hpc-compose/settings.toml` with explicit per-profile `ok` / `unreachable` / `version_skew` status. `--with-status` probes the scheduler once for all listed jobs and adds `attention`, `freshness`, and compact telemetry and per-service briefs (see [Lifecycle Events](runtime-observability.md#lifecycle-events-attention--zero-packet-2fa-polling)); `--mux-only` fails closed instead of opening a new SSH connection. |
@@ -587,40 +748,64 @@ Add `--remote[=<HOST>]` to `status`, `ps`, `stats`, `logs`, `diff`, `artifacts`,
 
 Pass `--archive-root <DIR>` to the read-only inspection commands (`status`, `ps`, `stats`, `logs`, `events`, `debug`, `watch`, `diff`) to replay a moved or archived run directory offline without writing to disk or requiring live Slurm tools (`--offline --archive-root <DIR>` is supported); `jobs export --archive-root <DIR>` reads its source job records from such a directory. Mutating commands (`up`, `down`, `cancel`, `clean`, `artifacts`) intentionally do not accept `--archive-root`.
 
-These commands read tracked state, logs, metrics, and scheduler status. They
-change nothing:
+### Find and inspect a run
+
+Find the job ID and check the scheduler and service states. These snapshots
+can query Slurm. Use `--job-id` to inspect a particular job.
+
+```bash
+hpc-compose jobs list
+hpc-compose status -f compose.yaml --format json
+hpc-compose ps -f compose.yaml
+```
+
+| What you need | Command or options |
+| --- | --- |
+| Array tasks | `status --array` or `status --job-id 12345_7 --array` |
+| An ongoing view | `watch --watch-mode line` for text or `watch --hold-on-exit always` to keep the final screen open |
+| Lifecycle events | `events --since 0 --format json` |
+| Log lines containing errors | `logs --grep 'error\|oom' --since 30m` |
+| Raw metrics or accounting | `stats --format jsonl` or `stats --accounting --format csv` |
+| Two runs or a matrix | `diff 12345 12346` or `diff --jobs 12345,12346,12347 --format json` |
+| Changes to your current file | `diff --against-spec --job-id 12345` |
+| Scheduler status for listed jobs | `jobs list --with-status --format json` |
+
+Use your job IDs in place of these examples. For full walkthroughs, see
+[watch a job](watch.md) and [compare runs](compare-runs.md).
+
+**Remote profiles (on `main`).** This contacts the configured clusters using existing
+SSH connections. `--mux-only` prevents opening a new connection.
+
+```bash
+hpc-compose jobs list --all-profiles --with-status --mux-only --format json
+```
+
+**Diagnostics can include sensitive log lines.** Start with the tracked
+run and scheduler state.
 
 ```bash
 hpc-compose debug -f compose.yaml
-hpc-compose debug -f compose.yaml --preflight
-hpc-compose jobs list
-hpc-compose status -f compose.yaml --format json
-hpc-compose status -f compose.yaml --array
-hpc-compose status -f compose.yaml --job-id 12345_7 --array
-hpc-compose ps -f compose.yaml
-hpc-compose watch -f compose.yaml --watch-mode line
-hpc-compose watch -f compose.yaml --hold-on-exit always
-hpc-compose events -f compose.yaml --since 0 --format json
-hpc-compose events --archive-root ./bundle --format json
-hpc-compose debug --archive-root ./bundle --format json
-hpc-compose logs -f compose.yaml --service app --follow
-hpc-compose logs -f compose.yaml --grep 'error|oom' --since 30m
-hpc-compose stats -f compose.yaml --format jsonl
-hpc-compose stats -f compose.yaml --accounting --format csv
-hpc-compose diff 12345 12346 -f compose.yaml
-hpc-compose diff --jobs 12345,12346,12347 --format json
-hpc-compose diff --against-spec --job-id 12345 -f compose.yaml
-hpc-compose jobs list --with-status --format json
-hpc-compose jobs list --all-profiles --with-status --mux-only --format json
-hpc-compose clean --dry-run --age 7 \
-  -f compose.yaml
-hpc-compose clean --dry-run --deep \
-  --age 7 --disk-usage \
-  -f compose.yaml
 ```
 
-**Writes an export bundle.** Export the latest job's `checkpoints` bundle as a
-tarball:
+To repeat the prerequisite checks too, add `--preflight`. This can create
+the cache directory and write a temporary test file. It submits no job.
+
+```bash
+hpc-compose debug -f compose.yaml --preflight
+```
+
+On `main`, read the events and diagnostics from an
+[exported bundle](artifacts-and-resume.md#provenance-lineage-and-publish-safe-run-bundles)
+offline. Review log excerpts before sharing them.
+
+```bash
+hpc-compose --offline events --archive-root ./bundle --format json
+hpc-compose --offline debug --archive-root ./bundle --format json
+```
+
+**Writes an artifact archive.** Export the latest job's `checkpoints`
+bundle as a tarball. See [export results](export-results.md) for how
+to find and verify it.
 
 ```bash
 hpc-compose artifacts --tarball \
@@ -628,17 +813,27 @@ hpc-compose artifacts --tarball \
   -f compose.yaml
 ```
 
-**Submits a Slurm job when the spec is unchanged.** A CI gate: `--fail-on-change`
-exits non-zero on any drift since the latest tracked run, so `up` runs only
-when nothing changed:
+**Check for changes before a CI submission.** This check alone submits
+nothing. `--fail-on-change` exits nonzero if the effective configuration
+differs from the latest tracked run.
 
 ```bash
-hpc-compose diff --against-spec \
-  --fail-on-change && hpc-compose up
+hpc-compose diff --against-spec --fail-on-change -f compose.yaml
 ```
 
-**Stops the job and keeps its records.** Stop gracefully, waiting up to 60
-seconds for teardown:
+If your CI workflow should [submit the job](#submit-your-application), run
+`up` in a separate step only after this check succeeds. Use the same file
+and profile for both steps.
+
+### Stop a job or remove tracked state
+
+Check `hpc-compose --version` and confirm which job you intend to stop.
+**In 0.2.4, both `cancel` and `down` remove tracked state, including logs.**
+Preserve anything you need first. The following graceful stop options are
+available on `main`.
+
+**Stop and keep records.** Request a graceful stop and allow up to 60
+seconds for teardown.
 
 ```bash
 hpc-compose cancel --graceful \
@@ -654,18 +849,29 @@ hpc-compose down --graceful \
   --timeout 60s -f compose.yaml
 ```
 
-**Deletes tracked job state and per-job runtime directories** older than 7 days,
-as previewed by the `--dry-run` commands above:
+Without `--job-id`, `cancel` and `down` name the latest tracked job and ask
+before acting. A tracked `--job-id` can skip the prompt. On `main`, remote
+stops, unknown IDs and `down --purge-cache` still require confirmation.
+
+**Preview cleanup.** Check which records and per-job directories are older
+than seven days. Omit `--deep` to leave orphaned runtime directories out
+of the selection.
+
+```bash
+hpc-compose clean --dry-run --deep \
+  --age 7 --disk-usage \
+  -f compose.yaml
+```
+
+**Delete the selected records and directories.** Review the preview first.
 
 ```bash
 hpc-compose clean --deep --age 7 \
   -f compose.yaml
 ```
 
-Without `--job-id`, `cancel` and `down` name the latest tracked job and ask
-before acting; `clean` lists what it deletes and asks. In a non-interactive
-shell they refuse without `--yes`; add it only after a preview or `status`
-check of the same target.
+`clean` lists what it deletes and asks for confirmation. Use `--yes` in a
+non-interactive shell only after reviewing the same selection.
 
 ## Remote ControlMaster Sessions
 
@@ -679,20 +885,31 @@ Manage the local SSH ControlMaster session reused by `--remote` without unexpect
 
 ## Cache Maintenance
 
+> **Check the CLI version before pruning.** The previews below require
+> `main`. Version 0.2.4 has no `cache prune --dry-run`. If the preview
+> flag is rejected, stop and inspect the cache with `cache list`.
+> Omitting the flag requests deletion.
+
 | Command | Use it for | Notes |
 | --- | --- | --- |
 | `cache list` | Inspect cached image artifacts and staged dataset/model entries | Works without a compose file. |
 | `cache inspect` | Show cache reuse expectations for the current plan | Supports `--service <name>` for one service. |
 | `cache prune` | Remove old or unused cache entries | Covers image artifacts and staged dataset/model entries; `--age` and `--all-unused` are mutually exclusive. `--dry-run` previews the exact entries and total size without deleting; the confirmation prompt shows the same preview. |
 
-Inspect the cache and preview a prune; these delete nothing:
+Inspect the configured cache. Replace `app` with your service name.
 
 ```bash
 hpc-compose cache list
 hpc-compose cache inspect -f compose.yaml --service app
+```
+
+Set `CACHE_DIR` to the shared cache you want to inspect. Preview the
+selection without deleting files.
+
+```bash
 hpc-compose cache prune --dry-run \
   --age 7 \
-  --cache-dir '<shared-cache-dir>'
+  --cache-dir "${CACHE_DIR:?Set CACHE_DIR to your shared cache}"
 ```
 
 **Deletes cache entries** older than 7 days from that directory, after the same
@@ -700,7 +917,7 @@ preview and a confirmation prompt:
 
 ```bash
 hpc-compose cache prune --age 7 \
-  --cache-dir '<shared-cache-dir>'
+  --cache-dir "${CACHE_DIR:?Set CACHE_DIR to your shared cache}"
 ```
 
 **Deletes cache entries the current plan does not reference**, including

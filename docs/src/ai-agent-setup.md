@@ -1,27 +1,67 @@
-# Set up with an AI agent
+<a name="set-up-with-an-ai-agent"></a>
 
-An assistant can help you choose an example, adapt the YAML and check a plan
-before you use cluster resources. Start with the [copyable prompt](#copy-paste-prompt)
-if your agent already has the hpc-compose skill.
+# Use an AI assistant
 
-## Find the right documentation
+Turn a description of your workload into a draft `compose.yaml`. You can start
+in a chat without installing a skill or connecting to your cluster.
 
-Give the agent [llms.txt](https://nicolasschuler.github.io/hpc-compose/llms.txt).
-It introduces hpc-compose and links to the guides, schemas and command policy.
-The same index is available as `llm.txt`. Each manual chapter also has a
-**View Markdown** link in the header menu.
+## Start in a chat
 
-The index follows the [llms.txt proposal](https://github.com/AnswerDotAI/llms-txt).
-It grants no permissions. The [command safety guide](agent-command-safety.md)
-and [JSON policy](agent-command-policy.json) describe which operations need
-approval and which outputs may contain sensitive data.
+Share [llms.txt](https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/llms.txt)
+or its identical copy, [llm.txt](https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/llm.txt).
+Describe the commands you run. If your assistant can’t open links, attach a
+[matching example](examples.md) or the [offline walkthrough](offline-preview.md).
 
-The optional [Agent Skills](https://agentskills.io/specification) bundle
-provides a workflow, examples and local checks for skill-aware clients.
+> Remove credentials and private paths before sharing. If you have the CLI installed,
+> include the output of `hpc-compose --version`.
 
-## Match the binary and guidance
+Paste this prompt with your workload description.
 
-Start by identifying the binary that will actually run:
+```text
+Help me plan one Slurm job with hpc-compose.
+Ask which services need to be ready first.
+Match your suggestions to my CLI version.
+List assumptions about resources and shared storage.
+
+Draft the YAML here. Show me how to preview it offline.
+Do not run commands, edit files or connect to a cluster.
+```
+
+## Check the draft
+
+Look for your own commands, realistic resource requests and clear startup
+conditions. Check the [supported YAML fields](spec-reference.md) and
+[preview the plan offline](offline-preview.md) before considering a submission.
+
+For example, a worker that needs Redis must wait for Redis to accept
+connections. Copy the [complete Redis example](example-source.md#app-redis-worker)
+or [download its YAML](https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/examples/app-redis-worker.yaml)
+to see how `readiness` and `depends_on` work together. You can use these files
+without cloning the repository.
+
+Save your reviewed draft as `compose.yaml` in a new folder. From that folder,
+run this check with [hpc-compose 0.2.1 or later](installation.md).
+
+```bash
+hpc-compose --offline plan \
+  -f compose.yaml --tree --quiet
+```
+
+Check the service order and readiness conditions. For the Redis example,
+look for `redis [service_healthy]` under the worker. If the CLI rejects a
+field, share the field name, your version and the redacted error with the
+assistant. A successful plan leaves cluster access, runtime availability
+and shared storage unverified.
+
+## Use an installed agent skill
+
+An [Agent Skills](https://agentskills.io/specification) client can inspect
+a project and run local checks with your permission. If the skill is already
+installed and matches your CLI, use the [agent prompt](#copy-paste-prompt).
+
+### Match the binary and guidance
+
+Check which CLI will run on each machine.
 
 ```bash
 command -v hpc-compose
@@ -29,7 +69,11 @@ hpc-compose --version
 uname -sm
 ```
 
-The installed binary carries version-matched help and schemas:
+Compare the CLI version with the skill’s `VERSION` file and `cli_version`
+in the [JSON policy](agent-command-policy.json). The published manual covers
+a CI-verified snapshot of the `main` branch. It can be
+newer than the latest GitHub release. Check command syntax, YAML fields
+and settings with your installed CLI.
 
 ```bash
 hpc-compose --offline help
@@ -37,93 +81,104 @@ hpc-compose --offline schema
 hpc-compose --offline schema --kind settings
 ```
 
-Published Pages and `/raw/*.md` describe a CI-verified snapshot of the `main`
-branch. They can be newer than the latest GitHub release and may mention commands
-or fields absent from an installed binary. When they disagree, use the installed
-binary's help and schemas.
+### Install a matching release skill when available
 
-## Install a matching release skill when available
+Find your CLI version in [GitHub Releases](https://github.com/NicolasSchuler/hpc-compose/releases).
+Look for the skill archive and its SHA-256 checksum. Older releases may
+have shipped without the skill. If either file is missing,
+use the [chat prompt](#start-in-a-chat) or `skills/hpc-compose/` from the
+exact release tag.
 
-The release workflow publishes `hpc-compose-skill-vX.Y.Z.tar.gz` and its checksum
-alongside binary archives for releases that contain the agent bundle. On the
-[release matching the installed CLI](https://github.com/NicolasSchuler/hpc-compose/releases),
-confirm that both skill assets exist before downloading them. Older releases may
-predate the bundle; do not substitute the current `main` skill for an older
-binary and call it version-matched.
+If both files are available, open a new empty directory. These commands
+download the archive and checksum, then extract the skill only if verification
+succeeds.
 
 ```bash
-VERSION="$(hpc-compose --version | awk '{print $2}')"
-curl -fLO "https://github.com/NicolasSchuler/hpc-compose/releases/download/v${VERSION}/hpc-compose-skill-v${VERSION}.tar.gz"
-curl -fLO "https://github.com/NicolasSchuler/hpc-compose/releases/download/v${VERSION}/hpc-compose-skill-v${VERSION}.tar.gz.sha256"
-shasum -a 256 -c "hpc-compose-skill-v${VERSION}.tar.gz.sha256"
-tar -xzf "hpc-compose-skill-v${VERSION}.tar.gz"
+VERSION="$(hpc-compose --version | awk '{print $2}')" &&
+ARCHIVE="hpc-compose-skill-v${VERSION}.tar.gz" &&
+BASE="https://github.com/NicolasSchuler/hpc-compose/releases/download/v${VERSION}" &&
+curl -fLO "${BASE}/${ARCHIVE}" &&
+curl -fLO "${BASE}/${ARCHIVE}.sha256" &&
+shasum -a 256 -c "${ARCHIVE}.sha256" &&
+tar -xzf "${ARCHIVE}"
 ```
 
-Install the extracted directory in one of these locations, then start a fresh agent session:
+Install the extracted `hpc-compose` directory in the skills folder your client
+uses, then start a fresh session. Common destinations include
+`$CODEX_HOME/skills/hpc-compose` or `~/.codex/skills/hpc-compose` for Codex and
+`~/.claude/skills/hpc-compose` or `.claude/skills/hpc-compose` for Claude Code.
 
-- Codex: `$CODEX_HOME/skills/hpc-compose` or `~/.codex/skills/hpc-compose`;
-- Claude Code: `~/.claude/skills/hpc-compose` or `.claude/skills/hpc-compose`;
-- another skill-aware client: its documented Agent Skills directory.
+### Copy-paste prompt
 
-If the matching release does not contain the archive, keep using the binary's
-help, schemas, and published `/raw/*.md` guides. Upgrade the CLI only when requested, or use
-`skills/hpc-compose/` from an exact matching source checkout. That directory's
-`VERSION` file is an explicit mismatch guard.
-
-## Copy-paste prompt
+The skill includes a script that looks for workload clues in your project.
+The example files are available separately. If the agent cannot open the
+manual, give it a [matching example](examples.md).
 
 ```text
-Use $hpc-compose to adapt this repository for my Slurm cluster.
+Use $hpc-compose to review my project for one Slurm job.
+Check my CLI version, execution host and matching command policy.
+Use the skill’s local probe to find the commands my project runs.
+Choose an hpc-compose example that fits those commands and dependencies.
 
-First establish the installed hpc-compose version and whether this machine is an
-authoring workstation, login/submission host, active allocation, local Linux
-runtime host, or dev cluster. Use the installed binary's `--offline` help
-and schemas as the version-matched source of truth.
+Propose a separate compose.hpc.yaml and wait for my approval to write it.
+Check supported fields with the installed CLI. Use offline, redacted
+JSON for validation, lint, planning, inspection and script provenance.
 
-Inspect the repository with the skill's evidence-only JSON probe, and compare
-derived workload signals against checked-in examples under `examples/` without
-selecting an example from keywords alone. Iterate through redacted `validate`, `lint`, `plan`,
-`inspect`, and `explain` JSON, inspecting each output schema before depending on
-fields.
-
-Apply the generated command policy before every action. Do not submit, allocate,
-execute workload code, use SSH, provision external storage, cancel, requeue,
-delete, or expose sensitive output without the required explicit authorization.
-Stop with the exact next command, its execution location, effects, and tier.
+Stop before connecting to a cluster, executing my code or submitting work.
+Report what you verified, what remains unknown and the next command,
+including where it runs, what it changes and what permission it needs.
 ```
 
-## Authorization model
+### Authorization model
 
-The policy orders actions from automatic read-only through scoped local mutation, explicit runtime or external mutation, explicit quota, and explicit destructive action. Flag overrides matter: for example, `preflight --fs-probes`, smoke-probe `--submit`, preemption drills, local-runtime modes, and workspace lifecycle commands do not share the base command's effects. Note that read-only `--remote` commands (`status --remote`, `logs --remote`, `stats --remote`, `diff --remote`, `jobs list --remote`, etc.) remain `automatic-read-only` with the `network-or-ssh` effect tag: on OTP/2FA-gated login nodes they open SSH and can trigger interactive 2FA prompts if no ControlMaster session is active, so confirm before running `--remote` against OTP clusters.
+Check [command safety](agent-command-safety.md) for the exact command and
+flags. A previous run, saved credentials and `--yes` grant no permission.
 
-Sensitive output is independent of authorization tier. An agent must not echo or ingest unredacted `plan --show-script`, `render`, `plan --verbose`, `--show-values`, logs, or debug output. Prefer:
+- `preflight` and `debug --preflight` may query Slurm, create the selected
+  cache directory and write a temporary file. Authorize that write first.
+- Even a read-only query with `--remote` opens SSH and may prompt for a
+  one-time password. `debug --preflight --remote` requires explicit approval
+  for a write on the login host. Review [remote staging](remote-submission.md)
+  before a submission because syncing can delete files.
+- `preflight --fs-probes` submits work and requires explicit quota approval.
+  Running workload code locally, submitting a job and deleting data each
+  need their own authorization.
+
+Keep unredacted logs, debug reports, scripts, verbose plans and
+`--show-values` output out of the conversation. If you request a script
+file, specify a private destination and keep the contents out of the chat.
+
+### Expected workflow
+
+The agent should explain why it chose the example, name the files it changed
+and distinguish offline checks from confirmed cluster facts. For a reviewed
+`compose.hpc.yaml`, it can inspect the plan and trace generated script lines
+back to the YAML without printing the script.
 
 ```bash
 hpc-compose --offline plan -f compose.hpc.yaml --format json
 hpc-compose --offline explain -f compose.hpc.yaml --format json
 ```
 
-If you explicitly request a generated script file, authorize the named local destination. The agent should create it owner-only and should not read it back into the conversation.
+Ask for the next command, its effects and its required permissions before
+moving beyond these checks.
 
-See [Command Safety for Agents](agent-command-safety.md) for the complete generated classification. Approval applies to the named invocation; `--yes`, a prior run, or available credentials do not broaden it.
+### Find the right documentation
 
-## Expected workflow
+Use the [published index](https://nicolasschuler.github.io/hpc-compose/llms.txt)
+to pick a guide. In the manual’s **More options** menu, **View Markdown**
+opens the current chapter as plain text. The index follows the
+[llms.txt proposal](https://github.com/AnswerDotAI/llms-txt).
 
-A good agent run should leave you with:
-
-- the installed binary version and skill version comparison;
-- the execution context and repository evidence paths;
-- a spec adapted from a curated example under `examples/` matched to the repository's entrypoints and topology;
-- redacted machine-readable validation, lint, plan, inspect, and provenance checks;
-- confirmed cluster facts separated from assumptions;
-- the exact next command, where it runs, whether it contacts Slurm or consumes quota, and its authorization tier;
-- an explicit statement that no runtime, SSH, scheduler mutation, deletion, or sensitive-output ingestion occurred when the work stopped at authoring.
-
-For a larger preloaded context, use [`llms-ctx.txt`](https://nicolasschuler.github.io/hpc-compose/llms-ctx.txt). Use [`llms-ctx-full.txt`](https://nicolasschuler.github.io/hpc-compose/llms-ctx-full.txt) only when the Optional pages are relevant.
+For a single download, [essential guides](https://nicolasschuler.github.io/hpc-compose/llms-ctx.txt)
+cover setup, authoring and operations. The
+[extended selection](https://nicolasschuler.github.io/hpc-compose/llms-ctx-full.txt)
+adds the optional references. Browse [all manual chapters](https://nicolasschuler.github.io/hpc-compose/raw/SUMMARY.md)
+for topics outside those selections.
 
 ## Related Docs
 
-- [Command Safety for Agents](agent-command-safety.md)
-- [Command Families](command-families.md)
-- [CLI Reference](cli-reference.md)
-- [JSON Output Stability](json-output-stability.md)
+- [Command safety for agents](agent-command-safety.md)
+- [Choose a command](command-families.md)
+- [CLI reference](cli-reference.md)
+- [JSON output stability](json-output-stability.md)

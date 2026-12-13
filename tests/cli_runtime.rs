@@ -3401,7 +3401,8 @@ impl PtyWatch {
                 &mut slave,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                &mut size,
+                // libc takes a mutable pointer on macOS and a const one on Linux.
+                &raw mut size,
             )
         };
         assert_eq!(rc, 0, "openpty: {}", std::io::Error::last_os_error());

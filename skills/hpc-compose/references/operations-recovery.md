@@ -19,7 +19,7 @@ Polling remains an effect even when it is read-only. Avoid tight scheduler loops
 At each stage record symptom, evidence, interpretation, fix, and expected next signal:
 
 1. Invalid spec: use `validate` JSON and fix the exact field or invariant.
-2. Host/site mismatch: use ordinary preflight evidence; filesystem probes require quota.
+2. For a host or site mismatch, use existing preflight evidence first. Repeating `preflight` or `debug --preflight` requires permission to write in the cache. Adding `--remote` to `debug --preflight` requires explicit approval for a remote write. The separate `preflight --fs-probes` check requires quota approval.
 3. Pending job: use status and queue evidence; observations are advisory, not capacity guarantees.
 4. Runtime/readiness failure: use service state and the smallest sanitized log evidence; inspect readiness dependencies and timeouts.
 5. Recovery: export configured artifacts to an authorized local destination before destructive cleanup.

@@ -48,7 +48,9 @@ Prefer declarative `x-env` (`modules`, `spack`, `env`) for loading site software
 
 Image preparation occurs before the job and compute nodes reuse its output. Therefore `x-slurm.cache_dir`, prepared images, resume checkpoints, and required recovery artifacts need storage visible in every relevant context.
 
-Never assume `/tmp`, `/var/tmp`, `/private/tmp`, `/dev/shm`, `$TMPDIR`, or job-local burst storage is a persistent shared cache. Treat workspace/project paths as candidates until policy, write access, and compute-node visibility are verified. `preflight --fs-probes` consumes a tiny allocation and requires explicit quota authorization.
+Never assume `/tmp`, `/var/tmp`, `/private/tmp`, `/dev/shm`, `$TMPDIR`, or job-local burst storage is a persistent shared cache. Treat workspace/project paths as candidates until policy, write access, and compute-node visibility are verified.
+
+`preflight` can create the cache directory and write a temporary file, even without `--fs-probes`. Get permission for this write before running it. A successful login-host check leaves compute-node visibility unverified. `preflight --fs-probes` consumes a small allocation and requires explicit quota authorization.
 
 ## Runtime selection
 

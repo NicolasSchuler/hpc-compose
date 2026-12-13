@@ -4,12 +4,20 @@
 
 ## Smoke-Test Specs
 
-Use `test` for finite specs that prove a workflow starts, satisfies readiness gates, and exits cleanly:
+Use `test` for finite specs that start, satisfy readiness checks and exit.
+Choose one mode. For a local Linux test, run the bundled example from the
+repository root. This prepares images and runs code on your machine.
 
 ```bash
 hpc-compose test --local -f examples/dev-python-smoke.yaml
+```
+
+**Submit a Slurm job.** On a login node, use your own finite
+`compose.smoke.yaml` with shared storage. This uses compute quota.
+Add `--format json` for machine-readable results.
+
+```bash
 hpc-compose test --submit --time 00:01:00 --timeout 180s -f compose.smoke.yaml
-hpc-compose test --submit --format json -f compose.smoke.yaml
 ```
 
 `test` requires exactly one execution mode:
@@ -48,10 +56,16 @@ Keep the same image, mounts, environment, dependencies, and readiness where poss
 
 ## Hot Reload
 
-`dev` is local-only:
+`dev` runs locally. To try the bundled app, start it from the repository root.
 
 ```bash
 hpc-compose dev -f examples/dev-python-app.yaml
+```
+
+For your own project, use this variant to watch `./src` and group changes
+within half a second.
+
+```bash
 hpc-compose dev -f compose.yaml --watch-paths ./src --debounce-ms 500
 ```
 
@@ -67,11 +81,19 @@ By default, Ctrl-C stops the local supervisor. Add `--keep-running` when you wan
 
 ## Tmux Dashboard
 
-`logs --tmux` is a log dashboard for any tracked local or Slurm run whose service logs are locally accessible:
+The tmux dashboard requires `main`. On 0.2.4, follow a single service
+with `hpc-compose logs -f compose.yaml --service app --follow`.
+Run the dashboard where tracked logs are accessible. Append
+`--job-id <job-id>` with your job ID to select an earlier run.
 
 ```bash
 hpc-compose logs --tmux -f compose.yaml
-hpc-compose logs --tmux -f compose.yaml --job-id local-123
+```
+
+To create a named session for `app` without attaching, use the following
+variant.
+
+```bash
 hpc-compose logs --tmux -f compose.yaml --service app --session demo --no-attach
 ```
 
@@ -105,18 +127,34 @@ Use these commands to author and debug single-host launch behavior on Linux. Use
 
 ## Example Recipe
 
-The source-mounted app in `examples/dev-python-app.yaml` is intentionally long-running, so it is a good `dev` target:
+Start the source-mounted example on Linux. With `--keep-running`,
+Ctrl-C exits the file watcher and leaves the workload running.
 
 ```bash
 hpc-compose dev -f examples/dev-python-app.yaml --keep-running
+```
+
+After leaving the watcher on `main`, open the dashboard in the background. Stop
+the workload separately when finished. Review [which records your version
+keeps](cli-reference.md#stop-a-job-or-remove-tracked-state) first.
+
+```bash
 hpc-compose logs --tmux -f examples/dev-python-app.yaml --no-attach
 ```
 
-The companion `examples/dev-python-smoke.yaml` keeps the same mounted source pattern but uses a finite command:
+For a finite local test, use [the companion smoke spec](#smoke-test-specs).
+For a real cluster test, set up shared storage first, then submit that
+spec on a login node. This uses quota.
 
 ```bash
-hpc-compose test --local -f examples/dev-python-smoke.yaml
 hpc-compose test --submit --time 00:01:00 -f examples/dev-python-smoke.yaml
+```
+
+To use the [local Slurm dev cluster](local-slurm-dev-cluster.md)
+instead, submit this separate host-runtime example from the checkout.
+It starts local containers and uses their scheduler.
+
+```bash
 hpc-compose test --submit --dev-cluster -f dev-cluster/specs/_extra/test-pass.yaml
 ```
 
