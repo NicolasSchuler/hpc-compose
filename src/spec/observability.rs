@@ -576,6 +576,131 @@ pub(super) fn validate_phases(phases: &[PhaseSpec]) -> Result<()> {
     Ok(())
 }
 
+/// Maximum number of declared `x-slurm.extract` log-metric rules per compose file.
+const MAX_EXTRACT_RULES: usize = 32;
+/// Maximum byte length of a single `x-slurm.extract[*].pattern` regex.
+const MAX_EXTRACT_PATTERN_LEN: usize = 512;
+
+/// Optimization polarity for an extracted application metric.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MetricDirection {
+    /// Smaller values indicate better application progress (e.g., training loss, latency).
+    LowerIsBetter,
+    /// Larger values indicate better application progress (e.g., accuracy, tokens/s).
+    HigherIsBetter,
+}
+
+impl MetricDirection {
+    /// Returns the lowercase wire label for this metric direction.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LowerIsBetter => "lower_is_better",
+            Self::HigherIsBetter => "higher_is_better",
+        }
+    }
+}
+
+/// Declarative read-side application-metric log parser under `x-slurm.extract`.
+///
+/// Patterns are evaluated in Rust's linear-time `regex` engine against the
+/// service's log file. Capture the numeric value with a named group
+/// `(?P<value>...)` (or the first capture group), and optionally `(?P<step>...)`
+/// and/or `(?P<ts>...)`.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractRuleSpec {
+    /// Metric identifier (e.g., `train_loss`, `tokens_per_sec`, `eval_acc`).
+    pub name: String,
+    /// Service name in `services:` whose log file is scanned.
+    pub service: String,
+    /// Rust regular expression capturing the numeric value (`(?P<value>...)` or group 1).
+    pub pattern: String,
+    /// Optional display unit (e.g., `tok/s`, `ms`, `%`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Optional optimization polarity (`lower_is_better` or `higher_is_better`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<MetricDirection>,
+}
+
+impl ExtractRuleSpec {
+    pub(super) fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
+        self.service = interpolate_string(&self.service, vars)?;
+        self.pattern = interpolate_string(&self.pattern, vars)?;
+        interpolate_optional_string(&mut self.unit, vars)?;
+        Ok(())
+    }
+}
+
+/// Resolves the capture group index used to extract the numeric metric value:
+/// prefers named `(?P<value>...)`, otherwise falls back to the first unnamed
+/// capture group (so named metadata groups like `(?P<step>...)` or `(?P<ts>...)`
+/// are never mistaken for the metric value).
+#[must_use]
+pub(crate) fn extract_value_capture_index(compiled: &regex::Regex) -> Option<usize> {
+    if let Some((idx, _)) = compiled
+        .capture_names()
+        .enumerate()
+        .skip(1)
+        .find(|(_, name)| *name == Some("value"))
+    {
+        return Some(idx);
+    }
+    compiled
+        .capture_names()
+        .enumerate()
+        .skip(1)
+        .find(|(_, name)| name.is_none())
+        .map(|(idx, _)| idx)
+}
+
+pub(super) fn validate_extract_rules(rules: &[ExtractRuleSpec]) -> Result<()> {
+    if rules.len() > MAX_EXTRACT_RULES {
+        bail!(
+            "x-slurm.extract defines {} rules; at most {MAX_EXTRACT_RULES} are supported",
+            rules.len()
+        );
+    }
+    let mut seen_names = BTreeSet::new();
+    for (index, rule) in rules.iter().enumerate() {
+        let field = format!("x-slurm.extract[{index}]");
+        validate_phase_identifier(&rule.name, &format!("{field}.name"))?;
+        if !seen_names.insert(rule.name.as_str()) {
+            bail!(
+                "{field}.name: duplicate extract metric name '{}'",
+                rule.name
+            );
+        }
+        if rule.service.trim().is_empty() {
+            bail!("{field}.service must not be empty");
+        }
+        if rule.pattern.trim().is_empty() {
+            bail!("{field}.pattern must not be empty");
+        }
+        if rule.pattern.len() > MAX_EXTRACT_PATTERN_LEN {
+            bail!("{field}.pattern exceeds maximum length of {MAX_EXTRACT_PATTERN_LEN} bytes");
+        }
+        let compiled = regex::RegexBuilder::new(&rule.pattern)
+            .size_limit(64 * 1024)
+            .dfa_size_limit(64 * 1024)
+            .build()
+            .map_err(|err| anyhow::anyhow!("{field}.pattern is not a valid regex: {err}"))?;
+        if extract_value_capture_index(&compiled).is_none() {
+            bail!(
+                "{field}.pattern must define a named '(?P<value>...)' group or at least one unnamed capture group '(...)'"
+            );
+        }
+        if let Some(unit) = &rule.unit
+            && (unit.chars().count() > 32 || unit.chars().any(char::is_control))
+        {
+            bail!("{field}.unit must be at most 32 printable characters");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod phase_tests {
     use super::*;
@@ -649,5 +774,55 @@ mod phase_tests {
             cpu: None,
         });
         assert!(validate_phases(&[p]).is_err());
+    }
+
+    #[test]
+    fn validate_extract_rules_enforces_unique_names_and_capture_groups() {
+        let valid = ExtractRuleSpec {
+            name: "train_loss".to_string(),
+            service: "trainer".to_string(),
+            pattern: r"step=(?P<step>\d+).*loss=(?P<value>[0-9.eE+-]+)".to_string(),
+            unit: None,
+            direction: Some(MetricDirection::LowerIsBetter),
+        };
+        assert!(validate_extract_rules(std::slice::from_ref(&valid)).is_ok());
+
+        let positional = ExtractRuleSpec {
+            name: "throughput".to_string(),
+            service: "trainer".to_string(),
+            pattern: r"([0-9.]+)\s+tok/s".to_string(),
+            unit: Some("tok/s".to_string()),
+            direction: Some(MetricDirection::HigherIsBetter),
+        };
+        assert!(validate_extract_rules(&[valid.clone(), positional]).is_ok());
+
+        let err = validate_extract_rules(&[valid.clone(), valid.clone()]).unwrap_err();
+        assert!(err.to_string().contains("duplicate extract metric name"));
+
+        let mut no_cap = valid.clone();
+        no_cap.pattern = r"loss=[0-9.]+".to_string();
+        assert!(validate_extract_rules(&[no_cap]).is_err());
+
+        // A pattern with only named metadata groups (`step`/`ts`) and no `value`
+        // or unnamed group must be rejected rather than capturing `step` as value.
+        let mut only_step = valid.clone();
+        only_step.pattern = r"step=(?P<step>\d+)\s+loss=[0-9.]+".to_string();
+        assert!(validate_extract_rules(&[only_step]).is_err());
+
+        // Named `step` followed by an unnamed positional capture binds group 2, not `step`.
+        let step_then_unnamed = ExtractRuleSpec {
+            name: "step_loss".to_string(),
+            service: "trainer".to_string(),
+            pattern: r"step=(?P<step>\d+)\s+loss=([0-9.]+)".to_string(),
+            unit: None,
+            direction: None,
+        };
+        assert!(validate_extract_rules(std::slice::from_ref(&step_then_unnamed)).is_ok());
+        let re = regex::Regex::new(&step_then_unnamed.pattern).unwrap();
+        assert_eq!(extract_value_capture_index(&re), Some(2));
+
+        let mut bad_re = valid;
+        bad_re.pattern = r"loss=([0-9+".to_string();
+        assert!(validate_extract_rules(&[bad_re]).is_err());
     }
 }

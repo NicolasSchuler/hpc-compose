@@ -222,6 +222,48 @@
         }
       ]
     },
+    "ExtractRuleSpec": {
+      "additionalProperties": false,
+      "description": "Declarative read-side application-metric log parser under `x-slurm.extract`.\n\nPatterns are evaluated in Rust's linear-time `regex` engine against the\nservice's log file. Capture the numeric value with a named group\n`(?P<value>...)` (or the first capture group), and optionally `(?P<step>...)`\nand/or `(?P<ts>...)`.",
+      "properties": {
+        "direction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MetricDirection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional optimization polarity (`lower_is_better` or `higher_is_better`)."
+        },
+        "name": {
+          "description": "Metric identifier (e.g., `train_loss`, `tokens_per_sec`, `eval_acc`).",
+          "type": "string"
+        },
+        "pattern": {
+          "description": "Rust regular expression capturing the numeric value (`(?P<value>...)` or group 1).",
+          "type": "string"
+        },
+        "service": {
+          "description": "Service name in `services:` whose log file is scanned.",
+          "type": "string"
+        },
+        "unit": {
+          "description": "Optional display unit (e.g., `tok/s`, `ms`, `%`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "service",
+        "pattern"
+      ],
+      "type": "object"
+    },
     "HfStageKind": {
       "description": "Whether an `hf://` stage-in source is a model or a dataset.",
       "oneOf": [
@@ -409,6 +451,21 @@
         }
       ],
       "description": "Accepted `x-slurm.after_job` syntaxes."
+    },
+    "MetricDirection": {
+      "description": "Optimization polarity for an extracted application metric.",
+      "oneOf": [
+        {
+          "const": "lower_is_better",
+          "description": "Smaller values indicate better application progress (e.g., training loss, latency).",
+          "type": "string"
+        },
+        {
+          "const": "higher_is_better",
+          "description": "Larger values indicate better application progress (e.g., accuracy, tokens/s).",
+          "type": "string"
+        }
+      ]
     },
     "MetricsCollector": {
       "description": "Runtime metrics collector supported by the job sampler.",
@@ -2179,6 +2236,13 @@
             "string",
             "null"
           ]
+        },
+        "extract": {
+          "description": "Optional declarative log-metric extraction rules (`train_loss`, `tokens/s`, etc.).",
+          "items": {
+            "$ref": "#/$defs/ExtractRuleSpec"
+          },
+          "type": "array"
         },
         "gpu_bind": {
           "default": null,

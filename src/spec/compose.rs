@@ -363,6 +363,21 @@ impl ComposeSpec {
                 }
             }
         }
+        if !self.slurm.extract.is_empty() {
+            let service_names: Vec<&str> = self.services.keys().map(String::as_str).collect();
+            for (index, rule) in self.slurm.extract.iter().enumerate() {
+                if !self.services.contains_key(&rule.service) {
+                    anyhow::bail!(
+                        "{}",
+                        crate::suggest::unknown_name(
+                            &format!("x-slurm.extract[{index}].service"),
+                            &rule.service,
+                            &service_names
+                        )
+                    );
+                }
+            }
+        }
         Ok(())
     }
 }

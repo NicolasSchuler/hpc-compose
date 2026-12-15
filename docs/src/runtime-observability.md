@@ -424,6 +424,28 @@ Phases (declared, sampler 5s):
 - **Conservation:** Disjoint `"main"` phases plus `(unattributed)`, withheld sub-interval energy, and partial-telemetry residuals add up to the total duration, idle GPU-seconds, and GPU-Wh; the `conservation:` line says whether they do (`ok`) or leave a `residual`.
 - **Live strip:** `watch` shows the active phase with its elapsed time and expected duration, repeat counts (`3/5` or `×2`), phases of other tracks as `[track:name 2m]`, and a phase that ran past its `warn_after_seconds` with `▲` and the threshold (`(warn after 15m)`).
 
+### Application Metrics (`x-slurm.extract` & `$HPC_COMPOSE_APP_METRICS_FILE`)
+
+To plot application-reported series such as training loss, throughput, or evaluation accuracy directly alongside hardware telemetry in offline HTML reports (tagged with `A · app-reported` provenance so they are never confused with hardware-measured NVML/Slurm telemetry), declare read-side log parsers under `x-slurm.extract` or emit JSONL rows to `$HPC_COMPOSE_APP_METRICS_FILE`:
+
+```yaml
+x-slurm:
+  extract:
+    - name: train_loss
+      service: trainer
+      pattern: 'step=(?P<step>\d+).*loss=(?P<value>[0-9.eE+-]+)'
+      direction: lower_is_better
+    - name: throughput
+      service: trainer
+      pattern: '([0-9.]+)\s+tok/s'
+      unit: "tok/s"
+      direction: higher_is_better
+```
+
+- **Time alignment:** Log lines with an ISO-8601 UTC timestamp (or an explicit `(?P<ts>...)` epoch/ISO-8601 capture) and rows written to `$HPC_COMPOSE_APP_METRICS_FILE` (`{"ts": 1765798005.2, "metric": "train_loss", "value": 1.42, "step": 100}`) align directly on the synchronized hardware timeline in `stats --html`. Untimestamped logs stay honestly step-indexed in a separate **Application Metrics** chart instead of fabricating timestamps.
+- **Publish-safe bundles:** `hpc-compose jobs export` materializes extracted numeric rows into `app_metrics.jsonl` (pinned by `app_metrics_sha256` in `bundle-receipt.json`) and redacts `extract[*].pattern` in the config snapshot, so extracted curves travel safely even without `--include-logs`.
+- **Comparison tables:** `diff --html` automatically adds final values of extracted application metrics to the Runs table.
+
 ## Diffing Runs
 
 [Compare two tracked jobs](compare-runs.md) with

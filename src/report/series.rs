@@ -26,12 +26,13 @@ use crate::insight::run_telemetry::{
 };
 use crate::insight::service_graph::{ServiceGraph, build_service_graph_bounded};
 use crate::job::{
-    AllocationEvidence, AnnotationVerification, CoverageEvent, DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT,
-    GpuDeviceSampleRow, JobAnnotationRecord, JobEvent, MeasuredRun, PhaseSourceKind,
-    RecordedTelemetry, RunTelemetrySummary, ServiceRuntimeStateFile, StatsSnapshot,
-    SubmissionRecord, allocation_totals_evidence, format_uptime_pct_floor, is_mig_slice_row,
-    load_annotations_jsonl, load_submission_record_from_archive_root, log_dir_for_record,
-    sha256_file, verify_annotation_numbers_by_reference,
+    AllocationEvidence, AnnotationVerification, AppMetricSeries, CoverageEvent,
+    DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, GpuDeviceSampleRow, JobAnnotationRecord, JobEvent,
+    MeasuredRun, PhaseSourceKind, RecordedTelemetry, RunTelemetrySummary, ServiceRuntimeStateFile,
+    StatsSnapshot, StopReason, SubmissionRecord, allocation_totals_evidence,
+    format_uptime_pct_floor, is_mig_slice_row, load_annotations_jsonl, load_app_metrics_for_record,
+    load_submission_record_from_archive_root, log_dir_for_record, sha256_file,
+    verify_annotation_numbers_by_reference,
 };
 use crate::output::contract::StatsOutput;
 use crate::shell_quote::quote_if_needed_for_display;
@@ -499,6 +500,10 @@ pub(crate) struct SingleRunReportModel {
     pub(crate) log_findings: Vec<ReportLogFindings>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) annotations: Vec<VerifiedAnnotationView>,
+    /// Application-reported numeric series (from `$HPC_COMPOSE_APP_METRICS_FILE`
+    /// or `x-slurm.extract` rules), tagged strictly as `AppReported` provenance.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) app_metrics: Vec<AppMetricSeries>,
 }
 
 fn service_graph_is_empty(graph: &ServiceGraph) -> bool {
@@ -825,6 +830,14 @@ pub(super) fn single_run_from_measurement(
         Vec::new()
     };
 
+    let app_metrics = load_app_metrics_for_record(
+        record,
+        t0_unix,
+        (t_end_unix.saturating_sub(t0_unix)) as f64,
+        window,
+        Some(canonical_root),
+    );
+
     let time_label = match &window_view {
         Some(view) => {
             let (job_start, job_end) = job_span.unwrap_or(run_span_unix);
@@ -885,6 +898,7 @@ pub(super) fn single_run_from_measurement(
         log_excerpts,
         log_findings,
         annotations,
+        app_metrics,
     })
 }
 
@@ -1419,10 +1433,16 @@ fn build_service_lanes(
             && svc.healthy != Some(true);
         let start = svc.started_at.unwrap_or(t0_unix);
         let end = svc.finished_at.unwrap_or(t_end_unix).max(start);
+        let intentional_stop = matches!(
+            svc.stop_reason,
+            Some(StopReason::CompletedTrigger | StopReason::GracefulStop | StopReason::Cleanup)
+        );
         let status = if never_started {
             LANE_NOT_STARTED
         } else if svc.completed_successfully == Some(true) {
             "exited"
+        } else if intentional_stop {
+            "stopped"
         } else if svc.last_exit_code.is_some_and(|c| c != 0) {
             "failed"
         } else if svc.healthy == Some(true) {
@@ -4755,5 +4775,47 @@ mod tests {
             .unwrap();
             assert_eq!(compute_dataset_sha256(linked.path()), empty_digest);
         }
+    }
+
+    #[test]
+    fn intentional_stop_reason_marks_companion_service_stopped_not_failed() {
+        let state: ServiceRuntimeStateFile = serde_json::from_str(
+            r#"{
+                "backend": "slurm",
+                "job_status": "COMPLETED",
+                "job_exit_code": 0,
+                "services": [
+                    {
+                        "service_name": "server",
+                        "started_at": 1000,
+                        "ready_at": 1009,
+                        "finished_at": 1015,
+                        "healthy": true,
+                        "completed_successfully": false,
+                        "readiness_configured": true,
+                        "last_exit_code": 143,
+                        "stop_reason": "completed_trigger"
+                    },
+                    {
+                        "service_name": "client",
+                        "started_at": 1009,
+                        "finished_at": 1013,
+                        "completed_successfully": true,
+                        "readiness_configured": false,
+                        "last_exit_code": 0
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let lanes = build_service_lanes(Some(&state), 1000, 1015);
+        assert_eq!(lanes.len(), 2);
+        assert_eq!(lanes[0].service, "server");
+        assert_eq!(lanes[0].status, "stopped");
+        assert_eq!(lanes[0].exit_code, Some(143));
+        assert_eq!(lanes[0].readiness_probe, Some(true));
+        assert_eq!(lanes[1].service, "client");
+        assert_eq!(lanes[1].status, "exited");
+        assert!(service_outcome_clause(&lanes, true).is_none());
     }
 }

@@ -146,6 +146,9 @@ pub struct JobBundleReceiptEntry {
     /// SHA-256 of the exported `events.jsonl`, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events_sha256: Option<String>,
+    /// SHA-256 of the exported `app_metrics.jsonl` (sidecar or log-extracted numeric series), when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_metrics_sha256: Option<String>,
     /// SHA-256 of the exported `annotations.jsonl`, when `--include-annotations` was set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotations_sha256: Option<String>,
@@ -1006,6 +1009,10 @@ fn export_one_job(
         omissions,
     )?;
 
+    // 3c2. Export numeric application metrics (`app_metrics.jsonl`, combining sidecar rows
+    // and any live `x-slurm.extract` rules so extracted curves travel safely without raw logs).
+    let app_metrics_sha256 = export_app_metrics_file(record, options, &job_dir, redactor)?;
+
     // 3d. Non-authoritative local annotations.jsonl: excluded by default, opt-in via `--include-annotations`.
     let annotations_path =
         runtime_job_root_for_record(record).join(tracked_paths::ANNOTATIONS_FILE_NAME);
@@ -1082,6 +1089,7 @@ fn export_one_job(
         host_facts_sha256,
         state_sha256,
         events_sha256,
+        app_metrics_sha256,
         annotations_sha256,
         metrics_file_sha256,
         artifact_manifest_sha256,
@@ -1430,6 +1438,31 @@ fn export_state_file(
     let out_path = job_dir.join(tracked_paths::STATE_FILE_NAME);
     write_pretty_json(&out_path, &val)?;
     Ok((Some(sha256_file(&out_path)?), run_state))
+}
+
+// 3c2 helper: export sanitized purely numeric app_metrics.jsonl.
+fn export_app_metrics_file(
+    record: &SubmissionRecord,
+    options: &RunBundleExportOptions,
+    job_dir: &Path,
+    redactor: &mut PublishRedactor,
+) -> Result<Option<String>> {
+    let boundary = options.archive_boundary.as_deref();
+    let rows = super::app_metrics::materialize_wire_rows_for_export(record, boundary);
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let mut rendered = String::new();
+    for row in rows {
+        let mut val = serde_json::to_value(&row)?;
+        scrub_json_strings_recursive(&mut val, redactor, &options.known_secrets);
+        rendered.push_str(&serde_json::to_string(&val)?);
+        rendered.push('\n');
+    }
+    let out_path = job_dir.join(tracked_paths::APP_METRICS_FILE_NAME);
+    secure_io::write_atomic(&out_path, rendered.as_bytes(), false)
+        .with_context(|| format!("failed to write {}", out_path.display()))?;
+    Ok(Some(sha256_bytes(rendered.as_bytes())))
 }
 
 fn export_metrics_dir(
@@ -2222,6 +2255,7 @@ fn redact_config_snapshot_yaml(
                             | "watchdog"
                             | "complete_on"
                             | "phases"
+                            | "extract"
                             | "teardown_grace_seconds"
                     )
                 )
@@ -2251,6 +2285,17 @@ fn redact_config_snapshot_yaml(
                 }
             } else {
                 slurm.remove("phases");
+            }
+        }
+        if let Some(extract) = slurm.get_mut("extract") {
+            if let Some(rules) = extract.as_sequence_mut() {
+                for rule in rules {
+                    if let Some(pattern) = rule.get_mut("pattern") {
+                        *pattern = Value::String(REDACTED_PLACEHOLDER.into());
+                    }
+                }
+            } else {
+                slurm.remove("extract");
             }
         }
     }
@@ -2688,6 +2733,21 @@ pub fn verify_run_bundle(bundle_dir: &Path) -> Result<RunBundleVerifyReport> {
         } else if expected_digests.contains_key(&events_rel) {
             bail!(
                 "bundle contains {events_rel} for job {} without an events_sha256 binding in {}",
+                job.job_id,
+                RECEIPT_FILE_NAME
+            );
+        }
+        let app_metrics_rel = format!(
+            "{}/{}/{}",
+            tracked_paths::METADATA_DIR_NAME,
+            job.job_id,
+            tracked_paths::APP_METRICS_FILE_NAME
+        );
+        if let Some(app_sha) = job.app_metrics_sha256.as_deref() {
+            verify_receipt_binding(&expected_digests, &app_metrics_rel, app_sha)?;
+        } else if expected_digests.contains_key(&app_metrics_rel) {
+            bail!(
+                "bundle contains {app_metrics_rel} for job {} without an app_metrics_sha256 binding in {}",
                 job.job_id,
                 RECEIPT_FILE_NAME
             );
@@ -3321,6 +3381,15 @@ fn build_provenance_statement(
             ),
             (
                 format!(
+                    "{}/{}/{}",
+                    tracked_paths::METADATA_DIR_NAME,
+                    job.job_id,
+                    tracked_paths::APP_METRICS_FILE_NAME
+                ),
+                job.app_metrics_sha256.as_deref(),
+            ),
+            (
+                format!(
                     "{}/{}/{}/{}",
                     tracked_paths::METADATA_DIR_NAME,
                     job.job_id,
@@ -3607,6 +3676,16 @@ fn build_ro_crate_metadata(
                 )
             }));
         }
+        if job.app_metrics_sha256.is_some() {
+            results.push(serde_json::json!({
+                "@id": format!(
+                    "{}/{}/{}",
+                    tracked_paths::METADATA_DIR_NAME,
+                    job.job_id,
+                    tracked_paths::APP_METRICS_FILE_NAME
+                )
+            }));
+        }
         for name in job.metrics_file_sha256.keys() {
             results.push(serde_json::json!({
                 "@id": format!(
@@ -3808,6 +3887,10 @@ x-slurm:
       enter: { type: service, service: vllm, on: started }
       exit: { type: service, service: vllm, on: healthy }
       expect_idle: [gpu]
+  extract:
+    - name: acc
+      service: eval
+      pattern: 'acc=([0-9.]+)'
 services:
   vllm:
     image: vllm/vllm-openai:v0.8.5
@@ -3853,6 +3936,9 @@ services:
             crate::spec::EffectiveComposeConfig::snapshot_requests_gpu(&redacted),
             Some(true)
         );
+        let extract = crate::spec::EffectiveComposeConfig::snapshot_extract_rules(&redacted);
+        assert_eq!(extract.len(), 1);
+        assert_eq!(extract[0].pattern, "<redacted>");
     }
 
     #[test]
@@ -4713,6 +4799,81 @@ services:
                 .expect("verify resumed")
                 .verified
         );
+    }
+
+    #[test]
+    fn export_materializes_and_verifies_app_metrics_without_raw_logs() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let root = tmpdir.path().join("project");
+        fs::create_dir_all(&root).expect("project root");
+        let mut record = sample_rich_job_fixture(&root, "9504");
+        record.config_snapshot_yaml = Some(
+            "name: train\nruntime:\n  backend: pyxis\n  gpu: auto\nx-slurm:\n  cache_dir: /shared/cache\n  extract:\n    - name: eval_acc\n      service: api\n      pattern: 'step=(?P<step>\\d+)\\s+acc=(?P<value>[0-9.]+)'\n      unit: '%'\n      direction: higher_is_better\nservices:\n  api:\n    image: busybox\n".to_string(),
+        );
+        let job_root = root.join(".hpc-compose/9504");
+        fs::create_dir_all(job_root.join("logs")).expect("logs dir");
+        fs::write(
+            job_root.join("logs/api.log"),
+            "2026-12-15T10:00:05Z INFO step=10 acc=62.5\n\
+             2026-12-15T10:00:15Z INFO step=20 acc=78.0\n",
+        )
+        .expect("write log");
+        fs::write(
+            job_root.join("app_metrics.jsonl"),
+            "{\"ts\":1765792805,\"metric\":\"train_loss\",\"value\":2.4,\"step\":10,\"direction\":\"lower_is_better\"}\n\
+             {\"ts\":1765792815,\"metric\":\"train_loss\",\"value\":0.9,\"step\":20,\"direction\":\"lower_is_better\"}\n",
+        )
+        .expect("write sidecar");
+
+        let out_dir = tmpdir.path().join("bundle-app-metrics");
+        let report = export_run_bundle(
+            &[record],
+            &RunBundleExportOptions {
+                out_dir: out_dir.clone(),
+                include_logs: false,
+                include_artifacts: false,
+                include_annotations: false,
+                ro_crate: false,
+                tarball: false,
+                known_secrets: BTreeSet::new(),
+                archive_boundary: Some(root),
+                report_generator: None,
+            },
+        )
+        .expect("export with app metrics");
+
+        assert!(report.receipt.jobs[0].app_metrics_sha256.is_some());
+        assert!(report.receipt.jobs[0].included_logs.is_empty());
+        assert!(verify_run_bundle(&out_dir).expect("verify").verified);
+
+        // Redacted config snapshot retains rule metadata but redacts raw regex pattern.
+        let exported_record =
+            super::super::record::load_submission_record_from_archive_root(&out_dir, Some("9504"))
+                .expect("reload exported record");
+        let snap = exported_record
+            .config_snapshot_yaml
+            .as_deref()
+            .expect("config snapshot");
+        assert!(snap.contains("eval_acc"), "{snap}");
+        assert!(snap.contains("<redacted>"), "{snap}");
+        assert!(!snap.contains("(?P<step>"), "{snap}");
+
+        // Offline replay loads BOTH sidecar train_loss and log-extracted eval_acc even without logs!
+        let replayed = super::super::app_metrics::load_app_metrics_for_record(
+            &exported_record,
+            1_765_792_800,
+            30.0,
+            None,
+            Some(&out_dir),
+        );
+        let names: Vec<&str> = replayed.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["eval_acc", "train_loss"]);
+        assert_eq!(replayed[0].last, 78.0);
+        assert_eq!(replayed[1].last, 0.9);
+
+        // Tampering app_metrics.jsonl must fail bundle verification.
+        fs::write(out_dir.join(".hpc-compose/9504/app_metrics.jsonl"), "{}\n").expect("tamper");
+        assert!(verify_run_bundle(&out_dir).is_err());
     }
 
     #[test]

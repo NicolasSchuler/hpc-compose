@@ -35,6 +35,13 @@
             "null"
           ]
         },
+        "app_metrics_sha256": {
+          "description": "SHA-256 of the exported `app_metrics.jsonl` (sidecar or log-extracted numeric series), when present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "artifact_manifest_sha256": {
           "description": "SHA-256 of the exported `artifacts/manifest.json`, when artifacts were included.",
           "type": [

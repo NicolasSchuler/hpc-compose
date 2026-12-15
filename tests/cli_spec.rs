@@ -3818,6 +3818,7 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
                 "metrics",
                 "watchdog",
                 "phases",
+                "extract",
                 "artifacts",
                 "resume",
                 "notify",
@@ -3967,6 +3968,10 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
         ("runtime", &["backend", "gpu"]),
         ("serviceRuntime", &["prepare"]),
         ("serviceEnroot", &["prepare"]),
+        (
+            "extractRule",
+            &["name", "service", "pattern", "unit", "direction"],
+        ),
     ];
 
     for (def_name, expected_keys) in catalog {

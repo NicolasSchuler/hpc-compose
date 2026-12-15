@@ -1189,19 +1189,27 @@ fn draw_service_lanes(
         }
         if !note.is_empty() {
             let right_room = scale.right() - x_end;
-            let (tx, anchor) = if right_room >= 60.0 {
-                (x_end + 4.0, "start")
+            let (tx, anchor, halo) = if right_room >= 60.0 {
+                (x_end + 4.0, "start", false)
             } else {
-                (x_end - 4.0, "end")
+                (x_end - 4.0, "end", true)
             };
             let color = if failed {
                 pal.attention.action_required.label.as_str()
             } else {
                 pal.neutrals.text_secondary.as_str()
             };
+            let halo_attr = if halo {
+                format!(
+                    r#" paint-order="stroke" stroke="{bg}" stroke-width="3" stroke-linejoin="round""#,
+                    bg = pal.neutrals.surface_base
+                )
+            } else {
+                String::new()
+            };
             let _ = writeln!(
                 svg,
-                r#"  <text x="{tx:.1}" y="{ty:.1}" text-anchor="{anchor}" class="callout" fill="{color}">{note}</text>"#,
+                r#"  <text x="{tx:.1}" y="{ty:.1}" text-anchor="{anchor}" class="callout" fill="{color}"{halo_attr}>{note}</text>"#,
                 ty = ly + 7.5,
                 note = xml_escape(&note),
             );

@@ -11,8 +11,8 @@ use super::mpi::MpiConfig;
 use super::observability::{
     DEFAULT_CPU_WATCHDOG_COMPUTE_BELOW_PCT, DEFAULT_CPU_WATCHDOG_WINDOW_SECONDS,
     DEFAULT_GPU_WATCHDOG_COMPUTE_BELOW_PCT, DEFAULT_GPU_WATCHDOG_WINDOW_SECONDS,
-    DEFAULT_WATCHDOG_MEMORY_RESIDENT_ABOVE_PCT, MetricsCollector, NotifyEvent, PhaseSpec,
-    WatchdogAction, WatchdogConfig, WatchdogResourceConfig, normalize_notify_events,
+    DEFAULT_WATCHDOG_MEMORY_RESIDENT_ABOVE_PCT, ExtractRuleSpec, MetricsCollector, NotifyEvent,
+    PhaseSpec, WatchdogAction, WatchdogConfig, WatchdogResourceConfig, normalize_notify_events,
 };
 use super::service::{CommandSpec, DependencyCondition, ServiceAssertSpec};
 use super::slurm::{
@@ -149,6 +149,8 @@ pub struct EffectiveSlurmConfig {
     pub teardown_grace_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub phases: Vec<PhaseSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extract: Vec<ExtractRuleSpec>,
 }
 
 /// Stable effective representation of an id-based Slurm dependency.
@@ -671,6 +673,7 @@ impl ComposeSpec {
                 complete_on: self.slurm.complete_on.clone().unwrap_or_default(),
                 teardown_grace_seconds: self.slurm.teardown_grace_seconds,
                 phases: self.slurm.phases.clone(),
+                extract: self.slurm.extract.clone(),
             },
             services,
         })
@@ -780,5 +783,18 @@ impl EffectiveComposeConfig {
                 })
             });
         Some(service_requests)
+    }
+
+    /// Parses `x-slurm.extract` rules from a persisted or publish-redacted
+    /// config snapshot.
+    #[must_use]
+    pub(crate) fn snapshot_extract_rules(snapshot_yaml: &str) -> Vec<ExtractRuleSpec> {
+        let Ok(doc) = serde_norway::from_str::<serde_norway::Value>(snapshot_yaml) else {
+            return Vec::new();
+        };
+        slurm_section(&doc)
+            .and_then(|slurm| slurm.get("extract"))
+            .and_then(|value| serde_norway::from_value(value.clone()).ok())
+            .unwrap_or_default()
     }
 }

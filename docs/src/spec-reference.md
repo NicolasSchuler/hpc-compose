@@ -221,6 +221,8 @@ These fields live under the top-level `x-slurm` block.
 | `burst_buffer` | mapping | omitted | Raw `#BB` / `#DW` directives for site-specific burst-buffer systems. |
 | `metrics` | mapping | omitted | Enables runtime metrics sampling. |
 | `watchdog` | mapping | omitted | Enables advisory idle-resource warnings in `status`, `stats`, and `watch`. |
+| `phases` | list of mappings | omitted | Declares semantic lifecycle phases for read-side telemetry attribution, watch progress, and phase-scoped watchdog overrides. See [`x-slurm.phases`](#x-slurmphases). |
+| `extract` | list of mappings | omitted | Declares read-side regex rules extracting numeric application metrics (`train_loss`, `tokens/s`, etc.) from service logs for offline reports and publish-safe exports. See [`x-slurm.extract`](#x-slurmextract). |
 | `artifacts` | mapping | omitted | Enables tracked artifact collection and export metadata. |
 | `resume` | mapping | omitted | Enables checkpoint-aware resume semantics with a shared host path mounted into every service. |
 | `notify` | mapping | omitted | First-class Slurm email notification settings. |
@@ -667,6 +669,16 @@ x-slurm:
   - `log` (`service`, `pattern`): incremental byte-offset scan (`\r` → `\n`, early disarm). `pattern` must lie in POSIX ERE ∩ Rust `regex` linear-time subset (no `\d`/`\w`/`\s`/`\b`/`(?...)`/`*?`/`+?`/`\1`–`\9`). Test locally with `hpc-compose doctor phases --log-file <PATH>`.
 - `min_seconds <= expect_seconds <= warn_after_seconds` (positive); `expect_count` requires `repeat: true`.
 - `expect_idle: [gpu | cpu]` suppresses watchdog warnings across active tracks while splitting `declared_idle_gpu_seconds` from `undeclared_idle_gpu_seconds`. Per-phase `watchdog: { gpu, cpu }` overrides thresholds and clips sample windows to `ts >= phase.entered_at`.
+
+### `x-slurm.extract`
+
+Optional list of up to `32` read-side log-metric parser rules (also accepting direct JSONL rows in `$HPC_COMPOSE_APP_METRICS_FILE`; see [Monitor a Run](runtime-observability.md#application-metrics-x-slurmextract--hpc_compose_app_metrics_file)):
+
+- `name` (required, unique): metric identifier matching `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`.
+- `service` (required): declared service whose log is scanned.
+- `pattern` (required, `<= 512` bytes): Rust regex defining `(?P<value>...)` or an unnamed capture group `(...)`, plus optional `(?P<step>...)` / `(?P<ts>...)`.
+- `unit` (optional, `<= 32` printable chars) and `direction` (`lower_is_better` | `higher_is_better`).
+- `jobs export` materializes numeric rows into `app_metrics.jsonl` (`app_metrics_sha256`) and redacts `extract[*].pattern`.
 
 ### `x-slurm.artifacts`
 

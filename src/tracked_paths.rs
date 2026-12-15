@@ -17,6 +17,7 @@ pub(crate) const CONTROL_DIR_NAME: &str = "control";
 pub(crate) const ARTIFACT_MANIFEST_FILE_NAME: &str = "manifest.json";
 pub(crate) const STATE_FILE_NAME: &str = "state.json";
 pub(crate) const EVENTS_FILE_NAME: &str = "events.jsonl";
+pub(crate) const APP_METRICS_FILE_NAME: &str = "app_metrics.jsonl";
 pub(crate) const ANNOTATIONS_FILE_NAME: &str = "annotations.jsonl";
 pub(crate) const PHASES_DIR_NAME: &str = "phases";
 pub(crate) const HOST_FACTS_FILE_NAME: &str = "host.json";

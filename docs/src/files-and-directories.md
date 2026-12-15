@@ -65,6 +65,7 @@ Each job gets its own runtime root: `<runtime-root>/<job-id>/`, where `<runtime-
     ├── state.json                # latest-view job state (symlink to attempts/<n>/state.json on resume runs)
     ├── host.json                 # always-on allowlisted hardware/GPU/node facts snapshot
     ├── events.jsonl              # append-only lifecycle events (symlink to attempts/<n>/events.jsonl on resume runs)
+    ├── app_metrics.jsonl         # optional structured application metrics ($HPC_COMPOSE_APP_METRICS_FILE / materialized x-slurm.extract)
     ├── phases/                   # raw phase marker files written by the application (excluded from publish bundles)
     ├── annotations.jsonl         # optional local non-authoritative triage notes (excluded from publish bundles by default)
     ├── control/                  # file-based live job control (no daemon or socket)
@@ -105,6 +106,7 @@ Each job gets its own runtime root: `<runtime-root>/<job-id>/`, where `<runtime-
 | `state.json` | file / symlink | Latest-view job state snapshot (`job_status`, `job_exit_code`, `supervisor_pid`, `attempt`, `is_resume`, `services[]` with `healthy`, `ready_at`, `finished_at`, `stop_reason`, `restart_count`, `last_exit_code`). |
 | `host.json` | file / symlink | Always-on redaction-safe hardware snapshot (node count, CPU model/cores, RAM, NVIDIA/AMD GPU inventory, driver/CUDA/ROCm versions, Slurm version). |
 | `events.jsonl` | file / symlink | Append-only lifecycle events written only by the in-allocation supervisor (`seq`, `ts_unix`, `attempt`, `kind`, log byte offsets, no raw log text); read by `hpc-compose events` and exported, with node names pseudonymized, by `jobs export`. On resume-aware runs it lives in `attempts/<n>/` and the top-level entry is a symlink. |
+| `app_metrics.jsonl` | file | Optional purely numeric application-reported metric rows written to `$HPC_COMPOSE_APP_METRICS_FILE` (or materialized from `x-slurm.extract` rules by `jobs export` and pinned by `app_metrics_sha256` in `bundle-receipt.json`). On resume-aware runs it lives inside `attempts/<n>/`. |
 | `phases/` | dir | Raw phase marker files (`<service-token>.jsonl`) a service writes to the path in `HPC_COMPOSE_PHASE_FILE` for `x-slurm.phases`. Validated phase transitions are recorded in `events.jsonl`; the raw files are excluded from `jobs export` bundles. On resume-aware runs the directory is created inside `attempts/<n>/`. |
 | `annotations.jsonl` | file | Optional local, non-authoritative triage notes. Excluded from `jobs export` bundles unless `--include-annotations` is passed; `stats --html --include-annotations` shows them in a separate panel. |
 | `control/` | dir | File-based live control protocol: `stop.request` (graceful stop trigger), `stopped` (teardown completion marker), and `restart/` (per-service restart requests and `ack-<id>` responses). |

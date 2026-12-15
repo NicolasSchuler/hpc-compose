@@ -12,6 +12,7 @@ use std::fs;
 mod accounting;
 mod analytics;
 mod annotations;
+mod app_metrics;
 mod artifacts;
 mod attention;
 mod batch_log;
@@ -154,6 +155,7 @@ pub mod measurements {
         serialize_metrics_probe_report, validate_metrics_probe_options,
     };
     // Declared phases of a record, for the declared-idle windows `insight` derives.
+    pub(crate) use super::app_metrics::{AppMetricSeries, load_app_metrics_for_record};
     pub(crate) use super::phases::load_declared_phases_for_record;
     pub use super::phases::{
         LivePhaseOverlayItem, LivePhaseStrip, LivePhaseStripItem, LivePhaseStripItemState,

@@ -541,6 +541,10 @@ fn render_service_launch_env(
         tracked_paths::PHASES_DIR_NAME,
         service_token(&service.name)
     ));
+    out.push_str(&format!(
+        "  launch_env+=(\"HPC_COMPOSE_APP_METRICS_FILE={job_dir}/{}\")\n",
+        tracked_paths::APP_METRICS_FILE_NAME
+    ));
     if let Some(parallelism) = &service.slurm.parallelism {
         // Descriptive tensor/pipeline sizes. Emitted for single-node services
         // too, so this lives OUTSIDE the `distributed.enabled` gate. No Slurm

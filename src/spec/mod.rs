@@ -31,10 +31,12 @@ pub use load::{
     referenced_variables_many,
 };
 pub use mpi::{HostMpiConfig, MpiConfig, MpiImplementation, MpiLauncher, MpiProfile, MpiType};
+pub(crate) use observability::extract_value_capture_index;
 pub use observability::{
-    DEFAULT_PHASE_TRACK, EmailNotifyConfig, MetricsCollector, MetricsConfig, NotifyConfig,
-    NotifyEvent, PhaseIdleResource, PhaseServiceEvent, PhaseSpec, PhaseTriggerSpec,
-    PhaseWatchdogOverride, WatchdogAction, WatchdogConfig, WatchdogResourceConfig,
+    DEFAULT_PHASE_TRACK, EmailNotifyConfig, ExtractRuleSpec, MetricDirection, MetricsCollector,
+    MetricsConfig, NotifyConfig, NotifyEvent, PhaseIdleResource, PhaseServiceEvent, PhaseSpec,
+    PhaseTriggerSpec, PhaseWatchdogOverride, WatchdogAction, WatchdogConfig,
+    WatchdogResourceConfig,
 };
 pub use parse::OverlayProvenance;
 pub(crate) use raw_options::{raw_options, raw_options_are_opaque};

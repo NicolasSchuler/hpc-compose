@@ -7,8 +7,9 @@ use super::interpolate::{
 };
 use super::mpi::MpiConfig;
 use super::observability::{
-    MetricsCollector, MetricsConfig, NotifyConfig, NotifyEvent, PhaseSpec, WatchdogConfig,
-    normalize_notify_events, notify_event_mail_type, validate_phases,
+    ExtractRuleSpec, MetricsCollector, MetricsConfig, NotifyConfig, NotifyEvent, PhaseSpec,
+    WatchdogConfig, normalize_notify_events, notify_event_mail_type, validate_extract_rules,
+    validate_phases,
 };
 use super::raw_options::{
     ExtraSrunArgConflictContext, SubmitArgConflictContext, validate_extra_srun_arg_conflicts,
@@ -226,6 +227,9 @@ pub struct SlurmConfig {
     /// Optional declared semantic lifecycle phases for read-side telemetry attribution and watch progress.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub phases: Vec<PhaseSpec>,
+    /// Optional declarative log-metric extraction rules (`train_loss`, `tokens/s`, etc.).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extract: Vec<ExtractRuleSpec>,
 }
 
 /// Accepted `x-slurm.after_job` syntaxes.
@@ -1160,6 +1164,7 @@ impl SlurmConfig {
             );
         }
         validate_phases(&self.phases)?;
+        validate_extract_rules(&self.extract)?;
         Ok(())
     }
 
@@ -1215,6 +1220,9 @@ impl SlurmConfig {
         }
         for phase in &mut self.phases {
             phase.interpolate(vars)?;
+        }
+        for rule in &mut self.extract {
+            rule.interpolate(vars)?;
         }
         Ok(())
     }

@@ -177,13 +177,15 @@ fn render_html_shell<T: Serialize>(
     <div class="brand-col">
       <div class="title-row">
         <span id="hpc-attn-glyph" class="glyph" aria-hidden="true"></span>
-        <span id="hpc-mode-pill"></span>
         <h1 id="hpc-title">{heading_text}</h1>
         {tag_html}
         <span id="hpc-status-badge"></span>
+      </div>
+      <div class="meta-row">
+        <span id="hpc-mode-pill"></span>
+        <span id="hpc-subtitle" class="meta-items"></span>
         <span id="hpc-verify-badge"></span>
       </div>
-      <div id="hpc-subtitle" class="meta-row"></div>
     </div>
     <div class="controls">
       <select id="hpc-theme-sel" class="btn" aria-label="Color theme">
@@ -336,6 +338,9 @@ fn base64_encode(input: &[u8]) -> String {
 }
 
 const REPORT_CSS: &str = r##"
+:root,[data-theme="light"]{--font-sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans","Liberation Sans",sans-serif;--font-mono:ui-monospace,"SF Mono","Cascadia Mono","JetBrains Mono","DejaVu Sans Mono",monospace;--surface-base:#F2F4F7;--surface-card:#FFFFFF;--surface-inset:#E7EBF0;--border-hairline:#D8DFE8;--border-control:#747E8C;--text-primary:#111820;--text-secondary:#424D59;--text-muted:#5C6773;--attn-healthy-tint:#DFF0EA;--attn-degraded-tint:#FCF3DF;--attn-action-tint:#FAECE0;--fresh-auth-tint:#DFEEF7}
+@media screen and (prefers-color-scheme:dark){:root:not([data-theme="light"]){--surface-base:#0F141A;--surface-card:#171E26;--surface-inset:#0B0F14;--border-hairline:#283340;--border-control:#788696;--text-primary:#F0F4F8;--text-secondary:#B9C4D0;--text-muted:#8896A6;--attn-healthy-tint:#15322C;--attn-degraded-tint:#352A14;--attn-degraded-keyline:#B88414;--attn-action-tint:#3B2418;--fresh-auth-tint:#172E40}:root:not([data-theme="light"]) body{letter-spacing:.005em}}
+@media screen{[data-theme="dark"]{--surface-base:#0F141A;--surface-card:#171E26;--surface-inset:#0B0F14;--border-hairline:#283340;--border-control:#788696;--text-primary:#F0F4F8;--text-secondary:#B9C4D0;--text-muted:#8896A6;--attn-healthy-tint:#15322C;--attn-degraded-tint:#352A14;--attn-degraded-keyline:#B88414;--attn-action-tint:#3B2418;--fresh-auth-tint:#172E40}[data-theme="dark"] body{letter-spacing:.005em}}
 *{box-sizing:border-box}
 ::selection{background:var(--fresh-auth-tint);color:var(--text-primary)}
 body{margin:0;background:var(--surface-base);color:var(--text-primary);font-family:var(--font-sans);font-size:13px;line-height:1.5;-webkit-font-smoothing:antialiased;caret-color:var(--fresh-auth-glyph)}
@@ -344,24 +349,27 @@ code{font-family:var(--font-mono);font-size:.95em}
 .muted{color:var(--text-muted)}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
 .shell{max-width:1240px;margin:0 auto;padding:24px 28px 56px}
-.topbar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:16px;padding:0 0 16px;margin-bottom:14px;border-bottom:1px solid var(--border-hairline)}
-.brand-col{display:flex;flex-direction:column;gap:6px;min-width:0}
-.topbar-run .brand-col{flex:1 1 600px}
+@media (max-width:640px){.shell{padding:16px 14px 40px}}
+.topbar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:14px 16px;padding:0 0 14px;margin-bottom:14px;border-bottom:1px solid var(--border-hairline)}
+.brand-col{display:flex;flex-direction:column;gap:5px;min-width:0}
+.topbar-run .brand-col{flex:1 1 560px}
 .topbar-run .controls{flex:0 1 auto;max-width:100%}
-.title-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
-.title-row h1{margin:0;font-size:20px;line-height:26px;font-weight:600;letter-spacing:-0.015em;text-wrap:balance}
-.job-tag{font:500 13px/26px var(--font-mono);color:var(--text-secondary);font-variant-numeric:tabular-nums}
-.mode-pill{font-family:var(--font-mono);letter-spacing:.06em}
+.title-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}
+.title-row h1{margin:0;font-size:22px;line-height:28px;font-weight:650;letter-spacing:-0.025em;text-wrap:balance}
+.job-tag{font:500 13px/28px var(--font-mono);color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.mode-pill{font-family:var(--font-mono);font-size:10.5px;letter-spacing:.06em;padding:2px 7px}
 .glyph{font-size:16px;font-weight:700;line-height:1}
 .glyph-ok{color:var(--attn-healthy-fill);fill:var(--attn-healthy-fill)}
 .glyph-warn{color:var(--attn-degraded-label);fill:var(--attn-degraded-label)}
 .glyph-err{color:var(--attn-action-fill);fill:var(--attn-action-fill)}
 .glyph-muted{color:var(--text-muted);fill:var(--text-muted)}
 .glyph-info{color:var(--fresh-auth-glyph);fill:var(--fresh-auth-glyph)}
-.meta-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.meta-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;font-size:12px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.meta-items{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+.meta-row .pill{padding:2px 8px;font-size:10.5px}
 .meta-sep{color:var(--text-muted)}
 .controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.btn{height:32px;display:inline-flex;align-items:center;gap:6px;background:var(--surface-card);color:var(--text-primary);border:1px solid var(--border-hairline);border-radius:8px;padding:0 12px;font:500 12px/1 var(--font-sans);cursor:pointer;transition:background .15s ease,border-color .15s ease}
+.btn{height:30px;display:inline-flex;align-items:center;gap:6px;background:var(--surface-card);color:var(--text-primary);border:1px solid var(--border-hairline);border-radius:6px;padding:0 11px;font:500 12px/1 var(--font-sans);cursor:pointer;transition:background .15s ease,border-color .15s ease}
 .btn:hover{background:var(--surface-inset);border-color:var(--border-control)}
 .btn[aria-pressed="true"]{background:var(--surface-inset);border-color:var(--text-secondary);font-weight:600}
 .btn:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--fresh-auth-glyph);outline-offset:2px}
@@ -374,20 +382,25 @@ code{font-family:var(--font-mono);font-size:.95em}
 .out-menu>summary::-webkit-details-marker{display:none}
 .out-menu>summary::after{content:"▾";font-size:10px;color:var(--text-secondary)}
 .out-menu[open]>summary{background:var(--surface-inset);border-color:var(--text-secondary)}
-.out-menu-pop{position:absolute;left:0;top:calc(100% + 6px);z-index:30;display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:8px;min-width:200px;max-width:calc(100vw - 32px);background:var(--surface-card);border:1px solid var(--border-hairline);border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.14)}
+.out-menu-pop{position:absolute;left:0;top:calc(100% + 6px);z-index:30;display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:8px;min-width:200px;max-width:calc(100vw - 32px);background:var(--surface-card);border:1px solid var(--border-hairline);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.14)}
 .out-menu-end .out-menu-pop{left:auto;right:0}
 .out-menu-pop .btn{justify-content:flex-start;white-space:nowrap}
-.verdict{display:flex;gap:12px;align-items:flex-start;margin-bottom:14px;padding:14px 18px;background:var(--surface-card);border:1px solid var(--border-hairline);border-left:4px solid var(--border-control);border-radius:12px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
-.verdict-ok{border-left-color:var(--attn-healthy-fill)}
-.verdict-warn{border-left-color:var(--attn-degraded-fill)}
-.verdict-err{border-left-color:var(--attn-action-fill)}
-.verdict-glyph{font-size:17px;line-height:23px;font-weight:700;flex:none}
+.verdict{display:flex;gap:12px;align-items:flex-start;margin-bottom:10px;padding:12px 16px;background:var(--surface-card);border:1px solid var(--border-hairline);border-radius:8px}
+.verdict-ok{background:var(--attn-healthy-tint);border-color:var(--border-hairline)}
+.verdict-warn{background:var(--attn-degraded-tint);border-color:var(--attn-degraded-keyline)}
+.verdict-err{background:var(--attn-action-tint);border-color:var(--attn-action-fill)}
+.verdict-glyph{font-size:16px;line-height:22px;font-weight:700;flex:none}
 .verdict-body{min-width:0}
-.verdict-text{margin:0;font-size:15px;line-height:23px;font-weight:500;color:var(--text-primary);max-width:104ch;text-wrap:pretty}
-.verdict-detail{margin:4px 0 0;font-size:12.5px;line-height:19px;color:var(--text-secondary);max-width:104ch}
+.verdict-text{margin:0;font-size:14.5px;line-height:22px;font-weight:500;color:var(--text-primary);max-width:78ch;text-wrap:pretty}
+.verdict-detail{margin:4px 0 0;font-size:12.5px;line-height:19px;color:var(--text-secondary);max-width:78ch}
 .verdict-reasons{margin:6px 0 0;padding-left:18px;font-size:12px;line-height:18px;color:var(--text-secondary)}
-.trust-strip{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px;font-size:12px}
+.trust-strip{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;font-size:12px}
 .trust-strip:empty{display:none}
+.trust-strip .pill{max-width:100%}
+.context-meta{margin-left:auto;font:500 11px/18px var(--font-mono);color:var(--text-muted);font-variant-numeric:tabular-nums}
+@media (max-width:640px){.trust-strip .pill{white-space:normal;text-wrap:pretty}.context-meta{margin-left:0}}
+.strip-note{margin:-16px 0 20px;padding:0 2px;font-size:11.5px;line-height:17px;color:var(--text-secondary)}
+.strip-note:empty{display:none}
 .pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid var(--border-hairline);font-variant-numeric:tabular-nums;white-space:nowrap}
 .pill-ok{background:var(--attn-healthy-tint);color:var(--attn-healthy-label);border-color:transparent}
 .pill-warn{background:var(--attn-degraded-tint);color:var(--attn-degraded-label);border-color:var(--attn-degraded-keyline)}
@@ -398,32 +411,51 @@ code{font-family:var(--font-mono);font-size:.95em}
 .dot-warn{background:var(--attn-degraded-fill);box-shadow:0 0 0 1px var(--attn-degraded-keyline)}
 .dot-ok{background:var(--attn-healthy-fill)}
 .dot-err{background:var(--attn-action-fill)}
-.kpi-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:1px;background:var(--border-hairline);border:1px solid var(--border-hairline);border-radius:12px;overflow:hidden;margin-bottom:18px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.kpi-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:1px;background:var(--border-hairline);border:1px solid var(--border-hairline);border-radius:8px;overflow:hidden;margin-bottom:24px}
 .kpi-strip:empty{display:none}
-.kpi-run{grid-template-columns:repeat(6,minmax(0,1fr))}
-@media (max-width:1120px){.kpi-run{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@media (max-width:600px){.kpi-run{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.kpi-run{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media (max-width:960px){.kpi-run{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:480px){.kpi-run{grid-template-columns:minmax(0,1fr)}}
 .delta-strip{grid-template-columns:repeat(4,minmax(0,1fr))}
 @media (max-width:1000px){.delta-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:520px){.delta-strip{grid-template-columns:minmax(0,1fr)}}
-.delta-strip .kpi{display:grid;grid-template-rows:subgrid;grid-row:span 6;row-gap:6px;align-content:start}
+.delta-strip .kpi{display:grid;grid-template-rows:subgrid;grid-row:span 4;row-gap:6px;align-content:start}
 .delta-strip .kpi-val{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;white-space:normal}
 .delta-strip .kpi-second{margin-left:0}
 .delta-strip .kpi-sub{display:block;line-height:16px}
-.kpi{background:var(--surface-card);padding:14px 18px;display:flex;flex-direction:column;gap:4px;min-width:0}
-.kpi-label{font-size:11.5px;font-weight:500;color:var(--text-secondary)}
-.kpi-val{font-size:22px;line-height:28px;font-weight:600;letter-spacing:-0.02em;font-variant-numeric:tabular-nums;color:var(--text-primary);white-space:nowrap}
-.kpi-val .unit{font-size:13px;font-weight:500;color:var(--text-secondary);margin-left:3px}
-.kpi-val .lb{font-size:14px;font-weight:600;color:var(--text-secondary);margin-right:2px}
-.kpi-second{font-size:13px;font-weight:500;letter-spacing:0;color:var(--text-secondary);margin-left:6px}
-.kpi-sub{display:flex;align-items:flex-start;gap:6px;font-size:11.5px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
-.kpi-sub .dot{margin-top:6px}
+.kpi{background:var(--surface-card);padding:14px 18px;display:flex;flex-direction:column;gap:5px;min-width:0}
+.kpi-label{font-size:10.5px;line-height:14px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--text-muted)}
+.kpi-val{font:650 26px/30px var(--font-mono);letter-spacing:-0.03em;font-variant-numeric:tabular-nums lining-nums;color:var(--text-primary);white-space:nowrap}
+.kpi-val .unit{font-size:13px;font-weight:500;letter-spacing:0;color:var(--text-secondary);margin-left:4px}
+.kpi-val .unit.unit-tight{margin-left:0}
+.kpi-val .lb{font-size:16px;font-weight:600;color:var(--text-secondary);margin-right:2px}
+.kpi-second{font:500 12.5px/18px var(--font-sans);letter-spacing:0;color:var(--text-secondary);margin-left:6px}
+.kpi-sub{display:flex;align-items:flex-start;gap:6px;font-size:11.5px;line-height:16px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.kpi-sub .dot{margin-top:5px}
 .delta-means{display:grid;grid-template-columns:minmax(0,max-content) max-content max-content;align-content:start;gap:1px 12px;font:500 12px/18px var(--font-mono);font-variant-numeric:tabular-nums;color:var(--text-primary)}
 .delta-means .lvl{color:var(--text-secondary);overflow-wrap:anywhere}
 .delta-means .n{color:var(--text-secondary);white-space:nowrap}
-.card{background:var(--surface-card);border:1px solid var(--border-hairline);border-radius:12px;padding:18px 20px;margin-bottom:18px;box-shadow:0 1px 2px rgba(0,0,0,.04);overflow-x:auto}
+.card{background:var(--surface-card);border:1px solid var(--border-hairline);border-radius:8px;padding:18px 20px;margin-bottom:16px;overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--border-control) transparent}
+.card-fold{padding:0;overflow:visible;background:transparent}
+.card-fold:has(>.card-details[open]){background:var(--surface-card)}
+.card-details>summary{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding:12px 18px;cursor:pointer;list-style:none;user-select:none;border-radius:7px;transition:background .12s ease}
+.card-details>summary:hover{background:var(--surface-inset)}
+.card-details[open]>summary{border-bottom:1px solid var(--border-hairline);border-radius:7px 7px 0 0}
+.card-details>summary::-webkit-details-marker{display:none}
+.card-details>summary .fold-title{display:inline-flex;align-items:center;gap:8px;font-size:14px;line-height:20px;font-weight:600;letter-spacing:-0.015em;color:var(--text-primary)}
+.card-details>summary .fold-caret{display:inline-block;width:11px;font-size:9px;color:var(--text-secondary);transition:transform .12s ease}
+.card-details[open]>summary .fold-caret{transform:rotate(90deg)}
+.card-details-body{padding:16px 20px 18px;overflow-x:auto}
+.files-bar{display:flex;justify-content:flex-end;margin-bottom:8px}
+.sub-fold{margin-top:12px}
+.track-divider + .sub-fold{margin-top:0}
+.sub-fold>summary,.tl-events>summary{display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:500;color:var(--text-secondary);list-style:none;padding:2px 0}
+.sub-fold>summary::-webkit-details-marker,.tl-events>summary::-webkit-details-marker{display:none}
+.sub-fold>summary::before,.tl-events>summary::before{content:"▶";display:inline-block;font-size:9px;width:10px;transition:transform .12s ease}
+.sub-fold[open]>summary::before,.tl-events[open]>summary::before{transform:rotate(90deg)}
+.sub-fold[open]>summary,.tl-events[open]>summary{margin-bottom:10px}
 .card-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px}
-.card h2{margin:0;font-size:14px;line-height:20px;font-weight:600;letter-spacing:-0.01em}
+.card h2{margin:0;font-size:15px;line-height:21px;font-weight:600;letter-spacing:-0.015em}
 .section-title{margin:18px 0 8px;font-size:12.5px;line-height:18px;font-weight:600;color:var(--text-primary)}
 .empty-note{margin:0;font-size:12px;color:var(--text-secondary)}
 .topo-split{display:flex;flex-wrap:wrap;align-items:flex-start;gap:14px 36px}
@@ -470,9 +502,9 @@ code{font-family:var(--font-mono);font-size:.95em}
 .swatch-boot{background:var(--border-hairline);box-shadow:inset 0 0 0 1px var(--border-control)}
 .swatch-run{background:var(--tel-useful)}
 .diag-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;align-items:stretch}
-.diag{border:1px solid var(--border-hairline);border-left:3px solid var(--border-control);border-radius:10px;padding:10px 12px;background:var(--surface-card)}
-.diag-critical{border-left-color:var(--attn-action-fill)}
-.diag-warn{border-left-color:var(--attn-degraded-fill)}
+.diag{border:1px solid var(--border-hairline);border-radius:10px;padding:10px 12px;background:var(--surface-card)}
+.diag-critical{border-color:var(--attn-action-fill);background:var(--attn-action-tint)}
+.diag-warn{border-color:var(--attn-degraded-keyline);background:var(--attn-degraded-tint)}
 .diag-head{display:flex;align-items:baseline;gap:8px;font-size:12.5px;line-height:18px;font-weight:600}
 .diag-title{flex:1 1 auto;min-width:0}
 .diag-head .btn{flex:none;align-self:flex-start;margin:-3px -2px 0 0}
@@ -507,29 +539,46 @@ kbd{display:inline-block;padding:1px 5px;border-radius:4px;border:1px solid var(
 .phase-seg.overrun{box-shadow:inset 0 -2px 0 var(--attn-degraded-fill)}
 .phase-seg .p-meta{color:var(--text-secondary);font-family:var(--font-sans);font-size:11px;overflow:hidden;text-overflow:ellipsis}
 .phase-seg.tight > span{visibility:hidden}
-.event-track{position:relative;height:16px;margin:0 36px 8px 60px}
+.event-track{position:relative;height:16px;margin:0 36px 10px 60px}
 .ev-mark{position:absolute;top:2px;transform:translateX(-50%);font-size:11px;line-height:12px;color:var(--text-secondary);cursor:default}
 .ev-mark.overrun{color:var(--attn-degraded-label)}
 .ev-mark.fail{color:var(--attn-action-label)}
 .ev-mark.ev-group{top:1px;font:600 9px/14px var(--font-mono);padding:0 2px;border-radius:3px;background:var(--surface-inset)}
 .ev-tools{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
 tr.ev-row-fail td{background:var(--attn-action-tint)}
-.lane{margin-bottom:4px}
+.lane{margin-bottom:10px}
 .lane-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 12px;padding:0 36px 2px 60px}
 .lane-title{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--text-primary)}
 .lane-pip{width:8px;height:8px;border-radius:2px;flex:none}
 .lane-unit{font-size:11px;font-weight:400;color:var(--text-secondary)}
-@media (max-width:480px){.lane-head{padding-left:0;padding-right:0}.lane-title{display:flex;flex-wrap:wrap;gap:0 6px}}
+@media (max-width:640px){.lane-head{flex-direction:column;align-items:flex-start;gap:2px;padding-left:0;padding-right:0}.lane-title{display:flex;flex-wrap:wrap;gap:0 6px}}
 .lane-right{display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:12px}
 .lane-val{font:600 11.5px/16px var(--font-mono);font-variant-numeric:tabular-nums;color:var(--text-primary)}
 .lane-stats{font:500 11px/16px var(--font-mono);font-variant-numeric:tabular-nums;color:var(--text-secondary)}
+.app-lane-sep{display:flex;align-items:center;gap:10px;margin:14px 36px 8px 60px;font:600 10.5px/14px var(--font-mono);letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted)}
+.app-lane-sep::after{content:"";flex:1;border-top:1px dashed var(--border-hairline)}
+@media (max-width:640px){.app-lane-sep{margin-left:0;margin-right:0}}
+.app-step-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px}
+.app-step-panel{min-width:0}
+.app-step-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 10px;margin-bottom:4px}
+.app-step-note{margin:-4px 0 12px;font-size:11.5px;line-height:17px;color:var(--text-secondary)}
+.app-scalar-wrap{margin:12px 36px 0 60px}
+@media (max-width:640px){.app-scalar-wrap{margin:12px 0 0}}
+.app-scalar-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px;font:600 10.5px/14px var(--font-mono);letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted)}
+.app-scalar-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.app-scalar-card{background:var(--surface-inset);border:1px solid var(--border-hairline);border-radius:6px;padding:10px 12px;display:flex;flex-direction:column;gap:3px;min-width:0;text-align:left;font:inherit;color:inherit;width:100%}
+.app-scalar-card.clickable{cursor:pointer;transition:border-color .12s ease,background .12s ease}
+.app-scalar-card.clickable:hover{border-color:var(--border-control);background:var(--surface-card)}
+.app-scalar-name{display:flex;align-items:center;gap:6px;font:600 11.5px/16px var(--font-mono);color:var(--text-primary);overflow-wrap:anywhere}
+.app-scalar-val{font:650 20px/24px var(--font-mono);letter-spacing:-0.02em;font-variant-numeric:tabular-nums;color:var(--text-primary)}
+.app-scalar-meta{font:500 10.5px/15px var(--font-mono);color:var(--text-secondary);font-variant-numeric:tabular-nums}
 .chart-box{width:100%}
 .u-title,.u-legend{display:none !important}
 .u-hz .u-cursor-x{border-right:1px solid var(--text-secondary);opacity:.55}
 .u-hz .u-cursor-y{display:none}
 .u-select{background:rgba(86,180,233,.14);border-left:1.5px solid var(--fresh-auth-glyph);border-right:1.5px solid var(--fresh-auth-glyph)}
-.state-track-wrap{margin:4px 36px 0 60px}
-.state-track{position:relative;height:10px;border-radius:4px;overflow:hidden;background:var(--tel-unobserved-bg) repeating-linear-gradient(135deg,var(--tel-unobserved-hatch) 0 1px,transparent 1px 4px)}
+.state-track-wrap{margin:6px 36px 0 60px}
+.state-track{position:relative;height:12px;border-radius:4px;overflow:hidden;background:var(--tel-unobserved-bg) repeating-linear-gradient(135deg,var(--tel-unobserved-hatch) 0 1.25px,transparent 1.25px 4.5px)}
 .state-seg{position:absolute;top:0;bottom:0}
 .state-foot{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 24px;margin-top:8px}
 .state-legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11px;color:var(--text-secondary)}
@@ -613,9 +662,7 @@ tr.more-row td{font-size:11.5px;color:var(--text-secondary)}
 .excerpt-group + .empty-note{margin-top:4px}
 .excerpts summary,.matrix-more summary{cursor:pointer;font-size:12px;font-weight:500;color:var(--text-secondary)}
 .excerpt-head{margin:10px 0 4px;font:600 11px var(--font-mono);color:var(--text-primary)}
-.excerpt-pre{margin:0;padding:10px 12px;max-height:240px;overflow:auto;border-radius:8px;background:var(--surface-inset);font:11.5px/17px var(--font-mono);white-space:pre}
-.tl-events > summary{cursor:pointer;font-size:12px;font-weight:500;color:var(--text-secondary)}
-.tl-events[open] > summary{margin-bottom:10px}
+.excerpt-pre{margin:0;padding:10px 12px;max-height:240px;overflow:auto;border-radius:6px;background:var(--surface-inset);font:11.5px/17px var(--font-mono);white-space:pre;scrollbar-width:thin;scrollbar-color:var(--border-control) transparent}
 .chart-tooltip{position:fixed;z-index:50;pointer-events:none;min-width:205px;padding:10px 12px;border-radius:8px;background:var(--surface-card);border:1px solid var(--border-hairline);box-shadow:0 8px 24px rgba(0,0,0,.16);font-size:11.5px}
 .tt-head{font:600 11.5px/16px var(--font-mono);color:var(--text-primary);padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid var(--border-hairline)}
 .tt-row{display:flex;justify-content:space-between;align-items:center;gap:12px;line-height:18px}
@@ -653,15 +700,15 @@ tr.more-row td{font-size:11.5px;color:var(--text-secondary)}
 .overlay-meta{display:flex;flex-direction:column;gap:2px;margin-top:10px}
 .overlay-note{font-size:11.5px;line-height:17px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
 .job-list{display:inline-flex;flex-wrap:wrap;gap:0 8px}
-.selection-bar{min-height:26px;gap:6px 10px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
-.selection-bar.exploring{position:sticky;top:0;z-index:16;background:var(--surface-base);box-shadow:0 0 0 7px var(--surface-base),0 8px 0 0 var(--border-hairline)}
+.selection-bar{min-height:26px;padding:8px 12px;background:var(--surface-card);border:1px solid var(--border-hairline);border-radius:8px;gap:6px 10px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.selection-bar.exploring{position:sticky;top:0;z-index:16;background:var(--surface-card);border-color:var(--border-control);box-shadow:0 4px 14px rgba(0,0,0,.08)}
 .sel-count{font-weight:600;color:var(--text-primary)}
 .sel-explore{display:inline-flex;align-items:center;gap:8px;margin-left:auto}
 .cmd-list{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}
 .cmd-list .qcmd code{white-space:normal;overflow-wrap:anywhere;text-overflow:clip;color:var(--text-primary)}
 .pill-explore{background:transparent;color:var(--text-primary);border:1px dashed var(--text-secondary)}
 .pill-explore.off{visibility:hidden}
-.verdict.exploratory{border-left-style:dashed}
+.verdict.exploratory{border-style:dashed}
 .card-title{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .card-hint{font-size:11.5px;color:var(--text-secondary)}
 .field{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);white-space:nowrap}
@@ -699,7 +746,7 @@ tr.more-row td{font-size:11.5px;color:var(--text-secondary)}
 .track-divider{border:0;border-top:1px solid var(--border-hairline);margin:12px 0 10px}
 table{width:100%;border-collapse:collapse;font-size:12px}
 th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border-hairline);vertical-align:middle}
-th{font-size:11px;letter-spacing:.03em;text-transform:uppercase;color:var(--text-secondary);font-weight:600;background:transparent;border-bottom:1px solid var(--border-control)}
+th{font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;color:var(--text-secondary);font-weight:600;background:transparent;border-bottom:1.5px solid var(--border-hairline)}
 tbody tr:hover td{background:var(--surface-inset)}
 tr.row-confounder td{background:var(--attn-degraded-tint);color:var(--text-primary)}
 tr.row-factor td{background:var(--fresh-auth-tint);color:var(--fresh-auth-label);font-weight:600}
@@ -720,6 +767,9 @@ tr.row-factor td{background:var(--fresh-auth-tint);color:var(--fresh-auth-label)
 .runs-table .run-hit-id{cursor:pointer}
 .runs-table .cov-meter{margin-right:2px}
 .runs-table td.note-cell{min-width:190px;color:var(--text-secondary)}
+.runs-table.runs-wide th,.runs-table.runs-wide td{padding:7px 7px}
+.runs-table th.app-col{max-width:128px;line-height:1.28;overflow-wrap:break-word}
+.runs-table.runs-wide td.note-cell{min-width:128px}
 @media (max-width:900px){.runs-table .cov-meter{display:none}.runs-table td.note-cell{min-width:108px}}
 .runs-table td.num{white-space:nowrap}
 .cmp-table td:first-child,.cmp-table td.num,.cmp-table td.mono{white-space:nowrap}
@@ -730,7 +780,7 @@ tr.row-factor td{background:var(--fresh-auth-tint);color:var(--fresh-auth-label)
 .verdict-more{margin-top:6px;font-size:12px;line-height:18px;color:var(--text-secondary)}
 .verdict-more summary{cursor:pointer;font-weight:500;color:var(--text-primary)}
 .verdict-kind{margin:8px 0 0;font-weight:600;color:var(--text-primary)}
-.matrix-scroll{overflow:auto;max-height:72vh}
+.matrix-scroll{overflow:auto;max-height:72vh;scrollbar-width:thin;scrollbar-color:var(--border-control) transparent}
 .matrix-scroll thead{position:sticky;top:0;z-index:2}
 .matrix-scroll thead th{background:var(--surface-card)}
 .matrix-scroll td.set-cell,.matrix-scroll thead tr:first-child th:first-child{position:sticky;left:0;z-index:1;background:var(--surface-card)}
@@ -762,7 +812,8 @@ tr.row-factor td{background:var(--fresh-auth-tint);color:var(--fresh-auth-label)
 .footer{margin-top:24px;padding-top:14px;border-top:1px solid var(--border-hairline);font-size:11.5px;color:var(--text-secondary)}
 .oss-attribution{margin-top:6px}
 .oss-attribution summary{cursor:pointer}
-.license-pre{font-family:var(--font-mono);font-size:11px;white-space:pre-wrap;background:var(--surface-inset);color:var(--text-secondary);padding:12px;border-radius:8px;max-height:180px;overflow:auto}
+.license-pre{font-family:var(--font-mono);font-size:11px;white-space:pre-wrap;background:var(--surface-inset);color:var(--text-secondary);padding:12px;border-radius:6px;max-height:180px;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--border-control) transparent}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none !important;animation:none !important}}
 .facts-rule,.adaptive-rule{display:flex;align-items:center;gap:12px;margin:20px 0 12px;font:600 11px/14px var(--font-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--text-secondary);white-space:nowrap}
 .facts-rule::before,.facts-rule::after{content:"";flex:1;border-top:1.5px solid var(--border-control)}
 .adaptive-rule{color:var(--text-primary)}
@@ -3156,7 +3207,10 @@ function renderServiceDag(graph, lanesByName, jobEnded) {
     g.appendChild(svgEl("rect", { x: 0.5, y: 0.5, width: CW - 1, height: CH - 1, rx: 8 }, "dag-card" + (lane && lane.status === "failed" ? " failed" : "")));
     g.appendChild(svgText(10, 19, st[0], "dag-glyph " + st[1]));
     g.appendChild(svgText(24, 19, truncate(n.name, 20), "dag-name"));
-    const line2 = [n.readiness_label ? ("ready: " + n.readiness_label) : "no readiness probe", n.node_placement].filter(Boolean).join(" · ");
+    const readinessText = n.readiness_label
+      ? ("ready: " + n.readiness_label)
+      : (lane && lane.readiness_probe === true ? "readiness probe" : "no readiness probe");
+    const line2 = [readinessText, n.node_placement].filter(Boolean).join(" · ");
     g.appendChild(svgText(10, 36, truncate(line2, 26), "dag-sub"));
     const line3 = [];
     if (n.gpus != null) line3.push(n.gpus + (n.gpus === 1 ? " GPU" : " GPUs"));
@@ -3341,7 +3395,10 @@ function renderGantt(lanes, spanS, time, ctx) {
     } else if (ready != null) notes.push("ready " + at(ready) + whereInWindow(ready));
     else if (noProbe) notes.push("running · no readiness probe");
     else if (ln.readiness_probe === true) notes.push("never reported ready");
-    if (ln.exit_code != null) notes.push(ln.exit_code === 0 ? "exit 0" : ("✗ exit " + ln.exit_code));
+    if (ln.exit_code != null) {
+      if (ln.status === "stopped") notes.push("stopped (exit " + ln.exit_code + ")");
+      else notes.push(ln.exit_code === 0 ? "exit 0" : ("✗ exit " + ln.exit_code));
+    }
     if (ln.restart_count > 0) notes.push("↻" + ln.restart_count + (ln.restart_count === 1 ? " restart" : " restarts"));
     const note = el("div", "gantt-note" + (failed ? " failed" : ""), notes.join(" · ") || ND);
     if (noProbe) note.title = "No readiness probe is declared: the service counts as running from its start";
@@ -3629,15 +3686,38 @@ function logFindingsPill(entry, onOpen) {
   return pill;
 }
 
-function renderFiles(model) {
+function makeFoldCard(titleText, ariaLabel, openByDefault) {
+  const card = el("section", "card card-fold");
+  card.setAttribute("aria-label", ariaLabel || titleText);
+  const det = el("details", "card-details");
+  if (openByDefault) det.open = true;
+  const sum = el("summary");
+  const titleEl = el("span", "fold-title");
+  titleEl.setAttribute("role", "heading");
+  titleEl.setAttribute("aria-level", "2");
+  const caret = el("span", "fold-caret", "▶");
+  caret.setAttribute("aria-hidden", "true");
+  titleEl.appendChild(caret);
+  titleEl.appendChild(document.createTextNode(titleText));
+  sum.appendChild(titleEl);
+  const tools = el("span", "card-tools");
+  sum.appendChild(tools);
+  det.appendChild(sum);
+  const body = el("div", "card-details-body");
+  det.appendChild(body);
+  card.appendChild(det);
+  return { card, details: det, summary: sum, tools, body };
+}
+
+function renderFiles(model, openByDefault) {
   const inv = model.files_inventory || {};
   const entries = inv.entries || [];
   const quick = inv.quick_commands || [];
   const findings = model.log_findings || [];
-  const card = el("section", "card");
-  card.setAttribute("aria-label", "Files and commands");
-  const head = el("div", "card-head");
-  head.appendChild(el("h2", null, "Files & Commands"));
+  const fold = makeFoldCard("Files, Logs & Commands", "Files and commands", !!openByDefault);
+  const card = fold.card;
+  const outerDet = fold.details;
+  const body = fold.body;
   const groups = fileGroups(entries);
   // A lone group has nothing to make room for.
   if (groups.length === 1) groups[0].expanded = true;
@@ -3646,10 +3726,12 @@ function renderFiles(model) {
   const unlistedElsewhere = Math.max(0, (inv.omitted_artifact_files || 0) - unlistedInGroups);
   const fileCount = groups.reduce((a, g) => a + Math.max(g.rows.length, g.stated || 0), 0) + unlistedElsewhere;
   const total = groups.reduce((a, g) => a + g.bytes, 0);
-  const headTools = el("div", "card-tools");
-  headTools.appendChild(el("span", "pill pill-neutral", plural(fileCount, "file", "files") + " · " + fmtBytes(total)));
-  head.appendChild(headTools);
-  card.appendChild(head);
+  const totalLogFindings = findings.reduce((a, f) => a + (f.error_lines || 0) + (f.warning_lines || 0), 0);
+  if (totalLogFindings > 0) {
+    const hasErr = findings.some(f => (f.error_lines || 0) > 0);
+    fold.tools.appendChild(el("span", hasErr ? "pill pill-err" : "pill pill-warn", plural(totalLogFindings, "log warning or error", "log warnings & errors")));
+  }
+  fold.tools.appendChild(el("span", "pill pill-neutral", plural(fileCount, "file", "files") + " · " + fmtBytes(total)));
   if (quick.length) {
     const bar = el("div", "quick-bar");
     for (const pair of quick) {
@@ -3667,7 +3749,7 @@ function renderFiles(model) {
       b.addEventListener("click", () => copyText(cmd, copyLbl));
       bar.appendChild(b);
     }
-    card.appendChild(bar);
+    body.appendChild(bar);
     // Where the commands work: they name the run through the project or the
     // archive directory they were made for, so say which.
     const note = el("p", "quick-note");
@@ -3689,7 +3771,7 @@ function renderFiles(model) {
       note.appendChild(el("code", null, model.archive_label));
       note.appendChild(document.createTextNode(" (the extracted bundle root)."));
     }
-    card.appendChild(note);
+    body.appendChild(note);
   }
   // A sealed archive without logs never gains any: say so instead of
   // offering a command that would print nothing.
@@ -3698,7 +3780,7 @@ function renderFiles(model) {
     note.appendChild(document.createTextNode("Logs were left out of this archive, so no log command is offered. Whoever exported it can include them after review with "));
     note.appendChild(el("code", null, "jobs export --include-logs"));
     note.appendChild(document.createTextNode("."));
-    card.appendChild(note);
+    body.appendChild(note);
   }
 
   // Warning and error lines per log; opened from the pill of a log row.
@@ -3708,6 +3790,7 @@ function renderFiles(model) {
   // a bar at their left edge: a mark, not an outline that reads as focus.
   let jumpTimer = null;
   const openFindings = label => {
+    outerDet.open = true;
     findingsDet.open = true;
     const block = findingBlocks.get(label);
     if (!block) return;
@@ -3823,10 +3906,12 @@ function renderFiles(model) {
       syncExpandAll();
     });
     syncExpandAll();
-    headTools.insertBefore(expandAll, headTools.firstChild);
-    card.appendChild(tbl);
+    const filesBar = el("div", "files-bar");
+    filesBar.appendChild(expandAll);
+    body.appendChild(filesBar);
+    body.appendChild(tbl);
   } else {
-    card.appendChild(el("p", "empty-note", "No produced files were found for this job."));
+    body.appendChild(el("p", "empty-note", "No produced files were found for this job."));
   }
   // A live report is rendered from a staged copy of the run without its
   // artifacts (they can be many gigabytes): say so instead of showing nothing.
@@ -3835,7 +3920,7 @@ function renderFiles(model) {
     const note = el("p", "files-note");
     note.appendChild(document.createTextNode("Artifacts are not listed in a live report · "));
     note.appendChild(el("code", null, listed ? listed[1] : ("hpc-compose artifacts --job-id " + shellQuote(model.job_id))));
-    card.appendChild(note);
+    body.appendChild(note);
   }
 
   const excerpts = model.log_excerpts || [];
@@ -3897,7 +3982,7 @@ function renderFiles(model) {
       ? "No lifecycle event of this run points into a log."
       : "No log text is embedded in this report. Export the bundle with jobs export --include-logs to include excerpts."));
   }
-  card.appendChild(findingsDet);
+  body.appendChild(findingsDet);
   // Other cards open the lines of one log, or the excerpt at one event,
   // after the click `e` on their control; focus follows to the lines.
   card.openFindings = (label, e) => {
@@ -3912,6 +3997,7 @@ function renderFiles(model) {
   card.openExcerpt = (service, offset, e) => {
     const block = excerptBlocks.get(service + "@" + offset);
     if (!block) return;
+    outerDet.open = true;
     findingsDet.open = true;
     block.scrollIntoView({ behavior: "auto", block: "center" });
     focusFromAction(block, e);
@@ -3926,6 +4012,44 @@ function totalByEvidence(evidenceClass, uptimeText) {
   if (evidenceClass === "partial_node_scope") return { prefix: "", stated: false, sub: "not stated · allocation only partly observed" };
   if (evidenceClass === "lower_bound") return { prefix: GE, stated: true, sub: "lower bound · " + (uptimeText ? "telemetry uptime " + uptimeText : "gaps excluded") };
   return { prefix: "", stated: true, sub: null };
+}
+
+function fmtAppVal(v, unit) {
+  if (v == null || !isFinite(v)) return ND;
+  const av = Math.abs(v);
+  let s;
+  if (av === 0) s = "0";
+  else if (av >= 100) s = v.toFixed(1).replace(/\.0$/, "");
+  else if (av >= 1) s = v.toFixed(2).replace(/\.?0+$/, "");
+  else if (av >= 0.01) s = v.toFixed(3).replace(/\.?0+$/, "");
+  else s = v.toPrecision(3);
+  if (!unit) return s;
+  return unit === "%" ? (s + "%") : (s + " " + unit);
+}
+function appMetricAxis(vals) {
+  let lo = Infinity, hi = -Infinity;
+  for (const v of vals) {
+    if (v == null || !isFinite(v)) continue;
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  if (!isFinite(lo) || !isFinite(hi)) return { range: [0, 1], splits: [0, 0.5, 1] };
+  if (hi === lo) {
+    const pad = Math.abs(hi) > 0 ? Math.abs(hi) * 0.15 : 1;
+    lo = lo >= 0 ? Math.max(0, lo - pad) : lo - pad;
+    hi = hi + pad;
+  } else {
+    const pad = (hi - lo) * 0.1;
+    lo = (lo >= 0 && lo - pad <= 0) ? 0 : (lo - pad);
+    hi = hi + pad;
+  }
+  const tk = niceTicks(lo, hi, 2);
+  const step = tk.step;
+  const rLo = (lo >= 0) ? Math.max(0, Math.floor(lo / step) * step) : Math.floor(lo / step) * step;
+  const rHi = Math.ceil(hi / step) * step;
+  const splits = [];
+  for (let v = rLo; v <= rHi + step * 1e-6 && splits.length < 6; v += step) splits.push(Math.round(v / step) * step);
+  return { range: [rLo, rHi], splits: splits.length >= 2 ? splits : [rLo, (rLo + rHi) / 2, rHi] };
 }
 
 function renderSingleRun(model) {
@@ -4007,7 +4131,9 @@ function renderSingleRun(model) {
   }
   const stBadge = document.getElementById("hpc-status-badge");
   if (stBadge && stateKnown) {
-    stBadge.appendChild(el("span", failed ? "pill pill-err" : (partial ? "pill pill-warn" : "pill pill-ok"), rawState));
+    // Keep terminal COMPLETED neutral so amber is reserved exclusively for
+    // degraded telemetry signals rather than conflating scheduler state with coverage.
+    stBadge.appendChild(el("span", failed ? "pill pill-err" : "pill pill-neutral", rawState));
   }
   const verBadge = document.getElementById("hpc-verify-badge");
   const ver = verifySingleRun(model);
@@ -4025,7 +4151,8 @@ function renderSingleRun(model) {
     }
   }
 
-  // Metadata bar: when the run happened, dataset digest, sampling resolution, and parsed rows.
+  // Metadata bar: when the run happened and any skipped telemetry rows.
+  // Technical provenance (digest, sampler interval, Nyquist) sits in the context strip below.
   const sub = document.getElementById("hpc-subtitle");
   if (sub) {
     const items = [];
@@ -4038,12 +4165,6 @@ function renderSingleRun(model) {
           : "First to last recorded fact of the run, in UTC: the start or the end of the job itself was not recorded.");
       items.push(when);
     }
-    const sha = el("span", "mono", "sha256 " + String(model.dataset_sha256 || "").slice(0, 12));
-    sha.title = "SHA-256 of the telemetry dataset: " + (model.dataset_sha256 || ND);
-    items.push(sha);
-    const dtEl = el("span", "mono", "Δt " + fmtSecs(dt) + " · Nyquist " + fmtSecs(nyquist));
-    dtEl.title = "Sampler interval; patterns shorter than the Nyquist period cannot be resolved";
-    items.push(dtEl);
     const skipped = summary.skipped_jsonl_lines || 0;
     if (skipped > 0) {
       items.push(el("span", "pill pill-warn", "▲ " + plural(skipped, "row", "rows") + " skipped of " + ((summary.parsed_jsonl_lines || 0) + skipped)));
@@ -4063,7 +4184,118 @@ function renderSingleRun(model) {
     fillVerdict(verdictHost, tone, glyph, model.verdict_sentence, null, []);
   }
 
-  // Six KPI tiles: six, three or two per row, so no row is left half empty.
+  // Compute service issues, coverage, and totals once so the context strip,
+  // headline metrics, and conditional diagnostics share one source of truth.
+  const cpuOnlyRun = !hasGpuAny && hasCpu;
+  const lanesByName = new Map((model.service_lanes || []).map(l => [l.service, l]));
+  const graph = model.service_graph || { nodes: [], edges: [] };
+  const logLabels = new Set((model.log_findings || []).map(f => f.label));
+  const serviceIssues = failedLanes.map(l => ({
+    service: l.service,
+    failed: true,
+    log: logLabels.has(l.service),
+    title: l.service + " failed" + (l.exit_code != null ? " · exit " + l.exit_code : ""),
+    summary: "Ended at " + relLabel(l.end_rel_s) + (l.readiness_probe === true && l.ready_rel_s == null ? " without reporting ready" : "")
+      + (l.exit_code != null ? "; exit code " + l.exit_code + " as recorded, which alone does not establish a cause." : ".")
+  })).concat(notStartedLanes.map(l => {
+    const blockers = blockingUpstreams(l.service, graph, lanesByName);
+    return {
+      service: l.service,
+      failed: false,
+      log: false,
+      title: l.service + " " + serviceState(l.status, jobEnded)[2],
+      summary: (blockers.length ? "It waited on " + blockers.join(", ") + "." : "No start was recorded for it.") + " Its lane is empty: nothing of it ran."
+    };
+  }));
+  const hasIssues = serviceIssues.length > 0 || diagnostics.length > 0;
+
+  const uptime = sampling.telemetry_uptime_pct;
+  const unobservedS = summary.uncovered_seconds || 0;
+  // One decimal, never rounded up to a full 100%.
+  const uptimeFloor = uptime == null ? null : formatUptimePctFloor(uptime, unobservedS);
+  const uptimeText = uptimeFloor == null ? null : (uptimeFloor.toFixed(1) + "%");
+  const evidence = model.totals_evidence || {};
+  const energyEvidence = evidence.gpu_energy || (partial ? "lower_bound" : "complete");
+  const idleEvidence = evidence.idle_gpu || (model.supports_allocation_conclusions === false ? "partial_node_scope" : (partial ? "lower_bound" : "complete"));
+  const energyTotal = totalByEvidence(energyEvidence, uptimeText);
+  const idleTotal = totalByEvidence(idleEvidence, uptimeText);
+
+  const idleS = summary.idle_gpu_seconds;
+  let undeclared = null;
+  for (const ph of ((stats.phases && stats.phases.phases) || [])) {
+    if (ph.track === "main" && ph.undeclared_idle_gpu_seconds != null) undeclared = (undeclared || 0) + ph.undeclared_idle_gpu_seconds;
+  }
+  const idleShown = idleS != null && idleTotal.stated;
+  const idleRule = "util ≤ " + model.idle_threshold_pct + "%";
+  const idlePrecise = idleS == null ? "" : (fmtHms(idleS) + " of GPU-time" + (undeclared != null ? " · " + fmtHms(undeclared) + " undeclared" : "") + " · " + idleRule);
+
+  const obsNodes = sampling.observed_nodes || 0;
+  const expNodes = model.expected_nodes || 0;
+  const nodesText = (!expNodes || obsNodes > expNodes) ? (obsNodes + (obsNodes === 1 ? " node" : " nodes")) : (obsNodes + "/" + expNodes + " nodes");
+  const uptimeGapText = sampling.largest_gap_s > 0
+    ? (fmtDur(sampling.largest_gap_s) + " gap")
+    : ((unobservedS > 0 || (uptimeFloor != null && uptimeFloor < 100))
+      ? ("partial node coverage" + (unobservedS > 0 ? (" · " + fmtDur(unobservedS) + " unobserved") : ""))
+      : "no gaps");
+  const uptimeRatio = summary.coverage_ratio;
+  const emptyState = !sampled
+    ? { tone: "neutral", text: "No telemetry samples to assess" }
+    : ((uptimeRatio != null && uptimeRatio >= 1 && !partial)
+      ? { tone: "ok", text: "No telemetry anomalies detected" }
+      : { tone: "neutral", text: "No telemetry anomaly in the observed time" + (uptimeRatio != null ? " (" + formatUptimePctFloor(uptimeRatio * 100, summary.uncovered_seconds || 0).toFixed(1) + "% of node-time observed)" : " (coverage not recorded)") });
+
+  // Compact context strip: states telemetry coverage, idle GPU summary, clean
+  // diagnostic status, and technical provenance once instead of repeating them on tiles.
+  const trustStrip = document.getElementById("hpc-trust-strip");
+  if (trustStrip) {
+    const covDegraded = uptime == null || uptimeFloor < 100 || unobservedS > 0 || partialScope;
+    const covPill = el("span", "pill " + (uptime == null ? "pill-neutral" : (covDegraded ? "pill-warn" : "pill-ok")));
+    if (!cpuOnlyRun) covPill.setAttribute("data-fact-ptr", "/summary/coverage_ratio");
+    if (uptime == null) {
+      covPill.textContent = "○ Telemetry coverage not recorded";
+    } else if (partialScope) {
+      covPill.textContent = "▲ Telemetry " + uptimeText + " · " + scopeText;
+    } else if (covDegraded) {
+      const shortGap = sampling.largest_gap_s > 0
+        ? (fmtDur(sampling.largest_gap_s) + " gap")
+        : (unobservedS > 0 ? (fmtDur(unobservedS) + " unobserved") : "partial coverage");
+      covPill.textContent = "▲ Telemetry " + uptimeText + " · " + shortGap + " · lower bounds";
+    } else {
+      covPill.textContent = "● Telemetry " + uptimeText + " · " + nodesText;
+    }
+    covPill.title = uptime == null
+      ? "No telemetry uptime records were written for this run."
+      : ("Observed " + uptimeText + " of node-time (" + uptimeGapText + ", " + nodesText + ")." + (covDegraded ? " Unobserved stretches are excluded, so energy and idle totals are lower bounds." : ""));
+    trustStrip.appendChild(covPill);
+
+    if (!cpuOnlyRun && idleS != null) {
+      const hasUndeclared = undeclared != null && undeclared > 0;
+      const idlePill = el("span", "pill " + (hasUndeclared ? "pill-warn" : "pill-neutral"));
+      idlePill.setAttribute("data-fact-ptr", "/summary/idle_gpu_seconds");
+      if (idleShown) {
+        const prefix = idleTotal.prefix ? (idleTotal.prefix + " ") : "";
+        idlePill.textContent = "Idle GPU " + prefix + fmtGpuTime(idleS) + (hasUndeclared ? (" (" + fmtGpuTime(undeclared) + " undeclared)") : "");
+      } else {
+        idlePill.textContent = "Idle GPU not stated (partial nodes)";
+      }
+      idlePill.title = idleTotal.stated
+        ? (idlePrecise + (idleTotal.sub ? " · Stretches without telemetry are left out, so the true total is at least this." : ""))
+        : ("Telemetry never covered the whole allocation, so no total is stated. The GPUs that were observed were idle for " + fmtHms(idleS) + " of GPU-time.");
+      trustStrip.appendChild(idlePill);
+    }
+
+    if (!hasIssues) {
+      const diagPill = el("span", "pill " + (emptyState.tone === "ok" ? "pill-ok" : "pill-neutral"), (emptyState.tone === "ok" ? "✓ " : "○ ") + (emptyState.tone === "ok" ? "No anomalies" : (sampled ? "No anomalies in observed time" : "No telemetry to assess")));
+      diagPill.title = emptyState.text;
+      trustStrip.appendChild(diagPill);
+    }
+
+    const prov = el("span", "context-meta", "sha256 " + String(model.dataset_sha256 || "").slice(0, 12) + " · Δt " + fmtSecs(dt));
+    prov.title = "Dataset SHA-256: " + (model.dataset_sha256 || ND) + " · Sampler interval " + fmtSecs(dt) + " (Nyquist " + fmtSecs(nyquist) + ") · " + (summary.parsed_jsonl_lines || 0) + " telemetry rows read";
+    trustStrip.appendChild(prov);
+  }
+
+  // Headline KPI tiles: four scannable metrics for GPU runs, three for CPU-only runs.
   const kpiHost = document.getElementById("hpc-kpi-strip");
   kpiHost.classList.add("kpi-run");
   function addKpi(o) {
@@ -4074,7 +4306,7 @@ function renderSingleRun(model) {
     const v = el("div", "kpi-val");
     if (o.prefix) v.appendChild(el("span", "lb", o.prefix));
     v.appendChild(document.createTextNode(o.value));
-    if (o.unit) v.appendChild(el("span", "unit", o.unit));
+    if (o.unit) v.appendChild(el("span", o.unit === "%" ? "unit unit-tight" : "unit", o.unit));
     if (o.second) v.appendChild(el("span", "kpi-second", o.second));
     c.appendChild(v);
     if (o.sub) {
@@ -4103,31 +4335,35 @@ function renderSingleRun(model) {
   }
 
   // A run without GPU telemetry leads with what it measured: CPU.
-  const cpuOnlyRun = !hasGpuAny && hasCpu;
   if (cpuOnlyRun) {
     kpiHost.classList.remove("kpi-run");
     const cu = summary.cpu_util_pct || {};
     addKpi({
-      label: "CPU Utilization (time-weighted mean · busiest node)",
+      label: "CPU Utilization",
       value: cu.mean == null ? ND : cu.mean.toFixed(1),
       unit: cu.mean == null ? "" : "%",
-      // The peak of any one node; the chart plots the mean of all nodes.
-      second: cu.max != null ? ("· node peak " + cu.max.toFixed(0) + "%") : "",
-      sub: plural(sampling.observed_nodes || 0, "node", "nodes") + " · every " + fmtSecs(dt),
+      sub: [cu.max != null ? ("node peak " + cu.max.toFixed(0) + "%") : null, plural(sampling.observed_nodes || 0, "node", "nodes"), "every " + fmtSecs(dt)].filter(Boolean).join(" · "),
+      title: "Time-weighted mean across nodes; node peak is the busiest single node.",
       ptr: "/summary/cpu_util_pct/mean"
     });
-    addKpi({ label: "GPU telemetry", value: ND, sub: "none recorded: no compute, memory or power readings" });
+    addKpi({
+      label: "Telemetry Uptime",
+      value: uptimeFloor == null ? ND : uptimeFloor.toFixed(1),
+      unit: uptime == null ? "" : "%",
+      sub: uptime == null ? "no telemetry uptime records" : (uptimeGapText + " · " + nodesText),
+      warn: uptime != null && (uptimeFloor < 100 || unobservedS > 0),
+      ptr: "/summary/coverage_ratio"
+    });
   }
 
   const gu = summary.gpu_util_pct || {};
   const gMean = gu.mean;
   if (!cpuOnlyRun) addKpi({
-    label: "GPU Compute (time-weighted mean · p95)",
+    label: "GPU Compute",
     value: gMean == null ? ND : gMean.toFixed(1),
     unit: gMean == null ? "" : "%",
-    second: gu.p95 != null ? ("· p95 " + gu.p95.toFixed(0) + "%") : "",
-    sub: gMean == null ? "no GPU utilization telemetry" : (["peak " + (gu.max != null ? gu.max.toFixed(0) + "%" : ND), "idle ≤ " + model.idle_threshold_pct + "%"].concat(scopeText ? [scopeText] : []).join(" · ")),
-    title: gMean == null ? null : "Each reading weighted by how long it held. The charts below state percentiles of the samples themselves.",
+    sub: gMean == null ? "no GPU utilization telemetry" : ([gu.p95 != null ? ("p95 " + gu.p95.toFixed(0) + "%") : null, "peak " + (gu.max != null ? gu.max.toFixed(0) + "%" : ND), "idle ≤ " + model.idle_threshold_pct + "%"].concat(scopeText ? [scopeText] : []).filter(Boolean).join(" · ")),
+    title: gMean == null ? null : "Time-weighted mean and p95 across observed intervals. The charts below state percentiles of the raw samples.",
     ptr: "/summary/gpu_util_pct/mean"
   });
 
@@ -4137,7 +4373,7 @@ function renderSingleRun(model) {
   } else if (vUsed != null) {
     const fleet = partialScope ? scopeText : "all GPUs";
     addKpi({
-      label: "Peak VRAM (used / total)",
+      label: "Peak VRAM",
       value: vUsed.toFixed(1) + (vTotal != null ? " / " + vTotal.toFixed(0) : ""),
       unit: "GiB",
       sub: vTotal ? ((vUsed / vTotal * 100).toFixed(0) + "% of " + (partialScope ? "their capacity · " : "capacity · ") + fleet) : fleet,
@@ -4146,7 +4382,7 @@ function renderSingleRun(model) {
   } else {
     const peakMib = summary.peak_gpu_memory_mib;
     addKpi({
-      label: "Peak VRAM (used / total)",
+      label: "Peak VRAM",
       value: peakMib == null ? ND : (peakMib / 1024).toFixed(1),
       unit: peakMib == null ? "" : "GiB",
       sub: peakMib == null ? "no GPU memory telemetry" : "per-GPU peak",
@@ -4154,29 +4390,25 @@ function renderSingleRun(model) {
     });
   }
 
-  // The two allocation-wide totals are stated by their evidence class: the
-  // value, the value as a lower bound, or no total at all.
-  const uptime = sampling.telemetry_uptime_pct;
-  const unobservedS = summary.uncovered_seconds || 0;
-  // One decimal, never rounded up to a full 100%.
-  const uptimeFloor = uptime == null ? null : formatUptimePctFloor(uptime, unobservedS);
-  const uptimeText = uptimeFloor == null ? null : (uptimeFloor.toFixed(1) + "%");
-  const evidence = model.totals_evidence || {};
-  const energyTotal = totalByEvidence(evidence.gpu_energy || (partial ? "lower_bound" : "complete"), uptimeText);
-  const idleTotal = totalByEvidence(evidence.idle_gpu || (model.supports_allocation_conclusions === false ? "partial_node_scope" : (partial ? "lower_bound" : "complete")), uptimeText);
-
   const energyRaw = summary.gpu_energy_wh;
   const energyShown = energyRaw != null && energyTotal.stated;
   const energyParts = energyShown ? fmtEnergy(energyRaw).split(" ") : [ND, ""];
   const basis = String(summary.gpu_energy_basis || "");
   const basisText = basis.indexOf("trapezoidal") === 0 ? "trapezoidal integral" : (basis || "integrated power");
-  const meanPower = summary.gpu_power_mean_w != null ? ("mean " + summary.gpu_power_mean_w.toFixed(0) + " W per GPU") : null;
+  const meanPower = summary.gpu_power_mean_w != null ? ("mean " + summary.gpu_power_mean_w.toFixed(0) + " W/GPU") : null;
+  const energySub = energyRaw == null
+    ? "no GPU power telemetry"
+    : (!energyTotal.stated
+      ? "not stated · partial nodes"
+      : (energyTotal.sub
+        ? [meanPower, "lower bound"].filter(Boolean).join(" · ")
+        : [meanPower, basisText].filter(Boolean).join(" · ")));
   if (!cpuOnlyRun) addKpi({
     label: "GPU Energy",
     prefix: energyShown ? energyTotal.prefix : "",
     value: energyParts[0],
     unit: energyParts[1],
-    sub: energyRaw == null ? "no GPU power telemetry" : (energyTotal.sub || (basisText + (summary.gpu_power_mean_w != null ? " · mean " + summary.gpu_power_mean_w.toFixed(0) + " W per GPU" : ""))),
+    sub: energySub,
     warn: energyRaw != null && energyTotal.sub != null,
     title: energyRaw == null ? null : (energyTotal.stated
       ? [basisText, meanPower, energyTotal.sub ? "Stretches without telemetry are left out, so the true total is at least this." : null].filter(Boolean).join(" · ")
@@ -4184,121 +4416,74 @@ function renderSingleRun(model) {
     ptr: "/summary/gpu_energy_wh"
   });
 
-  const idleS = summary.idle_gpu_seconds;
-  let undeclared = null;
-  for (const ph of ((stats.phases && stats.phases.phases) || [])) {
-    if (ph.track === "main" && ph.undeclared_idle_gpu_seconds != null) undeclared = (undeclared || 0) + ph.undeclared_idle_gpu_seconds;
-  }
-  const idleShown = idleS != null && idleTotal.stated;
-  // The tile reads like every other surface of the tool (`2.5 GPU-h`); the
-  // tooltip keeps the reading to the second.
-  const idleParts = idleShown ? fmtGpuTime(idleS).split(" ") : [ND, ""];
-  const idleRule = "util ≤ " + model.idle_threshold_pct + "%";
-  const idleDetail = (undeclared != null ? fmtGpuTime(undeclared) + " undeclared · " : "") + idleRule;
-  const idlePrecise = fmtHms(idleS) + " of GPU-time" + (undeclared != null ? " · " + fmtHms(undeclared) + " undeclared" : "") + " · " + idleRule;
-  if (!cpuOnlyRun) addKpi({
-    label: "Idle GPU Tax",
-    prefix: idleShown ? idleTotal.prefix : "",
-    value: idleParts[0],
-    unit: idleParts[1] || "",
-    sub: idleS == null ? "no GPU utilization telemetry" : (idleTotal.sub || idleDetail),
-    warn: idleS != null && (idleTotal.sub != null || (undeclared != null && undeclared > 0)),
-    title: idleS == null ? null : (idleTotal.stated
-      ? (idlePrecise + (idleTotal.sub ? " · Stretches without telemetry are left out, so the true total is at least this." : ""))
-      : ("Telemetry never covered the whole allocation, so no total is stated. The GPUs that were observed were idle for " + fmtHms(idleS) + " of GPU-time.")),
-    ptr: "/summary/idle_gpu_seconds"
-  });
-
-  const obsNodes = sampling.observed_nodes || 0;
-  const expNodes = model.expected_nodes || 0;
-  const nodesText = (!expNodes || obsNodes > expNodes) ? (obsNodes + (obsNodes === 1 ? " node" : " nodes")) : (obsNodes + "/" + expNodes + " nodes");
-  const uptimeGapText = sampling.largest_gap_s > 0
-    ? (fmtDur(sampling.largest_gap_s) + " gap")
-    : ((unobservedS > 0 || (uptimeFloor != null && uptimeFloor < 100))
-      ? ("partial node coverage" + (unobservedS > 0 ? (" · " + fmtDur(unobservedS) + " unobserved") : ""))
-      : "no gaps");
-  addKpi({
-    label: "Telemetry Uptime",
-    value: uptimeFloor == null ? ND : uptimeFloor.toFixed(1),
-    unit: uptime == null ? "" : "%",
-    sub: uptime == null ? "no telemetry uptime records" : ("of node-time · " + uptimeGapText + " · " + nodesText),
-    warn: uptime != null && (uptimeFloor < 100 || unobservedS > 0),
-    ptr: "/summary/coverage_ratio"
-  });
-
-  // Service topology & lifecycle, then diagnostics.
+  // Main layout: actionable diagnostics first (only when present), then the
+  // synchronized telemetry hero, then service lifecycle & topology, then files.
   const main = document.getElementById("hpc-main");
   let highlightWindow = () => {};
-  const lanesByName = new Map((model.service_lanes || []).map(l => [l.service, l]));
-  const graph = model.service_graph || { nodes: [], edges: [] };
+  let openLog = null;
   const topbar = document.querySelector(".topbar");
   if (topbar) topbar.classList.add("topbar-run");
+
+  if (hasIssues) {
+    const diagCard = el("section", "card");
+    diagCard.setAttribute("aria-label", "Diagnostics");
+    const diagHead = el("div", "card-head");
+    diagHead.appendChild(el("h2", null, "Diagnostics"));
+    const diagTools = el("div", "card-tools");
+    const issueCount = serviceIssues.length + diagnostics.length;
+    diagTools.appendChild(el("span", failed || diagnostics.some(d => d.severity === "critical") ? "pill pill-err" : "pill pill-warn", plural(issueCount, "finding", "findings")));
+    diagHead.appendChild(diagTools);
+    diagCard.appendChild(diagHead);
+    diagCard.appendChild(renderDiagnostics(diagnostics, (a, b) => highlightWindow(a, b), spanS, diagTools, {
+      fmtAt: relLabel,
+      serviceIssues,
+      empty: emptyState,
+      openLog: (label, e) => { if (openLog) openLog(label, e); }
+    }));
+    main.appendChild(diagCard);
+  }
+
+  // Service lifecycle & topology card (built now, positioned after the hero timeline).
   const topo = el("section", "card");
   topo.setAttribute("aria-label", "Service topology and lifecycle");
   const topoHead = el("div", "card-head");
-  topoHead.appendChild(el("h2", null, "Service Topology & Lifecycle"));
+  topoHead.appendChild(el("h2", null, "Services & Topology"));
   if (graph.cycle_broken) topoHead.appendChild(el("span", "pill pill-warn", "▲ depends_on cycle broken for layout"));
   topo.appendChild(topoHead);
-  // The graph beside the lifecycle lanes where both fit, else above them.
-  const topoSplit = el("div", "topo-split");
-  const topoDag = el("div", "topo-dag");
-  topoDag.appendChild(renderServiceDag(graph, lanesByName, jobEnded));
-  if ((graph.edges || []).length) topoDag.appendChild(dependencyKey());
-  if ((graph.nodes || []).length) topoDag.appendChild(dependencyList(graph, lanesByName, jobEnded));
-  topoSplit.appendChild(topoDag);
-  if ((model.service_lanes || []).length) {
+  const showDagOpen = (graph.nodes || []).length >= 3 || graph.cycle_broken || failedLanes.length > 0 || notStartedLanes.length > 0 || (model.service_lanes || []).length === 0;
+  if (showDagOpen) {
+    // The graph beside the lifecycle lanes where both fit, else above them.
+    const topoSplit = el("div", "topo-split");
+    const topoDag = el("div", "topo-dag");
+    topoDag.appendChild(renderServiceDag(graph, lanesByName, jobEnded));
+    if ((graph.edges || []).length) topoDag.appendChild(dependencyKey());
+    if ((graph.nodes || []).length) topoDag.appendChild(dependencyList(graph, lanesByName, jobEnded));
+    topoSplit.appendChild(topoDag);
+    if ((model.service_lanes || []).length) {
+      const topoLife = el("div", "topo-life");
+      topoLife.setAttribute("role", "group");
+      topoLife.setAttribute("aria-label", "Service lifecycle");
+      topoLife.appendChild(renderGantt(model.service_lanes, spanS, time, { fmtAt: relLabel, jobEnded, graph, lanesByName }));
+      topoSplit.appendChild(topoLife);
+    }
+    topo.appendChild(topoSplit);
+  } else {
     const topoLife = el("div", "topo-life");
     topoLife.setAttribute("role", "group");
     topoLife.setAttribute("aria-label", "Service lifecycle");
     topoLife.appendChild(renderGantt(model.service_lanes, spanS, time, { fmtAt: relLabel, jobEnded, graph, lanesByName }));
-    topoSplit.appendChild(topoLife);
+    topo.appendChild(topoLife);
+    if ((graph.nodes || []).length) {
+      const dagFold = el("details", "sub-fold");
+      dagFold.appendChild(el("summary", null, "Service dependency diagram (" + plural(graph.nodes.length, "service", "services") + ")"));
+      const topoDag = el("div", "topo-dag");
+      topoDag.appendChild(renderServiceDag(graph, lanesByName, jobEnded));
+      if ((graph.edges || []).length) topoDag.appendChild(dependencyKey());
+      topoDag.appendChild(dependencyList(graph, lanesByName, jobEnded));
+      dagFold.appendChild(topoDag);
+      topo.appendChild(dagFold);
+    }
   }
-  topo.appendChild(topoSplit);
-  main.appendChild(topo);
-  // Diagnostics at their natural height: findings side by side where they fit.
-  const diagCard = el("section", "card");
-  diagCard.setAttribute("aria-label", "Diagnostics");
-  const diagHead = el("div", "card-head");
-  diagHead.appendChild(el("h2", null, "Diagnostics"));
-  const diagTools = el("div", "card-tools");
-  if (diagnostics.length) diagTools.appendChild(el("span", "pill pill-neutral", diagnostics.length + (diagnostics.length === 1 ? " finding" : " findings")));
-  diagHead.appendChild(diagTools);
-  diagCard.appendChild(diagHead);
-  // Services that failed or never started come first. An exit code is
-  // stated as recorded: on its own it does not establish a cause.
-  const logLabels = new Set((model.log_findings || []).map(f => f.label));
-  const serviceIssues = failedLanes.map(l => ({
-    service: l.service,
-    failed: true,
-    log: logLabels.has(l.service),
-    title: l.service + " failed" + (l.exit_code != null ? " · exit " + l.exit_code : ""),
-    summary: "Ended at " + relLabel(l.end_rel_s) + (l.readiness_probe === true && l.ready_rel_s == null ? " without reporting ready" : "")
-      + (l.exit_code != null ? "; exit code " + l.exit_code + " as recorded, which alone does not establish a cause." : ".")
-  })).concat(notStartedLanes.map(l => {
-    const blockers = blockingUpstreams(l.service, graph, lanesByName);
-    return {
-      service: l.service,
-      failed: false,
-      log: false,
-      title: l.service + " " + serviceState(l.status, jobEnded)[2],
-      summary: (blockers.length ? "It waited on " + blockers.join(", ") + "." : "No start was recorded for it.") + " Its lane is empty: nothing of it ran."
-    };
-  }));
-  // An empty finding list is good news only where the whole run was sampled.
-  const uptimeRatio = summary.coverage_ratio;
-  const emptyState = !sampled
-    ? { tone: "neutral", text: "No telemetry samples to assess" }
-    : ((uptimeRatio != null && uptimeRatio >= 1 && !partial)
-      ? { tone: "ok", text: "No telemetry anomalies detected" }
-      : { tone: "neutral", text: "No telemetry anomaly in the observed time" + (uptimeRatio != null ? " (" + formatUptimePctFloor(uptimeRatio * 100, summary.uncovered_seconds || 0).toFixed(1) + "% of node-time observed)" : " (coverage not recorded)") });
-  let openLog = null;
-  diagCard.appendChild(renderDiagnostics(diagnostics, (a, b) => highlightWindow(a, b), spanS, diagTools, {
-    fmtAt: relLabel,
-    serviceIssues,
-    empty: emptyState,
-    openLog: (label, e) => { if (openLog) openLog(label, e); }
-  }));
-  main.appendChild(diagCard);
 
   // Main synchronized timeline card.
   const tlCard = el("section", "card");
@@ -4704,6 +4889,45 @@ function renderSingleRun(model) {
     + ", " + plural(sampling.sample_count || 0, "sample", "samples") + ") · periods < " + fmtSecs(nyquist) + " unresolvable · UTC"
     + (model.prebucketed ? " · display pre-bucketed from " + model.raw_tick_count + " ticks" : ""));
   samplingNote.title = (summary.parsed_jsonl_lines || 0) + " telemetry rows read, " + (summary.skipped_jsonl_lines || 0) + " skipped";
+  const appMetrics = model.app_metrics || [];
+  const validTimePts = m => (m.points || []).filter(p => p.rel_s != null && p.value != null && isFinite(p.value));
+  const isTimeSeries = m => m.time_basis !== "step_indexed" && validTimePts(m).length >= 2;
+  const isStepSeries = m => !isTimeSeries(m) && (m.points || []).length >= 2;
+  const timeAlignedApp = appMetrics.filter(isTimeSeries);
+  const stepIndexedApp = appMetrics.filter(isStepSeries);
+  const scalarApp = appMetrics.filter(m => (m.points || []).length === 1);
+  const APP_COLORS = ["--series-3", "--series-4", "--series-0", "--series-2", "--series-1"];
+  const buildScalarAppGrid = (metrics, colorOffset, onJump) => {
+    const grid = el("div", "app-scalar-grid");
+    metrics.forEach((metric, i) => {
+      const colorVar = APP_COLORS[(colorOffset + i) % APP_COLORS.length];
+      const pt = (metric.points || [])[0] || {};
+      const jumpable = onJump && pt.rel_s != null && isFinite(pt.rel_s);
+      const card = el(jumpable ? "button" : "div", "app-scalar-card" + (jumpable ? " clickable" : ""));
+      if (jumpable) card.type = "button";
+      const nameRow = el("div", "app-scalar-name");
+      const pip = el("span", "lane-pip");
+      pip.style.background = "var(" + colorVar + ")";
+      nameRow.appendChild(pip);
+      const dirArrow = metric.direction === "lower_is_better" ? " ↓" : (metric.direction === "higher_is_better" ? " ↑" : "");
+      nameRow.appendChild(document.createTextNode(metric.name + dirArrow));
+      card.appendChild(nameRow);
+      card.appendChild(el("div", "app-scalar-val", fmtAppVal(metric.last, metric.unit)));
+      const meta = [];
+      if (pt.rel_s != null && isFinite(pt.rel_s)) meta.push("@ " + relLabel(pt.rel_s));
+      if (pt.step != null) meta.push("step " + pt.step);
+      if (metric.service) meta.push(metric.service);
+      meta.push(metric.source === "sidecar" ? "sidecar" : "log extract");
+      meta.push("n=1");
+      card.appendChild(el("div", "app-scalar-meta", meta.join(" · ")));
+      if (jumpable) {
+        card.title = "Recorded at " + relLabel(pt.rel_s) + " · click to jump cursor on timeline";
+        card.addEventListener("click", () => onJump(pt.rel_s));
+      }
+      grid.appendChild(card);
+    });
+    return grid;
+  };
   const tooltip = document.getElementById("hpc-tooltip");
   let cursorIdx = 0;
   if (typeof uPlot !== "undefined" && xs.length >= 2) {
@@ -4754,7 +4978,7 @@ function renderSingleRun(model) {
     const laneValEls = [];
     const width = initialPlotWidth;
     lanes.forEach((lane, laneIdx) => {
-      const isBottom = laneIdx === lanes.length - 1;
+      const isBottom = laneIdx === lanes.length - 1 && timeAlignedApp.length === 0;
       const laneDiv = el("div", "lane");
       const lHead = el("div", "lane-head");
       const lTitle = el("span", "lane-title");
@@ -4881,6 +5105,20 @@ function renderSingleRun(model) {
             };
             drawGaps(lane.gaps.outage, makeHatchPattern(ctx, false), g => ["no telemetry · " + fmtDur(g.end - g.start), "no telemetry"], lane.gaps.tagOutage);
             drawGaps(lane.gaps.partial, makeHatchPattern(ctx, true), g => ["partial telemetry · " + g.nodes + " · " + fmtDur(g.end - g.start), "partial · " + g.nodes, "partial"], lane.gaps.tagPartial);
+            ctx.restore();
+          }],
+          drawAxes: [u => {
+            const ctx = u.ctx;
+            const dpr = dprOf();
+            const y0 = u.valToPos(0, "y", true);
+            if (y0 < u.bbox.top - 1 || y0 > u.bbox.top + u.bbox.height + 1) return;
+            ctx.save();
+            ctx.strokeStyle = css("--border-control") || "#747E8C";
+            ctx.lineWidth = dpr;
+            ctx.beginPath();
+            ctx.moveTo(u.bbox.left, y0);
+            ctx.lineTo(u.bbox.left + u.bbox.width, y0);
+            ctx.stroke();
             ctx.restore();
           }],
           drawSeries: [(u, sidx) => {
@@ -5017,6 +5255,156 @@ function renderSingleRun(model) {
       activeCharts.push({ chart, host: tlCard, syncEl: laneIdx === 0 ? tlInner : null, height: opts.height });
     });
 
+    // Synchronized Application Metrics lanes (time-aligned, AppReported provenance).
+    if (timeAlignedApp.length > 0) {
+      const sep = el("div", "app-lane-sep");
+      sep.appendChild(el("span", null, "Application Metrics"));
+      sep.appendChild(makeProvenancePill("app_reported"));
+      tlInner.appendChild(sep);
+      timeAlignedApp.forEach((metric, mIdx) => {
+        const isBottom = mIdx === timeAlignedApp.length - 1;
+        const colorVar = APP_COLORS[mIdx % APP_COLORS.length];
+        const pts = (metric.points || []).filter(p => p.rel_s != null && p.value != null && isFinite(p.value));
+        const appXs = pts.map(p => p.rel_s);
+        const appYs = pts.map(p => p.value);
+        const appSteps = pts.map(p => p.step);
+        const appAxis = appMetricAxis(appYs);
+        const range = appAxis.range;
+        const splits = appAxis.splits;
+        const laneDiv = el("div", "lane");
+        const lHead = el("div", "lane-head");
+        const lTitle = el("span", "lane-title");
+        const pip = el("span", "lane-pip");
+        pip.style.background = "var(" + colorVar + ")";
+        lTitle.appendChild(pip);
+        lTitle.appendChild(document.createTextNode(metric.name));
+        const metaBits = [];
+        if (metric.unit) metaBits.push(metric.unit);
+        if (metric.service) metaBits.push(metric.service);
+        metaBits.push(metric.source === "sidecar" ? "sidecar" : "log extract");
+        lTitle.appendChild(el("span", "lane-unit", "(" + metaBits.join(" · ") + ")"));
+        const right = el("span", "lane-right");
+        const lVal = el("span", "lane-val");
+        right.appendChild(lVal);
+        const dirArrow = metric.direction === "lower_is_better" ? " ↓" : (metric.direction === "higher_is_better" ? " ↑" : "");
+        right.appendChild(el("span", "lane-stats",
+          "first " + fmtAppVal(metric.first, metric.unit) + " → last " + fmtAppVal(metric.last, metric.unit) + dirArrow
+          + " · min " + fmtAppVal(metric.min, null) + " · max " + fmtAppVal(metric.max, null)
+          + " (n=" + metric.count + ")"));
+        lHead.appendChild(lTitle);
+        lHead.appendChild(right);
+        laneDiv.appendChild(lHead);
+        const box = el("div", "chart-box");
+        laneDiv.appendChild(box);
+        tlInner.appendChild(laneDiv);
+
+        const appPlugin = {
+          hooks: {
+            drawClear: [u => {
+              const ctx = u.ctx;
+              const left = u.bbox.left, top = u.bbox.top, w = u.bbox.width, h = u.bbox.height;
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(left, top, w, h);
+              ctx.clip();
+              const ink = css("--text-primary") || "#111820";
+              mainPhases.forEach((p, idx) => {
+                const x0 = u.valToPos(p.start_rel_s, "x", true);
+                const x1 = u.valToPos(p.end_rel_s, "x", true);
+                if (idx % 2 === 1 && x1 > x0) {
+                  ctx.fillStyle = withAlpha(ink, isDarkActive() ? 0.03 : 0.025);
+                  ctx.fillRect(x0, top, x1 - x0, h);
+                }
+                if (idx > 0) {
+                  ctx.strokeStyle = withAlpha(ink, isDarkActive() ? 0.14 : 0.10);
+                  ctx.lineWidth = 1;
+                  ctx.setLineDash([3, 3]);
+                  ctx.beginPath();
+                  ctx.moveTo(x0, top);
+                  ctx.lineTo(x0, top + h);
+                  ctx.stroke();
+                  ctx.setLineDash([]);
+                }
+              });
+              ctx.restore();
+            }],
+            drawAxes: [u => {
+              if (!(range[0] <= 0 && range[1] >= 0)) return;
+              const ctx = u.ctx;
+              const dpr = dprOf();
+              const y0 = u.valToPos(0, "y", true);
+              if (y0 < u.bbox.top - 1 || y0 > u.bbox.top + u.bbox.height + 1) return;
+              ctx.save();
+              ctx.strokeStyle = css("--border-control") || "#747E8C";
+              ctx.lineWidth = dpr;
+              ctx.beginPath();
+              ctx.moveTo(u.bbox.left, y0);
+              ctx.lineTo(u.bbox.left + u.bbox.width, y0);
+              ctx.stroke();
+              ctx.restore();
+            }]
+          }
+        };
+        const appOpts = {
+          width,
+          height: 92 + (isBottom ? 18 : 0),
+          padding: [8, PLOT_PAD_RIGHT, 0, 0],
+          legend: { show: false },
+          axes: [
+            makeXAxis(isBottom, v => relLabel(v) + "\n" + fmtClock(model.t0_unix + v), 2),
+            {
+              stroke: () => css("--text-muted") || "#5C6773",
+              font: "10px var(--font-mono)",
+              size: 60,
+              splits: () => splits,
+              grid: { stroke: () => css("--border-hairline") || "#D8DFE8", width: 1 },
+              ticks: { show: false },
+              values: (_u, vals) => vals.map(v => fmtAppVal(v, null))
+            }
+          ],
+          cursor: {
+            sync: { key: sync.key },
+            y: false,
+            drag: { x: true, y: false, setScale: false },
+            bind: { dblclick: () => () => { resetZoom(); } },
+            points: { size: 7, width: 2, fill: () => css("--surface-card") || "#FFFFFF" }
+          },
+          scales: { x: { time: false, min: 0, max: spanS }, y: { range } },
+          series: [
+            { label: "t (+s)" },
+            {
+              label: metric.name,
+              stroke: () => css(colorVar) || "#332288",
+              fill: topFade(colorVar, 0.14, 0.12),
+              width: 1.9,
+              spanGaps: true,
+              points: { show: pts.length <= 40, size: 4.5 }
+            }
+          ],
+          plugins: [appPlugin],
+          hooks: {
+            setSelect: [u => {
+              if (u.select.width > 4) {
+                showBrushWindow(u.posToVal(u.select.left, "x"), u.posToVal(u.select.left + u.select.width, "x"), "app:" + metric.name);
+              }
+            }],
+            setCursor: [u => {
+              const idx = u.cursor.idx;
+              if (idx == null || idx < 0 || idx >= appXs.length) {
+                lVal.textContent = "";
+                return;
+              }
+              const st = appSteps[idx];
+              lVal.textContent = relLabel(appXs[idx]) + " · " + fmtAppVal(appYs[idx], metric.unit) + (st != null ? (" (step " + st + ")") : "");
+            }]
+          }
+        };
+        const chart = new uPlot(appOpts, [appXs, appYs], box);
+        charts.push(chart);
+        activeCharts.push({ chart, host: tlCard, syncEl: null, height: appOpts.height });
+      });
+    }
+
     // 10px State Track aligned directly beneath the charts.
     const cpuOnly = !ticks.some(t => t.gpu_util_mean_pct != null || t.gpu_power_total_w != null || t.vram_used_mib != null)
       && !(model.coverage_windows || []).some(cw => cw.collector === "gpu" && cw.observed_fraction > 0);
@@ -5075,6 +5463,27 @@ function renderSingleRun(model) {
     stFoot.appendChild(samplingNote);
     stWrap.appendChild(stFoot);
     tlInner.appendChild(stWrap);
+    if (scalarApp.length > 0 && stepIndexedApp.length === 0) {
+      const sw = el("div", "app-scalar-wrap");
+      const sh = el("div", "app-scalar-head");
+      sh.appendChild(el("span", null, timeAlignedApp.length > 0 ? "Single-sample readouts" : "Application Metrics"));
+      if (timeAlignedApp.length === 0) sh.appendChild(makeProvenancePill("app_reported"));
+      sw.appendChild(sh);
+      sw.appendChild(buildScalarAppGrid(scalarApp, timeAlignedApp.length, rel => {
+        if (!charts.length || xs.length < 2 || rel < 0 || rel > spanS) return;
+        const needsReset = isZoomed() && (rel < view.lo || rel > view.hi);
+        if (needsReset) applyTimeWindow(0, spanS);
+        const placeCursor = () => {
+          charts.forEach(c => {
+            const left = c.valToPos(rel, "x");
+            if (isFinite(left) && left >= 0) c.setCursor({ left, top: 10 });
+          });
+        };
+        if (needsReset && typeof requestAnimationFrame === "function") requestAnimationFrame(placeCursor);
+        else placeCursor();
+      }));
+      tlInner.appendChild(sw);
+    }
     tlCard.addEventListener("mouseleave", () => { if (tooltip) tooltip.classList.add("hidden"); });
   } else {
     tlCard.appendChild(el("p", "empty-note", "No multi-sample time series recorded for this job; see Table View or Print Preview."));
@@ -5083,12 +5492,22 @@ function renderSingleRun(model) {
   }
   if ((model.device_heatmap || []).length) {
     tlCard.appendChild(el("hr", "track-divider"));
-    tlCard.appendChild(renderHeatmap(model.device_heatmap, spanS, time, relLabel));
+    const heatEl = renderHeatmap(model.device_heatmap, spanS, time, relLabel);
+    if (model.device_heatmap.length > 1) {
+      tlCard.appendChild(heatEl);
+    } else {
+      // A single-GPU run already plots that GPU in the main timeline; keep
+      // the per-device strip one click away without duplicating the chart.
+      const hmDet = el("details", "sub-fold");
+      hmDet.appendChild(el("summary", null, "Per-device GPU breakdown (1 GPU)"));
+      hmDet.appendChild(heatEl);
+      tlCard.appendChild(hmDet);
+    }
   }
   // Charts and tracks start on the same window: the whole run.
   applyTimeWindow(0, spanS);
 
-  const filesCard = renderFiles(model);
+  const filesCard = renderFiles(model, failed && (model.log_findings || []).length > 0);
   openLog = (label, e) => filesCard.openFindings(label, e);
 
   // Lifecycle & phase events, collapsed by default (hover syncs the chart
@@ -5194,6 +5613,107 @@ function renderSingleRun(model) {
     tlCard.appendChild(det);
   }
 
+  // Step-indexed application metrics (or all app metrics when no HW timeline exists).
+  const hasTimeline = typeof uPlot !== "undefined" && xs.length >= 2;
+  const standaloneCharts = hasTimeline ? stepIndexedApp : timeAlignedApp.concat(stepIndexedApp);
+  const standaloneScalars = (hasTimeline && stepIndexedApp.length === 0) ? [] : scalarApp;
+  let appCard = null;
+  if (standaloneCharts.length > 0 || standaloneScalars.length > 0) {
+    appCard = el("section", "card");
+    appCard.setAttribute("aria-label", "Application metrics");
+    const appHead = el("div", "card-head");
+    const appTitle = el("div", "card-title");
+    appTitle.appendChild(el("h2", null, "Application Metrics"));
+    appTitle.appendChild(makeProvenancePill("app_reported"));
+    appHead.appendChild(appTitle);
+    appCard.appendChild(appHead);
+    if (standaloneCharts.some(m => m.time_basis === "step_indexed")) {
+      appCard.appendChild(el("p", "app-step-note",
+        "Extracted from service logs without per-line timestamps; plotted against step/match index rather than wall-clock time. Emit ISO-8601 timestamps or write $HPC_COMPOSE_APP_METRICS_FILE to align directly on the hardware timeline."));
+    }
+    if (standaloneCharts.length > 0) {
+      const grid = el("div", "app-step-grid");
+      standaloneCharts.forEach((metric, mIdx) => {
+        const colorVar = APP_COLORS[mIdx % APP_COLORS.length];
+        const panel = el("div", "app-step-panel");
+        const head = el("div", "app-step-head");
+        const title = el("span", "lane-title");
+        const pip = el("span", "lane-pip");
+        pip.style.background = "var(" + colorVar + ")";
+        title.appendChild(pip);
+        title.appendChild(document.createTextNode(metric.name));
+        if (metric.service) title.appendChild(el("span", "lane-unit", "(" + metric.service + ")"));
+        head.appendChild(title);
+        const valEl = el("span", "lane-val");
+        const right = el("span", "lane-right");
+        right.appendChild(valEl);
+        right.appendChild(el("span", "lane-stats",
+          "first " + fmtAppVal(metric.first, metric.unit) + " → last " + fmtAppVal(metric.last, metric.unit) + " (n=" + metric.count + ")"));
+        head.appendChild(right);
+        panel.appendChild(head);
+        const box = el("div", "chart-box");
+        panel.appendChild(box);
+        grid.appendChild(panel);
+        if (typeof uPlot !== "undefined" && (metric.points || []).length >= 2) {
+          const sXs = metric.points.map((p, i) => p.step != null ? p.step : (i + 1));
+          const sYs = metric.points.map(p => p.value);
+          const appAxis = appMetricAxis(sYs);
+          const range = appAxis.range;
+          const splits = appAxis.splits;
+          const pw = standaloneCharts.length === 1
+            ? cardPlotWidth(tlCard)
+            : Math.max(260, Math.floor((cardPlotWidth(tlCard) - 16) / 2));
+          const chart = new uPlot({
+            width: pw,
+            height: 140,
+            padding: [8, PLOT_PAD_RIGHT, 0, 0],
+            legend: { show: false },
+            cursor: { y: false },
+            axes: [
+              makeXAxis(true, v => Math.abs(v - Math.round(v)) < 1e-6 ? ("step " + Math.round(v)) : "", 1),
+              {
+                stroke: () => css("--text-muted") || "#5C6773",
+                font: "10px var(--font-mono)",
+                size: 56,
+                splits: () => splits,
+                grid: { stroke: () => css("--border-hairline") || "#D8DFE8", width: 1 },
+                ticks: { show: false },
+                values: (_u, vals) => vals.map(v => fmtAppVal(v, null))
+              }
+            ],
+            scales: { x: { time: false }, y: { range } },
+            series: [
+              { label: "step" },
+              {
+                label: metric.name,
+                stroke: () => css(colorVar) || "#332288",
+                fill: topFade(colorVar, 0.14, 0.12),
+                width: 1.9,
+                points: { show: sXs.length <= 40, size: 4.5 }
+              }
+            ],
+            hooks: {
+              setCursor: [u => {
+                const idx = u.cursor.idx;
+                valEl.textContent = (idx != null && idx >= 0 && idx < sXs.length)
+                  ? ("step " + sXs[idx] + " · " + fmtAppVal(sYs[idx], metric.unit))
+                  : "";
+              }]
+            }
+          }, [sXs, sYs], box);
+          activeCharts.push({ chart, host: panel, syncEl: null, height: 140 });
+        }
+      });
+      appCard.appendChild(grid);
+    }
+    if (standaloneScalars.length > 0) {
+      if (standaloneCharts.length > 0) appCard.appendChild(el("hr", "track-divider"));
+      appCard.appendChild(buildScalarAppGrid(standaloneScalars, standaloneCharts.length, null));
+    }
+  }
+
+  if (appCard) main.appendChild(appCard);
+  main.appendChild(topo);
   main.appendChild(filesCard);
 
   // Accessible Table View for phases and telemetry uptime.
@@ -5240,6 +5760,33 @@ function renderSingleRun(model) {
   }
   pTbl.appendChild(pTbody);
   tHost.appendChild(pTbl);
+
+  if (appMetrics.length > 0) {
+    tHost.appendChild(el("h3", "section-title", "Application-Reported Metrics"));
+    const aTbl = el("table");
+    const aHead = el("thead");
+    const ahr = el("tr");
+    for (const h of ["Metric", "Service", "Source", "Axis", "Samples", "First", "Last", "Min", "Max", "Mean"]) ahr.appendChild(el("th", null, h));
+    aHead.appendChild(ahr);
+    aTbl.appendChild(aHead);
+    const aBody = el("tbody");
+    for (const m of appMetrics) {
+      const tr = el("tr");
+      tr.appendChild(el("td", "mono", m.name + (m.unit ? " (" + m.unit + ")" : "")));
+      tr.appendChild(el("td", "mono", m.service || ND));
+      tr.appendChild(el("td", "mono", m.source || ND));
+      tr.appendChild(el("td", "mono", m.time_basis || ND));
+      tr.appendChild(el("td", "num", String(m.count)));
+      tr.appendChild(el("td", "num", fmtAppVal(m.first, null)));
+      tr.appendChild(el("td", "num", fmtAppVal(m.last, null)));
+      tr.appendChild(el("td", "num", fmtAppVal(m.min, null)));
+      tr.appendChild(el("td", "num", fmtAppVal(m.max, null)));
+      tr.appendChild(el("td", "num", fmtAppVal(m.mean, null)));
+      aBody.appendChild(tr);
+    }
+    aTbl.appendChild(aBody);
+    tHost.appendChild(aTbl);
+  }
 
   // Scoped keyboard shortcuts on tlCard (WCAG 2.1.4); Escape stays global.
   let navGapIdx = 0, navPhaseIdx = -1;
@@ -5415,7 +5962,14 @@ function renderAdaptivePanel(entries) {
                 toggleBtn.textContent = "Hide table view";
               }
             }
-            targets.forEach(t => t.classList.add("fact-hit"));
+            targets.forEach(t => {
+              let p = t.parentNode;
+              while (p) {
+                if (p.tagName === "DETAILS") p.open = true;
+                p = p.parentNode;
+              }
+              t.classList.add("fact-hit");
+            });
             targets[0].scrollIntoView({ behavior: "auto", block: "center" });
             if (live) live.textContent = "Highlighted fact " + c.json_pointer + " (" + c.formatted + ")";
           } else if (live) {
@@ -5702,11 +6256,6 @@ function renderComparison(model) {
     jobs.appendChild(el("span", null, total === 1 ? "Job" : "Jobs"));
     for (const id of (model.job_ids || [])) jobs.appendChild(el("span", "mono", id));
     items.push(jobs);
-    const sha = el("span", "mono", "archive sha256 " + String(model.dataset_sha256 || "").slice(0, 12));
-    sha.title = "SHA-256 over every file of the source archive, runs outside this comparison included: "
-      + (model.dataset_sha256 || ND) + ". It names the data read, not the runs counted, which the bar below lists. Rendered by hpc-compose "
-      + (model.tool_version || ND) + (model.selected_factor ? ", factor " + model.selected_factor : "") + ".";
-    items.push(sha);
     appendSeparated(sub, items);
   }
 
@@ -5817,6 +6366,8 @@ function renderComparison(model) {
   const pairBar = el("div", "pair-bar no-print");
   pairBar.setAttribute("aria-label", "Levels compared");
   kpiHost.parentNode.insertBefore(pairBar, kpiHost);
+  const tileNote = el("p", "strip-note no-print");
+  kpiHost.parentNode.insertBefore(tileNote, kpiHost.nextSibling);
   function renderPairBar() {
     pairBar.textContent = "";
     const pair = shownPair();
@@ -5867,10 +6418,14 @@ function renderComparison(model) {
   }
   function renderTiles() {
     kpiHost.textContent = "";
+    tileNote.textContent = "";
     const contrasts = analysis.contrasts || [];
     const pair = shownPair();
     const lead = contrasts.find(c => verdictMetrics.indexOf(c.metric) >= 0 && c.treatment_level === pair.treatment)
       || contrasts.find(c => verdictMetrics.indexOf(c.metric) >= 0) || contrasts[0] || null;
+    if (!lead) return;
+    const observedNotes = [];
+    const observedLabels = [];
     for (const id of TILE_METRICS) {
       const spec = specs.find(s => s.metric === id);
       if (!spec) continue;
@@ -5878,19 +6433,18 @@ function renderComparison(model) {
       const observed = c != null && c.lower_bound === true;
       const card = el("div", "kpi");
       card.setAttribute("data-metric", id);
-      card.appendChild(el("div", "kpi-label", observed ? spec.label + " · observed only" : spec.label));
+      card.appendChild(el("div", "kpi-label", observed ? spec.label + " · observed" : spec.label));
       const big = el("div", "kpi-val");
       const means = el("div", "delta-means");
-      const interval = el("div", "kpi-sub");
-      const effect = el("div", "kpi-sub");
+      const statLine = el("div", "kpi-sub");
       if (!c) {
         big.textContent = ND;
-        interval.textContent = factor ? ("no values for two " + factor + " levels") : "no primary factor to compare";
+        statLine.textContent = factor ? ("no values for two " + factor + " levels") : "no primary factor to compare";
       } else {
         const diff = c.mean_treat - c.mean_base;
         const change = c.unit === "%" ? [signedText(diff, 1), "pp"] : (c.delta_pct != null ? [signedText(c.delta_pct, 1), "%"] : [signedText(diff, 2), c.unit]);
         const num = el("span", null, change[0]);
-        num.appendChild(el("span", "unit", change[1]));
+        num.appendChild(el("span", change[1] === "%" ? "unit unit-tight" : "unit", change[1]));
         big.appendChild(num);
         big.title = (observed ? "Observed totals: " : "") + levelLabel(c.treatment_level) + " compared with " + levelLabel(c.baseline_level) + " (reference)";
         if (spec.duration && c.speedup_x != null && c.speedup_x > 0) {
@@ -5910,17 +6464,29 @@ function renderComparison(model) {
           means.appendChild(el("span", "n", "n = " + row[2]));
         }
         const needed = runsToAdd(c, factorName);
-        interval.textContent = (observed ? "of the observed totals: " : "") + (intervalPhrase(c) || "one pair of runs, no interval") + (needed ? " · add " + needed + " for a 95 % CI" : "");
-        effect.textContent = (c.n_base >= 2 && c.n_treat >= 2)
-          ? (c.hedges_g != null ? "Hedges' g " + signedText(c.hedges_g, 2) : "Hedges' g undefined: the runs within each level do not vary")
+        const ivText = intervalPhrase(c);
+        const effectFull = (c.n_base >= 2 && c.n_treat >= 2)
+          ? (c.hedges_g != null ? "Hedges' g " + signedText(c.hedges_g, 2) : "Hedges' g undefined: no within-level variance")
           : "Hedges' g needs 2 runs per level";
+        if (c.n_base >= 2 && c.n_treat >= 2) {
+          statLine.textContent = [ivText, c.hedges_g != null ? ("g = " + signedText(c.hedges_g, 2)) : null].filter(Boolean).join(" · ") || effectFull;
+        } else {
+          statLine.textContent = (ivText || "1 pair · no CI") + (needed ? " · add " + needed + " for 95% CI" : "");
+        }
+        statLine.title = [observed ? "Applies to observed totals only." : null, ivText || "One pair of runs, no interval.", effectFull].filter(Boolean).join(" ");
+        if (observed) {
+          observedLabels.push(spec.label);
+          const note = lowerBoundNote(c, id);
+          if (observedNotes.indexOf(note) < 0) observedNotes.push(note);
+        }
       }
       card.appendChild(big);
       card.appendChild(means);
-      card.appendChild(interval);
-      card.appendChild(effect);
-      if (observed) card.appendChild(el("div", "kpi-sub kpi-bound", lowerBoundNote(c, id)));
+      card.appendChild(statLine);
       kpiHost.appendChild(card);
+    }
+    if (observedNotes.length) {
+      tileNote.textContent = "▲ " + joinAnd(observedLabels) + " (observed only): " + observedNotes.join(" ");
     }
   }
 
@@ -5961,8 +6527,8 @@ function renderComparison(model) {
     levelsCard.appendChild(scroller);
   }
 
-  // Per-run results by factor level: every run as a dot, the level mean with
-  // its interval.
+  // Per-run results by factor level: primary metrics immediately visible,
+  // secondary metrics one click away. Positioned after Runs and Telemetry overlay.
   const dotCard = el("section", "card");
   dotCard.setAttribute("aria-label", "Per-run results by " + (factor || "run"));
   const dotHead = el("div", "card-head");
@@ -5973,7 +6539,12 @@ function renderComparison(model) {
   dotCard.appendChild(dotHead);
   const dotGrid = el("div", "cdp-grid");
   dotCard.appendChild(dotGrid);
-  main.appendChild(dotCard);
+  const dotMore = el("details", "sub-fold hidden");
+  const dotMoreSum = el("summary", null, "More metrics");
+  dotMore.appendChild(dotMoreSum);
+  const dotMoreGrid = el("div", "cdp-grid");
+  dotMore.appendChild(dotMoreGrid);
+  dotCard.appendChild(dotMore);
 
   function dotRows(spec) {
     const summaryOf = label => aggregateSummary((analysis.aggregates || []).find(a => a.metric === spec.metric && a.group_label === label));
@@ -6124,7 +6695,18 @@ function renderComparison(model) {
   function rebuildDots() {
     dotWidth = dotPanelWidth();
     dotGrid.textContent = "";
-    for (const spec of specs) dotGrid.appendChild(renderDotPanel(spec, dotWidth));
+    dotMoreGrid.textContent = "";
+    const primarySpecs = specs.filter(s => TILE_METRICS.indexOf(s.metric) >= 0);
+    const shownSpecs = primarySpecs.length ? primarySpecs : specs;
+    const secondarySpecs = primarySpecs.length ? specs.filter(s => TILE_METRICS.indexOf(s.metric) < 0) : [];
+    for (const spec of shownSpecs) dotGrid.appendChild(renderDotPanel(spec, dotWidth));
+    if (secondarySpecs.length) {
+      dotMore.classList.remove("hidden");
+      dotMoreSum.textContent = "More metrics (" + secondarySpecs.length + "): " + secondarySpecs.map(s => s.label).join(", ");
+      for (const spec of secondarySpecs) dotMoreGrid.appendChild(renderDotPanel(spec, dotWidth));
+    } else {
+      dotMore.classList.add("hidden");
+    }
   }
   window.addEventListener("resize", () => {
     if (dotPanelWidth() !== dotWidth) rebuildDots();
@@ -6139,10 +6721,34 @@ function renderComparison(model) {
   runHead.appendChild(el("h2", null, "Runs"));
   runHead.appendChild(el("span", "card-hint", "Untick a run to see every result without it."));
   runCard.appendChild(runHead);
-  const runTbl = el("table", "runs-table");
+  const appMetricsByJobId = new Map();
+  for (const run of (model.runs || [])) {
+    const map = new Map();
+    for (const m of (run.app_metrics || [])) map.set(m.name, m);
+    appMetricsByJobId.set(String(run.job_id), map);
+  }
+  const appMetricCols = Array.from(new Set((model.runs || []).flatMap(run => (run.app_metrics || []).map(m => m.name)))).sort().slice(0, 4);
+  const runTbl = el("table", "runs-table" + (appMetricCols.length > 0 ? " runs-wide" : ""));
   const runThead = el("thead");
   const runHr = el("tr");
-  for (const h of ["Counted", "Job", factorName, "State", "Telemetry uptime", "Wall time", "GPU energy", "GPU utilization", "Note"]) runHr.appendChild(el("th", null, h));
+  const runCols = ["Counted", "Job", factorName, "State", "Telemetry uptime", "Wall time", "GPU energy", "GPU utilization"]
+    .map(label => ({ label, isApp: false }))
+    .concat(appMetricCols.map(label => ({ label, isApp: true })))
+    .concat([{ label: "Note", isApp: false }]);
+  for (const col of runCols) {
+    const th = el("th", col.isApp ? "app-col" : null);
+    if (col.isApp) {
+      th.title = "Application-reported final value (" + col.label + ")";
+      String(col.label).split("_").forEach((part, i, parts) => {
+        const last = i === parts.length - 1;
+        th.appendChild(document.createTextNode(last ? part : part + "_"));
+        if (!last) th.appendChild(document.createElement("wbr"));
+      });
+    } else {
+      th.textContent = col.label;
+    }
+    runHr.appendChild(th);
+  }
   runThead.appendChild(runHr);
   runTbl.appendChild(runThead);
   const runTbody = el("tbody");
@@ -6208,13 +6814,24 @@ function renderComparison(model) {
     if (energy.title) tdEnergy.title = energy.title;
     tr.appendChild(tdEnergy);
     tr.appendChild(el("td", "num", metricText("gpu_util_mean_pct", r.gpu_util_mean_pct, false)));
+    const runAppMap = appMetricsByJobId.get(String(r.job_id)) || new Map();
+    for (const name of appMetricCols) {
+      const m = runAppMap.get(name);
+      const tdApp = el("td", "num", m ? fmtAppVal(m.last, m.unit) : ND);
+      if (m) {
+        tdApp.title = "App-reported (" + m.source + "): first " + fmtAppVal(m.first, m.unit) + " → last " + fmtAppVal(m.last, m.unit) + " · min " + fmtAppVal(m.min, null) + " · max " + fmtAppVal(m.max, null) + " (n=" + m.count + ")";
+      }
+      tr.appendChild(tdApp);
+    }
     const tdNote = el("td", "note-cell");
     noteCells.push(tdNote);
     tr.appendChild(tdNote);
     runTbody.appendChild(tr);
   });
   runTbl.appendChild(runTbody);
-  runCard.appendChild(runTbl);
+  const runScroll = el("div", "table-scroll");
+  runScroll.appendChild(runTbl);
+  runCard.appendChild(runScroll);
   main.appendChild(runCard);
   function renderRunNotes() {
     runs.forEach((r, idx) => { noteCells[idx].textContent = runNote(r, idx); });
@@ -6399,6 +7016,24 @@ function renderComparison(model) {
       cursor: { y: false },
       axes: [makeXAxis(true, v => fmtRel(v, gridSpan), 1), makeYAxis(overlayMetric.unit === "GiB" ? "G" : overlayMetric.unit, splits)],
       scales: { x: { time: false }, y: { range: [0, top] } },
+      plugins: [{
+        hooks: {
+          drawAxes: [u => {
+            const ctx = u.ctx;
+            const dpr = dprOf();
+            const y0 = u.valToPos(0, "y", true);
+            if (y0 < u.bbox.top - 1 || y0 > u.bbox.top + u.bbox.height + 1) return;
+            ctx.save();
+            ctx.strokeStyle = css("--border-control") || "#747E8C";
+            ctx.lineWidth = dpr;
+            ctx.beginPath();
+            ctx.moveTo(u.bbox.left, y0);
+            ctx.lineTo(u.bbox.left + u.bbox.width, y0);
+            ctx.stroke();
+            ctx.restore();
+          }]
+        }
+      }],
       series
     }, data, ovBox);
     ovChartEntry = { chart, host: ovCard, height: 240 };
@@ -6412,18 +7047,19 @@ function renderComparison(model) {
     updateFigureScope();
   }
 
-  // What differs between the runs: settings first; outcomes, and what is
-  // identical or within measurement tolerance, one step away.
-  const mxCard = el("section", "card");
-  mxCard.setAttribute("aria-label", "What differs between the runs");
-  const mxHead = el("div", "card-head");
-  mxHead.appendChild(el("h2", null, "What differs between the runs"));
+  // Place per-run dot plots after the Runs table and Telemetry overlay.
+  main.appendChild(dotCard);
+
+  // What differs between the runs: open by default when confounders or other
+  // differing settings exist; folded cleanly when runs agree on all other settings.
+  const mxFold = makeFoldCard("What differs between the runs", "What differs between the runs", false);
+  const mxCard = mxFold.card;
   const mxCount = el("span", "pill pill-neutral");
-  mxHead.appendChild(mxCount);
-  mxCard.appendChild(mxHead);
+  mxFold.tools.appendChild(mxCount);
   const mxBody = el("div");
-  mxCard.appendChild(mxBody);
+  mxFold.body.appendChild(mxBody);
   main.appendChild(mxCard);
+  let mxInitialized = false;
   const mxOpen = { outcome: false, rest: false };
   // Columns: the runs of each factor level side by side, levels in order.
   const columns = [];
@@ -6506,8 +7142,12 @@ function renderComparison(model) {
     shown.forEach((idx, at) => {
       const v = row.values[idx];
       const cls = "mono" + (!flat && columnGroups.length && groupStarts.has(at) ? " lvl-start" : "");
-      const td = (v != null && String(v).indexOf("/") >= 0) ? el("td", cls) : el("td", cls, v == null ? ND : v);
+      const isHexDigest = !flat && v != null && /^[0-9a-f]{64}$/i.test(String(v));
+      const td = (v != null && String(v).indexOf("/") >= 0)
+        ? el("td", cls)
+        : el("td", cls, v == null ? ND : (isHexDigest ? (String(v).slice(0, 16) + "…") : v));
       if (v != null && String(v).indexOf("/") >= 0) td.appendChild(pathEl(null, v));
+      if (isHexDigest) td.title = String(v);
       tr.appendChild(td);
     });
     return tr;
@@ -6519,11 +7159,27 @@ function renderComparison(model) {
     const outcomes = rows.filter(r => r.differs_among_included && r.role === "metric_outcome");
     const tolerated = rows.filter(r => r.differs_among_included && r.role === "measurement_quality");
     const leftOutOnly = rows.filter(r => r.differs_only_via_excluded);
+    const leftOutSettings = leftOutOnly
+      .filter(r => order[r.role] != null)
+      .sort((a, b) => (confounderRank(a.section) - confounderRank(b.section)) || (order[a.role] - order[b.role]));
+    const leftOutOther = leftOutOnly.filter(r => order[r.role] == null);
     const identical = rows.filter(r => !r.differs_among_included && !r.differs_only_via_excluded);
     const others = settings.filter(r => r.role !== "primary_factor").length;
-    mxCount.textContent = factor
-      ? (others === 0 ? "no other setting differs" : plural(others, "other setting differs", "other settings differ"))
-      : plural(settings.length, "setting differs", "settings differ");
+    const showAllRunDiffs = countedNow() < 2 && settings.length === 0 && leftOutSettings.length > 0;
+    mxCount.textContent = showAllRunDiffs
+      ? plural(leftOutSettings.length, "difference across all runs", "differences across all runs")
+      : (factor
+        ? (others === 0 ? "no other setting differs" : plural(others, "other setting differs", "other settings differ"))
+        : (settings.length === 0 && leftOutSettings.length > 0
+          ? ("0 among counted · " + leftOutSettings.length + " in uncounted")
+          : plural(settings.length, "setting differs", "settings differ")));
+    mxCount.className = "pill " + (analysis.confounder_count > 0 ? "pill-warn" : (factor && others === 0 ? "pill-ok" : "pill-neutral"));
+    if (!mxInitialized) {
+      mxInitialized = true;
+      mxFold.details.open = analysis.confounder_count > 0 || (factor ? others > 0 : settings.length > 0) || showAllRunDiffs;
+    } else if (analysis.confounder_count > 0) {
+      mxFold.details.open = true;
+    }
     mxBody.textContent = "";
     const tbl = el("table", "matrix");
     matrixHead(tbl, false);
@@ -6531,6 +7187,14 @@ function renderComparison(model) {
     const span = columns.length + 2;
     if (settings.length) {
       for (const row of settings) tbody.appendChild(matrixRow(row, false));
+    } else if (showAllRunDiffs) {
+      const noteTr = el("tr", "group-row");
+      const noteTd = el("td", "empty-note",
+        "Only " + countedNow() + " of " + total + " runs counted; showing setting, provenance, and outcome differences across all runs (including runs not counted).");
+      noteTd.colSpan = span;
+      noteTr.appendChild(noteTd);
+      tbody.appendChild(noteTr);
+      for (const row of leftOutSettings) tbody.appendChild(matrixRow(row, false));
     } else {
       const tr = el("tr");
       const td = el("td", "empty-note", "The counted runs agree on every recorded setting.");
@@ -6570,11 +7234,12 @@ function renderComparison(model) {
       apply();
     };
     group("outcome", "Outcome metrics per run · " + plural(outcomes.length, "row", "rows"), outcomes);
+    const restLeftOut = showAllRunDiffs ? leftOutOther : leftOutOnly;
     const restParts = [];
     if (identical.length) restParts.push(identical.length + " identical");
     if (tolerated.length) restParts.push(tolerated.length + " within measurement tolerance");
-    if (leftOutOnly.length) restParts.push(leftOutOnly.length + (leftOutOnly.length === 1 ? " differs" : " differ") + " only in runs not counted");
-    group("rest", restParts.join(" · "), tolerated.concat(leftOutOnly, identical));
+    if (restLeftOut.length) restParts.push(restLeftOut.length + (restLeftOut.length === 1 ? " differs" : " differ") + " only in runs not counted");
+    group("rest", restParts.join(" · "), tolerated.concat(restLeftOut, identical));
     tbl.appendChild(tbody);
     // The setting names and the job header stay in view while the matrix
     // scrolls.
@@ -6677,34 +7342,36 @@ function renderComparison(model) {
     for (const n of notes) recreateHost.appendChild(el("p", "quick-note", n));
   }
   if (command) {
-    const cmdCard = el("section", "card");
-    cmdCard.setAttribute("aria-label", "Reproduce");
-    const cmdHead = el("div", "card-head");
-    cmdHead.appendChild(el("h2", null, "Reproduce"));
-    cmdCard.appendChild(cmdHead);
+    const cmdFold = makeFoldCard("Reproduce & export", "Reproduce", false);
+    const cmdCard = cmdFold.card;
+    const shaPill = el("span", "pill pill-neutral mono", "archive sha256 " + String(model.dataset_sha256 || "").slice(0, 12));
+    shaPill.title = "SHA-256 over every file of the source archive, runs outside this comparison included: "
+      + (model.dataset_sha256 || ND) + ". It names the data read, not the runs counted, which the bar above lists. Rendered by hpc-compose "
+      + (model.tool_version || ND) + (model.selected_factor ? ", factor " + model.selected_factor : "") + ".";
+    cmdFold.tools.appendChild(shaPill);
     const quick = cuts.length
       ? [["This report (default set)", commandBase + " --html comparison.html"], ["Paper figure (default set, two columns)", commandBase + " --svg comparison.svg"],
         ["Run matrix as JSON: runs, differing fields and phases, without the analysis", commandBase + " --format json"]]
       : [["This report", command]];
     const quickBar = el("div", "cmd-list");
     for (const pair of quick) quickBar.appendChild(commandButton(pair[0], pair[1]));
-    cmdCard.appendChild(quickBar);
+    cmdFold.body.appendChild(quickBar);
     recreateHost = el("div", "recreate");
-    cmdCard.appendChild(recreateHost);
+    cmdFold.body.appendChild(recreateHost);
     const download = el("button", "btn btn-sm", "Download the analysis shown (JSON)");
     download.type = "button";
     download.title = "The runs counted, the reference, every contrast, summary and the verdict as this page shows them, with the per-run values they come from.";
     download.addEventListener("click", () => saveFile(JSON.stringify(analysisDocument(), null, 2) + "\n", "application/json;charset=utf-8", "hpc-compose-comparison-analysis.json"));
     const downloadRow = el("div", "cmd-actions");
     downloadRow.appendChild(download);
-    cmdCard.appendChild(downloadRow);
+    cmdFold.body.appendChild(downloadRow);
     // An archive reached by an absolute directory is named by a placeholder
     // in every command of the report; say so where the commands are copied.
     if (model.live !== true && model.archive_label === ARCHIVE_ROOT_PLACEHOLDER) {
       const note = el("p", "quick-note");
       note.appendChild(el("code", null, ARCHIVE_ROOT_PLACEHOLDER));
       note.appendChild(document.createTextNode(" in these commands stands for the directory of this archive."));
-      cmdCard.appendChild(note);
+      cmdFold.body.appendChild(note);
     }
     main.appendChild(cmdCard);
   }
@@ -7328,5 +7995,51 @@ mod tests {
         assert!(APP_JS.contains("rec.kind === \"draft_spec\""));
         // REPORT-11: withJobs scans past POSIX single-quote escapes.
         assert!(APP_JS.contains("cmd.startsWith(\"'\\\\''\", i)"));
+    }
+
+    #[test]
+    fn progressive_disclosure_layout_preserves_order_and_fold_controls() {
+        // Single-run: 4-tile desktop grid, conditional diagnostics, timeline hero
+        // before topology/files, single-GPU heatmap and files folded by default.
+        assert!(REPORT_CSS.contains(".kpi-run{grid-template-columns:repeat(4,minmax(0,1fr))}"));
+        assert!(REPORT_CSS.contains(".card-details>summary"));
+        assert!(APP_JS.contains("if (hasIssues) {"));
+        assert!(APP_JS.contains("Per-device GPU breakdown (1 GPU)"));
+        assert!(APP_JS.contains("Service dependency diagram ("));
+        assert!(APP_JS.contains("makeFoldCard(\"Files, Logs & Commands\""));
+        // Comparison: Runs table before dot plots, secondary metrics folded,
+        // matrix & reproduce folded cleanly.
+        assert!(APP_JS.contains("makeFoldCard(\"What differs between the runs\""));
+        assert!(APP_JS.contains("makeFoldCard(\"Reproduce & export\""));
+        assert!(APP_JS.contains("More metrics ("));
+        let runs_append = APP_JS
+            .find("main.appendChild(runCard);")
+            .expect("runs card appended");
+        let ov_append = APP_JS
+            .find("main.appendChild(ovCard);")
+            .expect("overlay card appended");
+        let dot_append = APP_JS
+            .find("main.appendChild(dotCard);")
+            .expect("dot card appended");
+        assert!(
+            runs_append < ov_append && ov_append < dot_append,
+            "comparison must order Runs -> Telemetry overlay -> Per-run dot plots"
+        );
+    }
+
+    #[test]
+    fn scalar_app_metrics_and_comparison_all_run_diffs_contracts() {
+        assert!(REPORT_CSS.contains(".app-scalar-grid{"));
+        assert!(REPORT_CSS.contains(".runs-table th.app-col{"));
+        assert!(APP_JS.contains("const buildScalarAppGrid ="));
+        assert!(
+            APP_JS.contains(
+                "const scalarApp = appMetrics.filter(m => (m.points || []).length === 1);"
+            )
+        );
+        assert!(APP_JS.contains("const showAllRunDiffs = countedNow() < 2 && settings.length === 0 && leftOutSettings.length > 0;"));
+        assert!(APP_JS.contains(
+            "const isHexDigest = !flat && v != null && /^[0-9a-f]{64}$/i.test(String(v));"
+        ));
     }
 }

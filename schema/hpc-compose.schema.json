@@ -372,6 +372,12 @@
           "type": "array",
           "items": { "$ref": "#/definitions/phase" },
           "description": "Optional declared semantic lifecycle phases for read-side telemetry attribution, watch progress, and watchdog gating."
+        },
+        "extract": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "#/definitions/extractRule" },
+          "description": "Optional declarative read-side regex rules extracting numeric application metrics (e.g., train_loss, tokens/s) from service logs for synchronized report plots."
         }
       }
     },
@@ -1098,6 +1104,39 @@
         "mounts": { "$ref": "#/definitions/stringList" },
         "env": { "$ref": "#/definitions/environment" },
         "root": { "type": "boolean" }
+      }
+    },
+    "extractRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "service", "pattern"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+          "description": "Metric identifier (e.g., train_loss, eval_acc, tokens_per_sec)."
+        },
+        "service": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Service name in services: whose log file is scanned."
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Rust regex capturing the numeric value with (?P<value>...) or the first capture group, plus optional (?P<step>...) and (?P<ts>...)."
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional display unit (e.g., tok/s, ms, %)."
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["lower_is_better", "higher_is_better"],
+          "description": "Optional optimization polarity for report summaries."
+        }
       }
     }
   }

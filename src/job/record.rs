@@ -1838,6 +1838,19 @@ pub(crate) fn events_path_for_record_bounded(
     )
 }
 
+/// Returns the tracked application-metrics file (`app_metrics.jsonl`) path
+/// bounded by an optional archive root.
+pub(crate) fn app_metrics_path_for_record_bounded(
+    record: &SubmissionRecord,
+    archive_boundary: Option<&Path>,
+) -> PathBuf {
+    latest_or_attempt_child_bounded(
+        &runtime_job_root_for_record(record),
+        archive_boundary,
+        tracked_paths::APP_METRICS_FILE_NAME,
+    )
+}
+
 /// Returns `<job_root>/attempts/<attempt>/events.jsonl` bounded by an optional
 /// archive root when that attempt directory exists within the boundary.
 pub(crate) fn attempt_events_path_for_record_bounded(
