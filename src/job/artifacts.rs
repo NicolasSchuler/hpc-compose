@@ -162,6 +162,18 @@ struct ArtifactBundleProvenance {
     copied_relative_paths: Vec<String>,
     /// Non-fatal warnings recorded during collection or export.
     warnings: Vec<String>,
+    /// Lowercase hex SHA-256 of the submitted script, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    script_sha256: Option<String>,
+    /// Git state captured at submit time, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    git: Option<super::provenance::GitProvenance>,
+    /// Content hash of the staged working-tree source snapshot, when captured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_content_hash: Option<String>,
+    /// Per-service resolved container image digests captured at prepare/submit.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    image_digests: BTreeMap<String, super::provenance::ResolvedImageDigest>,
     /// Per-file metadata and digests for exported entries.
     files: Vec<ArtifactEntryMetadata>,
 }
@@ -677,14 +689,6 @@ fn export_artifacts_impl(
         } else {
             (None, None)
         };
-        let staged_checksum = transaction.staged_auxiliary_path(bundle_index, "checksums.sha256");
-        write_bundle_checksums(
-            &staged_checksum,
-            bundle_name,
-            &files,
-            tarball_sha256.as_deref(),
-        )?;
-        transaction.register_generated(staged_checksum, checksum_path.clone())?;
         let provenance = ArtifactBundleProvenance {
             schema_version: ARTIFACT_PROVENANCE_SCHEMA_VERSION,
             job_id: record.job_id.clone(),
@@ -707,11 +711,32 @@ fn export_artifacts_impl(
             matched_source_paths: bundle_manifest.matched_source_paths.clone(),
             copied_relative_paths: bundle_manifest.copied_relative_paths.clone(),
             warnings: bundle_warnings.clone(),
+            script_sha256: record.script_sha256.clone(),
+            git: record.provenance.as_ref().and_then(|p| p.git.clone()),
+            source_content_hash: record
+                .provenance
+                .as_ref()
+                .and_then(|p| p.source_content_hash.clone()),
+            image_digests: record
+                .provenance
+                .as_ref()
+                .map(|p| p.image_digests.clone())
+                .unwrap_or_default(),
             files: files.clone(),
         };
         let staged_provenance = transaction.staged_auxiliary_path(bundle_index, "provenance.json");
         write_json(&staged_provenance, &provenance)?;
+        let provenance_sha256 = sha256_file(&staged_provenance)?;
         transaction.register_generated(staged_provenance, provenance_path.clone())?;
+        let staged_checksum = transaction.staged_auxiliary_path(bundle_index, "checksums.sha256");
+        write_bundle_checksums(
+            &staged_checksum,
+            bundle_name,
+            &files,
+            tarball_sha256.as_deref(),
+            &provenance_sha256,
+        )?;
+        transaction.register_generated(staged_checksum, checksum_path.clone())?;
         bundle_reports.push(BundleExportReport {
             name: bundle_name.clone(),
             export_dir: bundle_export_dir,
@@ -1186,6 +1211,7 @@ fn write_bundle_checksums(
     bundle_name: &str,
     files: &[ArtifactEntryMetadata],
     tarball_sha256: Option<&str>,
+    provenance_sha256: &str,
 ) -> Result<()> {
     if let Some(parent) = checksum_path.parent() {
         fs::create_dir_all(parent).context(format!("failed to create {}", parent.display()))?;
@@ -1195,7 +1221,7 @@ fn write_bundle_checksums(
     } else {
         format!("bundles/{bundle_name}/")
     };
-    let mut contents = String::new();
+    let mut entries = BTreeMap::new();
     for entry in files {
         if entry.entry_type != "file" {
             continue;
@@ -1210,8 +1236,15 @@ fn write_bundle_checksums(
             );
         }
         let normalized_rel = entry.relative_path.replace('\\', "/");
-        contents.push_str(&format!("{sha256}  {prefix}{normalized_rel}\n"));
+        entries.insert(format!("{prefix}{normalized_rel}"), sha256.to_string());
     }
+    let provenance_rel = format!("_hpc-compose/bundles/{bundle_name}.json");
+    if provenance_rel.contains(['\n', '\r']) {
+        bail!(
+            "artifact provenance path '{provenance_rel}' contains a newline and cannot be recorded in a .sha256 checksum file"
+        );
+    }
+    entries.insert(provenance_rel, provenance_sha256.to_string());
     if let Some(tarball_sha) = tarball_sha256 {
         let tarball_rel = format!("{bundle_name}.tar.gz");
         if tarball_rel.contains(['\n', '\r']) {
@@ -1219,7 +1252,11 @@ fn write_bundle_checksums(
                 "artifact tarball path '{tarball_rel}' contains a newline and cannot be recorded in a .sha256 checksum file"
             );
         }
-        contents.push_str(&format!("{tarball_sha}  {tarball_rel}\n"));
+        entries.insert(tarball_rel, tarball_sha.to_string());
+    }
+    let mut contents = String::new();
+    for (rel, sha256) in entries {
+        contents.push_str(&format!("{sha256}  {rel}\n"));
     }
     fs::write(checksum_path, contents)
         .context(format!("failed to write {}", checksum_path.display()))?;
@@ -2167,7 +2204,7 @@ mod tests {
         // Verify .sha256 sidecar format and digests relative to export_dir.
         let sidecar = fs::read_to_string(&bundle.checksum_path).expect("read sidecar");
         let lines: Vec<&str> = sidecar.lines().collect();
-        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.len(), 4);
         for line in lines {
             let (hex_sha, rel) = line.split_once("  ").expect("two-space sha256sum format");
             assert_eq!(
@@ -2175,6 +2212,7 @@ mod tests {
                 sha256_file(&export_dir.join(rel)).expect("recompute sidecar target")
             );
         }
+        assert!(sidecar.contains("  _hpc-compose/bundles/default.json\n"));
         assert!(sidecar.contains("  metrics/keep.json\n"));
         assert!(sidecar.contains("  metrics/new.json\n"));
         assert!(sidecar.contains(&format!("{tarball_sha}  default.tar.gz\n")));

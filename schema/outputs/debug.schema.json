@@ -1273,6 +1273,20 @@
             "null"
           ]
         },
+        "base_artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the base image artifact (`.sqsh` or `.sif`)\nfrom which a `prepare`-built runtime image was derived, when applicable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prepare_recipe_sha256": {
+          "description": "Lowercase hex SHA-256 of the canonical `x-runtime.prepare` recipe when\nthe runtime image was customized during `prepare`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "registry_digest": {
           "description": "Upstream OCI registry manifest digest (`sha256:...`) when pinned in the\nspec reference or reported by the container backend.",
           "type": [

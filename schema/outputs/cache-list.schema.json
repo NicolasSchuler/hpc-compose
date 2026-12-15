@@ -41,6 +41,13 @@
         "artifact_path": {
           "type": "string"
         },
+        "base_content_digest": {
+          "description": "Lowercase hex SHA-256 of the base image artifact from which a\n`Prepared` entry was derived, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "cache_key": {
           "type": "string"
         },
@@ -84,6 +91,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "prepare_recipe_sha256": {
+          "description": "Lowercase hex SHA-256 of the canonical `x-runtime.prepare` recipe\n(root flag, commands, sorted env, mounts), persisted without exposing\nplaintext commands or env values in the shared cache sidecar.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "prepare_root": {
           "type": [

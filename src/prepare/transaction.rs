@@ -165,14 +165,25 @@ pub(super) fn run_base_artifact_transaction(
     })
 }
 
+pub(super) struct PreparedArtifactTransaction<'a> {
+    pub(super) service: &'a RuntimeService,
+    pub(super) prepare: &'a PreparedImageSpec,
+    pub(super) cache_key: &'a str,
+    pub(super) base_artifact_sha256: Option<&'a str>,
+    pub(super) force_rebuild: bool,
+    pub(super) reporter: &'a dyn PrepareReporter,
+}
+
 pub(super) fn run_prepared_artifact_transaction(
-    service: &RuntimeService,
-    prepare: &PreparedImageSpec,
-    cache_key: &str,
-    force_rebuild: bool,
-    reporter: &dyn PrepareReporter,
+    tx: &PreparedArtifactTransaction<'_>,
     build: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<ArtifactStatus> {
+    let service = tx.service;
+    let prepare = tx.prepare;
+    let cache_key = tx.cache_key;
+    let base_artifact_sha256 = tx.base_artifact_sha256;
+    let force_rebuild = tx.force_rebuild;
+    let reporter = tx.reporter;
     let forced_by_mounts = prepare.force_rebuild;
     ensure_parent_dir(&service.runtime_image)?;
     let _build_lock =
@@ -196,6 +207,7 @@ pub(super) fn run_prepared_artifact_transaction(
             &service.source,
             cache_key,
             prepare,
+            base_artifact_sha256,
             true,
         )?;
         Ok(ArtifactStatus {
@@ -204,16 +216,23 @@ pub(super) fn run_prepared_artifact_transaction(
             note,
             artifact_sha256: manifest.content_digest,
             registry_digest: manifest.registry_digest,
+            base_artifact_sha256: manifest.base_content_digest,
+            prepare_recipe_sha256: manifest.prepare_recipe_sha256,
         })
     } else {
-        let (artifact_sha256, registry_digest) =
-            touch_manifest_returning_digests(&service.runtime_image)?;
+        let digests = touch_manifest_returning_digests(&service.runtime_image)?;
         Ok(ArtifactStatus {
             path: service.runtime_image.clone(),
             action: ArtifactAction::Reused,
             note: None,
-            artifact_sha256,
-            registry_digest,
+            artifact_sha256: digests.content_digest,
+            registry_digest: digests.registry_digest,
+            base_artifact_sha256: digests
+                .base_content_digest
+                .or_else(|| base_artifact_sha256.map(str::to_string)),
+            prepare_recipe_sha256: digests
+                .prepare_recipe_sha256
+                .or_else(|| Some(crate::cache::compute_prepare_recipe_sha256(prepare))),
         })
     }
 }

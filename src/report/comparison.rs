@@ -1024,6 +1024,39 @@ fn plain_field_label(section: &str, path: &str) -> String {
                 return variable.to_string();
             }
         }
+        "provenance" => {
+            let label = match path {
+                "script_sha256" | "submitted_script_sha256" => {
+                    Some("rendered script SHA-256".to_string())
+                }
+                "effective_config_sha256" => Some("effective config SHA-256".to_string()),
+                "provenance.tool_version" => Some("hpc-compose version".to_string()),
+                "provenance.git.sha" => Some("Git commit".to_string()),
+                "provenance.git.dirty" => Some("Git working tree dirty".to_string()),
+                "provenance.git.branch" => Some("Git branch".to_string()),
+                "provenance.source_content_hash" => Some("source content SHA-256".to_string()),
+                _ => path
+                    .strip_prefix("provenance.image_digests.")
+                    .and_then(|rest| rest.rsplit_once('.'))
+                    .and_then(|(svc, field)| {
+                        let desc = match field {
+                            "artifact_sha256" => "container image SHA-256",
+                            "registry_digest" => "registry digest",
+                            "base_artifact_sha256" => "base image SHA-256",
+                            "prepare_recipe_sha256" => "prepare recipe SHA-256",
+                            _ => return None,
+                        };
+                        Some(format!("{svc} {desc}"))
+                    })
+                    .or_else(|| {
+                        path.strip_prefix("provenance.image_refs.")
+                            .map(|svc| format!("{svc} image reference"))
+                    }),
+            };
+            if let Some(label) = label {
+                return label;
+            }
+        }
         _ => {}
     }
     path.to_string()
@@ -4424,6 +4457,22 @@ mod tests {
                 "phases",
                 "phases.(unattributed).gpu_energy_wh",
                 "(unattributed) · GPU energy (Wh)",
+            ),
+            ("provenance", "script_sha256", "rendered script SHA-256"),
+            (
+                "provenance",
+                "provenance.image_digests.eval.prepare_recipe_sha256",
+                "eval prepare recipe SHA-256",
+            ),
+            (
+                "provenance",
+                "provenance.image_digests.eval.artifact_sha256",
+                "eval container image SHA-256",
+            ),
+            (
+                "provenance",
+                "provenance.image_digests.eval.base_artifact_sha256",
+                "eval base image SHA-256",
             ),
         ] {
             assert_eq!(plain_field_label(section, path), label, "{section} {path}");

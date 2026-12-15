@@ -1535,6 +1535,30 @@ fn matrix_provenance_rows(records: &[SubmissionRecord], rows: &mut Vec<JobMatrix
                 })
                 .collect(),
         );
+        push_matrix_row_if_different(
+            rows,
+            "provenance",
+            format!("provenance.image_digests.{service}.base_artifact_sha256"),
+            provenances
+                .iter()
+                .map(|prov| {
+                    prov.and_then(|prov| prov.image_digests.get(&service))
+                        .and_then(|d| d.base_artifact_sha256.clone())
+                })
+                .collect(),
+        );
+        push_matrix_row_if_different(
+            rows,
+            "provenance",
+            format!("provenance.image_digests.{service}.prepare_recipe_sha256"),
+            provenances
+                .iter()
+                .map(|prov| {
+                    prov.and_then(|prov| prov.image_digests.get(&service))
+                        .and_then(|d| d.prepare_recipe_sha256.clone())
+                })
+                .collect(),
+        );
     }
     let staged_keys = provenances
         .iter()
@@ -1792,6 +1816,26 @@ fn provenance_changes(left: &SubmissionRecord, right: &SubmissionRecord) -> Vec<
             right_prov
                 .and_then(|prov| prov.image_digests.get(service))
                 .and_then(|d| d.registry_digest.clone()),
+        );
+        push_change_if_different(
+            &mut changes,
+            &format!("provenance.image_digests.{service}.base_artifact_sha256"),
+            left_prov
+                .and_then(|prov| prov.image_digests.get(service))
+                .and_then(|d| d.base_artifact_sha256.clone()),
+            right_prov
+                .and_then(|prov| prov.image_digests.get(service))
+                .and_then(|d| d.base_artifact_sha256.clone()),
+        );
+        push_change_if_different(
+            &mut changes,
+            &format!("provenance.image_digests.{service}.prepare_recipe_sha256"),
+            left_prov
+                .and_then(|prov| prov.image_digests.get(service))
+                .and_then(|d| d.prepare_recipe_sha256.clone()),
+            right_prov
+                .and_then(|prov| prov.image_digests.get(service))
+                .and_then(|d| d.prepare_recipe_sha256.clone()),
         );
     }
     let mut staged_keys: BTreeSet<&str> = BTreeSet::new();

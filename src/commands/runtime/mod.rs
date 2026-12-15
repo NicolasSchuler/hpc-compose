@@ -411,13 +411,26 @@ pub(crate) fn attach_resolved_artifact_provenance(
         }
         let mut artifact_sha256 = None;
         let mut registry_digest = crate::cache::extract_inline_registry_digest(&service.source);
+        let mut base_artifact_sha256 = None;
+        let mut prepare_recipe_sha256 = service
+            .prepare
+            .as_ref()
+            .map(crate::cache::compute_prepare_recipe_sha256);
         if let Some(status) = summary_by_service.get(service.name.as_str()) {
             artifact_sha256 = status.artifact_sha256.clone();
             if status.registry_digest.is_some() {
                 registry_digest = status.registry_digest.clone();
             }
+            if status.base_artifact_sha256.is_some() {
+                base_artifact_sha256 = status.base_artifact_sha256.clone();
+            }
+            if status.prepare_recipe_sha256.is_some() {
+                prepare_recipe_sha256 = status.prepare_recipe_sha256.clone();
+            }
         }
-        if (artifact_sha256.is_none() || registry_digest.is_none())
+        if (artifact_sha256.is_none()
+            || registry_digest.is_none()
+            || (service.prepare.is_some() && base_artifact_sha256.is_none()))
             && let Ok(Some(manifest)) =
                 hpc_compose::cache::load_manifest_if_exists(&service.runtime_image)
         {
@@ -427,16 +440,28 @@ pub(crate) fn attach_resolved_artifact_provenance(
             if registry_digest.is_none() {
                 registry_digest = manifest.registry_digest;
             }
+            if base_artifact_sha256.is_none() {
+                base_artifact_sha256 = manifest.base_content_digest;
+            }
+            if prepare_recipe_sha256.is_none() {
+                prepare_recipe_sha256 = manifest.prepare_recipe_sha256;
+            }
         }
         if artifact_sha256.is_none() && service.runtime_image.is_file() {
             artifact_sha256 = crate::cache::sha256_artifact_file(&service.runtime_image);
         }
-        if artifact_sha256.is_some() || registry_digest.is_some() {
+        if artifact_sha256.is_some()
+            || registry_digest.is_some()
+            || base_artifact_sha256.is_some()
+            || prepare_recipe_sha256.is_some()
+        {
             provenance.image_digests.insert(
                 service.name.clone(),
                 hpc_compose::job::repository::ResolvedImageDigest {
                     artifact_sha256,
                     registry_digest,
+                    base_artifact_sha256,
+                    prepare_recipe_sha256,
                 },
             );
         }

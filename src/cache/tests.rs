@@ -542,6 +542,8 @@ fn scan_cache_derives_artifact_path_from_manifest_location() {
         revision: None,
         content_digest: None,
         registry_digest: None,
+        base_content_digest: None,
+        prepare_recipe_sha256: None,
     };
     fs::write(
         manifest_path_for(&artifact),
@@ -1284,4 +1286,52 @@ fn stage_source_excludes_nested_generated_state_under_custom_hpc_compose_dir() {
             "nested generated path '{excluded}' must be excluded from snapshot"
         );
     }
+}
+
+#[test]
+fn prepared_manifest_rebuild_clears_stale_base_content_digest_when_absent() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let artifact = tmpdir.path().join("prepared.sqsh");
+    fs::write(&artifact, b"first-build").expect("write artifact");
+    let source = ImageSource::Remote("docker://python:3.12".into());
+    let prepare = PreparedImageSpec {
+        root: false,
+        commands: vec!["pip install numpy".into()],
+        env: vec![("PIP_NO_CACHE_DIR".into(), "1".into())],
+        mounts: Vec::new(),
+        force_rebuild: false,
+    };
+
+    let first = upsert_prepared_manifest_with_digest(
+        &artifact,
+        "trainer",
+        &source,
+        "prep-key",
+        &prepare,
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        true,
+    )
+    .expect("first upsert");
+    assert_eq!(
+        first.base_content_digest.as_deref(),
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+
+    // Non-recomputing metadata touch without a base digest retains the recorded one.
+    let touched = upsert_prepared_manifest_with_digest(
+        &artifact, "trainer", &source, "prep-key", &prepare, None, false,
+    )
+    .expect("touch upsert");
+    assert_eq!(
+        touched.base_content_digest.as_deref(),
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+
+    // Rebuilding without a known base digest must clear the stale value rather than carrying it over.
+    let rebuilt = upsert_prepared_manifest_with_digest(
+        &artifact, "trainer", &source, "prep-key", &prepare, None, true,
+    )
+    .expect("rebuild upsert");
+    assert_eq!(rebuilt.base_content_digest, None);
+    assert!(rebuilt.prepare_recipe_sha256.is_some());
 }

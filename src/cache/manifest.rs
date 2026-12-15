@@ -75,6 +75,56 @@ pub struct CacheEntryManifest {
     /// spec reference or resolved from the backend during import.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_digest: Option<String>,
+    /// Lowercase hex SHA-256 of the base image artifact from which a
+    /// `Prepared` entry was derived, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_content_digest: Option<String>,
+    /// Lowercase hex SHA-256 of the canonical `x-runtime.prepare` recipe
+    /// (root flag, commands, sorted env, mounts), persisted without exposing
+    /// plaintext commands or env values in the shared cache sidecar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepare_recipe_sha256: Option<String>,
+}
+
+/// Digest fields returned when touching or refreshing a cached artifact sidecar.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ManifestDigests {
+    pub(crate) content_digest: Option<String>,
+    pub(crate) registry_digest: Option<String>,
+    pub(crate) base_content_digest: Option<String>,
+    pub(crate) prepare_recipe_sha256: Option<String>,
+}
+
+/// Computes a deterministic lowercase hex SHA-256 digest of a canonicalized
+/// [`PreparedImageSpec`] without persisting plaintext commands or env values.
+#[must_use]
+pub(crate) fn compute_prepare_recipe_sha256(prepare: &PreparedImageSpec) -> String {
+    use sha2::{Digest, Sha256};
+
+    fn update_len_prefixed(hasher: &mut Sha256, bytes: &[u8]) {
+        hasher.update((bytes.len() as u64).to_be_bytes());
+        hasher.update(bytes);
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"hpc-compose:prepare-recipe:v1\0");
+    hasher.update([u8::from(prepare.root)]);
+    hasher.update((prepare.commands.len() as u64).to_be_bytes());
+    for cmd in &prepare.commands {
+        update_len_prefixed(&mut hasher, cmd.as_bytes());
+    }
+    let mut env_sorted = prepare.env.clone();
+    env_sorted.sort();
+    hasher.update((env_sorted.len() as u64).to_be_bytes());
+    for (k, v) in &env_sorted {
+        update_len_prefixed(&mut hasher, k.as_bytes());
+        update_len_prefixed(&mut hasher, v.as_bytes());
+    }
+    hasher.update((prepare.mounts.len() as u64).to_be_bytes());
+    for mount in &prepare.mounts {
+        update_len_prefixed(&mut hasher, mount.as_bytes());
+    }
+    hex::encode(hasher.finalize())
 }
 
 fn discard_prepare_values<'de, D: serde::Deserializer<'de>>(
@@ -379,6 +429,7 @@ pub fn upsert_prepared_manifest(
         source,
         cache_key,
         prepare,
+        None,
         true,
     )
 }
@@ -390,6 +441,7 @@ pub(crate) fn upsert_prepared_manifest_with_digest(
     source: &ImageSource,
     cache_key: &str,
     prepare: &PreparedImageSpec,
+    base_content_digest: Option<&str>,
     recompute_digest: bool,
 ) -> Result<CacheEntryManifest> {
     with_manifest_lock(artifact_path, || {
@@ -408,6 +460,11 @@ pub(crate) fn upsert_prepared_manifest_with_digest(
             recompute_digest,
         );
         refresh_prepare_metadata(&mut manifest, prepare);
+        if recompute_digest {
+            manifest.base_content_digest = base_content_digest.map(str::to_string);
+        } else if let Some(base_sha) = base_content_digest {
+            manifest.base_content_digest = Some(base_sha.to_string());
+        }
         write_manifest(&manifest)?;
         Ok(manifest)
     })
@@ -415,19 +472,25 @@ pub(crate) fn upsert_prepared_manifest_with_digest(
 
 /// Touches an existing manifest and ensures its `content_digest` is populated
 /// if the backing regular artifact exists (backfilling legacy sidecars once).
-pub(crate) fn touch_manifest_returning_digests(
-    artifact_path: &Path,
-) -> Result<(Option<String>, Option<String>)> {
+pub(crate) fn touch_manifest_returning_digests(artifact_path: &Path) -> Result<ManifestDigests> {
     with_manifest_lock(artifact_path, || {
         let Some(mut manifest) = load_manifest_if_exists(artifact_path)? else {
-            return Ok((sha256_artifact_file(artifact_path), None));
+            return Ok(ManifestDigests {
+                content_digest: sha256_artifact_file(artifact_path),
+                ..ManifestDigests::default()
+            });
         };
         manifest.last_used_at = unix_timestamp_now();
         if manifest.content_digest.is_none() {
             manifest.content_digest = sha256_artifact_file(artifact_path);
         }
         write_manifest(&manifest)?;
-        Ok((manifest.content_digest, manifest.registry_digest))
+        Ok(ManifestDigests {
+            content_digest: manifest.content_digest,
+            registry_digest: manifest.registry_digest,
+            base_content_digest: manifest.base_content_digest,
+            prepare_recipe_sha256: manifest.prepare_recipe_sha256,
+        })
     })
 }
 
@@ -613,6 +676,8 @@ pub(super) fn new_base_manifest(
         revision: None,
         content_digest: None,
         registry_digest: extract_inline_registry_digest(source),
+        base_content_digest: None,
+        prepare_recipe_sha256: None,
     }
 }
 
@@ -659,6 +724,7 @@ fn refresh_prepare_metadata(manifest: &mut CacheEntryManifest, prepare: &Prepare
     manifest.prepare_root = Some(prepare.root);
     manifest.prepare_mounts.clear();
     manifest.force_rebuild_due_to_mounts = prepare.force_rebuild;
+    manifest.prepare_recipe_sha256 = Some(compute_prepare_recipe_sha256(prepare));
 }
 
 fn merge_service_name(service_names: &mut Vec<String>, service_name: &str) {

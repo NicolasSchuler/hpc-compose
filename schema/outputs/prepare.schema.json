@@ -33,6 +33,13 @@
             "null"
           ]
         },
+        "base_artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the base image artifact from which a\n`prepare`-built runtime image was derived, when applicable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "note": {
           "type": [
             "string",
@@ -41,6 +48,13 @@
         },
         "path": {
           "type": "string"
+        },
+        "prepare_recipe_sha256": {
+          "description": "Lowercase hex SHA-256 of the canonical `x-runtime.prepare` recipe when\nthis artifact was customized during `prepare`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "registry_digest": {
           "description": "Upstream OCI registry manifest digest (`sha256:...`) when known.",

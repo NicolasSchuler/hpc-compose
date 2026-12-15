@@ -176,6 +176,14 @@ pub struct ArtifactStatus {
     /// Upstream OCI registry manifest digest (`sha256:...`) when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_digest: Option<String>,
+    /// Lowercase hex SHA-256 of the base image artifact from which a
+    /// `prepare`-built runtime image was derived, when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_artifact_sha256: Option<String>,
+    /// Lowercase hex SHA-256 of the canonical `x-runtime.prepare` recipe when
+    /// this artifact was customized during `prepare`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepare_recipe_sha256: Option<String>,
 }
 
 /// Preparation results for one service.

@@ -20,7 +20,9 @@ mod stream;
 mod transaction;
 
 use backend::{ContainerPrepareBackend, LocalImageMatch, PyxisBackend, SifBackend};
-use transaction::{run_base_artifact_transaction, run_prepared_artifact_transaction};
+use transaction::{
+    PreparedArtifactTransaction, run_base_artifact_transaction, run_prepared_artifact_transaction,
+};
 
 use options::NoopPrepareReporter;
 pub use options::{
@@ -80,10 +82,14 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
                 note: None,
                 artifact_sha256: None,
                 registry_digest: None,
+                base_artifact_sha256: None,
+                prepare_recipe_sha256: None,
             },
         };
 
-        let is_local = if let Some(local_match) = backend.match_local_image(service) {
+        let (is_local, base_artifact_sha256) = if let Some(local_match) =
+            backend.match_local_image(service)
+        {
             match local_match {
                 LocalImageMatch::Supported { path, direct_note } => {
                     if !path.is_file() {
@@ -93,14 +99,17 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
                         .entry(path.to_path_buf())
                         .or_insert_with(|| sha256_artifact_file(path))
                         .clone();
+                    let base_sha = artifact_sha256.clone();
                     result.runtime_image = ArtifactStatus {
                         path: path.to_path_buf(),
                         action: ArtifactAction::Present,
                         note: Some(direct_note.to_string()),
                         artifact_sha256,
                         registry_digest: None,
+                        base_artifact_sha256: None,
+                        prepare_recipe_sha256: None,
                     };
-                    true
+                    (true, base_sha)
                 }
                 LocalImageMatch::Unsupported { message } => bail!("{message}"),
             }
@@ -119,12 +128,15 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
                         reporter,
                         |staging| backend.import_base_image(service, remote, staging, reporter),
                     )?;
+                    let base_sha = base_outcome.artifact_sha256.clone();
                     result.base_image = Some(ArtifactStatus {
                         path: base_path.clone(),
                         action: base_outcome.action,
                         note: None,
                         artifact_sha256: base_outcome.artifact_sha256.clone(),
                         registry_digest: base_outcome.registry_digest.clone(),
+                        base_artifact_sha256: None,
+                        prepare_recipe_sha256: None,
                     });
                     if service.prepare.is_none() {
                         result.runtime_image = ArtifactStatus {
@@ -133,9 +145,11 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
                             note: Some(backend.direct_base_note().to_string()),
                             artifact_sha256: base_outcome.artifact_sha256,
                             registry_digest: base_outcome.registry_digest,
+                            base_artifact_sha256: None,
+                            prepare_recipe_sha256: None,
                         };
                     }
-                    false
+                    (false, base_sha)
                 }
                 ImageSource::Host => unreachable!("host backend handled before container prepare"),
                 ImageSource::LocalSqsh(_) | ImageSource::LocalSif(_) => {
@@ -155,11 +169,14 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
 
         let prepared_cache_key = prepared_image_cache_key(service, prepare, plan.runtime.backend);
         result.runtime_image = run_prepared_artifact_transaction(
-            service,
-            prepare,
-            &prepared_cache_key,
-            options.force_rebuild,
-            reporter,
+            &PreparedArtifactTransaction {
+                service,
+                prepare,
+                cache_key: &prepared_cache_key,
+                base_artifact_sha256: base_artifact_sha256.as_deref(),
+                force_rebuild: options.force_rebuild,
+                reporter,
+            },
             |staging| backend.build_prepared_image(service, prepare, staging, reporter),
         )?;
         report_settled_runtime_image(reporter, &result);
@@ -193,6 +210,8 @@ fn prepare_host_runtime_plan(plan: &RuntimePlan) -> Result<PrepareSummary> {
                 note: Some("host runtime does not use image artifacts".to_string()),
                 artifact_sha256: None,
                 registry_digest: None,
+                base_artifact_sha256: None,
+                prepare_recipe_sha256: None,
             },
         });
     }

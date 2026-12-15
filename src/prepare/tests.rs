@@ -3184,6 +3184,54 @@ fn failed_force_rebuild_invalidates_stale_manifest_digest() {
         reuse_expectation(service, plan.runtime.backend),
         ReuseExpectation::CacheHit
     );
+    let base_sha = recovered.services[0]
+        .base_image
+        .as_ref()
+        .and_then(|b| b.artifact_sha256.clone())
+        .expect("base artifact digest");
+    assert_eq!(
+        recovered.services[0]
+            .runtime_image
+            .base_artifact_sha256
+            .as_deref(),
+        Some(base_sha.as_str()),
+        "prepared artifact status must record base_artifact_sha256"
+    );
+    let recipe_sha = recovered.services[0]
+        .runtime_image
+        .prepare_recipe_sha256
+        .clone()
+        .expect("prepared artifact status must record prepare_recipe_sha256");
+    assert_eq!(recipe_sha.len(), 64);
+
+    let reused = prepare_runtime_plan(
+        &plan,
+        &PrepareOptions {
+            enroot_bin: fake_ok.display().to_string(),
+            ..test_prepare_options()
+        },
+    )
+    .expect("second prepare reuses cached artifact");
+    assert_eq!(
+        reused.services[0].runtime_image.action,
+        ArtifactAction::Reused
+    );
+    assert_eq!(
+        reused.services[0]
+            .runtime_image
+            .base_artifact_sha256
+            .as_deref(),
+        Some(base_sha.as_str()),
+        "cached reuse must preserve base_artifact_sha256"
+    );
+    assert_eq!(
+        reused.services[0]
+            .runtime_image
+            .prepare_recipe_sha256
+            .as_deref(),
+        Some(recipe_sha.as_str()),
+        "cached reuse must preserve prepare_recipe_sha256"
+    );
 }
 
 #[test]

@@ -809,6 +809,8 @@ fn print_helpers_cover_manifest_and_summary_paths() {
         revision: None,
         content_digest: None,
         registry_digest: None,
+        base_content_digest: None,
+        prepare_recipe_sha256: None,
     };
     let service = runtime_service(
         ImageSource::Remote("docker://redis:7".into()),
@@ -894,6 +896,8 @@ fn print_helpers_cover_manifest_and_summary_paths() {
                 note: None,
                 artifact_sha256: None,
                 registry_digest: None,
+                base_artifact_sha256: None,
+                prepare_recipe_sha256: None,
             }),
             runtime_image: hpc_compose::prepare::ArtifactStatus {
                 path: runtime_image.clone(),
@@ -901,6 +905,8 @@ fn print_helpers_cover_manifest_and_summary_paths() {
                 note: Some("cached".into()),
                 artifact_sha256: None,
                 registry_digest: None,
+                base_artifact_sha256: None,
+                prepare_recipe_sha256: None,
             },
         }],
     });
