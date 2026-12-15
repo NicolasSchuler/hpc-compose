@@ -7545,3 +7545,11 @@ fn teardown_and_monitor_declare_exact_locals() {
     assert!(!script.contains("local line sid sname"));
     assert!(script.contains("monitor_services() {\n  local i\n  CONTROL_STOP_REQUESTED=0\n"));
 }
+
+#[test]
+fn launch_subshell_exports_env_without_exec_env_argv_exposure() {
+    let script = render_script(&signal_plan(SlurmConfig::default())).expect("render script");
+    assert_bash_syntax(&script);
+    assert!(script.contains("export -- \"${launch_env[@]}\"\n"));
+    assert!(!script.contains("exec env \"${launch_env[@]}\""));
+}

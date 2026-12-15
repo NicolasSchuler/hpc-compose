@@ -690,12 +690,13 @@ fn render_service_launch_subshell_and_registration(
     ));
     // `exec` replaces the launch subshell with srun, so `$!` below is srun's
     // PID: forwarded signals and teardown reach the step instead of killing
-    // the subshell and orphaning srun.
-    out.push_str("      if (( ${#launch_env[@]} == 0 )); then\n");
-    out.push_str("        exec \"${srun_cmd[@]}\" \"${runtime_cmd[@]+\"${runtime_cmd[@]}\"}\" >>\"$logfile\" 2>&1\n");
-    out.push_str("      else\n");
-    out.push_str("        exec env \"${launch_env[@]}\" \"${srun_cmd[@]}\" \"${runtime_cmd[@]+\"${runtime_cmd[@]}\"}\" >>\"$logfile\" 2>&1\n");
+    // the subshell and orphaning srun. Exporting `launch_env` inside the
+    // subshell (rather than `exec env "${launch_env[@]}"`) keeps secret env
+    // values out of `/proc/<pid>/cmdline`.
+    out.push_str("      if (( ${#launch_env[@]} > 0 )); then\n");
+    out.push_str("        export -- \"${launch_env[@]}\"\n");
     out.push_str("      fi\n");
+    out.push_str("      exec \"${srun_cmd[@]}\" \"${runtime_cmd[@]+\"${runtime_cmd[@]}\"}\" >>\"$logfile\" 2>&1\n");
     out.push_str("    ) &\n");
     out.push_str("    pid=$!\n");
     out.push_str("  fi\n");

@@ -152,7 +152,12 @@ pub(crate) fn lint(
     let runtime_plan = load::analysis_plan(&plan);
     let cluster_profile = load_discovered_cluster_profile(&context)?;
     let original_text = input.primary_text;
-    let analysis = hpc_compose::lint::analyze_plan(&plan, &runtime_plan, cluster_profile.as_ref());
+    let analysis = hpc_compose::lint::analyze_plan_with_raw_spec(
+        &plan,
+        &runtime_plan,
+        Some(&input.raw_spec),
+        cluster_profile.as_ref(),
+    );
     let mut limitations = analysis.limitations;
     let mut limitation_details = analysis.limitation_details;
     let mut findings = analysis.findings;
@@ -206,22 +211,26 @@ pub(crate) fn lint(
             })?;
             // Safety gate: reload the spec to confirm the rewrite is still
             // valid and to refresh findings. Roll back on any failure.
-            let reload = load::load_plan(load::LoadRequest::reload(&context)).and_then(|plan2| {
-                let runtime_plan2 = load::analysis_plan(&plan2);
-                let mut analysis_after = hpc_compose::lint::analyze_plan(
-                    &plan2,
-                    &runtime_plan2,
-                    cluster_profile.as_ref(),
-                );
-                lint_fix::restrict_fixes_to_leaf_source(
-                    &context.compose_file.value,
-                    &new_text,
-                    &plan2,
-                    &context.interpolation_vars,
-                    &mut analysis_after.findings,
-                )?;
-                Ok(analysis_after)
-            });
+            let reload =
+                load::LoadRequest::reload(&context)
+                    .resolve()
+                    .and_then(|(input2, plan2)| {
+                        let runtime_plan2 = load::analysis_plan(&plan2);
+                        let mut analysis_after = hpc_compose::lint::analyze_plan_with_raw_spec(
+                            &plan2,
+                            &runtime_plan2,
+                            Some(&input2.raw_spec),
+                            cluster_profile.as_ref(),
+                        );
+                        lint_fix::restrict_fixes_to_leaf_source(
+                            &context.compose_file.value,
+                            &new_text,
+                            &plan2,
+                            &context.interpolation_vars,
+                            &mut analysis_after.findings,
+                        )?;
+                        Ok(analysis_after)
+                    });
             match reload {
                 Ok(analysis_after) => {
                     displayed_findings = analysis_after.findings;

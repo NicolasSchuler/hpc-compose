@@ -19,7 +19,7 @@ Jump to the section that documents each command group:
 | `context`, `completions` | [Authoring and Setup](#authoring-and-setup) |
 | `--profile`, `--settings-file`, `context`, `validate --strict-env`, `lint`, `schema` | [Settings-aware commands](#settings-aware-commands) |
 | `plan`, `validate`, `lint`, `config`, `schema`, `inspect`, `preflight`, `doctor`, `prepare`, `render`, `explain`, `up`, `test`, `dev`, `alloc`, `run`, `shell`, `notebook` | [Plan and Run](#plan-and-run) |
-| `lint` finding codes (`HPC001`–`HPC016`, `HPC900`) | [Lint Rules](lint-rules.md) |
+| `lint` finding codes (`HPC001`–`HPC017`, `HPC900`) | [Lint Rules](lint-rules.md) |
 | `debug`, `status`, `ps`, `watch`, `logs`, `stats`, `diff`, `artifacts`, `reach`, `pull`, `restart`, `cancel`, `down`, `jobs`, `clean` | [Tracked Runtime](#tracked-runtime) |
 | `cache list`, `cache inspect`, `cache prune` | [Cache Maintenance](#cache-maintenance) |
 | `workspace status`, `workspace allocate`, `workspace extend`, `workspace release` | [Workspace Lifecycle](#workspace-lifecycle) |
@@ -279,7 +279,7 @@ For other launch modes see [local development and smoke tests](#development-work
 
 ### Lint rules
 
-`hpc-compose lint` emits stable `HPC` finding codes after validation and planning succeed. Warning-level findings fail the command by default; pass `--allow-warnings` to downgrade them to advisory so a warning-only run still succeeds. [Lint Rules](lint-rules.md) lists every rule (`HPC001`–`HPC016` and `HPC900`) with its trigger, recommendation, and the commands that report it.
+`hpc-compose lint` emits stable `HPC` finding codes after validation and planning succeed. Warning-level findings fail the command by default; pass `--allow-warnings` to downgrade them to advisory so a warning-only run still succeeds. [Lint Rules](lint-rules.md) lists every rule (`HPC001`–`HPC017` and `HPC900`) with its trigger, recommendation, and the commands that report it.
 
 #### What static resource checks establish
 
@@ -350,7 +350,7 @@ It does not treat every `SBATCH_*` variable as a resource override or read
 values do not produce a warning. Host-independent lint and editor diagnostics
 do not inspect this submission environment.
 
-`HPC015` warns when multi-node metrics fan-out approaches Slurm's `MaxStepCount` (`40,000`). `HPC016` warns when a `type: log` phase trigger targets a non-Python service that may block-buffer stdout under `srun`; use `stdbuf -oL`, flushing, or `type: marker` (`$HPC_COMPOSE_PHASE_FILE`), and dry-run with `hpc-compose doctor phases --log-file`.
+`HPC015` warns when multi-node metrics fan-out approaches Slurm's `MaxStepCount` (`40,000`). `HPC016` warns when a `type: log` phase trigger targets a non-Python service that may block-buffer stdout under `srun`; use `stdbuf -oL`, flushing, or `type: marker` (`$HPC_COMPOSE_PHASE_FILE`), and dry-run with `hpc-compose doctor phases --log-file`. `HPC017` warns when plaintext credentials, high-confidence tokens, private keys, or inline URL passwords are written literally into the compose file rather than interpolated from `secrets:` or `.env`.
 
 See the [static checks example](examples.md#static-checks-example) for a small
 spec with explicit CPU requests and a completion dependency.

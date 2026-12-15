@@ -46,6 +46,9 @@ impl std::fmt::Debug for ComposeInput {
 
 pub(crate) struct ResolvedSpec {
     pub(crate) spec: ComposeSpec,
+    /// Pre-interpolation merged compose spec (used by static lint rules such as
+    /// `HPC017` to distinguish literal credentials from `${...}` references).
+    pub(crate) raw_spec: ComposeSpec,
     pub(crate) provenance: OverlayProvenance,
     pub(crate) primary_text: Arc<str>,
     pub(crate) referenced: BTreeSet<String>,
@@ -110,10 +113,12 @@ impl ComposeInput {
                     &retry
                 }
             };
+            let raw_spec = input.spec.clone();
             let (spec, usage) =
                 ComposeSpec::finish_with_usage(&self.paths[0], input.spec.clone(), vars)?;
             Ok(ResolvedSpec {
                 spec,
+                raw_spec,
                 provenance: input.provenance.clone(),
                 primary_text: input.primary_text.clone(),
                 referenced: usage.referenced,
