@@ -237,6 +237,46 @@ fn has_rpm_asset(assets: &[Value], source: &str, dest: &str, mode: &str) -> bool
 }
 
 #[test]
+fn minimum_rust_version_matches_companions_ci_and_installation_guide() {
+    let minimum = cargo_package_string("rust-version");
+    for companion in ["hpc-compose-bar", "hpc-compose-mcp"] {
+        let manifest = repo_root()
+            .join("companions")
+            .join(companion)
+            .join("Cargo.toml");
+        let package = fs::read_to_string(&manifest)
+            .expect("read companion manifest")
+            .parse::<Table>()
+            .expect("parse companion manifest");
+        assert_eq!(
+            package["package"]["rust-version"].as_str(),
+            Some(minimum.as_str()),
+            "{} should match the CLI minimum Rust version",
+            manifest.display()
+        );
+    }
+
+    let workflow =
+        fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read CI workflow");
+    let ci: serde_norway::Value = serde_norway::from_str(&workflow).expect("parse CI workflow");
+    let steps = ci["jobs"]["msrv"]["steps"]
+        .as_sequence()
+        .expect("MSRV steps");
+    assert!(
+        steps
+            .iter()
+            .any(|step| step["with"]["toolchain"].as_str() == Some(minimum.as_str())),
+        "CI should build with the minimum Rust version {minimum}"
+    );
+    let guide = fs::read_to_string(repo_root().join("docs/src/installation.md"))
+        .expect("read installation guide");
+    assert!(
+        guide.contains(&format!("Rust {minimum}")),
+        "document the minimum Rust version {minimum} for source builds"
+    );
+}
+
+#[test]
 fn release_metadata_matches_cargo_package_version() {
     let version = cargo_package_string("version");
 

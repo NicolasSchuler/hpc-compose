@@ -19,7 +19,7 @@ For every outdated, unused, or newly proposed dependency:
 1. **Unused or replaceable crates:** Check `cargo machete` output and verify whether a direct dependency can be dropped or replaced by `std` or an existing crate.
 2. **Major or core crate upgrades** (`clap`, `serde`, `serde_json`, `serde_norway`, `schemars`, `miette`, `crossterm`, `toml`, `thiserror`, `sha2`, `tar`, `flate2`, `regex`):
    - Read the upstream changelog/release notes between the pinned and target versions.
-   - Check MSRV compatibility against `rust-version = "1.88"` in [`Cargo.toml`](../../Cargo.toml) and both companion manifests.
+   - Check MSRV compatibility against `rust-version = "1.100.1"` in [`Cargo.toml`](../../Cargo.toml) and both companion manifests.
    - Note breaking changes, deprecations, and **newly available idioms or performance improvements** worth adopting.
 3. **Policy & lockfile parity:**
    - Verify licenses, advisories, and source rules pass [`deny.toml`](../../deny.toml) without weakening bans.
@@ -28,7 +28,7 @@ For every outdated, unused, or newly proposed dependency:
 
 ## Step 3: Verification After Any Bump
 
-Run `just check`, `just companions-check`, `just release-check`, and (if MSRV risk exists) `cargo +1.88 build --workspace --locked`.
+Run `just check`, `just companions-check`, `just release-check`, and (if MSRV risk exists) `cargo +1.100.1 build --workspace --locked`.
 
 ## Output Format
 

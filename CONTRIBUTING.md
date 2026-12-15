@@ -4,10 +4,14 @@ Thanks for contributing to `hpc-compose`.
 
 ## Local setup
 
+The CLI and both companions require Rust 1.100.1 or newer. Check your
+compiler with `rustc --version`. If you use rustup, `rustup update stable`
+updates the stable toolchain.
+
 ```bash
 git clone https://github.com/NicolasSchuler/hpc-compose.git
 cd hpc-compose
-cargo build
+cargo build --locked
 ```
 
 Useful local commands:

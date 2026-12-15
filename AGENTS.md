@@ -4,7 +4,7 @@ This guide is for working **inside this repository**. To help a user **set up hp
 
 ## Layout & Architecture
 
-`hpc-compose` is a Rust CLI (Edition 2024, MSRV `1.88`) turning a Compose-like spec into one inspectable Slurm job. Keep [`src/main.rs`](src/main.rs) thin (parse, dispatch, render errors, exit); reusable logic lives in [`src/`](src/lib.rs). Integration tests in `tests/` register once through the three harnesses in `tests/harnesses/` (`cli_authoring`, `cli_runtime`, `project_contracts`). Companions live in [`companions/`](companions/README.md), docs in [`docs/`](docs/src/README.md), and sample specs in [`examples/`](examples/README.md).
+`hpc-compose` is a Rust CLI (Edition 2024, MSRV `1.100.1`) turning a Compose-like spec into one inspectable Slurm job. Keep [`src/main.rs`](src/main.rs) thin (parse, dispatch, render errors, exit); reusable logic lives in [`src/`](src/lib.rs). Integration tests in `tests/` register once through the three harnesses in `tests/harnesses/` (`cli_authoring`, `cli_runtime`, `project_contracts`). Companions live in [`companions/`](companions/README.md), docs in [`docs/`](docs/src/README.md), and sample specs in [`examples/`](examples/README.md).
 
 See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the 1-page module DAG, extension axes, and invariants, and [`docs/src/architecture.md`](docs/src/architecture.md) for the full module walkthrough.
 
@@ -38,8 +38,9 @@ Before editing code for any change touching multiple modules, public APIs, or ne
 ## Testing, Performance, Dependencies & Docs
 
 - **Behavioral testing:** Test observable contracts, invariants, edge cases, and failure modes through public/CLI interfaces and fake `enroot`, `srun`, `sbatch`, `squeue`, and `sacct` binaries (`tests/cli_*.rs`) rather than brittle mock-heavy internal tests. Name tests by observed behavior (e.g., `up_command_runs_end_to_end_with_fake_tools`).
+- **Visual inspection:** Whenever generating, modifying, or verifying visual artifacts (offline HTML/SVG reports, mdBook pages, `watch` TUI frames, menu-bar icons/popovers, or paper figures), render them (e.g., via headless Chrome PNG screenshots) and visually inspect the actual rendered pixels directly rather than relying solely on structural checks (`CSP`, DOM text, or snapshot pass).
 - **Performance:** Prioritize algorithmic clarity and sound complexity first; require benchmark or profiler evidence (`cargo bench --locked --bench plan_render`, `samply`, `cargo flamegraph`, `perf`) before low-level micro-optimizations.
-- **Dependencies & changelogs:** Prefer `std` or existing dependencies; when adding or upgrading major/core crates, inspect changelogs for breaking changes, MSRV `1.88`, and newly available idioms/optimizations, and keep [`deny.toml`](deny.toml) passing.
+- **Dependencies & changelogs:** Prefer `std` or existing dependencies; when adding or upgrading major/core crates, inspect changelogs for breaking changes, MSRV `1.100.1`, and newly available idioms/optimizations, and keep [`deny.toml`](deny.toml) passing.
 - **Docs & generated assets:** Update rustdoc (do not add new `#[allow(missing_docs)]`), [`ARCHITECTURE.md`](ARCHITECTURE.md), `docs/src/`, `README.md`, `examples/`, and generated manpages/schemas in the same change whenever public APIs, module boundaries, or CLI/spec options change.
 - **On-demand audits:** Run periodic deep checks via [`.agents/reviews/architecture-audit.md`](.agents/reviews/architecture-audit.md), [`.agents/reviews/dependency-upgrade.md`](.agents/reviews/dependency-upgrade.md), and [`.agents/reviews/perf-audit.md`](.agents/reviews/perf-audit.md).
 

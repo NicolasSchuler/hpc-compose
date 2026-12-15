@@ -248,13 +248,20 @@ jobs:
       - name: Set up Rust
         uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
         with:
-          toolchain: "1.88"
+          toolchain: "1.100.1"
           rustflags: ""
-          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          cache-workspaces: |
+            . -> target
+            companions/hpc-compose-bar -> companions/hpc-compose-bar/target
+            companions/hpc-compose-mcp -> companions/hpc-compose-mcp/target
+          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'companions/hpc-compose-bar/Cargo.lock', 'companions/hpc-compose-mcp/Cargo.lock') }}
           cache-bin: false
 
       - name: Build with MSRV toolchain
-        run: cargo build --workspace --locked
+        run: |
+          cargo build --workspace --locked
+          cargo build --locked --manifest-path companions/hpc-compose-bar/Cargo.toml
+          cargo build --locked --manifest-path companions/hpc-compose-mcp/Cargo.toml
 
   test:
     name: Test

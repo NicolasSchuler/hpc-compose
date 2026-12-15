@@ -199,7 +199,8 @@ curl -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${RELEA
 
 ## Build from source
 
-To try a development feature, build from source with Rust 1.88 or newer.
+Building the CLI or either companion from source requires Rust 1.100.1 or newer.
+If you install a prebuilt binary, you can skip installing Rust.
 
 ```bash
 git clone https://github.com/NicolasSchuler/hpc-compose.git
