@@ -2342,6 +2342,7 @@ const FLAT_ARCHIVE_EXCLUDED_ROOT_FILES: &[&str] = &[
     "report.html",
     "SHA256SUMS",
     "bundle-receipt.json",
+    "provenance-statement.json",
     "ro-crate-metadata.json",
     "redaction-report.json",
 ];
@@ -4738,6 +4739,7 @@ mod tests {
         fs::write(flat.path().join("report.html"), "<html></html>").unwrap();
         fs::write(flat.path().join("SHA256SUMS"), "abc").unwrap();
         fs::write(flat.path().join("bundle-receipt.json"), "{}").unwrap();
+        fs::write(flat.path().join("provenance-statement.json"), "{}").unwrap();
         assert_eq!(compute_dataset_sha256(flat.path()), digest_before);
 
         // Symlinked `.hpc-compose` root is rejected before walking.

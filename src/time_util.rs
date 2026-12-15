@@ -184,6 +184,31 @@ pub(crate) fn parse_rfc3339_utc_unix(input: &str) -> Option<u64> {
     Some(seconds)
 }
 
+/// Formats Unix epoch seconds as a UTC RFC 3339 timestamp
+/// (`YYYY-MM-DDTHH:MM:SSZ`) without external date crates.
+#[must_use]
+pub(crate) fn format_unix_rfc3339_utc(unix_secs: u64) -> String {
+    let days = (unix_secs / SECONDS_PER_DAY) as i64;
+    let rem = unix_secs % SECONDS_PER_DAY;
+    let hour = rem / SECONDS_PER_HOUR;
+    let minute = (rem % SECONDS_PER_HOUR) / 60;
+    let second = rem % 60;
+
+    // Howard Hinnant's civil-from-days algorithm (inverse of civil-to-days).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +318,20 @@ mod tests {
                 None,
                 "timestamp {invalid:?} must be rejected"
             );
+        }
+    }
+
+    #[test]
+    fn format_unix_rfc3339_utc_round_trips_with_parser() {
+        for (unix, expected) in [
+            (0_u64, "1970-01-01T00:00:00Z"),
+            (951_782_400_u64, "2000-02-29T00:00:00Z"),
+            (1_709_164_800_u64, "2024-02-29T00:00:00Z"),
+            (1_765_814_400_u64, "2025-12-15T16:00:00Z"),
+        ] {
+            let formatted = format_unix_rfc3339_utc(unix);
+            assert_eq!(formatted, expected);
+            assert_eq!(parse_rfc3339_utc_unix(&formatted), Some(unix));
         }
     }
 }

@@ -727,6 +727,9 @@ pub(crate) fn jobs_export(
             );
             println!("  receipt:    {}", report.receipt_path.display());
             println!("  redaction:  {}", report.redaction_report_path.display());
+            if let Some(provenance) = &report.provenance_statement_path {
+                println!("  provenance: {}", provenance.display());
+            }
             println!("  checksums:  {}", report.checksums_path.display());
             if let Some(ro_crate) = &report.ro_crate_path {
                 println!("  ro-crate:   {}", ro_crate.display());

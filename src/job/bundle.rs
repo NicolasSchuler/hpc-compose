@@ -27,7 +27,7 @@ use crate::redaction::{
     redact_yaml_value,
 };
 use crate::secure_io;
-use crate::time_util::unix_timestamp_now;
+use crate::time_util::{format_unix_rfc3339_utc, unix_timestamp_now};
 use crate::tracked_paths;
 
 use super::artifacts::{
@@ -54,9 +54,13 @@ pub const REDACTION_REPORT_SCHEMA_VERSION: u32 = 1;
 
 const RECEIPT_FILE_NAME: &str = "bundle-receipt.json";
 const REDACTION_REPORT_FILE_NAME: &str = "redaction-report.json";
+const PROVENANCE_STATEMENT_FILE_NAME: &str = "provenance-statement.json";
 const CHECKSUMS_FILE_NAME: &str = "SHA256SUMS";
 const RO_CRATE_FILE_NAME: &str = "ro-crate-metadata.json";
 const REPORT_FILE_NAME: &str = "report.html";
+const IN_TOTO_STATEMENT_V1_TYPE: &str = "https://in-toto.io/Statement/v1";
+const SLSA_PROVENANCE_V1_PREDICATE_TYPE: &str = "https://slsa.dev/provenance/v1";
+const HPC_COMPOSE_SLURM_RUN_BUILD_TYPE: &str = "https://hpc-compose.dev/slurm-run/v1";
 
 fn is_false(value: &bool) -> bool {
     !*value
@@ -154,6 +158,19 @@ pub struct JobBundleReceiptEntry {
     /// Basenames of scrubbed log files included under `logs/` when `--include-logs` was set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub included_logs: Vec<String>,
+    /// Git HEAD SHA captured at submit time, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_git_sha: Option<String>,
+    /// Whether the git working tree was dirty at submit time, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_git_dirty: Option<bool>,
+    /// Content hash of the staged working-tree source snapshot, when captured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_content_hash: Option<String>,
+    /// Per-service resolved container image digests (including `base_artifact_sha256`
+    /// and `prepare_recipe_sha256` when `x-runtime.prepare` customized a base image).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub service_images: BTreeMap<String, super::provenance::ResolvedImageDigest>,
 }
 
 /// Top-level `bundle-receipt.json` sealing a publish-safe run bundle.
@@ -181,6 +198,12 @@ pub struct RunBundleReceipt {
     /// `true` when offline interactive `report.html` was generated and sealed inside the bundle.
     #[serde(default, skip_serializing_if = "is_false")]
     pub report_included: bool,
+    /// SHA-256 of the exported `report.html`, when generated inside the bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_html_sha256: Option<String>,
+    /// `true` when `provenance-statement.json` (in-toto Statement v1 / SLSA Provenance v1) was generated.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub provenance_statement_included: bool,
 }
 
 /// Top-level `redaction-report.json` describing what was allowlisted, excluded,
@@ -211,6 +234,9 @@ pub struct RunBundleExportReport {
     pub receipt_path: PathBuf,
     /// Path to `redaction-report.json`.
     pub redaction_report_path: PathBuf,
+    /// Path to `provenance-statement.json` (in-toto Statement v1 / SLSA Provenance v1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance_statement_path: Option<PathBuf>,
     /// Path to `SHA256SUMS`.
     pub checksums_path: PathBuf,
     /// Path to `ro-crate-metadata.json` when `--ro-crate` was enabled.
@@ -397,6 +423,7 @@ pub fn export_run_bundle(
             staged.out_dir = out_dir.clone();
             staged.receipt_path = out_dir.join(RECEIPT_FILE_NAME);
             staged.redaction_report_path = out_dir.join(REDACTION_REPORT_FILE_NAME);
+            staged.provenance_statement_path = Some(out_dir.join(PROVENANCE_STATEMENT_FILE_NAME));
             staged.checksums_path = out_dir.join(CHECKSUMS_FILE_NAME);
             staged.ro_crate_path = options.ro_crate.then(|| out_dir.join(RO_CRATE_FILE_NAME));
             staged.report_path = options
@@ -483,38 +510,38 @@ fn export_into_staging(
         .with_context(|| format!("failed to create {}", jobs_dir.display()))?;
 
     let mut receipt_jobs = Vec::with_capacity(records.len());
+    let mut exported_records = Vec::with_capacity(records.len());
+    let mut exported_run_states = Vec::with_capacity(records.len());
     let mut omissions = Vec::new();
-    let mut latest_exported_record: Option<SubmissionRecord> = None;
 
     for record in records {
-        let (exported_record, entry) =
+        let (exported_record, entry, run_state) =
             export_one_job(record, options, staging_dir, &mut redactor, &mut omissions)?;
-        if latest_exported_record.is_none() {
-            latest_exported_record = Some(exported_record);
-        }
+        exported_records.push(exported_record);
         receipt_jobs.push(entry);
+        exported_run_states.push(run_state);
     }
 
-    let primary_record = latest_exported_record.expect("records is non-empty");
+    let primary_record = exported_records.first().expect("records is non-empty");
     let primary_job_id = primary_record.job_id.clone();
     write_pretty_json(
         &meta_root.join(tracked_paths::LATEST_RECORD_FILE_NAME),
-        &primary_record,
+        primary_record,
     )?;
 
     // Self-check offline --archive-root replay on the staged bundle before sealing.
     verify_archive_replay_in_dir(staging_dir, &receipt_jobs)?;
 
-    let report_included = if let Some(gen_fn) = options.report_generator {
+    let (report_included, report_html_sha256) = if let Some(gen_fn) = options.report_generator {
         let job_ids: Vec<String> = receipt_jobs.iter().map(|j| j.job_id.clone()).collect();
         let html_bytes = gen_fn(staging_dir, &job_ids)
             .context("failed to render offline report.html for exported bundle")?;
         let report_path = staging_dir.join(REPORT_FILE_NAME);
         secure_io::write_atomic(&report_path, &html_bytes, false)
             .with_context(|| format!("failed to write {}", report_path.display()))?;
-        true
+        (true, Some(sha256_bytes(&html_bytes)))
     } else {
-        false
+        (false, None)
     };
 
     let mut receipt = RunBundleReceipt {
@@ -528,6 +555,8 @@ fn export_into_staging(
         replay_verified: true,
         ro_crate_included: options.ro_crate,
         report_included,
+        report_html_sha256,
+        provenance_statement_included: true,
     };
 
     let receipt_path = staging_dir.join(RECEIPT_FILE_NAME);
@@ -536,6 +565,7 @@ fn export_into_staging(
     let allowlisted_before_report = collect_bundle_relative_files(staging_dir)?;
     let mut allowlisted_paths = allowlisted_before_report.clone();
     allowlisted_paths.push(REDACTION_REPORT_FILE_NAME.to_string());
+    allowlisted_paths.push(PROVENANCE_STATEMENT_FILE_NAME.to_string());
     if options.ro_crate {
         allowlisted_paths.push(RO_CRATE_FILE_NAME.to_string());
     }
@@ -571,9 +601,20 @@ fn export_into_staging(
     let redaction_report_path = staging_dir.join(REDACTION_REPORT_FILE_NAME);
     write_pretty_json(&redaction_report_path, &redaction_report)?;
 
+    let pre_statement_digests = hash_bundle_files(staging_dir)?;
+    let provenance_statement =
+        build_provenance_statement(&receipt, &exported_records, options, &pre_statement_digests);
+    let provenance_statement_path = staging_dir.join(PROVENANCE_STATEMENT_FILE_NAME);
+    write_pretty_json(&provenance_statement_path, &provenance_statement)?;
+
     if options.ro_crate {
         let file_digests = hash_bundle_files(staging_dir)?;
-        let crate_json = build_ro_crate_metadata(&receipt, &file_digests);
+        let crate_json = build_ro_crate_metadata(
+            &receipt,
+            &exported_records,
+            &exported_run_states,
+            &file_digests,
+        );
         let ro_crate_path = staging_dir.join(RO_CRATE_FILE_NAME);
         write_pretty_json(&ro_crate_path, &crate_json)?;
     }
@@ -590,6 +631,7 @@ fn export_into_staging(
         out_dir: staging_dir.to_path_buf(),
         receipt_path,
         redaction_report_path,
+        provenance_statement_path: Some(provenance_statement_path),
         checksums_path,
         ro_crate_path: options
             .ro_crate
@@ -914,13 +956,20 @@ fn preregister_pseudonyms(
     Ok(())
 }
 
+#[derive(Debug, Clone, Default)]
+struct ExportedJobRunState {
+    job_status: Option<String>,
+    job_started_at: Option<u64>,
+    job_finished_at: Option<u64>,
+}
+
 fn export_one_job(
     record: &SubmissionRecord,
     options: &RunBundleExportOptions,
     staging_dir: &Path,
     redactor: &mut PublishRedactor,
     omissions: &mut Vec<BundleOmission>,
-) -> Result<(SubmissionRecord, JobBundleReceiptEntry)> {
+) -> Result<(SubmissionRecord, JobBundleReceiptEntry, ExportedJobRunState)> {
     let job_id = &record.job_id;
     let meta_root = staging_dir.join(tracked_paths::METADATA_DIR_NAME);
     let jobs_dir = meta_root.join(tracked_paths::JOBS_DIR_NAME);
@@ -940,7 +989,7 @@ fn export_one_job(
     let host_facts_sha256 = export_host_facts(record, options, &job_dir, redactor)?;
 
     // 3. Export state.json (redacted paths, stripped host PIDs, pseudonymized nodelists).
-    let state_sha256 = export_state_file(record, options, &job_dir, redactor)?;
+    let (state_sha256, run_state) = export_state_file(record, options, &job_dir, redactor)?;
 
     // 3b. Export logs before events.jsonl so event `log_offset` cursors can be
     // translated (or omitted if unmappable) when log redaction alters line lengths.
@@ -1037,9 +1086,28 @@ fn export_one_job(
         metrics_file_sha256,
         artifact_manifest_sha256,
         included_logs,
+        source_git_sha: exported_record
+            .provenance
+            .as_ref()
+            .and_then(|p| p.git.as_ref())
+            .map(|g| g.sha.clone()),
+        source_git_dirty: exported_record
+            .provenance
+            .as_ref()
+            .and_then(|p| p.git.as_ref())
+            .map(|g| g.dirty),
+        source_content_hash: exported_record
+            .provenance
+            .as_ref()
+            .and_then(|p| p.source_content_hash.clone()),
+        service_images: exported_record
+            .provenance
+            .as_ref()
+            .map(|p| p.image_digests.clone())
+            .unwrap_or_default(),
     };
 
-    Ok((exported_record, entry))
+    Ok((exported_record, entry, run_state))
 }
 
 fn export_host_facts(
@@ -1185,11 +1253,11 @@ fn export_state_file(
     options: &RunBundleExportOptions,
     job_dir: &Path,
     redactor: &mut PublishRedactor,
-) -> Result<Option<String>> {
+) -> Result<(Option<String>, ExportedJobRunState)> {
     let source_path = state_path_for_record_bounded(record, options.archive_boundary.as_deref());
     let Some(raw) = read_source_string_checked(&source_path, options.archive_boundary.as_deref())?
     else {
-        return Ok(None);
+        return Ok((None, ExportedJobRunState::default()));
     };
     let mut val: serde_json::Value = serde_json::from_str(&raw)
         .with_context(|| format!("failed to parse state file {}", source_path.display()))?;
@@ -1347,9 +1415,21 @@ fn export_state_file(
             }
         }
     }
+    let run_state = ExportedJobRunState {
+        job_status: val
+            .get("job_status")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        job_started_at: val
+            .get("job_started_at")
+            .and_then(serde_json::Value::as_u64),
+        job_finished_at: val
+            .get("job_finished_at")
+            .and_then(serde_json::Value::as_u64),
+    };
     let out_path = job_dir.join(tracked_paths::STATE_FILE_NAME);
     write_pretty_json(&out_path, &val)?;
-    Ok(Some(sha256_file(&out_path)?))
+    Ok((Some(sha256_file(&out_path)?), run_state))
 }
 
 fn export_metrics_dir(
@@ -1521,31 +1601,30 @@ fn export_job_artifacts(
             let _ = redactor.scrub_path_value(&resume_dir.to_string_lossy(), "");
         }
         // Reconcile manifest entries against the files actually copied (dropping
-        // skipped symlinks, nested `.env` files, and unsupported filenames) and
-        // scrub host paths in matched/declared source lists.
-        if has_payload {
-            manifest
+        // skipped symlinks, nested `.env` files, unsupported filenames, or entries
+        // whose payload directory is absent) and scrub host paths in matched/declared
+        // source lists.
+        manifest
+            .copied_relative_paths
+            .retain(|rel| copied_rel_paths.contains(&rel.replace('\\', "/")));
+        manifest
+            .file_digests
+            .retain(|rel, _| copied_rel_paths.contains(&rel.replace('\\', "/")));
+        for bundle in manifest.bundles.values_mut() {
+            bundle
                 .copied_relative_paths
-                .retain(|rel| copied_rel_paths.contains(rel));
-            manifest
-                .file_digests
-                .retain(|rel, _| copied_rel_paths.contains(rel));
-            for bundle in manifest.bundles.values_mut() {
-                bundle
-                    .copied_relative_paths
-                    .retain(|rel| copied_rel_paths.contains(rel));
-                bundle
-                    .matched_source_paths
-                    .retain(|p| !is_excluded_dotenv_path(Path::new(p)));
-                for path in &mut bundle.matched_source_paths {
-                    *path = redactor.scrub_text(path, &options.known_secrets).0;
-                }
-                for pat in &mut bundle.declared_source_patterns {
-                    *pat = redactor.scrub_text(pat, &options.known_secrets).0;
-                }
-                for warning in &mut bundle.warnings {
-                    *warning = redactor.scrub_text(warning, &options.known_secrets).0;
-                }
+                .retain(|rel| copied_rel_paths.contains(&rel.replace('\\', "/")));
+            bundle
+                .matched_source_paths
+                .retain(|p| !is_excluded_dotenv_path(Path::new(p)));
+            for path in &mut bundle.matched_source_paths {
+                *path = redactor.scrub_text(path, &options.known_secrets).0;
+            }
+            for pat in &mut bundle.declared_source_patterns {
+                *pat = redactor.scrub_text(pat, &options.known_secrets).0;
+            }
+            for warning in &mut bundle.warnings {
+                *warning = redactor.scrub_text(warning, &options.known_secrets).0;
             }
         }
         manifest
@@ -2160,13 +2239,18 @@ fn redact_config_snapshot_yaml(
         }
         scrub_yaml_path_field(slurm, "cache_dir", "<redacted-cache-dir>", redactor);
         if let Some(phases) = slurm.get_mut("phases") {
-            for phase in phases.as_sequence_mut()? {
-                for trigger in ["enter", "exit"] {
-                    if let Some(pattern) = phase.get_mut(trigger).and_then(|t| t.get_mut("pattern"))
-                    {
-                        *pattern = Value::String(REDACTED_PLACEHOLDER.into());
+            if let Some(entries) = phases.as_sequence_mut() {
+                for phase in entries {
+                    for trigger in ["enter", "exit"] {
+                        if let Some(pattern) =
+                            phase.get_mut(trigger).and_then(|t| t.get_mut("pattern"))
+                        {
+                            *pattern = Value::String(REDACTED_PLACEHOLDER.into());
+                        }
                     }
                 }
+            } else {
+                slurm.remove("phases");
             }
         }
     }
@@ -2176,9 +2260,26 @@ fn redact_config_snapshot_yaml(
             service.retain(|key, _| {
                 matches!(
                     key.as_str(),
-                    Some("depends_on" | "image" | "x-slurm" | "environment")
+                    Some("depends_on" | "image" | "readiness" | "x-slurm" | "environment")
                 )
             });
+            if let Some(readiness) = service.get_mut("readiness") {
+                let keep = readiness.as_mapping_mut().is_some_and(|map| {
+                    // Retain only redaction-safe structural fields (never URLs,
+                    // log regex patterns, or probe commands that could contain
+                    // hostnames or secrets).
+                    map.retain(|k, _| {
+                        matches!(
+                            k.as_str(),
+                            Some("type" | "port" | "seconds" | "status_code" | "timeout_seconds")
+                        )
+                    });
+                    map.get("type").and_then(Value::as_str).is_some()
+                });
+                if !keep {
+                    service.remove("readiness");
+                }
+            }
             if let Some(environment) = service.get_mut("environment") {
                 let keep = environment.as_mapping_mut().is_some_and(|settings| {
                     settings.retain(|name, value| {
@@ -2514,6 +2615,32 @@ pub fn verify_run_bundle(bundle_dir: &Path) -> Result<RunBundleVerifyReport> {
         );
     }
 
+    // Verify optional report.html receipt binding symmetrically.
+    if let Some(report_sha) = receipt.report_html_sha256.as_deref() {
+        if !receipt.report_included {
+            bail!(
+                "{} records report_html_sha256 while report_included=false",
+                RECEIPT_FILE_NAME
+            );
+        }
+        verify_receipt_binding(&expected_digests, REPORT_FILE_NAME, report_sha)?;
+    } else if receipt.report_included {
+        if !expected_digests.contains_key(REPORT_FILE_NAME) {
+            bail!(
+                "{} declares report_included=true, but {} is missing from {}",
+                RECEIPT_FILE_NAME,
+                REPORT_FILE_NAME,
+                CHECKSUMS_FILE_NAME
+            );
+        }
+    } else if expected_digests.contains_key(REPORT_FILE_NAME) {
+        bail!(
+            "bundle contains {} without report_included=true in {}",
+            REPORT_FILE_NAME,
+            RECEIPT_FILE_NAME
+        );
+    }
+
     // Verify receipt per-job SHA-256 bindings match SHA256SUMS.
     for job in &receipt.jobs {
         let rec_rel = format!(
@@ -2598,6 +2725,11 @@ pub fn verify_run_bundle(bundle_dir: &Path) -> Result<RunBundleVerifyReport> {
                 tracked_paths::ARTIFACT_MANIFEST_FILE_NAME
             );
             verify_receipt_binding(&expected_digests, &rel, artifact_sha)?;
+            verify_exported_artifact_payload_digests(
+                &bundle_dir.join(&rel),
+                &job.job_id,
+                &expected_digests,
+            )?;
         }
         // Verify `effective_config_sha256` against the exported record's `config_snapshot_yaml`.
         let exported_record: SubmissionRecord = serde_json::from_str(
@@ -2618,6 +2750,21 @@ pub fn verify_run_bundle(bundle_dir: &Path) -> Result<RunBundleVerifyReport> {
                 actual_config_sha
             );
         }
+    }
+
+    // Verify optional in-toto / SLSA v1 provenance statement subjects against SHA256SUMS.
+    if expected_digests.contains_key(PROVENANCE_STATEMENT_FILE_NAME) {
+        verify_provenance_statement(
+            &bundle_dir.join(PROVENANCE_STATEMENT_FILE_NAME),
+            &expected_digests,
+        )?;
+    } else if receipt.provenance_statement_included {
+        bail!(
+            "{} declares provenance_statement_included=true, but {} is missing from {}",
+            RECEIPT_FILE_NAME,
+            PROVENANCE_STATEMENT_FILE_NAME,
+            CHECKSUMS_FILE_NAME
+        );
     }
 
     let jobs_replayed = verify_archive_replay_in_dir(bundle_dir, &receipt.jobs)?;
@@ -2843,8 +2990,456 @@ fn write_new_file_no_clobber(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn verify_exported_artifact_payload_digests(
+    manifest_path: &Path,
+    job_id: &str,
+    expected_digests: &BTreeMap<String, String>,
+) -> Result<()> {
+    let manifest: ArtifactManifest =
+        serde_json::from_str(&fs::read_to_string(manifest_path).with_context(|| {
+            format!(
+                "failed to read artifact manifest {}",
+                manifest_path.display()
+            )
+        })?)
+        .with_context(|| {
+            format!(
+                "failed to parse artifact manifest {}",
+                manifest_path.display()
+            )
+        })?;
+    for (rel_path, expected_opt) in &manifest.file_digests {
+        let Some(expected_sha) = expected_opt.as_deref() else {
+            continue;
+        };
+        let normalized_rel = rel_path.replace('\\', "/");
+        let bundle_rel = format!(
+            "{}/{job_id}/{}/{}/{normalized_rel}",
+            tracked_paths::METADATA_DIR_NAME,
+            tracked_paths::ARTIFACTS_DIR_NAME,
+            tracked_paths::ARTIFACT_PAYLOAD_DIR_NAME
+        );
+        let Some(actual_sha) = expected_digests.get(&bundle_rel) else {
+            bail!(
+                "artifact manifest for job {job_id} records digest for '{normalized_rel}', but '{bundle_rel}' is missing from {}",
+                CHECKSUMS_FILE_NAME
+            );
+        };
+        if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+            bail!(
+                "artifact payload digest mismatch for job {job_id} file '{normalized_rel}': manifest records {expected_sha}, {} has {actual_sha}",
+                CHECKSUMS_FILE_NAME
+            );
+        }
+    }
+    Ok(())
+}
+
+fn verify_provenance_statement(
+    statement_path: &Path,
+    expected_digests: &BTreeMap<String, String>,
+) -> Result<()> {
+    let stmt: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(statement_path)
+            .with_context(|| format!("failed to read {}", statement_path.display()))?,
+    )
+    .with_context(|| format!("failed to parse {}", statement_path.display()))?;
+    if stmt.get("_type").and_then(serde_json::Value::as_str) != Some(IN_TOTO_STATEMENT_V1_TYPE) {
+        bail!(
+            "{} must have _type = {:?}",
+            PROVENANCE_STATEMENT_FILE_NAME,
+            IN_TOTO_STATEMENT_V1_TYPE
+        );
+    }
+    if stmt
+        .get("predicateType")
+        .and_then(serde_json::Value::as_str)
+        != Some(SLSA_PROVENANCE_V1_PREDICATE_TYPE)
+    {
+        bail!(
+            "{} must have predicateType = {:?}",
+            PROVENANCE_STATEMENT_FILE_NAME,
+            SLSA_PROVENANCE_V1_PREDICATE_TYPE
+        );
+    }
+    let subjects = stmt
+        .get("subject")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| {
+            anyhow::anyhow!("{} missing subject array", PROVENANCE_STATEMENT_FILE_NAME)
+        })?;
+    if subjects.is_empty() {
+        bail!(
+            "{} subject array must not be empty",
+            PROVENANCE_STATEMENT_FILE_NAME
+        );
+    }
+    let mut seen_subjects = BTreeSet::new();
+    for entry in subjects {
+        let name = entry
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "{} subject entry missing name",
+                    PROVENANCE_STATEMENT_FILE_NAME
+                )
+            })?;
+        if !seen_subjects.insert(name) {
+            bail!(
+                "{} contains duplicate subject '{}'",
+                PROVENANCE_STATEMENT_FILE_NAME,
+                name
+            );
+        }
+        let sha = entry
+            .get("digest")
+            .and_then(|d| d.get("sha256"))
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "{} subject '{}' missing digest.sha256",
+                    PROVENANCE_STATEMENT_FILE_NAME,
+                    name
+                )
+            })?;
+        let Some(actual) = expected_digests.get(name) else {
+            bail!(
+                "{} subject '{}' is missing from {}",
+                PROVENANCE_STATEMENT_FILE_NAME,
+                name,
+                CHECKSUMS_FILE_NAME
+            );
+        };
+        if !actual.eq_ignore_ascii_case(sha) {
+            bail!(
+                "{} subject digest mismatch for {}: statement has {}, {} has {}",
+                PROVENANCE_STATEMENT_FILE_NAME,
+                name,
+                sha,
+                CHECKSUMS_FILE_NAME,
+                actual
+            );
+        }
+    }
+    for rel in expected_digests.keys() {
+        if rel == PROVENANCE_STATEMENT_FILE_NAME || rel == RO_CRATE_FILE_NAME {
+            continue;
+        }
+        if !seen_subjects.contains(rel.as_str()) {
+            bail!(
+                "{} is missing required subject '{}' listed in {}",
+                PROVENANCE_STATEMENT_FILE_NAME,
+                rel,
+                CHECKSUMS_FILE_NAME
+            );
+        }
+    }
+    Ok(())
+}
+
+fn build_provenance_statement(
+    receipt: &RunBundleReceipt,
+    exported_records: &[SubmissionRecord],
+    options: &RunBundleExportOptions,
+    pre_statement_digests: &BTreeMap<String, String>,
+) -> serde_json::Value {
+    let subjects: Vec<serde_json::Value> = pre_statement_digests
+        .iter()
+        .map(|(name, sha)| {
+            serde_json::json!({
+                "name": name,
+                "digest": { "sha256": sha }
+            })
+        })
+        .collect();
+
+    let mut resolved_dependencies = Vec::new();
+    for (job, record) in receipt.jobs.iter().zip(exported_records.iter()) {
+        if let Some(script_sha) = job.submitted_script_source_sha256.as_deref() {
+            resolved_dependencies.push(serde_json::json!({
+                "name": format!("submitted-script/{}.sbatch", job.job_id),
+                "digest": { "sha256": script_sha },
+                "annotations": {
+                    "job_id": job.job_id,
+                    "role": "submitted_sbatch_script"
+                }
+            }));
+        }
+        if let Some(prov) = record.provenance.as_ref() {
+            if let Some(git) = prov.git.as_ref() {
+                resolved_dependencies.push(serde_json::json!({
+                    "name": format!("git/{}", job.job_id),
+                    "digest": { "gitCommit": git.sha },
+                    "annotations": {
+                        "job_id": job.job_id,
+                        "dirty": git.dirty
+                    }
+                }));
+            }
+            if let Some(source_hash) = prov.source_content_hash.as_deref() {
+                resolved_dependencies.push(serde_json::json!({
+                    "name": format!("source-snapshot/{}", job.job_id),
+                    "digest": { "sha256": source_hash },
+                    "annotations": { "job_id": job.job_id }
+                }));
+            }
+            let service_names: BTreeSet<&str> = prov
+                .image_refs
+                .keys()
+                .chain(prov.image_digests.keys())
+                .map(String::as_str)
+                .collect();
+            for svc in service_names {
+                let image_ref = prov.image_refs.get(svc);
+                let digests = prov.image_digests.get(svc);
+                let mut digest_map = serde_json::Map::new();
+                if let Some(art_sha) = digests.and_then(|d| d.artifact_sha256.as_deref()) {
+                    digest_map.insert(
+                        "sha256".to_string(),
+                        serde_json::Value::String(art_sha.to_string()),
+                    );
+                }
+                let mut annotations = serde_json::Map::new();
+                annotations.insert(
+                    "job_id".to_string(),
+                    serde_json::Value::String(job.job_id.clone()),
+                );
+                annotations.insert(
+                    "service".to_string(),
+                    serde_json::Value::String(svc.to_string()),
+                );
+                if let Some(reg) = digests.and_then(|d| d.registry_digest.as_deref()) {
+                    annotations.insert(
+                        "registry_digest".to_string(),
+                        serde_json::Value::String(reg.to_string()),
+                    );
+                }
+                if let Some(base_sha) = digests.and_then(|d| d.base_artifact_sha256.as_deref()) {
+                    annotations.insert(
+                        "base_artifact_sha256".to_string(),
+                        serde_json::Value::String(base_sha.to_string()),
+                    );
+                }
+                if let Some(recipe_sha) = digests.and_then(|d| d.prepare_recipe_sha256.as_deref()) {
+                    annotations.insert(
+                        "prepare_recipe_sha256".to_string(),
+                        serde_json::Value::String(recipe_sha.to_string()),
+                    );
+                }
+                let mut dep = serde_json::Map::new();
+                if let Some(image_ref) = image_ref {
+                    dep.insert(
+                        "uri".to_string(),
+                        serde_json::Value::String(image_ref.clone()),
+                    );
+                }
+                dep.insert(
+                    "name".to_string(),
+                    serde_json::Value::String(format!("container/{}/{svc}", job.job_id)),
+                );
+                if !digest_map.is_empty() {
+                    dep.insert("digest".to_string(), serde_json::Value::Object(digest_map));
+                }
+                dep.insert(
+                    "annotations".to_string(),
+                    serde_json::Value::Object(annotations),
+                );
+                resolved_dependencies.push(serde_json::Value::Object(dep));
+            }
+            for (staged_uri, staged_digest) in &prov.staged_inputs {
+                let mut dep = serde_json::Map::new();
+                dep.insert(
+                    "uri".to_string(),
+                    serde_json::Value::String(staged_uri.clone()),
+                );
+                dep.insert(
+                    "name".to_string(),
+                    serde_json::Value::String(format!("staged-input/{}/{staged_uri}", job.job_id)),
+                );
+                if staged_digest.len() == 64 && staged_digest.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    dep.insert(
+                        "digest".to_string(),
+                        serde_json::json!({ "sha256": staged_digest.to_ascii_lowercase() }),
+                    );
+                } else {
+                    dep.insert(
+                        "annotations".to_string(),
+                        serde_json::json!({
+                            "job_id": job.job_id,
+                            "cache_key": staged_digest
+                        }),
+                    );
+                }
+                resolved_dependencies.push(serde_json::Value::Object(dep));
+            }
+        }
+    }
+
+    let mut byproducts = Vec::new();
+    for name in [
+        RECEIPT_FILE_NAME,
+        REDACTION_REPORT_FILE_NAME,
+        REPORT_FILE_NAME,
+    ] {
+        if let Some(sha) = pre_statement_digests.get(name) {
+            byproducts.push(serde_json::json!({
+                "name": name,
+                "digest": { "sha256": sha }
+            }));
+        }
+    }
+    for job in &receipt.jobs {
+        for (rel, sha_opt) in [
+            (
+                format!(
+                    "{}/{}/{}",
+                    tracked_paths::METADATA_DIR_NAME,
+                    job.job_id,
+                    tracked_paths::HOST_FACTS_FILE_NAME
+                ),
+                job.host_facts_sha256.as_deref(),
+            ),
+            (
+                format!(
+                    "{}/{}/{}",
+                    tracked_paths::METADATA_DIR_NAME,
+                    job.job_id,
+                    tracked_paths::STATE_FILE_NAME
+                ),
+                job.state_sha256.as_deref(),
+            ),
+            (
+                format!(
+                    "{}/{}/{}",
+                    tracked_paths::METADATA_DIR_NAME,
+                    job.job_id,
+                    tracked_paths::EVENTS_FILE_NAME
+                ),
+                job.events_sha256.as_deref(),
+            ),
+            (
+                format!(
+                    "{}/{}/{}/{}",
+                    tracked_paths::METADATA_DIR_NAME,
+                    job.job_id,
+                    tracked_paths::ARTIFACTS_DIR_NAME,
+                    tracked_paths::ARTIFACT_MANIFEST_FILE_NAME
+                ),
+                job.artifact_manifest_sha256.as_deref(),
+            ),
+        ] {
+            if let Some(sha) = sha_opt {
+                byproducts.push(serde_json::json!({
+                    "name": rel,
+                    "digest": { "sha256": sha }
+                }));
+            }
+        }
+        for (metric_name, sha) in &job.metrics_file_sha256 {
+            byproducts.push(serde_json::json!({
+                "name": format!(
+                    "{}/{}/{}/{metric_name}",
+                    tracked_paths::METADATA_DIR_NAME,
+                    job.job_id,
+                    tracked_paths::METRICS_DIR_NAME
+                ),
+                "digest": { "sha256": sha }
+            }));
+        }
+    }
+
+    let earliest_submitted = receipt
+        .jobs
+        .iter()
+        .map(|j| j.submitted_at)
+        .min()
+        .unwrap_or(receipt.exported_at_unix);
+    let job_ids: Vec<&str> = receipt.jobs.iter().map(|j| j.job_id.as_str()).collect();
+
+    serde_json::json!({
+        "_type": IN_TOTO_STATEMENT_V1_TYPE,
+        "subject": subjects,
+        "predicateType": SLSA_PROVENANCE_V1_PREDICATE_TYPE,
+        "predicate": {
+            "buildDefinition": {
+                "buildType": HPC_COMPOSE_SLURM_RUN_BUILD_TYPE,
+                "externalParameters": {
+                    "primary_job_id": receipt.primary_job_id,
+                    "job_ids": job_ids,
+                    "export_policy_version": receipt.export_policy_version,
+                    "include_logs": options.include_logs,
+                    "include_artifacts": options.include_artifacts,
+                    "include_annotations": options.include_annotations,
+                    "ro_crate": options.ro_crate,
+                    "report": receipt.report_included
+                },
+                "internalParameters": {
+                    "bundle_receipt_schema_version": receipt.schema_version,
+                    "redaction_report_schema_version": REDACTION_REPORT_SCHEMA_VERSION,
+                    "slsa_assurance": "self_attested_cli_l1"
+                },
+                "resolvedDependencies": resolved_dependencies
+            },
+            "runDetails": {
+                "builder": {
+                    "id": format!("https://hpc-compose.dev/cli/v{}", receipt.tool_version),
+                    "version": {
+                        "hpc-compose": receipt.tool_version
+                    }
+                },
+                "metadata": {
+                    "invocationId": receipt.primary_job_id,
+                    "startedOn": format_unix_rfc3339_utc(earliest_submitted),
+                    "finishedOn": format_unix_rfc3339_utc(receipt.exported_at_unix)
+                },
+                "byproducts": byproducts
+            }
+        }
+    })
+}
+
+fn file_encoding_format(rel_path: &str) -> &'static str {
+    if rel_path.ends_with(".jsonl") {
+        "application/x-ndjson"
+    } else if rel_path.ends_with(".json") {
+        "application/json"
+    } else if rel_path.ends_with(".html") {
+        "text/html"
+    } else if rel_path.ends_with(".yaml") || rel_path.ends_with(".yml") {
+        "application/yaml"
+    } else if rel_path.ends_with(".log")
+        || rel_path.ends_with(".out")
+        || rel_path.ends_with(".err")
+        || rel_path.ends_with(".sbatch")
+        || rel_path.ends_with(".txt")
+    {
+        "text/plain"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+fn ro_crate_action_status(job_status: Option<&str>) -> &'static str {
+    let Some(raw) = job_status else {
+        return "http://schema.org/CompletedActionStatus";
+    };
+    let head = raw.split_whitespace().next().unwrap_or(raw);
+    match head.to_ascii_uppercase().as_str() {
+        "FAILED" | "TIMEOUT" | "OUT_OF_MEMORY" | "NODE_FAIL" | "BOOT_FAIL" | "CANCELLED"
+        | "DEADLINE" | "PREEMPTED" => "http://schema.org/FailedActionStatus",
+        "RUNNING" | "PENDING" | "COMPLETING" | "CONFIGURING" | "REQUEUED" | "SUSPENDED" => {
+            "http://schema.org/ActiveActionStatus"
+        }
+        _ => "http://schema.org/CompletedActionStatus",
+    }
+}
+
 fn build_ro_crate_metadata(
     receipt: &RunBundleReceipt,
+    exported_records: &[SubmissionRecord],
+    exported_run_states: &[ExportedJobRunState],
     file_digests: &BTreeMap<String, String>,
 ) -> serde_json::Value {
     let mut graph = Vec::new();
@@ -2859,19 +3454,39 @@ fn build_ro_crate_metadata(
         .keys()
         .map(|rel| serde_json::json!({ "@id": rel }))
         .collect();
-    let mentions: Vec<serde_json::Value> = receipt
+    let mut mentions: Vec<serde_json::Value> = receipt
         .jobs
         .iter()
         .map(|j| serde_json::json!({ "@id": format!("#job-{}", j.job_id) }))
         .collect();
+    mentions.push(serde_json::json!({ "@id": "#verify-bundle" }));
 
     graph.push(serde_json::json!({
         "@id": "./",
         "@type": "Dataset",
         "name": format!("hpc-compose publish-safe run bundle ({})", receipt.primary_job_id),
+        "description": format!(
+            "Publish-safe, offline-replayable hpc-compose Slurm execution bundle covering {} job(s), sealed with SHA256SUMS, redaction accounting, and SLSA v1 provenance.",
+            receipt.jobs.len()
+        ),
+        "datePublished": format_unix_rfc3339_utc(receipt.exported_at_unix),
+        "license": { "@id": "#license-unspecified" },
         "conformsTo": { "@id": "https://w3id.org/ro/wfrun/process/0.5" },
         "hasPart": has_part,
         "mentions": mentions
+    }));
+
+    graph.push(serde_json::json!({
+        "@id": "https://w3id.org/ro/wfrun/process/0.5",
+        "@type": "CreativeWork",
+        "name": "Process Run Crate",
+        "version": "0.5"
+    }));
+
+    graph.push(serde_json::json!({
+        "@id": "#license-unspecified",
+        "@type": "CreativeWork",
+        "name": "Unspecified (see accompanying repository or archival record)"
     }));
 
     graph.push(serde_json::json!({
@@ -2881,7 +3496,26 @@ fn build_ro_crate_metadata(
         "version": receipt.tool_version
     }));
 
-    for job in &receipt.jobs {
+    let mut verify_objects = vec![serde_json::json!({ "@id": RECEIPT_FILE_NAME })];
+    if file_digests.contains_key(PROVENANCE_STATEMENT_FILE_NAME) {
+        verify_objects.push(serde_json::json!({ "@id": PROVENANCE_STATEMENT_FILE_NAME }));
+    }
+    graph.push(serde_json::json!({
+        "@id": "#verify-bundle",
+        "@type": "CheckAction",
+        "name": "hpc-compose bundle integrity and publish-safe disclosure check",
+        "instrument": { "@id": "#hpc-compose" },
+        "object": verify_objects,
+        "result": [{ "@id": REDACTION_REPORT_FILE_NAME }],
+        "actionStatus": "http://schema.org/CompletedActionStatus"
+    }));
+
+    for ((job, record), run_state) in receipt
+        .jobs
+        .iter()
+        .zip(exported_records.iter())
+        .zip(exported_run_states.iter())
+    {
         let mut objects = Vec::new();
         let rec_rel = format!(
             "{}/{}/{}.json",
@@ -2900,6 +3534,48 @@ fn build_ro_crate_metadata(
                 )
             }));
         }
+
+        let mut container_refs = Vec::new();
+        if let Some(prov) = record.provenance.as_ref() {
+            for (svc, image_ref) in &prov.image_refs {
+                let container_id = format!("#container-{}-{svc}", job.job_id);
+                let additional_type = if image_ref.to_ascii_lowercase().ends_with(".sif") {
+                    "https://w3id.org/ro/terms/workflow-run#SIFImage"
+                } else {
+                    "https://w3id.org/ro/terms/workflow-run#DockerImage"
+                };
+                let mut node = serde_json::Map::new();
+                node.insert(
+                    "@id".to_string(),
+                    serde_json::Value::String(container_id.clone()),
+                );
+                node.insert(
+                    "@type".to_string(),
+                    serde_json::Value::String("ContainerImage".to_string()),
+                );
+                node.insert(
+                    "additionalType".to_string(),
+                    serde_json::json!({ "@id": additional_type }),
+                );
+                node.insert(
+                    "name".to_string(),
+                    serde_json::Value::String(image_ref.clone()),
+                );
+                if let Some(sha) = prov
+                    .image_digests
+                    .get(svc)
+                    .and_then(|d| d.artifact_sha256.as_deref())
+                {
+                    node.insert(
+                        "sha256".to_string(),
+                        serde_json::Value::String(sha.to_string()),
+                    );
+                }
+                graph.push(serde_json::Value::Object(node));
+                container_refs.push(serde_json::json!({ "@id": container_id }));
+            }
+        }
+
         let mut results = Vec::new();
         if job.host_facts_sha256.is_some() {
             results.push(serde_json::json!({
@@ -2921,6 +3597,16 @@ fn build_ro_crate_metadata(
                 )
             }));
         }
+        if job.events_sha256.is_some() {
+            results.push(serde_json::json!({
+                "@id": format!(
+                    "{}/{}/{}",
+                    tracked_paths::METADATA_DIR_NAME,
+                    job.job_id,
+                    tracked_paths::EVENTS_FILE_NAME
+                )
+            }));
+        }
         for name in job.metrics_file_sha256.keys() {
             results.push(serde_json::json!({
                 "@id": format!(
@@ -2931,26 +3617,90 @@ fn build_ro_crate_metadata(
                 )
             }));
         }
-        graph.push(serde_json::json!({
-            "@id": format!("#job-{}", job.job_id),
-            "@type": "CreateAction",
-            "name": format!("hpc-compose job {}", job.job_id),
-            "instrument": { "@id": "#hpc-compose" },
-            "object": objects,
-            "result": results
-        }));
+        if job.artifact_manifest_sha256.is_some() {
+            results.push(serde_json::json!({
+                "@id": format!(
+                    "{}/{}/{}/{}",
+                    tracked_paths::METADATA_DIR_NAME,
+                    job.job_id,
+                    tracked_paths::ARTIFACTS_DIR_NAME,
+                    tracked_paths::ARTIFACT_MANIFEST_FILE_NAME
+                )
+            }));
+        }
+        for log_name in &job.included_logs {
+            results.push(serde_json::json!({
+                "@id": format!(
+                    "{}/{}/{}/{log_name}",
+                    tracked_paths::METADATA_DIR_NAME,
+                    job.job_id,
+                    tracked_paths::LOGS_DIR_NAME
+                )
+            }));
+        }
+        if receipt.report_included && file_digests.contains_key(REPORT_FILE_NAME) {
+            results.push(serde_json::json!({ "@id": REPORT_FILE_NAME }));
+        }
+
+        let mut action = serde_json::Map::new();
+        action.insert(
+            "@id".to_string(),
+            serde_json::Value::String(format!("#job-{}", job.job_id)),
+        );
+        action.insert(
+            "@type".to_string(),
+            serde_json::Value::String("CreateAction".to_string()),
+        );
+        action.insert(
+            "name".to_string(),
+            serde_json::Value::String(format!("hpc-compose job {}", job.job_id)),
+        );
+        let start_unix = run_state.job_started_at.unwrap_or(job.submitted_at);
+        action.insert(
+            "startTime".to_string(),
+            serde_json::Value::String(format_unix_rfc3339_utc(start_unix)),
+        );
+        if let Some(finished_unix) = run_state.job_finished_at {
+            action.insert(
+                "endTime".to_string(),
+                serde_json::Value::String(format_unix_rfc3339_utc(finished_unix)),
+            );
+        }
+        action.insert(
+            "actionStatus".to_string(),
+            serde_json::Value::String(
+                ro_crate_action_status(run_state.job_status.as_deref()).to_string(),
+            ),
+        );
+        action.insert(
+            "instrument".to_string(),
+            serde_json::json!({ "@id": "#hpc-compose" }),
+        );
+        if !container_refs.is_empty() {
+            action.insert(
+                "containerImage".to_string(),
+                serde_json::Value::Array(container_refs),
+            );
+        }
+        action.insert("object".to_string(), serde_json::Value::Array(objects));
+        action.insert("result".to_string(), serde_json::Value::Array(results));
+        graph.push(serde_json::Value::Object(action));
     }
 
     for (rel, sha) in file_digests {
         graph.push(serde_json::json!({
             "@id": rel,
             "@type": "File",
+            "encodingFormat": file_encoding_format(rel),
             "sha256": sha
         }));
     }
 
     serde_json::json!({
-        "@context": "https://w3id.org/ro/crate/1.1/context",
+        "@context": [
+            "https://w3id.org/ro/crate/1.1/context",
+            "https://w3id.org/ro/terms/workflow-run/context"
+        ],
         "@graph": graph
     })
 }
@@ -2992,6 +3742,117 @@ mod tests {
         assert_eq!(doc["slurm"]["account"].as_str(), Some(first.as_str()));
         assert_eq!(doc["slurm"]["partition"].as_str(), Some(partition.as_str()));
         assert_eq!(doc["slurm"]["nodes"].as_u64(), Some(2));
+    }
+
+    #[test]
+    fn redact_config_snapshot_keeps_safe_readiness_type_and_strips_urls_and_patterns() {
+        let mut redactor = PublishRedactor::new();
+        let redacted = redact_config_snapshot_yaml(
+            "services:\n  server:\n    image: pytorch/pytorch:2.5.1\n    readiness:\n      type: http\n      url: http://secret-host.internal:8080/health?token=abc\n      status_code: 200\n      timeout_seconds: 120\n  worker:\n    image: alpine:3.21\n    readiness:\n      type: log\n      pattern: secret-ready-token\n",
+            &mut redactor,
+            &BTreeSet::new(),
+        )
+        .expect("redacted snapshot");
+        let doc: serde_norway::Value = serde_norway::from_str(&redacted).expect("yaml");
+        assert_eq!(
+            doc["services"]["server"]["readiness"]["type"].as_str(),
+            Some("http")
+        );
+        assert_eq!(
+            doc["services"]["server"]["readiness"]["status_code"].as_u64(),
+            Some(200)
+        );
+        assert!(doc["services"]["server"]["readiness"].get("url").is_none());
+        assert_eq!(
+            doc["services"]["worker"]["readiness"]["type"].as_str(),
+            Some("log")
+        );
+        assert!(
+            doc["services"]["worker"]["readiness"]
+                .get("pattern")
+                .is_none()
+        );
+        assert!(!redacted.contains("secret-host"));
+        assert!(!redacted.contains("secret-ready-token"));
+    }
+
+    #[test]
+    fn redacted_config_snapshot_preserves_phases_nodes_watchdog_and_gpu_in_archive_mode() {
+        let mut redactor = PublishRedactor::new();
+        let raw = r#"name: pilot-vllm
+runtime:
+  backend: pyxis
+  gpu: auto
+x-slurm:
+  nodes: 2
+  gpus: 1
+  cache_dir: /shared/cache
+  metrics:
+    enabled: true
+    interval_seconds: 5
+    collectors: [gpu, cpu, slurm]
+  watchdog:
+    enabled: true
+    action: warn
+    grace_period_seconds: 60
+    gpu:
+      window_seconds: 300
+      compute_below_pct: 5
+      memory_resident_above_pct: 50
+    cpu:
+      window_seconds: 300
+      compute_below_pct: 5
+      memory_resident_above_pct: 50
+  phases:
+    - name: model_load
+      enter: { type: service, service: vllm, on: started }
+      exit: { type: service, service: vllm, on: healthy }
+      expect_idle: [gpu]
+services:
+  vllm:
+    image: vllm/vllm-openai:v0.8.5
+    x-slurm:
+      gpus: 1
+      failure_policy: { mode: fail_job }
+    readiness:
+      type: http
+      url: http://127.0.0.1:8000/health
+      status_code: 200
+      timeout_seconds: 600
+"#;
+        let redacted =
+            redact_config_snapshot_yaml(raw, &mut redactor, &BTreeSet::new()).expect("redacted");
+        assert!(
+            !redacted.contains("127.0.0.1:8000"),
+            "redacted snapshot must strip readiness URL: {redacted}"
+        );
+        // Full EffectiveComposeConfig deserialization fails because readiness.url is stripped;
+        // section-level snapshot readers must still recover phases, nodes, watchdog, and GPU flags.
+        let phases = crate::spec::EffectiveComposeConfig::snapshot_declared_phases(&redacted)
+            .expect("declared phases must parse from redacted snapshot");
+        assert_eq!(phases.len(), 1);
+        assert_eq!(phases[0].name, "model_load");
+        assert_eq!(
+            phases[0].expect_idle,
+            vec![crate::spec::PhaseIdleResource::Gpu]
+        );
+        assert_eq!(
+            crate::spec::EffectiveComposeConfig::snapshot_allocation_nodes(&redacted),
+            Some(2)
+        );
+        let watchdog = crate::spec::EffectiveComposeConfig::snapshot_watchdog_config(&redacted)
+            .expect("watchdog must parse from redacted snapshot")
+            .expect("watchdog present");
+        assert!(watchdog.enabled);
+        assert_eq!(watchdog.grace_period_seconds, 60);
+        assert_eq!(
+            crate::spec::EffectiveComposeConfig::snapshot_metrics_interval_seconds(&redacted),
+            Some(5)
+        );
+        assert_eq!(
+            crate::spec::EffectiveComposeConfig::snapshot_requests_gpu(&redacted),
+            Some(true)
+        );
     }
 
     #[test]
@@ -3037,6 +3898,8 @@ mod tests {
                 replay_verified: true,
                 ro_crate_included: false,
                 report_included: false,
+                report_html_sha256: None,
+                provenance_statement_included: false,
             },
             redaction: RedactionSummary::default(),
         };
@@ -3849,6 +4712,481 @@ mod tests {
             verify_run_bundle(&out_dir)
                 .expect("verify resumed")
                 .verified
+        );
+    }
+
+    #[test]
+    fn export_emits_valid_ro_crate_and_slsa_v1_provenance_statement_with_prepare_chain() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let root = tmpdir.path().join("project");
+        fs::create_dir_all(&root).expect("project root");
+        let mut record = sample_rich_job_fixture(&root, "9601");
+        record.script_sha256 = Some("a".repeat(64));
+        record.provenance = Some(super::super::provenance::JobProvenance {
+            tool_version: "0.4.0".into(),
+            git: Some(super::super::provenance::GitProvenance {
+                sha: "deadbeef1234567890".into(),
+                dirty: false,
+                branch: Some("private-branch".into()),
+            }),
+            image_refs: BTreeMap::from([(
+                "api".into(),
+                "docker://ghcr.io/org/api@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            )]),
+            image_digests: BTreeMap::from([(
+                "api".into(),
+                super::super::provenance::ResolvedImageDigest {
+                    artifact_sha256: Some("b".repeat(64)),
+                    registry_digest: Some(format!("sha256:{}", "0".repeat(64))),
+                    base_artifact_sha256: Some("c".repeat(64)),
+                    prepare_recipe_sha256: Some("d".repeat(64)),
+                },
+            )]),
+            staged_inputs: BTreeMap::new(),
+            source_content_hash: Some("e".repeat(64)),
+        });
+
+        let out_dir = tmpdir.path().join("bundle-prov");
+        let report = export_run_bundle(
+            &[record],
+            &RunBundleExportOptions {
+                out_dir: out_dir.clone(),
+                include_logs: false,
+                include_artifacts: false,
+                include_annotations: false,
+                ro_crate: true,
+                tarball: false,
+                known_secrets: BTreeSet::new(),
+                archive_boundary: Some(root),
+                report_generator: Some(|_, _| Ok(b"<!doctype html><html></html>".to_vec())),
+            },
+        )
+        .expect("export bundle with ro-crate + provenance");
+
+        assert!(report.receipt.provenance_statement_included);
+        assert!(report.receipt.report_html_sha256.is_some());
+        let job_entry = &report.receipt.jobs[0];
+        assert_eq!(
+            job_entry.source_git_sha.as_deref(),
+            Some("deadbeef1234567890")
+        );
+        assert_eq!(job_entry.source_git_dirty, Some(false));
+        assert_eq!(
+            job_entry
+                .service_images
+                .get("api")
+                .and_then(|d| d.base_artifact_sha256.as_deref()),
+            Some("c".repeat(64).as_str())
+        );
+        assert_eq!(
+            job_entry
+                .service_images
+                .get("api")
+                .and_then(|d| d.prepare_recipe_sha256.as_deref()),
+            Some("d".repeat(64).as_str())
+        );
+
+        // 1. Validate in-toto Statement v1 / SLSA Provenance v1.
+        let stmt: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(out_dir.join(PROVENANCE_STATEMENT_FILE_NAME)).expect("read stmt"),
+        )
+        .expect("parse stmt");
+        assert_eq!(stmt["_type"], IN_TOTO_STATEMENT_V1_TYPE);
+        assert_eq!(stmt["predicateType"], SLSA_PROVENANCE_V1_PREDICATE_TYPE);
+        assert_eq!(
+            stmt["predicate"]["buildDefinition"]["buildType"],
+            HPC_COMPOSE_SLURM_RUN_BUILD_TYPE
+        );
+        let deps = stmt["predicate"]["buildDefinition"]["resolvedDependencies"]
+            .as_array()
+            .expect("resolvedDependencies");
+        assert!(
+            deps.iter().any(
+                |d| d["annotations"]["base_artifact_sha256"] == "c".repeat(64)
+                    && d["annotations"]["prepare_recipe_sha256"] == "d".repeat(64)
+            ),
+            "container prepare derivation must appear in SLSA resolvedDependencies: {deps:?}"
+        );
+        // Private git branch must never leak into the statement.
+        assert!(!stmt.to_string().contains("private-branch"));
+
+        // 2. Validate Workflow Run RO-Crate 0.5 conformance fields.
+        let crate_json: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(out_dir.join(RO_CRATE_FILE_NAME)).expect("read ro-crate"),
+        )
+        .expect("parse ro-crate");
+        let contexts = crate_json["@context"].as_array().expect("@context array");
+        assert!(contexts.contains(&serde_json::json!("https://w3id.org/ro/crate/1.1/context")));
+        assert!(contexts.contains(&serde_json::json!(
+            "https://w3id.org/ro/terms/workflow-run/context"
+        )));
+        let graph = crate_json["@graph"].as_array().expect("@graph array");
+        let root_ds = graph
+            .iter()
+            .find(|n| n["@id"] == "./")
+            .expect("root dataset");
+        assert!(
+            root_ds["description"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
+        assert!(
+            root_ds["datePublished"]
+                .as_str()
+                .is_some_and(|s| s.ends_with('Z'))
+        );
+        assert_eq!(root_ds["license"]["@id"], "#license-unspecified");
+        assert!(
+            graph
+                .iter()
+                .any(|n| n["@id"] == "https://w3id.org/ro/wfrun/process/0.5"
+                    && n["@type"] == "CreativeWork"
+                    && n["version"] == "0.5"),
+            "Process Run Crate 0.5 profile node must exist in @graph"
+        );
+        assert!(
+            graph
+                .iter()
+                .any(|n| n["@id"] == "#verify-bundle" && n["@type"] == "CheckAction"),
+            "CheckAction #verify-bundle must exist in @graph"
+        );
+        assert!(
+            graph.iter().any(|n| n["@id"] == "#container-9601-api"
+                && n["@type"] == "ContainerImage"
+                && n["sha256"] == "b".repeat(64)),
+            "ContainerImage node must carry artifact sha256"
+        );
+        let action = graph
+            .iter()
+            .find(|n| n["@id"] == "#job-9601")
+            .expect("CreateAction");
+        assert!(
+            action["startTime"]
+                .as_str()
+                .is_some_and(|s| s.ends_with('Z'))
+        );
+        assert_eq!(
+            action["actionStatus"],
+            "http://schema.org/CompletedActionStatus"
+        );
+        let results = action["result"].as_array().expect("result array");
+        assert!(results.contains(&serde_json::json!({ "@id": REPORT_FILE_NAME })));
+        assert!(
+            graph
+                .iter()
+                .any(|n| n["@id"] == PROVENANCE_STATEMENT_FILE_NAME
+                    && n["@type"] == "File"
+                    && n["encodingFormat"] == "application/json"),
+            "provenance-statement.json must be indexed in RO-Crate @graph"
+        );
+    }
+
+    #[test]
+    fn verify_run_bundle_rejects_artifact_payload_mismatch_against_manifest_even_if_sha256sums_rewritten()
+     {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let root = tmpdir.path().join("project");
+        fs::create_dir_all(&root).expect("project root");
+        let record = sample_rich_job_fixture(&root, "9602");
+        let art_dir = root.join(".hpc-compose/9602/artifacts");
+        let payload_dir = art_dir.join("payload");
+        fs::create_dir_all(&payload_dir).expect("payload dir");
+        let payload_file = payload_dir.join("model.bin");
+        fs::write(&payload_file, b"original-weights").expect("write payload");
+        let good_sha = sha256_file(&payload_file).expect("sha");
+        let manifest = ArtifactManifest {
+            schema_version: 4,
+            job_id: "9602".into(),
+            collect_policy: "always".into(),
+            collected_at: "2026-12-15T10:00:00Z".into(),
+            job_outcome: "completed".into(),
+            attempt: None,
+            is_resume: None,
+            resume_dir: None,
+            declared_source_patterns: vec!["/hpc-compose/job/model.bin".into()],
+            matched_source_paths: vec!["/hpc-compose/job/model.bin".into()],
+            copied_relative_paths: vec!["model.bin".into()],
+            warnings: Vec::new(),
+            bundles: BTreeMap::new(),
+            file_digests: BTreeMap::from([("model.bin".into(), Some(good_sha))]),
+        };
+        write_pretty_json(&art_dir.join("manifest.json"), &manifest).expect("write manifest");
+
+        let out_dir = tmpdir.path().join("bundle-art-check");
+        export_run_bundle(
+            &[record],
+            &RunBundleExportOptions {
+                out_dir: out_dir.clone(),
+                include_logs: false,
+                include_artifacts: true,
+                include_annotations: false,
+                ro_crate: false,
+                tarball: false,
+                known_secrets: BTreeSet::new(),
+                archive_boundary: Some(root),
+                report_generator: None,
+            },
+        )
+        .expect("export with artifacts");
+        assert!(
+            verify_run_bundle(&out_dir)
+                .expect("initial verify")
+                .verified
+        );
+
+        // Tamper payload AND regenerate SHA256SUMS, leaving teardown manifest.json intact.
+        let exported_payload = out_dir.join(".hpc-compose/9602/artifacts/payload/model.bin");
+        fs::write(&exported_payload, b"tampered-weights").expect("tamper payload");
+        let tampered_digests = hash_bundle_files(&out_dir).expect("rehash");
+        write_sha256sums(&out_dir.join(CHECKSUMS_FILE_NAME), &tampered_digests)
+            .expect("rewrite SHA256SUMS");
+
+        let err = verify_run_bundle(&out_dir)
+            .expect_err("payload mismatch against artifact manifest.json must fail verification");
+        assert!(
+            err.to_string().contains("artifact payload digest mismatch"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn export_bundle_preserves_declared_idle_gpu_seconds_when_readiness_url_is_redacted() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let root = tmpdir.path().join("project");
+        fs::create_dir_all(&root).expect("project root");
+        let mut record = sample_rich_job_fixture(&root, "9603");
+        record.config_snapshot_yaml = Some(
+            r#"name: vllm-idle-parity
+runtime:
+  backend: pyxis
+  gpu: auto
+x-slurm:
+  nodes: 1
+  gpus: 1
+  cache_dir: /shared/cache
+  metrics:
+    enabled: true
+    interval_seconds: 5
+    collectors: [gpu]
+  phases:
+    - name: model_load
+      enter: { type: service, service: app, on: started }
+      exit: { type: service, service: app, on: healthy }
+      expect_idle: [gpu]
+services:
+  app:
+    image: vllm/vllm-openai:v0.8.5
+    x-slurm:
+      gpus: 1
+      failure_policy: { mode: fail_job }
+    readiness:
+      type: http
+      url: http://127.0.0.1:8000/health
+      status_code: 200
+      timeout_seconds: 600
+"#
+            .to_string(),
+        );
+        let job_root = root.join(".hpc-compose/9603");
+        record.submitted_at = 1_797_348_484;
+        fs::write(
+            job_root.join("state.json"),
+            r#"{"schema_version":3,"job_id":"9603","job_status":"COMPLETED","job_exit_code":0,"attempt":1,"is_resume":false,"job_started_at":1797348484,"job_finished_at":1797348509,"updated_at":1797348509,"services":[{"service_name":"app","completed_successfully":true,"nodelist":"hkn0101.cluster.local","started_at":1797348484,"ready_at":1797348499,"finished_at":1797348509,"last_exit_code":0}]}"#,
+        )
+        .expect("state");
+        fs::write(
+            job_root.join("events.jsonl"),
+            concat!(
+                "{\"seq\":1,\"ts_unix\":1797348484,\"kind\":\"job.started\"}\n",
+                "{\"seq\":2,\"ts_unix\":1797348484,\"kind\":\"phase.entered\",\"phase\":\"model_load\",\"track\":\"main\"}\n",
+                "{\"seq\":3,\"ts_unix\":1797348499,\"kind\":\"phase.exited\",\"phase\":\"model_load\",\"track\":\"main\"}\n",
+                "{\"seq\":4,\"ts_unix\":1797348509,\"kind\":\"job.finished\"}\n",
+            ),
+        )
+        .expect("events");
+        let metrics_dir = job_root.join("metrics");
+        fs::write(
+            metrics_dir.join("meta.json"),
+            r#"{"schema_version":1,"job_id":"9603","interval_seconds":5,"started_at":1797348484,"stopped_at":1797348509,"collectors":[{"name":"gpu","status":"ok","scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false,"degraded_ticks":0}]}"#,
+        )
+        .expect("meta");
+        fs::write(
+            metrics_dir.join("coverage.jsonl"),
+            concat!(
+                "{\"ts\":1797348484,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}\n",
+                "{\"ts\":1797348489,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}\n",
+                "{\"ts\":1797348494,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}\n",
+                "{\"ts\":1797348499,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}\n",
+                "{\"ts\":1797348504,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}\n",
+            ),
+        )
+        .expect("coverage");
+        fs::write(
+            metrics_dir.join("gpu.jsonl"),
+            concat!(
+                "{\"collector\":\"nvidia-smi\",\"device_kind\":\"physical\",\"index\":\"0\",\"name\":\"NVIDIA RTX 4090\",\"node\":\"hkn0101.cluster.local\",\"uuid\":\"GPU-1111-2222-3333\",\"vendor\":\"nvidia\",\"sampled_at\":\"2026-12-15T15:28:04Z\",\"utilization_gpu\":\"0\",\"utilization_memory\":\"0\",\"memory_used_mib\":\"4000\",\"memory_total_mib\":\"24564\",\"power_draw_w\":\"50.00\",\"power_limit_w\":\"450.00\"}\n",
+                "{\"collector\":\"nvidia-smi\",\"device_kind\":\"physical\",\"index\":\"0\",\"name\":\"NVIDIA RTX 4090\",\"node\":\"hkn0101.cluster.local\",\"uuid\":\"GPU-1111-2222-3333\",\"vendor\":\"nvidia\",\"sampled_at\":\"2026-12-15T15:28:09Z\",\"utilization_gpu\":\"0\",\"utilization_memory\":\"0\",\"memory_used_mib\":\"4000\",\"memory_total_mib\":\"24564\",\"power_draw_w\":\"50.00\",\"power_limit_w\":\"450.00\"}\n",
+                "{\"collector\":\"nvidia-smi\",\"device_kind\":\"physical\",\"index\":\"0\",\"name\":\"NVIDIA RTX 4090\",\"node\":\"hkn0101.cluster.local\",\"uuid\":\"GPU-1111-2222-3333\",\"vendor\":\"nvidia\",\"sampled_at\":\"2026-12-15T15:28:14Z\",\"utilization_gpu\":\"0\",\"utilization_memory\":\"0\",\"memory_used_mib\":\"4000\",\"memory_total_mib\":\"24564\",\"power_draw_w\":\"50.00\",\"power_limit_w\":\"450.00\"}\n",
+                "{\"collector\":\"nvidia-smi\",\"device_kind\":\"physical\",\"index\":\"0\",\"name\":\"NVIDIA RTX 4090\",\"node\":\"hkn0101.cluster.local\",\"uuid\":\"GPU-1111-2222-3333\",\"vendor\":\"nvidia\",\"sampled_at\":\"2026-12-15T15:28:19Z\",\"utilization_gpu\":\"0\",\"utilization_memory\":\"0\",\"memory_used_mib\":\"4000\",\"memory_total_mib\":\"24564\",\"power_draw_w\":\"50.00\",\"power_limit_w\":\"450.00\"}\n",
+                "{\"collector\":\"nvidia-smi\",\"device_kind\":\"physical\",\"index\":\"0\",\"name\":\"NVIDIA RTX 4090\",\"node\":\"hkn0101.cluster.local\",\"uuid\":\"GPU-1111-2222-3333\",\"vendor\":\"nvidia\",\"sampled_at\":\"2026-12-15T15:28:24Z\",\"utilization_gpu\":\"0\",\"utilization_memory\":\"0\",\"memory_used_mib\":\"4000\",\"memory_total_mib\":\"24564\",\"power_draw_w\":\"50.00\",\"power_limit_w\":\"450.00\"}\n",
+            ),
+        )
+        .expect("gpu");
+        let stats_opts = crate::job::StatsOptions {
+            summary: true,
+            by_phase: true,
+            ..Default::default()
+        };
+        let live_stats = crate::job::build_stats_snapshot_from_record_bounded(
+            record.clone(),
+            &stats_opts,
+            true,
+            None,
+        )
+        .expect("live stats");
+        let live_phases = live_stats.phases.as_ref().expect("live phases");
+        assert_eq!(
+            live_phases.conservation.declared_idle_gpu_seconds_total,
+            Some(15.0)
+        );
+        assert_eq!(
+            live_phases.conservation.undeclared_idle_gpu_seconds_total,
+            Some(5.0)
+        );
+
+        let out_dir = tmpdir.path().join("bundle-idle-parity");
+        export_run_bundle(
+            &[record],
+            &RunBundleExportOptions {
+                out_dir: out_dir.clone(),
+                include_logs: false,
+                include_artifacts: false,
+                include_annotations: false,
+                ro_crate: false,
+                tarball: false,
+                known_secrets: BTreeSet::new(),
+                archive_boundary: Some(root),
+                report_generator: None,
+            },
+        )
+        .expect("export bundle");
+        let archived_record =
+            crate::job::load_submission_record_from_archive_root(&out_dir, Some("9603"))
+                .expect("load archived record");
+        let archived_stats = crate::job::build_stats_snapshot_from_record_bounded(
+            archived_record,
+            &stats_opts,
+            true,
+            Some(&out_dir),
+        )
+        .expect("archived stats");
+        let archived_phases = archived_stats.phases.as_ref().expect("archived phases");
+        assert_eq!(
+            archived_phases.conservation.declared_idle_gpu_seconds_total,
+            live_phases.conservation.declared_idle_gpu_seconds_total
+        );
+        assert_eq!(
+            archived_phases
+                .conservation
+                .undeclared_idle_gpu_seconds_total,
+            live_phases.conservation.undeclared_idle_gpu_seconds_total
+        );
+        let archived_model_load = archived_phases
+            .phases
+            .iter()
+            .find(|r| r.name == "model_load")
+            .expect("archived model_load phase");
+        assert_eq!(
+            archived_model_load.expect_idle,
+            vec![crate::spec::PhaseIdleResource::Gpu]
+        );
+        assert_eq!(archived_model_load.declared_idle_gpu_seconds, Some(15.0));
+        assert_eq!(archived_model_load.undeclared_idle_gpu_seconds, Some(0.0));
+    }
+
+    #[test]
+    fn verify_run_bundle_rejects_stripped_provenance_subjects_and_records_failed_ro_crate_status() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let root = tmpdir.path().join("project");
+        fs::create_dir_all(&root).expect("project root");
+        let record = sample_rich_job_fixture(&root, "9604");
+        let job_root = root.join(".hpc-compose/9604");
+        fs::write(
+            job_root.join("state.json"),
+            r#"{"schema_version":3,"job_id":"9604","job_status":"FAILED","job_exit_code":1,"attempt":1,"is_resume":false,"job_started_at":1797348484,"job_finished_at":1797348510,"updated_at":1797348510,"services":[]}"#,
+        )
+        .expect("write failed state");
+        // Artifact manifest with stale file_digests but NO payload/ directory must
+        // reconcile cleanly during export instead of failing self-verification.
+        let art_dir = job_root.join("artifacts");
+        fs::create_dir_all(&art_dir).expect("art dir");
+        let manifest = ArtifactManifest {
+            schema_version: 4,
+            job_id: "9604".into(),
+            collect_policy: "always".into(),
+            collected_at: "2026-12-15T10:00:00Z".into(),
+            job_outcome: "failed".into(),
+            attempt: None,
+            is_resume: None,
+            resume_dir: None,
+            declared_source_patterns: vec!["out.bin".into()],
+            matched_source_paths: vec!["out.bin".into()],
+            copied_relative_paths: vec!["out.bin".into()],
+            warnings: Vec::new(),
+            bundles: BTreeMap::new(),
+            file_digests: BTreeMap::from([("out.bin".into(), Some("a".repeat(64)))]),
+        };
+        write_pretty_json(&art_dir.join("manifest.json"), &manifest).expect("write manifest");
+
+        let out_dir = tmpdir.path().join("bundle-failed-check");
+        export_run_bundle(
+            &[record],
+            &RunBundleExportOptions {
+                out_dir: out_dir.clone(),
+                include_logs: false,
+                include_artifacts: true,
+                include_annotations: false,
+                ro_crate: true,
+                tarball: false,
+                known_secrets: BTreeSet::new(),
+                archive_boundary: Some(root),
+                report_generator: None,
+            },
+        )
+        .expect("export failed job with missing payload dir");
+
+        let crate_json: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(out_dir.join(RO_CRATE_FILE_NAME)).expect("read ro-crate"),
+        )
+        .expect("parse ro-crate");
+        let action = crate_json["@graph"]
+            .as_array()
+            .expect("@graph")
+            .iter()
+            .find(|n| n["@id"] == "#job-9604")
+            .expect("CreateAction");
+        assert_eq!(
+            action["actionStatus"],
+            "http://schema.org/FailedActionStatus"
+        );
+        assert!(
+            action["endTime"].as_str().is_some_and(|s| s.ends_with('Z')),
+            "CreateAction should include endTime when job_finished_at is recorded"
+        );
+
+        // Stripping subjects from provenance-statement.json and rewriting SHA256SUMS must fail verify.
+        let stmt_path = out_dir.join(PROVENANCE_STATEMENT_FILE_NAME);
+        let mut stmt: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&stmt_path).expect("read stmt"))
+                .expect("parse stmt");
+        stmt["subject"] = serde_json::json!([]);
+        write_pretty_json(&stmt_path, &stmt).expect("write empty subjects");
+        let rehashed = hash_bundle_files(&out_dir).expect("rehash");
+        write_sha256sums(&out_dir.join(CHECKSUMS_FILE_NAME), &rehashed).expect("rewrite sums");
+        let err = verify_run_bundle(&out_dir).expect_err("empty subjects must fail verify");
+        assert!(
+            err.to_string().contains("subject array must not be empty"),
+            "unexpected error: {err:#}"
         );
     }
 }

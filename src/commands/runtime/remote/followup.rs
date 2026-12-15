@@ -711,6 +711,10 @@ pub(crate) fn remote_jobs_export(
         out_dir: local_out.clone(),
         receipt_path: local_out.join("bundle-receipt.json"),
         redaction_report_path: local_out.join("redaction-report.json"),
+        provenance_statement_path: local_out
+            .join("provenance-statement.json")
+            .is_file()
+            .then(|| local_out.join("provenance-statement.json")),
         checksums_path: local_out.join("SHA256SUMS"),
         ro_crate_path: options
             .ro_crate
@@ -733,6 +737,9 @@ pub(crate) fn remote_jobs_export(
             );
             println!("  receipt:    {}", report.receipt_path.display());
             println!("  redaction:  {}", report.redaction_report_path.display());
+            if let Some(provenance) = &report.provenance_statement_path {
+                println!("  provenance: {}", provenance.display());
+            }
             println!("  checksums:  {}", report.checksums_path.display());
             if let Some(ro_crate) = &report.ro_crate_path {
                 println!("  ro-crate:   {}", ro_crate.display());

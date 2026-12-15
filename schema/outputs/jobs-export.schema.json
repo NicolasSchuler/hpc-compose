@@ -85,6 +85,34 @@
           "description": "SHA-256 of the exported redacted `.hpc-compose/jobs/<job_id>.json`.",
           "type": "string"
         },
+        "service_images": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ResolvedImageDigest"
+          },
+          "description": "Per-service resolved container image digests (including `base_artifact_sha256`\nand `prepare_recipe_sha256` when `x-runtime.prepare` customized a base image).",
+          "type": "object"
+        },
+        "source_content_hash": {
+          "description": "Content hash of the staged working-tree source snapshot, when captured.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_git_dirty": {
+          "description": "Whether the git working tree was dirty at submit time, when recorded.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "source_git_sha": {
+          "description": "Git HEAD SHA captured at submit time, when recorded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "state_sha256": {
           "description": "SHA-256 of the exported `state.json`, when present.",
           "type": [
@@ -184,6 +212,40 @@
       ],
       "type": "object"
     },
+    "ResolvedImageDigest": {
+      "description": "Content-addressed digests captured for one service's container image at\nprepare/submit time.",
+      "properties": {
+        "artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the materialized runtime image artifact\n(`.sqsh` or `.sif`) on disk.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the base image artifact (`.sqsh` or `.sif`)\nfrom which a `prepare`-built runtime image was derived, when applicable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prepare_recipe_sha256": {
+          "description": "Lowercase hex SHA-256 of the canonical `x-runtime.prepare` recipe when\nthe runtime image was customized during `prepare`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "registry_digest": {
+          "description": "Upstream OCI registry manifest digest (`sha256:...`) when pinned in the\nspec reference or reported by the container backend.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "RunBundleExportReport": {
       "description": "Result returned by [`export_run_bundle`].",
       "properties": {
@@ -200,6 +262,13 @@
         "out_dir": {
           "description": "Committed destination directory of the publish-safe bundle.",
           "type": "string"
+        },
+        "provenance_statement_path": {
+          "description": "Path to `provenance-statement.json` (in-toto Statement v1 / SLSA Provenance v1).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "receipt": {
           "$ref": "#/$defs/RunBundleReceipt",
@@ -290,9 +359,20 @@
           "description": "Primary (first/latest) job ID pointed to by `.hpc-compose/latest.json`.",
           "type": "string"
         },
+        "provenance_statement_included": {
+          "description": "`true` when `provenance-statement.json` (in-toto Statement v1 / SLSA Provenance v1) was generated.",
+          "type": "boolean"
+        },
         "replay_verified": {
           "description": "`true` once `--archive-root` offline replay verification succeeded on the bundle.",
           "type": "boolean"
+        },
+        "report_html_sha256": {
+          "description": "SHA-256 of the exported `report.html`, when generated inside the bundle.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "report_included": {
           "description": "`true` when offline interactive `report.html` was generated and sealed inside the bundle.",
