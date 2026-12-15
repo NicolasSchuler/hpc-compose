@@ -200,7 +200,7 @@ fn prepare_host_runtime_plan(plan: &RuntimePlan) -> Result<PrepareSummary> {
 }
 
 #[cfg(test)]
-use backend::{import_base_image_with_verbose, temporary_rootfs_name};
+use backend::{canonicalize_sif_remote_ref, import_base_image_with_verbose, temporary_rootfs_name};
 #[cfg(test)]
 use options::{
     PREPARE_GPU_ENV, enroot_data_dir, enroot_env, ensure_binary_available, gpu_flag_enabled,

@@ -572,8 +572,7 @@ pub(crate) fn expected_nodes_for_record_with_mode(
     record
         .config_snapshot_yaml
         .as_deref()
-        .and_then(|yaml| serde_norway::from_str::<EffectiveComposeConfig>(yaml).ok())
-        .map(|config| config.slurm.nodes.unwrap_or(1))
+        .and_then(EffectiveComposeConfig::snapshot_allocation_nodes)
         .or_else(|| {
             (!archive_mode)
                 .then(|| load_recorded_spec(spec_path, record).ok())

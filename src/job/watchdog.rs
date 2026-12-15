@@ -370,8 +370,8 @@ fn watchdog_config_for_record(
     notes: &mut Vec<String>,
 ) -> Option<EffectiveWatchdogConfig> {
     if let Some(snapshot_yaml) = record.config_snapshot_yaml.as_deref() {
-        match serde_norway::from_str::<EffectiveComposeConfig>(snapshot_yaml) {
-            Ok(config) => return config.slurm.watchdog,
+        match EffectiveComposeConfig::snapshot_watchdog_config(snapshot_yaml) {
+            Ok(config) => return config,
             Err(err) => {
                 if archive_mode {
                     notes.push(format!("watchdog config snapshot unavailable: {err}"));

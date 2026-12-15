@@ -362,7 +362,7 @@ Because every service runs as its own Slurm step, sampled GPU processes can usua
 The rule everywhere is **null, never guess**. `service`, `rank`, and `local_rank` stay `null` when:
 
 - the GPU is shared by two services, by another job's process (`nvidia-smi` shows all processes on non-exclusive nodes), or by any process whose step could not be resolved;
-- the cgroup layout is unrecognized (non-cgroup `proctrack` plugins) or `squeue` was unavailable while the job ran;
+- the cgroup layout is unrecognized (non-cgroup `proctrack` plugins, or Slurm `26.05+` default SLUID cgroup paths without `CgroupJobIdPaths=yes` in `cgroup.conf`) or `squeue` was unavailable while the job ran;
 - the process belongs to a non-service step (the sampler's own multi-node fanout steps fall through to null by design);
 - the job ran under **MIG** — attribution on MIG-partitioned devices is out of scope and reports `null`;
 - the run predates this feature, or the PID exited between the `nvidia-smi` query and the `/proc/<pid>` probe.

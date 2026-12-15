@@ -676,3 +676,109 @@ impl ComposeSpec {
         })
     }
 }
+
+fn slurm_section(doc: &serde_norway::Value) -> Option<&serde_norway::Mapping> {
+    doc.get("x-slurm")
+        .or_else(|| doc.get("slurm"))
+        .and_then(serde_norway::Value::as_mapping)
+}
+
+fn slurm_mapping_requests_gpu(map: &serde_norway::Mapping) -> bool {
+    ["gpus", "gpus_per_node", "gpus_per_task", "cpus_per_gpu"]
+        .iter()
+        .any(|key| {
+            map.get(*key)
+                .and_then(serde_norway::Value::as_u64)
+                .unwrap_or(0)
+                > 0
+        })
+        || map.get("mem_per_gpu").is_some_and(|value| !value.is_null())
+        || map
+            .get("gres")
+            .and_then(serde_norway::Value::as_str)
+            .is_some_and(super::validation::gres_requests_gpu)
+}
+
+impl EffectiveComposeConfig {
+    /// Parses declared `x-slurm.phases` directly from a persisted or
+    /// publish-redacted config snapshot without requiring unrelated fields
+    /// (such as redacted `readiness.url` / `readiness.pattern`) to remain
+    /// intact. Returns `None` when the YAML is invalid or lacks `x-slurm`.
+    #[must_use]
+    pub(crate) fn snapshot_declared_phases(snapshot_yaml: &str) -> Option<Vec<PhaseSpec>> {
+        let doc: serde_norway::Value = serde_norway::from_str(snapshot_yaml).ok()?;
+        let slurm = slurm_section(&doc)?;
+        match slurm.get("phases") {
+            Some(value) if !value.is_null() => serde_norway::from_value(value.clone()).ok(),
+            _ => Some(Vec::new()),
+        }
+    }
+
+    /// Parses `x-slurm.watchdog` directly from a persisted or publish-redacted
+    /// config snapshot, ignoring redacted fields outside `x-slurm.watchdog`.
+    pub(crate) fn snapshot_watchdog_config(
+        snapshot_yaml: &str,
+    ) -> Result<Option<EffectiveWatchdogConfig>> {
+        let doc: serde_norway::Value = serde_norway::from_str(snapshot_yaml)?;
+        let Some(slurm) = slurm_section(&doc) else {
+            anyhow::bail!("missing x-slurm section in config snapshot");
+        };
+        match slurm.get("watchdog") {
+            Some(value) if !value.is_null() => Ok(Some(serde_norway::from_value(value.clone())?)),
+            _ => Ok(None),
+        }
+    }
+
+    /// Parses the requested allocation node count (`x-slurm.nodes`, defaulting
+    /// to `1`) from a persisted or publish-redacted config snapshot.
+    #[must_use]
+    pub(crate) fn snapshot_allocation_nodes(snapshot_yaml: &str) -> Option<u32> {
+        let doc: serde_norway::Value = serde_norway::from_str(snapshot_yaml).ok()?;
+        let slurm = slurm_section(&doc)?;
+        match slurm.get("nodes") {
+            Some(value) if !value.is_null() => value
+                .as_u64()
+                .filter(|&nodes| nodes > 0)
+                .and_then(|nodes| u32::try_from(nodes).ok()),
+            _ => Some(1),
+        }
+    }
+
+    /// Parses the positive telemetry sampler interval (`x-slurm.metrics.interval_seconds`)
+    /// from a persisted or publish-redacted config snapshot.
+    #[must_use]
+    pub(crate) fn snapshot_metrics_interval_seconds(snapshot_yaml: &str) -> Option<u64> {
+        let doc: serde_norway::Value = serde_norway::from_str(snapshot_yaml).ok()?;
+        let slurm = slurm_section(&doc)?;
+        slurm
+            .get("metrics")?
+            .as_mapping()?
+            .get("interval_seconds")?
+            .as_u64()
+            .filter(|&seconds| seconds > 0)
+    }
+
+    /// Reports whether the allocation or any service in a persisted or
+    /// publish-redacted config snapshot explicitly requests GPUs.
+    #[must_use]
+    pub(crate) fn snapshot_requests_gpu(snapshot_yaml: &str) -> Option<bool> {
+        let doc: serde_norway::Value = serde_norway::from_str(snapshot_yaml).ok()?;
+        let slurm = slurm_section(&doc)?;
+        if slurm_mapping_requests_gpu(slurm) {
+            return Some(true);
+        }
+        let service_requests = doc
+            .get("services")
+            .and_then(serde_norway::Value::as_mapping)
+            .is_some_and(|services| {
+                services.values().any(|service| {
+                    service
+                        .as_mapping()
+                        .and_then(|map| map.get("x-slurm").or_else(|| map.get("slurm")))
+                        .and_then(serde_norway::Value::as_mapping)
+                        .is_some_and(slurm_mapping_requests_gpu)
+                })
+            });
+        Some(service_requests)
+    }
+}

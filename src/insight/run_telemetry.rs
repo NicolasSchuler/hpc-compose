@@ -1235,6 +1235,28 @@ struct AlignedTicksBuild {
     fleet_capacity: BTreeMap<u64, FleetCapacity>,
 }
 
+/// Keeps only the latest GPU sample per `(timestamp, node, device_kind, device_key)`
+/// so two samples flushed within the same integer second (for example the final
+/// teardown tick landing in the same second as the last loop tick) never
+/// double-count a single GPU's VRAM, power, capacity, or utilization.
+fn dedup_gpu_rows_by_ts_device<'a>(
+    gpu_rows: &'a [GpuDeviceSampleRow],
+) -> Vec<(u64, &'a GpuDeviceSampleRow)> {
+    let mut latest: BTreeMap<(u64, &str, &str, String), &'a GpuDeviceSampleRow> = BTreeMap::new();
+    for row in gpu_rows {
+        let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) else {
+            continue;
+        };
+        let node = row.node.as_deref().unwrap_or("");
+        let kind = row.device_kind.as_deref().unwrap_or("");
+        latest.insert((ts, node, kind, device_key_for_row(row)), row);
+    }
+    latest
+        .into_iter()
+        .map(|((ts, _, _, _), row)| (ts, row))
+        .collect()
+}
+
 /// Aggregates GPU and CPU rows into one fleet tick per sample timestamp, with
 /// explicit all-`None` markers where samples are missing or an outage lies
 /// between two ticks.
@@ -1258,10 +1280,7 @@ fn build_aligned_ticks(
     let covered_parents = mig_covered_parents(gpu_rows);
     let mut by_ts: BTreeMap<u64, Bucket> = BTreeMap::new();
 
-    for row in gpu_rows {
-        let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) else {
-            continue;
-        };
+    for (ts, row) in dedup_gpu_rows_by_ts_device(gpu_rows) {
         let entry = by_ts.entry(ts).or_default();
         if !covered_parents.utilization(row)
             && let Some(u) = parse_metric_f64(row.utilization_gpu.as_deref())
@@ -1282,13 +1301,17 @@ fn build_aligned_ticks(
         }
     }
 
+    let mut latest_cpu: BTreeMap<(u64, &str), f64> = BTreeMap::new();
     for row in cpu_rows {
         let Some(ts) = row.sampled_at.as_deref().and_then(parse_rfc3339_utc_unix) else {
             continue;
         };
         if let Some(u) = row.cpu_util_pct.filter(|v| v.is_finite()) {
-            by_ts.entry(ts).or_default().cpu_utils.push(u);
+            latest_cpu.insert((ts, row.node.as_deref().unwrap_or("")), u);
         }
+    }
+    for ((ts, _), u) in latest_cpu {
+        by_ts.entry(ts).or_default().cpu_utils.push(u);
     }
 
     // Pre-collect and merge zero-coverage outage windows once so the scan over
@@ -1540,10 +1563,7 @@ fn build_metric_percentiles(
 fn fleet_capacity_by_ts(gpu_rows: &[GpuDeviceSampleRow]) -> BTreeMap<u64, FleetCapacity> {
     let covered_parents = mig_covered_parents(gpu_rows);
     let mut out: BTreeMap<u64, FleetCapacity> = BTreeMap::new();
-    for row in gpu_rows {
-        let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) else {
-            continue;
-        };
+    for (ts, row) in dedup_gpu_rows_by_ts_device(gpu_rows) {
         let entry = out.entry(ts).or_default();
         if !covered_parents.memory_total(row)
             && let Some(total) = parse_metric_f64(row.memory_total_mib.as_deref())
@@ -2370,6 +2390,32 @@ mod tests {
         assert_eq!(ticks[0].gpu_util_min_pct, Some(20.0));
         assert_eq!(ticks[0].vram_used_mib, Some(2048.0));
         assert_eq!(ticks[0].gpu_power_total_w, Some(200.0));
+    }
+
+    #[test]
+    fn duplicate_same_second_gpu_rows_do_not_double_count_capacity_or_power() {
+        let at = iso(0);
+        let mut first = gpu_row(&at, "node-01", "GPU-0", "0");
+        first.memory_used_mib = Some("626".to_string());
+        first.memory_total_mib = Some("24564".to_string());
+        first.power_draw_w = Some("257.06".to_string());
+        first.power_limit_w = Some("450.00".to_string());
+        let mut second = first.clone();
+        second.power_draw_w = Some("122.31".to_string());
+        let rows = vec![first, second];
+
+        let capacity = fleet_capacity_by_ts(&rows);
+        let cap = capacity.values().next().copied().unwrap();
+        assert_eq!(cap.vram_total_mib, Some(24564.0));
+        assert_eq!(cap.power_limit_w, Some(450.0));
+
+        let build = build_aligned_ticks(&rows, &[], &[], T0, 1);
+        assert_eq!(build.ticks.len(), 1);
+        assert_eq!(build.ticks[0].vram_used_mib, Some(626.0));
+        assert_eq!(build.ticks[0].gpu_power_total_w, Some(122.31));
+        assert_eq!(build.percentiles.power_limit_w, Some(450.0));
+        assert_eq!(build.percentiles.vram_total_gib, Some(23.99));
+        assert_eq!(build.percentiles.vram_used_peak_gib, Some(0.61));
     }
 
     #[test]

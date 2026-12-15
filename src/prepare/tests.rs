@@ -3185,3 +3185,19 @@ fn failed_force_rebuild_invalidates_stale_manifest_digest() {
         ReuseExpectation::CacheHit
     );
 }
+
+#[test]
+fn canonicalize_sif_remote_ref_rewrites_enroot_hash_separator() {
+    assert_eq!(
+        canonicalize_sif_remote_ref("docker://registry.scc.kit.edu#proj/app:1.0"),
+        "docker://registry.scc.kit.edu/proj/app:1.0"
+    );
+    assert_eq!(
+        canonicalize_sif_remote_ref("docker://nvcr.io#nvidia/pytorch@sha256:0123"),
+        "docker://nvcr.io/nvidia/pytorch@sha256:0123"
+    );
+    assert_eq!(
+        canonicalize_sif_remote_ref("docker://ghcr.io/org/app:v2"),
+        "docker://ghcr.io/org/app:v2"
+    );
+}

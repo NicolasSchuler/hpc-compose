@@ -547,6 +547,7 @@ impl ContainerPrepareBackend for SifBackend<'_> {
         staging: &Path,
         reporter: &dyn PrepareReporter,
     ) -> Result<()> {
+        let canonical = canonicalize_sif_remote_ref(remote);
         reporter.step_notice(&service.name, FIRST_IMPORT_HINT);
         let result = run_container_command(
             self.runtime_bin,
@@ -555,13 +556,13 @@ impl ContainerPrepareBackend for SifBackend<'_> {
                 "build".to_string(),
                 "--force".to_string(),
                 staging.display().to_string(),
-                remote.to_string(),
+                canonical.clone(),
             ],
             &format!("build base SIF for service '{}'", service.name),
             &StreamCtx {
                 reporter,
                 service: &service.name,
-                phase: &format!("building {remote}"),
+                phase: &format!("building {canonical}"),
                 target: Some(staging),
             },
             self.verbose,
@@ -769,4 +770,23 @@ fn clean_enroot_temp_dir(temp_dir: &Path) {
             let _ = fs::remove_file(&path);
         }
     }
+}
+
+/// Converts Enroot's `scheme://registry#repo` separator to the standard
+/// `scheme://registry/repo` syntax accepted by Apptainer and Singularity.
+pub(super) fn canonicalize_sif_remote_ref(remote: &str) -> String {
+    let Some((scheme, rest)) = remote.split_once("://") else {
+        return remote.to_string();
+    };
+    if let Some((registry, repo)) = rest.split_once('#')
+        && !registry.is_empty()
+        && !repo.is_empty()
+    {
+        return format!(
+            "{scheme}://{}/{}",
+            registry.trim_end_matches('/'),
+            repo.trim_start_matches('/')
+        );
+    }
+    remote.to_string()
 }

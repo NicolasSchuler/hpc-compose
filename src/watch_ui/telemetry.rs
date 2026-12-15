@@ -1005,27 +1005,10 @@ pub(super) fn push_recent_sample(
 /// step; `None` when the tracked spec snapshot cannot be read. Mirrors the
 /// spec layer's `requests_gpu` rule on the effective configuration.
 pub(super) fn spec_requests_gpu(record: &SubmissionRecord) -> Option<bool> {
-    let config = record.config_snapshot_yaml.as_deref().and_then(|yaml| {
-        serde_norway::from_str::<crate::spec::EffectiveComposeConfig>(yaml).ok()
-    })?;
-    let gres = |value: Option<&str>| value.is_some_and(crate::spec::gres_requests_gpu);
-    let slurm = &config.slurm;
-    let allocation = slurm.gpus.unwrap_or(0) > 0
-        || slurm.gpus_per_node.unwrap_or(0) > 0
-        || slurm.gpus_per_task.unwrap_or(0) > 0
-        || slurm.cpus_per_gpu.unwrap_or(0) > 0
-        || slurm.mem_per_gpu.is_some()
-        || gres(slurm.gres.as_deref());
-    let service = config.services.values().any(|service| {
-        let slurm = &service.slurm;
-        slurm.gpus.unwrap_or(0) > 0
-            || slurm.gpus_per_node.unwrap_or(0) > 0
-            || slurm.gpus_per_task.unwrap_or(0) > 0
-            || slurm.cpus_per_gpu.unwrap_or(0) > 0
-            || slurm.mem_per_gpu.is_some()
-            || gres(slurm.gres.as_deref())
-    });
-    Some(allocation || service)
+    record
+        .config_snapshot_yaml
+        .as_deref()
+        .and_then(crate::spec::EffectiveComposeConfig::snapshot_requests_gpu)
 }
 
 pub(super) fn fleet_gpu_util_from_devices(

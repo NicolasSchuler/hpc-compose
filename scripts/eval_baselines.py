@@ -47,7 +47,7 @@ class GpuSample:
     power_w: float | None
 
 
-def parse_timestamp_seconds(raw: str) -> float | None:
+def parse_timestamp_seconds(raw: str, *, naive_tz: dt.tzinfo | None = None) -> float | None:
     text = raw.strip()
     if not text:
         return None
@@ -59,16 +59,19 @@ def parse_timestamp_seconds(raw: str) -> float | None:
         text_iso = text[:-1] + "+00:00"
     else:
         text_iso = text
+    fallback_tz = naive_tz if naive_tz is not None else dt.timezone.utc
     try:
         parsed = dt.datetime.fromisoformat(text_iso)
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+            parsed = parsed.replace(tzinfo=fallback_tz)
         return parsed.timestamp()
     except ValueError:
         pass
     for fmt in ("%Y/%m/%d %H:%M:%S.%f", "%Y/%m/%d %H:%M:%S"):
         try:
-            parsed = dt.datetime.strptime(text, fmt).replace(tzinfo=dt.timezone.utc)
+            parsed = dt.datetime.strptime(text, fmt)
+            if naive_tz is not None:
+                parsed = parsed.replace(tzinfo=naive_tz)
             return parsed.timestamp()
         except ValueError:
             continue
@@ -91,8 +94,18 @@ def _parse_float(raw: Any) -> float | None:
         return None
 
 
-def load_nvidia_smi_csv(path: Path, default_node: str = "batch") -> list[GpuSample]:
-    """Parses `nvidia-smi --query-gpu=timestamp,index,uuid,utilization.gpu,power.draw --format=csv,noheader,nounits`."""
+def load_nvidia_smi_csv(
+    path: Path,
+    default_node: str = "batch",
+    *,
+    naive_tz: dt.tzinfo | None = None,
+) -> list[GpuSample]:
+    """Parses `nvidia-smi --query-gpu=timestamp,index,uuid,utilization.gpu,power.draw --format=csv,noheader,nounits`.
+
+    Because `nvidia-smi` formats naive timestamps in host local time (unless launched with
+    `TZ=UTC`), pass `naive_tz=dt.timezone.utc` when the CSV was captured under `TZ=UTC`;
+    otherwise naive `YYYY/MM/DD HH:MM:SS` timestamps default to the host local timezone.
+    """
     samples: list[GpuSample] = []
     with path.open("r", encoding="utf-8", errors="replace") as fh:
         reader = csv.reader(fh)
@@ -102,7 +115,7 @@ def load_nvidia_smi_csv(path: Path, default_node: str = "batch") -> list[GpuSamp
             first = row[0].strip().lower()
             if first == "timestamp":
                 continue
-            ts = parse_timestamp_seconds(row[0])
+            ts = parse_timestamp_seconds(row[0], naive_tz=naive_tz)
             if ts is None:
                 continue
             idx = row[1].strip()
@@ -572,6 +585,12 @@ def _build_parser() -> argparse.ArgumentParser:
     cmp_p.add_argument("--truth-json", type=Path, default=None)
     cmp_p.add_argument("--expected-interval", type=float, default=2.0)
     cmp_p.add_argument("--watchdog-window", type=float, default=None)
+    cmp_p.add_argument(
+        "--naive-tz",
+        choices=("local", "utc"),
+        default="local",
+        help="Timezone assumed for naive nvidia-smi CSV timestamps (default: local; use utc when launched with TZ=UTC)",
+    )
     cmp_p.add_argument("--out", type=Path, default=None)
     return parser
 
@@ -588,7 +607,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.cmd == "compare":
         if args.manual_csv is not None:
-            samples = load_nvidia_smi_csv(args.manual_csv)
+            naive_tz = dt.timezone.utc if args.naive_tz == "utc" else None
+            samples = load_nvidia_smi_csv(args.manual_csv, naive_tz=naive_tz)
         else:
             assert args.gpu_jsonl is not None
             samples = load_gpu_jsonl(args.gpu_jsonl)

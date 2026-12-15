@@ -245,9 +245,9 @@ pub(crate) fn load_declared_phases_for_record(
     archive_mode: bool,
 ) -> Vec<PhaseSpec> {
     if let Some(snapshot_yaml) = record.config_snapshot_yaml.as_deref()
-        && let Ok(config) = serde_norway::from_str::<EffectiveComposeConfig>(snapshot_yaml)
+        && let Some(phases) = EffectiveComposeConfig::snapshot_declared_phases(snapshot_yaml)
     {
-        return config.slurm.phases;
+        return phases;
     }
     if !archive_mode {
         let path = spec_path.unwrap_or(record.compose_file.as_path());

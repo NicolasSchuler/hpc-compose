@@ -362,6 +362,18 @@ class EvalBaselinesTests(unittest.TestCase):
             self.assertEqual(rows[0][2], 0.0)
             self.assertEqual(rows[0][3], eval_baselines.DEFAULT_IDLE_POWER_W)
 
+    def test_naive_nvidia_smi_timestamp_respects_timezone_alignment(self):
+        import datetime as dt
+
+        cet = dt.timezone(dt.timedelta(hours=1))
+        ts_cet = eval_baselines.parse_timestamp_seconds("2026/12/15 13:00:00.000", naive_tz=cet)
+        ts_utc_iso = eval_baselines.parse_timestamp_seconds("2026-12-15T12:00:00Z", naive_tz=cet)
+        ts_utc_naive = eval_baselines.parse_timestamp_seconds(
+            "2026/12/15 12:00:00.000", naive_tz=dt.timezone.utc
+        )
+        self.assertEqual(ts_cet, ts_utc_iso)
+        self.assertEqual(ts_utc_naive, ts_utc_iso)
+
 
 if __name__ == "__main__":
     unittest.main()

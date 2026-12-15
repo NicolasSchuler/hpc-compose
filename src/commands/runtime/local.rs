@@ -1071,16 +1071,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stop_local_supervisor_records_cancellation_when_the_supervisor_exits_silently() {
-        // No trap: SIGTERM ends this stand-in the way it ends a supervisor
-        // that is still starting up.
-        let (_tmpdir, record, archived) =
-            local_record_with_archived_script("#!/bin/bash\nwhile :; do sleep 0.2; done\n");
-        // Started through a shell that exits at once, as a detached launch
-        // does: the stand-in is then reaped by init instead of lingering as a
-        // zombie child of this test.
+        // The launcher's $! can appear before exec has installed the archived
+        // script's command line. Have the script report its own PID and close
+        // stdout so output() returns only once the stand-in is identifiable.
+        // It installs no trap, so SIGTERM still ends it without an outcome.
+        let (_tmpdir, record, archived) = local_record_with_archived_script(
+            "#!/bin/bash\necho \"$$\"\nexec >/dev/null\nwhile :; do sleep 0.2; done\n",
+        );
+        // Detach so init reaps the stand-in when the signal arrives.
         let launcher = Command::new("bash")
             .arg("-c")
-            .arg(r#"bash "$1" </dev/null >/dev/null 2>&1 & echo $!"#)
+            .arg(r#"bash "$1" </dev/null 2>/dev/null &"#)
             .arg("launcher")
             .arg(&archived)
             .output()

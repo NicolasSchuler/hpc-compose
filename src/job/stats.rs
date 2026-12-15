@@ -1835,10 +1835,10 @@ fn slurm_snapshot_from_rows(rows: &[SlurmSampleRow]) -> Result<Option<SlurmSampl
         .iter()
         .cloned()
         .map(step_from_slurm_sample_row)
-        .collect::<Result<_>>()?;
+        .collect::<Result<Vec<_>>>()?;
     Ok(Some(SlurmSamplerSnapshot {
         sampled_at: latest.sampled_at.clone(),
-        steps,
+        steps: keep_last_row_per_key(steps, |step| Some(step.step_id.clone())),
     }))
 }
 
@@ -1870,7 +1870,7 @@ fn load_slurm_sampler_snapshot(
 
     Ok(Some(SlurmSamplerSnapshot {
         sampled_at: latest_sampled_at,
-        steps,
+        steps: keep_last_row_per_key(steps, |step| Some(step.step_id.clone())),
     }))
 }
 
@@ -3198,5 +3198,30 @@ mod tests {
             live_offline.watchdog.is_some(),
             "live offline watchdog must match phases and load host overlay"
         );
+    }
+
+    #[test]
+    fn slurm_sampler_snapshot_deduplicates_same_second_step_rows() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        fs::write(
+            tmpdir.path().join("slurm.jsonl"),
+            r#"{"sampled_at":"2026-12-15T15:25:15Z","step_id":"13.0","ntasks":"1","ave_cpu":"00:01:38","ave_rss":"100","max_rss":"200","alloc_tres":null,"tres_usage_in_ave":"cpu=00:01:38"}
+{"sampled_at":"2026-12-15T15:25:15Z","step_id":"13.1","ntasks":"1","ave_cpu":"00:00:02","ave_rss":"50","max_rss":"60","alloc_tres":null,"tres_usage_in_ave":"cpu=00:00:02"}
+{"sampled_at":"2026-12-15T15:25:15Z","step_id":"13.0","ntasks":"1","ave_cpu":"00:01:39","ave_rss":"110","max_rss":"210","alloc_tres":null,"tres_usage_in_ave":"cpu=00:01:39"}
+"#,
+        )
+        .expect("write slurm.jsonl");
+
+        let snap = load_slurm_sampler_snapshot(tmpdir.path(), TailReadBudget::WholeFile)
+            .expect("load slurm snapshot")
+            .expect("some snapshot");
+        assert_eq!(
+            snap.steps.len(),
+            2,
+            "duplicate same-second 13.0 must be deduplicated"
+        );
+        assert_eq!(snap.steps[0].step_id, "13.0");
+        assert_eq!(snap.steps[0].ave_cpu, "00:01:39");
+        assert_eq!(snap.steps[1].step_id, "13.1");
     }
 }

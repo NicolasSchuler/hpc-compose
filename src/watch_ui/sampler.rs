@@ -149,11 +149,10 @@ fn read_sampler_interval_from_meta(dir: &Path) -> Option<u64> {
 }
 
 fn spec_sampler_interval(record: &SubmissionRecord) -> Option<u64> {
-    let config = record.config_snapshot_yaml.as_deref().and_then(|yaml| {
-        serde_norway::from_str::<crate::spec::EffectiveComposeConfig>(yaml).ok()
-    })?;
-    let interval = config.slurm.metrics?.interval_seconds;
-    (interval > 0).then_some(interval)
+    record
+        .config_snapshot_yaml
+        .as_deref()
+        .and_then(crate::spec::EffectiveComposeConfig::snapshot_metrics_interval_seconds)
 }
 
 /// Rows of one sampler tick, collected until the tick is complete.
