@@ -28,6 +28,7 @@ pub struct McpServerConfig {
     pub hpc_compose_bin: String,
     pub project_root: PathBuf,
     pub archive_root: Option<PathBuf>,
+    pub compose_files: Vec<PathBuf>,
     pub allow_log_windows: bool,
 }
 
@@ -481,6 +482,10 @@ impl McpSession {
     fn tool_drift(&mut self, args: &JsonValue) -> std::result::Result<JsonValue, ToolCallError> {
         reject_unknown_keys(args, &["job_id", "remote"])?;
         let mut argv = vec!["diff".into(), "--against-spec".into()];
+        for file in &self.config.compose_files {
+            argv.push("-f".into());
+            argv.push(file.to_string_lossy().into_owned());
+        }
         if let Some(jid) = optional_str_arg(args, "job_id")? {
             validate_job_id(jid).map_err(ToolCallError::InvalidParams)?;
             argv.push("--job-id".into());
@@ -1420,7 +1425,7 @@ fn read_bounded_log_window(path: &Path, offset: u64, max_lines: usize) -> Result
 
 #[must_use]
 pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
-    vec![
+    let mut tools = vec![
         json!({
             "name": "fleet",
             "description": "List tracked jobs with status (read-only, <=50 jobs)",
@@ -1642,7 +1647,19 @@ pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                 "additionalProperties": false
             }
         }),
-    ]
+    ];
+    let read_only_annotations = json!({
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+    });
+    for tool in &mut tools {
+        if let Some(obj) = tool.as_object_mut() {
+            obj.insert("annotations".into(), read_only_annotations.clone());
+        }
+    }
+    tools
 }
 
 enum StdioLine {
@@ -1790,6 +1807,7 @@ mod tests {
             hpc_compose_bin: "hpc-compose".into(),
             project_root: tmp.path().to_path_buf(),
             archive_root: Some(tmp.path().to_path_buf()),
+            compose_files: Vec::new(),
             allow_log_windows: false,
         });
         let list_resp = ro_sess
@@ -1851,6 +1869,7 @@ mod tests {
             hpc_compose_bin: "hpc-compose".into(),
             project_root: tmp.path().to_path_buf(),
             archive_root: Some(tmp.path().to_path_buf()),
+            compose_files: Vec::new(),
             allow_log_windows: true,
         });
         let lw = sess
@@ -1943,6 +1962,7 @@ mod tests {
             hpc_compose_bin: "hpc-compose".into(),
             project_root: tmp.path().to_path_buf(),
             archive_root: Some(tmp.path().to_path_buf()),
+            compose_files: Vec::new(),
             allow_log_windows: false,
         });
 
@@ -2062,6 +2082,7 @@ mod tests {
             hpc_compose_bin: "/nonexistent/must-not-run".into(),
             project_root: tmp.path().to_path_buf(),
             archive_root: Some(archive),
+            compose_files: Vec::new(),
             allow_log_windows: false,
         });
         // Rejects `remote` in archive mode.
@@ -2112,6 +2133,7 @@ mod tests {
             hpc_compose_bin: fake.to_string_lossy().to_string(),
             project_root: tmp.path().to_path_buf(),
             archive_root: None,
+            compose_files: Vec::new(),
             allow_log_windows: false,
         });
         for body in [
@@ -2202,6 +2224,7 @@ EOF
                 hpc_compose_bin: fake_cli.to_str().unwrap().to_string(),
                 project_root: tmp.path().to_path_buf(),
                 archive_root: None,
+                compose_files: Vec::new(),
                 allow_log_windows,
             });
             for name in ["status", "stats"] {
@@ -2247,6 +2270,7 @@ EOF
             hpc_compose_bin: "hpc-compose".into(),
             project_root: root.clone(),
             archive_root: Some(root),
+            compose_files: Vec::new(),
             allow_log_windows: true,
         });
         // Non-regular file (directory masquerading as log) is also rejected before open.
@@ -2285,6 +2309,7 @@ EOF
             hpc_compose_bin: fake_cli.to_str().unwrap().to_string(),
             project_root: tmp.path().to_path_buf(),
             archive_root: None,
+            compose_files: Vec::new(),
             allow_log_windows: false,
         });
         let fleet_res = live_sess
@@ -2312,6 +2337,7 @@ EOF
             hpc_compose_bin: "hpc-compose".into(),
             project_root: tmp.path().to_path_buf(),
             archive_root: Some(tmp.path().to_path_buf()),
+            compose_files: Vec::new(),
             allow_log_windows: false,
         });
         for i in 0..(MAX_SESSION_RECEIPTS + 5) {
@@ -2386,6 +2412,7 @@ EOF
             hpc_compose_bin: "hpc-compose".into(),
             project_root: tmp.path().to_path_buf(),
             archive_root: Some(tmp.path().to_path_buf()),
+            compose_files: Vec::new(),
             allow_log_windows: true,
         });
         let resp = sess
@@ -2458,6 +2485,7 @@ echo '{"schema_version":1,"jobs":[{"job_id":"77","failure":{"scheduler_state":"F
             hpc_compose_bin: fake_cli.to_str().unwrap().to_string(),
             project_root: tmp.path().to_path_buf(),
             archive_root: None,
+            compose_files: Vec::new(),
             allow_log_windows: false,
         });
         let ro_res = ro.call_tool("fleet", &json!({})).unwrap();
@@ -2473,6 +2501,7 @@ echo '{"schema_version":1,"jobs":[{"job_id":"77","failure":{"scheduler_state":"F
             hpc_compose_bin: fake_cli.to_str().unwrap().to_string(),
             project_root: tmp.path().to_path_buf(),
             archive_root: None,
+            compose_files: Vec::new(),
             allow_log_windows: true,
         });
         let yes_res = consented.call_tool("fleet", &json!({})).unwrap();
@@ -2506,6 +2535,66 @@ echo '{"schema_version":1,"jobs":[{"job_id":"78","failure":{"scheduler_state":"F
         assert_eq!(
             nested["profile_results"][0]["jobs"][0]["failure"]["error_log_line"],
             "err API_KEY=<redacted>"
+        );
+    }
+
+    #[test]
+    fn tool_descriptors_mark_all_tools_read_only_and_drift_forwards_compose_files() {
+        for allow in [false, true] {
+            let tools = tool_descriptors(allow);
+            assert_eq!(tools.len(), ALLOWED_TOOLS.len());
+            for tool in tools {
+                assert_eq!(tool["annotations"]["readOnlyHint"], true);
+                assert_eq!(tool["annotations"]["destructiveHint"], false);
+                assert_eq!(tool["annotations"]["idempotentHint"], true);
+                assert_eq!(tool["annotations"]["openWorldHint"], false);
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_cli = tmp.path().join("fake-hpc-compose");
+        let argv_out = tmp.path().join("argv.txt");
+        fs::write(
+            &fake_cli,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho '{{\"schema_version\":1,\"job_id\":\"42\",\"config_changes\":[],\"resource_changes\":[]}}'\n",
+                argv_out.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = fs::metadata(&fake_cli).unwrap().permissions();
+            p.set_mode(0o755);
+            fs::set_permissions(&fake_cli, p).unwrap();
+        }
+
+        let mut sess = McpSession::new(McpServerConfig {
+            hpc_compose_bin: fake_cli.to_str().unwrap().to_string(),
+            project_root: tmp.path().to_path_buf(),
+            archive_root: None,
+            compose_files: vec![PathBuf::from("train.yaml"), PathBuf::from("site.yaml")],
+            allow_log_windows: false,
+        });
+        let resp = sess.call_tool("drift", &json!({"job_id": "42"})).unwrap();
+        assert_eq!(resp["data"]["job_id"], "42");
+        let recorded = fs::read_to_string(&argv_out).unwrap();
+        let args: Vec<&str> = recorded.lines().collect();
+        assert_eq!(
+            args,
+            vec![
+                "diff",
+                "--against-spec",
+                "-f",
+                "train.yaml",
+                "-f",
+                "site.yaml",
+                "--job-id",
+                "42",
+                "--format",
+                "json"
+            ]
         );
     }
 }

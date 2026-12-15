@@ -28,6 +28,9 @@ enum Commands {
         project_root: PathBuf,
         #[arg(long)]
         archive_root: Option<PathBuf>,
+        /// Optional compose spec file(s) forwarded as `-f` to `drift` (`diff --against-spec`).
+        #[arg(long = "compose-file", short = 'f')]
+        compose_files: Vec<PathBuf>,
         #[arg(long, env = "HPC_COMPOSE_MCP_ALLOW_LOGS")]
         allow_log_windows: bool,
     },
@@ -50,6 +53,7 @@ fn main() -> Result<()> {
             hpc_compose_bin,
             project_root,
             archive_root,
+            compose_files,
             allow_log_windows,
         } => {
             verify_embedded_policy_tiers()?;
@@ -57,6 +61,7 @@ fn main() -> Result<()> {
                 hpc_compose_bin,
                 project_root,
                 archive_root,
+                compose_files,
                 allow_log_windows,
             })?;
         }

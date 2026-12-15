@@ -163,6 +163,52 @@ hpc-compose --offline explain -f compose.hpc.yaml --format json
 Ask for the next command, its effects and its required permissions before
 moving beyond these checks.
 
+### Optional read-only MCP server (`hpc-compose-mcp`)
+
+If your editor or coding agent supports the Model Context Protocol (MCP) over
+`stdio` (Claude Code, Codex, VS Code, or Antigravity), you can install the
+isolated read-only companion crate from source:
+
+```bash
+cargo install --locked --path companions/hpc-compose-mcp
+```
+
+It exposes 8 bounded read-only tools (`fleet`, `status`, `stats`, `compare`,
+`drift`, `events`, plus opt-in `log_window` and `extract`), enforces
+`agent-command-policy.json` at compile and run time (zero mutating tools,
+zero `--show-values`/`--show-script` flags), annotates every tool with
+`readOnlyHint: true`, and injects fail-closed `--mux-only` /
+`ProxyCommand=false` for `--remote` queries so polling never triggers 2FA
+lockouts.
+
+Example `stdio` MCP client configuration (telemetry-only default; pass
+`--compose-file` if your spec is not named `compose.yaml`, or
+`--archive-root <DIR>` for offline inspection of an exported bundle):
+
+```json
+{
+  "mcpServers": {
+    "hpc-compose": {
+      "command": "hpc-compose-mcp",
+      "args": [
+        "serve",
+        "--project-root",
+        "/path/to/your/project",
+        "--compose-file",
+        "compose.yaml"
+      ]
+    }
+  }
+}
+```
+
+Pass `--allow-log-windows` (or `HPC_COMPOSE_MCP_ALLOW_LOGS=1`) only when you
+explicitly want secret-scrubbed local/archive log windows and regex series
+extraction (`log_window` and `extract` operate on local or `--archive-root`
+files, not over SSH). The companion also ships an offline
+`hpc-compose-mcp benchmark` subcommand exercising its Numbers-by-Reference
+verifier without any live API key.
+
 ### Find the right documentation
 
 Use the [published index](https://nicolasschuler.github.io/hpc-compose/llms.txt)
