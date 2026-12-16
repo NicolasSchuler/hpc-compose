@@ -39,6 +39,8 @@ pub(crate) struct RemoteUpOptions {
     pub parent_job: Option<String>,
     /// Lineage relation forwarded with `--parent-job`.
     pub relation: crate::cli::LineageRelationArg,
+    /// Optional `--wrap <[SERVICE=]ARGV>` overrides forwarded to remote `up`.
+    pub wrap: Vec<String>,
 }
 
 fn output_format_arg(format: OutputFormat) -> &'static str {
@@ -173,6 +175,10 @@ pub(super) fn forwarded_up_flags(options: RemoteUpOptions) -> Result<Vec<String>
         flags.push(shell_quote::quote(&parent_job));
         flags.push("--relation".to_string());
         flags.push(options.relation.as_str().to_string());
+    }
+    for wrap in options.wrap {
+        flags.push("--wrap".to_string());
+        flags.push(shell_quote::quote(&wrap));
     }
     Ok(flags)
 }

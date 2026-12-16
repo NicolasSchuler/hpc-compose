@@ -56,6 +56,8 @@ fn resolved_binaries(tmpdir: &Path) -> ResolvedBinaries {
         scancel: resolved_binary(tmpdir.join("scancel")),
         ssh: resolved_binary(tmpdir.join("ssh")),
         rsync: resolved_binary(tmpdir.join("rsync")),
+        ssh_keygen: resolved_binary(tmpdir.join("ssh-keygen")),
+        cosign: resolved_binary(tmpdir.join("cosign")),
     }
 }
 
@@ -87,12 +89,14 @@ fn basic_runtime_plan(cache_dir: PathBuf) -> RuntimePlan {
         },
         slurm: SlurmConfig::default(),
         ordered_services: vec![RuntimeService {
+            read_only: false,
             name: "trainer".into(),
             runtime_image: PathBuf::from("/shared/cache/trainer.sqsh"),
             execution: ExecutionSpec::Shell("echo train".into()),
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -933,7 +937,9 @@ fn cluster_profile_warns_about_incompatible_runtime_partition_and_mpi() {
             ..SlurmConfig::default()
         },
         ordered_services: vec![RuntimeService {
+            read_only: false,
             name: "trainer".into(),
+            wrap: None,
             runtime_image: PathBuf::from("/shared/cache/trainer.sqsh"),
             execution: ExecutionSpec::Shell("echo train".into()),
             environment: Vec::new(),
@@ -949,7 +955,6 @@ fn cluster_profile_warns_about_incompatible_runtime_partition_and_mpi() {
                     mpi_type: MpiType::new("pmi2").expect("mpi type"),
                     profile: None,
                     implementation: None,
-                    launcher: Default::default(),
                     expected_ranks: None,
                     host_mpi: None,
                 }),

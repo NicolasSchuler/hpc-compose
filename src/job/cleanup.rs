@@ -670,7 +670,7 @@ mod tests {
         fs::write(
             &compose,
             format!(
-                "name: deep-clean-test\nx-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: docker://python:3.12\n    command: ['true']\n",
+                "name: deep-clean-test\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: docker://python:3.12\n    command: ['true']\n",
                 cache_dir.display()
             ),
         )

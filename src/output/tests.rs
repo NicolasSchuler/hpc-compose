@@ -136,12 +136,14 @@ fn runtime_service(
     prepare: Option<PreparedImageSpec>,
 ) -> hpc_compose::runtime_plan::RuntimeService {
     hpc_compose::runtime_plan::RuntimeService {
+        read_only: false,
         name: "svc/name".into(),
         runtime_image,
         execution: ExecutionSpec::Shell("echo hi".into()),
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
         readiness: None,
         assertions: None,
@@ -272,7 +274,7 @@ fn write_valid_compose(tmpdir: &Path, cache_dir: &Path) -> PathBuf {
         &format!(
             r#"
 name: demo
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
@@ -284,10 +286,9 @@ services:
       - python
       - -m
       - main
-    x-enroot:
-      prepare:
-        commands:
-          - pip install click
+    prepare:
+      commands:
+        - pip install click
 "#,
             cache_dir.display()
         ),
@@ -811,6 +812,7 @@ fn print_helpers_cover_manifest_and_summary_paths() {
         registry_digest: None,
         base_content_digest: None,
         prepare_recipe_sha256: None,
+        verification: None,
     };
     let service = runtime_service(
         ImageSource::Remote("docker://redis:7".into()),
@@ -898,6 +900,7 @@ fn print_helpers_cover_manifest_and_summary_paths() {
                 registry_digest: None,
                 base_artifact_sha256: None,
                 prepare_recipe_sha256: None,
+                verification: None,
             }),
             runtime_image: hpc_compose::prepare::ArtifactStatus {
                 path: runtime_image.clone(),
@@ -907,6 +910,7 @@ fn print_helpers_cover_manifest_and_summary_paths() {
                 registry_digest: None,
                 base_artifact_sha256: None,
                 prepare_recipe_sha256: None,
+                verification: None,
             },
         }],
     });
@@ -1645,7 +1649,7 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
     service.readiness = Some(ReadinessSpec::Http {
         url: "http://127.0.0.1:8000/health".into(),
         status_code: 200,
-        timeout_seconds: Some(30),
+        timeout: Some(crate::spec::SpecDuration(30)),
     });
     service.depends_on = vec![ServiceDependency {
         name: "db".into(),
@@ -2184,12 +2188,14 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
         runtime: hpc_compose::spec::RuntimeConfig::default(),
         slurm: SlurmConfig::default(),
         ordered_services: vec![hpc_compose::planner::PlannedService {
+            read_only: false,
             name: service.name.clone(),
             image: service.source.clone(),
             execution: service.execution.clone(),
             environment: service.environment.clone(),
             volumes: service.volumes.clone(),
             working_dir: service.working_dir.clone(),
+            wrap: None,
             depends_on: service.depends_on.clone(),
             readiness: service.readiness.clone(),
             assertions: service.assertions.clone(),
@@ -2279,21 +2285,23 @@ fn helper_functions_cover_remaining_formatting_paths() {
     );
     assert_eq!(readiness_description(None), "none");
     assert_eq!(
-        readiness_description(Some(&ReadinessSpec::Sleep { seconds: 5 })),
+        readiness_description(Some(&ReadinessSpec::Sleep {
+            duration: crate::spec::SpecDuration(5)
+        })),
         "sleep 5s"
     );
     assert_eq!(
         readiness_description(Some(&ReadinessSpec::Tcp {
             host: None,
             port: 5432,
-            timeout_seconds: None,
+            timeout: None,
         })),
         "tcp 127.0.0.1:5432 (timeout 60s)"
     );
     assert_eq!(
         readiness_description(Some(&ReadinessSpec::Log {
             pattern: "ready".into(),
-            timeout_seconds: Some(9),
+            timeout: Some(crate::spec::SpecDuration(9)),
         })),
         "log 'ready' (timeout 9s)"
     );
@@ -2652,6 +2660,7 @@ fn run_command_covers_success_and_error_arms() {
         Commands::Authoring(AuthoringCommand::Render {
             output: None,
             annotate: false,
+            wrap: Vec::new(),
             format: None,
         }),
         Some(compose.clone()),
@@ -2662,6 +2671,7 @@ fn run_command_covers_success_and_error_arms() {
         Commands::Authoring(AuthoringCommand::Render {
             output: Some(rendered.clone()),
             annotate: false,
+            wrap: Vec::new(),
             format: None,
         }),
         Some(compose.clone()),
@@ -2672,6 +2682,7 @@ fn run_command_covers_success_and_error_arms() {
         Commands::Authoring(AuthoringCommand::Render {
             output: Some(tmpdir.path().join("missing-parent/rendered.sbatch")),
             annotate: false,
+            wrap: Vec::new(),
             format: None,
         }),
         Some(compose.clone()),
@@ -2736,6 +2747,7 @@ fn run_command_covers_success_and_error_arms() {
             tree: false,
             dependencies: false,
             dependencies_format: hpc_compose::cli::DependencyOutputFormat::Text,
+            wrap: Vec::new(),
             format: None,
         }),
         Some(compose.clone()),
@@ -2756,6 +2768,7 @@ fn run_command_covers_success_and_error_arms() {
             },
             prepare_verbose: false,
             script_out: None,
+            wrap: Vec::new(),
             sbatch_bin: sbatch_fail.display().to_string(),
             srun_bin: srun.display().to_string(),
             squeue_bin: "squeue".into(),
@@ -2799,6 +2812,7 @@ fn run_command_covers_success_and_error_arms() {
             },
             prepare_verbose: false,
             script_out: Some(tmpdir.path().join("submit.sbatch")),
+            wrap: Vec::new(),
             sbatch_bin: sbatch_ok.display().to_string(),
             srun_bin: srun.display().to_string(),
             squeue_bin: "squeue".into(),
@@ -2840,6 +2854,7 @@ fn run_command_covers_success_and_error_arms() {
             },
             prepare_verbose: false,
             script_out: Some(tmpdir.path().join("submit-no-id.sbatch")),
+            wrap: Vec::new(),
             sbatch_bin: no_id_sbatch.display().to_string(),
             srun_bin: srun.display().to_string(),
             squeue_bin: "squeue".into(),
@@ -3138,7 +3153,7 @@ fn inspect_tree_preserves_indentation_for_root_descendants() {
         tmpdir.path(),
         r#"
 name: demo
-x-slurm:
+slurm:
   cache_dir: ./cache
 services:
   root:
@@ -3263,7 +3278,7 @@ fn readiness_endpoint_preserves_exact_authority_parsing_contract() {
         let endpoint = crate::readiness_analysis::readiness_endpoint(&ReadinessSpec::Http {
             url: url.to_string(),
             status_code: 200,
-            timeout_seconds: None,
+            timeout: None,
         })
         .expect("HTTP has an endpoint");
         assert_eq!(
@@ -3320,7 +3335,7 @@ fn readiness_http_authority_policies_preserve_their_intentional_distinctions() {
         let readiness = ReadinessSpec::Http {
             url: url.to_string(),
             status_code: 200,
-            timeout_seconds: None,
+            timeout: None,
         };
         assert_eq!(
             crate::readiness_analysis::readiness_uses_implicit_localhost(Some(&readiness)),
@@ -3356,20 +3371,25 @@ fn submit_endpoints_preserve_service_order_variants_and_original_url_bytes() {
         runtime: hpc_compose::spec::RuntimeConfig::default(),
         slurm: SlurmConfig::default(),
         ordered_services: vec![
-            service("sleep", Some(ReadinessSpec::Sleep { seconds: 1 })),
+            service(
+                "sleep",
+                Some(ReadinessSpec::Sleep {
+                    duration: crate::spec::SpecDuration(1),
+                }),
+            ),
             service(
                 "tcp-implicit",
                 Some(ReadinessSpec::Tcp {
                     host: None,
                     port: 7001,
-                    timeout_seconds: Some(2),
+                    timeout: Some(crate::spec::SpecDuration(2)),
                 }),
             ),
             service(
                 "log",
                 Some(ReadinessSpec::Log {
                     pattern: "ready".into(),
-                    timeout_seconds: None,
+                    timeout: None,
                 }),
             ),
             service(
@@ -3377,7 +3397,7 @@ fn submit_endpoints_preserve_service_order_variants_and_original_url_bytes() {
                 Some(ReadinessSpec::Http {
                     url: original_url.into(),
                     status_code: 204,
-                    timeout_seconds: Some(3),
+                    timeout: Some(crate::spec::SpecDuration(3)),
                 }),
             ),
             service(
@@ -3385,7 +3405,7 @@ fn submit_endpoints_preserve_service_order_variants_and_original_url_bytes() {
                 Some(ReadinessSpec::Tcp {
                     host: Some("node02".into()),
                     port: 7002,
-                    timeout_seconds: None,
+                    timeout: None,
                 }),
             ),
             service("none", None),

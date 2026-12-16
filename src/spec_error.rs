@@ -25,7 +25,7 @@ pub(crate) fn mark_spec_validation_error(error: anyhow::Error) -> anyhow::Error 
 
 #[derive(Debug, miette::Diagnostic, thiserror::Error)]
 pub(crate) enum SpecError {
-    #[error("spec must contain a top-level 'services' or 'steps' mapping")]
+    #[error("spec must contain a top-level 'services' mapping")]
     #[diagnostic(
         code(hpc_compose::spec::missing_services),
         help("Add a top-level `services:` key with at least one service definition.")
@@ -74,27 +74,27 @@ pub(crate) enum SpecError {
         help_text: String,
     },
 
-    #[error("top-level 'version' must be string \"1\" or integer 1, got {got}")]
+    #[error("top-level 'version' must be string \"2\" or integer 2, got {got}")]
     #[diagnostic(
         code(hpc_compose::spec::invalid_version),
-        help("Use `version: \"1\"` or omit `version` for v1 specs.")
+        help("Use `version: \"2\"` or omit `version` for v2 specs.")
     )]
     InvalidSpecVersion { got: String },
 
-    #[error("x-slurm.artifacts.export_dir is required when x-slurm.artifacts is present")]
+    #[error("slurm.artifacts.export_dir is required when slurm.artifacts is present")]
     #[diagnostic(
         code(hpc_compose::spec::artifacts_missing_export_dir),
-        help("Add `export_dir: ./results/${{SLURM_JOB_ID}}` under `x-slurm.artifacts`.")
+        help("Add `export_dir: ./results/${{SLURM_JOB_ID}}` under `slurm.artifacts`.")
     )]
     ArtifactsMissingExportDir,
 
     #[error(
-        "x-slurm.artifacts.paths entries must be absolute paths under /hpc-compose/job, got '{path}'"
+        "slurm.artifacts.paths entries must be relative or under /hpc-compose/job, got '{path}'"
     )]
     #[diagnostic(
         code(hpc_compose::spec::artifacts_invalid_path),
         help(
-            "Artifact paths must start with `/hpc-compose/job/`. This directory is automatically mounted inside every service."
+            "Use a relative path (resolved under `/hpc-compose/job/`) or an absolute path under `/hpc-compose/job/`."
         )
     )]
     ArtifactsInvalidPath { path: String },
@@ -106,11 +106,11 @@ pub(crate) enum SpecError {
     )]
     ParallelismNonPositive { scope: String, field: String },
 
-    #[error("x-slurm.signal.at_seconds must be between 1 and 65535 seconds, got {value}")]
+    #[error("slurm.signal.at must be between 1 and 65535 seconds, got {value}")]
     #[diagnostic(
         code(hpc_compose::spec::signal_delay_out_of_range),
         help(
-            "Slurm's --signal sig_time accepts 0-65535 seconds before the job's end time; hpc-compose requires at least 1 (0 defeats the point of an early-warning signal). Lower at_seconds or remove x-slurm.signal."
+            "Slurm's --signal sig_time accepts 0-65535 seconds before the job's end time; hpc-compose requires at least 1 (0 defeats the point of an early-warning signal). Lower `at` or remove `slurm.signal`."
         )
     )]
     SignalDelayOutOfRange { value: u64 },
@@ -134,7 +134,7 @@ pub(crate) enum SpecError {
         expected: u64,
     },
 
-    #[error("x-slurm.resume.path must be an absolute host path, got '{path}'")]
+    #[error("slurm.resume.path must be an absolute host path, got '{path}'")]
     #[diagnostic(
         code(hpc_compose::spec::resume_relative_path),
         help(
@@ -143,43 +143,19 @@ pub(crate) enum SpecError {
     )]
     ResumeRelativePath { path: String },
 
-    #[error("readiness and healthcheck are mutually exclusive for service '{service}'")]
+    #[error("service '{service}' uses a multi-line string command; use `script: |` instead")]
     #[diagnostic(
-        code(hpc_compose::spec::readiness_healthcheck_conflict),
+        code(hpc_compose::spec::multiline_command),
         help(
-            "Remove one of `readiness` or `healthcheck`. Use `readiness` for native probes or `healthcheck` for Compose-compatible syntax."
+            "Multi-line shell scripts belong in `script: |`, which runs verbatim on the compute node via `/bin/sh -lc` without submit-host `$$` escaping. Use single-line `command:` or exec-array `command: [...]` for one-liners."
         )
     )]
-    ReadinessHealthcheckConflict { service: String },
+    MultiLineCommand { service: String },
 
-    #[error(
-        "service '{service}' mixes {form_a}-form entrypoint with multi-line string command; use script or an explicit command list instead"
-    )]
-    #[diagnostic(
-        code(hpc_compose::spec::mixed_command_forms),
-        help(
-            "Use either `script:` for multi-line shell, or matching `command`/`entrypoint` forms (both string or both list)."
-        )
-    )]
-    MixedCommandForms {
-        service: String,
-        form_a: String,
-        form_b: String,
-    },
-
-    #[error("healthcheck.test must start with CMD or CMD-SHELL for Compose compatibility")]
-    #[diagnostic(
-        code(hpc_compose::spec::healthcheck_invalid_test),
-        help(
-            "Use `[\"CMD\", \"nc\", \"-z\", \"localhost\", \"8080\"]` or `[\"CMD-SHELL\", \"curl -f http://localhost:8080/health\"]`."
-        )
-    )]
-    HealthcheckInvalidTest,
-
-    #[error("x-slurm.metrics.interval_seconds must be at least 1")]
+    #[error("slurm.metrics.interval must be at least 1 second")]
     #[diagnostic(
         code(hpc_compose::spec::metrics_interval_too_low),
-        help("Use a value of at least 1 second. The default is 5 seconds.")
+        help("Use a value of at least 1 second (for example `5s` or `30s`). The default is 5s.")
     )]
     MetricsIntervalTooLow,
 
@@ -216,28 +192,6 @@ pub(crate) enum SpecError {
     },
 
     #[error(
-        "service '{service}' sets both x-runtime.prepare and x-enroot.prepare; use only x-runtime.prepare for new specs"
-    )]
-    #[diagnostic(
-        code(hpc_compose::spec::duplicate_prepare_hook),
-        help(
-            "`x-enroot.prepare` is a Pyxis/Enroot compatibility spelling. `x-runtime.prepare` works across all backends."
-        )
-    )]
-    DuplicatePrepareHook { service: String },
-
-    #[error(
-        "service '{service}' uses x-enroot.prepare with runtime.backend={backend}; use x-runtime.prepare for non-Pyxis backends"
-    )]
-    #[diagnostic(
-        code(hpc_compose::spec::enroot_prepare_requires_pyxis),
-        help(
-            "Switch to `x-runtime.prepare` which is backend-agnostic, or set `runtime.backend: pyxis`."
-        )
-    )]
-    EnrootPrepareRequiresPyxis { service: String, backend: String },
-
-    #[error(
         "depends_on condition for service '{service}' must be 'service_started', 'service_healthy', or 'service_completed_successfully', got '{got}'"
     )]
     #[diagnostic(
@@ -259,14 +213,14 @@ pub(crate) enum SpecError {
     )]
     InvalidEnvironmentEntry,
 
-    #[error("x-slurm.artifacts must contain at least one source path in paths or bundles")]
+    #[error("slurm.artifacts must contain at least one source path in paths or bundles")]
     #[diagnostic(
         code(hpc_compose::spec::artifacts_no_sources),
         help("Add at least one entry under `paths:` or define a named `bundles:` entry.")
     )]
     ArtifactsNoSources,
 
-    #[error("x-slurm.artifacts.paths must not read from /hpc-compose/job/artifacts")]
+    #[error("slurm.artifacts.paths must not read from /hpc-compose/job/artifacts")]
     #[diagnostic(
         code(hpc_compose::spec::artifacts_reads_export_tree),
         help(
@@ -275,7 +229,7 @@ pub(crate) enum SpecError {
     )]
     ArtifactsReadsExportTree,
 
-    #[error("x-slurm.resume.path must be a host path, not a container-visible /hpc-compose path")]
+    #[error("slurm.resume.path must be a host path, not a container-visible /hpc-compose path")]
     #[diagnostic(
         code(hpc_compose::spec::resume_container_path),
         help(
@@ -283,17 +237,6 @@ pub(crate) enum SpecError {
         )
     )]
     ResumeContainerPath { path: String },
-
-    #[error(
-        "healthcheck.{field} is not supported; use healthcheck.timeout or explicit readiness instead"
-    )]
-    #[diagnostic(
-        code(hpc_compose::spec::healthcheck_unsupported_field),
-        help(
-            "Only `test`, `timeout`, and `disable` are supported in `healthcheck`. Use the native `readiness` block for interval/retries/start_period semantics."
-        )
-    )]
-    HealthcheckUnsupportedField { service: String, field: String },
 
     #[error("{field} value '{value}' is not a valid Slurm time limit")]
     #[diagnostic(
@@ -348,11 +291,11 @@ pub(crate) enum SpecError {
     )]
     GpusGresConflict { scope: String },
 
-    #[error("x-slurm.notify.email.on includes 'array_tasks', but x-slurm.array is not set")]
+    #[error("slurm.notify.on includes 'array_tasks', but slurm.array is not set")]
     #[diagnostic(
         code(hpc_compose::spec::array_tasks_requires_array),
         help(
-            "`array_tasks` tells Slurm to mail once per array task, so it only makes sense for a job array. Add `x-slurm.array: \"0-9\"` (or your index range), or remove `array_tasks` from `x-slurm.notify.email.on`."
+            "`array_tasks` tells Slurm to mail once per array task, so it only makes sense for a job array. Add `slurm.array: \"0-9\"` (or your index range), or remove `array_tasks` from `slurm.notify.on`."
         )
     )]
     ArrayTasksRequiresArray,

@@ -18,7 +18,7 @@ fn write_remote_compose(tmpdir: &std::path::Path) -> std::path::PathBuf {
         tmpdir,
         "compose.yaml",
         &format!(
-            "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
+            "slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
             tmpdir.join("cache").display(),
             tmpdir.join("local.sqsh").display(),
         ),
@@ -716,7 +716,7 @@ fn remote_diff_against_spec_compares_laptop_edits_without_rsync() {
     // Local laptop spec edited to time: 00:30:00 (remote snapshot had 00:10:00).
     fs::write(
         &compose,
-        "x-slurm:\n  cache_dir: /shared/cache\n  time: 00:30:00\nservices:\n  app:\n    image: alpine:3.20\n    command: [echo, ok]\n",
+        "slurm:\n  cache_dir: /shared/cache\n  time: 00:30:00\nservices:\n  app:\n    image: alpine:3.20\n    command: [echo, ok]\n",
     )
     .expect("compose");
 
@@ -749,7 +749,7 @@ fn remote_diff_against_spec_compares_laptop_edits_without_rsync() {
             "batch_log": "/remote/stage/slurm-555.out",
             "batch_log_managed": false,
             "service_logs": {},
-            "comparison_yaml": remote_comparison_yaml("name: compose\nx-slurm:\n  cache_dir: /shared/cache\n  time: 00:10:00\nservices:\n  app:\n    image: alpine:3.20\n    command:\n    - echo\n    - ok\n").unwrap()
+            "comparison_yaml": remote_comparison_yaml("name: compose\nslurm:\n  cache_dir: /shared/cache\n  time: 00:10:00\nservices:\n  app:\n    image: alpine:3.20\n    command:\n    - echo\n    - ok\n").unwrap()
         }
     });
     write_ssh_rule(
@@ -788,7 +788,7 @@ fn remote_diff_against_spec_compares_laptop_edits_without_rsync() {
             .as_array()
             .expect("resource_changes")
             .iter()
-            .any(|c| c["path"] == "x-slurm.time"
+            .any(|c| c["path"] == "slurm.time"
                 && c["left"] == "00:10:00"
                 && c["right"] == "00:30:00"),
         "expected laptop-side diff to catch local time change: {json}"
@@ -856,10 +856,10 @@ fn remote_diff_against_spec_normalizes_implicit_cache_dir_and_catches_explicit_r
     let root = &fs::canonicalize(tmpdir.path()).expect("canonicalize tmpdir");
     let root = root.as_path();
     let compose = root.join("compose.yaml");
-    // Omit x-slurm.cache_dir so laptop resolves to <HOME>/.cache/hpc-compose.
+    // Omit slurm.cache_dir so laptop resolves to <HOME>/.cache/hpc-compose.
     fs::write(
         &compose,
-        "name: compose\nx-slurm:\n  time: 00:10:00\nservices:\n  app:\n    image: alpine:3.20\n    command: [echo, ok]\n",
+        "name: compose\nslurm:\n  time: 00:10:00\nservices:\n  app:\n    image: alpine:3.20\n    command: [echo, ok]\n",
     )
     .expect("compose");
 
@@ -1010,7 +1010,7 @@ fn remote_diff_against_spec_normalizes_implicit_cache_dir_and_catches_explicit_r
             .as_array()
             .unwrap()
             .iter()
-            .any(|c| c["path"] == "x-slurm.cache_dir"),
+            .any(|c| c["path"] == "slurm.cache_dir"),
         "deleting explicit /shared/cache must still be reported: {json}"
     );
 }
@@ -1637,12 +1637,8 @@ fn remote_forwards_in_repo_overlays_and_rejects_out_of_tree_overlays() {
     fs::create_dir_all(&outside).expect("outside dir");
 
     let (base, ssh_log) = followup_fixture(&project);
-    let site = write_compose(
-        &project,
-        "overlays/site.yaml",
-        "x-slurm:\n  partition: gpu\n",
-    );
-    let outside_overlay = write_compose(&outside, "external.yaml", "x-slurm:\n  partition: gpu\n");
+    let site = write_compose(&project, "overlays/site.yaml", "slurm:\n  partition: gpu\n");
+    let outside_overlay = write_compose(&outside, "external.yaml", "slurm:\n  partition: gpu\n");
 
     // 1. In-repo multi-file overlay forwards both `-f` files in order.
     let ok = run_cli_with_env(
@@ -1691,7 +1687,7 @@ fn restart_resume_uses_job_root_control_and_fails_on_skipped_ack() {
         root,
         "compose.yaml",
         &format!(
-            "x-slurm:\n  resume:\n    path: {}\nservices:\n  api:\n    image: alpine:3.20\n",
+            "slurm:\n  resume:\n    path: {}\nservices:\n  api:\n    image: alpine:3.20\n",
             resume_dir.display()
         ),
     );

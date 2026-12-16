@@ -31,12 +31,12 @@ Translate deliberately:
 
 | Source | hpc-compose treatment |
 | --- | --- |
-| `build:` | Immutable `image:` plus backend-neutral `x-runtime.prepare.commands` when preparation is needed. |
+| `build:` | Immutable `image:` plus backend-neutral `prepare.commands` when preparation is needed. |
 | `ports:` | Remove; services share allocation networking. Derive user access separately (`reach`). |
 | service-name DNS | Use `127.0.0.1` only for same-node helpers; use allocation metadata for distributed peers. |
 | `healthcheck:` | Use supported `readiness` when downstream startup truly depends on health (note: `healthcheck.timeout` becomes the total readiness budget). |
-| `restart:` | Model finite completion (`x-slurm.complete_on` for `--abort-on-container-exit` behavior) or explicit `services.<name>.x-slurm.failure_policy`. |
-| `deploy:` resources | Use first-class top-level or service-level `x-slurm` fields. |
+| `restart:` | Model finite completion (`slurm.complete_on` for `--abort-on-container-exit` behavior) or explicit `services.<name>.slurm.failure_policy`. |
+| `deploy:` resources | Use first-class top-level or service-level `slurm` fields. |
 | `secrets:` | Resolve top-level `secrets:` (`file:` or `env:`) into redacted interpolation and pass via service `environment:` (`$$VAR` in exec-form commands). |
 | multi-file / `extends` | Layer site overrides with repeatable `-f base.yaml -f site.yaml` or `extends:` (both support `!reset` and `!override` tags). |
 | networks/network_mode | Remove unsupported container-orchestration networking. |
@@ -52,7 +52,7 @@ Extract evidence before translating:
 - the true workload command and whether `srun` or a framework launcher owns fanout;
 - stage-in, checkpoint, artifact, and recovery paths.
 
-Keep scheduler policy in `x-slurm`, runtime setup in backend or setup fields, and application commands in services. Preserve shell semantics explicitly; do not paste a large sbatch script into one opaque service command.
+Keep scheduler policy in `slurm`, runtime setup in backend or setup fields, and application commands in services. Preserve shell semantics explicitly; do not paste a large sbatch script into one opaque service command.
 
 ## Dependencies and readiness
 

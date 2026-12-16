@@ -47,7 +47,7 @@ Before editing code for any change touching multiple modules, public APIs, or ne
 ## Scope, Config & Commits
 
 - **Scope:** One Slurm allocation per application (single-node, full-allocation distributed steps, explicit node-index partitioning). Do not broaden into dynamic bin-packing across nodes, heterogeneous jobs, cluster administration, or a core daemon/HTTP client/LLM.
-- **Config quirks:** Treat `x-slurm.cache_dir` as shared storage visible to login and compute nodes (never `/tmp`-style node-local paths). In examples and docs, prefer backend-neutral `x-runtime.prepare.commands`; `x-enroot.prepare` is a Pyxis/Enroot compatibility alias, not the default spelling.
+- **Config quirks:** Treat `slurm.cache_dir` as shared storage visible to login and compute nodes (never `/tmp`-style node-local paths). In examples and docs, use `version: "2"` backend-neutral `runtime.prepare` / `services.<svc>.prepare` (upgrade legacy `v0.4.x` `x-*` specs via `hpc-compose lint --migrate`).
 - **Commits & PRs:** Short, imperative subjects (e.g., `Fix SBATCH directive ordering in rendered scripts`, `Cut v0.1.46 release`). PRs describe the user-visible effect, list verification commands run, note coordinated doc/example updates, and link any relevant issue.
 
 ## Current Development & Research Status
@@ -55,4 +55,4 @@ Before editing code for any change touching multiple modules, public APIs, or ne
 - **Background:** Earlier Slurm anti-patterns SLR, mining/pilot scripts, and scan modules (`src/shell_scan/`, `src/rules/`, `src/static_analysis/`) are archived at tag `archive/slr-2026`. The CLI was streamlined to 40 visible core commands over strict acyclic module DAGs.
 - **Target:** **ICPE 2027 Artifact Evaluation Track — Standalone Tool Artifact** (`https://icpe2027.spec.org/tracks-and-submissions/artifact-evaluation-track/`), targeting **Artifacts Available**, **Artifacts Evaluated – Reusable**, and **SPEC RG Fast-Track** (<=4 pages ACM Proceedings + 1 page refs, optional <=5-min demo video, self-contained reviewer artifact).
   - **Deadlines:** Submission **Thu Feb 4, 2027** (`https://icpe2027artifact.hotcrp.com/`) · Notification **Fri Mar 5, 2027** · Camera-ready with archival DOI **Fri Mar 12, 2027**.
-- **Current priority:** Execute [`docs/plans/icpe2027-artifact-plan.md`](docs/plans/icpe2027-artifact-plan.md): finalize `v0.4.1`, package the fast reviewer-verifiable artifact (`dev-cluster/`, fake-Slurm tests, bundled real Pyxis/Enroot GPU archive replayed offline via `--archive-root`), and write the 4-page ACM Tool Artifact paper.
+- **Current priority:** Execute [`docs/plans/icpe2027-artifact-plan.md`](docs/plans/icpe2027-artifact-plan.md): finalize `v0.5.0`, package the fast reviewer-verifiable artifact (`dev-cluster/`, fake-Slurm tests, bundled real Pyxis/Enroot GPU archive replayed offline via `--archive-root`), and write the 4-page ACM Tool Artifact paper.

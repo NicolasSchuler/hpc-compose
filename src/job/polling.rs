@@ -292,7 +292,7 @@ mod tests {
             root.join("compose.yaml"),
             concat!(
                 "services:\n  app:\n    image: alpine:3.20\n    command: ['true']\n",
-                "x-slurm:\n  watchdog:\n    enabled: true\n    grace_period_seconds: 60\n",
+                "slurm:\n  watchdog:\n    enabled: true\n    grace_period: 60\n",
             ),
         )
         .unwrap();

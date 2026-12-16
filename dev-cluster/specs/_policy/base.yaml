@@ -12,7 +12,7 @@ name: dev-cluster-policy
 runtime:
   backend: host
 
-x-slurm:
+slurm:
   job_name: dev-cluster-policy
   partition: short
   account: research

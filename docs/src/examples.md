@@ -30,7 +30,7 @@ The job ends when the client finishes.
 ### `training-resume.yaml`
 
 [Resume training from a saved epoch](example-source.md#training-resume).
-Choose shared directories for `x-slurm.resume.path` and `CACHE_DIR`.
+Choose shared directories for `slurm.resume.path` and `CACHE_DIR`.
 Checkpoints are exported to `results/<job-id>/`. A later attempt reads the
 saved state from the resume directory.
 
@@ -75,7 +75,7 @@ includes the launcher and adjust the requested nodes and GPUs to match your
 cluster. For example, the torchrun file calls `train.py` and requests four
 GPUs on each of two nodes.
 
-- [mpi-hello.yaml](example-source.md#mpi-hello) runs a small MPI program using `x-slurm.mpi`.
+- [mpi-hello.yaml](example-source.md#mpi-hello) runs a small MPI program using `slurm.mpi`.
 - [mpi-pmix-v4-host-mpi.yaml](example-source.md#mpi-pmix-v4-host-mpi) uses PMIx with host MPI libraries in containers.
 - [multi-node-mpi.yaml](example-source.md#multi-node-mpi) runs a helper on the primary node and MPI across the allocation.
 - [multi-node-partitioned.yaml](example-source.md#multi-node-partitioned) assigns node ranges to services and shares selected nodes.
@@ -105,6 +105,7 @@ GPUs on each of two nodes.
 - [deps-and-assert.yaml](example-source.md#deps-and-assert) waits for an earlier job and checks the resulting artifacts.
 - [notify-mail.yaml](example-source.md#notify-mail) asks Slurm to send email when job state changes.
 - [reservation-licenses.yaml](example-source.md#reservation-licenses) requests a reservation and software licenses.
+- [profiler-overlay.yaml](example-source.md#profiler-overlay) extends `minimal-batch.yaml` and adds `services.app.wrap` to run under a profiler without duplicating the base command.
 
 ## Static Checks Example
 
@@ -132,7 +133,7 @@ requests. See [what static checks establish](cli-reference.md#what-static-resour
    Keep adjacent source trees, environment files and model files with it.
    Copying the YAML alone can break relative paths.
 2. Set your images, commands, environment and volumes. Mount changing code and
-   use `x-runtime.prepare.commands` for dependencies. Pin floating image tags
+   use `prepare.commands` for dependencies. Pin floating image tags
    by version or digest if lint reports `HPC007`.
 3. Check service dependencies and [node placement](task-guide.md#2-choose-the-topology).
    Set shared paths, resources, modules and network options for your site.

@@ -8,15 +8,16 @@
 //! Only `depends_on` edges are auto-fixable today. Path-related findings are
 //! advisory (see `src/lint/mod.rs`).
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::lint::{LintFinding, SuggestedFix};
 use crate::planner::Plan;
-use crate::spec::{ComposeSpec, DependsOnSpec};
+use crate::spec::{ComposeSpec, DependsOnSpec, upgrade_v1_authoring_yaml_value};
 
 enum SourceFixability {
     Local,
@@ -108,7 +109,16 @@ fn source_fixability(
     let Some(declared) = declared else {
         return Ok(SourceFixability::Inherited);
     };
-    let depends_on: DependsOnSpec = serde_norway::from_value(declared.clone())
+    let unwrapped = match declared {
+        serde_norway::Value::Tagged(tagged) => {
+            if tagged.tag == "!reset" {
+                return Ok(SourceFixability::Inherited);
+            }
+            &tagged.value
+        }
+        other => other,
+    };
+    let depends_on: DependsOnSpec = serde_norway::from_value(unwrapped.clone())
         .context("failed to inspect leaf depends_on for lint fixes")?;
     let local_edges = depends_on.entries()?;
     if !local_edges.iter().any(|edge| edge.name == dependency) {
@@ -243,6 +253,9 @@ fn rewrite_depends_on_condition(
 
     let inline = inline_value_after_key(lines[block.depends_on_idx], "depends_on");
     if let Some(value) = inline {
+        if value.trim() == "!override" {
+            return rewrite_block(&lines, &block, dependency, condition);
+        }
         return rewrite_inline(&lines, &block, &value, dependency, condition);
     }
 
@@ -322,11 +335,21 @@ fn rewrite_inline(
     dependency: &str,
     condition: &str,
 ) -> Result<Option<RewriteOutcome>> {
-    let parsed = parse_depends_on_value(value)?;
+    let (tag_prefix, body) = if let Some(rest) = value.strip_prefix("!override")
+        && rest.starts_with(char::is_whitespace)
+    {
+        ("!override ", rest.trim_start())
+    } else {
+        ("", value)
+    };
+    let parsed = parse_depends_on_value(body)?;
     if edge_already_explicit(&parsed, dependency, condition) {
         return Ok(None);
     }
-    let new_value = rebuild_as_explicit_mapping(&parsed, dependency, condition);
+    let new_value = format!(
+        "{tag_prefix}{}",
+        rebuild_as_explicit_mapping(&parsed, dependency, condition)
+    );
     let new_text = emit_inline_replacement(lines, block, &new_value);
     Ok(Some(RewriteOutcome { new_text }))
 }
@@ -703,6 +726,540 @@ fn block_end_line(lines: &[&str], start_idx: usize, parent_indent: usize) -> usi
         }
     }
     lines.len()
+}
+
+/// Summary of one file examined by `hpc-compose lint --migrate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub(crate) struct MigratedFileSummary {
+    /// Path to the compose file.
+    pub path: PathBuf,
+    /// `true` when the file required v1 -> v2 changes.
+    pub changed: bool,
+    /// Unified diff (populated under `--dry-run` or when changed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    /// Advisory migration notes (for example skipped `command -> script` rewrites).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// Collects all files in an ordered `-f` stack plus any referenced relative or
+/// absolute `extends:` targets in deterministic order without cycles.
+///
+/// # Errors
+///
+/// Returns an error if any root file cannot be read.
+pub(crate) fn collect_migration_files(root_files: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut ordered = Vec::new();
+    let mut visited = BTreeSet::new();
+
+    fn visit(
+        path: &Path,
+        ordered: &mut Vec<PathBuf>,
+        visited: &mut BTreeSet<PathBuf>,
+    ) -> Result<()> {
+        let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if !visited.insert(key) {
+            return Ok(());
+        }
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("failed to read compose file {}", path.display()))?;
+        if let Ok(doc) = serde_norway::from_str::<serde_norway::Value>(&raw)
+            && let Some(root) = doc.as_mapping()
+        {
+            if let Some(ext) = root.get("extends").and_then(serde_norway::Value::as_str) {
+                let target = resolve_relative_extends(path, ext);
+                if target.exists() {
+                    visit(&target, ordered, visited)?;
+                }
+            }
+            for collection in ["services", "steps"] {
+                if let Some(svcs) = root
+                    .get(collection)
+                    .and_then(serde_norway::Value::as_mapping)
+                {
+                    for svc in svcs.values() {
+                        if let Some(ext) = svc.get("extends") {
+                            let file_opt = if let Some(s) = ext.as_str() {
+                                (s.ends_with(".yaml")
+                                    || s.ends_with(".yml")
+                                    || s.contains('/')
+                                    || s.contains('\\'))
+                                .then_some(s)
+                            } else {
+                                ext.get("file").and_then(serde_norway::Value::as_str)
+                            };
+                            if let Some(file) = file_opt {
+                                let target = resolve_relative_extends(path, file);
+                                if target.exists() {
+                                    visit(&target, ordered, visited)?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ordered.push(path.to_path_buf());
+        Ok(())
+    }
+
+    for file in root_files {
+        visit(file, &mut ordered, &mut visited)?;
+    }
+    Ok(ordered)
+}
+
+fn resolve_relative_extends(current: &Path, raw: &str) -> PathBuf {
+    let p = Path::new(raw);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        current.parent().unwrap_or_else(|| Path::new(".")).join(p)
+    }
+}
+
+/// Migrates a v1 (`v0.4.x`) compose YAML document string to v2 (`v0.5.0+`),
+/// preserving comments and author formatting wherever possible.
+///
+/// Returns `(migrated_text, changed, notes)`.
+///
+/// # Errors
+///
+/// Returns an error if the source YAML is malformed or contains a v1
+/// `healthcheck:` that cannot be converted automatically.
+pub(crate) fn migrate_v1_yaml_text(original: &str) -> Result<(String, bool, Vec<String>)> {
+    let mut parsed: serde_norway::Value =
+        serde_norway::from_str(original).context("failed to parse YAML for lint --migrate")?;
+    let mut notes = Vec::new();
+
+    // Check if the AST has any v1 constructs or eligible `command -> script` rewrites.
+    let mut ast_upgraded = parsed.clone();
+    let has_v1_ast = upgrade_v1_authoring_yaml_value(&mut ast_upgraded)?;
+    let has_script_candidate = upgrade_sh_lc_commands_to_script(&mut ast_upgraded, &mut notes);
+
+    if !has_v1_ast && !has_script_candidate {
+        return Ok((original.to_string(), false, Vec::new()));
+    }
+
+    // Attempt surgical, comment-preserving line-level rewrite first when the
+    // document does not contain complex structural conversions (x-env.env
+    // merging into existing slurm, healthcheck translation, or flow-style
+    // legacy keys) that are cleaner via AST upgrade.
+    if let Some(surgical) = try_surgical_v1_migration(original)
+        && let Ok(mut check_doc) = serde_norway::from_str::<serde_norway::Value>(&surgical)
+    {
+        let still_v1 = upgrade_v1_authoring_yaml_value(&mut check_doc).unwrap_or(true);
+        let mut check_notes = Vec::new();
+        let still_script = upgrade_sh_lc_commands_to_script(&mut check_doc, &mut check_notes);
+        if !still_v1 && !still_script && check_doc == ast_upgraded {
+            let changed = surgical != original;
+            return Ok((surgical, changed, notes));
+        }
+    }
+
+    // Fallback: preserve leading file header comments verbatim, then serialize
+    // the upgraded v2 AST with readable durations.
+    let leading_comments = extract_leading_comments(original);
+    let _ = upgrade_v1_authoring_yaml_value(&mut parsed)?;
+    let _ = upgrade_sh_lc_commands_to_script(&mut parsed, &mut Vec::new());
+    format_durations_in_migrated_ast(&mut parsed);
+    let body = serde_norway::to_string(&parsed).context("failed to serialize migrated v2 YAML")?;
+    let mut migrated = String::with_capacity(leading_comments.len() + body.len());
+    migrated.push_str(&leading_comments);
+    migrated.push_str(&body);
+    let changed = migrated != original;
+    Ok((migrated, changed, notes))
+}
+
+fn extract_leading_comments(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            out.push_str(line);
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Converts `command: ["/bin/sh", "-lc", body]` to `script: |` ONLY when
+/// `entrypoint` is unset and `body` has zero single-`$` submit-host variable
+/// references (unescaping `$$` -> `$`).
+fn upgrade_sh_lc_commands_to_script(
+    doc: &mut serde_norway::Value,
+    notes: &mut Vec<String>,
+) -> bool {
+    let Some(services) = doc
+        .as_mapping_mut()
+        .and_then(|root| root.get_mut("services"))
+        .and_then(serde_norway::Value::as_mapping_mut)
+    else {
+        return false;
+    };
+    let mut changed = false;
+    for (name_val, svc_val) in services.iter_mut() {
+        let svc_name = name_val.as_str().unwrap_or("<service>");
+        let Some(svc) = svc_val.as_mapping_mut() else {
+            continue;
+        };
+        if svc.contains_key("entrypoint") || svc.contains_key("script") {
+            continue;
+        }
+        let body_opt = svc
+            .get("command")
+            .and_then(serde_norway::Value::as_sequence)
+            .and_then(|seq| {
+                if seq.len() == 3
+                    && seq[0].as_str() == Some("/bin/sh")
+                    && seq[1].as_str() == Some("-lc")
+                {
+                    seq[2].as_str().map(ToString::to_string)
+                } else {
+                    None
+                }
+            });
+        let Some(body) = body_opt else {
+            continue;
+        };
+        if !body.contains('\n') && !body.contains("$$") {
+            continue;
+        }
+        if has_single_dollar_var_reference(&body) {
+            notes.push(format!(
+                "service '{svc_name}': kept command: [\"/bin/sh\", \"-lc\", ...] because body contains submit-host ${{VAR}} interpolation"
+            ));
+            continue;
+        }
+        let unescaped = body.replace("$$", "$");
+        svc.remove("command");
+        svc.insert(
+            serde_norway::Value::String("script".into()),
+            serde_norway::Value::String(unescaped),
+        );
+        changed = true;
+    }
+    changed
+}
+
+/// Returns `true` when `text` contains any unescaped `$NAME` or `${...}`
+/// reference (ignoring `$$` escaped dollar pairs).
+fn has_single_dollar_var_reference(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'$' {
+                i += 2;
+                continue;
+            }
+            if i + 1 < bytes.len()
+                && (bytes[i + 1] == b'{'
+                    || bytes[i + 1].is_ascii_alphabetic()
+                    || bytes[i + 1] == b'_')
+            {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Formats integer duration values in a migrated v2 AST into readable
+/// `<n>h`/`<n>m`/`<n>s` strings.
+fn format_durations_in_migrated_ast(doc: &mut serde_norway::Value) {
+    fn format_secs(secs: u64) -> serde_norway::Value {
+        if secs == 0 {
+            return serde_norway::Value::Number(0_u64.into());
+        }
+        if secs.is_multiple_of(3_600) {
+            serde_norway::Value::String(format!("{}h", secs / 3_600))
+        } else if secs.is_multiple_of(60) {
+            serde_norway::Value::String(format!("{}m", secs / 60))
+        } else {
+            serde_norway::Value::String(format!("{secs}s"))
+        }
+    }
+
+    fn rewrite_key(map: &mut serde_norway::Mapping, k: &str) {
+        if let Some(v) = map.get_mut(k)
+            && let Some(secs) = v.as_u64()
+        {
+            *v = format_secs(secs);
+        }
+    }
+
+    let Some(root) = doc.as_mapping_mut() else {
+        return;
+    };
+    if let Some(slurm) = root
+        .get_mut("slurm")
+        .and_then(serde_norway::Value::as_mapping_mut)
+    {
+        rewrite_key(slurm, "teardown_grace");
+        if let Some(signal) = slurm
+            .get_mut("signal")
+            .and_then(serde_norway::Value::as_mapping_mut)
+        {
+            rewrite_key(signal, "at");
+        }
+        if let Some(metrics) = slurm
+            .get_mut("metrics")
+            .and_then(serde_norway::Value::as_mapping_mut)
+        {
+            rewrite_key(metrics, "interval");
+        }
+        if let Some(wd) = slurm
+            .get_mut("watchdog")
+            .and_then(serde_norway::Value::as_mapping_mut)
+        {
+            rewrite_key(wd, "grace_period");
+            for sub in ["gpu", "cpu"] {
+                if let Some(res) = wd
+                    .get_mut(sub)
+                    .and_then(serde_norway::Value::as_mapping_mut)
+                {
+                    rewrite_key(res, "window");
+                }
+            }
+        }
+        if let Some(artifacts) = slurm
+            .get_mut("artifacts")
+            .and_then(serde_norway::Value::as_mapping_mut)
+        {
+            rewrite_key(artifacts, "digest_timeout");
+        }
+        if let Some(phases) = slurm
+            .get_mut("phases")
+            .and_then(serde_norway::Value::as_sequence_mut)
+        {
+            for phase in phases {
+                if let Some(pm) = phase.as_mapping_mut() {
+                    rewrite_key(pm, "min");
+                    rewrite_key(pm, "expect");
+                    rewrite_key(pm, "warn_after");
+                    if let Some(wd) = pm
+                        .get_mut("watchdog")
+                        .and_then(serde_norway::Value::as_mapping_mut)
+                    {
+                        for sub in ["gpu", "cpu"] {
+                            if let Some(res) = wd
+                                .get_mut(sub)
+                                .and_then(serde_norway::Value::as_mapping_mut)
+                            {
+                                rewrite_key(res, "window");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(services) = root
+        .get_mut("services")
+        .and_then(serde_norway::Value::as_mapping_mut)
+    {
+        for svc in services.values_mut() {
+            let Some(sm) = svc.as_mapping_mut() else {
+                continue;
+            };
+            if let Some(rd) = sm
+                .get_mut("readiness")
+                .and_then(serde_norway::Value::as_mapping_mut)
+            {
+                rewrite_key(rd, "timeout");
+                rewrite_key(rd, "duration");
+            }
+            if let Some(asrt) = sm
+                .get_mut("assert")
+                .and_then(serde_norway::Value::as_mapping_mut)
+            {
+                rewrite_key(asrt, "max_duration");
+            }
+            if let Some(fp) = sm
+                .get_mut("slurm")
+                .and_then(serde_norway::Value::as_mapping_mut)
+                .and_then(|s| s.get_mut("failure_policy"))
+                .and_then(serde_norway::Value::as_mapping_mut)
+            {
+                rewrite_key(fp, "backoff");
+                rewrite_key(fp, "window");
+            }
+        }
+    }
+}
+
+/// Fast comment-preserving surgical line rewriter for common block-style v1
+/// YAML files. Returns `None` if the file contains structural forms that need
+/// AST fallback (`x-env`, `healthcheck`, `after_job`, `notify.email`, etc.).
+fn try_surgical_v1_migration(original: &str) -> Option<String> {
+    let lines: Vec<&str> = original.split_inclusive('\n').collect();
+    let mut out = String::with_capacity(original.len());
+    let mut i = 0;
+
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+        let indent = line.len() - line.trim_start_matches(' ').len();
+
+        // Complex structural forms fall back to AST serialization so we never
+        // risk corrupting indentation or semantics.
+        if trimmed.starts_with("x-env:")
+            || trimmed.starts_with("healthcheck:")
+            || trimmed.starts_with("after_job:")
+            || trimmed.starts_with("dependency: singleton")
+            || trimmed.starts_with("dependency: \"singleton\"")
+            || trimmed.starts_with("dependency: 'singleton'")
+        {
+            return None;
+        }
+
+        // Flatten `email:` under `notify:` by dedenting its children.
+        if trimmed == "email:" {
+            let mut j = i + 1;
+            let mut child_indent: Option<usize> = None;
+            while j < lines.len() {
+                let next_trimmed = lines[j].trim();
+                if next_trimmed.is_empty() || next_trimmed.starts_with('#') {
+                    j += 1;
+                    continue;
+                }
+                let next_indent = lines[j].len() - lines[j].trim_start_matches(' ').len();
+                if next_indent <= indent {
+                    break;
+                }
+                if child_indent.is_none() {
+                    child_indent = Some(next_indent);
+                }
+                j += 1;
+            }
+            let dedent = child_indent? - indent;
+            for child_line in &lines[(i + 1)..j] {
+                if child_line.trim().is_empty() {
+                    out.push_str(child_line);
+                } else if child_line.len() >= dedent
+                    && child_line.as_bytes()[..dedent].iter().all(|b| *b == b' ')
+                {
+                    out.push_str(&child_line[dedent..]);
+                } else {
+                    out.push_str(child_line);
+                }
+            }
+            i = j;
+            continue;
+        }
+
+        // Drop `version: "1"` / `version: '1'` / `version: 1` at root.
+        if indent == 0
+            && (trimmed == "version: \"1\"" || trimmed == "version: '1'" || trimmed == "version: 1")
+        {
+            i += 1;
+            continue;
+        }
+
+        // Drop `launcher: srun` under `mpi:`.
+        if trimmed == "launcher: srun"
+            || trimmed == "launcher: \"srun\""
+            || trimmed == "launcher: 'srun'"
+        {
+            i += 1;
+            continue;
+        }
+
+        // Flatten `x-runtime:` / `x-enroot:` blocks that only wrap `prepare:`.
+        if trimmed == "x-runtime:" || trimmed == "x-enroot:" {
+            let mut j = i + 1;
+            let mut child_indent: Option<usize> = None;
+            let mut first_key_is_prepare = false;
+            while j < lines.len() {
+                let next_trimmed = lines[j].trim();
+                if next_trimmed.is_empty() || next_trimmed.starts_with('#') {
+                    j += 1;
+                    continue;
+                }
+                let next_indent = lines[j].len() - lines[j].trim_start_matches(' ').len();
+                if next_indent <= indent {
+                    break;
+                }
+                if let Some(expected_child) = child_indent {
+                    if next_indent == expected_child {
+                        // Sibling key under x-runtime/x-enroot -> fall back to AST.
+                        return None;
+                    }
+                } else {
+                    child_indent = Some(next_indent);
+                    first_key_is_prepare = next_trimmed.starts_with("prepare:");
+                }
+                j += 1;
+            }
+            if !first_key_is_prepare {
+                return None;
+            }
+            let dedent = child_indent? - indent;
+            for child_line in &lines[(i + 1)..j] {
+                if child_line.trim().is_empty() {
+                    out.push_str(child_line);
+                } else if child_line.len() >= dedent
+                    && child_line.as_bytes()[..dedent].iter().all(|b| *b == b' ')
+                {
+                    out.push_str(&child_line[dedent..]);
+                } else {
+                    out.push_str(child_line);
+                }
+            }
+            i = j;
+            continue;
+        }
+
+        // Top-level `steps:` -> `services:`.
+        if indent == 0 && trimmed.starts_with("steps:") {
+            out.push_str(&line.replacen("steps:", "services:", 1));
+            i += 1;
+            continue;
+        }
+
+        // `x-slurm:` -> `slurm:`
+        if trimmed.starts_with("x-slurm:") {
+            out.push_str(&line.replacen("x-slurm:", "slurm:", 1));
+            i += 1;
+            continue;
+        }
+
+        // Duration key renames (preserving value and comments).
+        let mut rewritten = None;
+        for (old_key, new_key) in [
+            ("teardown_grace_seconds:", "teardown_grace:"),
+            ("at_seconds:", "at:"),
+            ("interval_seconds:", "interval:"),
+            ("grace_period_seconds:", "grace_period:"),
+            ("window_seconds:", "window:"),
+            ("digest_timeout_seconds:", "digest_timeout:"),
+            ("min_seconds:", "min:"),
+            ("expect_seconds:", "expect:"),
+            ("warn_after_seconds:", "warn_after:"),
+            ("timeout_seconds:", "timeout:"),
+            ("max_duration_seconds:", "max_duration:"),
+            ("backoff_seconds:", "backoff:"),
+        ] {
+            if trimmed.starts_with(old_key) {
+                rewritten = Some(line.replacen(old_key, new_key, 1));
+                break;
+            }
+        }
+        if let Some(updated_line) = rewritten {
+            out.push_str(&updated_line);
+            i += 1;
+            continue;
+        }
+
+        out.push_str(line);
+        i += 1;
+    }
+
+    Some(out)
 }
 
 #[cfg(test)]

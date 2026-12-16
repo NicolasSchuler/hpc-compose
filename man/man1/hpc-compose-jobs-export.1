@@ -41,8 +41,20 @@ Also generate and seal an offline zero\-CDN report.html inside the bundle before
 \fB--badge\fR
 Also generate and seal a Shields\-style offline SVG summary badge (badge.svg) inside the bundle before SHA256SUMS.
 .TP
-\fB--verify\fR \fIDIR\fR
-Verify an existing exported bundle offline (checksums, receipt digests, and \-\-archive\-root replay).
+\fB--sign\fR
+Sign SHA256SUMS (and tarball .sha256 when \-\-tarball is set) with SSHSIG (smart SSH key auto\-discovery).
+.TP
+\fB--sign\-key\fR \fIPATH\fR
+Explicit SSH signing key path for \-\-sign.
+.TP
+\fB--verify\fR \fIDIR_OR_TARBALL\fR
+Verify an existing exported bundle directory or .tar.gz tarball offline (checksums, receipt digests, \-\-archive\-root replay, and signatures).
+.TP
+\fB--verify\-key\fR \fIPUB_OR_STR\fR
+Verify detached SSHSIG signatures against this OpenSSH public key path or inline key (implies fail\-closed).
+.TP
+\fB--allowed\-signers\fR \fIFILE\fR
+Verify detached SSHSIG signatures against this OpenSSH allowed_signers file (implies fail\-closed).
 .TP
 \fB--archive\-root\fR \fIDIR\fR
 Read source job records from an existing \-\-archive\-root directory.

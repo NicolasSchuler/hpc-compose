@@ -136,7 +136,7 @@ Keep these boundaries separate:
 | `.hpc-compose/cluster.toml` | Gives validation/preflight advisory facts and site hints | Grant account/QOS access, allocate storage, or alter the spec |
 | `hpc-compose workspace status/allocate/extend/release` | Drives a configured site's shipped `ws_*` lifecycle and records observed path/expiry | Create cache/checkpoint/artifact subdirectories or move durable data before release |
 | `x-env` (`modules`, `spack`, `env`) | Declaratively loads site modules / Spack views inside the allocation and validates module availability in `preflight` | Provision missing software stacks or install packages |
-| `x-slurm.setup` | Runs explicit shell setup commands inside the started allocation | Repair missing submission-host paths or provision resources before `sbatch` |
+| `slurm.setup` | Runs explicit shell setup commands inside the started allocation | Repair missing submission-host paths or provision resources before `sbatch` |
 
 `hpc-compose up` and `up --remote` deliberately do not provision accounts,
 partitions, reservations, workspaces, or host directories. Remote mode stages
@@ -194,4 +194,4 @@ site.
 - [Operate a Real Cluster Run](runbook.md)
 - [Troubleshoot a Failed Run](troubleshooting.md)
 - [Runtime Backends](runtime-backends.md)
-- [Spec Reference](spec-reference.md#servicesnamex-slurmmpi)
+- [Spec Reference](spec-reference.md#servicesnameslurmmpi)

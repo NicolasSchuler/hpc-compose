@@ -1797,7 +1797,7 @@ pub(crate) fn write_prepare_compose(tmpdir: &Path, cache_dir: &Path) -> PathBuf 
         &format!(
             r#"
 name: demo
-x-slurm:
+slurm:
   job_name: demo
   time: "00:10:00"
   cache_dir: {}
@@ -1811,10 +1811,9 @@ services:
       - python
       - -m
       - main
-    x-enroot:
-      prepare:
-        commands:
-          - pip install --no-cache-dir click
+    prepare:
+      commands:
+        - pip install --no-cache-dir click
 "#,
             cache_dir.display()
         ),
@@ -1856,12 +1855,12 @@ pub(crate) fn write_metrics_compose(tmpdir: &Path, cache_dir: &Path) -> PathBuf 
         &format!(
             r#"
 name: demo
-x-slurm:
+slurm:
   job_name: demo
   time: "00:10:00"
   cache_dir: {}
   metrics:
-    interval_seconds: 60
+    interval: 60s
 services:
   app:
     image: python:3.11-slim
@@ -1896,12 +1895,12 @@ pub(crate) fn write_artifacts_compose_with_paths(
         &format!(
             r#"
 name: demo
-x-slurm:
+slurm:
   job_name: demo
   time: "00:10:00"
   cache_dir: {}
   metrics:
-    interval_seconds: 1
+    interval: 1s
   artifacts:
     collect: {}
     export_dir: ./results/${{SLURM_JOB_ID}}
@@ -1950,7 +1949,7 @@ pub(crate) fn write_mount_prepare_compose(tmpdir: &Path, cache_dir: &Path) -> Pa
         &format!(
             r#"
 name: demo
-x-slurm:
+slurm:
   job_name: demo
   time: "00:10:00"
   cache_dir: {}
@@ -1964,12 +1963,11 @@ services:
       - python
       - -m
       - main
-    x-enroot:
-      prepare:
-        commands:
-          - pip install --no-cache-dir click
-        mounts:
-          - ./deps:/deps
+    prepare:
+      commands:
+        - pip install --no-cache-dir click
+      mounts:
+        - ./deps:/deps
 "#,
             cache_dir.display()
         ),
@@ -1989,7 +1987,7 @@ pub(crate) fn write_env_compose(tmpdir: &Path, cache_dir: &Path) -> PathBuf {
         &format!(
             r#"
 name: env-demo
-x-slurm:
+slurm:
   job_name: env-demo
   time: "00:10:00"
   cache_dir: {}

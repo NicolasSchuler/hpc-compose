@@ -11,28 +11,30 @@ use crate::planner::{ServicePlacement, ServicePlacementMode};
 use crate::spec::{
     ComposeSpec, DependencyCondition, DependsOnSpec, EnvironmentSpec, MpiConfig, MpiProfile,
     MpiType, ParallelismConfig, ReadinessSpec, ResumeConfig, RuntimeConfig, RuntimeGpuPolicy,
-    ScratchCleanupPolicy, ScratchConfig, ServiceAssertSpec, ServiceDependency, ServiceEnrootConfig,
+    ScratchCleanupPolicy, ScratchConfig, ServiceAssertSpec, ServiceDependency,
     ServiceEventHookSpec, ServiceFailureMode, ServiceFailurePolicy, ServiceHookContext,
-    ServiceHookEvent, ServiceHookSpec, ServiceRuntimeConfig, ServiceScratchConfig,
-    ServiceSlurmConfig, ServiceSpec, SignalConfig, SignalName, SignalShellTarget, SlurmConfig,
-    StageInConfig, StageMode, StageOutConfig, StageOutWhen,
+    ServiceHookEvent, ServiceHookSpec, ServiceScratchConfig, ServiceSlurmConfig, ServiceSpec,
+    SignalConfig, SignalName, SignalShellTarget, SlurmConfig, StageInConfig, StageMode,
+    StageOutConfig, StageOutWhen,
 };
 
 mod execution;
 
 fn runtime_service() -> RuntimeService {
     RuntimeService {
+        read_only: false,
         name: "worker".into(),
         runtime_image: PathBuf::from("/shared/cache/worker.sqsh"),
         execution: ExecutionSpec::Exec(vec!["/bin/app".into(), "--port".into(), "8080".into()]),
         environment: vec![("A".into(), "B".into())],
         volumes: vec!["/shared/data:/data".into()],
         working_dir: Some("/workspace".into()),
+        wrap: None,
         depends_on: Vec::new(),
         readiness: Some(ReadinessSpec::Tcp {
             host: Some("127.0.0.1".into()),
             port: 8080,
-            timeout_seconds: Some(20),
+            timeout: Some(crate::spec::SpecDuration(20)),
         }),
         assertions: None,
         failure_policy: ServiceFailurePolicy::default(),
@@ -471,6 +473,8 @@ fn local_launcher_apptainer_backend_uses_apptainer_runtime_wrapper() {
         name: "apptainer-local".into(),
         cache_dir: PathBuf::from("/shared/cache"),
         runtime: RuntimeConfig {
+            verify: None,
+            isolation: None,
             backend: RuntimeBackend::Apptainer,
             gpu: RuntimeGpuPolicy::Auto,
         },
@@ -695,7 +699,9 @@ fn render_contract_holds_for_single_service_dependency_and_distributed_plans() {
 
     let mut provider = runtime_service();
     provider.name = "api".into();
-    provider.readiness = Some(ReadinessSpec::Sleep { seconds: 1 });
+    provider.readiness = Some(ReadinessSpec::Sleep {
+        duration: crate::spec::SpecDuration(1),
+    });
     let mut client = runtime_service();
     client.name = "client".into();
     client.depends_on = vec![ServiceDependency {
@@ -727,11 +733,12 @@ fn render_contract_holds_for_single_service_dependency_and_distributed_plans() {
         mpi_type: MpiType::new("pmix").expect("mpi type"),
         profile: Some(MpiProfile::Openmpi),
         implementation: None,
-        launcher: crate::spec::MpiLauncher::Srun,
         expected_ranks: None,
         host_mpi: None,
     });
-    distributed.readiness = Some(ReadinessSpec::Sleep { seconds: 1 });
+    distributed.readiness = Some(ReadinessSpec::Sleep {
+        duration: crate::spec::SpecDuration(1),
+    });
     let distributed_plan = RuntimePlan {
         name: "distributed".into(),
         cache_dir: PathBuf::from("/shared/cache"),
@@ -740,7 +747,7 @@ fn render_contract_holds_for_single_service_dependency_and_distributed_plans() {
             nodes: Some(2),
             metrics: Some(crate::spec::MetricsConfig {
                 enabled: Some(true),
-                interval_seconds: Some(5),
+                interval: Some(crate::spec::SpecDuration(5)),
                 collectors: vec![MetricsCollector::Slurm],
             }),
             artifacts: Some(crate::spec::ArtifactsConfig {
@@ -763,7 +770,7 @@ fn render_includes_http_readiness_helper() {
     service.readiness = Some(ReadinessSpec::Http {
         url: "http://127.0.0.1:8080/health".into(),
         status_code: 200,
-        timeout_seconds: Some(30),
+        timeout: Some(crate::spec::SpecDuration(30)),
     });
     let plan = RuntimePlan {
         name: "http-test".into(),
@@ -790,6 +797,8 @@ fn render_apptainer_backend_uses_host_runtime_wrapper() {
         name: "apptainer-demo".into(),
         cache_dir: PathBuf::from("/shared/cache"),
         runtime: RuntimeConfig {
+            verify: None,
+            isolation: None,
             backend: RuntimeBackend::Apptainer,
             gpu: RuntimeGpuPolicy::Nvidia,
         },
@@ -816,6 +825,8 @@ fn render_apptainer_and_singularity_honor_binary_overrides() {
         name: "apptainer-demo".into(),
         cache_dir: PathBuf::from("/shared/cache"),
         runtime: RuntimeConfig {
+            verify: None,
+            isolation: None,
             backend: RuntimeBackend::Apptainer,
             gpu: RuntimeGpuPolicy::Auto,
         },
@@ -838,6 +849,8 @@ fn render_apptainer_and_singularity_honor_binary_overrides() {
 
     let singularity_plan = RuntimePlan {
         runtime: RuntimeConfig {
+            verify: None,
+            isolation: None,
             backend: RuntimeBackend::Singularity,
             gpu: RuntimeGpuPolicy::Auto,
         },
@@ -1335,12 +1348,14 @@ fn shell_form_uses_sh_lc() {
 #[test]
 fn image_default_services_enable_container_entrypoint() {
     let service = RuntimeService {
+        read_only: false,
         name: "redis".into(),
         runtime_image: PathBuf::from("/shared/cache/redis.sqsh"),
         execution: ExecutionSpec::ImageDefault,
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
         readiness: None,
         assertions: None,
@@ -1365,7 +1380,9 @@ fn image_default_services_enable_container_entrypoint() {
 #[test]
 fn render_covers_optional_slurm_fields_and_setup_lines() {
     let service = RuntimeService {
+        read_only: false,
         name: "logger".into(),
+        wrap: None,
         runtime_image: PathBuf::from("/shared/cache/logger.sqsh"),
         execution: ExecutionSpec::Shell("echo ready".into()),
         environment: Vec::new(),
@@ -1374,7 +1391,7 @@ fn render_covers_optional_slurm_fields_and_setup_lines() {
         depends_on: Vec::new(),
         readiness: Some(ReadinessSpec::Log {
             pattern: "ready".into(),
-            timeout_seconds: None,
+            timeout: None,
         }),
         assertions: None,
         failure_policy: ServiceFailurePolicy::default(),
@@ -1473,7 +1490,7 @@ fn render_signal_step_mode_omits_batch_prefix_and_installs_no_trap() {
     let script = render_script(&signal_plan(SlurmConfig {
         signal: Some(SignalConfig {
             name: SignalName::Usr1,
-            at_seconds: 60,
+            at: crate::spec::SpecDuration(60),
             shell: SignalShellTarget::Step,
         }),
         ..SlurmConfig::default()
@@ -1490,7 +1507,7 @@ fn render_signal_batch_mode_adds_b_prefix_and_forwarding_trap() {
     let script = render_script(&signal_plan(SlurmConfig {
         signal: Some(SignalConfig {
             name: SignalName::Usr1,
-            at_seconds: 120,
+            at: crate::spec::SpecDuration(120),
             shell: SignalShellTarget::Batch,
         }),
         ..SlurmConfig::default()
@@ -1510,7 +1527,7 @@ fn render_signal_batch_mode_skips_extra_trap_for_int_and_term() {
     let script = render_script(&signal_plan(SlurmConfig {
         signal: Some(SignalConfig {
             name: SignalName::Term,
-            at_seconds: 90,
+            at: crate::spec::SpecDuration(90),
             shell: SignalShellTarget::Batch,
         }),
         ..SlurmConfig::default()
@@ -1538,7 +1555,9 @@ fn render_omits_signal_and_requeue_directives_when_unset() {
 #[test]
 fn render_gres_takes_precedence_over_gpus_at_allocation_and_service_levels() {
     let service = RuntimeService {
+        read_only: false,
         name: "trainer".into(),
+        wrap: None,
         runtime_image: PathBuf::from("/shared/cache/trainer.sqsh"),
         execution: ExecutionSpec::Exec(vec!["python".into(), "train.py".into()]),
         environment: Vec::new(),
@@ -1711,14 +1730,18 @@ fn render_emits_host_and_container_hook_lifecycle() {
 fn readiness_and_argv_helpers_cover_remaining_branches() {
     let mut out = String::new();
     let sleep_service = RuntimeService {
+        read_only: false,
         name: "sleepy".into(),
         runtime_image: PathBuf::from("/tmp/sleepy.sqsh"),
         execution: ExecutionSpec::Shell("echo hi".into()),
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
-        readiness: Some(ReadinessSpec::Sleep { seconds: 3 }),
+        readiness: Some(ReadinessSpec::Sleep {
+            duration: crate::spec::SpecDuration(3),
+        }),
         assertions: None,
         failure_policy: ServiceFailurePolicy::default(),
         placement: ServicePlacement::default(),
@@ -1734,7 +1757,7 @@ fn readiness_and_argv_helpers_cover_remaining_branches() {
         readiness: Some(ReadinessSpec::Tcp {
             host: None,
             port: 9000,
-            timeout_seconds: None,
+            timeout: None,
         }),
         ..sleep_service.clone()
     };
@@ -1746,7 +1769,7 @@ fn readiness_and_argv_helpers_cover_remaining_branches() {
         readiness: Some(ReadinessSpec::Http {
             url: "http://127.0.0.1:8080/health".into(),
             status_code: 200,
-            timeout_seconds: Some(30),
+            timeout: Some(crate::spec::SpecDuration(30)),
         }),
         ..sleep_service.clone()
     };
@@ -1760,7 +1783,7 @@ fn readiness_and_argv_helpers_cover_remaining_branches() {
         readiness: Some(ReadinessSpec::Http {
             url: "http://localhost:5000/ready".into(),
             status_code: 200,
-            timeout_seconds: None,
+            timeout: None,
         }),
         ..sleep_service.clone()
     };
@@ -1797,7 +1820,9 @@ fn readiness_render_matrix_preserves_exact_wait_function_bytes() {
             ),
         ),
         (
-            Some(ReadinessSpec::Sleep { seconds: 5 }),
+            Some(ReadinessSpec::Sleep {
+                duration: crate::spec::SpecDuration(5),
+            }),
             concat!(
                 "wait_until_api_x20_worker_ready() {\n",
                 "  local pid=$1\n",
@@ -1810,7 +1835,7 @@ fn readiness_render_matrix_preserves_exact_wait_function_bytes() {
             Some(ReadinessSpec::Tcp {
                 host: None,
                 port: 7001,
-                timeout_seconds: None,
+                timeout: None,
             }),
             concat!(
                 "wait_until_api_x20_worker_ready() {\n",
@@ -1824,7 +1849,7 @@ fn readiness_render_matrix_preserves_exact_wait_function_bytes() {
             Some(ReadinessSpec::Tcp {
                 host: Some("node '02'".into()),
                 port: 7002,
-                timeout_seconds: Some(17),
+                timeout: Some(crate::spec::SpecDuration(17)),
             }),
             concat!(
                 "wait_until_api_x20_worker_ready() {\n",
@@ -1837,7 +1862,7 @@ fn readiness_render_matrix_preserves_exact_wait_function_bytes() {
         (
             Some(ReadinessSpec::Log {
                 pattern: "ready 'now'".into(),
-                timeout_seconds: None,
+                timeout: None,
             }),
             concat!(
                 "wait_until_api_x20_worker_ready() {\n",
@@ -1851,7 +1876,7 @@ fn readiness_render_matrix_preserves_exact_wait_function_bytes() {
             Some(ReadinessSpec::Http {
                 url: "https://node.test/health?message=it'works".into(),
                 status_code: 204,
-                timeout_seconds: Some(23),
+                timeout: Some(crate::spec::SpecDuration(23)),
             }),
             concat!(
                 "wait_until_api_x20_worker_ready() {\n",
@@ -1874,7 +1899,9 @@ fn readiness_render_matrix_preserves_exact_wait_function_bytes() {
 #[test]
 fn build_srun_command_and_string_helpers_cover_remaining_cases() {
     let service = RuntimeService {
+        read_only: false,
         name: "redis/service".into(),
+        wrap: None,
         runtime_image: PathBuf::from("/shared/cache/redis.sqsh"),
         execution: ExecutionSpec::ImageDefault,
         environment: Vec::new(),
@@ -2013,7 +2040,6 @@ fn render_mpi_service_emits_srun_flag_hostfile_and_env_passthrough() {
         mpi_type: MpiType::new("pmix").expect("mpi type"),
         profile: Some(MpiProfile::Openmpi),
         implementation: None,
-        launcher: Default::default(),
         expected_ranks: None,
         host_mpi: None,
     });
@@ -2327,7 +2353,7 @@ fn render_multi_node_script_emits_allocation_metadata_and_geometry() {
     helper.name = "bootstrap".into();
     helper.readiness = Some(ReadinessSpec::Log {
         pattern: "ready".into(),
-        timeout_seconds: Some(5),
+        timeout: Some(crate::spec::SpecDuration(5)),
     });
     helper.placement = ServicePlacement {
         mode: ServicePlacementMode::PrimaryNode,
@@ -2342,7 +2368,9 @@ fn render_multi_node_script_emits_allocation_metadata_and_geometry() {
 
     let mut distributed = runtime_service();
     distributed.name = "trainer".into();
-    distributed.readiness = Some(ReadinessSpec::Sleep { seconds: 1 });
+    distributed.readiness = Some(ReadinessSpec::Sleep {
+        duration: crate::spec::SpecDuration(1),
+    });
     distributed.placement = ServicePlacement {
         mode: ServicePlacementMode::Distributed,
         nodes: 2,
@@ -2419,16 +2447,18 @@ fn rendered_single_node_script_derives_allocation_metadata_without_scontrol() {
 #[test]
 fn render_uses_distinct_internal_ids_for_punctuation_variants() {
     let mk_service = |name: &str| RuntimeService {
+        read_only: false,
         name: name.into(),
         runtime_image: PathBuf::from(format!("/shared/cache/{name}.sqsh")),
         execution: ExecutionSpec::Shell("echo hi".into()),
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
         readiness: Some(ReadinessSpec::Log {
             pattern: "ready".into(),
-            timeout_seconds: Some(5),
+            timeout: Some(crate::spec::SpecDuration(5)),
         }),
         assertions: None,
         failure_policy: ServiceFailurePolicy::default(),
@@ -2465,12 +2495,14 @@ fn top_level_gpu_branch_and_unreachable_working_dir_guard_are_covered() {
             ..SlurmConfig::default()
         },
         ordered_services: vec![RuntimeService {
+            read_only: false,
             name: "svc".into(),
             runtime_image: PathBuf::from("/shared/cache/svc.sqsh"),
             execution: ExecutionSpec::Shell("echo hi".into()),
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -2492,16 +2524,18 @@ fn top_level_gpu_branch_and_unreachable_working_dir_guard_are_covered() {
 #[test]
 fn render_waits_only_on_declared_dependencies() {
     let provider = RuntimeService {
+        read_only: false,
         name: "a".into(),
         runtime_image: PathBuf::from("/shared/cache/a.sqsh"),
         execution: ExecutionSpec::Shell("echo a".into()),
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
         readiness: Some(ReadinessSpec::Log {
             pattern: "ready".into(),
-            timeout_seconds: Some(30),
+            timeout: Some(crate::spec::SpecDuration(30)),
         }),
         assertions: None,
         failure_policy: ServiceFailurePolicy::default(),
@@ -2511,12 +2545,14 @@ fn render_waits_only_on_declared_dependencies() {
         source: crate::planner::ImageSource::Remote("docker://redis:7".into()),
     };
     let unrelated = RuntimeService {
+        read_only: false,
         name: "b".into(),
         runtime_image: PathBuf::from("/shared/cache/b.sqsh"),
         execution: ExecutionSpec::Shell("echo b".into()),
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
         readiness: None,
         assertions: None,
@@ -2527,12 +2563,14 @@ fn render_waits_only_on_declared_dependencies() {
         source: crate::planner::ImageSource::Remote("docker://redis:7".into()),
     };
     let dependent = RuntimeService {
+        read_only: false,
         name: "c".into(),
         runtime_image: PathBuf::from("/shared/cache/c.sqsh"),
         execution: ExecutionSpec::Shell("echo c".into()),
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: vec![ServiceDependency {
             name: "a".into(),
             condition: DependencyCondition::ServiceHealthy,
@@ -2577,12 +2615,14 @@ fn render_waits_only_on_declared_dependencies() {
 #[test]
 fn render_supports_completed_dependency_and_binding_flags() {
     let preprocess = RuntimeService {
+        read_only: false,
         name: "preprocess".into(),
         runtime_image: PathBuf::from("/shared/cache/preprocess.sqsh"),
         execution: ExecutionSpec::Shell("echo preprocess".into()),
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
         readiness: None,
         assertions: None,
@@ -2593,7 +2633,9 @@ fn render_supports_completed_dependency_and_binding_flags() {
         source: crate::planner::ImageSource::Remote("docker://alpine:3.20".into()),
     };
     let trainer = RuntimeService {
+        read_only: false,
         name: "trainer".into(),
+        wrap: None,
         runtime_image: PathBuf::from("/shared/cache/trainer.sqsh"),
         execution: ExecutionSpec::Shell("echo trainer".into()),
         environment: Vec::new(),
@@ -2617,7 +2659,6 @@ fn render_supports_completed_dependency_and_binding_flags() {
                 mpi_type: MpiType::new("pmix_v4").expect("mpi type"),
                 profile: None,
                 implementation: None,
-                launcher: Default::default(),
                 expected_ranks: None,
                 host_mpi: None,
             }),
@@ -2658,12 +2699,14 @@ fn render_supports_completed_dependency_and_binding_flags() {
 #[test]
 fn render_includes_failure_policy_arrays_and_restart_handlers() {
     let restart_service = RuntimeService {
+        read_only: false,
         name: "api".into(),
         runtime_image: PathBuf::from("/shared/cache/api.sqsh"),
         execution: ExecutionSpec::Shell("echo api".into()),
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
         readiness: None,
         assertions: None,
@@ -2680,12 +2723,14 @@ fn render_includes_failure_policy_arrays_and_restart_handlers() {
         source: crate::planner::ImageSource::Remote("docker://redis:7".into()),
     };
     let ignore_service = RuntimeService {
+        read_only: false,
         name: "worker".into(),
         runtime_image: PathBuf::from("/shared/cache/worker.sqsh"),
         execution: ExecutionSpec::Shell("echo worker".into()),
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
         readiness: None,
         assertions: None,
@@ -2702,12 +2747,14 @@ fn render_includes_failure_policy_arrays_and_restart_handlers() {
         source: crate::planner::ImageSource::Remote("docker://python:3.11-slim".into()),
     };
     let dependent = RuntimeService {
+        read_only: false,
         name: "client".into(),
         runtime_image: PathBuf::from("/shared/cache/client.sqsh"),
         execution: ExecutionSpec::Shell("echo client".into()),
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: vec![ServiceDependency {
             name: "api".into(),
             condition: DependencyCondition::ServiceStarted,
@@ -2778,7 +2825,7 @@ fn render_metrics_sampler_when_enabled() {
         slurm: SlurmConfig {
             metrics: Some(crate::spec::MetricsConfig {
                 enabled: Some(true),
-                interval_seconds: Some(3),
+                interval: Some(crate::spec::SpecDuration(3)),
                 collectors: vec![
                     MetricsCollector::Gpu,
                     MetricsCollector::Slurm,
@@ -2954,7 +3001,7 @@ fn render_service_assertions_in_cleanup_before_artifacts() {
     service.assertions = Some(ServiceAssertSpec {
         exit_code: Some(0),
         artifacts_contain: Some("model/*.pt".into()),
-        max_duration_seconds: Some(7200),
+        max_duration: Some(crate::spec::SpecDuration(7200)),
     });
     let plan = RuntimePlan {
         name: "demo".into(),
@@ -3217,14 +3264,18 @@ fn rendered_script_restarts_failed_dependency_before_healthy_dependents_launch()
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     write_fake_runtime_srun_with_dependency_restart(tmpdir.path());
     let provider = RuntimeService {
+        read_only: false,
         name: "api".into(),
         runtime_image: PathBuf::from("/shared/cache/api.sqsh"),
         execution: ExecutionSpec::Shell("echo api".into()),
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
-        readiness: Some(ReadinessSpec::Sleep { seconds: 1 }),
+        readiness: Some(ReadinessSpec::Sleep {
+            duration: crate::spec::SpecDuration(1),
+        }),
         assertions: None,
         failure_policy: ServiceFailurePolicy {
             mode: ServiceFailureMode::RestartOnFailure,
@@ -3239,12 +3290,14 @@ fn rendered_script_restarts_failed_dependency_before_healthy_dependents_launch()
         source: crate::planner::ImageSource::Remote("docker://redis:7".into()),
     };
     let client = RuntimeService {
+        read_only: false,
         name: "client".into(),
         runtime_image: PathBuf::from("/shared/cache/client.sqsh"),
         execution: ExecutionSpec::Shell("echo client".into()),
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: vec![ServiceDependency {
             name: "api".into(),
             condition: DependencyCondition::ServiceHealthy,
@@ -3327,7 +3380,9 @@ fn rendered_script_runs_host_hooks_on_each_restart_attempt() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     write_fake_runtime_srun_with_dependency_restart(tmpdir.path());
     let service = RuntimeService {
+            read_only: false,
             name: "api".into(),
+wrap: None,
             runtime_image: PathBuf::from("/shared/cache/api.sqsh"),
             execution: ExecutionSpec::Shell("echo api".into()),
             environment: Vec::new(),
@@ -3383,7 +3438,9 @@ fn rendered_script_runs_restart_event_hooks_best_effort() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     write_fake_runtime_srun_with_dependency_restart(tmpdir.path());
     let service = RuntimeService {
+            read_only: false,
             name: "api".into(),
+wrap: None,
             runtime_image: PathBuf::from("/shared/cache/api.sqsh"),
             execution: ExecutionSpec::Shell("echo api".into()),
             environment: Vec::new(),
@@ -3439,7 +3496,9 @@ fn rendered_script_runs_window_exhausted_hook_once() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     write_fake_runtime_srun_exit_sequence(tmpdir.path(), "loopy", &[41, 42]);
     let service = RuntimeService {
+            read_only: false,
             name: "loopy".into(),
+wrap: None,
             runtime_image: PathBuf::from("/shared/cache/loopy.sqsh"),
             execution: ExecutionSpec::Shell("echo loopy".into()),
             environment: Vec::new(),
@@ -3945,9 +4004,11 @@ fn parallelism_environment_names_surface_only_when_declared() {
 //     service omits them (per-service overrides, then falls back to global).
 fn plan_service_spec(image: &str, slurm: ServiceSlurmConfig) -> ServiceSpec {
     ServiceSpec {
+        read_only: false,
         image: Some(image.to_string()),
         command: None,
         entrypoint: None,
+        wrap: None,
         script: None,
         env_file: None,
         environment: EnvironmentSpec::None,
@@ -3955,21 +4016,23 @@ fn plan_service_spec(image: &str, slurm: ServiceSlurmConfig) -> ServiceSpec {
         working_dir: None,
         depends_on: DependsOnSpec::None,
         readiness: None,
-        healthcheck: None,
         assertions: None,
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        prepare: None,
         slurm,
-        runtime: ServiceRuntimeConfig::default(),
-        enroot: ServiceEnrootConfig::default(),
     }
 }
 
 fn render_from_spec(global: SlurmConfig, services: BTreeMap<String, ServiceSpec>) -> String {
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         name: Some("precedence-demo".into()),
         runtime: RuntimeConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         slurm: global,
         services,
     };
@@ -4134,7 +4197,7 @@ fn annotate_fixture_plan() -> RuntimePlan {
     api.readiness = Some(ReadinessSpec::Tcp {
         host: Some("127.0.0.1".into()),
         port: 8080,
-        timeout_seconds: Some(20),
+        timeout: Some(crate::spec::SpecDuration(20)),
     });
     let mut worker = runtime_service();
     worker.name = "worker".into();
@@ -4157,7 +4220,7 @@ fn annotate_fixture_plan() -> RuntimePlan {
             setup: vec!["module load cuda".into()],
             metrics: Some(crate::spec::MetricsConfig {
                 enabled: Some(true),
-                interval_seconds: Some(5),
+                interval: Some(crate::spec::SpecDuration(5)),
                 collectors: vec![MetricsCollector::Slurm],
             }),
             artifacts: Some(crate::spec::ArtifactsConfig {
@@ -4190,12 +4253,12 @@ fn annotate_places_field_comments_directly_above_their_directives() {
     let script = render_annotated_script(&plan);
     // Field comments sit on their own line immediately above the directive
     // they explain (never trailing on the #SBATCH line itself).
-    assert!(script.contains("# <- x-slurm.time\n#SBATCH --time=00:10:00\n"));
-    assert!(script.contains("# <- x-slurm.mem\n#SBATCH --mem=4G\n"));
-    assert!(script.contains("# <- x-slurm.partition\n#SBATCH --partition=gpu\n"));
+    assert!(script.contains("# <- slurm.time\n#SBATCH --time=00:10:00\n"));
+    assert!(script.contains("# <- slurm.mem\n#SBATCH --mem=4G\n"));
+    assert!(script.contains("# <- slurm.partition\n#SBATCH --partition=gpu\n"));
     assert!(script.contains("# <- name\n#SBATCH --job-name=annotated\n"));
-    assert!(script.contains("# <- x-slurm.requeue\n#SBATCH --requeue\n"));
-    assert!(script.contains("# <- x-slurm.submit_args\n#SBATCH --exclusive\n"));
+    assert!(script.contains("# <- slurm.requeue\n#SBATCH --requeue\n"));
+    assert!(script.contains("# <- slurm.submit_args\n#SBATCH --exclusive\n"));
     // Readiness gates and dependency waits map back to their service fields.
     assert!(script.contains("# <- services.api.readiness.tcp\nwait_until_api_ready()"));
     assert!(
@@ -4204,9 +4267,9 @@ fn annotate_places_field_comments_directly_above_their_directives() {
         )
     );
     // Feature-block banners name the section and the enabling field.
-    assert!(script.contains("# --- artifact helpers (x-slurm.artifacts) ---\n"));
-    assert!(script.contains("# --- metrics helpers (x-slurm.metrics) ---\n"));
-    assert!(script.contains("# --- setup commands (x-slurm.setup) ---\nmodule load cuda\n"));
+    assert!(script.contains("# --- artifact helpers (slurm.artifacts) ---\n"));
+    assert!(script.contains("# --- metrics helpers (slurm.metrics) ---\n"));
+    assert!(script.contains("# --- setup commands (slurm.setup) ---\nmodule load cuda\n"));
     assert!(script.contains("# --- service api (services.api) ---\n"));
     assert!(script.contains("# --- service worker (services.worker) ---\n"));
     // Annotated output must still be valid bash.
@@ -4218,7 +4281,7 @@ fn annotate_uses_job_name_source_when_set() {
     let mut plan = annotate_fixture_plan();
     plan.slurm.job_name = Some("annotated".into());
     let script = render_annotated_script(&plan);
-    assert!(script.contains("# <- x-slurm.job_name\n#SBATCH --job-name=annotated\n"));
+    assert!(script.contains("# <- slurm.job_name\n#SBATCH --job-name=annotated\n"));
 }
 
 #[test]
@@ -4259,9 +4322,9 @@ fn annotate_banners_appear_only_when_their_feature_block_is_enabled() {
         ordered_services: vec![runtime_service()],
     };
     let script = render_annotated_script(&bare);
-    assert!(!script.contains("artifact helpers (x-slurm.artifacts)"));
-    assert!(!script.contains("metrics helpers (x-slurm.metrics)"));
-    assert!(!script.contains("setup commands (x-slurm.setup)"));
+    assert!(!script.contains("artifact helpers (slurm.artifacts)"));
+    assert!(!script.contains("metrics helpers (slurm.metrics)"));
+    assert!(!script.contains("setup commands (slurm.setup)"));
     // Service banners always render: every service owns a launch function.
     assert!(script.contains("# --- service worker (services.worker) ---\n"));
 }
@@ -4271,11 +4334,13 @@ fn annotate_renders_cleanly_across_backends() {
     for backend in [RuntimeBackend::Host, RuntimeBackend::Pyxis] {
         let mut plan = annotate_fixture_plan();
         plan.runtime = crate::spec::RuntimeConfig {
+            verify: None,
+            isolation: None,
             backend,
             gpu: RuntimeGpuPolicy::default(),
         };
         let script = render_annotated_script(&plan);
-        assert!(script.contains("# <- x-slurm.time\n#SBATCH --time=00:10:00\n"));
+        assert!(script.contains("# <- slurm.time\n#SBATCH --time=00:10:00\n"));
         assert_bash_syntax(&script);
     }
 }
@@ -4289,7 +4354,7 @@ fn spans_map_line_ranges_back_to_fields_without_comments() {
 
     let time = spans
         .iter()
-        .find(|span| span.source == "x-slurm.time")
+        .find(|span| span.source == "slurm.time")
         .expect("time span");
     assert_eq!(time.start_line, time.end_line);
     assert_eq!(lines[time.start_line - 1], "#SBATCH --time=00:10:00");
@@ -4318,7 +4383,7 @@ fn spans_map_line_ranges_back_to_fields_without_comments() {
 
     let metrics = spans
         .iter()
-        .find(|span| span.source == "x-slurm.metrics")
+        .find(|span| span.source == "slurm.metrics")
         .expect("metrics span");
     assert_eq!(metrics.section.as_deref(), Some("metrics helpers"));
     assert!(metrics.end_line > metrics.start_line);
@@ -4352,10 +4417,10 @@ fn spans_include_the_comment_line_when_comments_are_enabled() {
     let lines: Vec<&str> = script.lines().collect();
     let time = spans
         .iter()
-        .find(|span| span.source == "x-slurm.time")
+        .find(|span| span.source == "slurm.time")
         .expect("time span");
     assert_eq!(time.end_line - time.start_line, 1);
-    assert_eq!(lines[time.start_line - 1], "# <- x-slurm.time");
+    assert_eq!(lines[time.start_line - 1], "# <- slurm.time");
     assert_eq!(lines[time.end_line - 1], "#SBATCH --time=00:10:00");
 }
 
@@ -4643,7 +4708,7 @@ exec "$@"
     server.execution = ExecutionSpec::Shell("echo ready-now; sleep 30".into());
     server.readiness = Some(ReadinessSpec::Log {
         pattern: "ready-now".into(),
-        timeout_seconds: Some(10),
+        timeout: Some(crate::spec::SpecDuration(10)),
     });
 
     let mut client = runtime_service();
@@ -4668,7 +4733,7 @@ exec "$@"
         },
         slurm: SlurmConfig {
             complete_on: Some(vec!["client".into()]),
-            teardown_grace_seconds: Some(2),
+            teardown_grace: Some(crate::spec::SpecDuration(2)),
             ..SlurmConfig::default()
         },
         ordered_services: vec![server, client],
@@ -4744,7 +4809,7 @@ exec "$@"
     stubborn.execution = ExecutionSpec::Shell("trap '' TERM; echo stubborn-up; sleep 60".into());
     stubborn.readiness = Some(ReadinessSpec::Log {
         pattern: "stubborn-up".into(),
-        timeout_seconds: Some(10),
+        timeout: Some(crate::spec::SpecDuration(10)),
     });
     let mut driver = runtime_service();
     driver.name = "driver".into();
@@ -4767,7 +4832,7 @@ exec "$@"
         },
         slurm: SlurmConfig {
             complete_on: Some(vec!["driver".into()]),
-            teardown_grace_seconds: Some(1),
+            teardown_grace: Some(crate::spec::SpecDuration(1)),
             ..SlurmConfig::default()
         },
         ordered_services: vec![stubborn, driver],
@@ -4866,7 +4931,7 @@ exec "$@"
     server.execution = ExecutionSpec::Shell("echo ready-now; exec sleep 30".into());
     server.readiness = Some(ReadinessSpec::Log {
         pattern: "ready-now".into(),
-        timeout_seconds: Some(10),
+        timeout: Some(crate::spec::SpecDuration(10)),
     });
 
     let mut client = runtime_service();
@@ -4891,7 +4956,7 @@ exec "$@"
         },
         slurm: SlurmConfig {
             complete_on: Some(vec!["client".into()]),
-            teardown_grace_seconds: Some(1),
+            teardown_grace: Some(crate::spec::SpecDuration(1)),
             ..SlurmConfig::default()
         },
         ordered_services: vec![server, client],
@@ -5152,14 +5217,14 @@ fn live_slurm_control_restart_and_graceful_stop_collects_artifacts_and_writes_st
             ..RuntimeConfig::default()
         },
         slurm: SlurmConfig {
-            teardown_grace_seconds: Some(2),
+            teardown_grace: Some(crate::spec::SpecDuration(2)),
             artifacts: Some(crate::spec::ArtifactsConfig {
                 collect: crate::spec::ArtifactCollectPolicy::OnSuccess,
                 paths: vec!["/hpc-compose/job/out.txt".into()],
                 bundles: std::collections::BTreeMap::new(),
                 export_dir: Some("results/${SLURM_JOB_ID}".into()),
                 digests: true,
-                digest_timeout_seconds: None,
+                digest_timeout: None,
             }),
             ..SlurmConfig::default()
         },
@@ -5438,7 +5503,9 @@ fn build_sibling_shell_step_args_supports_pyxis_apptainer_singularity_and_host()
 fn dependency_wait_polls_control_stop_and_restart_requests() {
     let mut server = runtime_service();
     server.name = "server".into();
-    server.readiness = Some(ReadinessSpec::Sleep { seconds: 30 });
+    server.readiness = Some(ReadinessSpec::Sleep {
+        duration: crate::spec::SpecDuration(30),
+    });
 
     let mut worker = runtime_service();
     worker.name = "worker".into();
@@ -5872,7 +5939,7 @@ esac
         slurm: SlurmConfig {
             metrics: Some(crate::spec::MetricsConfig {
                 enabled: Some(true),
-                interval_seconds: Some(10),
+                interval: Some(crate::spec::SpecDuration(10)),
                 collectors: vec![MetricsCollector::Gpu],
             }),
             ..SlurmConfig::default()
@@ -6021,7 +6088,7 @@ fn leaf_service_readiness_executes_and_sets_ready_at_without_dependents() {
     svc.execution = ExecutionSpec::Shell("echo READY; sleep 1".into());
     svc.readiness = Some(crate::spec::ReadinessSpec::Log {
         pattern: "READY".into(),
-        timeout_seconds: Some(5),
+        timeout: Some(crate::spec::SpecDuration(5)),
     });
     let plan = RuntimePlan {
         name: "leaf-readiness".into(),
@@ -6094,7 +6161,7 @@ fn leaf_service_readiness_timeout_fails_job_without_dependents() {
     svc.execution = ExecutionSpec::Shell("sleep 3".into());
     svc.readiness = Some(crate::spec::ReadinessSpec::Log {
         pattern: "NEVER_PRINTED".into(),
-        timeout_seconds: Some(1),
+        timeout: Some(crate::spec::SpecDuration(1)),
     });
     let plan = RuntimePlan {
         name: "leaf-readiness-timeout".into(),
@@ -6276,7 +6343,7 @@ fn readiness_timeout_under_failure_policy_ignore_settles_once_without_supervisor
     };
     sidecar.readiness = Some(ReadinessSpec::Log {
         pattern: "NEVER_PRINTED".into(),
-        timeout_seconds: Some(1),
+        timeout: Some(crate::spec::SpecDuration(1)),
     });
 
     let mut driver = runtime_service();
@@ -6296,7 +6363,7 @@ fn readiness_timeout_under_failure_policy_ignore_settles_once_without_supervisor
         },
         slurm: SlurmConfig {
             complete_on: Some(vec!["driver".into()]),
-            teardown_grace_seconds: Some(1),
+            teardown_grace: Some(crate::spec::SpecDuration(1)),
             ..SlurmConfig::default()
         },
         ordered_services: vec![sidecar, driver],
@@ -6511,9 +6578,9 @@ fn phase_engine_handles_markers_chronologically_top_level_unrestricted_exit_octa
         track: track.map(str::to_string),
         enter,
         exit,
-        min_seconds: None,
-        expect_seconds: None,
-        warn_after_seconds: None,
+        min: None,
+        expect: None,
+        warn_after: None,
         expect_idle: Vec::new(),
         repeat: false,
         expect_count: None,
@@ -6700,9 +6767,9 @@ fn phase_crash_and_cleanup_suppress_too_short_and_manual_restart_emits_service_e
         track: track.map(str::to_string),
         enter,
         exit,
-        min_seconds,
-        expect_seconds: None,
-        warn_after_seconds: None,
+        min: min_seconds.map(crate::spec::SpecDuration),
+        expect: None,
+        warn_after: None,
         expect_idle: Vec::new(),
         repeat,
         expect_count: None,
@@ -6796,7 +6863,7 @@ fn phase_crash_and_cleanup_suppress_too_short_and_manual_restart_emits_service_e
             ..RuntimeConfig::default()
         },
         slurm: SlurmConfig {
-            teardown_grace_seconds: Some(1),
+            teardown_grace: Some(crate::spec::SpecDuration(1)),
             phases: vec![
                 mk_phase(
                     "serving",
@@ -6889,7 +6956,7 @@ fn phase_crash_and_cleanup_suppress_too_short_and_manual_restart_emits_service_e
             ..RuntimeConfig::default()
         },
         slurm: SlurmConfig {
-            teardown_grace_seconds: Some(2),
+            teardown_grace: Some(crate::spec::SpecDuration(2)),
             phases: vec![mk_phase(
                 "serving",
                 None,
@@ -7010,7 +7077,7 @@ fn readiness_dash_pattern_resume_phases_symlink_and_non_resume_requeue_events() 
     dash_svc.execution = ExecutionSpec::Shell("echo '---ready---'; sleep 0.2".into());
     dash_svc.readiness = Some(ReadinessSpec::Log {
         pattern: "---ready---".into(),
-        timeout_seconds: Some(5),
+        timeout: Some(crate::spec::SpecDuration(5)),
     });
     let dash_plan = RuntimePlan {
         name: "dash-readiness".into(),
@@ -7114,7 +7181,7 @@ fn render_signal_forwarding_guards_local_pid_teardown_and_cleanup_disarm() {
     let batch_script = render_script(&signal_plan(SlurmConfig {
         signal: Some(SignalConfig {
             name: SignalName::Usr1,
-            at_seconds: 120,
+            at: crate::spec::SpecDuration(120),
             shell: SignalShellTarget::Batch,
         }),
         ..SlurmConfig::default()
@@ -7309,7 +7376,7 @@ fn launch_service_and_register_service_propagate_setup_failures_under_if_or() {
     let mut service = runtime_service();
     service.readiness = Some(ReadinessSpec::Log {
         pattern: "^READY$".into(),
-        timeout_seconds: Some(10),
+        timeout: Some(crate::spec::SpecDuration(10)),
     });
     service.placement = ServicePlacement {
         mode: ServicePlacementMode::Partitioned,
@@ -7329,7 +7396,6 @@ fn launch_service_and_register_service_propagate_setup_failures_under_if_or() {
         mpi_type: MpiType::new("pmix").expect("mpi type"),
         profile: None,
         implementation: None,
-        launcher: Default::default(),
         expected_ranks: None,
         host_mpi: None,
     });
@@ -7552,4 +7618,57 @@ fn launch_subshell_exports_env_without_exec_env_argv_exposure() {
     assert_bash_syntax(&script);
     assert!(script.contains("export -- \"${launch_env[@]}\"\n"));
     assert!(!script.contains("exec env \"${launch_env[@]}\""));
+}
+
+#[test]
+fn runtime_isolation_read_only_and_at_launch_render_per_backend() {
+    // Pyxis: --container-readonly, --no-container-mount-home, --no-container-remap-root
+    let mut pyxis = signal_plan(SlurmConfig::default());
+    pyxis.runtime.isolation = Some(crate::spec::RuntimeIsolationConfig {
+        mount_home: Some(false),
+        remap_root: Some(false),
+    });
+    pyxis.ordered_services[0].read_only = true;
+    let pyxis_script = render_script(&pyxis).expect("pyxis render");
+    assert_bash_syntax(&pyxis_script);
+    assert!(
+        pyxis_script.contains("--container-readonly"),
+        "{pyxis_script}"
+    );
+    assert!(
+        pyxis_script.contains("--no-container-mount-home"),
+        "{pyxis_script}"
+    );
+    assert!(
+        pyxis_script.contains("--no-container-remap-root"),
+        "{pyxis_script}"
+    );
+
+    // Apptainer: --no-home (and no Pyxis flags)
+    let mut sif = pyxis.clone();
+    sif.runtime.backend = RuntimeBackend::Apptainer;
+    let sif_script = render_script(&sif).expect("apptainer render");
+    assert_bash_syntax(&sif_script);
+    assert!(sif_script.contains("--no-home"), "{sif_script}");
+    assert!(!sif_script.contains("--container-readonly"));
+    assert!(!sif_script.contains("--no-container-remap-root"));
+
+    // at_launch sha256sum guard when runtime.verify.at_launch is true and artifact exists
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let img = tmp.path().join("app.sqsh");
+    fs::write(&img, b"pinned-image-bytes").expect("write sqsh");
+    let expected_sha = crate::cache::sha256_artifact_file(&img).expect("sha");
+    let mut at_launch = signal_plan(SlurmConfig::default());
+    at_launch.ordered_services[0].runtime_image = img;
+    at_launch.runtime.verify = Some(crate::spec::RuntimeVerifyConfig {
+        policy: crate::trust::ContainerTrustPolicy::BlessedBase,
+        at_launch: true,
+        ..crate::spec::RuntimeVerifyConfig::default()
+    });
+    let guarded = render_script(&at_launch).expect("at_launch render");
+    assert_bash_syntax(&guarded);
+    assert!(
+        guarded.contains(&expected_sha) && guarded.contains("sha256sum"),
+        "at_launch must emit sha256sum guard: {guarded}"
+    );
 }

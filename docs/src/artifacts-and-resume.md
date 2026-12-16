@@ -13,7 +13,7 @@ continue work after an interruption, give the application a shared
 
 ### Collection on the compute node
 
-When [`x-slurm.artifacts`](spec-reference.md#x-slurmartifacts) is configured,
+When [`slurm.artifacts`](spec-reference.md#slurmartifacts) is configured,
 the job tries to collect the declared files during shutdown. The
 `collect` policy selects all runs, successful runs or failed runs. An
 abrupt stop can interrupt collection.
@@ -51,7 +51,7 @@ using the recorded relative paths.
 sha256sum -c _hpc-compose/bundles/*.sha256
 ```
 
-If `x-slurm.artifacts.digests` was enabled, export checks available
+If `slurm.artifacts.digests` was enabled, export checks available
 compute-node digests before writing the final files. Review warnings for
 any files that could not be hashed during shutdown.
 
@@ -63,7 +63,7 @@ On 0.2.4, `cancel` also removes records.
 
 ## Resume-aware runs
 
-Configure [`x-slurm.resume.path`](spec-reference.md#x-slurmresume) on
+Configure [`slurm.resume.path`](spec-reference.md#slurmresume) on
 storage visible to every attempt. Your application must save and reload
 its own checkpoint. For example, a training loop can save the model,
 optimizer state and current step together, then restore them on restart.
@@ -86,9 +86,9 @@ A service restart under `failure_policy` stays in the same allocation and
 increments the service’s restart counter (`HPC_COMPOSE_RESTART_COUNT`
 in hooks).
 
-If site policy permits, enable [`x-slurm.requeue`](spec-reference.md#x-slurmrequeue)
+If site policy permits, enable [`slurm.requeue`](spec-reference.md#slurmrequeue)
 to make the job eligible for requeue. Use
-[`x-slurm.signal`](spec-reference.md#x-slurmsignal) to request a warning,
+[`slurm.signal`](spec-reference.md#slurmsignal) to request a warning,
 for example `USR1` roughly 60 seconds before the time limit. Have the
 application handle that signal and save its checkpoint. Allow enough time
 to finish writing before the allocation ends.
@@ -194,5 +194,5 @@ hpc-compose up -f compose.yaml \
 
 - [Compare runs](compare-runs.md)
 - [Recover a failed job](failure-recovery.md)
-- [Configure artifacts](spec-reference.md#x-slurmartifacts)
+- [Configure artifacts](spec-reference.md#slurmartifacts)
 - [Choose an example](examples.md)

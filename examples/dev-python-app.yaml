@@ -1,6 +1,6 @@
 name: dev-python-app
 
-x-slurm:
+slurm:
   job_name: dev-python-app
   time: "00:30:00"
   mem: 8G
@@ -16,7 +16,6 @@ services:
       - python
       - -m
       - main
-    x-runtime:
-      prepare:
-        commands:
-          - pip install --no-cache-dir fastapi uvicorn openai
+    prepare:
+      commands:
+        - pip install --no-cache-dir fastapi uvicorn openai

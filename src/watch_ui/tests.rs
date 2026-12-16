@@ -3526,7 +3526,7 @@ fn write_local_watch_job_as(
     fs::write(
         &compose,
         format!(
-            "name: demo\nservices:\n  api:\n    image: {}\n    command: /bin/true\n  worker:\n    image: {}\n    command: /bin/true\nx-slurm:\n  cache_dir: {}\n",
+            "name: demo\nservices:\n  api:\n    image: {}\n    command: /bin/true\n  worker:\n    image: {}\n    command: /bin/true\nslurm:\n  cache_dir: {}\n",
             local_image.display(),
             local_image.display(),
             root.join("cache").display()
@@ -5025,7 +5025,7 @@ fn copy_menu_and_job_picker_keys_map_only_inside_their_overlays() {
 // ---------------------------------------------------------------------------
 
 const GRAPH_COMPOSE: &str = "name: train-job
-x-slurm:
+slurm:
   complete_on: [worker]
 services:
   db:

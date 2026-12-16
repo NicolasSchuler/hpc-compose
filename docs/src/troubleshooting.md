@@ -115,7 +115,7 @@ hpc-compose preflight -f compose.yaml --strict
   login node provides Pyxis and the required module is loaded. Otherwise
   [choose a supported runtime](runtime-backends.md).
 - **Cache path warning**. Choose writable shared storage visible to the
-  login and compute nodes. Set `x-slurm.cache_dir` or the profile’s
+  login and compute nodes. Set `slurm.cache_dir` or the profile’s
   [cache directory](files-and-directories.md#cache-directory). A login-node
   test alone cannot establish compute-node visibility.
 
@@ -140,7 +140,7 @@ you if the registry has that image.
 
 **Enroot reports `Stale file handle` while creating a squashfs image.**
 Extraction on NFS, Lustre or GPFS can fail. Point only the temporary
-extraction directory at node-local storage with `x-slurm.enroot_temp_dir`,
+extraction directory at node-local storage with `slurm.enroot_temp_dir`,
 `cache.enroot_temp_dir` or `HPC_COMPOSE_ENROOT_TEMP_DIR`. Keep the final
 image in the [shared cache](files-and-directories.md#cache-directory).
 
@@ -183,7 +183,7 @@ service logs. A service exit code alone rarely explains the cause.
 | `PartitionTimeLimit`, `BadConstraints` or `DependencyNeverSatisfied` | Check the partition limit, node constraints or upstream job. [Review the pending job](failure-recovery.md#stage-3-the-job-is-pending) before deciding whether to replace it. |
 | `QOSMaxJobsPerUserLimit` | Check the site’s concurrent-job limit and other jobs under your account. |
 | `OUT_OF_MEMORY` | [Check peak memory and step limits](#the-job-ran-out-of-memory) before resizing the job. |
-| `TIMEOUT` | Compare elapsed time with `x-slurm.time`. For companion servers, check `x-slurm.complete_on` so they stop with the driver. |
+| `TIMEOUT` | Compare elapsed time with `slurm.time`. For companion servers, check `slurm.complete_on` so they stop with the driver. |
 | `NODE_FAIL` or `PREEMPTED` | Check for a requeue and a usable checkpoint before restarting. Review [resume settings](artifacts-and-resume.md#resume-aware-runs). |
 
 **Exit 127** usually means an executable was missing inside the container
@@ -206,7 +206,7 @@ accounting rows. This is a peak for one row, so several processes together
 can exceed the job’s memory limit even if this number looks small. A dash
 means the value is unavailable.
 
-Check `x-slurm.mem` or `mem_per_gpu` and any limits on the failing step.
+Check `slurm.mem` or `mem_per_gpu` and any limits on the failing step.
 Consider a smaller batch or a larger memory request for the next run.
 
 <a name="readiness-issues"></a>

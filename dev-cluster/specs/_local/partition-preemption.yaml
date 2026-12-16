@@ -13,7 +13,7 @@ name: dev-cluster-local-partition-preemption
 runtime:
   backend: host
 
-x-slurm:
+slurm:
   job_name: devcluster-partition-preemption
   partition: scavenger
   time: "00:05:00"
@@ -26,7 +26,7 @@ x-slurm:
   requeue: true
   signal:
     name: USR1
-    at_seconds: 30
+    at: 30
     shell: step
   resume:
     path: /var/cache/hpc-compose/resume/devcluster-partition-preempt-${DEVCLUSTER_CASE_ID:-manual}

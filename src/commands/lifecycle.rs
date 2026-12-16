@@ -13,7 +13,27 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
             format,
             bundles,
             tarball,
+            sign,
+            sign_key,
+            verify,
+            verify_key,
+            allowed_signers,
         } => {
+            if let Some(verify_dir) = verify {
+                if remote.remote.is_some() {
+                    return usage_error("artifacts --verify cannot be combined with --remote");
+                }
+                let maybe_ctx =
+                    resolve_command_context(options, file, BinaryOverrides::default(), None).ok();
+                return runtime::artifacts_verify(
+                    maybe_ctx.as_ref(),
+                    verify_dir,
+                    bundles,
+                    verify_key,
+                    allowed_signers,
+                    format,
+                );
+            }
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             if let Some(result) = runtime::maybe_remote_followup(
                 &options.invocation,
@@ -24,7 +44,16 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
             ) {
                 result
             } else {
-                runtime::artifacts(context, job_id, format, bundles, tarball, options.quiet)
+                runtime::artifacts(
+                    context,
+                    job_id,
+                    format,
+                    bundles,
+                    tarball,
+                    sign,
+                    sign_key,
+                    options.quiet,
+                )
             }
         }
         LifecycleCommand::Restart {
@@ -282,6 +311,15 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
                 )?;
                 cache::execute_prune(preview, format)
             }
+            CacheCommands::Sign {
+                image,
+                sign_key,
+                format,
+            } => {
+                let context =
+                    resolve_command_context(options, file, BinaryOverrides::default(), None)?;
+                cache::sign(&context, image, sign_key, format)
+            }
         },
         LifecycleCommand::Clean {
             age,
@@ -366,7 +404,7 @@ mod tests {
             format!(
                 concat!(
                     "name: cache-list-demo\n",
-                    "x-slurm:\n",
+                    "slurm:\n",
                     "  cache_dir: {}\n",
                     "services:\n",
                     "  app:\n",

@@ -1,78 +1,71 @@
 name: training-resume
+services:
+  trainer:
+    image: pytorch/pytorch:2.12.1-cuda13.2-cudnn9-runtime
+    environment:
+      NUM_EPOCHS: '10'
+    script: |
+      python - <<'PY'
+      import json
+      import os
+      import pathlib
+      import signal
+      import time
 
-x-slurm:
+      stop_requested = False
+
+      def request_stop(signum, frame):
+          global stop_requested
+          stop_requested = True
+
+      signal.signal(signal.SIGUSR1, request_stop)
+
+      resume_dir = pathlib.Path(os.environ["HPC_COMPOSE_RESUME_DIR"])
+      attempt = os.environ["HPC_COMPOSE_ATTEMPT"]
+      is_resume = os.environ["HPC_COMPOSE_IS_RESUME"] == "1"
+      checkpoint_dir = pathlib.Path("/hpc-compose/job/checkpoints")
+      latest_state_path = resume_dir / "latest.json"
+
+      resume_dir.mkdir(parents=True, exist_ok=True)
+      checkpoint_dir.mkdir(parents=True, exist_ok=True)
+
+      start_epoch = 0
+      if latest_state_path.exists():
+          state = json.loads(latest_state_path.read_text())
+          start_epoch = state["next_epoch"]
+          print(f"Resuming run at epoch {start_epoch} (attempt {attempt})")
+      else:
+          print(f"Starting fresh run (attempt {attempt})")
+
+      for epoch in range(start_epoch, int(os.environ["NUM_EPOCHS"])):
+          state = {
+              "completed_epoch": epoch,
+              "next_epoch": epoch + 1,
+              "attempt": int(attempt),
+              "is_resume": is_resume,
+          }
+          latest_state_path.write_text(json.dumps(state, indent=2) + "\n")
+          artifact_path = checkpoint_dir / f"checkpoint_epoch_{epoch}.json"
+          artifact_path.write_text(json.dumps(state, indent=2) + "\n")
+          print(f"Epoch {epoch}: wrote {artifact_path}")
+          if stop_requested:
+              print("Pre-timeout signal received; stopping after the saved epoch")
+              break
+          time.sleep(1)
+      PY
+slurm:
   job_name: training-resume
-  time: "04:00:00"
+  time: 04:00:00
   mem: 64G
   cpus_per_task: 8
   gpus: 1
   cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
   resume:
     path: /shared/$USER/runs/training-resume
-  # Ask Slurm for USR1 five minutes before the time limit; the trainer stops
-  # after its next saved epoch, and the next submission resumes from it.
   signal:
     name: USR1
-    at_seconds: 300
+    at: 5m
   artifacts:
     export_dir: ./results/${SLURM_JOB_ID}
     paths:
-      - /hpc-compose/job/checkpoints/**
-
-services:
-  trainer:
-    image: pytorch/pytorch:2.12.1-cuda13.2-cudnn9-runtime
-    environment:
-      NUM_EPOCHS: "10"
-    command:
-      - /bin/sh
-      - -lc
-      - |
-        python - <<'PY'
-        import json
-        import os
-        import pathlib
-        import signal
-        import time
-
-        stop_requested = False
-
-        def request_stop(signum, frame):
-            global stop_requested
-            stop_requested = True
-
-        signal.signal(signal.SIGUSR1, request_stop)
-
-        resume_dir = pathlib.Path(os.environ["HPC_COMPOSE_RESUME_DIR"])
-        attempt = os.environ["HPC_COMPOSE_ATTEMPT"]
-        is_resume = os.environ["HPC_COMPOSE_IS_RESUME"] == "1"
-        checkpoint_dir = pathlib.Path("/hpc-compose/job/checkpoints")
-        latest_state_path = resume_dir / "latest.json"
-
-        resume_dir.mkdir(parents=True, exist_ok=True)
-        checkpoint_dir.mkdir(parents=True, exist_ok=True)
-
-        start_epoch = 0
-        if latest_state_path.exists():
-            state = json.loads(latest_state_path.read_text())
-            start_epoch = state["next_epoch"]
-            print(f"Resuming run at epoch {start_epoch} (attempt {attempt})")
-        else:
-            print(f"Starting fresh run (attempt {attempt})")
-
-        for epoch in range(start_epoch, int(os.environ["NUM_EPOCHS"])):
-            state = {
-                "completed_epoch": epoch,
-                "next_epoch": epoch + 1,
-                "attempt": int(attempt),
-                "is_resume": is_resume,
-            }
-            latest_state_path.write_text(json.dumps(state, indent=2) + "\n")
-            artifact_path = checkpoint_dir / f"checkpoint_epoch_{epoch}.json"
-            artifact_path.write_text(json.dumps(state, indent=2) + "\n")
-            print(f"Epoch {epoch}: wrote {artifact_path}")
-            if stop_requested:
-                print("Pre-timeout signal received; stopping after the saved epoch")
-                break
-            time.sleep(1)
-        PY
+    - /hpc-compose/job/checkpoints/**

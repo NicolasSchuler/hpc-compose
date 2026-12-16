@@ -91,7 +91,16 @@ fn check_optional_binary(
     }
 }
 
+#[cfg(test)]
 pub(super) fn check_pyxis_support(report: &mut Report, srun_bin: &str) {
+    check_pyxis_support_for_plan(report, srun_bin, None);
+}
+
+pub(super) fn check_pyxis_support_for_plan(
+    report: &mut Report,
+    srun_bin: &str,
+    plan: Option<&RuntimePlan>,
+) {
     match process_probe::capture(srun_bin, &["--help"], "srun") {
         Ok(output) => {
             let text = String::from_utf8_lossy(&output.stdout).to_string()
@@ -103,6 +112,45 @@ pub(super) fn check_pyxis_support(report: &mut Report, srun_bin: &str) {
                     message: "srun reports Pyxis container support".to_string(),
                     remediation: None,
                 });
+                if let Some(plan) = plan {
+                    let needs_ro = plan.ordered_services.iter().any(|s| s.read_only);
+                    let needs_no_home = plan
+                        .runtime
+                        .isolation
+                        .as_ref()
+                        .is_some_and(|i| i.mount_home == Some(false));
+                    let needs_no_remap = plan
+                        .runtime
+                        .isolation
+                        .as_ref()
+                        .is_some_and(|i| i.remap_root == Some(false));
+                    for (needed, flag, spec_field) in [
+                        (needs_ro, "--container-readonly", "services.<svc>.read_only"),
+                        (
+                            needs_no_home,
+                            "--no-container-mount-home",
+                            "runtime.isolation.mount_home: false",
+                        ),
+                        (
+                            needs_no_remap,
+                            "--no-container-remap-root",
+                            "runtime.isolation.remap_root: false",
+                        ),
+                    ] {
+                        if needed && !text.contains(flag) {
+                            report.items.push(Item {
+                                level: Level::Error,
+                                contextual: false,
+                                message: format!(
+                                    "srun does not advertise {flag} required by {spec_field}"
+                                ),
+                                remediation: Some(format!(
+                                    "Upgrade Pyxis on this cluster or remove {spec_field} from the compose spec."
+                                )),
+                            });
+                        }
+                    }
+                }
             } else {
                 report.items.push(Item {
                     level: Level::Error,
@@ -120,6 +168,69 @@ pub(super) fn check_pyxis_support(report: &mut Report, srun_bin: &str) {
                 "Verify the Slurm client installation and PATH on this node.".to_string(),
             ),
         }),
+    }
+}
+
+pub(super) fn check_container_verification_prerequisites(report: &mut Report, plan: &RuntimePlan) {
+    let Some(verify) = plan.runtime.verify.as_ref() else {
+        return;
+    };
+    if !verify.policy.is_active() {
+        return;
+    }
+    if let Some(key) = verify.key.as_deref()
+        && !(key.starts_with("ssh-")
+            || key.starts_with("ecdsa-sha2-")
+            || key.starts_with("sk-ssh-")
+            || key.starts_with("sk-ecdsa-sha2-"))
+    {
+        let path = Path::new(key);
+        if path.is_file() {
+            report.items.push(Item {
+                level: Level::Ok,
+                contextual: false,
+                message: format!("container verification key is readable: {}", path.display()),
+                remediation: None,
+            });
+        } else {
+            report.items.push(Item {
+                level: if verify.policy.is_enforcing() {
+                    Level::Error
+                } else {
+                    Level::Warn
+                },
+                contextual: false,
+                message: format!("container verification key not found: {}", path.display()),
+                remediation: Some(
+                    "Set `runtime.verify.key` to an existing public key or `allowed_signers` file."
+                        .to_string(),
+                ),
+            });
+        }
+    }
+    if matches!(verify.method, crate::spec::RuntimeVerifyMethod::Cosign) {
+        if let Some(resolved) = find_binary("cosign") {
+            report.items.push(Item {
+                level: Level::Ok,
+                contextual: false,
+                message: format!("cosign is available: {}", resolved.display()),
+                remediation: None,
+            });
+        } else {
+            report.items.push(Item {
+                level: if verify.policy.is_enforcing() {
+                    Level::Error
+                } else {
+                    Level::Warn
+                },
+                contextual: false,
+                message: "cosign was not found on PATH for runtime.verify.method=cosign".to_string(),
+                remediation: Some(
+                    "Install cosign or configure `[defaults.binaries].cosign` in .hpc-compose/settings.toml."
+                        .to_string(),
+                ),
+            });
+        }
     }
 }
 
@@ -221,18 +332,17 @@ pub(super) fn check_software_environment(report: &mut Report, plan: &RuntimePlan
             report.items.push(Item {
                 level: Level::Ok,
                 contextual: false,
-                message: "structured x-env modules can load through the host module command"
-                    .to_string(),
+                message: "structured modules can load through the host module command".to_string(),
                 remediation: None,
             });
         } else {
             report.items.push(Item {
                 level: Level::Warn,
                 contextual: false,
-                message: "x-env.modules is configured but the host module command was not found"
+                message: "modules is configured but the host module command was not found"
                     .to_string(),
                 remediation: Some(
-                    "Run on a login node with Environment Modules/Lmod initialized, or keep site-specific setup in x-slurm.setup."
+                    "Run on a login node with Environment Modules/Lmod initialized, or keep site-specific setup in slurm.setup."
                         .to_string(),
                 ),
             });
@@ -241,7 +351,7 @@ pub(super) fn check_software_environment(report: &mut Report, plan: &RuntimePlan
             report.items.push(Item {
                 level: Level::Warn,
                 contextual: false,
-                message: "x-env.modules is host-side; container filesystem visibility remains explicit"
+                message: "modules is host-side; container filesystem visibility remains explicit"
                     .to_string(),
                 remediation: Some(
                     "If loaded modules provide libraries or data needed inside the container, add explicit volumes or host_mpi.bind_paths/env as appropriate."
@@ -266,7 +376,7 @@ pub(super) fn check_software_environment(report: &mut Report, plan: &RuntimePlan
                 contextual: false,
                 message: format!("{label} Spack view is missing: {}", path.display()),
                 remediation: Some(
-                    "Create the Spack view on shared storage or update x-env.spack.view for the target cluster."
+                    "Create the Spack view on shared storage or update spack for the target cluster."
                         .to_string(),
                 ),
             });
@@ -290,12 +400,12 @@ pub(super) fn check_software_environment(report: &mut Report, plan: &RuntimePlan
 fn software_spack_views(plan: &RuntimePlan) -> Vec<(String, String)> {
     let mut views = Vec::new();
     if let Some(spack) = &plan.slurm.software_env.spack {
-        views.push(("top-level x-env".to_string(), spack.view.clone()));
+        views.push(("top-level spack".to_string(), spack.view.clone()));
     }
     for service in &plan.ordered_services {
         if let Some(spack) = &service.slurm.software_env.spack {
             views.push((
-                format!("service '{}' x-env", service.name),
+                format!("service '{}' spack", service.name),
                 spack.view.clone(),
             ));
         }

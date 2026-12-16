@@ -35,7 +35,7 @@ This page separates what `hpc-compose` can build, what CI currently exercises, a
 | --- | --- | --- |
 | NVIDIA GPUs (standard & MIG) | Officially supported (fake-tool + simulated-GPU CI) | Scheduling via `gpus`/`gpus_per_node`/`gpus_per_task`/`gres`, telemetry via `nvidia-smi` (including MIG enumeration, `[N/A]` memory tolerance, and physical-board power deduplication; per-process MIG attribution is out of scope). On Slurm `26.05+`, per-service cgroup GPU attribution requires `CgroupJobIdPaths=yes` in `cgroup.conf` (otherwise attribution safely stays `null`). |
 | AMD ROCm GPUs | Officially supported (fake-tool CI) | Host facts (`host.json`), `doctor`, `preflight`, and the runtime GPU collector support `amd-smi` with `rocm-smi` fallback into the same normalized `gpu.jsonl` schema. |
-| MPI (`srun --mpi`, OpenMPI / MPICH / Intel MPI) | Officially supported (fake-tool CI; no real multi-node MPI CI lane) | `x-slurm.mpi` validates launch settings, host-MPI bind paths, and expected ranks; verify on the target cluster with `doctor mpi-smoke --submit` and `doctor fabric-smoke --submit`. |
+| MPI (`srun --mpi`, OpenMPI / MPICH / Intel MPI) | Officially supported (fake-tool CI; no real multi-node MPI CI lane) | `slurm.mpi` validates launch settings, host-MPI bind paths, and expected ranks; verify on the target cluster with `doctor mpi-smoke --submit` and `doctor fabric-smoke --submit`. |
 
 ### Linux arm64 evidence limits
 

@@ -168,7 +168,7 @@ name: remote-gpu-e2e
 runtime:
   backend: pyxis
 
-x-slurm:
+slurm:
   job_name: remote-gpu-e2e
   time: "00:15:00"
   cpus_per_task: 2
@@ -179,7 +179,7 @@ x-slurm:
 ${exclusive_line:+$exclusive_line
 }  metrics:
     enabled: true
-    interval_seconds: 5
+    interval: 5
 
 services:
   probe:

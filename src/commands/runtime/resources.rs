@@ -8,8 +8,7 @@ use hpc_compose::planner::{PlanOptions, build_plan_with_options};
 use hpc_compose::runtime_plan::{RuntimePlan, build_runtime_plan};
 use hpc_compose::spec::{
     ArtifactCollectPolicy, ArtifactsConfig, CommandSpec, ComposeSpec, DependsOnSpec,
-    EnvironmentSpec, RuntimeConfig, ServiceEnrootConfig, ServiceRuntimeConfig, ServiceSlurmConfig,
-    ServiceSpec, SlurmConfig, SoftwareEnvConfig,
+    EnvironmentSpec, ModuleEnvSpec, RuntimeConfig, ServiceSlurmConfig, ServiceSpec, SlurmConfig,
 };
 
 use crate::tracked_paths::{DATASET_CONTAINER_DIR, OUTPUT_CONTAINER_DIR};
@@ -77,6 +76,7 @@ pub(super) fn build_ephemeral_runtime_plan(
     context: &ResolvedContext,
     image: String,
     command: Vec<String>,
+    wrap: Option<Vec<String>>,
     options: &ResourceCliOptions,
     dataset: Option<&Path>,
     output: Option<&Path>,
@@ -114,19 +114,20 @@ pub(super) fn build_ephemeral_runtime_plan(
         image: Some(image),
         command: Some(CommandSpec::Vec(command)),
         entrypoint: None,
+        wrap: wrap.map(CommandSpec::Vec),
         script: None,
         env_file: None,
         environment: EnvironmentSpec::Map(env),
+        modules: ModuleEnvSpec::default(),
+        spack: None,
         volumes,
         working_dir: None,
         depends_on: DependsOnSpec::None,
         readiness: None,
-        healthcheck: None,
         assertions: None,
-        software_env: SoftwareEnvConfig::default(),
+        prepare: None,
+        read_only: false,
         slurm: ServiceSlurmConfig::default(),
-        runtime: ServiceRuntimeConfig::default(),
-        enroot: ServiceEnrootConfig::default(),
     };
     build_synthetic_service_plan(
         context,
@@ -160,9 +161,12 @@ pub(crate) fn build_synthetic_service_plan(
     // render (artifacts pipeline) and the submission record read from.
     slurm.artifacts = artifacts;
     let spec = ComposeSpec {
+        version: None,
         name: Some(job_name.to_string()),
         runtime: RuntimeConfig::default(),
-        software_env: SoftwareEnvConfig::default(),
+        modules: ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         slurm,
         secrets: BTreeMap::new(),
         services,

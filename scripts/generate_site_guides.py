@@ -193,7 +193,7 @@ def render(data: dict[str, Any], source: Path, template: Template) -> str:
         "### Module discovery\n\n"
         + code_block(modules["discovery_commands"])
         + "\n\nA reproducible host-runtime setup belongs in the spec:\n\n"
-        + "```yaml\nx-slurm:\n  setup:\n"
+        + "```yaml\nslurm:\n  setup:\n"
         + "\n".join(f"    - {command}" for command in modules["setup_example"])
         + "\n```\n\n"
         + bullets(modules["notes"])

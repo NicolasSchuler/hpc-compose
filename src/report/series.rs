@@ -405,6 +405,52 @@ pub(crate) struct DeviceHeatmapRow {
     pub(crate) mig_slices: Option<String>,
 }
 
+/// One service's container image & profiler wrapper custody chain recorded at
+/// prepare/submit time for the offline HTML report's `"Provenance & Chain of
+/// Custody"` panel.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct ReportServiceCustody {
+    pub(crate) service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) image_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) registry_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) base_artifact_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) prepare_recipe_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) artifact_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) base_verification: Option<crate::trust::ContainerVerificationReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) runtime_verification: Option<crate::trust::ContainerVerificationReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) wrap_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) wrap_argv_sha256: Option<String>,
+}
+
+/// Non-circular provenance & chain-of-custody metadata rendered inside
+/// single-run and comparison HTML reports (§7.4).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct ReportChainOfCustody {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) git_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) git_dirty: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) git_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source_content_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) script_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) effective_config_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) services: Vec<ReportServiceCustody>,
+}
+
 /// Complete deterministic data model for a single-run HTML report and SVG figure.
 #[derive(Debug, Serialize)]
 pub(crate) struct SingleRunReportModel {
@@ -504,6 +550,11 @@ pub(crate) struct SingleRunReportModel {
     /// or `x-slurm.extract` rules), tagged strictly as `AppReported` provenance.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) app_metrics: Vec<AppMetricSeries>,
+    /// Non-circular provenance and container/execution chain-of-custody data
+    /// captured at submit time (`Option::None` when no provenance or anchors
+    /// were recorded on the submission record).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) chain_of_custody: Option<ReportChainOfCustody>,
 }
 
 fn service_graph_is_empty(graph: &ServiceGraph) -> bool {
@@ -850,6 +901,8 @@ pub(super) fn single_run_from_measurement(
         None => run_time_label(run_time.start_unix, run_time.end_unix),
     };
 
+    let chain_of_custody = build_chain_of_custody(record);
+
     Ok(SingleRunReportModel {
         job_id,
         display_name,
@@ -899,6 +952,66 @@ pub(super) fn single_run_from_measurement(
         log_findings,
         annotations,
         app_metrics,
+        chain_of_custody,
+    })
+}
+
+fn build_chain_of_custody(record: &SubmissionRecord) -> Option<ReportChainOfCustody> {
+    let prov = record.provenance.as_ref();
+    let git_sha = prov.and_then(|p| p.git.as_ref().map(|g| g.sha.clone()));
+    let git_dirty = prov.and_then(|p| p.git.as_ref()).is_some_and(|g| g.dirty);
+    let git_branch = prov.and_then(|p| p.git.as_ref().and_then(|g| g.branch.clone()));
+    let source_content_hash = prov.and_then(|p| p.source_content_hash.clone());
+    let script_sha256 = record.script_sha256.clone();
+    let effective_config_sha256 = record
+        .config_snapshot_yaml
+        .as_deref()
+        .map(|yaml| crate::trust::sha256_hex(yaml.as_bytes()));
+
+    let mut service_names: BTreeSet<String> = BTreeSet::new();
+    if let Some(p) = prov {
+        service_names.extend(p.image_refs.keys().cloned());
+        service_names.extend(p.image_digests.keys().cloned());
+        service_names.extend(p.service_wraps.keys().cloned());
+    }
+    let services: Vec<ReportServiceCustody> = service_names
+        .into_iter()
+        .map(|service| {
+            let image_ref = prov.and_then(|p| p.image_refs.get(&service).cloned());
+            let digest = prov.and_then(|p| p.image_digests.get(&service));
+            let wrap = prov.and_then(|p| p.service_wraps.get(&service));
+            ReportServiceCustody {
+                service,
+                image_ref,
+                registry_digest: digest.and_then(|d| d.registry_digest.clone()),
+                base_artifact_sha256: digest.and_then(|d| d.base_artifact_sha256.clone()),
+                prepare_recipe_sha256: digest.and_then(|d| d.prepare_recipe_sha256.clone()),
+                artifact_sha256: digest.and_then(|d| d.artifact_sha256.clone()),
+                base_verification: digest.and_then(|d| d.base_verification.clone()),
+                runtime_verification: digest.and_then(|d| d.runtime_verification.clone()),
+                wrap_label: wrap.map(|w| w.label.clone()),
+                wrap_argv_sha256: wrap.map(|w| w.argv_sha256.clone()),
+            }
+        })
+        .collect();
+
+    if git_sha.is_none()
+        && source_content_hash.is_none()
+        && script_sha256.is_none()
+        && effective_config_sha256.is_none()
+        && services.is_empty()
+    {
+        return None;
+    }
+
+    Some(ReportChainOfCustody {
+        git_sha,
+        git_dirty,
+        git_branch,
+        source_content_hash,
+        script_sha256,
+        effective_config_sha256,
+        services,
     })
 }
 

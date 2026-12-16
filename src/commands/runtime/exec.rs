@@ -72,7 +72,7 @@ pub(crate) fn alloc(
     let runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
     if runtime_plan.slurm.array.is_some() {
         bail!(
-            "alloc does not support x-slurm.array; interactive allocations run one compose allocation"
+            "alloc does not support slurm.array; interactive allocations run one compose allocation"
         );
     }
     if runtime_plan.slurm.has_scheduler_dependency() {
@@ -195,10 +195,12 @@ impl RunWatchOptions {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_service(
     context: ResolvedContext,
     service_name: String,
     command: Vec<String>,
+    wrap: Vec<String>,
     script_out: Option<PathBuf>,
     flags: PrepareFlags,
     watch: RunWatchOptions,
@@ -213,7 +215,9 @@ pub(crate) fn run_service(
     let file = context.compose_file.value.clone();
     let progress = ProgressReporter::new(!quiet);
     let active_allocation_job_id = active_allocation_job_id();
-    let mut runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
+    let mut runtime_plan = load::load_runtime_plan(
+        load::LoadRequest::from_context(&context).with_wrap_overrides(&wrap)?,
+    )?;
     let submit_dir = env::current_dir().context("failed to determine submit working directory")?;
     let Some(mut service) = runtime_plan
         .ordered_services
@@ -237,7 +241,13 @@ pub(crate) fn run_service(
         );
     };
     service.depends_on.clear();
-    service.execution = ExecutionSpec::Exec(command);
+    service.execution = if let Some(wrap_argv) = &service.wrap {
+        let mut wrapped = wrap_argv.clone();
+        wrapped.extend(command);
+        ExecutionSpec::Exec(wrapped)
+    } else {
+        ExecutionSpec::Exec(command)
+    };
     runtime_plan.name = format!("{}-{}-run", runtime_plan.name, service_name);
     runtime_plan.slurm.resume = None;
     runtime_plan.ordered_services = vec![service];
@@ -438,6 +448,7 @@ pub(crate) fn run_ephemeral(
     context: ResolvedContext,
     image: String,
     command: Vec<String>,
+    wrap: Vec<String>,
     resource_options: ResourceCliOptions,
     dataset: Option<PathBuf>,
     output: Option<PathBuf>,
@@ -490,10 +501,23 @@ pub(crate) fn run_ephemeral(
     }
     let file = context.cwd.join("hpc-compose-run.yaml");
     let progress = ProgressReporter::new(!quiet);
+    let wrap_overrides = load::parse_wrap_overrides(&wrap)?;
+    let mut resolved_wrap: Option<Vec<String>> = None;
+    for entry in wrap_overrides {
+        if let Some(svc) = entry.service.as_deref()
+            && svc != "run"
+        {
+            bail!(
+                "run --image has only one ephemeral service ('run'); unknown --wrap service '{svc}'"
+            );
+        }
+        resolved_wrap = Some(entry.argv);
+    }
     let runtime_plan = build_ephemeral_runtime_plan(
         &context,
         image,
         command,
+        resolved_wrap,
         &resource_options,
         dataset.as_deref(),
         output.as_deref(),
@@ -936,9 +960,16 @@ pub(crate) fn shell_service(
 fn is_structural_shell_drift_path(path: &str, service_name: &str) -> bool {
     if matches!(
         path,
-        "runtime" | "x-runtime" | "x-runtime.backend" | "x-slurm.cache_dir" | "x-slurm.scratch"
+        "runtime"
+            | "x-runtime"
+            | "x-runtime.backend"
+            | "slurm.cache_dir"
+            | "slurm.scratch"
+            | "x-slurm.cache_dir"
+            | "x-slurm.scratch"
     ) || path.starts_with("runtime.")
         || path.starts_with("x-runtime.")
+        || path.starts_with("slurm.scratch.")
         || path.starts_with("x-slurm.scratch.")
     {
         return true;
@@ -952,9 +983,10 @@ fn is_structural_shell_drift_path(path: &str, service_name: &str) -> bool {
     };
     matches!(
         rest,
-        "image" | "volumes" | "working_dir" | "x-runtime" | "x-enroot"
+        "image" | "volumes" | "working_dir" | "prepare" | "x-runtime" | "x-enroot"
     ) || rest.starts_with("volumes[")
         || rest.starts_with("volumes.")
+        || rest.starts_with("prepare.")
         || rest.starts_with("x-runtime.")
         || rest.starts_with("x-enroot.")
 }
@@ -1698,7 +1730,7 @@ mod tests {
         fs::write(
             &compose,
             format!(
-                "name: nb\nservices:\n  notebook:\n    image: {}\n    command: /bin/true\nx-slurm:\n  cache_dir: {}\n",
+                "name: nb\nservices:\n  notebook:\n    image: {}\n    command: /bin/true\nslurm:\n  cache_dir: {}\n",
                 image.display(),
                 root.join("cache").display()
             ),
@@ -1859,7 +1891,7 @@ mod tests {
             format!(
                 concat!(
                     "name: shell-scratch\n",
-                    "x-slurm:\n",
+                    "slurm:\n",
                     "  cache_dir: {}\n",
                     "services:\n",
                     "  app:\n",

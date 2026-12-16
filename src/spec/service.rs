@@ -4,15 +4,15 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::env::{EnvFileSpec, EnvironmentSpec, SoftwareEnvConfig};
-use super::healthcheck::{HealthcheckSpec, ReadinessSpec};
+use super::env::{EnvFileSpec, EnvironmentSpec, ModuleEnvSpec, SoftwareEnvConfig};
+use super::healthcheck::ReadinessSpec;
 use super::interpolate::{
     InterpolationVars, ParseEnvFileError, interpolate_optional_string, interpolate_string,
     interpolate_vec_strings, job_time_variable_reference, parse_env_file,
 };
 use super::slurm::ServiceSlurmConfig;
 use super::validation::{
-    default_true, validate_mount_syntax, validate_service_assert_artifact_pattern,
+    SpecDuration, default_true, validate_mount_syntax, validate_service_assert_artifact_pattern,
     validate_service_script,
 };
 use crate::spec_error::SpecError;
@@ -30,6 +30,11 @@ pub struct ServiceSpec {
     /// Optional entrypoint override replacing the image default entrypoint.
     #[serde(default)]
     pub entrypoint: Option<CommandSpec>,
+    /// Optional overlay-friendly command wrapper (e.g. a profiler such as
+    /// `nsys profile ...` or `perf stat --`) prepended to the resolved service
+    /// command without duplicating the base `command:` or `script:`.
+    #[serde(default)]
+    pub wrap: Option<CommandSpec>,
     /// Multi-line shell script executed via `/bin/sh -lc`.
     #[serde(default)]
     pub script: Option<String>,
@@ -39,36 +44,37 @@ pub struct ServiceSpec {
     /// Service environment variables in mapping or `KEY=VALUE` list form.
     #[serde(default)]
     pub environment: EnvironmentSpec,
+    /// Per-service environment modules to load before launching the step.
+    #[serde(default)]
+    pub modules: ModuleEnvSpec,
+    /// Optional per-service Spack environment view path.
+    #[serde(default)]
+    pub spack: Option<String>,
     /// Bind mounts (`host_path:container_path[:ro|rw]`).
     #[serde(default)]
     pub volumes: Vec<String>,
     /// Container working directory override.
     #[serde(rename = "working_dir", default)]
     pub working_dir: Option<String>,
+    /// Mount the container root filesystem read-only (Pyxis `--container-readonly`;
+    /// Apptainer/Singularity rootfs is read-only by default).
+    #[serde(default)]
+    pub read_only: bool,
     /// Upstream service ordering and condition dependencies.
     #[serde(default)]
     pub depends_on: DependsOnSpec,
     /// Native readiness probe configuration.
     #[serde(default)]
     pub readiness: Option<ReadinessSpec>,
-    /// Compose-compatible healthcheck block translated into `readiness`.
-    #[serde(default)]
-    pub healthcheck: Option<HealthcheckSpec>,
     /// Post-run service assertion checks (`assert:`).
     #[serde(rename = "assert", default)]
     pub assertions: Option<ServiceAssertSpec>,
-    /// Per-service `x-env` environment module and shell-setup configuration.
-    #[serde(rename = "x-env", default)]
-    pub software_env: SoftwareEnvConfig,
-    /// Per-service `x-slurm` step resources, placement, and failure policy.
-    #[serde(rename = "x-slurm", default)]
+    /// Per-service image customization steps executed during `prepare`.
+    #[serde(default)]
+    pub prepare: Option<PrepareSpec>,
+    /// Per-service `slurm` step resources, placement, hooks, and failure policy.
+    #[serde(default)]
     pub slurm: ServiceSlurmConfig,
-    /// Per-service `x-runtime` container preparation settings.
-    #[serde(rename = "x-runtime", default)]
-    pub runtime: ServiceRuntimeConfig,
-    /// Pyxis/Enroot compatibility alias (`x-enroot`) for `x-runtime`.
-    #[serde(rename = "x-enroot", default)]
-    pub enroot: ServiceEnrootConfig,
 }
 
 /// Per-service post-run assertion contract.
@@ -81,16 +87,20 @@ pub struct ServiceAssertSpec {
     #[serde(default)]
     pub artifacts_contain: Option<String>,
     #[serde(default)]
-    pub max_duration_seconds: Option<u64>,
+    pub max_duration: Option<SpecDuration>,
 }
 
 impl ServiceAssertSpec {
     /// Returns true when at least one assertion is configured.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.exit_code.is_none()
-            && self.artifacts_contain.is_none()
-            && self.max_duration_seconds.is_none()
+        self.exit_code.is_none() && self.artifacts_contain.is_none() && self.max_duration.is_none()
+    }
+
+    /// Returns `max_duration` in whole seconds, when configured.
+    #[must_use]
+    pub fn max_duration_seconds(&self) -> Option<u64> {
+        self.max_duration.map(SpecDuration::as_seconds)
     }
 
     /// Returns the container-rooted artifact glob used by the runtime script.
@@ -118,8 +128,8 @@ impl ServiceAssertSpec {
                 &format!("service '{service_name}' assert.artifacts_contain"),
             )?;
         }
-        if matches!(self.max_duration_seconds, Some(0)) {
-            bail!("service '{service_name}' assert.max_duration_seconds must be at least 1");
+        if matches!(self.max_duration.map(SpecDuration::as_seconds), Some(0)) {
+            bail!("service '{service_name}' assert.max_duration must be at least 1 second");
         }
         Ok(())
     }
@@ -136,24 +146,6 @@ fn normalize_service_assert_artifact_pattern(value: &str) -> String {
     } else {
         crate::tracked_paths::under_job_container_dir(value)
     }
-}
-
-/// Per-service backend-neutral runtime configuration.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ServiceRuntimeConfig {
-    /// Image customization steps executed during `prepare`.
-    #[serde(default)]
-    pub prepare: Option<PrepareSpec>,
-}
-
-/// Per-service `x-enroot` configuration.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ServiceEnrootConfig {
-    /// Pyxis/Enroot compatibility alias for `x-runtime.prepare`.
-    #[serde(default)]
-    pub prepare: Option<PrepareSpec>,
 }
 
 /// Image customization for rebuilding a runtime artifact on the login node.
@@ -355,6 +347,21 @@ impl CommandSpec {
             }
         }
     }
+
+    fn interpolate_all(&mut self, vars: &InterpolationVars) -> Result<()> {
+        match self {
+            CommandSpec::String(raw) => {
+                *raw = interpolate_string(raw, vars)?;
+                Ok(())
+            }
+            CommandSpec::Vec(items) => {
+                for item in items.iter_mut() {
+                    *item = interpolate_string(item, vars)?;
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 impl ServiceSpec {
@@ -375,6 +382,17 @@ impl ServiceSpec {
                 );
             }
         }
+        if let Some(wrap) = &self.wrap {
+            match wrap {
+                CommandSpec::String(raw) => fields.push(("wrap".to_string(), raw.as_str())),
+                CommandSpec::Vec(items) => fields.extend(
+                    items
+                        .iter()
+                        .enumerate()
+                        .map(|(index, item)| (format!("wrap[{index}]"), item.as_str())),
+                ),
+            }
+        }
         match &self.environment {
             EnvironmentSpec::None => {}
             EnvironmentSpec::Map(map) => fields.extend(
@@ -387,10 +405,10 @@ impl ServiceSpec {
             })),
         }
         fields.extend(
-            self.software_env
+            self.slurm
                 .env
                 .iter()
-                .map(|(key, value)| (format!("x-env.env.{key}"), value.as_str())),
+                .map(|(key, value)| (format!("slurm.env.{key}"), value.as_str())),
         );
         for (field, value) in fields {
             if let Some(name) = job_time_variable_reference(value) {
@@ -400,6 +418,13 @@ impl ServiceSpec {
             }
         }
         Ok(())
+    }
+
+    /// Returns the normalized host-side software environment assembled from
+    /// this service's `modules`, `spack`, and `slurm.env`.
+    #[must_use]
+    pub fn software_env(&self) -> SoftwareEnvConfig {
+        SoftwareEnvConfig::from_v2_fields(&self.modules, self.spack.as_deref(), &self.slurm.env)
     }
 
     pub(super) fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
@@ -416,34 +441,40 @@ impl ServiceSpec {
                 .interpolate_if_vec(vars)
                 .context("failed to interpolate entrypoint")?;
         }
+        if let Some(wrap) = &mut self.wrap {
+            wrap.interpolate_all(vars)
+                .context("failed to interpolate wrap")?;
+        }
         self.environment.interpolate_values(vars)?;
         if let Some(env_file) = &mut self.env_file {
             env_file.interpolate_paths(vars)?;
         }
+        interpolate_vec_strings(&mut self.modules.load, vars)?;
+        interpolate_optional_string(&mut self.spack, vars)?;
         interpolate_vec_strings(&mut self.volumes, vars)?;
         interpolate_optional_string(&mut self.working_dir, vars)?;
-        if let Some(healthcheck) = &mut self.healthcheck {
-            healthcheck.interpolate(vars)?;
+        if let Some(readiness) = &mut self.readiness {
+            readiness.interpolate(vars)?;
         }
         if let Some(assertions) = &mut self.assertions {
             assertions.interpolate(vars)?;
         }
-        self.software_env.interpolate(vars)?;
         self.slurm.interpolate(vars)?;
-        self.runtime.interpolate(vars)?;
-        self.enroot.interpolate(vars)?;
+        if let Some(prepare) = &mut self.prepare {
+            prepare.interpolate(vars)?;
+        }
         Ok(())
     }
 
-    /// Folds any declared `env_file:` into [`Self::environment`] and clears the
-    /// field, so the rest of the pipeline (planner, redaction, `config`) sees a
-    /// single merged environment. Files are read from the submit host relative
-    /// to `project_dir` (the compose file's directory) with **literal**
-    /// contents. Merge precedence, lowest to highest: env_file entries in list
-    /// order, then inline `environment:` (docker-compose compatible).
+    /// Folds top-level `defaults` (lowest precedence) and any declared
+    /// `env_file:` into [`Self::environment`], clearing `env_file`, so the rest
+    /// of the pipeline (planner, redaction, `config`) sees a single merged
+    /// container environment. Merge precedence, lowest to highest: top-level
+    /// `environment:`, `env_file` entries in list order, then inline service
+    /// `environment:`.
     ///
     /// Paths must already be interpolated (see [`Self::interpolate`]); the
-    /// contents are never interpolated.
+    /// `.env` file contents are never interpolated.
     ///
     /// # Errors
     ///
@@ -453,14 +484,19 @@ impl ServiceSpec {
         &mut self,
         service_name: &str,
         project_dir: &Path,
+        top_level_defaults: &[(String, String)],
     ) -> Result<()> {
-        // Snapshot the (already-interpolated) paths so the borrow of
-        // `self.env_file` ends before we overwrite `self.environment`.
+        if self.env_file.is_none() && top_level_defaults.is_empty() {
+            return Ok(());
+        }
         let paths: Vec<String> = match &self.env_file {
-            None => return Ok(()),
+            None => Vec::new(),
             Some(env_file) => env_file.paths().into_iter().map(str::to_string).collect(),
         };
         let mut merged: BTreeMap<String, String> = BTreeMap::new();
+        for (key, value) in top_level_defaults {
+            merged.insert(key.clone(), value.clone());
+        }
         for rel in paths {
             let path = project_dir.join(&rel);
             if !path.exists() {
@@ -474,7 +510,7 @@ impl ServiceSpec {
                 .map_err(|error| map_env_file_parse_error(service_name, &path, error))?;
             merged.extend(vars);
         }
-        // Inline `environment:` overrides env_file values.
+        // Inline service `environment:` overrides both top-level defaults and env_file values.
         for (key, value) in self.environment.to_pairs()? {
             merged.insert(key, value);
         }
@@ -507,44 +543,57 @@ impl ServiceSpec {
             ]));
         }
 
-        let Some(CommandSpec::String(command)) = self.command.as_ref() else {
-            return Ok(());
-        };
-        if !command.contains('\n') {
-            return Ok(());
-        }
-        let command = match self.entrypoint.take() {
-            None => command.clone(),
-            Some(CommandSpec::String(entrypoint)) => format!("{entrypoint} {command}"),
-            Some(CommandSpec::Vec(_)) => {
-                return Err(SpecError::MixedCommandForms {
-                    service: name.to_string(),
-                    form_a: "array".into(),
-                    form_b: "string".into(),
-                }
-                .into());
-            }
-        };
-        self.command = Some(CommandSpec::Vec(vec![
-            "/bin/sh".into(),
-            "-lc".into(),
-            command,
-        ]));
-        Ok(())
-    }
-
-    pub(super) fn normalize_healthcheck(&mut self, name: &str) -> Result<()> {
-        if self.readiness.is_some() && self.healthcheck.is_some() {
-            return Err(SpecError::ReadinessHealthcheckConflict {
+        if let Some(CommandSpec::String(command)) = self.command.as_ref()
+            && command.contains('\n')
+        {
+            return Err(SpecError::MultiLineCommand {
                 service: name.to_string(),
             }
             .into());
         }
-        let Some(healthcheck) = self.healthcheck.take() else {
-            return Ok(());
-        };
-        self.readiness = healthcheck.into_readiness(name)?;
+        self.resolved_wrap_argv(name)?;
         Ok(())
+    }
+
+    /// Validates and tokenizes `services.<name>.wrap` into an exec-form argv.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `wrap` spans multiple lines, contains unquoted
+    /// shell operators or unclosed quotes, is empty, or starts with `-`.
+    pub fn resolved_wrap_argv(&self, service_name: &str) -> Result<Option<Vec<String>>> {
+        let Some(wrap) = self.wrap.as_ref() else {
+            return Ok(None);
+        };
+        let argv = match wrap {
+            CommandSpec::String(raw) => {
+                if raw.contains('\n') || raw.contains('\r') {
+                    bail!(
+                        "service '{service_name}' wrap must be a single-line command wrapper or argv list"
+                    );
+                }
+                crate::shell_quote::split_wrap_words(raw)
+                    .map_err(|err| anyhow::anyhow!("service '{service_name}' wrap: {err}"))?
+            }
+            CommandSpec::Vec(items) => {
+                if items.is_empty() {
+                    bail!("service '{service_name}' wrap must contain at least one wrapper token");
+                }
+                items.clone()
+            }
+        };
+        let Some(program) = argv.first() else {
+            bail!("service '{service_name}' wrap must contain at least one wrapper token");
+        };
+        if program.trim().is_empty() {
+            bail!("service '{service_name}' wrap[0] must be a non-empty wrapper program name");
+        }
+        if program.starts_with('-') {
+            bail!(
+                "service '{service_name}' wrap starts with '{program}', which srun would parse as its own option; start wrap with the wrapper executable (for example `nsys profile ...`)"
+            );
+        }
+        Ok(Some(argv))
     }
 }
 
@@ -569,47 +618,15 @@ fn map_env_file_parse_error(service: &str, path: &Path, error: ParseEnvFileError
     }
 }
 
-impl ServiceEnrootConfig {
-    pub(super) fn validate(&self, service_name: &str) -> Result<()> {
-        if let Some(prepare) = &self.prepare {
-            prepare.validate(&format!("service '{service_name}' x-enroot.prepare"))?;
-        }
-        Ok(())
-    }
-
-    fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
-        if let Some(prepare) = &mut self.prepare {
-            prepare.interpolate(vars)?;
-        }
-        Ok(())
-    }
-}
-
-impl ServiceRuntimeConfig {
-    pub(super) fn validate(&self, service_name: &str) -> Result<()> {
-        if let Some(prepare) = &self.prepare {
-            prepare.validate(&format!("service '{service_name}' x-runtime.prepare"))?;
-        }
-        Ok(())
-    }
-
-    fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
-        if let Some(prepare) = &mut self.prepare {
-            prepare.interpolate(vars)?;
-        }
-        Ok(())
-    }
-}
-
 impl PrepareSpec {
-    fn validate(&self, field: &str) -> Result<()> {
+    pub(super) fn validate(&self, field: &str) -> Result<()> {
         for (index, mount) in self.mounts.iter().enumerate() {
             validate_mount_syntax(mount, &format!("{field}.mounts[{index}]"))?;
         }
         self.env.validate_names(&format!("{field}.env"))
     }
 
-    fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
+    pub(super) fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
         interpolate_vec_strings(&mut self.mounts, vars)?;
         self.env.interpolate_values(vars)?;
         Ok(())

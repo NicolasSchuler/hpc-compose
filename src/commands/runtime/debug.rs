@@ -287,6 +287,8 @@ fn resolved_binary_overrides(context: &ResolvedContext) -> BinaryOverrides {
         scancel: Some(context.binaries.scancel.value.clone()),
         ssh: Some(context.binaries.ssh.value.clone()),
         rsync: Some(context.binaries.rsync.value.clone()),
+        ssh_keygen: Some(context.binaries.ssh_keygen.value.clone()),
+        cosign: Some(context.binaries.cosign.value.clone()),
     }
 }
 

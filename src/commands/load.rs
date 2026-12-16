@@ -9,15 +9,119 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use hpc_compose::cluster::ClusterProfile;
 use hpc_compose::context::{ResolvedContext, ResourceProfile};
 use hpc_compose::planner::{Plan, PlanOptions, build_plan_with_options};
 use hpc_compose::prepare::PrepareOptions;
 use hpc_compose::runtime_plan::{RuntimePlan, build_runtime_plan};
 use hpc_compose::spec::{
-    ComposeInput, ComposeSpec, EffectiveComposeConfig, OverlayProvenance, ResolvedSpec,
+    CommandSpec, ComposeInput, ComposeSpec, EffectiveComposeConfig, OverlayProvenance, ResolvedSpec,
 };
+
+/// Parsed CLI `--wrap <[SERVICE=]ARGV>` override.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WrapOverride {
+    /// Target service name, or `None` when applied to all services.
+    pub(crate) service: Option<String>,
+    /// Tokenized wrapper argv.
+    pub(crate) argv: Vec<String>,
+}
+
+/// Parses one CLI `--wrap <[SERVICE=]ARGV>` flag value.
+///
+/// Treats the prefix before `=` as a service name only when `=` appears before
+/// any whitespace and the prefix is non-empty, does not start with `-`, and
+/// contains no `/`, `'`, or `"`. This ensures global wrappers with flag
+/// values such as `--wrap "nsys profile --trace=cuda,nvtx"` are never mistaken
+/// for service-scoped overrides.
+pub(crate) fn parse_wrap_override(raw: &str) -> Result<WrapOverride> {
+    if raw.contains('\n') || raw.contains('\r') {
+        bail!("--wrap must be a single-line wrapper command");
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("--wrap must contain at least one wrapper token");
+    }
+    let (service, argv_raw) = split_service_wrap_target(trimmed);
+    let argv = crate::shell_quote::split_wrap_words(argv_raw)
+        .map_err(|err| anyhow::anyhow!("invalid --wrap value '{raw}': {err}"))?;
+    let Some(program) = argv.first() else {
+        bail!("--wrap must contain at least one wrapper token");
+    };
+    if program.trim().is_empty() {
+        bail!("--wrap program name must not be empty");
+    }
+    if program.starts_with('-') {
+        bail!(
+            "--wrap starts with '{program}', which srun would parse as its own option; start --wrap with the wrapper executable (for example `nsys profile ...`)"
+        );
+    }
+    Ok(WrapOverride {
+        service: service.map(str::to_string),
+        argv,
+    })
+}
+
+/// Parses a slice of repeatable CLI `--wrap` flags.
+pub(crate) fn parse_wrap_overrides(raw: &[String]) -> Result<Vec<WrapOverride>> {
+    raw.iter().map(|entry| parse_wrap_override(entry)).collect()
+}
+
+fn split_service_wrap_target(raw: &str) -> (Option<&str>, &str) {
+    let Some(eq_idx) = raw.find('=') else {
+        return (None, raw);
+    };
+    let prefix = &raw[..eq_idx];
+    if prefix.is_empty()
+        || prefix.starts_with('-')
+        || prefix
+            .chars()
+            .any(|ch| ch.is_whitespace() || matches!(ch, '/' | '\'' | '"'))
+    {
+        return (None, raw);
+    }
+    (Some(prefix), &raw[eq_idx + 1..])
+}
+
+/// Applies parsed CLI `--wrap` overrides onto `spec` in precedence order:
+/// service-scoped CLI `--wrap <svc>=...` > global CLI `--wrap ...` > YAML `wrap:`.
+pub(crate) fn apply_wrap_overrides(
+    spec: &mut ComposeSpec,
+    overrides: &[WrapOverride],
+) -> Result<()> {
+    if overrides.is_empty() {
+        return Ok(());
+    }
+    let service_names: Vec<&str> = spec.services.keys().map(String::as_str).collect();
+    let mut global_wrap: Option<&[String]> = None;
+    let mut per_service: BTreeMap<&str, &[String]> = BTreeMap::new();
+    for entry in overrides {
+        match entry.service.as_deref() {
+            Some(name) => {
+                if !spec.services.contains_key(name) {
+                    bail!(
+                        "{}",
+                        crate::suggest::unknown_name("--wrap service", name, &service_names)
+                    );
+                }
+                per_service.insert(name, &entry.argv);
+            }
+            None => {
+                global_wrap = Some(&entry.argv);
+            }
+        }
+    }
+    for (name, service) in &mut spec.services {
+        if let Some(argv) = per_service.get(name.as_str()).copied().or(global_wrap) {
+            service.wrap = Some(CommandSpec::Vec(argv.to_vec()));
+            service
+                .resolved_wrap_argv(name)
+                .with_context(|| format!("invalid --wrap override for service '{name}'"))?;
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone)]
 pub(crate) struct LoadRequest<'a> {
@@ -25,6 +129,7 @@ pub(crate) struct LoadRequest<'a> {
     vars: &'a BTreeMap<String, String>,
     cache_dir_default: Option<&'a Path>,
     resource_profiles: &'a BTreeMap<String, ResourceProfile>,
+    wrap_overrides: Vec<WrapOverride>,
 }
 
 impl<'a> LoadRequest<'a> {
@@ -45,7 +150,13 @@ impl<'a> LoadRequest<'a> {
             vars: &context.interpolation_vars,
             cache_dir_default: Some(&context.cache_dir.value),
             resource_profiles: &context.resource_profiles,
+            wrap_overrides: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_wrap_overrides(mut self, raw: &[String]) -> Result<Self> {
+        self.wrap_overrides = parse_wrap_overrides(raw)?;
+        Ok(self)
     }
 
     pub(crate) fn reload(context: &'a ResolvedContext) -> Self {
@@ -73,7 +184,8 @@ impl<'a> LoadRequest<'a> {
         self,
         apply: impl FnOnce(&mut crate::spec::SlurmConfig),
     ) -> Result<(ResolvedSpec, Plan)> {
-        let resolved = self.resolve_spec()?;
+        let mut resolved = self.resolve_spec()?;
+        apply_wrap_overrides(&mut resolved.spec, &self.wrap_overrides)?;
         let mut executable = resolved.spec.clone();
         apply(&mut executable.slurm);
         let plan = build_plan_with_options(
@@ -107,6 +219,9 @@ pub(crate) fn prepare_options(
         enroot_bin: context.binaries.enroot.value.clone(),
         apptainer_bin: context.binaries.apptainer.value.clone(),
         singularity_bin: context.binaries.singularity.value.clone(),
+        cosign_bin: context.binaries.cosign.value.clone(),
+        container_verify_key: context.trust.container_verify_key.clone(),
+        default_verify_policy: context.trust.containers,
         keep_failed_prep,
         force_rebuild,
         enroot_temp_dir: context.enroot_temp_dir.clone(),
@@ -286,10 +401,9 @@ services:
   app:
     image: ./base.sqsh
     command: echo hello
-    x-runtime:
-      prepare:
-        commands: [echo]
-        mounts: ["./input:/input:ro"]
+    prepare:
+      commands: [echo]
+      mounts: ["./input:/input:ro"]
 "#,
         )
         .unwrap();

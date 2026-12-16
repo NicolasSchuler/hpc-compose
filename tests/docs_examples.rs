@@ -369,7 +369,7 @@ fn check_offline_preview(readme: &str, landing: &str, preview: &str) {
         );
         assert!(!page.contains("hpc-compose up "));
     }
-    let explain = "explain -f compose.yaml --field x-slurm.time";
+    let explain = "explain -f compose.yaml --field slurm.time";
     assert!(normalize(preview).contains(&format!("hpc-compose --offline {explain}")));
     let directive = "#SBATCH --time=00:15:00";
     assert!(run_offline(explain).contains(directive) && preview.contains(directive));
@@ -1279,7 +1279,7 @@ fn migration_alternatives_are_valid_service_fragments_when_copied_individually()
         if fragment.starts_with("readiness:") {
             readiness += 1;
             yaml.push_str("    image: redis:7\n");
-        } else if fragment.starts_with("image:") && fragment.contains("x-runtime:") {
+        } else if fragment.starts_with("image:") && fragment.contains("prepare:") {
             preparation += 1;
         } else {
             continue;
@@ -1349,7 +1349,7 @@ fn documented_full_yaml_worked_specs_parse_cleanly() {
                     // Validate self-contained worked specs (skip fragments, ellipses,
                     // extends/secrets-file snippets, and intentionally invalid demos).
                     let is_full_worked = snippet.contains("services:")
-                        && snippet.contains("x-slurm:")
+                        && snippet.contains("slurm:")
                         && snippet.contains("image:")
                         && !snippet.contains("...")
                         && !snippet.contains("extends:")

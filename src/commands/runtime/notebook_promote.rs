@@ -124,7 +124,7 @@ fn build_promoted_yaml(
 ) -> Result<PromoteBuild> {
     let mut warnings = Vec::new();
     let mut root = if let Some(snapshot) = record.config_snapshot_yaml.as_deref() {
-        serde_norway::from_str::<Value>(snapshot)
+        hpc_compose::spec::parse_upgraded_snapshot_yaml(snapshot)
             .context("failed to parse config_snapshot_yaml from notebook record")?
     } else {
         warnings.push(
@@ -229,7 +229,7 @@ fn minimal_root(record: &SubmissionRecord, args: &PromoteArgs, notebook: &Path) 
 
     let mut root = Mapping::new();
     root.insert(key("name"), Value::String(name));
-    root.insert(key("x-slurm"), Value::Mapping(slurm));
+    root.insert(key("slurm"), Value::Mapping(slurm));
     root.insert(key("services"), Value::Mapping(services));
     Ok(Value::Mapping(root))
 }
@@ -373,16 +373,11 @@ fn promoted_prepare(
 }
 
 fn append_prepare(service: &mut Mapping, commands: Vec<String>, mounts: Vec<String>) -> Result<()> {
-    let runtime = service
-        .entry(key("x-runtime"))
-        .or_insert_with(|| Value::Mapping(Mapping::new()))
-        .as_mapping_mut()
-        .context("service x-runtime must be a mapping")?;
-    let prepare = runtime
+    let prepare = service
         .entry(key("prepare"))
         .or_insert_with(|| Value::Mapping(Mapping::new()))
         .as_mapping_mut()
-        .context("service x-runtime.prepare must be a mapping")?;
+        .context("service prepare must be a mapping")?;
     append_string_sequence(prepare, "commands", commands);
     append_string_sequence(prepare, "mounts", mounts);
     Ok(())
@@ -390,9 +385,7 @@ fn append_prepare(service: &mut Mapping, commands: Vec<String>, mounts: Vec<Stri
 
 fn existing_prepare_commands(service: &Mapping) -> Vec<String> {
     service
-        .get(key("x-runtime"))
-        .and_then(Value::as_mapping)
-        .and_then(|runtime| runtime.get(key("prepare")))
+        .get(key("prepare"))
         .and_then(Value::as_mapping)
         .and_then(|prepare| prepare.get(key("commands")))
         .and_then(Value::as_sequence)

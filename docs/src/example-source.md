@@ -393,3 +393,11 @@ Source: `examples/static-checks.yaml`
 ```yaml
 {{#include ../../examples/static-checks.yaml}}
 ```
+
+## Profiler Overlay
+
+Source: `examples/profiler-overlay.yaml`
+
+```yaml
+{{#include ../../examples/profiler-overlay.yaml}}
+```

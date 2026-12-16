@@ -17,7 +17,7 @@ use crate::runtime_plan::RuntimePlan;
 const LOW_SPACE_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
 
 pub(super) fn check_runtime_root_policy(report: &mut Report, plan: &RuntimePlan) {
-    // Only an explicit x-slurm.runtime_root override is policed; the default
+    // Only an explicit slurm.runtime_root override is policed; the default
     // <submit_dir>/.hpc-compose layout is governed by the submission environment.
     let Some(raw) = plan.slurm.runtime_root.as_deref() else {
         return;
@@ -30,7 +30,7 @@ pub(super) fn check_runtime_root_policy(report: &mut Report, plan: &RuntimePlan)
             level: Level::Error,
             contextual: false,
             message: issue,
-            remediation: Some("Set x-slurm.runtime_root to a shared workspace or another filesystem visible from both login and compute nodes.".to_string()),
+            remediation: Some("Set slurm.runtime_root to a shared workspace or another filesystem visible from both login and compute nodes.".to_string()),
         });
     } else {
         report.items.push(Item {
@@ -51,7 +51,7 @@ pub(super) fn check_cache_path_policy(report: &mut Report, plan: &RuntimePlan) {
             level: Level::Error,
             contextual: false,
             message: issue,
-            remediation: Some("Set x-slurm.cache_dir to a shared workspace or another filesystem visible from both login and compute nodes.".to_string()),
+            remediation: Some("Set slurm.cache_dir to a shared workspace or another filesystem visible from both login and compute nodes.".to_string()),
         });
     } else {
         report.items.push(Item {
@@ -98,7 +98,7 @@ pub(super) fn check_cache_dir_access(report: &mut Report, cache_dir: &Path) {
                 cache_dir.display()
             ),
             remediation: Some(
-                "Choose a writable x-slurm.cache_dir and ensure the parent directory exists."
+                "Choose a writable slurm.cache_dir and ensure the parent directory exists."
                     .to_string(),
             ),
         });
@@ -220,7 +220,7 @@ pub(super) fn check_disk_space(report: &mut Report, cache_dir: &Path) {
                 cache_dir.display()
             ),
             remediation: Some(
-                "Image import and artifact writes can exhaust this; free space, raise your quota, or point x-slurm.cache_dir at a filesystem with more room before submitting."
+                "Image import and artifact writes can exhaust this; free space, raise your quota, or point slurm.cache_dir at a filesystem with more room before submitting."
                     .to_string(),
             ),
         });
@@ -240,7 +240,7 @@ pub(super) fn check_shared_fs_probes(
             contextual: false,
             message: "shared filesystem probes were requested, but no shared filesystem paths were found".to_string(),
             remediation: Some(
-                "Set x-slurm.cache_dir, x-slurm.runtime_root, resume, or shared scratch paths before running active filesystem probes."
+                "Set slurm.cache_dir, slurm.runtime_root, resume, or shared scratch paths before running active filesystem probes."
                     .to_string(),
             ),
         });
@@ -346,7 +346,7 @@ pub(super) fn check_resume_path(report: &mut Report, plan: &RuntimePlan) {
                 resume_path.display()
             ),
             remediation: Some(
-                "Use a shared filesystem path such as /shared/$USER/... for x-slurm.resume.path."
+                "Use a shared filesystem path such as /shared/$USER/... for slurm.resume.path."
                     .to_string(),
             ),
         });

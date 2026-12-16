@@ -72,6 +72,14 @@
         "apptainer": {
           "$ref": "#/$defs/ResolvedValue"
         },
+        "cosign": {
+          "$ref": "#/$defs/ResolvedValue",
+          "default": {
+            "source": "builtin",
+            "value": "cosign"
+          },
+          "description": "`cosign` binary for opt-in OCI image verification."
+        },
         "enroot": {
           "$ref": "#/$defs/ResolvedValue"
         },
@@ -109,6 +117,14 @@
         "ssh": {
           "$ref": "#/$defs/ResolvedValue",
           "description": "`ssh` client for the remote delegation path (`up --remote`, follow-ups,\n`reach --open`). Overridable via the settings `binaries` block; defaults\nto bare `ssh` on `PATH`."
+        },
+        "ssh_keygen": {
+          "$ref": "#/$defs/ResolvedValue",
+          "default": {
+            "source": "builtin",
+            "value": "ssh-keygen"
+          },
+          "description": "`ssh-keygen` fallback for encrypted/agent/FIDO2 `SSHSIG` signing."
         },
         "sstat": {
           "$ref": "#/$defs/ResolvedValue"

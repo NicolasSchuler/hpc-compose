@@ -229,7 +229,7 @@ fn an_exit_before_readiness_preserves_the_workload_status() {
     let mut plan = scratch_plan(dir.path(), ScratchScope::Shared, 36);
     plan.ordered_services[0].readiness = Some(ReadinessSpec::Log {
         pattern: "^READY$".into(),
-        timeout_seconds: Some(5),
+        timeout: Some(crate::spec::SpecDuration(5)),
     });
     let failed = run_job(dir.path(), &plan, "7104", 36);
     assert_eq!(failed.state.services[0].last_exit_code, Some(36));
@@ -570,7 +570,6 @@ printf '%s\n' "$HPC_COMPOSE_DIST_NODE_RANK" >> "$HPC_COMPOSE_PHASE_FILE"
                 mpi_type: MpiType::new("pmix").unwrap(),
                 profile: None,
                 implementation: None,
-                launcher: Default::default(),
                 expected_ranks: None,
                 host_mpi: None,
             });
@@ -601,7 +600,7 @@ fn log_readiness_requires_evidence_from_the_current_launch() {
         let service = &mut plan.ordered_services[0];
         service.readiness = Some(ReadinessSpec::Log {
             pattern: "^READY$".into(),
-            timeout_seconds: Some(5),
+            timeout: Some(crate::spec::SpecDuration(5)),
         });
         service.failure_policy = ServiceFailurePolicy {
             mode: ServiceFailureMode::RestartOnFailure,
@@ -708,7 +707,7 @@ fn forwarding_usr1_with_exited_sibling_preserves_wait_pid_and_delivers_signal() 
     let mut plan = scratch_plan(root, ScratchScope::Shared, 0);
     plan.slurm.signal = Some(SignalConfig {
         name: SignalName::Usr1,
-        at_seconds: 60,
+        at: crate::spec::SpecDuration(60),
         shell: SignalShellTarget::Batch,
     });
 

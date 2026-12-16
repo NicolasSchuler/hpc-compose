@@ -444,7 +444,7 @@ pub(crate) fn doctor_mpi_smoke(
         .slurm
         .mpi
         .as_ref()
-        .context("selected MPI service does not define x-slurm.mpi")?;
+        .context("selected MPI service does not define slurm.mpi")?;
     let requested_mpi_type = mpi.mpi_type.as_srun_value().to_string();
     let selected_mpi_profile = mpi.profile.map(|profile| profile.as_str().to_string());
     let selected_implementation = mpi
@@ -657,7 +657,7 @@ pub(crate) fn doctor_fabric_smoke(
         .slurm
         .mpi
         .as_ref()
-        .context("selected fabric smoke service does not define x-slurm.mpi")?;
+        .context("selected fabric smoke service does not define slurm.mpi")?;
     let requested_mpi_type = mpi.mpi_type.as_srun_value().to_string();
     let selected_mpi_profile = mpi.profile.map(|profile| profile.as_str().to_string());
     let selected_implementation = mpi
@@ -850,7 +850,7 @@ pub(crate) fn doctor_phases(
     let phases = &plan.slurm.phases;
     if phases.is_empty() {
         bail!(
-            "no x-slurm.phases are declared in {}; add x-slurm.phases entries before running `doctor phases`",
+            "no slurm.phases are declared in {}; add slurm.phases entries before running `doctor phases`",
             context.compose_file.value.display()
         );
     }
@@ -866,7 +866,7 @@ pub(crate) fn doctor_phases(
     }
     if log_services.is_empty() {
         bail!(
-            "x-slurm.phases in {} declares no type: log triggers; `doctor phases --log-file` dry-runs type: log triggers",
+            "slurm.phases in {} declares no type: log triggers; `doctor phases --log-file` dry-runs type: log triggers",
             context.compose_file.value.display()
         );
     }
@@ -1396,7 +1396,7 @@ fn mpi_profile_warnings(
     let mut warnings = Vec::new();
     if !mpi_type_compatible_with_profile(profile, requested_mpi_type) {
         warnings.push(format!(
-            "profile '{}' usually expects {}, but x-slurm.mpi.type='{requested_mpi_type}' was requested",
+            "profile '{}' usually expects {}, but slurm.mpi.type='{requested_mpi_type}' was requested",
             profile.as_str(),
             preferred_mpi_type_description(profile)
         ));
@@ -1650,7 +1650,7 @@ fn select_mpi_service<'a>(
             .find(|service| service.name == name)
             .with_context(|| service_not_found_message(plan, name, "the compose plan"))?;
         if service.slurm.mpi.is_none() {
-            bail!("service '{name}' does not define x-slurm.mpi");
+            bail!("service '{name}' does not define slurm.mpi");
         }
         return Ok(service);
     }
@@ -1662,7 +1662,7 @@ fn select_mpi_service<'a>(
         .collect::<Vec<_>>();
     match services.as_slice() {
         [service] => Ok(*service),
-        [] => bail!("doctor mpi-smoke requires at least one service with x-slurm.mpi"),
+        [] => bail!("doctor mpi-smoke requires at least one service with slurm.mpi"),
         _ => bail!(
             "doctor mpi-smoke found multiple MPI services; pass --service with one of: {}",
             services
@@ -2727,7 +2727,7 @@ fn resolve_doctor_cache_dir(active_cache_dir: Option<&Path>) -> PathBuf {
 /// directory, or one that cannot be inspected (for example permission
 /// denied), is a blocker because `prepare` could not create the cache there.
 fn check_cache_dir(items: &mut Vec<Item>, cache_dir: &Path) {
-    const FIX: &str = "Set x-slurm.cache_dir to a writable shared path (visible from login and compute nodes), or fix its permissions.";
+    const FIX: &str = "Set slurm.cache_dir to a writable shared path (visible from login and compute nodes), or fix its permissions.";
     let missing = match fs::metadata(cache_dir) {
         Ok(metadata) if metadata.is_dir() => {
             if dir_is_writable(cache_dir) {
@@ -2966,7 +2966,7 @@ mod tests {
     use hpc_compose::context::{ResolvedValue, ValueSource};
     use hpc_compose::diagnostics::Level;
     use hpc_compose::planner::{ImageSource, ServicePlacement};
-    use hpc_compose::spec::{MpiConfig, MpiLauncher, MpiType, RuntimeConfig, ServiceSlurmConfig};
+    use hpc_compose::spec::{MpiConfig, MpiType, RuntimeConfig, ServiceSlurmConfig};
 
     fn normalize_pretty_field(
         document: &str,
@@ -3092,6 +3092,8 @@ mod tests {
             scancel: resolved_string("/definitely/missing-scancel"),
             ssh: resolved_string("/definitely/missing-ssh"),
             rsync: resolved_string("/definitely/missing-rsync"),
+            ssh_keygen: resolved_string("/definitely/missing-ssh-keygen"),
+            cosign: resolved_string("/definitely/missing-cosign"),
         }
     }
 
@@ -3107,7 +3109,6 @@ mod tests {
             mpi_type: MpiType::new("pmix").expect("mpi type"),
             profile: None,
             implementation: None,
-            launcher: MpiLauncher::default(),
             expected_ranks,
             host_mpi: None,
         }
@@ -3116,6 +3117,7 @@ mod tests {
     fn runtime_service(name: &str, mpi: Option<MpiConfig>) -> RuntimeService {
         RuntimeService {
             name: name.into(),
+            wrap: None,
             runtime_image: PathBuf::from(format!("/cache/{name}.sqsh")),
             execution: ExecutionSpec::Shell("echo ready".into()),
             environment: Vec::new(),
@@ -3131,6 +3133,7 @@ mod tests {
                 ..ServiceSlurmConfig::default()
             },
             prepare: None,
+            read_only: false,
             source: ImageSource::Remote("docker://example.com/app:1".into()),
         }
     }
@@ -3164,7 +3167,7 @@ mod tests {
             select_mpi_service(&no_mpi, Some("plain"))
                 .expect_err("non mpi")
                 .to_string()
-                .contains("does not define x-slurm.mpi")
+                .contains("does not define slurm.mpi")
         );
 
         let multiple = runtime_plan(vec![
@@ -3694,7 +3697,7 @@ services:
   mpi-app:
     image: docker://example.com/mpi:1
     command: /bin/true
-    x-slurm:
+    slurm:
       ntasks: 2
       mpi:
         type: pmix
@@ -3706,7 +3709,7 @@ services:
             - /opt/mpi:/opt/mpi
           env:
             LD_LIBRARY_PATH: /opt/mpi/lib
-x-slurm:
+slurm:
   cache_dir: {}
 "#,
                 tmpdir.path().join("cache").display()
@@ -3747,6 +3750,7 @@ x-slurm:
             interpolation_vars: BTreeMap::new(),
             interpolation_var_sources: BTreeMap::new(),
             watch: Default::default(),
+            trust: Default::default(),
         };
 
         doctor_mpi_smoke(

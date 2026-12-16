@@ -316,8 +316,12 @@ pub enum AuthoringCommand {
         fix: bool,
         #[arg(
             long,
-            requires = "fix",
-            help = "With --fix, print a unified diff of the proposed changes without writing"
+            help = "Upgrade v1 (v0.4.x) compose specs to v2 (v0.5.0+) in place"
+        )]
+        migrate: bool,
+        #[arg(
+            long,
+            help = "With --fix or --migrate, print a unified diff of the proposed changes without writing"
         )]
         dry_run: bool,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
@@ -342,6 +346,12 @@ pub enum AuthoringCommand {
             help = "Interleave provenance comments mapping script lines back to spec fields (preview-only)"
         )]
         annotate: bool,
+        #[arg(
+            long,
+            value_name = "[SERVICE=]ARGV",
+            help = "Wrap all services or one SERVICE with a profiler/launcher argv (repeatable)"
+        )]
+        wrap: Vec<String>,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
@@ -521,6 +531,12 @@ pub enum AuthoringCommand {
             help = "Dependency graph output format"
         )]
         dependencies_format: DependencyOutputFormat,
+        #[arg(
+            long,
+            value_name = "[SERVICE=]ARGV",
+            help = "Wrap all services or one SERVICE with a profiler/launcher argv (repeatable)"
+        )]
+        wrap: Vec<String>,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
@@ -588,6 +604,12 @@ pub enum AuthoringCommand {
         annotate: bool,
         #[arg(long, help = "Show cache, runtime, and next-step planning hints")]
         explain: bool,
+        #[arg(
+            long,
+            value_name = "[SERVICE=]ARGV",
+            help = "Wrap all services or one SERVICE with a profiler/launcher argv (repeatable)"
+        )]
+        wrap: Vec<String>,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
@@ -713,6 +735,13 @@ pub enum SubmissionCommand {
             help = "Write the rendered launcher script to this path before submission or local launch"
         )]
         script_out: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "[SERVICE=]ARGV",
+            help_heading = LAUNCH_HEADING,
+            help = "Wrap all services or one SERVICE with a profiler/launcher argv (repeatable)"
+        )]
+        wrap: Vec<String>,
         #[arg(
             long,
             help_heading = LAUNCH_HEADING,
@@ -946,6 +975,13 @@ pub enum SubmissionCommand {
         time: String,
         #[arg(
             long,
+            value_name = "[SERVICE=]ARGV",
+            help_heading = LAUNCH_HEADING,
+            help = "Wrap all services or one SERVICE with a profiler/launcher argv (repeatable)"
+        )]
+        wrap: Vec<String>,
+        #[arg(
+            long,
             value_name = "DURATION",
             default_value = "180s",
             help_heading = LAUNCH_HEADING,
@@ -1115,6 +1151,12 @@ pub enum SubmissionCommand {
             help = "Service plus command in service mode, or command argv in --image mode"
         )]
         args: Vec<String>,
+        #[arg(
+            long,
+            value_name = "[SERVICE=]ARGV",
+            help = "Wrap the launched command with a profiler/launcher argv (repeatable)"
+        )]
+        wrap: Vec<String>,
         #[arg(
             long,
             value_name = "IMAGE",
@@ -2260,6 +2302,39 @@ pub enum LifecycleCommand {
         bundles: Vec<String>,
         #[arg(long, help = "Also create tar.gz archives for exported bundles")]
         tarball: bool,
+        #[arg(
+            long,
+            conflicts_with = "verify",
+            help = "Sign each exported bundle's .sha256 manifest with SSHSIG (smart SSH key auto-discovery)"
+        )]
+        sign: bool,
+        #[arg(
+            long,
+            value_name = "PATH",
+            conflicts_with = "verify",
+            help = "Explicit SSH signing key path for --sign"
+        )]
+        sign_key: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Verify an existing exported artifact directory offline (checksums and optional detached signatures)"
+        )]
+        verify: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "PUB_OR_STR",
+            conflicts_with = "allowed_signers",
+            help = "Verify detached SSHSIG signatures against this OpenSSH public key path or inline key (implies fail-closed)"
+        )]
+        verify_key: Option<String>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with = "verify_key",
+            help = "Verify detached SSHSIG signatures against this OpenSSH allowed_signers file (implies fail-closed)"
+        )]
+        allowed_signers: Option<PathBuf>,
     },
     #[command(
         display_order = 335,
@@ -2941,6 +3016,26 @@ pub enum CacheCommands {
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
     },
+    #[command(
+        about = "Sign a container image with a detached SSHSIG sidecar",
+        long_about = "Create a detached `<image>.sshsig` OpenSSH signature (namespace `hpc-compose:container:v1`) for a `.sqsh` or `.sif` container image so `runtime.verify` can verify it offline.",
+        after_help = CACHE_SIGN_HELP
+    )]
+    Sign {
+        #[arg(
+            value_name = "IMAGE_PATH",
+            help = "Path to the `.sqsh` or `.sif` container image to sign"
+        )]
+        image: PathBuf,
+        #[arg(
+            long,
+            value_name = "KEY",
+            help = "SSH private key (or `.pub` agent handle) to sign with; defaults to auto-discovery"
+        )]
+        sign_key: Option<PathBuf>,
+        #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
+        format: Option<OutputFormat>,
+    },
 }
 
 /// hpc-workspace tool-path overrides shared by every `workspace` subcommand.
@@ -3170,10 +3265,37 @@ pub enum JobsCommands {
         badge: bool,
         #[arg(
             long,
-            value_name = "DIR",
-            help = "Verify an existing exported bundle offline (checksums, receipt digests, and --archive-root replay)"
+            conflicts_with = "verify",
+            help = "Sign SHA256SUMS (and tarball .sha256 when --tarball is set) with SSHSIG (smart SSH key auto-discovery)"
+        )]
+        sign: bool,
+        #[arg(
+            long,
+            value_name = "PATH",
+            conflicts_with = "verify",
+            help = "Explicit SSH signing key path for --sign"
+        )]
+        sign_key: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "DIR_OR_TARBALL",
+            help = "Verify an existing exported bundle directory or .tar.gz tarball offline (checksums, receipt digests, --archive-root replay, and signatures)"
         )]
         verify: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "PUB_OR_STR",
+            conflicts_with = "allowed_signers",
+            help = "Verify detached SSHSIG signatures against this OpenSSH public key path or inline key (implies fail-closed)"
+        )]
+        verify_key: Option<String>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with = "verify_key",
+            help = "Verify detached SSHSIG signatures against this OpenSSH allowed_signers file (implies fail-closed)"
+        )]
+        allowed_signers: Option<PathBuf>,
         #[arg(
             long,
             value_name = "DIR",

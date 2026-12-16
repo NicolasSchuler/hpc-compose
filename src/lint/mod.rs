@@ -16,9 +16,8 @@ use crate::path_util::{cache_path_policy_issue, is_node_local_path};
 use crate::planner::{ExecutionSpec, ImageSource, Plan};
 use crate::runtime_plan::{RuntimePlan, service_allows_configured_scratch};
 use crate::spec::{
-    CommandSpec, ComposeSpec, DependencyCondition, EnvironmentSpec, HealthcheckTest,
-    MetricsCollector, PhaseTriggerSpec, ReadinessSpec, ScratchScope, ServiceFailureMode,
-    parse_slurm_time_limit,
+    CommandSpec, ComposeSpec, DependencyCondition, EnvironmentSpec, MetricsCollector,
+    PhaseTriggerSpec, ReadinessSpec, ScratchScope, ServiceFailureMode, parse_slurm_time_limit,
 };
 
 const LOW_MEMORY_PER_CPU_BYTES: u64 = 512 * 1_024 * 1_024;
@@ -46,8 +45,10 @@ pub(crate) fn analyze_plan_with_raw_spec(
     lint_image_reproducibility(runtime_plan, findings);
     lint_metrics_step_budget(runtime_plan, findings);
     lint_phase_log_buffering(runtime_plan, findings);
+    lint_read_only_writable_scratch(runtime_plan, findings);
     if let Some(raw) = raw_spec {
         lint_plaintext_secrets(raw, findings);
+        lint_script_double_dollar_vars(raw, findings);
     }
     if let Some(profile) = cluster_profile {
         for warning in profile.validate_runtime_plan(runtime_plan) {
@@ -164,7 +165,39 @@ fn lint_implicit_dependency_condition(plan: &Plan, findings: &mut Vec<LintFindin
     }
 }
 
-/// HPC004: `x-slurm.cache_dir` resolves under a node-local root. Advisory:
+/// HPC019: warns when `services.<svc>.read_only: true` is configured without
+/// `slurm.scratch` or a writable `/tmp` bind mount, which commonly causes
+/// `EROFS` failures in Python `tempfile`, PyTorch, or Triton caches.
+fn lint_read_only_writable_scratch(runtime_plan: &RuntimePlan, findings: &mut Vec<LintFinding>) {
+    for service in &runtime_plan.ordered_services {
+        if !service.read_only {
+            continue;
+        }
+        let has_scratch = runtime_plan.slurm.scratch.is_some()
+            && crate::runtime_plan::service_allows_configured_scratch(service);
+        let has_writable_tmp = service.volumes.iter().any(|mount| {
+            let Some((_, container, mode)) = split_mount(mount) else {
+                return false;
+            };
+            let is_ro = mode.is_some_and(|m| m.split(',').any(|tok| tok == "ro"));
+            !is_ro && (container == "/tmp" || container.starts_with("/tmp/"))
+        });
+        if !has_scratch && !has_writable_tmp {
+            findings.push(LintFinding::warning(
+                "HPC019",
+                format!(
+                    "service '{}' sets read_only: true without slurm.scratch or a writable /tmp mount; temporary writes (Python tempfile, Triton, PyTorch caches) may fail with EROFS",
+                    service.name
+                ),
+                Some(service.name.clone()),
+                Some(format!("services.{}.read_only", service.name)),
+                "Configure top-level `slurm.scratch` or mount a writable `/tmp` volume (e.g. `./tmp:/tmp:rw`) when running with `read_only: true`.",
+            ));
+        }
+    }
+}
+
+/// HPC004: `slurm.cache_dir` resolves under a node-local root. Advisory:
 /// the right replacement is cluster-specific, so this is not auto-fixable.
 fn lint_cache_path_policy(runtime_plan: &RuntimePlan, findings: &mut Vec<LintFinding>) {
     if let Some(issue) = cache_path_policy_issue(&runtime_plan.cache_dir) {
@@ -172,8 +205,8 @@ fn lint_cache_path_policy(runtime_plan: &RuntimePlan, findings: &mut Vec<LintFin
             "HPC004",
             issue,
             None,
-            Some("x-slurm.cache_dir".to_string()),
-            "Set x-slurm.cache_dir to a shared workspace or another filesystem visible from both login and compute nodes. This finding is advisory; `lint --fix` will not rewrite paths.",
+            Some("slurm.cache_dir".to_string()),
+            "Set slurm.cache_dir to a shared workspace or another filesystem visible from both login and compute nodes. This finding is advisory; `lint --fix` will not rewrite paths.",
         ));
     }
 }
@@ -272,18 +305,18 @@ fn lint_memory_cpu_ratio(plan: &Plan, findings: &mut Vec<LintFinding>) {
     let (message, recommendation) = if bytes_per_cpu < LOW_MEMORY_PER_CPU_BYTES {
         (
             format!(
-                "x-slurm.mem='{mem}' gives less than 512 MiB per requested CPU ({})",
+                "slurm.mem='{mem}' gives less than 512 MiB per requested CPU ({})",
                 format_binary_bytes(bytes_per_cpu)
             ),
-            "Increase x-slurm.mem or reduce CPU/task counts if the job is not intentionally memory-light.",
+            "Increase slurm.mem or reduce CPU/task counts if the job is not intentionally memory-light.",
         )
     } else if bytes_per_cpu > HIGH_MEMORY_PER_CPU_BYTES {
         (
             format!(
-                "x-slurm.mem='{mem}' gives more than 512 GiB per requested CPU ({})",
+                "slurm.mem='{mem}' gives more than 512 GiB per requested CPU ({})",
                 format_binary_bytes(bytes_per_cpu)
             ),
-            "Check x-slurm.mem and CPU counts; very high memory-per-CPU requests can queue poorly or violate site policy.",
+            "Check slurm.mem and CPU counts; very high memory-per-CPU requests can queue poorly or violate site policy.",
         )
     } else {
         return;
@@ -292,7 +325,7 @@ fn lint_memory_cpu_ratio(plan: &Plan, findings: &mut Vec<LintFinding>) {
         "HPC002",
         message,
         None,
-        Some("x-slurm.mem".to_string()),
+        Some("slurm.mem".to_string()),
         recommendation,
     ));
 }
@@ -305,18 +338,18 @@ fn lint_bare_memory_units(
     runtime_plan: &RuntimePlan,
     findings: &mut Vec<LintFinding>,
 ) {
-    check_bare_memory_unit(plan.slurm.mem.as_deref(), None, "x-slurm.mem", findings);
+    check_bare_memory_unit(plan.slurm.mem.as_deref(), None, "slurm.mem", findings);
     check_bare_memory_unit(
         plan.slurm.mem_per_gpu.as_deref(),
         None,
-        "x-slurm.mem_per_gpu",
+        "slurm.mem_per_gpu",
         findings,
     );
     for service in &runtime_plan.ordered_services {
         check_bare_memory_unit(
             service.slurm.mem_per_gpu.as_deref(),
             Some(&service.name),
-            &format!("services.{}.x-slurm.mem_per_gpu", service.name),
+            &format!("services.{}.slurm.mem_per_gpu", service.name),
             findings,
         );
     }
@@ -420,7 +453,7 @@ fn lint_ignore_shared_writes(
                     service.name
                 ),
                 Some(service.name.clone()),
-                Some("x-slurm.scratch".to_string()),
+                Some("slurm.scratch".to_string()),
                 "Disable service scratch for this sidecar or avoid mode=ignore when it writes to shared scratch.",
             ));
         }
@@ -485,8 +518,8 @@ fn lint_metrics_step_budget(runtime_plan: &RuntimePlan, findings: &mut Vec<LintF
             "multi-node metrics sampling ({nodes} nodes, interval {interval}s, {fanout_collectors} fan-out collector(s)) across walltime '{time_raw}' can emit ~{estimated_steps} cumulative srun steps, approaching or exceeding Slurm's default MaxStepCount ({SLURM_DEFAULT_MAX_STEP_COUNT})"
         ),
         None,
-        Some("x-slurm.metrics.interval_seconds".to_string()),
-        "Increase x-slurm.metrics.interval_seconds (for example 15-30s on multi-hour multi-node runs) or narrow x-slurm.metrics.collectors so cumulative sampler steps stay safely below MaxStepCount.",
+        Some("slurm.metrics.interval".to_string()),
+        "Increase slurm.metrics.interval (for example 15-30s on multi-hour multi-node runs) or narrow slurm.metrics.collectors so cumulative sampler steps stay safely below MaxStepCount.",
     ));
 }
 
@@ -534,7 +567,7 @@ fn lint_phase_log_buffering(runtime_plan: &RuntimePlan, findings: &mut Vec<LintF
                 "HPC016",
                 message,
                 Some(service.clone()),
-                Some(format!("x-slurm.phases[{index}].{slot}")),
+                Some(format!("slurm.phases[{index}].{slot}")),
                 "Flush stdout per line (e.g. `stdbuf -oL` or explicit `fflush(stdout)`), or switch to a `type: marker` trigger writing JSON lines to `$HPC_COMPOSE_PHASE_FILE`.",
             ));
         }
@@ -609,8 +642,11 @@ const HPC017_RECOMMENDATION: &str = "Move credentials out of the compose file in
 /// HPC017: detects hardcoded plaintext credentials written literally into the
 /// pre-interpolation compose spec. Never echoes the matched secret value.
 fn lint_plaintext_secrets(raw_spec: &ComposeSpec, findings: &mut Vec<LintFinding>) {
-    for (key, value) in &raw_spec.software_env.env {
-        check_raw_env_entry(None, &format!("x-env.env.{key}"), key, value, findings);
+    for (key, value) in iter_raw_environment(&raw_spec.environment) {
+        check_raw_env_entry(None, &format!("environment.{key}"), key, value, findings);
+    }
+    for (key, value) in &raw_spec.slurm.env {
+        check_raw_env_entry(None, &format!("slurm.env.{key}"), key, value, findings);
     }
     for (service_name, service) in &raw_spec.services {
         for (key, value) in iter_raw_environment(&service.environment) {
@@ -622,30 +658,20 @@ fn lint_plaintext_secrets(raw_spec: &ComposeSpec, findings: &mut Vec<LintFinding
                 findings,
             );
         }
-        for (key, value) in &service.software_env.env {
+        for (key, value) in &service.slurm.env {
             check_raw_env_entry(
                 Some(service_name),
-                &format!("services.{service_name}.x-env.env.{key}"),
+                &format!("services.{service_name}.slurm.env.{key}"),
                 key,
                 value,
                 findings,
             );
         }
-        if let Some(prepare) = service
-            .runtime
-            .prepare
-            .as_ref()
-            .or(service.enroot.prepare.as_ref())
-        {
-            let prefix = if service.runtime.prepare.is_some() {
-                "x-runtime"
-            } else {
-                "x-enroot"
-            };
+        if let Some(prepare) = service.prepare.as_ref() {
             for (key, value) in iter_raw_environment(&prepare.env) {
                 check_raw_env_entry(
                     Some(service_name),
-                    &format!("services.{service_name}.{prefix}.prepare.env.{key}"),
+                    &format!("services.{service_name}.prepare.env.{key}"),
                     key,
                     value,
                     findings,
@@ -654,7 +680,7 @@ fn lint_plaintext_secrets(raw_spec: &ComposeSpec, findings: &mut Vec<LintFinding
             for (index, cmd) in prepare.commands.iter().enumerate() {
                 check_raw_text_secret(
                     Some(service_name),
-                    &format!("services.{service_name}.{prefix}.prepare.commands[{index}]"),
+                    &format!("services.{service_name}.prepare.commands[{index}]"),
                     cmd,
                     findings,
                 );
@@ -692,25 +718,10 @@ fn lint_plaintext_secrets(raw_spec: &ComposeSpec, findings: &mut Vec<LintFinding
                 findings,
             );
         }
-        if let Some(test) = service.healthcheck.as_ref().and_then(|hc| hc.test.as_ref()) {
-            let field = format!("services.{service_name}.healthcheck.test");
-            match test {
-                HealthcheckTest::String(text) => {
-                    check_raw_text_secret(Some(service_name), &field, text, findings);
-                }
-                HealthcheckTest::Vec(argv) => {
-                    for arg in argv {
-                        if check_raw_text_secret(Some(service_name), &field, arg, findings) {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
         if let Some(prologue) = service.slurm.prologue.as_ref() {
             check_raw_text_secret(
                 Some(service_name),
-                &format!("services.{service_name}.x-slurm.prologue"),
+                &format!("services.{service_name}.slurm.prologue"),
                 &prologue.script,
                 findings,
             );
@@ -718,7 +729,7 @@ fn lint_plaintext_secrets(raw_spec: &ComposeSpec, findings: &mut Vec<LintFinding
         if let Some(epilogue) = service.slurm.epilogue.as_ref() {
             check_raw_text_secret(
                 Some(service_name),
-                &format!("services.{service_name}.x-slurm.epilogue"),
+                &format!("services.{service_name}.slurm.epilogue"),
                 &epilogue.script,
                 findings,
             );
@@ -726,10 +737,39 @@ fn lint_plaintext_secrets(raw_spec: &ComposeSpec, findings: &mut Vec<LintFinding
         for (index, hook) in service.slurm.hooks.iter().enumerate() {
             check_raw_text_secret(
                 Some(service_name),
-                &format!("services.{service_name}.x-slurm.hooks[{index}].script"),
+                &format!("services.{service_name}.slurm.hooks[{index}].script"),
                 &hook.script,
                 findings,
             );
+        }
+    }
+}
+
+/// HPC018: warns when a `script:` body contains `$$VAR` or `$${VAR}`. Because
+/// `script:` is never submit-host interpolated, `$$` is passed verbatim to
+/// `/bin/sh -lc` where POSIX shell expands `$$` to the subshell PID instead of
+/// a literal `$`.
+fn lint_script_double_dollar_vars(raw_spec: &ComposeSpec, findings: &mut Vec<LintFinding>) {
+    static DOUBLE_DOLLAR_VAR: OnceLock<Regex> = OnceLock::new();
+    let re = DOUBLE_DOLLAR_VAR.get_or_init(|| {
+        Regex::new(r"\$\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)")
+            .expect("valid regex")
+    });
+    for (service_name, service) in &raw_spec.services {
+        let Some(script) = service.script.as_deref() else {
+            continue;
+        };
+        if let Some(matched) = re.find(script) {
+            findings.push(LintFinding::warning(
+                "HPC018",
+                format!(
+                    "service '{service_name}' script contains '{}', which POSIX sh expands as the shell PID (`$$`) followed by literal text because `script:` does not run submit-host interpolation",
+                    matched.as_str()
+                ),
+                Some(service_name.clone()),
+                Some(format!("services.{service_name}.script")),
+                "Write single `$VAR` / `${VAR}` inside `script:` blocks; `$$` escaping is only needed in submit-host interpolated fields.",
+            ));
         }
     }
 }
@@ -1005,12 +1045,14 @@ mod tests {
             ..ServiceFailurePolicy::default()
         };
         let service = PlannedService {
+            read_only: false,
             name: "sidecar".into(),
             image: ImageSource::Host,
             execution: ExecutionSpec::ImageDefault,
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -1077,12 +1119,14 @@ mod tests {
 
         fn service(name: &str, source: ImageSource) -> RuntimeService {
             RuntimeService {
+                read_only: false,
                 name: name.into(),
                 runtime_image: PathBuf::from("/cache/x.sqsh"),
                 execution: crate::planner::ExecutionSpec::ImageDefault,
                 environment: Vec::new(),
                 volumes: Vec::new(),
                 working_dir: None,
+                wrap: None,
                 depends_on: Vec::new(),
                 readiness: None,
                 assertions: None,
@@ -1185,7 +1229,7 @@ mod tests {
         let yaml = r#"
 runtime:
   backend: host
-x-slurm:
+slurm:
   nodes: 4
   ntasks: 8
   ntasks_per_node: 2
@@ -1193,7 +1237,7 @@ x-slurm:
 services:
   worker:
     command: ["true"]
-    x-slurm:
+    slurm:
       ntasks: 5
       ntasks_per_node: 2
       cpus_per_task: 2
@@ -1233,8 +1277,8 @@ services:
         assert!(!value_is_bare_number("."));
 
         let mut findings = Vec::new();
-        check_bare_memory_unit(Some("2000"), None, "x-slurm.mem", &mut findings);
-        check_bare_memory_unit(Some("4G"), None, "x-slurm.mem", &mut findings);
+        check_bare_memory_unit(Some("2000"), None, "slurm.mem", &mut findings);
+        check_bare_memory_unit(Some("4G"), None, "slurm.mem", &mut findings);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].code, "HPC009");
         assert_eq!(findings[0].level, LintLevel::Warning);
@@ -1253,12 +1297,14 @@ services:
         let make_plan =
             |source: ImageSource, execution: ExecutionSpec, environment: Vec<(String, String)>| {
                 let service = RuntimeService {
+                    read_only: false,
                     name: "trainer".into(),
                     runtime_image: PathBuf::from("/cache/trainer.sqsh"),
                     execution,
                     environment,
                     volumes: Vec::new(),
                     working_dir: None,
+                    wrap: None,
                     depends_on: Vec::new(),
                     readiness: None,
                     assertions: None,
@@ -1277,9 +1323,9 @@ services:
                     },
                     exit: None,
                     expect_idle: Vec::new(),
-                    min_seconds: None,
-                    expect_seconds: None,
-                    warn_after_seconds: None,
+                    min: None,
+                    expect: None,
+                    warn_after: None,
                     repeat: false,
                     expect_count: None,
                     watchdog: None,
@@ -1430,7 +1476,7 @@ services:
       url: "https://svc:topsecret123@127.0.0.1:8080/health"
     healthcheck:
       test: ["CMD", "curl", "-f", "https://hc:otherpass456@127.0.0.1:8080/health"]
-    x-slurm:
+    slurm:
       prologue: "curl -H 'Authorization: Bearer sk-proj1234567890abcdefghijkl' https://example.com"
       epilogue: "echo AKIAIOSFODNN7EXAMPLE"
       hooks:
@@ -1450,10 +1496,9 @@ services:
             vec![
                 "services.app.entrypoint",
                 "services.app.readiness.url",
-                "services.app.healthcheck.test",
-                "services.app.x-slurm.prologue",
-                "services.app.x-slurm.epilogue",
-                "services.app.x-slurm.hooks[0].script",
+                "services.app.slurm.prologue",
+                "services.app.slurm.epilogue",
+                "services.app.slurm.hooks[0].script",
             ]
         );
         for finding in &extra_findings {
@@ -1462,5 +1507,67 @@ services:
             assert!(!finding.message.contains("AKIAIOSFODNN7EXAMPLE"));
             assert!(!finding.message.contains("ghp_1234567890"));
         }
+    }
+
+    #[test]
+    fn hpc019_warns_when_read_only_lacks_scratch_or_writable_tmp() {
+        use crate::runtime_plan::RuntimeService;
+        use crate::spec::{RuntimeConfig, ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig};
+        use std::path::PathBuf;
+
+        let mut plan = RuntimePlan {
+            name: "ro-test".into(),
+            cache_dir: PathBuf::from("/shared/cache"),
+            runtime: RuntimeConfig::default(),
+            slurm: SlurmConfig::default(),
+            ordered_services: vec![RuntimeService {
+                read_only: true,
+                name: "worker".into(),
+                runtime_image: PathBuf::from("/shared/cache/worker.sqsh"),
+                execution: ExecutionSpec::Shell("python train.py".into()),
+                environment: Vec::new(),
+                volumes: Vec::new(),
+                working_dir: None,
+                wrap: None,
+                depends_on: Vec::new(),
+                readiness: None,
+                assertions: None,
+                failure_policy: ServiceFailurePolicy::default(),
+                placement: crate::planner::ServicePlacement::default(),
+                slurm: ServiceSlurmConfig::default(),
+                prepare: None,
+                source: ImageSource::Remote("docker://python:3.12".into()),
+            }],
+        };
+        let mut findings = Vec::new();
+        lint_read_only_writable_scratch(&plan, &mut findings);
+        assert!(
+            findings.iter().any(|f| f.code == "HPC019"),
+            "expected HPC019 warning: {findings:?}"
+        );
+
+        // Adding a writable /tmp mount clears HPC019.
+        plan.ordered_services[0].volumes = vec!["/shared/tmp:/tmp:rw".into()];
+        let mut with_tmp = Vec::new();
+        lint_read_only_writable_scratch(&plan, &mut with_tmp);
+        assert!(
+            !with_tmp.iter().any(|f| f.code == "HPC019"),
+            "writable /tmp should clear HPC019: {with_tmp:?}"
+        );
+
+        // Using slurm.scratch also clears HPC019.
+        plan.ordered_services[0].volumes.clear();
+        plan.slurm.scratch = Some(crate::spec::ScratchConfig {
+            scope: crate::spec::ScratchScope::NodeLocal,
+            base: "/local/scratch".into(),
+            mount: "/scratch".into(),
+            cleanup: crate::spec::ScratchCleanupPolicy::Always,
+        });
+        let mut with_scratch = Vec::new();
+        lint_read_only_writable_scratch(&plan, &mut with_scratch);
+        assert!(
+            !with_scratch.iter().any(|f| f.code == "HPC019"),
+            "slurm.scratch should clear HPC019: {with_scratch:?}"
+        );
     }
 }

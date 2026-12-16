@@ -14,7 +14,7 @@ use crate::support::*;
 fn validate_on_invalid_spec_exits_2() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     // No `services:` / `steps:` mapping -> SpecError::MissingServices.
-    let compose = write_compose(tmpdir.path(), "compose.yaml", "x-slurm:\n  mem: 256M\n");
+    let compose = write_compose(tmpdir.path(), "compose.yaml", "slurm:\n  mem: 256M\n");
 
     let output = run_cli(
         tmpdir.path(),
@@ -61,7 +61,7 @@ fn validate_on_generic_semantic_spec_error_exits_2() {
     let compose = write_compose(
         tmpdir.path(),
         "compose.yaml",
-        "services:\n  app:\n    image: alpine:latest\nx-slurm:\n  watchdog:\n    grace_period_seconds: 0\n",
+        "services:\n  app:\n    image: alpine:latest\nslurm:\n  watchdog:\n    grace_period: 0\n",
     );
 
     let output = run_cli(
@@ -70,7 +70,7 @@ fn validate_on_generic_semantic_spec_error_exits_2() {
     );
 
     assert_failure(&output);
-    assert!(stderr_text(&output).contains("grace_period_seconds must be at least 1"));
+    assert!(stderr_text(&output).contains("grace_period must be at least 1"));
     assert_eq!(
         output.status.code(),
         Some(2),

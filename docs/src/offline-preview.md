@@ -19,14 +19,6 @@ You can also copy the complete file below.
 
 ```yaml
 name: redis-demo
-
-x-slurm:
-  job_name: redis-demo
-  time: "00:15:00"
-  mem: 8G
-  cpus_per_task: 2
-  cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
-
 services:
   redis:
     image: redis:7
@@ -35,26 +27,28 @@ services:
       type: tcp
       host: 127.0.0.1
       port: 6379
-      timeout_seconds: 30
-    x-slurm:
+      timeout: 30s
+    slurm:
       cpus_per_task: 1
-
   worker:
     image: redis:7
     depends_on:
       redis:
         condition: service_healthy
-    command:
-      - /bin/sh
-      - -lc
-      - |
-        redis-cli -h 127.0.0.1 ping
-        while true; do
-          redis-cli -h 127.0.0.1 incr jobs
-          sleep 2
-        done
-    x-slurm:
+    slurm:
       cpus_per_task: 1
+    script: |
+      redis-cli -h 127.0.0.1 ping
+      while true; do
+        redis-cli -h 127.0.0.1 incr jobs
+        sleep 2
+      done
+slurm:
+  job_name: redis-demo
+  time: 00:15:00
+  mem: 8G
+  cpus_per_task: 2
+  cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
 ```
 
 </details>
@@ -103,12 +97,12 @@ before continuing.
 
 ## Find the time limit in the batch script
 
-The YAML requests 15 minutes under `x-slurm.time`. Ask the CLI which part of
+The YAML requests 15 minutes under `slurm.time`. Ask the CLI which part of
 the script that field controls.
 
 ```bash
 hpc-compose --offline explain \
-  -f compose.yaml --field x-slurm.time
+  -f compose.yaml --field slurm.time
 ```
 
 Look for `#SBATCH --time=00:15:00`. Slurm applies this limit to the whole

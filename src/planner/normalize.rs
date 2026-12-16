@@ -66,33 +66,20 @@ fn apply_copy_default<T: Copy>(target: &mut Option<T>, default: Option<T>) {
 }
 
 pub(super) fn normalize_prepare_with_home(
-    runtime_prepare: Option<PrepareSpec>,
-    enroot_prepare: Option<PrepareSpec>,
+    prepare: Option<PrepareSpec>,
     backend: RuntimeBackend,
     project_dir: &Path,
     service_name: &str,
     home_dir: Option<&str>,
 ) -> Result<Option<PreparedImageSpec>> {
-    if !backend.supports_image_prepare() && (runtime_prepare.is_some() || enroot_prepare.is_some())
-    {
+    let Some(prepare) = prepare else {
+        return Ok(None);
+    };
+    if !backend.supports_image_prepare() {
         bail!("service '{service_name}' uses image prepare with runtime.backend=host");
     }
-    let (prepare, label) = match (runtime_prepare, enroot_prepare) {
-        (Some(prepare), None) => (prepare, "x-runtime.prepare"),
-        (None, Some(prepare)) => (prepare, "x-enroot.prepare"),
-        (None, None) => {
-            return Ok(None);
-        }
-        (Some(_), Some(_)) => unreachable!("validated earlier"),
-    };
-    if !backend.supports_enroot_prepare_alias() && label == "x-enroot.prepare" {
-        bail!(
-            "service '{service_name}' uses x-enroot.prepare with runtime.backend={}; use x-runtime.prepare",
-            backend.as_str()
-        );
-    }
     let prepare =
-        build_prepare_plan_with_home(prepare, project_dir, service_name, label, home_dir)?;
+        build_prepare_plan_with_home(prepare, project_dir, service_name, "prepare", home_dir)?;
     Ok(Some(prepare))
 }
 
@@ -407,10 +394,11 @@ pub(super) fn normalize_existing_path(path: &Path) -> Result<PathBuf> {
 pub(super) fn build_execution(
     entrypoint: Option<&CommandSpec>,
     command: Option<&CommandSpec>,
+    wrap: Option<&[String]>,
     working_dir: Option<&str>,
     service_name: &str,
 ) -> Result<ExecutionSpec> {
-    let execution = match (entrypoint, command) {
+    let base_execution = match (entrypoint, command) {
         (None, None) => ExecutionSpec::ImageDefault,
         (None, Some(CommandSpec::String(cmd))) => ExecutionSpec::Shell(cmd.clone()),
         (None, Some(CommandSpec::Vec(cmd))) => ExecutionSpec::Exec(cmd.clone()),
@@ -431,6 +419,28 @@ pub(super) fn build_execution(
         }
     };
 
+    let execution = if let Some(wrap_argv) = wrap {
+        match base_execution {
+            ExecutionSpec::ImageDefault => {
+                bail!(
+                    "service '{service_name}' sets wrap without an explicit command, entrypoint, or script; define the command to wrap"
+                );
+            }
+            ExecutionSpec::Exec(argv) => {
+                let mut wrapped = wrap_argv.to_vec();
+                wrapped.extend(argv);
+                ExecutionSpec::Exec(wrapped)
+            }
+            ExecutionSpec::Shell(cmd) => {
+                let mut wrapped = wrap_argv.to_vec();
+                wrapped.extend(["/bin/sh".to_string(), "-lc".to_string(), cmd]);
+                ExecutionSpec::Exec(wrapped)
+            }
+        }
+    } else {
+        base_execution
+    };
+
     if matches!(execution, ExecutionSpec::ImageDefault) && working_dir.is_some() {
         bail!(
             "service '{service_name}' sets working_dir without an explicit command or entrypoint; define one in v1"
@@ -443,7 +453,7 @@ pub(super) fn build_execution(
         && program.starts_with('-')
     {
         bail!(
-            "service '{service_name}' command starts with '{program}', which srun would parse as its own option; start the command with the program to run, and put srun options in x-slurm fields or extra_srun_args"
+            "service '{service_name}' command starts with '{program}', which srun would parse as its own option; start the command with the program to run, and put srun options in slurm fields or extra_srun_args"
         );
     }
 

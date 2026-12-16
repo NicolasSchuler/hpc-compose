@@ -34,7 +34,7 @@ if you consume that nested object directly.
 Because additions are always allowed, pin your parsing to the fields you read and
 tolerate extras.
 
-> **Pre-1.0 schema notes (`v0.3.0` and `v0.4.0`):** While
+> **Pre-1.0 schema notes (`v0.3.0`, `v0.4.0`, and `v0.5.0`):** While
 > `OUTPUT_SCHEMA_VERSION` remained `1`:
 >
 > * `v0.3.0` removed deprecated fields tied to removed commands
@@ -49,8 +49,15 @@ tolerate extras.
 >   `artifact_export_dir`, `resume_dir`, `provenance.image_refs`,
 >   `provenance.staged_inputs`, and `provenance.git.branch` from public JSON
 >   outputs without rewriting on-disk records.
+> * `v0.5.0` simplified the compose YAML surface to spec v2 (`slurm`, flat
+>   `prepare`, `modules`, `spack`, unified `dependency`, flattened `notify`, and
+>   human-readable `SpecDuration` fields). Because `config` (`spec-config`),
+>   `inspect` (`spec-inspect`), and `plan` (`plan`) directly mirror the compose
+>   spec structs, those three spec-mirroring schemas were updated to v2 field
+>   names while all other command output schemas remained strictly additive
+>   under `schema_version = 1`.
 >
-> After `v0.4.0`, any further field removal or rename bumps `schema_version`.
+> After `v0.5.0`, any further field removal or rename bumps `schema_version`.
 
 ## Published schemas
 
@@ -117,7 +124,7 @@ exact current output and are versioned only through their published schema
 ## Configuration and runtime-plan outputs
 
 `config --format json` prints the effective compose configuration, including a
-`services` mapping and `x-slurm` settings. Its schema is `spec-config`:
+`services` mapping and `slurm` settings. Its schema is `spec-config`:
 `hpc-compose schema --output spec-config`. The fields follow the
 [Spec Reference](spec-reference.md), with defaults and overrides resolved.
 

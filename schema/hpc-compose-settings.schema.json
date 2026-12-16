@@ -138,6 +138,9 @@
         "cluster_profile": {
           "type": "string",
           "description": "Path to the cluster capability profile TOML for this profile, resolved relative to the settings base directory."
+        },
+        "trust": {
+          "$ref": "#/definitions/trustSettings"
         }
       }
     },
@@ -191,6 +194,50 @@
         "rsync": {
           "type": "string",
           "description": "Path to rsync used by `up --remote` to mirror the project to the login node."
+        },
+        "ssh_keygen": {
+          "type": "string",
+          "description": "Path to ssh-keygen used as fallback for encrypted, agent, or FIDO2 SSHSIG signing."
+        },
+        "cosign": {
+          "type": "string",
+          "description": "Path to cosign used for opt-in OCI container image verification."
+        }
+      }
+    },
+    "trustSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Opt-in cryptographic signing and container verification settings.",
+      "properties": {
+        "sign": {
+          "type": "boolean",
+          "description": "Automatically sign exported run bundles and standalone artifacts."
+        },
+        "signing_key": {
+          "type": "string",
+          "description": "SSH signing key path or 'auto' for smart key auto-discovery."
+        },
+        "verify_key": {
+          "type": "string",
+          "description": "Plain OpenSSH .pub key path or inline public key used by --verify."
+        },
+        "allowed_signers": {
+          "type": "string",
+          "description": "OpenSSH allowed_signers file path used by --verify."
+        },
+        "container_verify_key": {
+          "type": "string",
+          "description": "Verification key or allowed_signers path used for container verification."
+        },
+        "containers": {
+          "type": "string",
+          "enum": ["off", "warn", "blessed_base", "blessed_only"],
+          "description": "Default container verification policy."
+        },
+        "verify_containers_at_launch": {
+          "type": "boolean",
+          "description": "Emit compute-node sha256sum checks of .sqsh/.sif images before srun."
         }
       }
     },

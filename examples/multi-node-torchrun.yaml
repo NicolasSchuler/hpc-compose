@@ -1,33 +1,28 @@
 name: multi-node-torchrun
-
-x-slurm:
-  job_name: multi-node-torchrun
-  time: "04:00:00"
-  nodes: 2
-  gpus_per_node: 4
-  cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
-
 services:
   trainer:
     image: pytorch/pytorch:2.12.1-cuda13.2-cudnn9-runtime
-    command:
-      - /bin/sh
-      - -lc
-      - |
-        echo "master=$$HPC_COMPOSE_DIST_MASTER_ADDR"
-        echo "nodes=$$HPC_COMPOSE_SERVICE_NODELIST"
-        echo "node_rank=$$HPC_COMPOSE_DIST_NODE_RANK"
-        torchrun \
-          --nnodes="$$HPC_COMPOSE_DIST_NNODES" \
-          --nproc-per-node="$$HPC_COMPOSE_DIST_NPROC_PER_NODE" \
-          --node-rank="$$HPC_COMPOSE_DIST_NODE_RANK" \
-          --rdzv-backend=c10d \
-          --rdzv-endpoint="$$HPC_COMPOSE_DIST_RDZV_ENDPOINT" \
-          train.py
-    readiness:
-      type: sleep
-      seconds: 5
-    x-slurm:
+    slurm:
       nodes: 2
       ntasks_per_node: 1
       gpus_per_node: 4
+    readiness:
+      type: sleep
+      duration: 5s
+    script: |
+      echo "master=$HPC_COMPOSE_DIST_MASTER_ADDR"
+      echo "nodes=$HPC_COMPOSE_SERVICE_NODELIST"
+      echo "node_rank=$HPC_COMPOSE_DIST_NODE_RANK"
+      torchrun \
+        --nnodes="$HPC_COMPOSE_DIST_NNODES" \
+        --nproc-per-node="$HPC_COMPOSE_DIST_NPROC_PER_NODE" \
+        --node-rank="$HPC_COMPOSE_DIST_NODE_RANK" \
+        --rdzv-backend=c10d \
+        --rdzv-endpoint="$HPC_COMPOSE_DIST_RDZV_ENDPOINT" \
+        train.py
+slurm:
+  job_name: multi-node-torchrun
+  time: 04:00:00
+  nodes: 2
+  gpus_per_node: 4
+  cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}

@@ -185,7 +185,7 @@ cat >"$spec" <<'YAML'
 name: otp-e2e-artifacts
 runtime:
   backend: host
-x-slurm:
+slurm:
   job_name: otp-e2e-artifacts
   time: "00:05:00"
   nodes: 1

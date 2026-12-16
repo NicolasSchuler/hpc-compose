@@ -249,7 +249,7 @@ pub(crate) fn remote_up(
     } else {
         if let Some(err) = protect_error {
             return Err(err.context(format!(
-                "refusing a deleting sync to {host}:{stage}: the remote x-slurm.artifacts.export_dir \
+                "refusing a deleting sync to {host}:{stage}: the remote slurm.artifacts.export_dir \
                  could not be resolved, so exported results there cannot be protected from rsync \
                  --delete; fix the spec locally or list remote-only paths in .hpcignore"
             )));

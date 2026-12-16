@@ -132,7 +132,7 @@ fn submit_uses_profile_compose_env_and_binary_overrides() {
         &format!(
             r#"
 name: profiled
-x-slurm:
+slurm:
   job_name: profiled
   cache_dir: ${{CACHE_DIR}}
 services:
@@ -192,7 +192,7 @@ fn submit_uses_profile_env_files_for_runtime_interpolation() {
         &format!(
             r#"
 name: env-file-profile
-x-slurm:
+slurm:
   job_name: env-file-profile
   cache_dir: ${{CACHE_DIR}}
 services:
@@ -269,7 +269,7 @@ fn context_json_reports_sources_and_runtime_paths() {
         &format!(
             r#"
 name: profiled
-x-slurm:
+slurm:
   cache_dir: ${{CACHE_DIR}}
 services:
   app:
@@ -352,7 +352,7 @@ fn parallelism_uses_the_node_count_after_resource_defaults() {
             root,
             "parallel.yaml",
             &format!(
-                "x-slurm:\n  resources: gpu\n  {nodes}\n  gpus_per_node: 4\n  parallelism: {{tensor: {tensor}, pipeline: 2}}\nservices:\n  app:\n    image: alpine:3.20\n    command: /bin/true\n"
+                "slurm:\n  resources: gpu\n  {nodes}\n  gpus_per_node: 4\n  parallelism: {{tensor: {tensor}, pipeline: 2}}\nservices:\n  app:\n    image: alpine:3.20\n    command: /bin/true\n"
             ),
         );
         run_cli(root, &["validate", "-f", compose.to_str().unwrap()])
@@ -390,7 +390,7 @@ fn context_resolves_custom_runtime_roots_against_submit_directory() {
             &specs_dir,
             "compose.yaml",
             &format!(
-                "services:\n  app:\n    image: alpine:3.20\nx-slurm:\n  runtime_root: {configured}\n  cache_dir: {}\n",
+                "services:\n  app:\n    image: alpine:3.20\nslurm:\n  runtime_root: {configured}\n  cache_dir: {}\n",
                 root.join("cache").display()
             ),
         );
@@ -433,7 +433,7 @@ fn context_json_scopes_and_redacts_interpolation_vars_by_default() {
         &format!(
             r#"
 name: scoped-vars
-x-slurm:
+slurm:
   cache_dir: ${{CACHE_DIR}}
 services:
   app:
@@ -706,7 +706,7 @@ fn context_json_reports_nested_submit_dir_separately_from_compose_dir() {
         &format!(
             r#"
 name: profiled
-x-slurm:
+slurm:
   cache_dir: ${{CACHE_DIR}}
 services:
   app:
@@ -1026,7 +1026,7 @@ fn context_text_reports_resume_export_and_interpolation_sources() {
         &format!(
             r#"
 name: context-demo
-x-slurm:
+slurm:
   cache_dir: ./cache
   resume:
     path: /shared/runs/demo

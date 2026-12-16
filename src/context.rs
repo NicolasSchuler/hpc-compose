@@ -35,6 +35,11 @@ const DEFAULT_SSTAT_BIN: &str = "sstat";
 const DEFAULT_SCANCEL_BIN: &str = "scancel";
 const DEFAULT_SSH_BIN: &str = "ssh";
 const DEFAULT_RSYNC_BIN: &str = "rsync";
+const DEFAULT_SSH_KEYGEN_BIN: &str = "ssh-keygen";
+const DEFAULT_COSIGN_BIN: &str = "cosign";
+
+/// Environment variable overriding the default OpenSSH `allowed_signers` path.
+pub const ALLOWED_SIGNERS_ENV: &str = "HPC_COMPOSE_ALLOWED_SIGNERS";
 
 pub use crate::domain::is_sensitive_name;
 
@@ -124,6 +129,42 @@ pub struct BinaryOverrides {
     /// node. Defaults to `rsync` on `PATH`.
     #[serde(default)]
     pub rsync: Option<String>,
+    /// Path to `ssh-keygen`, used as fallback for encrypted/agent/FIDO2 `SSHSIG` signing.
+    /// Defaults to `ssh-keygen` on `PATH`.
+    #[serde(default)]
+    pub ssh_keygen: Option<String>,
+    /// Path to `cosign`, used for opt-in OCI image verification (`runtime.verify`).
+    /// Defaults to `cosign` on `PATH`.
+    #[serde(default)]
+    pub cosign: Option<String>,
+}
+
+/// Cryptographic signing and container verification settings (`[defaults.trust]`
+/// / `[profiles.<name>.trust]`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TrustSettings {
+    /// Auto-sign exported run bundles and standalone artifacts when `true`.
+    #[serde(default)]
+    pub sign: Option<bool>,
+    /// SSH signing key path or `"auto"` for smart key discovery.
+    #[serde(default)]
+    pub signing_key: Option<String>,
+    /// Plain OpenSSH `.pub` key path or inline public key used by `--verify`.
+    #[serde(default)]
+    pub verify_key: Option<String>,
+    /// OpenSSH `allowed_signers` file path used by `--verify`.
+    #[serde(default)]
+    pub allowed_signers: Option<String>,
+    /// Plain `.pub` key / PEM key / `allowed_signers` path used for container verification.
+    #[serde(default)]
+    pub container_verify_key: Option<String>,
+    /// Default container verification policy (`off`, `warn`, `blessed_base`, `blessed_only`).
+    #[serde(default)]
+    pub containers: Option<crate::trust::ContainerTrustPolicy>,
+    /// Emit compute-node `sha256sum` checks of `.sqsh`/`.sif` artifacts before `srun`.
+    #[serde(default)]
+    pub verify_containers_at_launch: Option<bool>,
 }
 
 /// Cache path defaults in settings.
@@ -228,6 +269,9 @@ pub struct SettingsDefaults {
     /// relative to the settings base directory).
     #[serde(default)]
     pub cluster_profile: Option<String>,
+    /// Cryptographic signing and container verification defaults.
+    #[serde(default)]
+    pub trust: Option<TrustSettings>,
 }
 
 /// One named profile in settings.
@@ -277,6 +321,9 @@ pub struct SettingsProfile {
     /// settings base directory, overriding `.hpc-compose/cluster.toml` discovery).
     #[serde(default)]
     pub cluster_profile: Option<String>,
+    /// Profile-specific signing and container verification overrides.
+    #[serde(default)]
+    pub trust: Option<TrustSettings>,
 }
 
 /// Watch TUI display preferences in settings.
@@ -412,6 +459,53 @@ pub struct ResolvedBinaries {
     /// `rsync` used by `up --remote` to mirror the project to the login node.
     /// Overridable via the settings `binaries` block; defaults to bare `rsync`.
     pub rsync: ResolvedValue<String>,
+    /// `ssh-keygen` fallback for encrypted/agent/FIDO2 `SSHSIG` signing.
+    #[serde(default = "default_ssh_keygen_resolved")]
+    pub ssh_keygen: ResolvedValue<String>,
+    /// `cosign` binary for opt-in OCI image verification.
+    #[serde(default = "default_cosign_resolved")]
+    pub cosign: ResolvedValue<String>,
+}
+
+fn default_ssh_keygen_resolved() -> ResolvedValue<String> {
+    ResolvedValue {
+        value: DEFAULT_SSH_KEYGEN_BIN.to_string(),
+        source: ValueSource::Builtin,
+    }
+}
+
+fn default_cosign_resolved() -> ResolvedValue<String> {
+    ResolvedValue {
+        value: DEFAULT_COSIGN_BIN.to_string(),
+        source: ValueSource::Builtin,
+    }
+}
+
+/// Resolved signing and container trust settings (profile over defaults, plus
+/// `HPC_COMPOSE_ALLOWED_SIGNERS` environment override).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResolvedTrustSettings {
+    /// Auto-sign exported run bundles and artifacts when `true`.
+    #[serde(default)]
+    pub sign: bool,
+    /// Configured SSH signing key path or `"auto"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_key: Option<String>,
+    /// Configured plain `.pub` key path or inline public key for `--verify`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_key: Option<String>,
+    /// Resolved OpenSSH `allowed_signers` file path for `--verify`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_signers: Option<PathBuf>,
+    /// Resolved container verification key / `allowed_signers` path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_verify_key: Option<String>,
+    /// Effective default container verification policy.
+    #[serde(default)]
+    pub containers: crate::trust::ContainerTrustPolicy,
+    /// Emit compute-node `sha256sum` checks before `srun`.
+    #[serde(default)]
+    pub verify_containers_at_launch: bool,
 }
 
 /// Workspace lifecycle settings after resolution: each field takes the
@@ -508,6 +602,9 @@ pub struct ResolvedContext {
     /// Watch TUI display defaults from settings.
     #[serde(default)]
     pub watch: WatchSettings,
+    /// Resolved cryptographic signing and container verification settings.
+    #[serde(default)]
+    pub trust: ResolvedTrustSettings,
 }
 
 impl ResolvedContext {
@@ -828,6 +925,11 @@ fn resolve_inner(
         profile_cfg.and_then(|profile| profile.workspace.as_ref()),
         defaults_cfg.and_then(|defaults| defaults.workspace.as_ref()),
     );
+    let trust = resolve_trust_settings(
+        profile_cfg.and_then(|profile| profile.trust.as_ref()),
+        defaults_cfg.and_then(|defaults| defaults.trust.as_ref()),
+        &settings_base,
+    );
 
     let mut interpolation_vars = BTreeMap::new();
     let mut interpolation_var_sources = BTreeMap::new();
@@ -915,6 +1017,7 @@ fn resolve_inner(
             .as_ref()
             .map(|settings| settings.watch.clone())
             .unwrap_or_default(),
+        trust,
     })
 }
 
@@ -1165,6 +1268,76 @@ fn resolve_binaries(
             defaults.and_then(|d| d.rsync.clone()),
             DEFAULT_RSYNC_BIN,
         ),
+        ssh_keygen: resolve_binary(
+            cli.ssh_keygen.clone(),
+            profile.and_then(|p| p.ssh_keygen.clone()),
+            defaults.and_then(|d| d.ssh_keygen.clone()),
+            DEFAULT_SSH_KEYGEN_BIN,
+        ),
+        cosign: resolve_binary(
+            cli.cosign.clone(),
+            profile.and_then(|p| p.cosign.clone()),
+            defaults.and_then(|d| d.cosign.clone()),
+            DEFAULT_COSIGN_BIN,
+        ),
+    }
+}
+
+fn resolve_trust_settings(
+    profile: Option<&TrustSettings>,
+    defaults: Option<&TrustSettings>,
+    settings_base: &Path,
+) -> ResolvedTrustSettings {
+    let pick_str = |f: fn(&TrustSettings) -> Option<&str>| -> Option<String> {
+        profile
+            .and_then(f)
+            .or_else(|| defaults.and_then(f))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let resolve_maybe_path = |raw: String| -> String {
+        if raw.eq_ignore_ascii_case("auto")
+            || raw.starts_with("ssh-")
+            || raw.starts_with("ecdsa-sha2-")
+            || raw.starts_with("sk-ssh-")
+            || raw.starts_with("sk-ecdsa-sha2-")
+        {
+            raw
+        } else {
+            resolve_string_path(&raw, settings_base)
+                .display()
+                .to_string()
+        }
+    };
+    let allowed_signers = env::var(ALLOWED_SIGNERS_ENV)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|raw| resolve_string_path(&raw, settings_base))
+        .or_else(|| {
+            pick_str(|t| t.allowed_signers.as_deref())
+                .map(|raw| resolve_string_path(&raw, settings_base))
+        });
+
+    ResolvedTrustSettings {
+        sign: profile
+            .and_then(|t| t.sign)
+            .or_else(|| defaults.and_then(|t| t.sign))
+            .unwrap_or(false),
+        signing_key: pick_str(|t| t.signing_key.as_deref()).map(resolve_maybe_path),
+        verify_key: pick_str(|t| t.verify_key.as_deref()).map(resolve_maybe_path),
+        allowed_signers,
+        container_verify_key: pick_str(|t| t.container_verify_key.as_deref())
+            .map(resolve_maybe_path),
+        containers: profile
+            .and_then(|t| t.containers)
+            .or_else(|| defaults.and_then(|t| t.containers))
+            .unwrap_or_default(),
+        verify_containers_at_launch: profile
+            .and_then(|t| t.verify_containers_at_launch)
+            .or_else(|| defaults.and_then(|t| t.verify_containers_at_launch))
+            .unwrap_or(false),
     }
 }
 

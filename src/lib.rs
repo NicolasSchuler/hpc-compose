@@ -80,6 +80,7 @@ pub mod runtime_plan;
 pub(crate) mod schema;
 pub(crate) mod secure_io;
 pub(crate) mod shell_quote;
+pub(crate) mod signing;
 pub mod spec;
 pub(crate) mod spec_error;
 pub(crate) mod submission_environment;
@@ -88,6 +89,7 @@ pub(crate) mod term;
 pub(crate) mod terminal_state;
 pub(crate) mod time_util;
 pub(crate) mod tracked_paths;
+pub mod trust;
 pub(crate) mod watch_ui;
 pub(crate) mod workspace;
 

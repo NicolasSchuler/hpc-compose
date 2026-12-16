@@ -154,7 +154,7 @@ pub fn build_spec_diff_report_with_options(
     let mut notes = Vec::new();
     if normalize_spec_diff_cache_dir(&mut snapshot, &mut current, options) {
         notes.push(
-            "normalized host-default x-slurm.cache_dir across laptop and remote cluster; pin an absolute x-slurm.cache_dir to diff cache paths"
+            "normalized host-default slurm.cache_dir across laptop and remote cluster; pin an absolute slurm.cache_dir to diff cache paths"
                 .to_string(),
         );
     }
@@ -188,8 +188,18 @@ fn normalize_spec_diff_cache_dir(
     current: &mut Value,
     options: &SpecDiffOptions,
 ) -> bool {
+    let snap_key = if snapshot.get("slurm").is_some() {
+        "slurm"
+    } else {
+        "x-slurm"
+    };
+    let curr_key = if current.get("slurm").is_some() {
+        "slurm"
+    } else {
+        "x-slurm"
+    };
     let Some(snap_cache) = snapshot
-        .get("x-slurm")
+        .get(snap_key)
         .and_then(|s| s.get("cache_dir"))
         .and_then(Value::as_str)
         .map(str::to_string)
@@ -197,7 +207,7 @@ fn normalize_spec_diff_cache_dir(
         return false;
     };
     let Some(curr_cache) = current
-        .get("x-slurm")
+        .get(curr_key)
         .and_then(|s| s.get("cache_dir"))
         .and_then(Value::as_str)
         .map(str::to_string)
@@ -230,14 +240,14 @@ fn normalize_spec_diff_cache_dir(
 
     let placeholder = Value::String("<host-default-cache-dir>".to_string());
     if let Some(slot) = snapshot
-        .get_mut("x-slurm")
+        .get_mut(snap_key)
         .and_then(Value::as_object_mut)
         .and_then(|m| m.get_mut("cache_dir"))
     {
         *slot = placeholder.clone();
     }
     if let Some(slot) = current
-        .get_mut("x-slurm")
+        .get_mut(curr_key)
         .and_then(Value::as_object_mut)
         .and_then(|m| m.get_mut("cache_dir"))
     {
@@ -433,6 +443,13 @@ pub fn build_job_diff_report_with_archive_mode(
     {
         notes.push("jobs were built from different commits".to_string());
     }
+    let wrap_confounders = collect_pairwise_wrap_confounders(&provenance_changes, &config_changes);
+    if !wrap_confounders.is_empty() {
+        notes.push(format!(
+            "profiler confounder detected across compared runs ({})",
+            wrap_confounders.join(", ")
+        ));
+    }
     let host_changes = host_changes(left, right, archive_mode, &mut notes);
 
     JobDiffReport {
@@ -564,6 +581,13 @@ pub(crate) fn build_job_matrix_and_project<T>(
         .any(|row| row.path == "provenance.git.sha" && row.section == "provenance")
     {
         notes.push("jobs were built from different commits".to_string());
+    }
+    let wrap_confounders = collect_matrix_wrap_confounders(&rows);
+    if !wrap_confounders.is_empty() {
+        notes.push(format!(
+            "profiler confounder detected across compared runs ({})",
+            wrap_confounders.join(", ")
+        ));
     }
 
     (
@@ -1521,6 +1545,37 @@ fn matrix_provenance_rows(records: &[SubmissionRecord], rows: &mut Vec<JobMatrix
                 .collect(),
         );
     }
+    let wrap_services = provenances
+        .iter()
+        .flatten()
+        .flat_map(|prov| prov.service_wraps.keys().cloned())
+        .collect::<BTreeSet<_>>();
+    for service in wrap_services {
+        push_matrix_row_if_different(
+            rows,
+            "provenance",
+            format!("provenance.service_wraps.{service}.label"),
+            provenances
+                .iter()
+                .map(|prov| {
+                    prov.and_then(|prov| prov.service_wraps.get(&service))
+                        .map(|wrap| wrap.label.clone())
+                })
+                .collect(),
+        );
+        push_matrix_row_if_different(
+            rows,
+            "provenance",
+            format!("provenance.service_wraps.{service}.argv_sha256"),
+            provenances
+                .iter()
+                .map(|prov| {
+                    prov.and_then(|prov| prov.service_wraps.get(&service))
+                        .map(|wrap| wrap.argv_sha256.clone())
+                })
+                .collect(),
+        );
+    }
     let staged_keys = provenances
         .iter()
         .flatten()
@@ -1799,6 +1854,35 @@ fn provenance_changes(left: &SubmissionRecord, right: &SubmissionRecord) -> Vec<
                 .and_then(|d| d.prepare_recipe_sha256.clone()),
         );
     }
+    let mut wrap_services: BTreeSet<&str> = BTreeSet::new();
+    if let Some(prov) = left_prov {
+        wrap_services.extend(prov.service_wraps.keys().map(String::as_str));
+    }
+    if let Some(prov) = right_prov {
+        wrap_services.extend(prov.service_wraps.keys().map(String::as_str));
+    }
+    for service in wrap_services {
+        push_change_if_different(
+            &mut changes,
+            &format!("provenance.service_wraps.{service}.label"),
+            left_prov
+                .and_then(|prov| prov.service_wraps.get(service))
+                .map(|wrap| wrap.label.clone()),
+            right_prov
+                .and_then(|prov| prov.service_wraps.get(service))
+                .map(|wrap| wrap.label.clone()),
+        );
+        push_change_if_different(
+            &mut changes,
+            &format!("provenance.service_wraps.{service}.argv_sha256"),
+            left_prov
+                .and_then(|prov| prov.service_wraps.get(service))
+                .map(|wrap| wrap.argv_sha256.clone()),
+            right_prov
+                .and_then(|prov| prov.service_wraps.get(service))
+                .map(|wrap| wrap.argv_sha256.clone()),
+        );
+    }
     let mut staged_keys: BTreeSet<&str> = BTreeSet::new();
     if let Some(prov) = left_prov {
         staged_keys.extend(prov.staged_inputs.keys().map(String::as_str));
@@ -1866,8 +1950,54 @@ fn diff_side(record: &SubmissionRecord, status: Option<&StatusSnapshot>) -> JobD
             image_digests: p.image_digests.clone(),
             staged_inputs: BTreeMap::new(),
             source_content_hash: p.source_content_hash.clone(),
+            service_wraps: p.service_wraps.clone(),
         }),
     }
+}
+
+fn collect_pairwise_wrap_confounders(
+    provenance_changes: &[JobDiffChange],
+    config_changes: &[JobDiffChange],
+) -> Vec<String> {
+    let mut paths: BTreeSet<String> = BTreeSet::new();
+    for change in provenance_changes {
+        if let Some(rest) = change.path.strip_prefix("provenance.service_wraps.")
+            && let Some((svc, _)) = rest.rsplit_once('.')
+        {
+            paths.insert(format!("provenance.service_wraps.{svc}"));
+        }
+    }
+    if paths.is_empty() {
+        for change in config_changes {
+            if change.path.starts_with("services.") && change.path.ends_with(".wrap") {
+                paths.insert(change.path.clone());
+            }
+        }
+    }
+    paths.into_iter().collect()
+}
+
+fn collect_matrix_wrap_confounders(rows: &[JobMatrixRow]) -> Vec<String> {
+    let mut paths: BTreeSet<String> = BTreeSet::new();
+    for row in rows {
+        if row.section == "provenance"
+            && let Some(rest) = row.path.strip_prefix("provenance.service_wraps.")
+            && let Some((svc, _)) = rest.rsplit_once('.')
+        {
+            paths.insert(format!("provenance.service_wraps.{svc}"));
+        }
+    }
+    if paths.is_empty() {
+        for row in rows {
+            if row.section == "config"
+                && row.path.starts_with("services.")
+                && row.path.ends_with(".wrap")
+            {
+                paths.insert(row.path.clone());
+            }
+        }
+    }
+    paths.into_iter().collect()
 }
 
 fn outcome_changes(left: &JobDiffSide, right: &JobDiffSide) -> Vec<JobDiffChange> {
@@ -1965,9 +2095,12 @@ fn parse_config_snapshot(record: &SubmissionRecord, notes: &mut Vec<String>) -> 
         ));
         return None;
     };
-    match serde_norway::from_str::<Value>(raw) {
-        Ok(value) => Some(value),
-        Err(_) => {
+    match crate::spec::parse_upgraded_snapshot_yaml(raw)
+        .ok()
+        .and_then(|yaml| serde_json::to_value(yaml).ok())
+    {
+        Some(value) => Some(value),
+        None => {
             notes.push(format!(
                 "config snapshot for job {} could not be parsed",
                 record.job_id
@@ -2046,7 +2179,8 @@ pub fn remote_comparison_yaml(snapshot: &str) -> Result<String> {
                 project(child, path)?;
                 path.pop();
             }
-        } else if path.as_slice() != ["x-slurm", "cache_dir"]
+        } else if path.as_slice() != ["slurm", "cache_dir"]
+            && path.as_slice() != ["x-slurm", "cache_dir"]
             && value.as_str() != Some(crate::redaction::REDACTED_PLACEHOLDER)
             && !public_config_value(path, &value_label(value))
         {
@@ -2231,6 +2365,7 @@ mod tests {
             image_digests: BTreeMap::new(),
             staged_inputs: BTreeMap::new(),
             source_content_hash: None,
+            service_wraps: std::collections::BTreeMap::new(),
         });
         right.provenance = Some(JobProvenance {
             tool_version: "0.2.0".to_string(),
@@ -2245,6 +2380,7 @@ mod tests {
             image_digests: BTreeMap::new(),
             staged_inputs: BTreeMap::new(),
             source_content_hash: None,
+            service_wraps: std::collections::BTreeMap::new(),
         });
         let changes = provenance_changes(&left, &right);
         let paths: Vec<&str> = changes.iter().map(|change| change.path.as_str()).collect();
@@ -2297,6 +2433,7 @@ mod tests {
             image_digests: BTreeMap::new(),
             staged_inputs: BTreeMap::from([("hf://private-canary".into(), "digest".into())]),
             source_content_hash: None,
+            service_wraps: std::collections::BTreeMap::new(),
         });
         for record in [&left, &right] {
             write_local_diff_record(
@@ -2348,11 +2485,11 @@ mod tests {
     #[test]
     fn diff_notes_malformed_config_snapshots_but_preserves_outcome_changes() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let left = local_diff_record(tmpdir.path(), "111", "x-slurm: [not valid");
+        let left = local_diff_record(tmpdir.path(), "111", "slurm: [not valid");
         let right = local_diff_record(
             tmpdir.path(),
             "222",
-            "x-slurm:\n  time: 00:20:00\nservices:\n  app:\n    image: app.sqsh\n",
+            "slurm:\n  time: 00:20:00\nservices:\n  app:\n    image: app.sqsh\n",
         );
         write_local_diff_record(
             &left,
@@ -2413,10 +2550,12 @@ mod tests {
 
     #[test]
     fn diff_json_values_reports_nested_changes() {
-        let left = serde_json::json!({"x-slurm": {"time": "00:10:00"}, "services": {"app": {"image": "a"}}});
-        let right = serde_json::json!({"x-slurm": {"time": "00:20:00"}, "services": {"app": {"image": "b"}}});
+        let left =
+            serde_json::json!({"slurm": {"time": "00:10:00"}, "services": {"app": {"image": "a"}}});
+        let right =
+            serde_json::json!({"slurm": {"time": "00:20:00"}, "services": {"app": {"image": "b"}}});
         let changes = resource_changes(&left, &right);
-        assert!(changes.iter().any(|change| change.path == "x-slurm.time"));
+        assert!(changes.iter().any(|change| change.path == "slurm.time"));
         assert!(
             changes
                 .iter()
@@ -2427,19 +2566,19 @@ mod tests {
     #[test]
     fn diff_resource_changes_reports_reservation_and_licenses() {
         let left = serde_json::json!({
-            "x-slurm": {"reservation": "maint_2026", "licenses": "ansys:2"}
+            "slurm": {"reservation": "maint_2026", "licenses": "ansys:2"}
         });
         let right = serde_json::json!({
-            "x-slurm": {"reservation": "maint_2027", "licenses": "ansys:4,comsol:1"}
+            "slurm": {"reservation": "maint_2027", "licenses": "ansys:4,comsol:1"}
         });
         let changes = resource_changes(&left, &right);
         assert!(changes.iter().any(|change| {
-            change.path == "x-slurm.reservation"
+            change.path == "slurm.reservation"
                 && change.left.as_deref() == Some("maint_2026")
                 && change.right.as_deref() == Some("maint_2027")
         }));
         assert!(changes.iter().any(|change| {
-            change.path == "x-slurm.licenses"
+            change.path == "slurm.licenses"
                 && change.left.as_deref() == Some("ansys:2")
                 && change.right.as_deref() == Some("ansys:4,comsol:1")
         }));
@@ -2448,18 +2587,18 @@ mod tests {
     #[test]
     fn diff_resource_changes_reports_requeue_and_signal_updates() {
         let left = serde_json::json!({
-            "x-slurm": {"requeue": false, "signal": {"name": "USR1", "at_seconds": 60}}
+            "slurm": {"requeue": false, "signal": {"name": "USR1", "at": 60}}
         });
         let right = serde_json::json!({
-            "x-slurm": {"requeue": true, "signal": {"name": "USR1", "at_seconds": 120}}
+            "slurm": {"requeue": true, "signal": {"name": "USR1", "at": 120}}
         });
         let changes = resource_changes(&left, &right);
         assert!(changes.iter().any(|change| {
-            change.path == "x-slurm.requeue"
+            change.path == "slurm.requeue"
                 && change.left.as_deref() == Some("false")
                 && change.right.as_deref() == Some("true")
         }));
-        assert!(changes.iter().any(|change| change.path == "x-slurm.signal"));
+        assert!(changes.iter().any(|change| change.path == "slurm.signal"));
     }
 
     #[test]
@@ -2496,13 +2635,13 @@ mod tests {
         let mut left = local_diff_record(
             tmpdir.path(),
             "111",
-            "x-slurm:\n  time: 00:10:00\nservices:\n  app:\n    image: app.sqsh\n",
+            "slurm:\n  time: 00:10:00\nservices:\n  app:\n    image: app.sqsh\n",
         );
         left.backend = SubmissionBackend::Slurm;
         let mut right = local_diff_record(
             tmpdir.path(),
             "222",
-            "x-slurm:\n  time: 00:20:00\nservices:\n  app:\n    image: app.sqsh\n",
+            "slurm:\n  time: 00:20:00\nservices:\n  app:\n    image: app.sqsh\n",
         );
         right.backend = SubmissionBackend::Slurm;
         fs::write(
@@ -2530,7 +2669,7 @@ mod tests {
             report
                 .resource_changes
                 .iter()
-                .any(|change| change.path == "x-slurm.time")
+                .any(|change| change.path == "slurm.time")
         );
     }
 
@@ -2568,7 +2707,7 @@ mod tests {
                     tmpdir.path(),
                     job_id,
                     &format!(
-                        "x-slurm:\n  partition: gpu\n  time: {time}\nservices:\n  app:\n    image: {image}\n",
+                        "slurm:\n  partition: gpu\n  time: {time}\nservices:\n  app:\n    image: {image}\n",
                     ),
                 );
                 write_local_diff_record(
@@ -2591,7 +2730,7 @@ mod tests {
         );
 
         // Differing fields are kept, one positionally-aligned cell per run.
-        let time_row = row_for(&report, "x-slurm.time").expect("time row present");
+        let time_row = row_for(&report, "slurm.time").expect("time row present");
         assert_eq!(time_row.section, "resources");
         assert_eq!(
             time_row.values,
@@ -2612,7 +2751,7 @@ mod tests {
         );
 
         // An identical field (partition) is collapsed (no row).
-        assert!(row_for(&report, "x-slurm.partition").is_none());
+        assert!(row_for(&report, "slurm.partition").is_none());
     }
 
     #[test]
@@ -2621,12 +2760,12 @@ mod tests {
         let left = local_diff_record(
             tmpdir.path(),
             "111",
-            "x-slurm:\n  time: 00:10:00\nservices:\n  app:\n    image: app.sqsh\n    command: train\n    environment:\n      BATCH_SIZE: \"32\"\n",
+            "slurm:\n  time: 00:10:00\nservices:\n  app:\n    image: app.sqsh\n    command: train\n    environment:\n      BATCH_SIZE: \"32\"\n",
         );
         let right = local_diff_record(
             tmpdir.path(),
             "222",
-            "x-slurm:\n  time: 00:20:00\nservices:\n  app:\n    image: app.sqsh\n    command: eval\n    environment:\n      BATCH_SIZE: \"64\"\n",
+            "slurm:\n  time: 00:20:00\nservices:\n  app:\n    image: app.sqsh\n    command: eval\n    environment:\n      BATCH_SIZE: \"64\"\n",
         );
         write_local_diff_record(
             &left,
@@ -2698,6 +2837,7 @@ mod tests {
                 image_digests: BTreeMap::new(),
                 staged_inputs: BTreeMap::new(),
                 source_content_hash: None,
+                service_wraps: std::collections::BTreeMap::new(),
             })
         };
         first.provenance = provenance("aaa", "0.1.0");
@@ -2737,8 +2877,8 @@ mod tests {
 
     #[test]
     fn spec_diff_reports_nested_config_and_resource_changes() {
-        let snapshot = "x-slurm:\n  time: \"00:10:00\"\nservices:\n  app:\n    image: app:1\n    environment:\n      LEARNING_RATE: \"0.001\"\n";
-        let current = "x-slurm:\n  time: \"00:10:00\"\nservices:\n  app:\n    image: app:2\n    environment:\n      LEARNING_RATE: \"0.002\"\n";
+        let snapshot = "slurm:\n  time: \"00:10:00\"\nservices:\n  app:\n    image: app:1\n    environment:\n      LEARNING_RATE: \"0.001\"\n";
+        let current = "slurm:\n  time: \"00:10:00\"\nservices:\n  app:\n    image: app:2\n    environment:\n      LEARNING_RATE: \"0.002\"\n";
         let report =
             build_spec_diff_report("12345", 100, Path::new("compose.yaml"), snapshot, current)
                 .expect("report");
@@ -2770,13 +2910,13 @@ mod tests {
             !report
                 .resource_changes
                 .iter()
-                .any(|change| change.path == "x-slurm.time")
+                .any(|change| change.path == "slurm.time")
         );
     }
 
     #[test]
     fn spec_diff_identical_inputs_yield_empty_report() {
-        let yaml = "x-slurm:\n  time: \"00:10:00\"\nservices:\n  app:\n    image: app:1\n";
+        let yaml = "slurm:\n  time: \"00:10:00\"\nservices:\n  app:\n    image: app:1\n";
         let report =
             build_spec_diff_report("1", 1, Path::new("compose.yaml"), yaml, yaml).expect("report");
         assert!(report.config_changes.is_empty());
@@ -2791,7 +2931,7 @@ mod tests {
             "9",
             1,
             Path::new("compose.yaml"),
-            "x-slurm: [not valid",
+            "slurm: [not valid",
             "services: {}",
         )
         .expect_err("malformed snapshot must fail");
@@ -2834,6 +2974,7 @@ mod tests {
             image_digests: BTreeMap::new(),
             staged_inputs: BTreeMap::new(),
             source_content_hash: Some("sha256:aaa".into()),
+            service_wraps: std::collections::BTreeMap::new(),
         });
         let mut right = local_diff_record(
             tmpdir.path(),
@@ -2847,6 +2988,7 @@ mod tests {
             image_digests: BTreeMap::new(),
             staged_inputs: BTreeMap::new(),
             source_content_hash: Some("sha256:bbb".into()),
+            service_wraps: std::collections::BTreeMap::new(),
         });
 
         let report = build_job_matrix_report(
@@ -2879,12 +3021,12 @@ mod tests {
         let left = local_diff_record(
             tmpdir.path(),
             "201",
-            "x-slurm:\n  nodes: 2\nservices:\n  app:\n    image: app:1\n",
+            "slurm:\n  nodes: 2\nservices:\n  app:\n    image: app:1\n",
         );
         let right = local_diff_record(
             tmpdir.path(),
             "202",
-            "x-slurm:\n  nodes: 2\nservices:\n  app:\n    image: app:1\n",
+            "slurm:\n  nodes: 2\nservices:\n  app:\n    image: app:1\n",
         );
         write_local_diff_record(
             &left,
@@ -3082,12 +3224,12 @@ mod tests {
         let left = local_diff_record(
             tmpdir.path(),
             "401",
-            "x-slurm:\n  gpus: 1\nservices:\n  app:\n    image: app:1\n",
+            "slurm:\n  gpus: 1\nservices:\n  app:\n    image: app:1\n",
         );
         let right = local_diff_record(
             tmpdir.path(),
             "402",
-            "x-slurm:\n  gpus: 2\nservices:\n  app:\n    image: app:1\n",
+            "slurm:\n  gpus: 2\nservices:\n  app:\n    image: app:1\n",
         );
         // Only `left` has host.json; `right` is missing host facts altogether.
         let left_root = super::super::record::runtime_job_root_for_record(&left);
@@ -3108,10 +3250,10 @@ mod tests {
         assert_eq!(
             factor_rows.len(),
             1,
-            "x-slurm.gpus must yield 1 factor row: {factor_rows:?}"
+            "slurm.gpus must yield 1 factor row: {factor_rows:?}"
         );
         assert_eq!(factor_rows[0].section, "resources");
-        assert_eq!(factor_rows[0].path, "x-slurm.gpus");
+        assert_eq!(factor_rows[0].path, "slurm.gpus");
 
         // Missing host facts on right must NOT claim a detected hardware confounder.
         assert!(
@@ -3154,12 +3296,12 @@ mod tests {
     #[test]
     fn remote_comparison_and_spec_diff_keep_service_placement_leaves_public() {
         let left_yaml = concat!(
-            "x-slurm:\n",
+            "slurm:\n",
             "  nodes: 4\n",
             "services:\n",
             "  worker:\n",
             "    image: docker://nvcr.io/nvidia/pytorch:24.08-py3\n",
-            "    x-slurm:\n",
+            "    slurm:\n",
             "      placement:\n",
             "        node_range: \"0-1\"\n",
             "        node_count: 2\n",
@@ -3171,12 +3313,12 @@ mod tests {
             "        share_with: worker\n",
         );
         let right_yaml = concat!(
-            "x-slurm:\n",
+            "slurm:\n",
             "  nodes: 4\n",
             "services:\n",
             "  worker:\n",
             "    image: docker://nvcr.io/nvidia/pytorch:24.08-py3\n",
-            "    x-slurm:\n",
+            "    slurm:\n",
             "      placement:\n",
             "        node_range: \"0-2\"\n",
             "        node_count: 3\n",
@@ -3213,17 +3355,17 @@ mod tests {
             "report must not contain hashed placement values: {serialized}"
         );
         assert!(report.config_changes.iter().any(|change| {
-            change.path == "services.worker.x-slurm.placement.node_count"
+            change.path == "services.worker.slurm.placement.node_count"
                 && change.left.as_deref() == Some("2")
                 && change.right.as_deref() == Some("3")
         }));
         assert!(report.config_changes.iter().any(|change| {
-            change.path == "services.worker.x-slurm.placement.node_range"
+            change.path == "services.worker.slurm.placement.node_range"
                 && change.left.as_deref() == Some("0-1")
                 && change.right.as_deref() == Some("0-2")
         }));
         assert!(report.config_changes.iter().any(|change| {
-            change.path == "services.worker.x-slurm.placement.allow_overlap"
+            change.path == "services.worker.slurm.placement.allow_overlap"
                 && change.left.as_deref() == Some("false")
                 && change.right.as_deref() == Some("true")
         }));
@@ -3233,7 +3375,7 @@ mod tests {
                 && change.right.as_deref() == Some("trainer")
         }));
         assert!(report.resource_changes.iter().any(|change| {
-            change.path == "services.worker.x-slurm.placement"
+            change.path == "services.worker.slurm.placement"
                 && change
                     .left
                     .as_deref()
@@ -3243,5 +3385,95 @@ mod tests {
                     .as_deref()
                     .is_some_and(|v| v.contains("\"node_count\":3"))
         }));
+    }
+
+    #[test]
+    fn service_wrap_provenance_uses_basename_only_and_flags_profiler_confounder() {
+        let nsys_a = crate::job::provenance::service_wrap_provenance(&[
+            "/opt/nvidia/nsight-systems/2025.1/bin/nsys".to_string(),
+            "profile".to_string(),
+            "--trace=cuda,nvtx".to_string(),
+        ]);
+        let nsys_b = crate::job::provenance::service_wrap_provenance(&[
+            "/opt/nvidia/nsight-systems/2025.1/bin/nsys".to_string(),
+            "profile".to_string(),
+            "--trace=cuda,nvtx,osrt".to_string(),
+        ]);
+        assert_eq!(nsys_a.label, "nsys");
+        assert!(!nsys_a.label.contains('/'));
+        assert_eq!(nsys_a.argv_sha256.len(), 64);
+        assert_ne!(nsys_a.argv_sha256, nsys_b.argv_sha256);
+
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let mut baseline = local_diff_record(
+            tmpdir.path(),
+            "101",
+            "services:\n  train:\n    image: app:1\n",
+        );
+        baseline.provenance = Some(JobProvenance {
+            tool_version: "0.5.0".into(),
+            git: None,
+            image_refs: BTreeMap::new(),
+            image_digests: BTreeMap::new(),
+            staged_inputs: BTreeMap::new(),
+            source_content_hash: None,
+            service_wraps: BTreeMap::new(),
+        });
+        let mut profiled = local_diff_record(
+            tmpdir.path(),
+            "102",
+            "services:\n  train:\n    image: app:1\n",
+        );
+        profiled.provenance = Some(JobProvenance {
+            tool_version: "0.5.0".into(),
+            git: None,
+            image_refs: BTreeMap::new(),
+            image_digests: BTreeMap::new(),
+            staged_inputs: BTreeMap::new(),
+            source_content_hash: None,
+            service_wraps: BTreeMap::from([("train".to_string(), nsys_a.clone())]),
+        });
+        let scheduler = SchedulerOptions {
+            squeue_bin: "/definitely/not/squeue".into(),
+            sacct_bin: "/definitely/not/sacct".into(),
+        };
+
+        let pair = build_job_diff_report(&baseline, &profiled, &scheduler);
+        assert!(
+            pair.provenance_changes.iter().any(|change| {
+                change.path == "provenance.service_wraps.train.label"
+                    && change.left.is_none()
+                    && change.right.as_deref() == Some("nsys")
+            }),
+            "expected label diff: {:?}",
+            pair.provenance_changes
+        );
+        assert!(
+            pair.notes.iter().any(|note| {
+                note.contains("profiler confounder")
+                    && note.contains("provenance.service_wraps.train")
+            }),
+            "expected profiler confounder note: {:?}",
+            pair.notes
+        );
+
+        let matrix = build_job_matrix_report(&[baseline, profiled], &scheduler);
+        assert!(
+            matrix.rows.iter().any(|row| {
+                row.section == "provenance"
+                    && row.path == "provenance.service_wraps.train.label"
+                    && row.values == vec![None, Some("nsys".to_string())]
+            }),
+            "expected matrix row: {:?}",
+            matrix.rows
+        );
+        assert!(
+            matrix.notes.iter().any(|note| {
+                note.contains("profiler confounder")
+                    && note.contains("provenance.service_wraps.train")
+            }),
+            "expected matrix profiler confounder note: {:?}",
+            matrix.notes
+        );
     }
 }

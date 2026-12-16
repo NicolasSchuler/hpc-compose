@@ -616,7 +616,7 @@ pub(crate) fn render_sparkline_glyphs(
 }
 
 fn flatten_yaml_snapshot(yaml: &str) -> Option<BTreeMap<String, String>> {
-    let mut value: serde_norway::Value = serde_norway::from_str(yaml).ok()?;
+    let mut value = crate::spec::parse_upgraded_snapshot_yaml(yaml).ok()?;
     crate::redaction::redact_yaml_value(&mut value, &BTreeSet::new(), false);
     let mut out = BTreeMap::new();
     let mut path = Vec::new();
@@ -877,6 +877,7 @@ mod tests {
                 image_digests: BTreeMap::new(),
                 staged_inputs: BTreeMap::new(),
                 source_content_hash: None,
+                service_wraps: std::collections::BTreeMap::new(),
             }),
             lineage: None,
         }

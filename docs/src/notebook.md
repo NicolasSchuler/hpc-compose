@@ -177,7 +177,7 @@ compose interpolation such as `${NAME:-DEFAULT}`.
 
 Dependencies should be declared explicitly. Pass `--requirements
 requirements.txt` or repeated `--prepare-command` flags to render package setup
-under `x-runtime.prepare.commands`; this keeps slower-changing dependencies in
+under `prepare.commands`; this keeps slower-changing dependencies in
 the prepared runtime image instead of hiding them in interactive notebook cells.
 Promotion scans the notebook for obvious `%pip install`, `!pip install`,
 `conda install`, or `mamba install` cells and warns when it finds them.

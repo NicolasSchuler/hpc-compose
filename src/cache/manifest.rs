@@ -84,6 +84,10 @@ pub struct CacheEntryManifest {
     /// plaintext commands or env values in the shared cache sidecar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepare_recipe_sha256: Option<String>,
+    /// Container image cryptographic verification receipt recorded at import
+    /// or prepare time under `runtime.verify`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<crate::trust::ContainerVerificationReceipt>,
 }
 
 /// Digest fields returned when touching or refreshing a cached artifact sidecar.
@@ -93,6 +97,7 @@ pub(crate) struct ManifestDigests {
     pub(crate) registry_digest: Option<String>,
     pub(crate) base_content_digest: Option<String>,
     pub(crate) prepare_recipe_sha256: Option<String>,
+    pub(crate) verification: Option<crate::trust::ContainerVerificationReceipt>,
 }
 
 /// Computes a deterministic lowercase hex SHA-256 digest of a canonicalized
@@ -490,8 +495,37 @@ pub(crate) fn touch_manifest_returning_digests(artifact_path: &Path) -> Result<M
             registry_digest: manifest.registry_digest,
             base_content_digest: manifest.base_content_digest,
             prepare_recipe_sha256: manifest.prepare_recipe_sha256,
+            verification: manifest.verification,
         })
     })
+}
+
+/// Persists a [`crate::trust::ContainerVerificationReceipt`] onto an existing
+/// artifact sidecar manifest atomically under the manifest lock.
+pub(crate) fn record_manifest_verification(
+    artifact_path: &Path,
+    receipt: crate::trust::ContainerVerificationReceipt,
+) -> Result<()> {
+    with_manifest_lock(artifact_path, || {
+        let Some(mut manifest) = load_manifest_if_exists(artifact_path)? else {
+            return Ok(());
+        };
+        manifest.verification = Some(receipt);
+        manifest.last_used_at = unix_timestamp_now();
+        write_manifest(&manifest)
+    })
+}
+
+/// Reads the persisted [`crate::trust::ContainerVerificationReceipt`] from an
+/// artifact sidecar manifest, if present.
+#[must_use]
+pub(crate) fn read_manifest_verification(
+    artifact_path: &Path,
+) -> Option<crate::trust::ContainerVerificationReceipt> {
+    load_manifest_if_exists(artifact_path)
+        .ok()
+        .flatten()
+        .and_then(|manifest| manifest.verification)
 }
 
 /// Refreshes the `last_used_at` timestamp for an existing manifest.
@@ -678,6 +712,7 @@ pub(super) fn new_base_manifest(
         registry_digest: extract_inline_registry_digest(source),
         base_content_digest: None,
         prepare_recipe_sha256: None,
+        verification: None,
     }
 }
 

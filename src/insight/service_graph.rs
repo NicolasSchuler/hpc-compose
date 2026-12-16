@@ -176,7 +176,7 @@ fn load_config_document(
     archive_boundary: Option<&Path>,
 ) -> Option<Value> {
     if let Some(snapshot) = record.config_snapshot_yaml.as_deref()
-        && let Ok(value) = serde_norway::from_str::<Value>(snapshot)
+        && let Ok(value) = crate::spec::parse_upgraded_snapshot_yaml(snapshot)
     {
         return Some(value);
     }
@@ -188,12 +188,14 @@ fn load_config_document(
         return None;
     }
     let raw = std::fs::read_to_string(&record.compose_file).ok()?;
-    serde_norway::from_str::<Value>(&raw).ok()
+    crate::spec::parse_upgraded_snapshot_yaml(&raw)
+        .or_else(|_| serde_norway::from_str::<Value>(&raw).map_err(anyhow::Error::from))
+        .ok()
 }
 
 fn graph_from_document(document: Option<&Value>, fallback_services: &[String]) -> ServiceGraph {
     let complete_on: BTreeSet<String> = document
-        .and_then(|doc| doc.get("x-slurm"))
+        .and_then(|doc| doc.get("slurm").or_else(|| doc.get("x-slurm")))
         .and_then(|slurm| slurm.get("complete_on"))
         .map(string_list)
         .unwrap_or_default()
@@ -256,7 +258,8 @@ fn graph_from_document(document: Option<&Value>, fallback_services: &[String]) -
             .then_with(|| left.name.cmp(&right.name))
     });
     let job_name = document.and_then(|doc| {
-        doc.get("x-slurm")
+        doc.get("slurm")
+            .or_else(|| doc.get("x-slurm"))
             .and_then(|slurm| slurm.get("job_name"))
             .or_else(|| doc.get("name"))
             .and_then(Value::as_str)
@@ -353,7 +356,7 @@ fn bare_node(name: &str, completes_job: bool) -> ServiceGraphNode {
 }
 
 fn node_from_service(name: &str, service: &Value, completes_job: bool) -> ServiceGraphNode {
-    let slurm = service.get("x-slurm");
+    let slurm = service.get("slurm").or_else(|| service.get("x-slurm"));
     ServiceGraphNode {
         image: service
             .get("image")
@@ -522,7 +525,7 @@ fn plural_nodes(count: u64) -> String {
 /// GPUs requested by a service: `x-slurm.gpus`, then `gpus_per_node`, then a
 /// `gres` count (`gpu:4`, `gpu:a100:4`), then a Compose device reservation.
 fn gpu_count(service: &Value) -> Option<u32> {
-    let slurm = service.get("x-slurm");
+    let slurm = service.get("slurm").or_else(|| service.get("x-slurm"));
     let field = |key: &str| {
         slurm
             .and_then(|s| s.get(key))

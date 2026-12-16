@@ -200,6 +200,49 @@ pub(crate) fn active_cache_dir(context: &ResolvedContext) -> Result<PathBuf> {
     Ok(load::load_plan(load::LoadRequest::from_context(context))?.cache_dir)
 }
 
+pub(crate) fn sign(
+    context: &ResolvedContext,
+    image: PathBuf,
+    sign_key: Option<PathBuf>,
+    format: Option<OutputFormat>,
+) -> Result<()> {
+    let key_source = crate::signing::discover_signing_key(
+        sign_key.as_deref(),
+        context.trust.signing_key.as_deref(),
+        &context.cwd,
+    )?;
+    let signed = crate::signing::sign_file(
+        crate::trust::SignatureNamespace::ContainerV1,
+        &image,
+        &key_source,
+        &context.binaries.ssh_keygen.value,
+    )?;
+    let sig_path = crate::signing::container_signature_path(&image);
+    crate::signing::write_signature_file(&sig_path, &signed.pem)?;
+    let report = output_cache::CacheSignReport {
+        schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
+        image_path: image.clone(),
+        signature_path: sig_path,
+        fingerprint: signed.key_fingerprint,
+        namespace: signed.namespace.as_str().to_string(),
+        verify_hint: format!(
+            "runtime.verify: {{ policy: blessed_base, method: ssh_sig, key: <your-key.pub> }} # verifies {}",
+            image.display()
+        ),
+    };
+    match output_common::resolve_output_format(format) {
+        OutputFormat::Text => output_cache::print_cache_sign_result(&report),
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                crate::output::to_pretty_json(&report)
+                    .context("failed to serialize cache sign output")?
+            );
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,7 +263,7 @@ mod tests {
             format!(
                 r#"
 name: cache-demo
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
@@ -284,11 +327,14 @@ services:
                 scancel: binary("scancel"),
                 ssh: binary("ssh"),
                 rsync: binary("rsync"),
+                ssh_keygen: binary("ssh-keygen"),
+                cosign: binary("cosign"),
             },
             huggingface_cli_bin: "huggingface-cli".to_string(),
             interpolation_vars: BTreeMap::new(),
             interpolation_var_sources: BTreeMap::new(),
             watch: Default::default(),
+            trust: Default::default(),
         }
     }
 

@@ -10,7 +10,7 @@ Record which machine is in use:
 | --- | --- |
 | Authoring workstation | Repository inspection, spec edits, offline docs/schemas, static JSON checks. |
 | Slurm login/submission host | Site discovery, strict preflight, preparation, and user-approved submission. |
-| Active allocation | Workload execution and `x-slurm.setup`; do not treat it as durable provisioning. |
+| Active allocation | Workload execution and `slurm.setup`; do not treat it as durable provisioning. |
 | Local Linux runtime host | Explicitly approved local supervisor/testing commands. |
 | Checked-in dev cluster | Explicitly approved source-checkout Slurm integration tests. |
 
@@ -42,11 +42,11 @@ Workspace lifecycle is explicit external mutation:
 - `workspace allocate` and `workspace extend` require the runtime/external-mutation tier.
 - `workspace release` is destructive.
 
-Prefer declarative `x-env` (`modules`, `spack`, `env`) for loading site software modules and Spack views (validated by `preflight`); use `x-slurm.setup` only for extra in-allocation shell steps. Neither is a login-node provisioning mechanism. `up` and `up --remote` deliberately do not provision workspaces, accounts, partitions/QOS, container runtimes, modules outside the job, or durable project storage.
+Prefer declarative `x-env` (`modules`, `spack`, `env`) for loading site software modules and Spack views (validated by `preflight`); use `slurm.setup` only for extra in-allocation shell steps. Neither is a login-node provisioning mechanism. `up` and `up --remote` deliberately do not provision workspaces, accounts, partitions/QOS, container runtimes, modules outside the job, or durable project storage.
 
 ## Shared storage contract
 
-Image preparation occurs before the job and compute nodes reuse its output. Therefore `x-slurm.cache_dir`, prepared images, resume checkpoints, and required recovery artifacts need storage visible in every relevant context.
+Image preparation occurs before the job and compute nodes reuse its output. Therefore `slurm.cache_dir`, prepared images, resume checkpoints, and required recovery artifacts need storage visible in every relevant context.
 
 Never assume `/tmp`, `/var/tmp`, `/private/tmp`, `/dev/shm`, `$TMPDIR`, or job-local burst storage is a persistent shared cache. Treat workspace/project paths as candidates until policy, write access, and compute-node visibility are verified.
 
@@ -59,7 +59,7 @@ Never assume `/tmp`, `/var/tmp`, `/private/tmp`, `/dev/shm`, `$TMPDIR`, or job-l
 - Use host execution only when modules and binaries are guaranteed inside the job.
 - Do not assume Docker daemon access on a cluster.
 
-Use the backend-neutral `x-runtime.prepare.commands`; `x-enroot.prepare` is a Pyxis compatibility alias, not the portable default. Preparation can execute commands and pull content, so it is not a static-safe check.
+Use the backend-neutral `prepare.commands`; `prepare` is a Pyxis compatibility alias, not the portable default. Preparation can execute commands and pull content, so it is not a static-safe check.
 
 ## Remote submission
 

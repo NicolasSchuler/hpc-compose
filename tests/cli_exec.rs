@@ -25,7 +25,7 @@ fn write_alloc_compose(dir: &std::path::Path, cache_dir: &std::path::Path) -> st
         &format!(
             r#"
 name: exec-demo
-x-slurm:
+slurm:
   cache_dir: {cache}
   job_name: exec-job
   nodes: 2
@@ -204,7 +204,7 @@ fn shell_service_launches_honest_sibling_srun_step_with_notice() {
         &format!(
             r#"
 name: shell-demo
-x-slurm:
+slurm:
   cache_dir: {cache}
   scratch:
     scope: shared
@@ -355,7 +355,7 @@ fn shell_service_mounts_active_attempt_dir_and_guards_config_drift() {
 
     let compose = root.join("compose.yaml");
     let spec_v1 = format!(
-        "name: demo\nx-slurm:\n  cache_dir: {}\n  resume:\n    path: {}\nservices:\n  app:\n    image: {}\n    command: [sleep, '60']\n    working_dir: /workspace\n",
+        "name: demo\nslurm:\n  cache_dir: {}\n  resume:\n    path: {}\nservices:\n  app:\n    image: {}\n    command: [sleep, '60']\n    working_dir: /workspace\n",
         root.join("cache").display(),
         root.join("resume").display(),
         local_image.display(),
@@ -648,7 +648,7 @@ fn shell_service_sets_is_resume_zero_on_attempt_zero_detects_backend_drift_and_r
         root,
         "base.yaml",
         &format!(
-            "x-slurm:\n  cache_dir: {}\n  resume:\n    path: {}\nservices:\n  app:\n    image: {}\n    command: ['sleep', '60']\n",
+            "slurm:\n  cache_dir: {}\n  resume:\n    path: {}\nservices:\n  app:\n    image: {}\n    command: ['sleep', '60']\n",
             cache_dir.display(),
             resume_dir.display(),
             image.display()
@@ -785,7 +785,7 @@ fn shell_on_a_queued_job_is_refused_before_srun() {
         &format!(
             r#"
 name: shell-queued
-x-slurm:
+slurm:
   cache_dir: {cache}
 services:
   app:

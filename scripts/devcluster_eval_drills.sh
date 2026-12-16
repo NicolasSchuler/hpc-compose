@@ -131,14 +131,14 @@ chmod +x '$ddir/fakebin/nvidia-smi'"
 name: eval-load-blackout
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: /var/cache/hpc-compose
   nodes: 1
   gpus: 1
   time: '00:03:00'
   metrics:
     enabled: true
-    interval_seconds: 2
+    interval: 2
     collectors: [gpu, cpu]
 services:
   worker:
@@ -307,27 +307,27 @@ chmod +x '$ddir/fakebin/nvidia-smi'"
 name: eval-multinode-watchdog
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: /var/cache/hpc-compose
   nodes: 2
   gpus_per_node: 1
   time: '00:03:00'
   metrics:
     enabled: true
-    interval_seconds: 2
+    interval: 2
     collectors: [gpu, cpu]
   watchdog:
     enabled: true
     action: warn
-    grace_period_seconds: 1
+    grace_period: 1
     gpu:
-      window_seconds: 4
+      window: 4
       compute_below_pct: 10
 services:
   idle_worker:
     image: unused
     command: ['/bin/bash', '-lc', 'sleep 10']
-    x-slurm:
+    slurm:
       placement:
         node_range: '0'
 EOF"
@@ -381,7 +381,7 @@ run_walltime_kill() {
 name: eval-walltime-kill
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: /var/cache/hpc-compose
   nodes: 1
   time: '00:01:00'
@@ -441,7 +441,7 @@ run_lifecycle_recovery() {
 name: eval-lifecycle-restart
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: /var/cache/hpc-compose
   nodes: 1
   time: '00:03:00'
@@ -453,7 +453,7 @@ services:
     readiness:
       type: log
       pattern: 'server-ready'
-      timeout_seconds: 30
+      timeout: 30
   driver:
     image: unused
     depends_on:
@@ -506,7 +506,7 @@ PY
 name: eval-graceful-cancel
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: /var/cache/hpc-compose
   nodes: 1
   time: '00:03:00'
@@ -550,20 +550,20 @@ run_semantic_phases() {
   local hdir="$host_case_dir/semantic-phases"
   mkdir -p "$hdir"
   inctr mkdir -p "$ddir"
-  note "Drill 5: semantic-phases (x-slurm.phases service+marker+log on live Slurm + stats --by-phase conservation)"
+  note "Drill 5: semantic-phases (slurm.phases service+marker+log on live Slurm + stats --by-phase conservation)"
 
   inctr bash -lc "cat > '$ddir/compose.yaml' <<'EOF'
 name: eval-semantic-phases
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: /var/cache/hpc-compose
   nodes: 1
   gpus: 1
   time: '00:03:00'
   metrics:
     enabled: true
-    interval_seconds: 2
+    interval: 2
     collectors: [gpu, cpu]
   phases:
     - name: warmup

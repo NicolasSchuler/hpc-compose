@@ -25,6 +25,141 @@
       ],
       "type": "object"
     },
+    "BundleTrustReport": {
+      "description": "Combined cryptographic verification report for a bundle or artifact export.",
+      "properties": {
+        "author_signatures": {
+          "description": "Author signature verification records (`hpc-compose:bundle:v1` / `artifact:v1` / `tarball:v1`).",
+          "items": {
+            "$ref": "#/$defs/VerifiedSignatureRecord"
+          },
+          "type": "array"
+        },
+        "bundle_root_sha256": {
+          "description": "Lowercase hex SHA-256 of the signed root checksum manifest (`SHA256SUMS` or `<name>.sha256`).",
+          "type": "string"
+        },
+        "container_chain": {
+          "description": "Per-service container verification verdicts when recorded.",
+          "items": {
+            "$ref": "#/$defs/ServiceContainerTrustVerdict"
+          },
+          "type": "array"
+        },
+        "failures": {
+          "description": "Detailed failure reasons when `policy_satisfied == false`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "policy_satisfied": {
+          "description": "Whether the active verification policy was satisfied.",
+          "type": "boolean"
+        },
+        "signature_status": {
+          "$ref": "#/$defs/SignatureStatus",
+          "description": "Overall signature status (`unsigned`, `present_unverified`, `verified`, `failed`)."
+        },
+        "witness_signatures": {
+          "description": "Reserved witness signature verification records (`hpc-compose:witness:v1`).",
+          "items": {
+            "$ref": "#/$defs/VerifiedSignatureRecord"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "bundle_root_sha256",
+        "signature_status",
+        "policy_satisfied"
+      ],
+      "type": "object"
+    },
+    "ContainerTrustPolicy": {
+      "description": "Opt-in container verification enforcement policy.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Container verification disabled (default).",
+          "type": "string"
+        },
+        {
+          "const": "warn",
+          "description": "Verify when possible and warn on failures without blocking launch.",
+          "type": "string"
+        },
+        {
+          "const": "blessed_base",
+          "description": "Require verified base images; allow tracked `prepare` derivation from verified bases.",
+          "type": "string"
+        },
+        {
+          "const": "blessed_only",
+          "description": "Require the final executed runtime image itself to be verified.",
+          "type": "string"
+        }
+      ]
+    },
+    "ContainerVerificationReceipt": {
+      "description": "Cryptographic receipt persisted when a container artifact is verified.",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/VerificationBackendKind",
+          "description": "Verification mechanism that produced this receipt."
+        },
+        "key_fingerprint": {
+          "description": "Signer public-key SHA-256 fingerprint (e.g. `SHA256:...`).",
+          "type": "string"
+        },
+        "namespace": {
+          "description": "Verification namespace or trust domain (e.g. `hpc-compose:container:v1`).",
+          "type": "string"
+        },
+        "offline": {
+          "description": "Whether verification completed without network access.",
+          "type": "boolean"
+        },
+        "principal": {
+          "description": "Signer principal or certificate identity.",
+          "type": "string"
+        },
+        "trust_root_sha256": {
+          "description": "Lowercase hex SHA-256 of the trust root (public key or `allowed_signers`) used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verified_artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the verified `.sqsh` or `.sif` artifact on disk.",
+          "type": "string"
+        },
+        "verified_artifact_size_bytes": {
+          "description": "Byte length of the verified artifact on disk.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verified_at_unix": {
+          "description": "Unix timestamp (seconds) when verification succeeded.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "backend",
+        "verified_artifact_sha256",
+        "verified_artifact_size_bytes",
+        "verified_at_unix",
+        "principal",
+        "key_fingerprint",
+        "namespace",
+        "offline"
+      ],
+      "type": "object"
+    },
     "JobBundleReceiptEntry": {
       "description": "Cryptographic binding for one job inside `bundle-receipt.json`.",
       "properties": {
@@ -97,6 +232,13 @@
             "$ref": "#/$defs/ResolvedImageDigest"
           },
           "description": "Per-service resolved container image digests (including `base_artifact_sha256`\nand `prepare_recipe_sha256` when `x-runtime.prepare` customized a base image).",
+          "type": "object"
+        },
+        "service_wraps": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ServiceWrapProvenance"
+          },
+          "description": "Per-service redaction-safe profiler/command wrapper provenance (`label`\nbasename + `argv_sha256`) when `services.<svc>.wrap` or `--wrap` was active.",
           "type": "object"
         },
         "source_content_hash": {
@@ -236,6 +378,17 @@
             "null"
           ]
         },
+        "base_verification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContainerVerificationReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Verification receipt recorded for the base image under `runtime.verify`."
+        },
         "prepare_recipe_sha256": {
           "description": "Lowercase hex SHA-256 of the canonical `x-runtime.prepare` recipe when\nthe runtime image was customized during `prepare`.",
           "type": [
@@ -249,6 +402,17 @@
             "string",
             "null"
           ]
+        },
+        "runtime_verification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContainerVerificationReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Verification receipt recorded for the final runtime image under\n`runtime.verify`."
         }
       },
       "type": "object"
@@ -314,6 +478,20 @@
             "null"
           ]
         },
+        "signature_path": {
+          "description": "Path to `SIGNATURES/01-author-<fp16>.sshsig` when `--sign` was enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signer_fingerprint": {
+          "description": "Canonical `SHA256:...` public-key fingerprint used when `--sign` was enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "tarball_path": {
           "description": "Path to `<out_dir>.tar.gz` when `--tarball` was enabled.",
           "type": [
@@ -323,6 +501,13 @@
         },
         "tarball_sha256": {
           "description": "Hex SHA-256 of `<out_dir>.tar.gz` when `--tarball` was enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tarball_signature_path": {
+          "description": "Path to `<out_dir>.tar.gz.sha256.sshsig` when `--tarball --sign` was enabled.",
           "type": [
             "string",
             "null"
@@ -458,6 +643,17 @@
           "$ref": "#/$defs/RedactionSummary",
           "description": "Aggregate redaction summary from `redaction-report.json`."
         },
+        "trust": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BundleTrustReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Cryptographic signature and chain-of-custody verification report when\nsignatures or a trust policy are present."
+        },
         "verified": {
           "description": "`true` when checksums, receipt digests, and `--archive-root` replay all passed.",
           "type": "boolean"
@@ -470,6 +666,147 @@
         "jobs_replayed",
         "receipt",
         "redaction"
+      ],
+      "type": "object"
+    },
+    "ServiceContainerTrustVerdict": {
+      "description": "Per-service container trust check summary inside a [`BundleTrustReport`].",
+      "properties": {
+        "detail": {
+          "description": "Human-readable summary of what was checked.",
+          "type": "string"
+        },
+        "policy": {
+          "$ref": "#/$defs/ContainerTrustPolicy",
+          "description": "Policy evaluated for this service."
+        },
+        "satisfied": {
+          "description": "Whether the recorded container verification receipt satisfied `policy`.",
+          "type": "boolean"
+        },
+        "service": {
+          "description": "Service name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "policy",
+        "satisfied",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "ServiceWrapProvenance": {
+      "description": "Redaction-safe profiler/command wrapper provenance recorded per service.\n\nStores only the wrapper executable basename (`label`, never full host paths)\nand a SHA-256 digest over the full wrapper argv (`argv_sha256`) so `diff`\nand `diff --jobs` can flag profiled vs. unprofiled runs as confounders\nwithout leaking host paths or secrets.",
+      "properties": {
+        "argv_sha256": {
+          "description": "Lowercase hex SHA-256 digest of the full length-prefixed wrapper argv.",
+          "type": "string"
+        },
+        "label": {
+          "description": "Basename of `wrap[0]` (e.g. `nsys`, `perf`, `likwid-perfctr`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "argv_sha256"
+      ],
+      "type": "object"
+    },
+    "SignatureStatus": {
+      "description": "Overall detached signature status reported during verification.",
+      "oneOf": [
+        {
+          "const": "unsigned",
+          "description": "No detached signatures are present.",
+          "type": "string"
+        },
+        {
+          "const": "present_unverified",
+          "description": "Detached signature files exist but no verification key/policy was supplied.",
+          "type": "string"
+        },
+        {
+          "const": "verified",
+          "description": "Detached signature(s) verified cleanly against the supplied key/policy.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Signature verification failed or policy was not satisfied.",
+          "type": "string"
+        }
+      ]
+    },
+    "VerificationBackendKind": {
+      "description": "Cryptographic verifier mechanism recorded on a [`ContainerVerificationReceipt`].",
+      "oneOf": [
+        {
+          "const": "digest_only",
+          "description": "Digest-only pin verification (`@sha256:` without external signature check).",
+          "type": "string"
+        },
+        {
+          "const": "ssh_sig",
+          "description": "Detached OpenSSH `SSHSIG` sidecar (`<image>.sshsig`).",
+          "type": "string"
+        },
+        {
+          "const": "apptainer_sif",
+          "description": "Native Apptainer/Singularity `.sif` embedded signature verification.",
+          "type": "string"
+        },
+        {
+          "const": "cosign_offline",
+          "description": "Air-gapped keyed Cosign verification (`cosign verify --key --insecure-ignore-tlog=true`).",
+          "type": "string"
+        },
+        {
+          "const": "cosign_keyless",
+          "description": "Keyless OIDC Cosign verification (`--certificate-identity` + `--certificate-oidc-issuer`).",
+          "type": "string"
+        }
+      ]
+    },
+    "VerifiedSignatureRecord": {
+      "description": "Outcome for one detached signature file checked during verification.",
+      "properties": {
+        "detail": {
+          "description": "Optional failure or status explanation.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filename": {
+          "description": "Signature filename (e.g. `01-author-0123456789abcdef.sshsig`).",
+          "type": "string"
+        },
+        "key_fingerprint": {
+          "description": "SHA-256 fingerprint of the signature's public key (`SHA256:...`).",
+          "type": "string"
+        },
+        "namespace": {
+          "description": "OpenSSH `SSHSIG` namespace carried inside the signature envelope.",
+          "type": "string"
+        },
+        "principal": {
+          "description": "Matched signer principal from `allowed_signers` or `--verify-key`.",
+          "type": "string"
+        },
+        "valid": {
+          "description": "Whether cryptographic verification succeeded against the supplied trust anchor.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "filename",
+        "principal",
+        "key_fingerprint",
+        "namespace",
+        "valid"
       ],
       "type": "object"
     }

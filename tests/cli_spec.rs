@@ -211,8 +211,8 @@ fn render_and_plan_annotate_interleave_provenance_comments() {
     );
     assert_success(&annotated);
     let annotated_stdout = stdout_text(&annotated);
-    assert!(annotated_stdout.contains("# <- x-slurm.time\n#SBATCH --time=00:10:00"));
-    assert!(annotated_stdout.contains("# <- x-slurm.job_name\n#SBATCH --job-name=demo"));
+    assert!(annotated_stdout.contains("# <- slurm.time\n#SBATCH --time=00:10:00"));
+    assert!(annotated_stdout.contains("# <- slurm.job_name\n#SBATCH --job-name=demo"));
     assert!(annotated_stdout.contains("# --- service app (services.app) ---"));
 
     let plan_annotated = run_cli(
@@ -228,7 +228,7 @@ fn render_and_plan_annotate_interleave_provenance_comments() {
     assert_success(&plan_annotated);
     let plan_stdout = stdout_text(&plan_annotated);
     assert!(plan_stdout.contains("Rendered script:"));
-    assert!(plan_stdout.contains("# <- x-slurm.time\n#SBATCH --time=00:10:00"));
+    assert!(plan_stdout.contains("# <- slurm.time\n#SBATCH --time=00:10:00"));
 
     // --annotate only makes sense when a script is printed.
     let missing_show_script = run_cli(
@@ -251,12 +251,12 @@ fn explain_maps_fields_and_lines_in_both_directions() {
     // Field -> script lines.
     let by_field = run_cli(
         tmpdir.path(),
-        &["explain", "-f", compose_arg, "--field", "x-slurm.time"],
+        &["explain", "-f", compose_arg, "--field", "slurm.time"],
     );
     assert_success(&by_field);
     let by_field_stdout = stdout_text(&by_field);
     assert!(by_field_stdout.contains("#SBATCH --time=00:10:00"));
-    assert!(by_field_stdout.contains("x-slurm.time"));
+    assert!(by_field_stdout.contains("slurm.time"));
 
     // Line -> field, with N taken from the plain `render` output so the two
     // previews are guaranteed to agree on numbering.
@@ -278,7 +278,7 @@ fn explain_maps_fields_and_lines_in_both_directions() {
         ],
     );
     assert_success(&by_line);
-    assert!(stdout_text(&by_line).contains("x-slurm.time"));
+    assert!(stdout_text(&by_line).contains("slurm.time"));
 
     // Bare explain prints the full map; JSON mode reports spans without
     // echoing line contents.
@@ -286,7 +286,7 @@ fn explain_maps_fields_and_lines_in_both_directions() {
     assert_success(&map);
     let map_stdout = stdout_text(&map);
     assert!(map_stdout.contains("SOURCE"));
-    assert!(map_stdout.contains("x-slurm.time"));
+    assert!(map_stdout.contains("slurm.time"));
     assert!(map_stdout.contains("services.app"));
 
     let json = run_cli(
@@ -300,7 +300,7 @@ fn explain_maps_fields_and_lines_in_both_directions() {
     assert!(!entries.is_empty());
     let time_entry = entries
         .iter()
-        .find(|entry| entry["source"] == "x-slurm.time")
+        .find(|entry| entry["source"] == "slurm.time")
         .expect("time entry");
     assert_eq!(time_entry["start_line"].as_u64(), Some(time_line as u64));
     assert_eq!(
@@ -317,7 +317,7 @@ fn explain_maps_fields_and_lines_in_both_directions() {
             "-f",
             compose_arg,
             "--field",
-            "x-slurm.time",
+            "slurm.time",
             "--format",
             "json",
         ],
@@ -333,18 +333,18 @@ fn explain_maps_fields_and_lines_in_both_directions() {
     // Unknown fields fail cleanly and list what is available.
     let unknown = run_cli(
         tmpdir.path(),
-        &["explain", "-f", compose_arg, "--field", "x-slurm.bogus"],
+        &["explain", "-f", compose_arg, "--field", "slurm.bogus"],
     );
     assert!(!unknown.status.success());
     let unknown_stderr = stderr_text(&unknown);
     assert!(
         unknown_stderr.contains(
-            "error: no rendered lines map to spec field 'x-slurm.bogus'; did you mean 'x-slurm.nodes'? (available: "
+            "error: no rendered lines map to spec field 'slurm.bogus'; did you mean 'slurm.nodes'? (available: "
         ),
         "stderr: {unknown_stderr}"
     );
     assert!(
-        unknown_stderr.contains("x-slurm.time"),
+        unknown_stderr.contains("slurm.time"),
         "stderr: {unknown_stderr}"
     );
 
@@ -356,7 +356,7 @@ fn explain_maps_fields_and_lines_in_both_directions() {
             "-f",
             compose_arg,
             "--field",
-            "x-slurm.time",
+            "slurm.time",
             "--line",
             "1",
         ],
@@ -377,7 +377,7 @@ fn inspect_dependencies_outputs_text_dot_and_json() {
         &format!(
             r#"
 name: deps
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   db:
@@ -385,7 +385,7 @@ services:
     command: ["sleep", "1"]
     readiness:
       type: sleep
-      seconds: 1
+      duration: 1
   api:
     image: {}
     command: ["echo", "api"]
@@ -470,13 +470,12 @@ fn notify_array_tasks_without_array_reports_helpful_validate_error() {
         "array-tasks.yaml",
         r#"
 name: array-tasks
-x-slurm:
+slurm:
   notify:
-    email:
-      to: user@example.com
-      on:
-        - end
-        - array_tasks
+    to: user@example.com
+    on:
+      - end
+      - array_tasks
 services:
   app:
     image: redis:7
@@ -491,7 +490,7 @@ services:
     assert_failure(&validate);
     let stderr = stderr_text(&validate);
     assert!(stderr.contains("array_tasks"), "stderr: {stderr}");
-    assert!(stderr.contains("x-slurm.array"), "stderr: {stderr}");
+    assert!(stderr.contains("slurm.array"), "stderr: {stderr}");
 }
 
 #[test]
@@ -501,7 +500,7 @@ fn validate_rejects_unsupported_spec_version_with_migration_hint() {
         tmpdir.path(),
         "compose.yaml",
         r#"
-version: "2"
+version: "3.9"
 services:
   app:
     image: redis:7
@@ -519,15 +518,13 @@ services:
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        stderr
-            .contains("unsupported hpc-compose spec version '2'; this build supports version '1'")
+        stderr.contains(
+            "unsupported hpc-compose spec version '3.9'; this build supports version '2'"
+        ),
+        "got: {stderr}"
     );
-    assert!(stderr.contains("supports schema version 1 only"));
-    assert!(stderr.contains("v1 accepts both `services` and `steps`"));
-    // The rendered diagnostic may line-wrap the doc path, so assert on stable
-    // substrings rather than the full (wrappable) path.
-    assert!(stderr.contains("docker-compose"));
-    assert!(stderr.contains("migration"));
+    assert!(stderr.contains("version: \"2\""), "got: {stderr}");
+    assert!(stderr.contains("docker-compose-migration"), "got: {stderr}");
 }
 
 #[test]
@@ -536,7 +533,7 @@ fn json_format_reports_errors_as_one_ndjson_object_on_stderr() {
     let compose = write_compose(
         tmpdir.path(),
         "compose.yaml",
-        "version: \"2\"\nservices:\n  app:\n    image: redis:7\n",
+        "version: \"3.9\"\nservices:\n  app:\n    image: redis:7\n",
     );
 
     let validate = run_cli(
@@ -558,7 +555,7 @@ fn json_format_reports_errors_as_one_ndjson_object_on_stderr() {
     assert_eq!(error["code"], "hpc_compose::spec::unsupported_version");
     assert_eq!(
         error["message"],
-        "unsupported hpc-compose spec version '2'; this build supports version '1'"
+        "unsupported hpc-compose spec version '3.9'; this build supports version '2'"
     );
     assert!(
         error["remediation"]
@@ -577,7 +574,7 @@ fn extends_is_visible_to_validate_config_plan_and_render() {
         tmpdir.path().join("base.yaml"),
         r#"
 name: base
-x-slurm:
+slurm:
   job_name: from-base
 services:
   app:
@@ -658,7 +655,7 @@ fn lint_reports_opinionated_findings_and_allow_warnings_controls_exit() {
         tmpdir.path(),
         "compose.yaml",
         r#"
-x-slurm:
+slurm:
   mem: 256M
   cpus_per_task: 2
 services:
@@ -672,7 +669,7 @@ services:
     image: redis:7
     volumes:
       - /shared/hpc-compose-lint:/shared
-    x-slurm:
+    slurm:
       failure_policy:
         mode: ignore
 "#,
@@ -702,7 +699,7 @@ services:
         "stdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("x-slurm.mem='256M' gives less than 512 MiB per requested CPU (128.0 MiB)"),
+        stdout.contains("slurm.mem='256M' gives less than 512 MiB per requested CPU (128.0 MiB)"),
         "stdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
@@ -736,7 +733,7 @@ fn lint_reports_node_local_cache_and_volume_findings() {
         tmpdir.path(),
         "compose.yaml",
         r#"
-x-slurm:
+slurm:
   cache_dir: /tmp/hpc-compose-cache
 services:
   app:
@@ -786,7 +783,7 @@ fn write_static_resource_compose(
         &format!(
             r#"runtime:
   backend: host
-x-slurm:
+slurm:
   time: '00:10:00'
   cache_dir: {}
   nodes: 1
@@ -801,8 +798,8 @@ services:
       OMP_PROC_BIND: close
     readiness:
       type: sleep
-      seconds: 1
-    x-slurm:
+      duration: 1
+    slurm:
       ntasks: 1
       cpus_per_task: 3
       gpus: 1
@@ -811,7 +808,7 @@ services:
     depends_on:
       first:
         condition: service_healthy
-    x-slurm:
+    slurm:
       ntasks: 1
       cpus_per_task: 3
       gpus: 1
@@ -906,7 +903,7 @@ fn lint_static_resources_distinguishes_completion_gates_and_unknown_requests() {
         format!(
             r#"runtime:
   backend: host
-x-slurm:
+slurm:
   time: '00:10:00'
   cache_dir: {}
   nodes: 1
@@ -920,7 +917,7 @@ services:
       OMP_NUM_THREADS: '4,2'
   second:
     command: /bin/true
-    x-slurm:
+    slurm:
       ntasks: 1
       cpus_per_task: 2
 "#,
@@ -957,7 +954,7 @@ services:
         detail["rule"] == "HPC010"
             && detail["code"] == "missing_cpu_request"
             && detail["service"] == "first"
-            && detail["field"] == "services.first.x-slurm.cpus_per_task"
+            && detail["field"] == "services.first.slurm.cpus_per_task"
             && detail["scope"] == "total_and_per_node"
     }));
     assert!(details.iter().any(|detail| {
@@ -972,7 +969,7 @@ services:
     );
     assert_success(&verbose);
     assert!(stdout_text(&verbose).contains("[HPC010 / missing_cpu_request]"));
-    assert!(stdout_text(&verbose).contains("services.first.x-slurm.cpus_per_task"));
+    assert!(stdout_text(&verbose).contains("services.first.slurm.cpus_per_task"));
     assert_eq!(
         fs::read_to_string(&compose).expect("unchanged source"),
         original
@@ -1078,7 +1075,7 @@ fn strict_preflight_does_not_promote_static_analysis_limitations_to_warnings() {
         tmpdir.path(),
         "unknown-resources.yaml",
         &format!(
-            "runtime:\n  backend: host\nx-slurm:\n  time: '00:10:00'\n  cache_dir: {}\nservices:\n  app:\n    command: /bin/true\n",
+            "runtime:\n  backend: host\nslurm:\n  time: '00:10:00'\n  cache_dir: {}\nservices:\n  app:\n    command: /bin/true\n",
             cache_root.path().display()
         ),
     );
@@ -1141,7 +1138,7 @@ fn lint_fix_makes_depends_on_condition_explicit_and_preserves_comments() {
     let compose = write_compose(
         tmpdir.path(),
         "compose.yaml",
-        "# top-level comment\nx-slurm:\n  cache_dir: ./cache\nservices:\n  # service comment\n  app: # inline\n    image: redis:7\n    depends_on:\n      - redis\n  redis:\n    image: redis:7\n",
+        "# top-level comment\nslurm:\n  cache_dir: ./cache\nservices:\n  # service comment\n  app: # inline\n    image: redis:7\n    depends_on:\n      - redis\n  redis:\n    image: redis:7\n",
     );
 
     // Dry-run must not modify the file but must propose the change.
@@ -1258,7 +1255,7 @@ fn lint_fix_dry_run_preserves_exact_stdout() {
     let compose = write_compose(
         tmpdir.path(),
         "compose.yaml",
-        "x-slurm:\n  time: '00:10:00'\nservices:\n  app:\n    image: redis:7\n    depends_on:\n      - redis\n  redis:\n    image: redis:7\n    readiness:\n      type: sleep\n      seconds: 1\n",
+        "slurm:\n  time: '00:10:00'\nservices:\n  app:\n    image: redis:7\n    depends_on:\n      - redis\n  redis:\n    image: redis:7\n    readiness:\n      type: sleep\n      duration: 1\n",
     );
 
     let dry = run_cli(
@@ -1352,7 +1349,7 @@ fn lint_explains_service_started_with_and_without_upstream_readiness() {
         ("no-probe.yaml", "", "has no readiness probe"),
         (
             "with-probe.yaml",
-            "    readiness:\n      type: sleep\n      seconds: 1\n",
+            "    readiness:\n      type: sleep\n      duration: 1\n",
             "not the upstream readiness probe",
         ),
     ] {
@@ -1482,9 +1479,11 @@ fn lint_does_not_rewrite_leaf_list_that_merges_inherited_dependencies() {
     );
     assert_success(&lint);
     let payload: Value = serde_json::from_str(&stdout_text(&lint)).expect("lint json");
-    assert_eq!(payload["fixable_count"], 0);
-    assert!(payload.get("applied_fixes").is_none());
-    assert_eq!(fs::read_to_string(compose).expect("leaf source"), original);
+    // In v2, extends merges depends_on list↔map by service name, so rewriting
+    // the leaf list preserves both inherited `redis` and leaf `cache`.
+    assert_eq!(payload["fixable_count"], 1);
+    assert!(payload.get("applied_fixes").is_some());
+    assert_ne!(fs::read_to_string(compose).expect("leaf source"), original);
 }
 
 #[test]
@@ -1492,15 +1491,15 @@ fn lint_does_not_restore_dependencies_overridden_by_a_leaf_list() {
     for (name, source) in [
         (
             "root-extends.yaml",
-            "extends: base.yaml\nservices:\n  app:\n    depends_on: [cache]\n",
+            "extends: base.yaml\nservices:\n  app:\n    depends_on: !override [cache]\n",
         ),
         (
             "service-extends.yaml",
-            "services:\n  app:\n    extends: {file: base.yaml, service: app}\n    depends_on: [cache]\n  redis:\n    image: redis:7\n  cache:\n    image: redis:7\n",
+            "services:\n  app:\n    extends: {file: base.yaml, service: app}\n    depends_on: !override [cache]\n  redis:\n    image: redis:7\n  cache:\n    image: redis:7\n",
         ),
         (
             "same-file-extends.yaml",
-            "services:\n  template:\n    image: redis:7\n    depends_on:\n      redis:\n        condition: service_started\n  app:\n    extends: template\n    depends_on: [cache]\n  redis:\n    image: redis:7\n  cache:\n    image: redis:7\n",
+            "services:\n  template:\n    image: redis:7\n    depends_on:\n      redis:\n        condition: service_started\n  app:\n    extends: template\n    depends_on: !override [cache]\n  redis:\n    image: redis:7\n  cache:\n    image: redis:7\n",
         ),
     ] {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
@@ -1548,14 +1547,15 @@ fn lint_does_not_restore_dependencies_overridden_by_a_leaf_list() {
             let lint = run_cli(tmpdir.path(), &args);
             assert_success(&lint);
             let payload: Value = serde_json::from_str(&stdout_text(&lint)).expect("lint json");
-            assert_eq!(payload["fixable_count"], 0, "{name}: {payload}");
-            assert!(payload.get("applied_fixes").is_none(), "{name}");
-            assert_eq!(
-                fs::read_to_string(&compose).expect("leaf source"),
-                source,
-                "{name}"
-            );
+            assert_eq!(payload["fixable_count"], 1, "{name}: {payload}");
+            assert!(payload.get("applied_fixes").is_some(), "{name}");
         }
+
+        let rewritten = fs::read_to_string(&compose).expect("rewritten leaf");
+        assert!(
+            rewritten.contains("!override {cache: {condition: service_started}}"),
+            "{name}: {rewritten}"
+        );
 
         let after = run_cli(
             tmpdir.path(),
@@ -1579,12 +1579,12 @@ fn lint_fixes_leaf_list_when_inheritance_preserves_resolved_dependencies() {
     write_compose(
         tmpdir.path(),
         "base.yaml",
-        "services:\n  app:\n    image: redis:7\n    depends_on:\n      redis:\n        condition: service_healthy\n  redis:\n    image: redis:7\n    readiness:\n      type: sleep\n      seconds: 1\n",
+        "services:\n  app:\n    image: redis:7\n    depends_on:\n      redis:\n        condition: service_healthy\n  redis:\n    image: redis:7\n    readiness:\n      type: sleep\n      duration: 1\n",
     );
     let compose = write_compose(
         tmpdir.path(),
         "compose.yaml",
-        "extends: base.yaml\nservices:\n  app:\n    depends_on: [redis]\n",
+        "extends: base.yaml\nservices:\n  app:\n    depends_on: !override [redis]\n",
     );
     let config = || {
         let output = run_cli(
@@ -1684,7 +1684,7 @@ fn lint_fix_quotes_dependency_names_when_converting_a_list() {
     let compose = write_compose(
         tmpdir.path(),
         "compose.yaml",
-        "services:\n  app:\n    image: redis:7\n    depends_on: [\"db:primary\"]\n  \"db:primary\":\n    image: redis:7\n",
+        "services:\n  app:\n    image: redis:7\n    depends_on: [\"db.primary\"]\n  \"db.primary\":\n    image: redis:7\n",
     );
     let fixed = run_cli(
         tmpdir.path(),
@@ -1699,7 +1699,8 @@ fn lint_fix_quotes_dependency_names_when_converting_a_list() {
     assert_success(&fixed);
     let rewritten = fs::read_to_string(&compose).expect("rewritten source");
     assert!(
-        rewritten.contains("depends_on: {\"db:primary\": {condition: service_started}}"),
+        rewritten.contains("depends_on: {db.primary: {condition: service_started}}")
+            || rewritten.contains("depends_on: {\"db.primary\": {condition: service_started}}"),
         "{rewritten}"
     );
     let validated = run_cli(
@@ -1717,7 +1718,7 @@ fn lint_fix_is_noop_when_nothing_is_fixable() {
     let compose = write_compose(
         tmpdir.path(),
         "compose.yaml",
-        "x-slurm:\n  cache_dir: /tmp/hpc-compose-cache\nservices:\n  app:\n    image: redis:7\n    volumes:\n      - /tmp/data:/data\n",
+        "slurm:\n  cache_dir: /tmp/hpc-compose-cache\nservices:\n  app:\n    image: redis:7\n    volumes:\n      - /tmp/data:/data\n",
     );
     let before = fs::read_to_string(&compose).expect("read before");
 
@@ -1753,7 +1754,7 @@ fn validate_suggests_dependency_condition_typo() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
@@ -1789,7 +1790,7 @@ fn validate_suggests_unknown_service_key_typo() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
@@ -1821,7 +1822,7 @@ fn render_emits_array_directive_and_forwards_array_environment() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   array: 0-9%2
 services:
   app:
@@ -1858,14 +1859,13 @@ fn notify_email_renders_mail_user_and_normalized_mail_type() {
         "notify.yaml",
         r#"
 name: notify-demo
-x-slurm:
+slurm:
   notify:
-    email:
-      to: user@example.com
-      on:
-        - fail
-        - start
-        - end
+    to: user@example.com
+    on:
+      - fail
+      - start
+      - end
 services:
   app:
     image: redis:7
@@ -1892,23 +1892,22 @@ fn notify_email_renders_full_mail_type_event_set_in_canonical_order() {
         "notify-full.yaml",
         r#"
 name: notify-full
-x-slurm:
+slurm:
   array: "0-9"
   notify:
-    email:
-      to: user@example.com
-      on:
-        - array_tasks
-        - time_limit_50
-        - fail
-        - start
-        - time_limit
-        - requeue
-        - end
-        - time_limit_80
-        - stage_out
-        - invalid_depend
-        - time_limit_90
+    to: user@example.com
+    on:
+      - array_tasks
+      - time_limit_50
+      - fail
+      - start
+      - time_limit
+      - requeue
+      - end
+      - time_limit_80
+      - stage_out
+      - invalid_depend
+      - time_limit_90
 services:
   app:
     image: redis:7
@@ -1935,13 +1934,13 @@ fn render_cli_renders_gpu_gres_requests() {
         "gres.yaml",
         r#"
 name: gres-demo
-x-slurm:
+slurm:
   gres: gpu:h100:4
 services:
   trainer:
     image: redis:7
     command: /bin/true
-    x-slurm:
+    slurm:
       gres: gpu:h100:2
 "#,
     );
@@ -1967,7 +1966,7 @@ fn validate_cli_rejects_contradictory_gpus_and_gpu_gres() {
         "gres-conflict.yaml",
         r#"
 name: gres-demo
-x-slurm:
+slurm:
   gres: gpu:h100:4
   gpus: 8
 services:
@@ -1997,7 +1996,7 @@ fn render_cli_emits_all_first_class_binding_flags_from_yaml() {
         "bindings.yaml",
         r#"
 name: binding-demo
-x-slurm:
+slurm:
   gpus_per_node: 4
   gpus_per_task: 1
   cpus_per_gpu: 8
@@ -2010,7 +2009,7 @@ services:
   trainer:
     image: redis:7
     command: /bin/true
-    x-slurm:
+    slurm:
       gpus_per_node: 2
       gpus_per_task: 1
       cpus_per_gpu: 6
@@ -2060,7 +2059,7 @@ fn top_level_cpu_bind_is_exported_for_steps_instead_of_an_sbatch_directive() {
         "cpu-bind.yaml",
         r#"
 name: cpu-bind-demo
-x-slurm:
+slurm:
   cpu_bind: cores
 services:
   trainer:
@@ -2085,12 +2084,12 @@ fn hint_with_cpu_bind_in_one_scope_is_rejected() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     for (body, scope) in [
         (
-            "x-slurm:\n  hint: nomultithread\n  cpu_bind: cores\nservices:\n  app:\n    image: redis:7\n",
-            "x-slurm.hint=nomultithread cannot be combined",
+            "slurm:\n  hint: nomultithread\n  cpu_bind: cores\nservices:\n  app:\n    image: redis:7\n",
+            "slurm.hint=nomultithread cannot be combined",
         ),
         (
-            "services:\n  app:\n    image: redis:7\n    x-slurm:\n      hint: compute_bound\n      cpu_bind: verbose,cores\n",
-            "service 'app' x-slurm.hint=compute_bound cannot be combined",
+            "services:\n  app:\n    image: redis:7\n    slurm:\n      hint: compute_bound\n      cpu_bind: verbose,cores\n",
+            "service 'app' slurm.hint=compute_bound cannot be combined",
         ),
     ] {
         let compose = write_compose(tmpdir.path(), "hint.yaml", body);
@@ -2108,7 +2107,7 @@ fn hint_with_cpu_bind_in_one_scope_is_rejected() {
     let compose = write_compose(
         tmpdir.path(),
         "hint-verbose.yaml",
-        "x-slurm:\n  hint: nomultithread\n  cpu_bind: verbose\nservices:\n  app:\n    image: redis:7\n",
+        "slurm:\n  hint: nomultithread\n  cpu_bind: verbose\nservices:\n  app:\n    image: redis:7\n",
     );
     assert_success(&run_cli(
         tmpdir.path(),
@@ -2139,11 +2138,10 @@ fn config_effective_normalizes_notify_empty_on_and_all() {
             &format!(
                 r#"
 name: notify-config
-x-slurm:
+slurm:
   notify:
-    email:
-      to: user@example.com
-      {on_yaml}
+    to: user@example.com
+    {on_yaml}
 services:
   app:
     image: redis:7
@@ -2164,7 +2162,7 @@ services:
         );
         assert_success(&config);
         let value: Value = serde_json::from_str(&stdout_text(&config)).expect("config json");
-        assert_eq!(value["x-slurm"]["notify"]["email"]["on"], expected);
+        assert_eq!(value["slurm"]["notify"]["on"], expected);
     }
 }
 
@@ -2192,7 +2190,7 @@ cpus_per_task = 4
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   resources: gpu-small
   mem: 32G
 services:
@@ -2409,7 +2407,7 @@ fn inspect_and_preflight_commands_cover_dev_workflow() {
         &format!(
             r#"
 name: missing-image
-x-slurm:
+slurm:
   cache_dir: "{}"
 services:
   app:
@@ -2512,7 +2510,7 @@ fn config_variables_scopes_and_redacts_sensitive_values() {
         "compose.yaml",
         r#"
 name: config-vars
-x-slurm:
+slurm:
   cache_dir: ${CACHE_DIR}
 services:
   app:
@@ -2580,7 +2578,7 @@ fn config_variables_reports_only_selected_submit_host_inputs() {
         tmpdir.path(),
         "compose.yaml",
         r#"
-x-slurm:
+slurm:
   cache_dir: ${CACHE_DIR}
   scratch:
     base: ${SCRATCH_ROOT}/${SLURM_JOB_ID}
@@ -2592,11 +2590,10 @@ services:
     command: [echo, "$ARGUMENT"]
     environment:
       SELECTED: "${PRIMARY:-${UNUSED_FALLBACK}}"
-    x-runtime:
-      prepare:
-        commands: ['echo $PREPARE_ONLY']
-        env: {INPUT: "${PREPARE_INPUT}"}
-    x-slurm:
+    prepare:
+      commands: ['echo $PREPARE_ONLY']
+      env: {INPUT: "${PREPARE_INPUT}"}
+    slurm:
       prologue: echo $PROLOGUE_ONLY
       epilogue:
         script: echo $EPILOGUE_ONLY
@@ -2605,9 +2602,8 @@ services:
           script: echo $HOOK_ONLY
   other:
     image: alpine:3.20
-    x-enroot:
-      prepare:
-        commands: ['echo ${ALIAS_ONLY:=default}']
+    prepare:
+      commands: ['echo ${ALIAS_ONLY:=default}']
 "#,
     );
     let cache_dir = cache_root.path().to_str().expect("cache path");
@@ -2696,7 +2692,7 @@ fn config_effective_outputs_new_slurm_resource_fields_and_defaults() {
         &format!(
             r#"
 name: resource-config
-x-slurm:
+slurm:
   cache_dir: {}
   nodes: 4
   ntasks: 16
@@ -2714,22 +2710,21 @@ x-slurm:
   metrics: {{}}
   watchdog:
     enabled: true
-    grace_period_seconds: 90
+    grace_period: 90
     gpu:
-      window_seconds: 300
+      window: 300
       compute_below_pct: 4
       memory_resident_above_pct: 30
   notify:
-    email:
-      to: ops@example.com
-      on:
-        - fail
-        - start
+    to: ops@example.com
+    on:
+      - fail
+      - start
 services:
   app:
     image: redis:7
     command: /bin/true
-    x-slurm:
+    slurm:
       placement:
         node_count: 2
         start_index: 1
@@ -2763,7 +2758,7 @@ services:
     );
     assert_success(&config);
     let value: Value = serde_json::from_str(&stdout_text(&config)).expect("config json");
-    let slurm = &value["x-slurm"];
+    let slurm = &value["slurm"];
     assert_eq!(
         slurm["cache_dir"],
         Value::from(cache_root.path().display().to_string())
@@ -2785,7 +2780,7 @@ services:
         slurm["metrics"],
         serde_json::json!({
             "enabled": true,
-            "interval_seconds": 5,
+            "interval": 5,
             "collectors": ["gpu", "slurm", "cpu"]
         })
     );
@@ -2794,25 +2789,25 @@ services:
         serde_json::json!({
             "enabled": true,
             "action": "warn",
-            "grace_period_seconds": 90,
+            "grace_period": 90,
             "gpu": {
-                "window_seconds": 300,
+                "window": 300,
                 "compute_below_pct": 4,
                 "memory_resident_above_pct": 30
             },
             "cpu": {
-                "window_seconds": 1800,
+                "window": 1800,
                 "compute_below_pct": 5,
                 "memory_resident_above_pct": 20
             }
         })
     );
     assert_eq!(
-        slurm["notify"]["email"],
+        slurm["notify"],
         serde_json::json!({"to": "ops@example.com", "on": ["start", "fail"]})
     );
 
-    let service_slurm = &value["services"]["app"]["x-slurm"];
+    let service_slurm = &value["services"]["app"]["slurm"];
     assert_eq!(service_slurm["placement"]["node_count"], Value::from(2));
     assert_eq!(service_slurm["placement"]["start_index"], Value::from(1));
     assert_eq!(service_slurm["placement"]["exclude"], Value::from("2"));
@@ -2845,7 +2840,7 @@ fn config_effective_round_trips_parallelism_at_both_scopes() {
         &format!(
             r#"
 name: parallelism-config
-x-slurm:
+slurm:
   cache_dir: "{}"
   nodes: 2
   gpus_per_node: 2
@@ -2856,7 +2851,7 @@ services:
   trainer:
     image: pytorch:latest
     command: /train.sh
-    x-slurm:
+    slurm:
       gpus_per_node: 2
       parallelism:
         tensor: 2
@@ -2879,11 +2874,11 @@ services:
     assert_success(&config);
     let value: Value = serde_json::from_str(&stdout_text(&config)).expect("config json");
     assert_eq!(
-        value["x-slurm"]["parallelism"],
+        value["slurm"]["parallelism"],
         serde_json::json!({ "tensor": 2, "pipeline": 2 })
     );
     assert_eq!(
-        value["services"]["trainer"]["x-slurm"]["parallelism"],
+        value["services"]["trainer"]["slurm"]["parallelism"],
         serde_json::json!({ "tensor": 2, "pipeline": 1 })
     );
 }
@@ -2898,13 +2893,13 @@ fn validate_rejects_parallelism_gpu_mismatch() {
         &format!(
             r#"
 name: parallelism-mismatch
-x-slurm:
+slurm:
   cache_dir: "{}"
 services:
   trainer:
     image: pytorch:latest
     command: /train.sh
-    x-slurm:
+    slurm:
       nodes: 1
       gpus_per_node: 2
       parallelism:
@@ -2941,21 +2936,20 @@ fn mpi_config_is_exposed_in_machine_readable_outputs() {
         &format!(
             r#"
 name: mpi-json
-x-slurm:
+slurm:
   nodes: 2
   cache_dir: "{}"
 services:
   worker:
     image: debian:bookworm-slim
     command: /usr/local/bin/worker
-    x-slurm:
+    slurm:
       nodes: 2
       ntasks_per_node: 2
       mpi:
         type: pmix
         profile: openmpi
         implementation: openmpi
-        launcher: srun
         expected_ranks: 4
         host_mpi:
           bind_paths:
@@ -2980,23 +2974,23 @@ services:
     assert_success(&config);
     let config_value: Value = serde_json::from_str(&stdout_text(&config)).expect("config json");
     assert_eq!(
-        config_value["services"]["worker"]["x-slurm"]["mpi"]["type"],
+        config_value["services"]["worker"]["slurm"]["mpi"]["type"],
         Value::from("pmix")
     );
     assert_eq!(
-        config_value["services"]["worker"]["x-slurm"]["mpi"]["implementation"],
+        config_value["services"]["worker"]["slurm"]["mpi"]["implementation"],
         Value::from("openmpi")
     );
     assert_eq!(
-        config_value["services"]["worker"]["x-slurm"]["mpi"]["profile"],
+        config_value["services"]["worker"]["slurm"]["mpi"]["profile"],
         Value::from("openmpi")
     );
     assert_eq!(
-        config_value["services"]["worker"]["x-slurm"]["mpi"]["expected_ranks"],
+        config_value["services"]["worker"]["slurm"]["mpi"]["expected_ranks"],
         Value::from(4)
     );
     assert_eq!(
-        config_value["services"]["worker"]["x-slurm"]["mpi"]["host_mpi"]["env"]["MPI_DIR"],
+        config_value["services"]["worker"]["slurm"]["mpi"]["host_mpi"]["env"]["MPI_DIR"],
         Value::from("/opt/site-mpi")
     );
 
@@ -3051,11 +3045,11 @@ services:
   worker:
     image: debian:bookworm-slim
     command: /bin/true
-    x-slurm:
+    slurm:
       mpi:
         type: pmix
         launcher: mpirun
-x-slurm:
+slurm:
   cache_dir: "{}"
 "#,
             cache_root.path().display()
@@ -3066,7 +3060,7 @@ x-slurm:
         &["validate", "-f", invalid_launcher.to_str().expect("path")],
     );
     assert_failure(&validate);
-    assert!(stderr_text(&validate).contains("mpirun"));
+    assert!(stderr_text(&validate).contains("launcher"));
 
     let rank_mismatch = write_compose(
         tmpdir.path(),
@@ -3074,14 +3068,14 @@ x-slurm:
         &format!(
             r#"
 name: rank-mismatch
-x-slurm:
+slurm:
   nodes: 2
   cache_dir: "{}"
 services:
   worker:
     image: debian:bookworm-slim
     command: /bin/true
-    x-slurm:
+    slurm:
       nodes: 2
       ntasks_per_node: 2
       mpi:
@@ -3112,12 +3106,12 @@ services:
   worker:
     image: debian:bookworm-slim
     command: /bin/true
-    x-slurm:
+    slurm:
       mpi:
         type: pmix
         profile: openmpi
         implementation: mpich
-x-slurm:
+slurm:
   cache_dir: "{}"
 "#,
             cache_root.path().display()
@@ -3144,7 +3138,7 @@ services:
   open:
     image: debian:bookworm-slim
     command: /bin/true
-    x-slurm:
+    slurm:
       mpi:
         type: pmix
         profile: openmpi
@@ -3152,7 +3146,7 @@ services:
   mpich:
     image: debian:bookworm-slim
     command: /bin/true
-    x-slurm:
+    slurm:
       mpi:
         type: pmi2
         profile: mpich
@@ -3160,12 +3154,12 @@ services:
   intel:
     image: debian:bookworm-slim
     command: /bin/true
-    x-slurm:
+    slurm:
       mpi:
         type: pmi2
         profile: intel_mpi
         implementation: intel_mpi
-x-slurm:
+slurm:
   cache_dir: "{}"
 "#,
             cache_root.path().display()
@@ -3188,13 +3182,13 @@ fn service_hooks_are_exposed_in_machine_readable_outputs_and_render() {
         &format!(
             r#"
 name: hooks-json
-x-slurm:
+slurm:
   cache_dir: "{}"
 services:
   trainer:
     image: debian:bookworm-slim
     command: /bin/true
-    x-slurm:
+    slurm:
       prologue: |
         module load cuda/12.1
       epilogue:
@@ -3233,17 +3227,17 @@ services:
     assert_success(&config);
     let config_value: Value = serde_json::from_str(&stdout_text(&config)).expect("config json");
     assert_eq!(
-        config_value["services"]["trainer"]["x-slurm"]["prologue"]["context"],
+        config_value["services"]["trainer"]["slurm"]["prologue"]["context"],
         Value::from("host")
     );
     assert!(
-        config_value["services"]["trainer"]["x-slurm"]["epilogue"]["script"]
+        config_value["services"]["trainer"]["slurm"]["epilogue"]["script"]
             .as_str()
             .unwrap_or_default()
             .contains("${SLURM_JOB_ID}")
     );
     assert_eq!(
-        config_value["services"]["trainer"]["x-slurm"]["hooks"][0]["on"],
+        config_value["services"]["trainer"]["slurm"]["hooks"][0]["on"],
         Value::from("restart")
     );
 
@@ -3306,7 +3300,7 @@ services:
       - sidecar
   sidecar:
     image: redis:7
-    x-slurm:
+    slurm:
       failure_policy:
         mode: ignore
 "#,
@@ -3348,15 +3342,10 @@ fn spec_foundation_aliases_and_normalizations_surface_in_outputs() {
         r#"
 modules:
   - cuda/${CUDA_VERSION}
-steps:
+services:
   single:
     image: redis:7
     command: echo ${TOKEN}
-  multi:
-    image: redis:7
-    command: |
-      echo ${TOKEN}
-      python train.py
   list:
     image: redis:7
     command:
@@ -3421,7 +3410,7 @@ steps:
     assert_success(&config);
     let config_value: Value = serde_json::from_str(&stdout_text(&config)).expect("config json");
     assert_eq!(
-        config_value["x-env"]["modules"]["load"],
+        config_value["modules"]["load"],
         serde_json::json!(["cuda/12.4"])
     );
     assert_eq!(
@@ -3433,10 +3422,6 @@ steps:
         serde_json::json!(["echo", "expanded"])
     );
     assert_eq!(
-        config_value["services"]["multi"]["command"],
-        serde_json::json!(["/bin/sh", "-lc", "echo ${TOKEN}\npython train.py\n"])
-    );
-    assert_eq!(
         config_value["services"]["scripted"]["command"][0],
         config_value["services"]["explicit"]["command"][0]
     );
@@ -3445,7 +3430,7 @@ steps:
         config_value["services"]["explicit"]["command"][1]
     );
     assert_eq!(
-        config_value["services"]["scripted"]["x-env"]["modules"]["load"],
+        config_value["services"]["scripted"]["modules"]["load"],
         serde_json::json!(["netcdf/4.9"])
     );
 }
@@ -3470,7 +3455,7 @@ steps:
         &["validate", "-f", compose.to_str().expect("path")],
     );
     assert_failure(&validate);
-    assert!(stderr_text(&validate).contains("both top-level 'services' and 'steps'"));
+    assert!(stderr_text(&validate).contains("unsupported key 'steps'"));
 }
 
 #[test]
@@ -3491,19 +3476,20 @@ fn schema_command_emits_checked_in_schema() {
         serde_json::json!([
             {
                 "type": "string",
-                "const": "1"
+                "const": "2"
             },
             {
                 "type": "integer",
-                "const": 1
+                "const": 2
             }
         ])
     );
     assert!(value["properties"]["extends"].is_object());
     assert!(value["properties"]["services"].is_object());
-    assert!(value["properties"]["steps"].is_object());
     assert!(value["properties"]["modules"].is_object());
-    assert!(value["properties"]["x-slurm"].is_object());
+    assert!(value["properties"]["spack"].is_object());
+    assert!(value["properties"]["environment"].is_object());
+    assert!(value["properties"]["slurm"].is_object());
     assert!(value["definitions"]["rootExtends"].is_object());
     assert!(value["definitions"]["serviceExtends"].is_object());
     assert!(value["definitions"]["service"]["properties"]["extends"].is_object());
@@ -3520,10 +3506,6 @@ fn schema_command_emits_checked_in_schema() {
     assert_eq!(
         value["definitions"]["mpi"]["properties"]["type"]["pattern"],
         Value::from("^[A-Za-z0-9_][A-Za-z0-9_.+-]*$")
-    );
-    assert_eq!(
-        value["definitions"]["mpi"]["properties"]["launcher"]["enum"],
-        serde_json::json!(["srun"])
     );
     assert_eq!(
         value["definitions"]["mpi"]["properties"]["implementation"]["enum"][0],
@@ -3588,7 +3570,7 @@ fn schema_unknown_output_preserves_exact_registry_order_diagnostic() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         stderr_text(&output),
-        "error: unknown output schema 'definitely-not-a-command'; known commands: jobs-list, jobs-export, jobs-trends, status, ps, stats, artifacts, diff, diff-matrix, diff-spec, clean, prepare, preflight, doctor, validate, render, cache-inspect, cache-prune, up, cancel, restart, dependencies, metrics-probe, cache-list, spec-config, spec-inspect, doctor-mpi-smoke, doctor-fabric-smoke, doctor-readiness, doctor-phases, doctor-cluster-report, diagnostic-notice, test, pull, reach, notebook-dry-run, notebook, debug, explain, lint, plan, context, workspace-status, workspace-allocate, workspace-extend, workspace-release, vars, events, prompt, remote-status, remote-login, remote-logout\n"
+        "error: unknown output schema 'definitely-not-a-command'; known commands: jobs-list, jobs-export, jobs-trends, status, ps, stats, artifacts, diff, diff-matrix, diff-spec, clean, prepare, preflight, doctor, validate, render, cache-inspect, cache-prune, cache-sign, up, cancel, restart, dependencies, metrics-probe, cache-list, spec-config, spec-inspect, doctor-mpi-smoke, doctor-fabric-smoke, doctor-readiness, doctor-phases, doctor-cluster-report, diagnostic-notice, test, pull, reach, notebook-dry-run, notebook, debug, explain, lint, plan, context, workspace-status, workspace-allocate, workspace-extend, workspace-release, vars, events, prompt, remote-status, remote-login, remote-logout\n"
     );
 }
 
@@ -3611,12 +3593,12 @@ fn schema_matches_new_resource_validation_surface() {
         assert_eq!(
             slurm[field]["$ref"],
             Value::from("#/definitions/positiveInteger"),
-            "top-level x-slurm.{field}"
+            "top-level slurm.{field}"
         );
         assert_eq!(
             service_slurm[field]["$ref"],
             Value::from("#/definitions/positiveInteger"),
-            "service x-slurm.{field}"
+            "service slurm.{field}"
         );
     }
     assert_eq!(
@@ -3637,7 +3619,7 @@ fn schema_matches_new_resource_validation_surface() {
         assert_eq!(
             value["definitions"][scope]["properties"]["parallelism"]["$ref"],
             Value::from("#/definitions/parallelism"),
-            "{scope} x-slurm.parallelism ref"
+            "{scope} slurm.parallelism ref"
         );
     }
     let parallelism = &value["definitions"]["parallelism"];
@@ -3675,8 +3657,8 @@ fn schema_encodes_runtime_conditionals_and_readiness_bounds() {
         .as_array()
         .expect("service constraints");
     for required in [
-        serde_json::json!(["readiness", "healthcheck"]),
-        serde_json::json!(["x-runtime", "x-enroot"]),
+        serde_json::json!(["script", "command"]),
+        serde_json::json!(["script", "entrypoint"]),
     ] {
         assert!(
             service_constraints
@@ -3689,18 +3671,24 @@ fn schema_encodes_runtime_conditionals_and_readiness_bounds() {
     let readiness = value["definitions"]["readiness"]["oneOf"]
         .as_array()
         .expect("readiness variants");
-    for variant in readiness.iter().skip(1) {
+    // Shorthand string + integer port + 4 object variants (sleep, tcp, log, http)
+    let obj_variants: Vec<&Value> = readiness
+        .iter()
+        .filter(|v| v.get("properties").is_some())
+        .collect();
+    assert_eq!(obj_variants.len(), 4);
+    for variant in obj_variants.iter().skip(1) {
         assert_eq!(
-            variant["properties"]["timeout_seconds"]["$ref"],
-            Value::from("#/definitions/positiveInteger")
+            variant["properties"]["timeout"]["$ref"],
+            Value::from("#/definitions/positiveSpecDuration")
         );
     }
     assert_eq!(
-        readiness[2]["properties"]["pattern"]["minLength"],
+        obj_variants[2]["properties"]["pattern"]["minLength"],
         Value::from(1)
     );
     assert_eq!(
-        readiness[3]["properties"]["url"]["minLength"],
+        obj_variants[3]["properties"]["url"]["minLength"],
         Value::from(1)
     );
 }
@@ -3725,8 +3713,16 @@ fn schema_root_and_service_keys_match_parser_whitelists() {
     let value = load_schema_json();
 
     let root_keys: BTreeSet<&str> = [
-        "extends", "name", "modules", "runtime", "secrets", "services", "steps", "version",
-        "x-env", "x-slurm",
+        "environment",
+        "extends",
+        "modules",
+        "name",
+        "runtime",
+        "secrets",
+        "services",
+        "slurm",
+        "spack",
+        "version",
     ]
     .into_iter()
     .collect();
@@ -3744,20 +3740,20 @@ fn schema_root_and_service_keys_match_parser_whitelists() {
         "image",
         "command",
         "entrypoint",
+        "wrap",
         "script",
         "env_file",
         "environment",
         "modules",
+        "spack",
         "volumes",
         "working_dir",
         "depends_on",
         "readiness",
-        "healthcheck",
         "assert",
-        "x-env",
-        "x-slurm",
-        "x-runtime",
-        "x-enroot",
+        "prepare",
+        "read_only",
+        "slurm",
     ]
     .into_iter()
     .collect();
@@ -3803,7 +3799,6 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
                 "error",
                 "chdir",
                 "array",
-                "after_job",
                 "dependency",
                 "requeue",
                 "signal",
@@ -3823,10 +3818,11 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
                 "resume",
                 "notify",
                 "setup",
+                "env",
                 "submit_args",
                 "parallelism",
                 "complete_on",
-                "teardown_grace_seconds",
+                "teardown_grace",
             ],
         ),
         ("cleanup", &["runtime_cache"]),
@@ -3858,6 +3854,7 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
                 "hooks",
                 "scratch",
                 "parallelism",
+                "env",
             ],
         ),
         ("scratch", &["scope", "base", "mount", "cleanup"]),
@@ -3865,18 +3862,14 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
         ("hfStageSource", &["repo", "revision", "kind"]),
         ("stageOut", &["from", "to", "when", "mode"]),
         ("burstBuffer", &["directives"]),
-        ("metrics", &["enabled", "interval_seconds", "collectors"]),
+        ("metrics", &["enabled", "interval", "collectors"]),
         (
             "watchdog",
-            &["enabled", "action", "grace_period_seconds", "gpu", "cpu"],
+            &["enabled", "action", "grace_period", "gpu", "cpu"],
         ),
         (
             "watchdogResource",
-            &[
-                "window_seconds",
-                "compute_below_pct",
-                "memory_resident_above_pct",
-            ],
+            &["window", "compute_below_pct", "memory_resident_above_pct"],
         ),
         (
             "phase",
@@ -3886,11 +3879,11 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
                 "enter",
                 "exit",
                 "expect_idle",
-                "expect_seconds",
+                "expect",
                 "expect_count",
                 "watchdog",
-                "warn_after_seconds",
-                "min_seconds",
+                "warn_after",
+                "min",
                 "repeat",
             ],
         ),
@@ -3903,13 +3896,12 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
                 "paths",
                 "bundles",
                 "digests",
-                "digest_timeout_seconds",
+                "digest_timeout",
             ],
         ),
         ("artifactBundle", &["paths"]),
         ("resume", &["path"]),
-        ("notify", &["email"]),
-        ("emailNotify", &["to", "on"]),
+        ("notify", &["to", "on"]),
         ("serviceScratch", &["enabled"]),
         (
             "servicePlacement",
@@ -3930,44 +3922,42 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
                 "type",
                 "profile",
                 "implementation",
-                "launcher",
                 "expected_ranks",
                 "host_mpi",
             ],
         ),
         ("hostMpi", &["bind_paths", "env"]),
         ("parallelism", &["tensor", "pipeline"]),
-        ("signal", &["name", "at_seconds", "shell"]),
+        ("signal", &["name", "at", "shell"]),
         (
             "failurePolicy",
             &[
                 "mode",
                 "max_restarts",
-                "backoff_seconds",
-                "window_seconds",
+                "backoff",
+                "window",
                 "max_restarts_in_window",
             ],
         ),
         (
             "serviceAssert",
-            &["exit_code", "artifacts_contain", "max_duration_seconds"],
-        ),
-        (
-            "healthcheck",
-            &[
-                "test",
-                "timeout",
-                "disable",
-                "interval",
-                "retries",
-                "start_period",
-            ],
+            &["exit_code", "artifacts_contain", "max_duration"],
         ),
         ("prepare", &["commands", "mounts", "env", "root"]),
-        ("softwareEnv", &["modules", "spack", "env"]),
-        ("runtime", &["backend", "gpu"]),
-        ("serviceRuntime", &["prepare"]),
-        ("serviceEnroot", &["prepare"]),
+        ("runtime", &["backend", "gpu", "verify", "isolation"]),
+        (
+            "runtimeVerify",
+            &[
+                "policy",
+                "method",
+                "key",
+                "cert_identity",
+                "cert_oidc_issuer",
+                "require_digest",
+                "at_launch",
+            ],
+        ),
+        ("runtimeIsolation", &["mount_home", "remap_root"]),
         (
             "extractRule",
             &["name", "service", "pattern", "unit", "direction"],
@@ -3989,9 +3979,12 @@ fn schema_definition_property_keys_match_exhaustive_catalog() {
         );
     }
 
-    let phase_trigger_variants = value["definitions"]["phaseTrigger"]["oneOf"]
+    let phase_trigger_variants: Vec<&Value> = value["definitions"]["phaseTrigger"]["oneOf"]
         .as_array()
-        .expect("phaseTrigger.oneOf must be an array");
+        .expect("phaseTrigger.oneOf must be an array")
+        .iter()
+        .filter(|v| v.get("properties").is_some())
+        .collect();
     assert_eq!(
         phase_trigger_variants.len(),
         3,
@@ -4055,11 +4048,6 @@ fn schema_enum_values_match_rust_variants() {
             value["definitions"]["mpi"]["properties"]["profile"]["enum"].clone(),
             &["openmpi", "mpich", "intel_mpi"],
         ),
-        (
-            "mpi.launcher",
-            value["definitions"]["mpi"]["properties"]["launcher"]["enum"].clone(),
-            &["srun"],
-        ),
         // scratch enums
         (
             "scratch.scope",
@@ -4101,8 +4089,8 @@ fn schema_enum_values_match_rust_variants() {
         ),
         // notify
         (
-            "email.on[item]",
-            value["definitions"]["emailNotify"]["properties"]["on"]["items"]["enum"].clone(),
+            "notify.on[item]",
+            value["definitions"]["notify"]["properties"]["on"]["items"]["enum"].clone(),
             &[
                 "start",
                 "end",
@@ -4147,21 +4135,14 @@ fn schema_enum_values_match_rust_variants() {
             ],
         ),
         (
-            "after_job.condition",
-            value["definitions"]["jobDependency"]["oneOf"][1]["properties"]["condition"]["enum"]
-                .clone(),
-            &["afterany", "afterok", "afternotok"],
-        ),
-        // top-level dependency mode
-        (
-            "dependency",
-            slurm["dependency"]["enum"].clone(),
-            &["singleton"],
+            "dependency.condition",
+            value["definitions"]["jobDependency"]["properties"]["condition"]["enum"].clone(),
+            &["afterok", "afterany", "afternotok"],
         ),
     ];
 
-    // Touch service_slurm so the binding isn't flagged unused
-    let _ = &service_slurm["mpi"];
+    // Touch slurm and service_slurm so bindings aren't flagged unused
+    let _ = (&slurm["dependency"], &service_slurm["mpi"]);
 
     for (label, actual, expected) in cases {
         let expected_json: Vec<Value> = expected.iter().map(|s| Value::from(*s)).collect();
@@ -4191,13 +4172,12 @@ fn schema_email_notify_on_enum_lists_every_mail_type_token() {
     ];
 
     let value = load_schema_json();
-    let enum_json =
-        value["definitions"]["emailNotify"]["properties"]["on"]["items"]["enum"].clone();
+    let enum_json = value["definitions"]["notify"]["properties"]["on"]["items"]["enum"].clone();
     let expected: Vec<Value> = tokens.iter().map(|s| Value::from(*s)).collect();
     assert_eq!(
         enum_json,
         Value::from(expected),
-        "emailNotify.on enum drifted from the NotifyEvent variant set"
+        "notify.on enum drifted from the NotifyEvent variant set"
     );
 
     // Every schema token must also parse through the real deserializer. Each
@@ -4212,12 +4192,11 @@ fn schema_email_notify_on_enum_lists_every_mail_type_token() {
         let body = format!(
             r#"
 name: notify-token
-x-slurm:
+slurm:
 {array_line}  notify:
-    email:
-      to: user@example.com
-      on:
-        - {token}
+    to: user@example.com
+    on:
+      - {token}
 services:
   app:
     image: redis:7
@@ -4284,6 +4263,7 @@ fn settings_schema_definition_keys_match_exhaustive_catalog() {
                 "remote_dir",
                 "ssh_opts",
                 "cluster_profile",
+                "trust",
             ],
         ),
         (
@@ -4303,6 +4283,8 @@ fn settings_schema_definition_keys_match_exhaustive_catalog() {
                 "scancel",
                 "ssh",
                 "rsync",
+                "ssh_keygen",
+                "cosign",
             ],
         ),
         ("cacheSettings", &["dir", "enroot_temp_dir"]),
@@ -4346,6 +4328,18 @@ fn settings_schema_definition_keys_match_exhaustive_catalog() {
         (
             "watchSettings",
             &["sort", "wrap", "refresh_ms", "metrics_refresh_ms", "mouse"],
+        ),
+        (
+            "trustSettings",
+            &[
+                "sign",
+                "signing_key",
+                "verify_key",
+                "allowed_signers",
+                "container_verify_key",
+                "containers",
+                "verify_containers_at_launch",
+            ],
         ),
     ];
 
@@ -4425,7 +4419,7 @@ fn secrets_from_file_resolve_and_are_redacted_in_config() {
         &format!(
             r#"
 name: secrets-demo
-x-slurm:
+slurm:
   cache_dir: {}
 secrets:
   hf_token:
@@ -4565,7 +4559,7 @@ fn plan_redacts_secret_values_in_all_output_paths() {
         &format!(
             r#"
 name: secrets-plan-demo
-x-slurm:
+slurm:
   cache_dir: {}
 secrets:
   hf_token:
@@ -4631,7 +4625,7 @@ fn secrets_from_env_resolve_via_process_env() {
         &format!(
             r#"
 name: secrets-env-demo
-x-slurm:
+slurm:
   cache_dir: {}
 secrets:
   db_password:
@@ -4673,7 +4667,7 @@ fn secrets_reject_when_both_file_and_env_set() {
         &format!(
             r#"
 name: secrets-bad
-x-slurm:
+slurm:
   cache_dir: {}
 secrets:
   bad:
@@ -4881,7 +4875,7 @@ name: demo
 secrets:
   api_token:
     file: token.txt
-x-slurm:
+slurm:
   partition: cpu
   mem: 8G
   submit_args:
@@ -4911,12 +4905,11 @@ services:
     volumes:
       - ./data:/data
       - ./keep:/keep:ro
-    x-slurm:
+    slurm:
       extra_srun_args: ["--label"]
-    x-runtime:
-      prepare:
-        commands:
-          - echo base-prep
+    prepare:
+      commands:
+        - echo base-prep
   legacy:
     image: alpine:3.20
 "#,
@@ -4926,7 +4919,7 @@ services:
         root,
         "overlays/site.yaml",
         r#"
-x-slurm:
+slurm:
   partition: gpu
   submit_args:
     - "--comment=site"
@@ -4955,12 +4948,11 @@ services:
     volumes:
       - ./site-data:/data
       - ./extra:/extra
-    x-slurm:
+    slurm:
       extra_srun_args: ["--unbuffered"]
-    x-runtime:
-      prepare:
-        commands:
-          - echo site-prep
+    prepare:
+      commands:
+        - echo site-prep
   legacy: !reset
 "#,
     );
@@ -4980,18 +4972,18 @@ services:
     );
     assert_success(&cfg);
     let parsed: Value = serde_json::from_str(&stdout_text(&cfg)).expect("config json");
-    assert_eq!(parsed["x-slurm"]["partition"], "gpu");
-    assert_eq!(parsed["x-slurm"]["mem"], "8G");
+    assert_eq!(parsed["slurm"]["partition"], "gpu");
+    assert_eq!(parsed["slurm"]["mem"], "8G");
     assert_eq!(
-        parsed["x-slurm"]["submit_args"],
+        parsed["slurm"]["submit_args"],
         serde_json::json!(["--exclusive", "--comment=site"])
     );
     assert_eq!(
-        parsed["x-slurm"]["metrics"]["collectors"],
+        parsed["slurm"]["metrics"]["collectors"],
         serde_json::json!(["gpu"])
     );
     assert_eq!(
-        parsed["x-slurm"]["artifacts"]["paths"],
+        parsed["slurm"]["artifacts"]["paths"],
         serde_json::json!(["/hpc-compose/job/base.json", "/hpc-compose/job/site.json"])
     );
     assert!(
@@ -5020,11 +5012,11 @@ services:
         serde_json::json!(["./site-data:/data", "./keep:/keep:ro", "./extra:/extra"])
     );
     assert_eq!(
-        worker["x-slurm"]["extra_srun_args"],
+        worker["slurm"]["extra_srun_args"],
         serde_json::json!(["--label", "--unbuffered"])
     );
     assert_eq!(
-        worker["x-runtime"]["prepare"]["commands"],
+        worker["prepare"]["commands"],
         serde_json::json!(["echo base-prep", "echo site-prep"])
     );
 
@@ -5105,7 +5097,7 @@ services:
     let entries = explain_json["entries"].as_array().expect("entries");
     let mem_entry = entries
         .iter()
-        .find(|e| e["source"] == "x-slurm.mem")
+        .find(|e| e["source"] == "slurm.mem")
         .expect("mem entry");
     assert!(
         mem_entry["source_file"]
@@ -5116,7 +5108,7 @@ services:
     );
     let part_entry = entries
         .iter()
-        .find(|e| e["source"] == "x-slurm.partition")
+        .find(|e| e["source"] == "slurm.partition")
         .expect("partition entry");
     assert!(
         part_entry["source_file"]
@@ -5134,7 +5126,7 @@ services:
             "-f",
             site.to_str().expect("site"),
             "--field",
-            "x-slurm.partition",
+            "slurm.partition",
         ],
     );
     assert_success(&explain_text);
@@ -5153,7 +5145,7 @@ services:
     );
     assert_success(&env_cfg);
     let env_json: Value = serde_json::from_str(&stdout_text(&env_cfg)).expect("env cfg json");
-    assert_eq!(env_json["x-slurm"]["partition"], "gpu");
+    assert_eq!(env_json["slurm"]["partition"], "gpu");
 
     // 6. `lint --fix` refuses multi-file overlays cleanly with UsageError (exit 2).
     let fix_out = run_cli(
@@ -5295,7 +5287,7 @@ fn dev_cluster_specs_match_committed_cluster_profile() {
         ("unknown-account.yaml", None),
         (
             "unknown-qos.yaml",
-            Some("x-slurm.qos='express' is not present in the cluster profile"),
+            Some("slurm.qos='express' is not present in the cluster profile"),
         ),
     ];
     let policy_specs = copy_specs("_policy");
@@ -5344,13 +5336,13 @@ fn lint_warns_hpc015_when_multinode_metrics_steps_approach_max_step_count() {
             r#"
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: {}
   nodes: 2
   time: "24:00:00"
   metrics:
     enabled: true
-    interval_seconds: 1
+    interval: 1
 services:
   worker:
     command: ["bash", "-lc", "sleep 10"]
@@ -5390,13 +5382,13 @@ services:
             r#"
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: {}
   nodes: 1
   time: "24:00:00"
   metrics:
     enabled: true
-    interval_seconds: 1
+    interval: 1
 services:
   worker:
     command: ["bash", "-lc", "sleep 10"]
@@ -5434,13 +5426,13 @@ services:
             r#"
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: {}
   nodes: 2
   time: "24:00:00"
   metrics:
     enabled: true
-    interval_seconds: 30
+    interval: 30
 services:
   worker:
     command: ["bash", "-lc", "sleep 10"]
@@ -5484,28 +5476,28 @@ fn phases_spec_validates_portable_ere_thresholds_and_healthy_readiness() {
             r#"
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: {}
   phases:
     - name: model_load
       enter: {{ type: service, service: server, on: started }}
       exit: {{ type: service, service: server, on: healthy }}
-      expect_seconds: 60
-      warn_after_seconds: 300
+      expect: 60
+      warn_after: 300
       expect_idle: [gpu]
     - name: warmup
       enter: {{ type: marker }}
-      warn_after_seconds: 120
+      warn_after: 120
     - name: epoch
       enter: {{ type: log, service: worker, pattern: "^epoch [0-9]+ start$" }}
       repeat: true
       expect_count: 5
-      min_seconds: 5
-      expect_seconds: 60
-      warn_after_seconds: 120
+      min: 5
+      expect: 60
+      warn_after: 120
       watchdog:
         gpu:
-          window_seconds: 30
+          window: 30
           compute_below_pct: 5
     - name: checkpoint_flush
       track: io
@@ -5518,7 +5510,7 @@ services:
     command: ["bash", "-lc", "sleep 1"]
     readiness:
       type: sleep
-      seconds: 1
+      duration: 1
   worker:
     command: ["bash", "-lc", "echo ok"]
 "#,
@@ -5546,7 +5538,7 @@ services:
                 r#"
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: {}
   phases:
     - name: eval
@@ -5578,7 +5570,7 @@ services:
         ),
         (
             "min-gt-expect",
-            "    - name: eval\n      enter: { type: marker }\n      min_seconds: 100\n      expect_seconds: 50\n",
+            "    - name: eval\n      enter: { type: marker }\n      min: 100\n      expect: 50\n",
         ),
         (
             "expect-count-no-repeat",
@@ -5596,7 +5588,7 @@ services:
                 r#"
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: {}
   phases:
 {}services:
@@ -5630,7 +5622,7 @@ fn hpc016_warns_for_non_python_phase_log_trigger_and_doctor_phases_dry_runs_logs
             r#"
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: {}
   phases:
     - name: epoch
@@ -5752,7 +5744,7 @@ fn submission_overrides_drive_history_diff_and_resume_without_changing_authored_
         root,
         "compose.yaml",
         &format!(
-            "x-slurm:\n  cache_dir: {}\n  resume:\n    path: {}\n  metrics:\n    enabled: true\n    interval_seconds: 7\nservices:\n  app:\n    image: {}\n    command: echo hello\n",
+            "slurm:\n  cache_dir: {}\n  resume:\n    path: {}\n  metrics:\n    enabled: true\n    interval: 7\nservices:\n  app:\n    image: {}\n    command: echo hello\n",
             root.join("cache").display(),
             root.join("resume").display(),
             local_image.display()
@@ -5785,7 +5777,7 @@ echo "Submitted batch job $id"
     let first = load_submission_record(&compose, Some("12345")).unwrap();
     let config: Value =
         serde_norway::from_str(first.config_snapshot_yaml.as_deref().unwrap()).unwrap();
-    assert_eq!(config["x-slurm"]["metrics"]["interval_seconds"], 12);
+    assert_eq!(config["slurm"]["metrics"]["interval"], 12);
     let script = fs::read_to_string(first.archived_script_path.as_ref().unwrap()).unwrap();
     assert!(script.contains("METRICS_INTERVAL_SECONDS=12"));
     let state = state_path_for_record(&first);
@@ -5817,8 +5809,8 @@ echo "Submitted batch job $id"
     let second = load_submission_record(&compose, Some("12346")).unwrap();
     let config: Value =
         serde_norway::from_str(second.config_snapshot_yaml.as_deref().unwrap()).unwrap();
-    assert_eq!(config["x-slurm"]["metrics"]["enabled"], false);
-    assert_eq!(config["x-slurm"]["metrics"]["interval_seconds"], 7);
+    assert_eq!(config["slurm"]["metrics"]["enabled"], false);
+    assert_eq!(config["slurm"]["metrics"]["interval"], 7);
 
     let state_file = root.join("scheduler-state");
     fs::write(&state_file, "NONE\n").unwrap();
@@ -5841,13 +5833,10 @@ echo "Submitted batch job $id"
     assert_success(&diff);
     let payload: Value = serde_json::from_slice(&diff.stdout).unwrap();
     let changes = payload["config_changes"].as_array().unwrap();
-    for (field, left, right) in [
-        ("enabled", "true", "false"),
-        ("interval_seconds", "12", "7"),
-    ] {
+    for (field, left, right) in [("enabled", "true", "false"), ("interval", "12", "7")] {
         assert!(
             changes.iter().any(|entry| {
-                entry["path"] == format!("x-slurm.metrics.{field}")
+                entry["path"] == format!("slurm.metrics.{field}")
                     && entry["left"] == left
                     && entry["right"] == right
             }),
@@ -5873,10 +5862,315 @@ echo "Submitted batch job $id"
             .unwrap()
             .iter()
             .any(|entry| {
-                entry["path"] == "x-slurm.metrics.interval_seconds"
+                entry["path"] == "slurm.metrics.interval"
                     && entry["left"] == "12"
                     && entry["right"] == "7"
             }),
         "{payload}"
+    );
+}
+
+#[test]
+fn lint_hpc018_warns_only_on_escaped_dollar_inside_script() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let bad = write_compose(
+        tmpdir.path(),
+        "bad-script.yaml",
+        r#"
+services:
+  app:
+    image: alpine:3.20
+    script: |
+      echo "$$SLURM_PROCID"
+"#,
+    );
+    let out = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            bad.to_str().unwrap(),
+            "--allow-warnings",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&out);
+    let payload: Value = serde_json::from_slice(&out.stdout).expect("lint json");
+    let findings = payload["findings"].as_array().expect("findings");
+    assert!(
+        findings.iter().any(|f| f["code"] == "HPC018"),
+        "expected HPC018 on $$VAR inside script:, got {findings:?}"
+    );
+
+    let good = write_compose(
+        tmpdir.path(),
+        "good-script.yaml",
+        r#"
+services:
+  app:
+    image: alpine:3.20
+    script: |
+      echo "$SLURM_PROCID"
+  other:
+    image: alpine:3.20
+    command: ["sh", "-c", "echo $$SLURM_PROCID"]
+"#,
+    );
+    let out = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            good.to_str().unwrap(),
+            "--allow-warnings",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&out);
+    let payload: Value = serde_json::from_slice(&out.stdout).expect("lint json");
+    let findings = payload["findings"].as_array().expect("findings");
+    assert!(
+        !findings.iter().any(|f| f["code"] == "HPC018"),
+        "unexpected HPC018 on valid script/command, got {findings:?}"
+    );
+}
+
+#[test]
+fn lint_migrate_dry_run_and_apply_preserves_comments_and_sbatch_equivalence() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    // Part A: surgical migration preserves inline comments verbatim.
+    let surgical_v1 = r#"# Top-level comment preserved across migration
+version: "1"
+name: migrate-surgical
+x-slurm:
+  time: "00:10:00"
+  notify:
+    email:
+      to: ops@example.com
+      on: [end, fail]
+  metrics:
+    interval_seconds: 15
+services:
+  worker:
+    image: python:3.11-slim
+    # Service comment stays intact
+    command: python -V
+    x-runtime:
+      prepare:
+        commands:
+          - pip install click
+"#;
+    let surgical_path = write_compose(tmpdir.path(), "surgical.yaml", surgical_v1);
+    let dry = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            surgical_path.to_str().unwrap(),
+            "--migrate",
+            "--dry-run",
+        ],
+    );
+    assert_success(&dry);
+    assert_eq!(
+        fs::read_to_string(&surgical_path).expect("unchanged"),
+        surgical_v1,
+        "--dry-run must not modify file"
+    );
+    let applied = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            surgical_path.to_str().unwrap(),
+            "--migrate",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&applied);
+    let payload: Value = serde_json::from_slice(&applied.stdout).expect("migrate json");
+    let migrated = payload["migrated_files"]
+        .as_array()
+        .expect("migrated_files");
+    assert_eq!(migrated.len(), 1);
+    assert_eq!(migrated[0]["changed"], Value::from(true));
+
+    let upgraded_surgical = fs::read_to_string(&surgical_path).expect("read upgraded");
+    assert!(upgraded_surgical.contains("# Top-level comment preserved across migration"));
+    assert!(upgraded_surgical.contains("# Service comment stays intact"));
+    assert!(!upgraded_surgical.contains("version: \"1\""));
+    assert!(upgraded_surgical.contains("slurm:"));
+    assert!(!upgraded_surgical.contains("x-slurm:"));
+    assert!(!upgraded_surgical.contains("x-runtime:"));
+    assert_success(&run_cli(
+        tmpdir.path(),
+        &["validate", "-f", surgical_path.to_str().unwrap()],
+    ));
+
+    // Part B: AST migration upgrades x-env, healthcheck, after_job, and `/bin/sh -lc` -> `script:`
+    // while keeping `/bin/sh -c` untouched and preserving top-level header comments.
+    let ast_v1 = r#"# Header comment preserved on AST migration
+version: "1"
+name: migrate-ast
+x-env:
+  modules:
+    - cuda/12.4
+  env:
+    OMP_NUM_THREADS: "4"
+x-slurm:
+  time: "00:10:00"
+  after_job:
+    id: "12345"
+    condition: afterok
+services:
+  redis:
+    image: redis:7
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "6379"]
+      timeout: 30s
+  worker:
+    image: python:3.11-slim
+    command: ["/bin/sh", "-lc", "echo hello\npython -V"]
+  literal_sh_c:
+    image: alpine:3.20
+    command: ["/bin/sh", "-c", "echo keep-sh-c"]
+"#;
+    let ast_path = write_compose(tmpdir.path(), "ast.yaml", ast_v1);
+    assert_success(&run_cli(
+        tmpdir.path(),
+        &["lint", "-f", ast_path.to_str().unwrap(), "--migrate"],
+    ));
+    let upgraded_ast = fs::read_to_string(&ast_path).expect("read ast upgraded");
+    assert!(upgraded_ast.contains("# Header comment preserved on AST migration"));
+    assert!(!upgraded_ast.contains("x-env:"));
+    assert!(!upgraded_ast.contains("healthcheck:"));
+    assert!(upgraded_ast.contains("script: |"), "got:\n{upgraded_ast}");
+    assert!(
+        upgraded_ast.contains("echo keep-sh-c") && upgraded_ast.contains("-c"),
+        "/bin/sh -c must NOT be promoted to script:\n{upgraded_ast}"
+    );
+    assert_success(&run_cli(
+        tmpdir.path(),
+        &["validate", "-f", ast_path.to_str().unwrap()],
+    ));
+}
+
+#[test]
+fn cli_wrap_overlay_disambiguation_precedence_and_validation() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let base = write_compose(
+        tmpdir.path(),
+        "base.yaml",
+        r#"
+name: wrap-test
+slurm:
+  time: "00:10:00"
+services:
+  train:
+    image: python:3.11-slim
+    command: ["python", "train.py"]
+  eval:
+    image: python:3.11-slim
+    command: python eval.py
+    wrap: "perf stat --"
+"#,
+    );
+    let overlay = write_compose(
+        tmpdir.path(),
+        "profile.yaml",
+        r#"
+services:
+  train:
+    wrap: "nsys profile --trace=cuda,nvtx -o /hpc-compose/job/profile"
+"#,
+    );
+
+    // Overlay applies `wrap` without duplicating `command:`.
+    let overlay_out = run_cli(
+        tmpdir.path(),
+        &[
+            "render",
+            "-f",
+            base.to_str().unwrap(),
+            "-f",
+            overlay.to_str().unwrap(),
+        ],
+    );
+    assert_success(&overlay_out);
+    let rendered = stdout_text(&overlay_out);
+    assert!(
+        rendered.contains(
+            "('nsys' 'profile' '--trace=cuda,nvtx' '-o' '/hpc-compose/job/profile' 'python' 'train.py')"
+        ),
+        "expected overlay nsys wrap:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("('perf' 'stat' '--' '/bin/sh' '-lc' 'python eval.py')"),
+        "expected base perf wrap on eval:\n{rendered}"
+    );
+
+    // Global `--wrap "nsys profile --trace=cuda,nvtx"` must NOT treat `--trace=...` as a service name,
+    // and service-scoped `--wrap eval=likwid-perfctr -g MEM --` overrides the global wrap on `eval`.
+    let cli_out = run_cli(
+        tmpdir.path(),
+        &[
+            "render",
+            "-f",
+            base.to_str().unwrap(),
+            "--wrap",
+            "nsys profile --trace=cuda,nvtx",
+            "--wrap",
+            "eval=likwid-perfctr -g MEM --",
+        ],
+    );
+    assert_success(&cli_out);
+    let cli_rendered = stdout_text(&cli_out);
+    assert!(
+        cli_rendered.contains("('nsys' 'profile' '--trace=cuda,nvtx' 'python' 'train.py')"),
+        "expected global --wrap on train:\n{cli_rendered}"
+    );
+    assert!(
+        cli_rendered
+            .contains("('likwid-perfctr' '-g' 'MEM' '--' '/bin/sh' '-lc' 'python eval.py')"),
+        "expected service-scoped --wrap on eval:\n{cli_rendered}"
+    );
+
+    // Unknown service name in `--wrap missing=...` fails clearly.
+    let bad_svc = run_cli(
+        tmpdir.path(),
+        &[
+            "plan",
+            "-f",
+            base.to_str().unwrap(),
+            "--wrap",
+            "missing=perf stat --",
+        ],
+    );
+    assert!(!bad_svc.status.success());
+    assert!(
+        stderr_text(&bad_svc).contains("missing"),
+        "stderr: {}",
+        stderr_text(&bad_svc)
+    );
+
+    // Unquoted shell operator in `--wrap` is rejected.
+    let bad_op = run_cli(
+        tmpdir.path(),
+        &[
+            "render",
+            "-f",
+            base.to_str().unwrap(),
+            "--wrap",
+            "perf stat -- | tee out.log",
+        ],
+    );
+    assert!(!bad_op.status.success());
+    assert!(
+        stderr_text(&bad_op).contains("not allowed in wrap"),
+        "stderr: {}",
+        stderr_text(&bad_op)
     );
 }

@@ -50,7 +50,7 @@ fn public_context_and_manpage_apis_work_from_integration_tests() {
     fs::write(
         &compose,
         format!(
-            "name: public-api\nservices:\n  app:\n    image: redis:7\nx-slurm:\n  cache_dir: {}\n",
+            "name: public-api\nservices:\n  app:\n    image: redis:7\nslurm:\n  cache_dir: {}\n",
             repo_root.join("cache").display()
         ),
     )
@@ -206,7 +206,7 @@ fn public_plan_runtime_plan_and_render_paths_remain_callable() {
     fs::write(
         &compose_path,
         format!(
-            "name: public-pipeline\nservices:\n  app:\n    image: redis:7\n    command: [redis-server]\nx-slurm:\n  cache_dir: {}\n",
+            "name: public-pipeline\nservices:\n  app:\n    image: redis:7\n    command: [redis-server]\nslurm:\n  cache_dir: {}\n",
             tmpdir.path().join("cache").display()
         ),
     )
@@ -256,14 +256,14 @@ fn public_registry_and_path_policy_helpers_remain_compatible() {
     assert_eq!(
         cache_path_policy_issue(Path::new("/tmp/hpc-compose")),
         Some(
-            "x-slurm.cache_dir resolves to '/tmp/hpc-compose', which is typically node-local and not shared; choose a shared filesystem path instead"
+            "slurm.cache_dir resolves to '/tmp/hpc-compose', which is typically node-local and not shared; choose a shared filesystem path instead"
                 .to_string()
         )
     );
     assert_eq!(
         runtime_root_policy_issue(Path::new("/tmp/runs")),
         Some(
-            "x-slurm.runtime_root resolves to '/tmp/runs', which is typically node-local and not shared; choose a shared filesystem path so per-job logs and state stay visible from compute nodes"
+            "slurm.runtime_root resolves to '/tmp/runs', which is typically node-local and not shared; choose a shared filesystem path so per-job logs and state stay visible from compute nodes"
                 .to_string()
         )
     );
@@ -272,12 +272,14 @@ fn public_registry_and_path_policy_helpers_remain_compatible() {
 #[test]
 fn legacy_cache_key_for_service_retains_exact_descriptive_bytes() {
     let service = RuntimeService {
+        read_only: false,
         name: "legacy-key".into(),
         runtime_image: PathBuf::from("/shared/cache/prepared/legacy-key.sqsh"),
         execution: ExecutionSpec::ImageDefault,
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
         readiness: None,
         assertions: None,

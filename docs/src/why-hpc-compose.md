@@ -59,11 +59,11 @@ If you want the smallest possible first run, start with [`minimal-batch.yaml`](e
 
 Check service order and trace a time limit to its Slurm directive before
 you launch. Both commands work offline. The second assumes you've set
-`x-slurm.time` in the spec.
+`slurm.time` in the spec.
 
 ```bash
 hpc-compose --offline plan -f compose.yaml --tree --quiet
-hpc-compose --offline explain -f compose.yaml --field x-slurm.time
+hpc-compose --offline explain -f compose.yaml --field slurm.time
 ```
 
 Omit `--tree` to see image and cache details. If you need the full script,
@@ -78,7 +78,7 @@ Do not use `hpc-compose` when you need:
 - custom container networking
 - broad Docker Compose compatibility
 - a long-running orchestration control plane
-- dynamic cross-node scheduling instead of explicit `x-slurm.placement` node selectors
+- dynamic cross-node scheduling instead of explicit `slurm.placement` node selectors
 
 If that list rules out your workload, that is not a failure of the tool. It is the intended product boundary.
 

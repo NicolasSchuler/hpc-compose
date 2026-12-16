@@ -80,10 +80,10 @@ fn invalid_authoring_values_identify_the_key_or_argument_and_valid_correction() 
             "env_file: []",
         ),
         (
-            "x-runtime: {prepare: {env: {COUNT: 123}}}",
-            "services.app.x-runtime.prepare.env.COUNT",
+            "prepare: {env: {COUNT: 123}}",
+            "services.app.prepare.env.COUNT",
             "number",
-            "x-runtime: {prepare: {env: {COUNT: \"123\"}}}",
+            "prepare: {env: {COUNT: \"123\"}}",
         ),
     ];
     for (invalid, field, got, corrected) in cases {
@@ -141,7 +141,7 @@ fn unrelated_env_fields_keep_their_actual_string_or_mapping_contracts() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     for (prefix, reason) in [
         ("secrets: {MY_TOKEN: {env: true}}\n", "expected a string"),
-        ("x-env: {env: 123}\n", "expected a map"),
+        ("slurm: {env: 123}\n", "expected a map"),
     ] {
         let spec = write_spec(
             tmpdir.path(),
@@ -342,7 +342,7 @@ fn effective_config_maps_every_slurm_field_with_no_silent_drop() {
         }
         assert!(
             references_field(&body, "self.slurm.", &field),
-            "effective_config drops x-slurm.{field}: map it into EffectiveSlurmConfig, \
+            "effective_config drops slurm.{field}: map it into EffectiveSlurmConfig, \
              or add it to slurm_exempt if it is intentionally excluded from `config`"
         );
     }
@@ -356,7 +356,7 @@ fn effective_config_maps_every_slurm_field_with_no_silent_drop() {
         }
         assert!(
             references_field(&body, "service.slurm.", &field),
-            "effective_config drops per-service x-slurm.{field}: map it into \
+            "effective_config drops per-service slurm.{field}: map it into \
              EffectiveServiceSlurmConfig, or add it to service_exempt if intentional"
         );
     }
@@ -464,10 +464,10 @@ services:
     );
     let err = ComposeSpec::load(&path).expect_err("should fail");
     assert!(err.to_string().contains("unsupported key 'build'"));
-    assert!(err.downcast_ref::<SpecError>().is_some_and(|se| {
-        se.help()
-            .is_some_and(|h| h.to_string().contains("x-runtime.prepare"))
-    }));
+    assert!(
+        err.downcast_ref::<SpecError>()
+            .is_some_and(|se| { se.help().is_some_and(|h| h.to_string().contains("prepare")) })
+    );
 }
 
 #[test]
@@ -503,7 +503,7 @@ services:
     assert!(err.to_string().contains("unsupported key 'mystery'"));
 }
 
-/// Loads a spec that sets `x-slurm.<field>` on a service, asserts the guard fires
+/// Loads a spec that sets `slurm.<field>` on a service, asserts the guard fires
 /// with a teaching error (not serde's opaque unknown-field error), and returns the
 /// downcast `SpecError`'s help text for further assertions.
 fn expect_service_x_slurm_routing_help(field: &str) -> String {
@@ -515,7 +515,7 @@ fn expect_service_x_slurm_routing_help(field: &str) -> String {
 services:
   worker:
     image: redis:7
-    x-slurm:
+    slurm:
       {field}: some-value
 "#
         ),
@@ -523,8 +523,8 @@ services:
     let err = ComposeSpec::load(&path).expect_err("should fail");
     let message = err.to_string();
     assert!(
-        message.contains(&format!("unsupported key 'x-slurm.{field}'")),
-        "expected teaching error for x-slurm.{field}, got: {message}"
+        message.contains(&format!("unsupported key 'slurm.{field}'")),
+        "expected teaching error for slurm.{field}, got: {message}"
     );
     // Must be the guard, not serde's deny_unknown_fields firing after typed parse.
     assert!(
@@ -542,7 +542,7 @@ services:
 fn rejects_service_x_slurm_partition_with_teaching_error() {
     let help = expect_service_x_slurm_routing_help("partition");
     assert!(
-        help.contains("service 'worker' sets x-slurm.partition"),
+        help.contains("service 'worker' sets slurm.partition"),
         "{help}"
     );
     assert!(help.contains("one partition/account/qos"), "{help}");
@@ -553,7 +553,7 @@ fn rejects_service_x_slurm_partition_with_teaching_error() {
 #[test]
 fn rejects_service_x_slurm_qos_with_teaching_error() {
     let help = expect_service_x_slurm_routing_help("qos");
-    assert!(help.contains("service 'worker' sets x-slurm.qos"), "{help}");
+    assert!(help.contains("service 'worker' sets slurm.qos"), "{help}");
     assert!(help.contains("one partition/account/qos"), "{help}");
     assert!(help.contains("separate compose files"), "{help}");
     assert!(!help.contains("hetjob"), "{help}");
@@ -563,7 +563,7 @@ fn rejects_service_x_slurm_qos_with_teaching_error() {
 fn rejects_service_x_slurm_account_with_teaching_error() {
     let help = expect_service_x_slurm_routing_help("account");
     assert!(
-        help.contains("service 'worker' sets x-slurm.account"),
+        help.contains("service 'worker' sets slurm.account"),
         "{help}"
     );
     assert!(help.contains("one partition/account/qos"), "{help}");
@@ -573,7 +573,7 @@ fn rejects_service_x_slurm_account_with_teaching_error() {
 
 #[test]
 fn rejects_service_x_slurm_partition_inherited_via_extends() {
-    // The guard runs on the extends-merged YAML. The offending x-slurm.partition
+    // The guard runs on the extends-merged YAML. The offending slurm.partition
     // lives only in an external base file, so the sole service in the root spec is
     // `worker` and it acquires the field purely through the merge — proving the
     // guard fires post-merge, not just on a literal per-service key.
@@ -584,7 +584,7 @@ fn rejects_service_x_slurm_partition_inherited_via_extends() {
 services:
   base:
     image: redis:7
-    x-slurm:
+    slurm:
       partition: gpu
 "#,
     )
@@ -606,20 +606,20 @@ services:
         "expected the guard to name the inheriting service, got: {message}"
     );
     assert!(
-        message.contains("unsupported key 'x-slurm.partition'"),
+        message.contains("unsupported key 'slurm.partition'"),
         "expected the guard to fire post-merge, got: {message}"
     );
 }
 
 #[test]
 fn top_level_x_slurm_partition_qos_account_still_accepted() {
-    // Negative control: the guard must only descend into per-service x-slurm.
+    // Negative control: the guard must only descend into per-service slurm.
     // Top-level x-slurm legitimately owns partition/qos/account.
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   partition: gpu
   qos: high
   account: proj-42
@@ -644,7 +644,7 @@ services:
   trainer:
     image: trainer:latest
     command: python train.py
-    x-slurm:
+    slurm:
       prologue: |
         module load cuda/12.1
         nvidia-smi
@@ -675,7 +675,7 @@ services:
   trainer:
     image: trainer:latest
     command: python train.py
-    x-slurm:
+    slurm:
       hooks:
         - on: restart
           script: |
@@ -700,11 +700,11 @@ services:
         .expect("effective config");
     let json = serde_json::to_value(effective).expect("effective json");
     assert_eq!(
-        json["services"]["trainer"]["x-slurm"]["hooks"][0]["on"],
+        json["services"]["trainer"]["slurm"]["hooks"][0]["on"],
         "restart"
     );
     assert_eq!(
-        json["services"]["trainer"]["x-slurm"]["hooks"][1]["context"],
+        json["services"]["trainer"]["slurm"]["hooks"][1]["context"],
         "host"
     );
 }
@@ -718,12 +718,12 @@ fn service_hooks_reject_empty_scripts_and_unknown_fields() {
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       prologue: ""
 "#,
     );
     let err = ComposeSpec::load(&empty).expect_err("empty hook should fail");
-    assert!(err.to_string().contains("x-slurm.prologue"));
+    assert!(err.to_string().contains("slurm.prologue"));
     assert!(err.to_string().contains("must not be empty"));
 
     let unknown = write_spec(
@@ -732,7 +732,7 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       epilogue:
         script: echo done
         where: host
@@ -755,14 +755,14 @@ fn service_event_hooks_reject_invalid_declarations() {
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       hooks:
         - on: restart
           script: ""
 "#,
     );
     let err = ComposeSpec::load(&empty).expect_err("empty event hook should fail");
-    assert!(err.to_string().contains("x-slurm.hooks[0]"));
+    assert!(err.to_string().contains("slurm.hooks[0]"));
     assert!(err.to_string().contains("must not be empty"));
 
     let unknown = write_spec(
@@ -771,7 +771,7 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       hooks:
         - on: first_failure
           script: echo first
@@ -790,7 +790,7 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       hooks:
         - on: restart
           context: container
@@ -798,7 +798,7 @@ services:
 "#,
     );
     let err = ComposeSpec::load(&container).expect_err("container event hook should fail");
-    assert!(err.to_string().contains("x-slurm.hooks[0].context"));
+    assert!(err.to_string().contains("slurm.hooks[0].context"));
     assert!(err.to_string().contains("must be host"));
 }
 
@@ -808,8 +808,8 @@ fn rejects_non_mapping_root() {
     let path = write_spec(tmpdir.path(), "- not-a-mapping\n");
     let err = ComposeSpec::load(&path).expect_err("should fail");
     assert!(
-        err.to_string()
-            .contains("top-level YAML document must be a mapping")
+        err.to_string().contains("'root' must be a mapping"),
+        "{err}"
     );
 }
 
@@ -822,23 +822,23 @@ fn rejects_missing_services() {
 }
 
 #[test]
-fn spec_version_accepts_v1_and_rejects_mismatches() {
+fn spec_version_accepts_v2_and_rejects_mismatches() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
 
     for body in [
         "services:\n  app:\n    image: redis:7\n",
-        "version: \"1\"\nservices:\n  app:\n    image: redis:7\n",
-        "version: 1\nservices:\n  app:\n    image: redis:7\n",
+        "version: \"2\"\nservices:\n  app:\n    image: redis:7\n",
+        "version: 2\nservices:\n  app:\n    image: redis:7\n",
     ] {
         let path = write_spec(tmpdir.path(), body);
-        ComposeSpec::load(&path).unwrap_or_else(|err| panic!("v1 should load: {err:#}"));
+        ComposeSpec::load(&path).unwrap_or_else(|err| panic!("v2 should load: {err:#}"));
     }
 
-    let v2 = write_spec(
+    let v1 = write_spec(
         tmpdir.path(),
-        "version: \"2\"\nservices:\n  app:\n    image: redis:7\n",
+        "version: \"1\"\nservices:\n  app:\n    image: redis:7\n",
     );
-    let err = ComposeSpec::load(&v2).expect_err("v2 should fail");
+    let err = ComposeSpec::load(&v1).expect_err("v1 should fail");
     let message = err.to_string();
     let help = err
         .downcast_ref::<SpecError>()
@@ -847,15 +847,10 @@ fn spec_version_accepts_v1_and_rejects_mismatches() {
         .to_string();
     assert_eq!(
         message,
-        "unsupported hpc-compose spec version '2'; this build supports version '1'"
+        "unsupported hpc-compose spec version '1'; this build supports version '2'"
     );
-    // The migration help lives only in the diagnostic help, not twice.
-    assert!(help.contains("supports schema version 1 only"));
-    assert!(help.contains("v1 accepts both `services` and `steps`"));
-    assert!(
-        help.contains("https://nicolasschuler.github.io/hpc-compose/docker-compose-migration.html")
-    );
-    assert!(!message.contains("supports schema version 1 only"));
+    assert!(help.contains("lint --migrate"), "got: {help}");
+    assert!(!message.contains("lint --migrate"));
 
     let compose_version = write_spec(
         tmpdir.path(),
@@ -868,7 +863,7 @@ fn spec_version_accepts_v1_and_rejects_mismatches() {
         .expect("version help")
         .to_string();
     assert!(help.contains("Docker Compose version"));
-    assert!(help.contains("version: \"1\""));
+    assert!(help.contains("version: \"2\""));
 
     for (body, expected_kind) in [
         (
@@ -889,7 +884,7 @@ fn spec_version_accepts_v1_and_rejects_mismatches() {
         let message = err.to_string();
         assert_eq!(
             message,
-            format!("top-level 'version' must be string \"1\" or integer 1, got {expected_kind}")
+            format!("top-level 'version' must be string \"2\" or integer 2, got {expected_kind}")
         );
     }
 }
@@ -952,21 +947,20 @@ fn prepare_environment_rejects_unsafe_variable_names() {
 services:
   app:
     image: redis:7
-    x-runtime:
-      prepare:
-        env:
-          BAD-NAME: value
+    prepare:
+      env:
+        BAD-NAME: value
 "#,
     );
     let err = ComposeSpec::load(&path).expect_err("should fail");
     assert!(
         err.to_string()
-            .contains("service 'app' x-runtime.prepare.env.BAD-NAME")
+            .contains("service 'app' prepare.env.BAD-NAME")
     );
 }
 
 #[test]
-fn legacy_enroot_prepare_environment_rejects_unsafe_variable_names() {
+fn legacy_x_enroot_is_rejected_with_migration_hint() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let path = write_spec(
         tmpdir.path(),
@@ -976,14 +970,19 @@ services:
     image: redis:7
     x-enroot:
       prepare:
-        env:
-          BAD-NAME: value
+        commands: ["echo hi"]
 "#,
     );
-    let err = ComposeSpec::load(&path).expect_err("should fail");
+    let err = ComposeSpec::load(&path).expect_err("v2 rejects x-enroot");
+    assert!(err.to_string().contains("unsupported key 'x-enroot'"));
+    let help = err
+        .downcast_ref::<SpecError>()
+        .and_then(|se| se.help())
+        .expect("help")
+        .to_string();
     assert!(
-        err.to_string()
-            .contains("service 'app' x-enroot.prepare.env.BAD-NAME")
+        help.contains("prepare") && help.contains("lint --migrate"),
+        "{help}"
     );
 }
 
@@ -999,22 +998,21 @@ fn software_env_accepts_shorthand_object_and_effective_config_output() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-env:
-  modules:
-    - ${CUDA_MODULE}
-    - openmpi/5
-  spack:
-    view: ${SPACK_VIEW}
+modules:
+  - ${CUDA_MODULE}
+  - openmpi/5
+spack: ${SPACK_VIEW}
+slurm:
   env:
     HDF5_USE_FILE_LOCKING: "FALSE"
 services:
   app:
     image: python:3.11-slim
-    x-env:
-      modules:
-        purge: false
-        load:
-          - netcdf/4.9
+    modules:
+      purge: false
+      load:
+        - netcdf/4.9
+    slurm:
       env:
         HDF5_USE_FILE_LOCKING: "TRUE"
         OMP_NUM_THREADS: "8"
@@ -1023,27 +1021,27 @@ services:
 
     let spec = ComposeSpec::load(&path).expect("load spec");
     assert_eq!(
-        spec.software_env.modules.load,
+        spec.software_env().modules.load,
         vec!["cuda/12.4", "openmpi/5"]
     );
     assert_eq!(
-        spec.software_env
+        spec.software_env()
             .spack
             .as_ref()
             .map(|spack| spack.view.as_str()),
         Some("/shared/spack/views/ml")
     );
-    assert_eq!(spec.slurm.software_env, spec.software_env);
+    assert_eq!(spec.slurm.software_env, spec.software_env());
     let service = spec.services.get("app").expect("app service");
-    assert_eq!(service.software_env.modules.load, vec!["netcdf/4.9"]);
-    assert_eq!(service.slurm.software_env, service.software_env);
+    assert_eq!(service.software_env().modules.load, vec!["netcdf/4.9"]);
+    assert_eq!(service.slurm.software_env, service.software_env());
 
     let effective = spec
         .effective_config(&tmpdir.path().join("cache"), &BTreeMap::new())
         .expect("effective config");
     assert_eq!(
         effective
-            .software_env
+            .slurm
             .env
             .get("HDF5_USE_FILE_LOCKING")
             .map(String::as_str),
@@ -1053,35 +1051,24 @@ services:
         effective
             .services
             .get("app")
-            .and_then(|service| service.software_env.env.get("OMP_NUM_THREADS"))
+            .and_then(|service| service.slurm.env.get("OMP_NUM_THREADS"))
             .map(String::as_str),
         Some("8")
     );
 }
 
 #[test]
-fn steps_alias_script_modules_and_command_normalization_work() {
+fn script_modules_and_command_normalization_work() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let path = write_spec(
         tmpdir.path(),
         r#"
 modules:
   - cuda/${CUDA_VERSION}
-steps:
+services:
   single:
     image: redis:7
     command: echo ${TOKEN}
-  multi:
-    image: redis:7
-    command: |
-      echo ${TOKEN}
-      python train.py
-  multi_entry:
-    image: redis:7
-    entrypoint: bash -lc
-    command: |
-      echo ${TOKEN}
-      python train.py
   list:
     image: redis:7
     command:
@@ -1103,38 +1090,13 @@ steps:
     ]);
     let spec = ComposeSpec::load_with_interpolation_vars(&path, &vars).expect("load spec");
     assert!(spec.services.contains_key("single"));
-    assert_eq!(spec.software_env.modules.load, vec!["cuda/12.4"]);
+    assert_eq!(spec.software_env().modules.load, vec!["cuda/12.4"]);
     assert_eq!(
         spec.services
             .get("single")
             .and_then(|service| service.command.as_ref())
             .and_then(CommandSpec::as_string),
         Some("echo ${TOKEN}")
-    );
-    assert_eq!(
-        spec.services
-            .get("multi")
-            .and_then(|service| service.command.as_ref())
-            .and_then(CommandSpec::as_vec),
-        Some(
-            &[
-                "/bin/sh".to_string(),
-                "-lc".to_string(),
-                "echo ${TOKEN}\npython train.py\n".to_string()
-            ][..]
-        )
-    );
-    let multi_entry = spec.services.get("multi_entry").expect("multi_entry");
-    assert!(multi_entry.entrypoint.is_none());
-    assert_eq!(
-        multi_entry.command.as_ref().and_then(CommandSpec::as_vec),
-        Some(
-            &[
-                "/bin/sh".to_string(),
-                "-lc".to_string(),
-                "bash -lc echo ${TOKEN}\npython train.py\n".to_string()
-            ][..]
-        )
     );
     assert_eq!(
         spec.services
@@ -1154,7 +1116,7 @@ steps:
             ][..]
         )
     );
-    assert_eq!(scripted.software_env.modules.load, vec!["netcdf/4.9"]);
+    assert_eq!(scripted.software_env().modules.load, vec!["netcdf/4.9"]);
 }
 
 #[test]
@@ -1164,9 +1126,9 @@ fn root_extends_merges_before_validation_and_normalization() {
         tmpdir.path().join("base.yaml"),
         r#"
 name: base
-x-slurm:
+slurm:
   mem: 8G
-steps:
+services:
   app:
     image: redis:7
     environment:
@@ -1182,7 +1144,7 @@ steps:
         r#"
 extends: base.yaml
 name: child
-x-slurm:
+slurm:
   cpus_per_task: 4
 services:
   app:
@@ -1221,21 +1183,21 @@ services:
         ]
     );
 
-    let steps_child = write_spec(
+    let child_override = write_spec(
         tmpdir.path(),
         r#"
 extends: base.yaml
-steps:
+services:
   app:
-    command: echo steps-child
+    command: echo override-child
 "#,
     );
-    let spec = ComposeSpec::load(&steps_child).expect("load child steps alias");
+    let spec = ComposeSpec::load(&child_override).expect("load child override");
     let app = spec.services.get("app").expect("app");
     assert_eq!(app.image.as_deref(), Some("redis:7"));
     assert_eq!(
         app.command.as_ref().and_then(CommandSpec::as_string),
-        Some("echo steps-child")
+        Some("echo override-child")
     );
 }
 
@@ -1249,7 +1211,7 @@ services:
   worker:
     image: redis:7
     command: echo external
-    x-slurm:
+    slurm:
       cpus_per_task: 2
 "#,
     )
@@ -1444,11 +1406,8 @@ steps:
     image: redis:7
 "#,
     );
-    let err = ComposeSpec::load(&both_services).expect_err("services and steps");
-    assert!(
-        err.to_string()
-            .contains("both top-level 'services' and 'steps'")
-    );
+    let err = ComposeSpec::load(&both_services).expect_err("steps rejected in v2");
+    assert!(err.to_string().contains("unsupported key 'steps'"));
 
     let script_command = write_spec(
         tmpdir.path(),
@@ -1503,11 +1462,8 @@ services:
     image: redis:7
 "#,
     );
-    let err = ComposeSpec::load(&root_modules_conflict).expect_err("root modules conflict");
-    assert!(
-        err.to_string()
-            .contains("root sets both 'modules' and 'x-env.modules'")
-    );
+    let err = ComposeSpec::load(&root_modules_conflict).expect_err("root x-env rejected");
+    assert!(err.to_string().contains("unsupported key 'x-env'"));
 
     let service_modules_conflict = write_spec(
         tmpdir.path(),
@@ -1522,11 +1478,8 @@ services:
         - openmpi/5
 "#,
     );
-    let err = ComposeSpec::load(&service_modules_conflict).expect_err("service modules conflict");
-    assert!(
-        err.to_string()
-            .contains("service 'app' sets both 'modules' and 'x-env.modules'")
-    );
+    let err = ComposeSpec::load(&service_modules_conflict).expect_err("service x-env rejected");
+    assert!(err.to_string().contains("unsupported key 'x-env'"));
 }
 
 #[test]
@@ -1608,90 +1561,90 @@ fn slurm_resource_count_validation_rejects_zero_for_all_first_class_counts() {
         (
             "top-level nodes",
             r#"
-x-slurm:
+slurm:
   nodes: 0
 services:
   app:
     image: redis:7
 "#,
-            "x-slurm.nodes",
+            "slurm.nodes",
         ),
         (
             "top-level ntasks",
             r#"
-x-slurm:
+slurm:
   ntasks: 0
 services:
   app:
     image: redis:7
 "#,
-            "x-slurm.ntasks",
+            "slurm.ntasks",
         ),
         (
             "top-level ntasks_per_node",
             r#"
-x-slurm:
+slurm:
   ntasks_per_node: 0
 services:
   app:
     image: redis:7
 "#,
-            "x-slurm.ntasks_per_node",
+            "slurm.ntasks_per_node",
         ),
         (
             "top-level cpus_per_task",
             r#"
-x-slurm:
+slurm:
   cpus_per_task: 0
 services:
   app:
     image: redis:7
 "#,
-            "x-slurm.cpus_per_task",
+            "slurm.cpus_per_task",
         ),
         (
             "top-level gpus",
             r#"
-x-slurm:
+slurm:
   gpus: 0
 services:
   app:
     image: redis:7
 "#,
-            "x-slurm.gpus",
+            "slurm.gpus",
         ),
         (
             "top-level gpus_per_node",
             r#"
-x-slurm:
+slurm:
   gpus_per_node: 0
 services:
   app:
     image: redis:7
 "#,
-            "x-slurm.gpus_per_node",
+            "slurm.gpus_per_node",
         ),
         (
             "top-level gpus_per_task",
             r#"
-x-slurm:
+slurm:
   gpus_per_task: 0
 services:
   app:
     image: redis:7
 "#,
-            "x-slurm.gpus_per_task",
+            "slurm.gpus_per_task",
         ),
         (
             "top-level cpus_per_gpu",
             r#"
-x-slurm:
+slurm:
   cpus_per_gpu: 0
 services:
   app:
     image: redis:7
 "#,
-            "x-slurm.cpus_per_gpu",
+            "slurm.cpus_per_gpu",
         ),
         (
             "service nodes",
@@ -1699,10 +1652,10 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       nodes: 0
 "#,
-            "service 'app' x-slurm.nodes",
+            "service 'app' slurm.nodes",
         ),
         (
             "service ntasks",
@@ -1710,10 +1663,10 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       ntasks: 0
 "#,
-            "service 'app' x-slurm.ntasks",
+            "service 'app' slurm.ntasks",
         ),
         (
             "service ntasks_per_node",
@@ -1721,10 +1674,10 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       ntasks_per_node: 0
 "#,
-            "service 'app' x-slurm.ntasks_per_node",
+            "service 'app' slurm.ntasks_per_node",
         ),
         (
             "service cpus_per_task",
@@ -1732,10 +1685,10 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       cpus_per_task: 0
 "#,
-            "service 'app' x-slurm.cpus_per_task",
+            "service 'app' slurm.cpus_per_task",
         ),
         (
             "service gpus",
@@ -1743,10 +1696,10 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       gpus: 0
 "#,
-            "service 'app' x-slurm.gpus",
+            "service 'app' slurm.gpus",
         ),
         (
             "service gpus_per_node",
@@ -1754,10 +1707,10 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       gpus_per_node: 0
 "#,
-            "service 'app' x-slurm.gpus_per_node",
+            "service 'app' slurm.gpus_per_node",
         ),
         (
             "service gpus_per_task",
@@ -1765,10 +1718,10 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       gpus_per_task: 0
 "#,
-            "service 'app' x-slurm.gpus_per_task",
+            "service 'app' slurm.gpus_per_task",
         ),
         (
             "service cpus_per_gpu",
@@ -1776,10 +1729,10 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       cpus_per_gpu: 0
 "#,
-            "service 'app' x-slurm.cpus_per_gpu",
+            "service 'app' slurm.cpus_per_gpu",
         ),
         (
             "service mpi expected ranks",
@@ -1787,12 +1740,12 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       mpi:
         type: pmix
         expected_ranks: 0
 "#,
-            "service 'app' x-slurm.mpi.expected_ranks",
+            "service 'app' slurm.mpi.expected_ranks",
         ),
     ];
 
@@ -1819,10 +1772,10 @@ fn slurm_raw_flag_conflicts_cover_notify_dependency_and_resource_aliases() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let cases = [
         (
-            "after_job dependency",
+            "dependency id",
             r#"
-x-slurm:
-  after_job:
+slurm:
+  dependency:
     id: "67890"
   submit_args:
     - "--dependency=afterok:67890"
@@ -1830,12 +1783,12 @@ services:
   app:
     image: redis:7
 "#,
-            "x-slurm.after_job cannot be combined with raw --dependency",
+            "slurm.dependency cannot be combined with raw --dependency",
         ),
         (
             "dependency alias",
             r#"
-x-slurm:
+slurm:
   dependency: singleton
   submit_args:
     - "--dependency singleton"
@@ -1843,27 +1796,26 @@ services:
   app:
     image: redis:7
 "#,
-            "x-slurm.dependency cannot be combined with raw --dependency",
+            "slurm.dependency cannot be combined with raw --dependency",
         ),
         (
             "notify mail",
             r#"
-x-slurm:
+slurm:
   notify:
-    email:
-      to: ops@example.com
+    to: ops@example.com
   submit_args:
     - "--mail-type=END"
 services:
   app:
     image: redis:7
 "#,
-            "x-slurm.notify.email cannot be combined with raw --mail-type/--mail-user",
+            "slurm.notify cannot be combined with raw --mail-type/--mail-user",
         ),
         (
             "gpu bind",
             r#"
-x-slurm:
+slurm:
   gpu_bind: closest
   submit_args:
     - "--gpu-bind=none"
@@ -1871,7 +1823,7 @@ services:
   app:
     image: redis:7
 "#,
-            "x-slurm.gpu_bind cannot be combined with raw --gpu-bind",
+            "slurm.gpu_bind cannot be combined with raw --gpu-bind",
         ),
         (
             "service mem_per_gpu",
@@ -1879,12 +1831,12 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       mem_per_gpu: 10G
       extra_srun_args:
         - "--mem-per-gpu=20G"
 "#,
-            "service 'app' x-slurm.mem_per_gpu cannot be combined with raw --mem-per-gpu",
+            "service 'app' slurm.mem_per_gpu cannot be combined with raw --mem-per-gpu",
         ),
         (
             "service distribution",
@@ -1892,13 +1844,13 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       distribution: block
       extra_srun_args:
         - "--distribution"
         - "cyclic"
 "#,
-            "service 'app' x-slurm.distribution cannot be combined with raw --distribution",
+            "service 'app' slurm.distribution cannot be combined with raw --distribution",
         ),
     ];
 
@@ -1922,7 +1874,7 @@ fn slurm_raw_flag_conflicts_reject_short_array_alias() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   array: "0-3"
   submit_args:
     - "-a 0-7"
@@ -1935,7 +1887,7 @@ services:
     let err = ComposeSpec::load(&path).expect_err("raw -a conflict");
     assert!(
         err.to_string()
-            .contains("x-slurm.array cannot be combined with raw -a"),
+            .contains("slurm.array cannot be combined with raw -a"),
         "{err:#}"
     );
 }
@@ -1949,21 +1901,21 @@ fn service_level_gres_and_extra_srun_args_reject_line_breaks() {
 
     let gres = write_spec(
         tmpdir.path(),
-        "services:\n  app:\n    image: redis:7\n    x-slurm:\n      gres: \"gpu:1\\nbad\"\n",
+        "services:\n  app:\n    image: redis:7\n    slurm:\n      gres: \"gpu:1\\nbad\"\n",
     );
     let err = ComposeSpec::load(&gres).expect_err("newline in service gres");
     assert!(
-        format!("{err:#}").contains("x-slurm.gres must not contain line breaks"),
+        format!("{err:#}").contains("slurm.gres must not contain line breaks"),
         "{err:#}"
     );
 
     let srun = write_spec(
         tmpdir.path(),
-        "services:\n  app:\n    image: redis:7\n    x-slurm:\n      extra_srun_args:\n        - \"--foo\\nbar\"\n",
+        "services:\n  app:\n    image: redis:7\n    slurm:\n      extra_srun_args:\n        - \"--foo\\nbar\"\n",
     );
     let err = ComposeSpec::load(&srun).expect_err("newline in service extra_srun_args");
     assert!(
-        format!("{err:#}").contains("x-slurm.extra_srun_args[0] must not contain line breaks"),
+        format!("{err:#}").contains("slurm.extra_srun_args[0] must not contain line breaks"),
         "{err:#}"
     );
 }
@@ -1971,7 +1923,7 @@ fn service_level_gres_and_extra_srun_args_reject_line_breaks() {
 #[test]
 fn header_strings_from_name_and_runtime_root_reject_line_breaks() {
     // Regression: top-level `name` (the job-name fallback) and
-    // `x-slurm.runtime_root` (the default --output directory) reach the
+    // `slurm.runtime_root` (the default --output directory) reach the
     // #SBATCH header but were not checked, so a newline injected directives
     // such as '#SBATCH hetjob'.
     let tmpdir = tempfile::tempdir().expect("tmpdir");
@@ -1988,11 +1940,11 @@ fn header_strings_from_name_and_runtime_root_reject_line_breaks() {
 
     let runtime_root = write_spec(
         tmpdir.path(),
-        "x-slurm:\n  runtime_root: \"/shared/run\\r#SBATCH --nodes=1-4\"\nservices:\n  app:\n    image: redis:7\n",
+        "slurm:\n  runtime_root: \"/shared/run\\r#SBATCH --nodes=1-4\"\nservices:\n  app:\n    image: redis:7\n",
     );
     let err = ComposeSpec::load(&runtime_root).expect_err("carriage return in runtime_root");
     assert!(
-        format!("{err:#}").contains("x-slurm.runtime_root must not contain line breaks"),
+        format!("{err:#}").contains("slurm.runtime_root must not contain line breaks"),
         "{err:#}"
     );
 }
@@ -2003,7 +1955,7 @@ fn raw_flag_conflicts_ignore_longer_prefixes() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   array: "0-3"
   gpu_bind: closest
   submit_args:
@@ -2027,7 +1979,7 @@ fn slurm_stage_scratch_and_burst_buffer_validation_rejects_invalid_paths_and_dir
         (
             "scratch empty base",
             r#"
-x-slurm:
+slurm:
   scratch:
     base: " "
     mount: /scratch
@@ -2035,12 +1987,12 @@ services:
   app:
     image: redis:7
 "#,
-            "x-slurm.scratch.base must not be empty",
+            "slurm.scratch.base must not be empty",
         ),
         (
             "scratch relative mount",
             r#"
-x-slurm:
+slurm:
   scratch:
     base: /scratch
     mount: scratch
@@ -2048,12 +2000,12 @@ services:
   app:
     image: redis:7
 "#,
-            "x-slurm.scratch.mount must be an absolute container path",
+            "slurm.scratch.mount must be an absolute container path",
         ),
         (
             "stage-in empty source",
             r#"
-x-slurm:
+slurm:
   stage_in:
     - from: " "
       to: /hpc-compose/job/input
@@ -2061,17 +2013,17 @@ services:
   app:
     image: redis:7
 "#,
-            "x-slurm.stage_in[0].from must not be empty",
+            "slurm.stage_in[0].from must not be empty",
         ),
         (
             "stage-out nul destination",
-            "x-slurm:\n  stage_out:\n    - from: /hpc-compose/job/out\n      to: \"bad\\0path\"\nservices:\n  app:\n    image: redis:7\n",
-            "x-slurm.stage_out[0].to must not contain null bytes",
+            "slurm:\n  stage_out:\n    - from: /hpc-compose/job/out\n      to: \"bad\\0path\"\nservices:\n  app:\n    image: redis:7\n",
+            "slurm.stage_out[0].to must not contain null bytes",
         ),
         (
             "burst-buffer prefix",
             r##"
-x-slurm:
+slurm:
   burst_buffer:
     directives:
       - "#BAD capacity=10G"
@@ -2079,7 +2031,7 @@ services:
   app:
     image: redis:7
 "##,
-            "x-slurm.burst_buffer.directives[0] must start with '#BB ' or '#DW '",
+            "slurm.burst_buffer.directives[0] must start with '#BB ' or '#DW '",
         ),
     ];
 
@@ -2104,7 +2056,7 @@ fn stage_in_hf_uri_validation_rejects_missing_or_floating_rev() {
         (
             "missing revision",
             r#"
-x-slurm:
+slurm:
   stage_in:
     - to: /models/llama
       hf:
@@ -2114,12 +2066,12 @@ services:
   app:
     image: redis:7
 "#,
-            "x-slurm.stage_in[0].hf",
+            "slurm.stage_in[0].hf",
         ),
         (
             "floating ref main",
             r#"
-x-slurm:
+slurm:
   stage_in:
     - to: /models/llama
       hf:
@@ -2134,7 +2086,7 @@ services:
         (
             "both from and hf",
             r#"
-x-slurm:
+slurm:
   stage_in:
     - from: /shared/in
       to: /models/llama
@@ -2150,7 +2102,7 @@ services:
         (
             "neither from nor hf",
             r#"
-x-slurm:
+slurm:
   stage_in:
     - to: /models/llama
 services:
@@ -2183,7 +2135,7 @@ fn stage_in_hf_uri_validation_accepts_pinned_rev_and_preserves_path_mode() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   stage_in:
     - to: /data/cifar
       hf:
@@ -2207,7 +2159,7 @@ services:
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   stage_in:
     - from: /shared/input
       to: /scratch/input
@@ -2230,14 +2182,13 @@ fn slurm_notify_and_dependency_helpers_normalize_defaults_and_interpolate_ids() 
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
-  after_job:
+slurm:
+  dependency:
     id: ${UPSTREAM_JOB:-67890}
     condition: afterok
-  dependency: singleton
+    singleton: true
   notify:
-    email:
-      to: ${MAIL_TO:-ops@example.com}
+    to: ${MAIL_TO:-ops@example.com}
 services:
   app:
     image: redis:7
@@ -2271,7 +2222,7 @@ fn service_placement_validation_rejects_selector_conflicts_and_invalid_bounds() 
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       placement: {}
 "#,
             "must set exactly one of node_range, node_count, node_percent, or share_with",
@@ -2282,7 +2233,7 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       placement:
         node_range: "0"
         node_count: 1
@@ -2295,11 +2246,11 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       placement:
         node_count: 0
 "#,
-            "x-slurm.placement.node_count must be at least 1",
+            "slurm.placement.node_count must be at least 1",
         ),
         (
             "percent too large",
@@ -2307,11 +2258,11 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       placement:
         node_percent: 101
 "#,
-            "x-slurm.placement.node_percent must be between 1 and 100",
+            "slurm.placement.node_percent must be between 1 and 100",
         ),
         (
             "start index with range",
@@ -2319,12 +2270,12 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       placement:
         node_range: "0-1"
         start_index: 1
 "#,
-            "x-slurm.placement.start_index is only valid with node_count or node_percent",
+            "slurm.placement.start_index is only valid with node_count or node_percent",
         ),
         (
             "share with exclude",
@@ -2332,12 +2283,12 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       placement:
         share_with: other
         exclude: "0"
 "#,
-            "x-slurm.placement.share_with cannot be combined with start_index or exclude",
+            "slurm.placement.share_with cannot be combined with start_index or exclude",
         ),
     ];
 
@@ -2364,7 +2315,7 @@ fn service_placement_rejects_blank_share_with() {
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       placement:
         share_with: " "
 "#,
@@ -2373,7 +2324,7 @@ services:
     let err = ComposeSpec::load(&path).expect_err("blank share_with");
     assert!(
         err.to_string()
-            .contains("x-slurm.placement.share_with must not be empty"),
+            .contains("slurm.placement.share_with must not be empty"),
         "{err:#}"
     );
 }
@@ -2384,11 +2335,10 @@ fn notify_empty_on_defaults_to_end_fail_and_all_collapses_to_all() {
     let default_events = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   notify:
-    email:
-      to: ops@example.com
-      on: []
+    to: ops@example.com
+    on: []
 services:
   app:
     image: redis:7
@@ -2407,14 +2357,13 @@ services:
     let all_events = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   notify:
-    email:
-      to: ops@example.com
-      on:
-        - start
-        - all
-        - fail
+    to: ops@example.com
+    on:
+      - start
+      - all
+      - fail
 services:
   app:
     image: redis:7
@@ -2436,26 +2385,25 @@ fn notify_email_events_apply_stable_canonical_order_and_dedupe_full_variant_set(
     let spec = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   array: "0-9"
   notify:
-    email:
-      to: ops@example.com
-      on:
-        - array_tasks
-        - time_limit_50
-        - fail
-        - start
-        - time_limit
-        - requeue
-        - end
-        - time_limit_80
-        - stage_out
-        - invalid_depend
-        - time_limit_90
-        - fail
-        - array_tasks
-        - start
+    to: ops@example.com
+    on:
+      - array_tasks
+      - time_limit_50
+      - fail
+      - start
+      - time_limit
+      - requeue
+      - end
+      - time_limit_80
+      - stage_out
+      - invalid_depend
+      - time_limit_90
+      - fail
+      - array_tasks
+      - start
 services:
   app:
     image: redis:7
@@ -2494,16 +2442,15 @@ fn notify_all_shorthand_preserves_explicit_array_tasks_modifier() {
     let with_modifier = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   array: "0-3"
   notify:
-    email:
-      to: ops@example.com
-      on:
-        - start
-        - all
-        - array_tasks
-        - fail
+    to: ops@example.com
+    on:
+      - start
+      - all
+      - array_tasks
+      - fail
 services:
   app:
     image: redis:7
@@ -2522,13 +2469,12 @@ services:
     let plain_all = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   notify:
-    email:
-      to: ops@example.com
-      on:
-        - all
-        - end
+    to: ops@example.com
+    on:
+      - all
+      - end
 services:
   app:
     image: redis:7
@@ -2548,14 +2494,13 @@ fn notify_time_limit_variants_deserialize_with_underscored_digits() {
     let spec = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   notify:
-    email:
-      to: ops@example.com
-      on:
-        - time_limit_90
-        - time_limit_80
-        - time_limit_50
+    to: ops@example.com
+    on:
+      - time_limit_90
+      - time_limit_80
+      - time_limit_50
 services:
   app:
     image: redis:7
@@ -2580,16 +2525,14 @@ services:
 fn notify_array_tasks_without_array_is_rejected() {
     let config = SlurmConfig {
         notify: Some(NotifyConfig {
-            email: Some(EmailNotifyConfig {
-                to: "ops@example.com".to_string(),
-                on: vec![NotifyEvent::End, NotifyEvent::ArrayTasks],
-            }),
+            to: "ops@example.com".to_string(),
+            on: vec![NotifyEvent::End, NotifyEvent::ArrayTasks],
         }),
         ..SlurmConfig::default()
     };
     let err = config
         .validate()
-        .expect_err("array_tasks without x-slurm.array is rejected");
+        .expect_err("array_tasks without slurm.array is rejected");
     assert!(
         err.downcast_ref::<SpecError>()
             .is_some_and(|se| matches!(se, SpecError::ArrayTasksRequiresArray)),
@@ -2600,16 +2543,14 @@ fn notify_array_tasks_without_array_is_rejected() {
     let config = SlurmConfig {
         array: Some("0-9".to_string()),
         notify: Some(NotifyConfig {
-            email: Some(EmailNotifyConfig {
-                to: "ops@example.com".to_string(),
-                on: vec![NotifyEvent::End, NotifyEvent::ArrayTasks],
-            }),
+            to: "ops@example.com".to_string(),
+            on: vec![NotifyEvent::End, NotifyEvent::ArrayTasks],
         }),
         ..SlurmConfig::default()
     };
     assert!(
         config.validate().is_ok(),
-        "array_tasks with x-slurm.array set should validate",
+        "array_tasks with slurm.array set should validate",
     );
 }
 
@@ -2623,7 +2564,7 @@ fn service_mpi_host_config_validation_covers_bind_paths_env_and_profile_conflict
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       mpi:
         type: pmix
         host_mpi:
@@ -2638,7 +2579,7 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       mpi:
         type: pmix
         host_mpi:
@@ -2653,14 +2594,14 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       mpi:
         type: pmix
         host_mpi:
           env:
             BAD-NAME: value
 "#,
-            "x-slurm.mpi.host_mpi.env.BAD-NAME",
+            "slurm.mpi.host_mpi.env.BAD-NAME",
         ),
         (
             "profile implementation conflict",
@@ -2668,13 +2609,13 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       mpi:
         type: pmix
         profile: openmpi
         implementation: mpich
 "#,
-            "x-slurm.mpi.profile=openmpi conflicts with x-slurm.mpi.implementation=mpich",
+            "slurm.mpi.profile=openmpi conflicts with slurm.mpi.implementation=mpich",
         ),
     ];
 
@@ -2698,7 +2639,7 @@ fn metrics_block_defaults_to_enabled_interval_and_collectors() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   metrics: {}
 services:
   app:
@@ -2724,16 +2665,16 @@ fn metrics_block_rejects_zero_interval() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   metrics:
-    interval_seconds: 0
+    interval: 0
 services:
   app:
     image: redis:7
 "#,
     );
     let err = ComposeSpec::load(&path).expect_err("should fail");
-    assert!(err.to_string().contains("interval_seconds"));
+    assert!(err.to_string().contains("interval"));
 }
 
 #[test]
@@ -2742,7 +2683,7 @@ fn metrics_block_rejects_unknown_collectors() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   metrics:
     collectors: [gpu, mystery]
 services:
@@ -2760,7 +2701,7 @@ fn watchdog_block_defaults_to_warn_and_resource_thresholds() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   watchdog: {}
 services:
   app:
@@ -2775,11 +2716,11 @@ services:
         .expect("watchdog config");
     assert!(watchdog.enabled);
     assert_eq!(watchdog.action, WatchdogAction::Warn);
-    assert_eq!(watchdog.grace_period_seconds, 600);
-    assert_eq!(watchdog.gpu.window_seconds, 1_800);
+    assert_eq!(watchdog.grace_period, 600);
+    assert_eq!(watchdog.gpu.window, 1_800);
     assert_eq!(watchdog.gpu.compute_below_pct, 2);
     assert_eq!(watchdog.gpu.memory_resident_above_pct, 20);
-    assert_eq!(watchdog.cpu.window_seconds, 1_800);
+    assert_eq!(watchdog.cpu.window, 1_800);
     assert_eq!(watchdog.cpu.compute_below_pct, 5);
     assert_eq!(watchdog.cpu.memory_resident_above_pct, 20);
 }
@@ -2790,17 +2731,17 @@ fn watchdog_block_parses_explicit_cpu_and_gpu_thresholds() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   watchdog:
     enabled: true
     action: warn
-    grace_period_seconds: 42
+    grace_period: 42
     gpu:
-      window_seconds: 120
+      window: 120
       compute_below_pct: 3
       memory_resident_above_pct: 25
     cpu:
-      window_seconds: 240
+      window: 240
       compute_below_pct: 7
       memory_resident_above_pct: 35
 services:
@@ -2813,11 +2754,11 @@ services:
         .slurm
         .effective_watchdog_config()
         .expect("watchdog config");
-    assert_eq!(watchdog.grace_period_seconds, 42);
-    assert_eq!(watchdog.gpu.window_seconds, 120);
+    assert_eq!(watchdog.grace_period, 42);
+    assert_eq!(watchdog.gpu.window, 120);
     assert_eq!(watchdog.gpu.compute_below_pct, 3);
     assert_eq!(watchdog.gpu.memory_resident_above_pct, 25);
-    assert_eq!(watchdog.cpu.window_seconds, 240);
+    assert_eq!(watchdog.cpu.window, 240);
     assert_eq!(watchdog.cpu.compute_below_pct, 7);
     assert_eq!(watchdog.cpu.memory_resident_above_pct, 35);
 }
@@ -2828,7 +2769,7 @@ fn watchdog_block_rejects_cancel_and_invalid_bounds() {
     let cancel = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   watchdog:
     action: cancel
 services:
@@ -2842,22 +2783,22 @@ services:
     let zero_window = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   watchdog:
     gpu:
-      window_seconds: 0
+      window: 0
 services:
   app:
     image: redis:7
 "#,
     );
     let err = ComposeSpec::load(&zero_window).expect_err("zero window");
-    assert!(err.to_string().contains("window_seconds"), "{err:#}");
+    assert!(err.to_string().contains("window"), "{err:#}");
 
     let bad_percent = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   watchdog:
     cpu:
       compute_below_pct: 101
@@ -2876,7 +2817,7 @@ fn artifacts_block_defaults_to_always_and_accepts_job_mount_paths() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   artifacts:
     export_dir: ./results/${SLURM_JOB_ID}
     paths:
@@ -2907,7 +2848,7 @@ fn artifacts_block_rejects_missing_export_dir() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   artifacts:
     paths:
       - /hpc-compose/job/metrics/**
@@ -2926,7 +2867,7 @@ fn artifacts_block_rejects_empty_paths() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   artifacts:
     export_dir: ./results
     paths: []
@@ -2948,7 +2889,7 @@ fn resume_block_accepts_absolute_shared_path() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   resume:
     path: /shared/runs/demo
 services:
@@ -2968,7 +2909,7 @@ fn resume_block_interpolates_env_values() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   resume:
     path: /shared/$RUN_ID
 services:
@@ -2987,7 +2928,7 @@ fn resume_block_rejects_missing_relative_empty_and_container_paths() {
     let missing = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   resume: {}
 services:
   app:
@@ -2999,7 +2940,7 @@ services:
     let empty = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   resume:
     path: ""
 services:
@@ -3013,7 +2954,7 @@ services:
     let relative = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   resume:
     path: ./runs/demo
 services:
@@ -3027,7 +2968,7 @@ services:
     let container = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   resume:
     path: /hpc-compose/resume/demo
 services:
@@ -3045,7 +2986,7 @@ fn artifacts_block_rejects_reserved_default_bundle_name() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   artifacts:
     export_dir: ./results
     bundles:
@@ -3065,23 +3006,34 @@ services:
 }
 
 #[test]
-fn artifacts_block_rejects_non_absolute_paths() {
+fn artifacts_block_normalizes_relative_paths_under_job_mount() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   artifacts:
     export_dir: ./results
     paths:
-      - ./checkpoints/*.pt
+      - checkpoints/*.pt
 services:
   app:
     image: redis:7
 "#,
     );
-    let err = ComposeSpec::load(&path).expect_err("should fail");
-    assert!(err.to_string().contains("must be absolute"));
+    let spec = ComposeSpec::load(&path).expect("relative artifact path normalizes in v2");
+    assert_eq!(
+        spec.slurm.artifacts.as_ref().expect("artifacts").paths,
+        vec!["checkpoints/*.pt".to_string()]
+    );
+    assert_eq!(
+        spec.slurm
+            .artifacts
+            .as_ref()
+            .expect("artifacts")
+            .normalized_bundles()["default"],
+        vec!["/hpc-compose/job/checkpoints/*.pt".to_string()]
+    );
 }
 
 #[test]
@@ -3090,7 +3042,7 @@ fn artifacts_block_rejects_paths_outside_job_mount() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   artifacts:
     export_dir: ./results
     paths:
@@ -3110,7 +3062,7 @@ fn artifacts_block_rejects_recursive_artifacts_sources() {
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   artifacts:
     export_dir: ./results
     paths:
@@ -3140,13 +3092,13 @@ services:
       type: tcp
       port: 6379
       host: 127.0.0.1
-      timeout_seconds: 30
+      timeout: 30
   log:
     image: redis:7
     readiness:
       type: log
       pattern: ready
-      timeout_seconds: 10
+      timeout: 10
 "#,
     );
     let spec = ComposeSpec::load(&path).expect("load");
@@ -3157,7 +3109,7 @@ services:
         Some(ReadinessSpec::Tcp {
             port: 6379,
             host: Some("127.0.0.1".into()),
-            timeout_seconds: Some(30),
+            timeout: Some(SpecDuration(30)),
         })
     );
     assert_eq!(
@@ -3166,13 +3118,13 @@ services:
             .and_then(|svc| svc.readiness.clone()),
         Some(ReadinessSpec::Log {
             pattern: "ready".into(),
-            timeout_seconds: Some(10),
+            timeout: Some(SpecDuration(10)),
         })
     );
 }
 
 #[test]
-fn healthcheck_cmd_normalizes_to_tcp_readiness() {
+fn v1_healthcheck_is_rejected_with_migration_hint() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let path = write_spec(
         tmpdir.path(),
@@ -3185,97 +3137,15 @@ services:
       timeout: 30s
 "#,
     );
-    let spec = ComposeSpec::load(&path).expect("load");
-    let service = spec.services.get("redis").expect("service");
-    assert!(service.healthcheck.is_none());
-    assert_eq!(
-        service.readiness,
-        Some(ReadinessSpec::Tcp {
-            host: Some("127.0.0.1".into()),
-            port: 6379,
-            timeout_seconds: Some(30),
-        })
-    );
-}
-
-#[test]
-fn healthcheck_shell_normalizes_to_http_readiness() {
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let path = write_spec(
-        tmpdir.path(),
-        r#"
-services:
-  api:
-    image: python:3.11
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - curl --silent --fail http://127.0.0.1:8080/health
-      timeout: 2m
-"#,
-    );
-    let spec = ComposeSpec::load(&path).expect("load");
-    let service = spec.services.get("api").expect("service");
-    assert_eq!(
-        service.readiness,
-        Some(ReadinessSpec::Http {
-            url: "http://127.0.0.1:8080/health".into(),
-            status_code: 200,
-            timeout_seconds: Some(120),
-        })
-    );
-}
-
-#[test]
-fn healthcheck_disable_and_validation_errors_are_enforced() {
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let disabled = write_spec(
-        tmpdir.path(),
-        r#"
-services:
-  app:
-    image: redis:7
-    healthcheck:
-      disable: true
-"#,
-    );
-    let spec = ComposeSpec::load(&disabled).expect("load");
-    assert!(
-        spec.services
-            .get("app")
-            .and_then(|service| service.readiness.as_ref())
-            .is_none()
-    );
-
-    let conflict = write_spec(
-        tmpdir.path(),
-        r#"
-services:
-  app:
-    image: redis:7
-    readiness:
-      type: sleep
-      seconds: 1
-    healthcheck:
-      test: ["CMD", "nc", "-z", "127.0.0.1", "6379"]
-"#,
-    );
-    let err = ComposeSpec::load(&conflict).expect_err("conflict");
-    assert!(err.to_string().contains("mutually exclusive"));
-
-    let unsupported = write_spec(
-        tmpdir.path(),
-        r#"
-services:
-  app:
-    image: redis:7
-    healthcheck:
-      test: ["CMD", "echo", "ok"]
-      interval: 5s
-"#,
-    );
-    let err = ComposeSpec::load(&unsupported).expect_err("unsupported");
-    assert!(err.to_string().contains("healthcheck.interval"));
+    let err = ComposeSpec::load(&path).expect_err("v2 rejects healthcheck");
+    assert!(err.to_string().contains("unsupported key 'healthcheck'"));
+    let help = err
+        .downcast_ref::<SpecError>()
+        .and_then(|se| se.help())
+        .expect("help")
+        .to_string();
+    assert!(help.contains("readiness"), "got: {help}");
+    assert!(help.contains("lint --migrate"), "got: {help}");
 }
 
 #[test]
@@ -3290,7 +3160,7 @@ services:
     assert:
       exit_code: 0
       artifacts_contain: "model/*.pt"
-      max_duration_seconds: 7200
+      max_duration: 7200
 "#,
     );
     let spec = ComposeSpec::load(&path).expect("load");
@@ -3312,10 +3182,7 @@ services:
         value["services"]["train"]["assert"]["artifacts_contain"],
         "model/*.pt"
     );
-    assert_eq!(
-        value["services"]["train"]["assert"]["max_duration_seconds"],
-        7200
-    );
+    assert_eq!(value["services"]["train"]["assert"]["max_duration"], 7200);
 
     for (yaml, needle) in [
         (
@@ -3331,8 +3198,8 @@ services:
             "under /hpc-compose/job",
         ),
         (
-            "services:\n  train:\n    image: trainer:latest\n    assert:\n      max_duration_seconds: 0\n",
-            "assert.max_duration_seconds",
+            "services:\n  train:\n    image: trainer:latest\n    assert:\n      max_duration: 0\n",
+            "assert.max_duration",
         ),
     ] {
         let path = write_spec(tmpdir.path(), yaml);
@@ -3388,42 +3255,26 @@ fn healthcheck_helper_parsers_cover_remaining_error_paths() {
 }
 
 #[test]
-fn healthcheck_duration_and_conversion_helpers_cover_remaining_branches() {
+fn spec_duration_helper_covers_valid_and_invalid_forms() {
+    assert_eq!(parse_spec_duration("0s").expect("zero"), 0);
     assert_eq!(
-        HealthcheckDuration::Seconds(7)
-            .to_seconds()
-            .expect("seconds"),
-        7
-    );
-    assert_eq!(
-        parse_duration_seconds("15").expect("plain integer seconds"),
-        15
-    );
-    assert_eq!(
-        parse_duration_seconds("1h2m3s").expect("compound duration"),
+        parse_spec_duration("1h2m3s").expect("compound duration"),
         3723
     );
-    assert!(parse_duration_seconds("").is_err());
-    assert!(parse_duration_seconds("ms").is_err());
-    assert!(parse_duration_seconds("7q").is_err());
-    assert!(parse_duration_seconds("7m30").is_err());
-
-    let mut vars = BTreeMap::new();
-    vars.insert("PORT".into(), "9090".into());
-    let mut test = HealthcheckTest::String("curl http://127.0.0.1:${PORT}/ready".into());
-    test.interpolate(&interpolate::InterpolationVars::new(&vars))
-        .expect("interpolate");
-    assert_eq!(
-        test.to_readiness(Some(12)).expect("http readiness"),
-        ReadinessSpec::Http {
-            url: "http://127.0.0.1:9090/ready".into(),
-            status_code: 200,
-            timeout_seconds: Some(12),
-        }
-    );
-
-    let unsupported = HealthcheckTest::String("echo ok".into());
-    assert!(unsupported.to_readiness(None).is_err());
+    assert_eq!(parse_spec_duration("2m").expect("minutes"), 120);
+    assert_eq!(parse_spec_duration("30s").expect("seconds"), 30);
+    assert_eq!(parse_spec_duration("1h30m").expect("hours+mins"), 5400);
+    assert!(parse_spec_duration("15").is_err());
+    assert!(parse_spec_duration("").is_err());
+    assert!(parse_spec_duration("ms").is_err());
+    assert!(parse_spec_duration("7q").is_err());
+    assert!(parse_spec_duration("7m30").is_err());
+    assert!(parse_spec_duration("30s2m").is_err());
+    assert!(parse_spec_duration("2m2m").is_err());
+    assert!(parse_spec_duration("1d").is_err());
+    assert!(parse_spec_duration("-5s").is_err());
+    assert!(parse_spec_duration("1.5m").is_err());
+    assert!(parse_spec_duration("999999999999999999999999s").is_err());
 }
 
 #[test]
@@ -3434,7 +3285,7 @@ fn artifact_and_interpolation_validation_cover_remaining_error_paths() {
     let empty_export_dir = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   artifacts:
     export_dir: "   "
     paths:
@@ -3454,7 +3305,7 @@ services:
     let empty_bundle_paths = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   artifacts:
     export_dir: ./results
     bundles:
@@ -3485,9 +3336,9 @@ services:
     );
     assert!(
         ComposeSpec::load(&bad_healthcheck)
-            .expect_err("retries")
+            .expect_err("healthcheck removed in v2")
             .to_string()
-            .contains("healthcheck.retries")
+            .contains("unsupported key 'healthcheck'")
     );
 
     let start_period = write_spec(
@@ -3503,9 +3354,9 @@ services:
     );
     assert!(
         ComposeSpec::load(&start_period)
-            .expect_err("start period")
+            .expect_err("healthcheck removed in v2")
             .to_string()
-            .contains("healthcheck.start_period")
+            .contains("unsupported key 'healthcheck'")
     );
 
     let list_env = EnvironmentSpec::List(vec!["BROKEN".into()]);
@@ -3562,7 +3413,7 @@ services:
     let root_unknown = write_spec(
         tmpdir.path(),
         r#"
-version: "3"
+version: "2"
 unknown: true
 services:
   app:
@@ -3604,7 +3455,7 @@ services:
     assert!(err.to_string().contains("unsupported key 'restart'"));
     assert!(err.downcast_ref::<SpecError>().is_some_and(|se| {
         se.help()
-            .is_some_and(|h| h.to_string().contains("x-slurm.failure_policy"))
+            .is_some_and(|h| h.to_string().contains("slurm.failure_policy"))
     }));
 
     let deploy = write_spec(
@@ -3698,12 +3549,11 @@ services:
       - python
       - -m
       - ${ARG}
-    x-enroot:
-      prepare:
-        commands:
-          - echo $TOKEN
-        env:
-          PREP_TOKEN: ${TOKEN}
+    prepare:
+      commands:
+        - echo $TOKEN
+      env:
+        PREP_TOKEN: ${TOKEN}
   shell:
     image: redis:7
     command: echo $TOKEN
@@ -3727,8 +3577,7 @@ services:
         Some(&["python".to_string(), "-m".to_string(), "main".to_string()][..])
     );
     assert_eq!(
-        app.enroot
-            .prepare
+        app.prepare
             .as_ref()
             .expect("prepare")
             .env
@@ -3737,7 +3586,7 @@ services:
         vec![("PREP_TOKEN".into(), "from-dotenv".into())]
     );
     assert_eq!(
-        app.enroot.prepare.as_ref().expect("prepare").commands,
+        app.prepare.as_ref().expect("prepare").commands,
         vec!["echo $TOKEN".to_string()]
     );
     assert_eq!(
@@ -4071,11 +3920,11 @@ services:
         ReadinessSpec::Http {
             url,
             status_code,
-            timeout_seconds,
+            timeout,
         } => {
             assert_eq!(url, "http://127.0.0.1:8080/health");
             assert_eq!(*status_code, 200);
-            assert_eq!(*timeout_seconds, None);
+            assert_eq!(*timeout, None);
         }
         other => panic!("expected Http readiness, got {:?}", other),
     }
@@ -4094,7 +3943,7 @@ services:
       type: http
       url: http://localhost:9000/ready
       status_code: 204
-      timeout_seconds: 120
+      timeout: 2m
 "#,
     );
     let spec = ComposeSpec::load(&path).expect("load");
@@ -4103,11 +3952,11 @@ services:
         ReadinessSpec::Http {
             url,
             status_code,
-            timeout_seconds,
+            timeout,
         } => {
             assert_eq!(url, "http://localhost:9000/ready");
             assert_eq!(*status_code, 204);
-            assert_eq!(*timeout_seconds, Some(120));
+            assert_eq!(*timeout, Some(SpecDuration(120)));
         }
         other => panic!("expected Http readiness, got {:?}", other),
     }
@@ -4124,7 +3973,7 @@ fn service_mpi_config_deserializes_supported_types() {
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       mpi:
         type: {raw}
 "#
@@ -4152,7 +4001,7 @@ fn service_placement_deserializes_interpolates_and_validates() {
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       placement:
         node_range: "${APP_RANGE:-0-2}"
         exclude: "${APP_EXCLUDE:-1}"
@@ -4179,7 +4028,7 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       placement:
         allow_overlap: true
 "#,
@@ -4191,7 +4040,7 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       placement:
         node_range: "0-1"
         node_count: 2
@@ -4204,7 +4053,7 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       placement:
         node_count: 0
 "#,
@@ -4216,7 +4065,7 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       placement:
         node_percent: 101
 "#,
@@ -4228,7 +4077,7 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       placement:
         share_with: workers
         exclude: "0"
@@ -4241,7 +4090,7 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       placement:
         node_range: "0-1"
         start_index: 1
@@ -4254,7 +4103,7 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       placement:
         node_range: "3-1"
 "#,
@@ -4266,7 +4115,7 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       placement:
         node_count: 2
         exclude: "0,,2"
@@ -4292,7 +4141,7 @@ fn service_mpi_rejects_invalid_type_and_raw_mpi_conflict() {
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       mpi:
         type: "pmix v4"
 "#,
@@ -4306,7 +4155,7 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       mpi:
         type: pmix
       extra_srun_args:
@@ -4330,7 +4179,7 @@ fn service_mpi_rejects_unknown_profile() {
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       mpi:
         type: pmix
         profile: vendor_mpi
@@ -4355,42 +4204,42 @@ fn slurm_config_rejects_newlines_in_sbatch_fields() {
         ..SlurmConfig::default()
     };
     let err = config.validate().expect_err("newline in job_name");
-    assert!(err.to_string().contains("x-slurm.job_name"));
+    assert!(err.to_string().contains("slurm.job_name"));
 
     let config = SlurmConfig {
         partition: Some("bad\0partition".to_string()),
         ..SlurmConfig::default()
     };
     let err = config.validate().expect_err("null in partition");
-    assert!(err.to_string().contains("x-slurm.partition"));
+    assert!(err.to_string().contains("slurm.partition"));
 
     let config = SlurmConfig {
         output: Some("bad\rpath".to_string()),
         ..SlurmConfig::default()
     };
     let err = config.validate().expect_err("line break in output");
-    assert!(err.to_string().contains("x-slurm.output"));
+    assert!(err.to_string().contains("slurm.output"));
 
     let config = SlurmConfig {
         reservation: Some("bad\nreservation".to_string()),
         ..SlurmConfig::default()
     };
     let err = config.validate().expect_err("newline in reservation");
-    assert!(err.to_string().contains("x-slurm.reservation"));
+    assert!(err.to_string().contains("slurm.reservation"));
 
     let config = SlurmConfig {
         licenses: Some("bad\0licenses".to_string()),
         ..SlurmConfig::default()
     };
     let err = config.validate().expect_err("null in licenses");
-    assert!(err.to_string().contains("x-slurm.licenses"));
+    assert!(err.to_string().contains("slurm.licenses"));
 
     let config = SlurmConfig {
         submit_args: vec!["--comment=ok".to_string(), "--comment=bad\narg".to_string()],
         ..SlurmConfig::default()
     };
     let err = config.validate().expect_err("line break in submit arg");
-    assert!(err.to_string().contains("x-slurm.submit_args[1]"));
+    assert!(err.to_string().contains("slurm.submit_args[1]"));
 }
 
 #[test]
@@ -4422,7 +4271,7 @@ fn cleanup_runtime_cache_policy_parses_and_defaults_to_never() {
 
     let path = write_spec(
         tmpdir.path(),
-        "x-slurm:\n  cleanup:\n    runtime_cache: on_success\nservices:\n  app:\n    image: app:latest\n    command: run\n",
+        "slurm:\n  cleanup:\n    runtime_cache: on_success\nservices:\n  app:\n    image: app:latest\n    command: run\n",
     );
     let spec = ComposeSpec::load(&path).expect("load on_success");
     assert_eq!(
@@ -4432,11 +4281,11 @@ fn cleanup_runtime_cache_policy_parses_and_defaults_to_never() {
 
     let bad = write_spec(
         tmpdir.path(),
-        "x-slurm:\n  cleanup:\n    bogus: true\nservices:\n  app:\n    image: app:latest\n    command: run\n",
+        "slurm:\n  cleanup:\n    bogus: true\nservices:\n  app:\n    image: app:latest\n    command: run\n",
     );
     assert!(
         ComposeSpec::load(&bad).is_err(),
-        "unknown key under x-slurm.cleanup must be rejected"
+        "unknown key under slurm.cleanup must be rejected"
     );
 }
 
@@ -4470,7 +4319,7 @@ fn slurm_config_validates_output_error_log_patterns() {
         ..SlurmConfig::default()
     };
     let err = config.validate().expect_err("empty error");
-    assert!(err.to_string().contains("x-slurm.error"));
+    assert!(err.to_string().contains("slurm.error"));
 }
 
 #[test]
@@ -4480,24 +4329,24 @@ fn slurm_resource_counts_must_be_positive() {
         (
             "top-level-cpus-per-task",
             r#"
-x-slurm:
+slurm:
   cpus_per_task: 0
 services:
   app:
     image: redis:7
 "#,
-            "x-slurm.cpus_per_task",
+            "slurm.cpus_per_task",
         ),
         (
             "top-level-gpus",
             r#"
-x-slurm:
+slurm:
   gpus: 0
 services:
   app:
     image: redis:7
 "#,
-            "x-slurm.gpus",
+            "slurm.gpus",
         ),
         (
             "service-cpus-per-task",
@@ -4505,10 +4354,10 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       cpus_per_task: 0
 "#,
-            "service 'app' x-slurm.cpus_per_task",
+            "service 'app' slurm.cpus_per_task",
         ),
         (
             "service-gpus",
@@ -4516,10 +4365,10 @@ services:
 services:
   app:
     image: redis:7
-    x-slurm:
+    slurm:
       gpus: 0
 "#,
-            "service 'app' x-slurm.gpus",
+            "service 'app' slurm.gpus",
         ),
     ] {
         let path = write_spec(tmpdir.path(), body);
@@ -4558,12 +4407,16 @@ fn slurm_binding_fields_reject_raw_flag_conflicts() {
     assert!(err.to_string().contains("array"));
 
     let config = SlurmConfig {
-        after_job: Some(JobDependencySpec::Id("12345".into())),
+        dependency: Some(JobDependencySpec {
+            id: Some("12345".into()),
+            condition: None,
+            singleton: false,
+        }),
         submit_args: vec!["--dependency=afterok:999".into()],
         ..SlurmConfig::default()
     };
     let err = config.validate().expect_err("dependency conflict");
-    assert!(err.to_string().contains("after_job"));
+    assert!(err.to_string().contains("dependency"));
 }
 
 #[test]
@@ -4601,8 +4454,8 @@ fn slurm_dependency_parses_shorthand_mapping_and_singleton() {
     let shorthand = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
-  after_job: "12345"
+slurm:
+  dependency: "12345"
 services:
   app:
     image: alpine
@@ -4611,17 +4464,33 @@ services:
     let spec = ComposeSpec::load(&shorthand).expect("shorthand");
     assert_eq!(
         spec.slurm.dependency_cli_value().as_deref(),
+        Some("afterok:12345")
+    );
+
+    let prefixed = write_spec(
+        tmpdir.path(),
+        r#"
+slurm:
+  dependency: "afterany:12345"
+services:
+  app:
+    image: alpine
+"#,
+    );
+    let spec = ComposeSpec::load(&prefixed).expect("prefixed shorthand");
+    assert_eq!(
+        spec.slurm.dependency_cli_value().as_deref(),
         Some("afterany:12345")
     );
 
     let mapping = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
-  after_job:
+slurm:
+  dependency:
     id: "12345_7"
     condition: afterok
-  dependency: singleton
+    singleton: true
 services:
   app:
     image: alpine
@@ -4640,8 +4509,8 @@ fn slurm_dependency_rejects_bad_conditions_and_job_ids() {
     let bad_condition = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
-  after_job:
+slurm:
+  dependency:
     id: "12345"
     condition: after
 services:
@@ -4654,15 +4523,16 @@ services:
     let bad_id = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
-  after_job: "abc"
+slurm:
+  dependency:
+    id: "abc"
 services:
   app:
     image: alpine
 "#,
     );
     let err = ComposeSpec::load(&bad_id).expect_err("bad id");
-    assert!(err.to_string().contains("x-slurm.after_job"));
+    assert!(err.to_string().contains("slurm.dependency"));
 }
 
 #[test]
@@ -4719,7 +4589,7 @@ proptest! {
         key in key_strategy().prop_filter("unsupported root key", |key| {
             !matches!(
                 key.as_str(),
-                "name" | "modules" | "runtime" | "services" | "steps" | "version" | "x-env" | "x-slurm"
+                "environment" | "extends" | "name" | "modules" | "runtime" | "secrets" | "services" | "slurm" | "spack" | "version"
             )
         })
     ) {
@@ -4740,21 +4610,24 @@ proptest! {
         key in key_strategy().prop_filter("unsupported service key", |key| {
             !matches!(
                 key.as_str(),
-                "image"
+                "extends"
+                    | "image"
                     | "command"
                     | "entrypoint"
+                    | "wrap"
                     | "script"
+                    | "env_file"
                     | "environment"
                     | "modules"
+                    | "spack"
                     | "volumes"
                     | "working_dir"
                     | "depends_on"
                     | "readiness"
-                    | "healthcheck"
-                    | "x-env"
-                    | "x-slurm"
-                    | "x-runtime"
-                    | "x-enroot"
+                    | "assert"
+                    | "prepare"
+                    | "read_only"
+                    | "slurm"
             )
         })
     ) {
@@ -4773,7 +4646,7 @@ proptest! {
     #[test]
     fn property_accepts_minimal_valid_specs_with_allowed_keys_only(
         name in prop::option::of(string_regex("[a-z][a-z0-9_-]{0,8}").expect("name regex")),
-        version in prop::option::of(Just("1".to_string())),
+        version in prop::option::of(Just("2".to_string())),
         working_dir in prop::option::of(string_regex("/[A-Za-z0-9_/-]{1,12}").expect("dir regex")),
         command in prop::option::of(value_strategy()),
     ) {
@@ -4901,34 +4774,9 @@ services:
 }
 
 #[test]
-fn duplicate_prepare_hook_is_rejected() {
+fn prepare_shorthand_and_multiline_command_rejection() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let path = write_spec(
-        tmpdir.path(),
-        r#"
-services:
-  app:
-    image: redis:7
-    x-runtime:
-      prepare:
-        commands: ["echo a"]
-    x-enroot:
-      prepare:
-        commands: ["echo b"]
-"#,
-    );
-    let err = ComposeSpec::load(&path).expect_err("both prepare hooks should be rejected");
-    assert!(
-        err.to_string()
-            .contains("both x-runtime.prepare and x-enroot.prepare"),
-        "unexpected: {err}"
-    );
-}
-
-#[test]
-fn enroot_prepare_requires_pyxis_backend() {
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let path = write_spec(
+    let prepare_shorthand = write_spec(
         tmpdir.path(),
         r#"
 runtime:
@@ -4936,23 +4784,21 @@ runtime:
 services:
   app:
     image: redis:7
-    x-enroot:
-      prepare:
-        commands: ["echo hi"]
+    prepare:
+      - echo hi
 "#,
     );
-    let err = ComposeSpec::load(&path).expect_err("enroot prepare on apptainer should be rejected");
-    assert!(
-        err.to_string()
-            .contains("x-enroot.prepare with runtime.backend=apptainer"),
-        "unexpected: {err}"
+    let spec = ComposeSpec::load(&prepare_shorthand).expect("prepare list shorthand loads");
+    assert_eq!(
+        spec.services["app"]
+            .prepare
+            .as_ref()
+            .expect("prepare")
+            .commands,
+        vec!["echo hi".to_string()]
     );
-}
 
-#[test]
-fn array_entrypoint_with_multiline_string_command_is_rejected() {
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let path = write_spec(
+    let multiline = write_spec(
         tmpdir.path(),
         "
 services:
@@ -4962,9 +4808,9 @@ services:
     command: \"echo a\\npython train.py\\n\"
 ",
     );
-    let err = ComposeSpec::load(&path).expect_err("array entrypoint + multiline command rejected");
+    let err = ComposeSpec::load(&multiline).expect_err("multiline string command rejected in v2");
     assert!(
-        err.to_string().contains("mixes array-form entrypoint"),
+        err.to_string().contains("multi-line string command"),
         "unexpected: {err}"
     );
 }
@@ -4991,7 +4837,7 @@ services:
 
 #[test]
 fn slurm_job_id_validation_rejects_boundary_forms() {
-    let field = "x-slurm.after_job";
+    let field = "slurm.after_job";
     let cases = [
         ("", "must not be empty"),
         ("12\u{0}34", "must not contain null bytes"),
@@ -5024,7 +4870,8 @@ fn artifact_path_rejects_traversal_and_non_container_roots() {
     );
     assert!(validate_artifact_path("/hpc-compose/job/artifacts").is_err());
     assert!(validate_artifact_path("/etc/passwd").is_err());
-    assert!(validate_artifact_path("relative/x").is_err());
+    assert!(validate_artifact_path("../escape").is_err());
+    validate_artifact_path("relative/x").expect("relative path normalized under /hpc-compose/job");
     validate_artifact_path("/hpc-compose/job/data").expect("valid container path");
 }
 
@@ -5049,7 +4896,7 @@ fn resume_path_rejects_traversal_and_container_roots() {
 
 #[test]
 fn slurm_log_pattern_handles_specifiers_and_traversal() {
-    let field = "x-slurm.output";
+    let field = "slurm.output";
     validate_slurm_log_pattern(Some("100%%done/%08j.out"), field).expect("specifiers ok");
     validate_slurm_log_pattern(None, field).expect("none ok");
     assert!(
@@ -5074,7 +4921,7 @@ fn slurm_log_pattern_handles_specifiers_and_traversal() {
 
 #[test]
 fn service_assert_artifact_pattern_rejects_bad_forms() {
-    let field = "x-slurm.assert.artifacts_contain";
+    let field = "slurm.assert.artifacts_contain";
     assert!(
         validate_service_assert_artifact_pattern("out\n/x", field)
             .unwrap_err()
@@ -5156,7 +5003,7 @@ fn parallelism_parses_at_both_scopes_and_rejects_unknown_keys() {
         tmpdir.path(),
         r#"
 name: tp-pp
-x-slurm:
+slurm:
   nodes: 2
   gpus_per_node: 2
   parallelism:
@@ -5166,7 +5013,7 @@ services:
   app:
     image: redis:7
     command: run
-    x-slurm:
+    slurm:
       gpus_per_node: 4
       parallelism:
         tensor: 4
@@ -5194,7 +5041,7 @@ services:
 
     let bad = write_spec(
         tmpdir.path(),
-        "x-slurm:\n  parallelism:\n    tensor: 1\n    pipeline: 1\n    bogus: 2\nservices:\n  app:\n    image: redis:7\n    command: run\n",
+        "slurm:\n  parallelism:\n    tensor: 1\n    pipeline: 1\n    bogus: 2\nservices:\n  app:\n    image: redis:7\n    command: run\n",
     );
     assert!(
         ComposeSpec::load(&bad).is_err(),
@@ -5242,7 +5089,7 @@ fn parallelism_cross_check_passes_skips_and_fails() {
         ..SlurmConfig::default()
     };
     let err = bad.validate().expect_err("mismatched geometry");
-    assert!(err.to_string().contains("x-slurm"));
+    assert!(err.to_string().contains("slurm"));
     assert!(err.to_string().contains("gpus_per_node"));
     assert!(err.downcast_ref::<SpecError>().is_some_and(|se| {
         se.code().is_some_and(|c| {
@@ -5266,7 +5113,7 @@ fn parallelism_service_scope_cross_check_is_scoped_and_defaults_nodes_to_one() {
     let err = service
         .validate("trainer")
         .expect_err("service mismatch with implicit nodes=1");
-    assert!(err.to_string().contains("service 'trainer' x-slurm"));
+    assert!(err.to_string().contains("service 'trainer' slurm"));
 
     // With nodes explicit so 2 * 2 == 1 node would mismatch; set nodes=4 => 4 == 4.
     let service_ok = ServiceSlurmConfig {
@@ -5339,10 +5186,10 @@ fn slurm_signal_name_accepts_string_and_numeric_forms() {
     let by_name = ComposeSpec::load(&write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   signal:
     name: USR1
-    at_seconds: 60
+    at: 60
 services:
   app:
     image: redis:7
@@ -5352,10 +5199,10 @@ services:
     let by_number = ComposeSpec::load(&write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   signal:
     name: 10
-    at_seconds: 60
+    at: 60
 services:
   app:
     image: redis:7
@@ -5384,10 +5231,10 @@ fn slurm_signal_name_rejects_unknown_value() {
     for bad in ["BOGUS", "99"] {
         let body = format!(
             r#"
-x-slurm:
+slurm:
   signal:
     name: {bad}
-    at_seconds: 60
+    at: 60
 services:
   app:
     image: redis:7
@@ -5397,7 +5244,7 @@ services:
             .expect_err("unknown signal name must be rejected");
         let text = format!("{err:#}");
         assert!(
-            text.contains("unsupported x-slurm.signal.name") && text.contains("USR1"),
+            text.contains("unsupported slurm.signal.name") && text.contains("USR1"),
             "{bad} should surface the whitelist; got {text}"
         );
     }
@@ -5409,7 +5256,7 @@ fn signal_at_seconds_rejects_zero_and_ceiling() {
         let config = SlurmConfig {
             signal: Some(SignalConfig {
                 name: SignalName::Usr1,
-                at_seconds: value,
+                at: SpecDuration(value),
                 shell: SignalShellTarget::Step,
             }),
             ..SlurmConfig::default()
@@ -5432,7 +5279,7 @@ fn slurm_requeue_and_signal_reject_raw_submit_arg_conflicts() {
         (
             "requeue plus raw --requeue",
             r#"
-x-slurm:
+slurm:
   requeue: true
   submit_args:
     - "--requeue"
@@ -5440,12 +5287,12 @@ services:
   app:
     image: redis:7
 "#,
-            "x-slurm.requeue cannot be combined with raw --requeue",
+            "slurm.requeue cannot be combined with raw --requeue",
         ),
         (
             "requeue false plus raw --no-requeue",
             r#"
-x-slurm:
+slurm:
   requeue: false
   submit_args:
     - "--no-requeue"
@@ -5453,22 +5300,22 @@ services:
   app:
     image: redis:7
 "#,
-            "x-slurm.requeue cannot be combined with raw --no-requeue",
+            "slurm.requeue cannot be combined with raw --no-requeue",
         ),
         (
             "signal plus raw --signal",
             r#"
-x-slurm:
+slurm:
   signal:
     name: USR1
-    at_seconds: 60
+    at: 60
   submit_args:
     - "--signal=USR1@60"
 services:
   app:
     image: redis:7
 "#,
-            "x-slurm.signal cannot be combined with raw --signal",
+            "slurm.signal cannot be combined with raw --signal",
         ),
     ];
 
@@ -5504,18 +5351,15 @@ services:
     script: |
       echo starting
       exec worker
-    x-runtime:
-      prepare:
-        commands:
-          - echo prep
+    prepare:
+      commands:
+        - echo prep
   api:
     image: python:3.11
-    entrypoint: "python -u"
-    command: "app.py\n--serve"
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - curl --silent --fail http://127.0.0.1:8080/health
+    command: ["python", "-u", "app.py"]
+    readiness:
+      type: http
+      url: http://127.0.0.1:8080/health
       timeout: 2m
 "#,
     );
@@ -5536,12 +5380,7 @@ services:
         "script must be promoted to a /bin/sh -lc array"
     );
     let api = spec.services.get("api").expect("api");
-    assert!(api.healthcheck.is_none(), "healthcheck must be consumed");
-    assert!(api.readiness.is_some(), "healthcheck must become readiness");
-    assert!(
-        matches!(api.command, Some(CommandSpec::Vec(_))) && api.entrypoint.is_none(),
-        "multi-line command+entrypoint must be promoted to a single array"
-    );
+    assert!(api.readiness.is_some());
 
     spec.validate()
         .expect("second validate/normalize must also succeed (idempotent)");
@@ -5560,36 +5399,32 @@ services:
 /// same diagnostic.
 #[test]
 fn build_plan_enforces_full_spec_validation() {
-    // Both x-runtime.prepare and x-enroot.prepare set: `load` rejects this with
-    // DuplicatePrepareHook. serde deserializes it fine, bypassing validation.
+    // Both script and command set: `load` rejects this with CommandAndScriptConflict.
+    // serde deserializes it fine, bypassing validation.
     let yaml = r#"
 services:
   app:
     image: redis:7
-    x-runtime:
-      prepare:
-        commands: ["echo runtime"]
-    x-enroot:
-      prepare:
-        commands: ["echo enroot"]
+    command: "echo hi"
+    script: "echo bye"
 "#;
     let spec: ComposeSpec = serde_norway::from_str(yaml).expect("deserialize spec");
 
     let err = crate::planner::build_plan(Path::new("."), spec)
-        .expect_err("planner must reject the duplicate prepare hook");
+        .expect_err("planner must reject command + script conflict");
     let rendered = format!("{err:#}");
     assert!(
-        rendered.contains("prepare"),
-        "planner should surface the duplicate-prepare-hook diagnostic, got: {rendered}"
+        rendered.contains("script"),
+        "planner should surface the conflict diagnostic, got: {rendered}"
     );
     assert!(
         err.downcast_ref::<SpecError>()
-            .is_some_and(|se| matches!(se, SpecError::DuplicatePrepareHook { .. })),
-        "expected DuplicatePrepareHook, got: {rendered}"
+            .is_some_and(|se| matches!(se, SpecError::ScriptCommandConflict { .. })),
+        "expected ScriptCommandConflict, got: {rendered}"
     );
 }
 
-// --- F1: x-slurm.time walltime format guarding ---
+// --- F1: slurm.time walltime format guarding ---
 
 #[test]
 fn slurm_time_accepts_full_sbatch_grammar() {
@@ -5747,7 +5582,7 @@ fn prepare_mount_validation_reuses_the_service_mount_contract() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let path = write_spec(
         tmpdir.path(),
-        "services:\n  app:\n    image: redis:7\n    x-runtime:\n      prepare:\n        commands: [echo prepare]\n        mounts:\n          - \"./data:/workspace/data\\0\"\n",
+        "services:\n  app:\n    image: redis:7\n    prepare:\n      commands: [echo prepare]\n      mounts:\n        - \"./data:/workspace/data\\0\"\n",
     );
 
     let err = ComposeSpec::load(&path).expect_err("prepare mount NUL rejected");
@@ -5760,7 +5595,7 @@ fn prepare_mount_validation_reuses_the_service_mount_contract() {
             value,
             problem,
         } => {
-            assert_eq!(field, "service 'app' x-runtime.prepare.mounts[0]");
+            assert_eq!(field, "service 'app' prepare.mounts[0]");
             assert_eq!(value, "./data:/workspace/data\0");
             assert_eq!(problem, "must not contain null bytes");
         }
@@ -5795,7 +5630,7 @@ fn gpus_and_gpu_gres_together_are_rejected() {
     let err = service
         .validate("trainer")
         .expect_err("service gpus + gpu gres is contradictory");
-    assert!(err.to_string().contains("service 'trainer' x-slurm"));
+    assert!(err.to_string().contains("service 'trainer' slurm"));
 }
 
 #[test]
@@ -6266,8 +6101,8 @@ fn readiness_rejects_unknown_fields_and_non_operational_values() {
         ),
         (
             "zero timeout",
-            "type: http\n      url: http://127.0.0.1\n      timeout_seconds: 0",
-            "readiness.timeout_seconds must be at least 1",
+            "type: http\n      url: http://127.0.0.1\n      timeout: 0",
+            "readiness.timeout must be at least 1",
         ),
         (
             "invalid HTTP status",
@@ -6322,7 +6157,7 @@ fn empty_slurm_time_and_incompatible_resource_forms_are_rejected() {
             .validate()
             .expect_err("empty time")
             .to_string()
-            .contains("x-slurm.time must not be empty")
+            .contains("slurm.time must not be empty")
     );
 
     for config in [
@@ -6372,16 +6207,16 @@ fn planner_owned_raw_flags_are_rejected_even_without_typed_values() {
 #[test]
 fn raw_submit_options_find_later_flags_and_short_aliases() {
     for (raw, replacement) in [
-        ("--comment=study --nodes=2", "x-slurm.nodes"),
-        ("--nice=5 --mem 8G", "x-slurm.mem"),
-        ("--site-feature enabled -N2", "x-slurm.nodes"),
-        ("--comment=study -vN2", "x-slurm.nodes"),
-        ("--comment=study -dafterok:123", "x-slurm.dependency"),
-        ("--comment=study -m block", "x-slurm.distribution"),
-        ("--cpu_bind=cores", "x-slurm.cpu_bind"),
-        ("--mem_bind=local", "x-slurm.mem_bind"),
-        ("\"--nodes=2\"", "x-slurm.nodes"),
-        ("--job-name=other", "x-slurm.job_name"),
+        ("--comment=study --nodes=2", "slurm.nodes"),
+        ("--nice=5 --mem 8G", "slurm.mem"),
+        ("--site-feature enabled -N2", "slurm.nodes"),
+        ("--comment=study -vN2", "slurm.nodes"),
+        ("--comment=study -dafterok:123", "slurm.dependency"),
+        ("--comment=study -m block", "slurm.distribution"),
+        ("--cpu_bind=cores", "slurm.cpu_bind"),
+        ("--mem_bind=local", "slurm.mem_bind"),
+        ("\"--nodes=2\"", "slurm.nodes"),
+        ("--job-name=other", "slurm.job_name"),
     ] {
         let error = SlurmConfig {
             submit_args: vec!["--comment=first".into(), raw.into()],
@@ -6391,7 +6226,7 @@ fn raw_submit_options_find_later_flags_and_short_aliases() {
         .expect_err("planner-owned option after another option");
         let spec_error = error.downcast_ref::<SpecError>().expect("structured error");
         assert!(
-            matches!(spec_error, SpecError::InvalidRawSlurmOption { field, .. } if field == "x-slurm.submit_args[1]"),
+            matches!(spec_error, SpecError::InvalidRawSlurmOption { field, .. } if field == "slurm.submit_args[1]"),
             "{error:#}"
         );
         let help = spec_error.help().expect("replacement").to_string();
@@ -6456,7 +6291,7 @@ fn raw_submit_lexer_rejects_malformed_directives_at_the_entry() {
         .validate()
         .expect_err("malformed directive");
         assert!(
-            error.to_string().contains("x-slurm.submit_args[0]"),
+            error.to_string().contains("slurm.submit_args[0]"),
             "{raw}: {error:#}"
         );
         assert!(error.to_string().contains(message), "{raw}: {error:#}");
@@ -6701,7 +6536,7 @@ fn raw_srun_options_reject_resource_and_managed_launcher_overrides() {
         .expect_err("managed launcher override");
         let spec_error = error.downcast_ref::<SpecError>().expect("structured error");
         assert!(
-            matches!(spec_error, SpecError::InvalidRawSlurmOption { field, .. } if field == "services.worker.x-slurm.extra_srun_args[1]"),
+            matches!(spec_error, SpecError::InvalidRawSlurmOption { field, .. } if field == "services.worker.slurm.extra_srun_args[1]"),
             "{flag}: {error:#}"
         );
         assert!(
@@ -6862,7 +6697,7 @@ fn memory_sizes_follow_slurm_grammar() {
         .expect_err("service mem_per_gpu grammar is checked");
     assert!(
         err.to_string()
-            .contains("services.app.x-slurm.mem_per_gpu value '1.5G'"),
+            .contains("services.app.slurm.mem_per_gpu value '1.5G'"),
         "{err:#}"
     );
 }
@@ -6921,7 +6756,7 @@ fn gpus_per_node_with_gpu_gres_is_rejected_in_both_scopes() {
     let err = config.validate().expect_err("mutually exclusive in sbatch");
     assert!(
         err.to_string()
-            .contains("x-slurm.gpus_per_node cannot be combined with a GPU x-slurm.gres"),
+            .contains("slurm.gpus_per_node cannot be combined with a GPU slurm.gres"),
         "{err:#}"
     );
     let service = ServiceSlurmConfig {
@@ -6948,7 +6783,7 @@ fn raw_options_contradicting_typed_fields_are_rejected() {
                 submit_args: vec!["--mem-per-cpu=2G".to_string()],
                 ..SlurmConfig::default()
             },
-            "x-slurm.mem cannot be combined with raw --mem-per-cpu",
+            "slurm.mem cannot be combined with raw --mem-per-cpu",
         ),
         (
             SlurmConfig {
@@ -6956,7 +6791,7 @@ fn raw_options_contradicting_typed_fields_are_rejected() {
                 submit_args: vec!["--mem-per-cpu".to_string(), "2G".to_string()],
                 ..SlurmConfig::default()
             },
-            "x-slurm.mem_per_gpu cannot be combined with raw --mem-per-cpu",
+            "slurm.mem_per_gpu cannot be combined with raw --mem-per-cpu",
         ),
         (
             SlurmConfig {
@@ -6964,7 +6799,7 @@ fn raw_options_contradicting_typed_fields_are_rejected() {
                 submit_args: vec!["--ntasks-per-gpu=2".to_string()],
                 ..SlurmConfig::default()
             },
-            "x-slurm.gpus_per_task cannot be combined with raw --ntasks-per-gpu",
+            "slurm.gpus_per_task cannot be combined with raw --ntasks-per-gpu",
         ),
         (
             SlurmConfig {
@@ -6972,7 +6807,7 @@ fn raw_options_contradicting_typed_fields_are_rejected() {
                 submit_args: vec!["--threads-per-core=1".to_string()],
                 ..SlurmConfig::default()
             },
-            "x-slurm.hint cannot be combined with raw --threads-per-core",
+            "slurm.hint cannot be combined with raw --threads-per-core",
         ),
         (
             SlurmConfig {
@@ -6980,7 +6815,7 @@ fn raw_options_contradicting_typed_fields_are_rejected() {
                 submit_args: vec!["-B 2:8:1".to_string()],
                 ..SlurmConfig::default()
             },
-            "x-slurm.hint cannot be combined with raw -B",
+            "slurm.hint cannot be combined with raw -B",
         ),
     ];
     for (config, expected) in cases {
@@ -7004,7 +6839,7 @@ fn raw_options_contradicting_typed_fields_are_rejected() {
         .expect_err("service scope is checked");
     assert!(
         format!("{err:#}")
-            .contains("service 'app' x-slurm.hint cannot be combined with raw --ntasks-per-core"),
+            .contains("service 'app' slurm.hint cannot be combined with raw --ntasks-per-core"),
         "{err:#}"
     );
 }
@@ -7033,8 +6868,8 @@ fn job_time_variables_in_load_time_fields_are_rejected() {
             "SLURM_ARRAY_TASK_ID",
         ),
         (
-            "x-env:\n      env:\n        ADDR: \"${HPC_COMPOSE_DIST_MASTER_ADDR}\"",
-            "x-env.env.ADDR",
+            "slurm:\n      env:\n        ADDR: \"${HPC_COMPOSE_DIST_MASTER_ADDR}\"",
+            "slurm.env.ADDR",
             "HPC_COMPOSE_DIST_MASTER_ADDR",
         ),
     ] {
@@ -7081,10 +6916,6 @@ fn runtime_backend_capability_and_binary_matrix() {
         assert_eq!(backend.supports_bind_mounts(), is_container);
         assert_eq!(backend.supports_container_hooks(), is_container);
         assert_eq!(backend.supports_image_prepare(), is_container);
-        assert_eq!(
-            backend.supports_enroot_prepare_alias(),
-            backend == RuntimeBackend::Pyxis
-        );
         assert_eq!(
             backend.uses_srun_container_flags(),
             backend == RuntimeBackend::Pyxis
@@ -7158,10 +6989,10 @@ fn complete_on_and_teardown_grace_validation() {
     let valid = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   complete_on:
     - client
-  teardown_grace_seconds: 10
+  teardown_grace: 10
 services:
   server:
     image: alpine:3.20
@@ -7178,7 +7009,7 @@ services:
     let empty = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   complete_on: []
 services:
   server:
@@ -7195,7 +7026,7 @@ services:
     let duplicate = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   complete_on: [client, client]
 services:
   client:
@@ -7212,7 +7043,7 @@ services:
     let unknown = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   complete_on: [clien]
 services:
   client:
@@ -7222,13 +7053,13 @@ services:
     let err = ComposeSpec::load(&unknown).expect_err("unknown complete_on");
     assert!(
         err.to_string()
-            .contains("x-slurm.complete_on service 'clien'")
+            .contains("slurm.complete_on service 'clien'")
     );
 
     let conflicting_assert = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   complete_on: [client]
 services:
   server:
@@ -7243,7 +7074,7 @@ services:
         ComposeSpec::load(&conflicting_assert)
             .expect_err("companion assert exit_code 0")
             .to_string()
-            .contains("conflicts with x-slurm.complete_on")
+            .contains("conflicts with slurm.complete_on")
     );
 
     for bad_grace in [0u64, 601u64] {
@@ -7251,8 +7082,8 @@ services:
             tmpdir.path(),
             &format!(
                 r#"
-x-slurm:
-  teardown_grace_seconds: {bad_grace}
+slurm:
+  teardown_grace: {bad_grace}
 services:
   app:
     image: alpine:3.20
@@ -7261,9 +7092,9 @@ services:
         );
         assert!(
             ComposeSpec::load(&grace_spec)
-                .expect_err("out-of-range teardown_grace_seconds")
+                .expect_err("out-of-range teardown_grace")
                 .to_string()
-                .contains("teardown_grace_seconds must be between 1 and 600")
+                .contains("teardown_grace must be between 1 and 600")
         );
     }
 }
@@ -7313,12 +7144,12 @@ services:
 }
 
 #[test]
-fn top_level_x_env_rejects_job_time_variables() {
+fn top_level_slurm_env_rejects_job_time_variables() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let path = write_spec(
         tmpdir.path(),
         r#"
-x-env:
+slurm:
   env:
     RANK: "${SLURM_PROCID}"
 services:
@@ -7327,7 +7158,7 @@ services:
     command: ["echo", "hi"]
 "#,
     );
-    let err = ComposeSpec::load(&path).expect_err("top-level x-env.env must reject SLURM_PROCID");
+    let err = ComposeSpec::load(&path).expect_err("top-level slurm.env must reject SLURM_PROCID");
     assert!(
         format!("{err:#}").contains("SLURM_PROCID"),
         "unexpected error: {err:#}"
@@ -7340,12 +7171,12 @@ fn parallelism_respects_service_placement_node_count() {
     let ok_path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   nodes: 4
 services:
   trainer:
     image: python:3.12-slim
-    x-slurm:
+    slurm:
       placement:
         node_count: 2
       gpus_per_node: 4
@@ -7360,12 +7191,12 @@ services:
     let bad_path = write_spec(
         tmpdir.path(),
         r#"
-x-slurm:
+slurm:
   nodes: 4
 services:
   trainer:
     image: python:3.12-slim
-    x-slurm:
+    slurm:
       placement:
         node_count: 2
       gpus_per_node: 4
@@ -7391,7 +7222,7 @@ fn variable_discovery_succeeds_on_specs_containing_job_time_variables() {
     fs::write(
         &base,
         r#"
-x-env:
+slurm:
   env:
     TOP_RANK: "${SLURM_PROCID}"
     TOP_TAG: "${TOP_TAG:-default-tag}"
@@ -7410,7 +7241,7 @@ services:
         r#"
 services:
   app:
-    x-env:
+    slurm:
       env:
         EXTRA: "${EXTRA_OPT:-fallback}"
 "#,
@@ -7465,5 +7296,328 @@ services:
     assert!(
         format!("{err:#}").contains("SLURM_PROCID"),
         "unexpected error: {err:#}"
+    );
+}
+
+#[test]
+fn v2_shorthands_desugar_cleanly() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let path = write_spec(
+        tmpdir.path(),
+        r#"
+version: "2"
+slurm:
+  nodes: 4
+  signal: USR1@120s
+  dependency: afterok:12345
+  notify: ops@example.com
+  metrics: 15s
+  watchdog: true
+  resume: /shared/ckpt
+  phases:
+    - name: boot
+      enter: api:started
+      exit: api:healthy
+      expect: 2m
+    - name: train
+      enter: api:log:^epoch=
+      exit: marker
+      min: 30s
+      warn_after: 1h30m
+services:
+  api:
+    image: alpine:3.20
+    readiness: 8000
+    slurm:
+      placement: nodes:0-1
+      failure_policy: restart
+  web:
+    image: alpine:3.20
+    readiness: "127.0.0.1:8080"
+    slurm:
+      placement: count:1
+      failure_policy: fail_job
+  health:
+    image: alpine:3.20
+    readiness: "http://127.0.0.1:9000/health"
+    slurm:
+      placement: "25%"
+      failure_policy: ignore
+  logger:
+    image: alpine:3.20
+    readiness: "log:^READY$"
+    slurm:
+      placement: share:api
+  sleeper:
+    image: alpine:3.20
+    readiness: "sleep:5s"
+"#,
+    );
+    let spec = ComposeSpec::load(&path).expect("v2 shorthands load");
+    assert_eq!(
+        spec.slurm.signal,
+        Some(SignalConfig {
+            name: SignalName::Usr1,
+            at: SpecDuration(120),
+            shell: SignalShellTarget::Step,
+        })
+    );
+    assert_eq!(
+        spec.slurm.dependency_cli_value().as_deref(),
+        Some("afterok:12345")
+    );
+    assert_eq!(spec.slurm.notify_email_recipient(), Some("ops@example.com"));
+    assert_eq!(spec.slurm.metrics_interval_seconds(), 15);
+    assert!(spec.slurm.watchdog_enabled());
+    assert_eq!(
+        spec.slurm.resume.as_ref().map(|r| r.path.as_str()),
+        Some("/shared/ckpt")
+    );
+    assert_eq!(spec.slurm.phases.len(), 2);
+    assert_eq!(spec.slurm.phases[0].expect, Some(SpecDuration(120)));
+    assert_eq!(spec.slurm.phases[1].min, Some(SpecDuration(30)));
+    assert_eq!(spec.slurm.phases[1].warn_after, Some(SpecDuration(5400)));
+    assert_eq!(
+        spec.services["api"].readiness,
+        Some(ReadinessSpec::Tcp {
+            host: None,
+            port: 8000,
+            timeout: None,
+        })
+    );
+    assert_eq!(
+        spec.services["web"].readiness,
+        Some(ReadinessSpec::Tcp {
+            host: Some("127.0.0.1".into()),
+            port: 8080,
+            timeout: None,
+        })
+    );
+    assert_eq!(
+        spec.services["health"].readiness,
+        Some(ReadinessSpec::Http {
+            url: "http://127.0.0.1:9000/health".into(),
+            status_code: 200,
+            timeout: None,
+        })
+    );
+    assert_eq!(
+        spec.services["logger"].readiness,
+        Some(ReadinessSpec::Log {
+            pattern: "^READY$".into(),
+            timeout: None,
+        })
+    );
+    assert_eq!(
+        spec.services["sleeper"].readiness,
+        Some(ReadinessSpec::Sleep {
+            duration: SpecDuration(5),
+        })
+    );
+    assert_eq!(
+        spec.services["api"]
+            .slurm
+            .placement
+            .as_ref()
+            .and_then(|p| p.node_range.as_deref()),
+        Some("0-1")
+    );
+    assert_eq!(
+        spec.services["web"]
+            .slurm
+            .placement
+            .as_ref()
+            .and_then(|p| p.node_count),
+        Some(1)
+    );
+    assert_eq!(
+        spec.services["health"]
+            .slurm
+            .placement
+            .as_ref()
+            .and_then(|p| p.node_percent),
+        Some(25)
+    );
+    assert_eq!(
+        spec.services["logger"]
+            .slurm
+            .placement
+            .as_ref()
+            .and_then(|p| p.share_with.as_deref()),
+        Some("api")
+    );
+    assert_eq!(
+        spec.services["api"]
+            .slurm
+            .failure_policy
+            .as_ref()
+            .map(|f| f.mode),
+        Some(ServiceFailureMode::RestartOnFailure)
+    );
+}
+
+#[test]
+fn v2_unified_merge_preserves_overlay_fields_and_variant_replaces_unions() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let base = tmpdir.path().join("base.yaml");
+    fs::write(
+        &base,
+        r#"
+slurm:
+  nodes: 4
+  complete_on: [app]
+services:
+  app:
+    image: alpine:3.20
+    command: ["python", "base.py"]
+    readiness:
+      type: tcp
+      port: 8000
+      timeout: 30s
+    slurm:
+      placement:
+        node_range: "0-1"
+        allow_overlap: true
+      failure_policy:
+        mode: restart_on_failure
+        max_restarts: 5
+"#,
+    )
+    .expect("base");
+    let overlay = tmpdir.path().join("overlay.yaml");
+    fs::write(
+        &overlay,
+        r#"
+slurm:
+  complete_on: [app]
+services:
+  app:
+    command: ["python", "fast.py"]
+    readiness: 9000
+    slurm:
+      placement: count:2
+      failure_policy: ignore
+"#,
+    )
+    .expect("overlay");
+
+    // 1. Multi-file overlay: same-variant readiness shorthand (`9000` -> `{type: tcp, port: 9000}`)
+    // merges cleanly preserving `timeout: 30s`, while switching placement selector or failure_policy
+    // mode replaces the old union cleanly without selector conflicts.
+    let spec = ComposeSpec::load_many(&[base.clone(), overlay.clone()]).expect("overlay merge");
+    let app = &spec.services["app"];
+    assert_eq!(
+        app.command.as_ref().and_then(CommandSpec::as_vec),
+        Some(&["python".to_string(), "fast.py".to_string()][..])
+    );
+    assert_eq!(
+        app.readiness,
+        Some(ReadinessSpec::Tcp {
+            host: None,
+            port: 9000,
+            timeout: Some(SpecDuration(30)),
+        })
+    );
+    let placement = app.slurm.placement.as_ref().expect("placement");
+    assert_eq!(placement.node_count, Some(2));
+    assert!(placement.node_range.is_none());
+    assert_eq!(
+        app.slurm.failure_policy.as_ref().map(|f| f.mode),
+        Some(ServiceFailureMode::Ignore)
+    );
+
+    // 2. Identical behavior via `extends: base.yaml`.
+    let extended = tmpdir.path().join("extended.yaml");
+    fs::write(
+        &extended,
+        format!(
+            "extends: base.yaml\n{}",
+            fs::read_to_string(&overlay).expect("read overlay")
+        ),
+    )
+    .expect("extended");
+    let ext_spec = ComposeSpec::load(&extended).expect("extends merge");
+    assert_eq!(
+        format!("{ext_spec:?}"),
+        format!("{spec:?}"),
+        "extends and -f overlays must share identical merge algebra"
+    );
+}
+
+#[test]
+fn v2_top_level_environment_and_literal_regex_vs_url_interpolation() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let path = write_spec(
+        tmpdir.path(),
+        r#"
+environment:
+  SHARED: from-top
+  OVERRIDE: from-top
+slurm:
+  env:
+    HOST_ONLY: host-val
+  phases:
+    - name: ready
+      enter: "app:log:^READY$"
+  extract:
+    - name: loss
+      service: app
+      pattern: "loss=([0-9.]+)$"
+services:
+  app:
+    image: alpine:3.20
+    environment:
+      OVERRIDE: from-service
+    readiness:
+      type: http
+      url: "http://${API_HOST:-127.0.0.1}:8080/health"
+  log_svc:
+    image: alpine:3.20
+    readiness: "log:^DONE$"
+"#,
+    );
+    let vars = BTreeMap::from([("API_HOST".to_string(), "10.0.0.5".to_string())]);
+    let spec = ComposeSpec::load_with_interpolation_vars(&path, &vars).expect("load spec");
+    assert_eq!(
+        spec.services["app"].readiness,
+        Some(ReadinessSpec::Http {
+            url: "http://10.0.0.5:8080/health".into(),
+            status_code: 200,
+            timeout: None,
+        })
+    );
+    assert_eq!(
+        spec.services["log_svc"].readiness,
+        Some(ReadinessSpec::Log {
+            pattern: "^DONE$".into(),
+            timeout: None,
+        })
+    );
+    assert_eq!(spec.slurm.extract[0].pattern, "loss=([0-9.]+)$");
+
+    let plan = crate::planner::build_plan(&path, spec).expect("plan");
+    let app_env: BTreeMap<_, _> = plan
+        .ordered_services
+        .iter()
+        .find(|s| s.name == "app")
+        .expect("app")
+        .environment
+        .iter()
+        .cloned()
+        .collect();
+    assert_eq!(app_env.get("SHARED").map(String::as_str), Some("from-top"));
+    assert_eq!(
+        app_env.get("OVERRIDE").map(String::as_str),
+        Some("from-service")
+    );
+    // Top-level `environment` is container-only (NOT exported in top-level batch software_env).
+    assert!(!plan.slurm.software_env.env.contains_key("SHARED"));
+    assert_eq!(
+        plan.slurm
+            .software_env
+            .env
+            .get("HOST_ONLY")
+            .map(String::as_str),
+        Some("host-val")
     );
 }

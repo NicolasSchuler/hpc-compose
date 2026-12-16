@@ -361,10 +361,62 @@ fn render_service_command_and_mounts(
         out.push_str("  srun_cmd+=(--container-image=");
         out.push_str(&shell_quote(&service.runtime_image.display().to_string()));
         out.push_str(")\n");
+        if service.read_only {
+            out.push_str("  srun_cmd+=(--container-readonly)\n");
+        }
+        if let Some(isolation) = context.runtime.isolation.as_ref() {
+            if isolation.mount_home == Some(false) {
+                out.push_str("  srun_cmd+=(--no-container-mount-home)\n");
+            }
+            if isolation.remap_root == Some(false) {
+                out.push_str("  srun_cmd+=(--no-container-remap-root)\n");
+            }
+        }
         out.push_str("  if [[ -n \"$runtime_mounts\" ]]; then\n");
         out.push_str("    srun_cmd+=(\"--container-mounts=$runtime_mounts\")\n");
         out.push_str("  fi\n");
     }
+    if context
+        .runtime
+        .verify
+        .as_ref()
+        .is_some_and(|v| v.at_launch && v.policy.is_active())
+        && context.runtime.backend.is_containerized()
+    {
+        let img = shell_quote(&service.runtime_image.display().to_string());
+        if let Some(expected_sha) = sha256_file_if_present(&service.runtime_image) {
+            let expected_quoted = shell_quote(&expected_sha);
+            let svc_quoted = shell_quote(&service.name);
+            out.push_str(&format!(
+                "  printf '%s  %s\\n' {expected_quoted} {img} | sha256sum -c --status - || {{ echo \"Container image digest mismatch at launch for service \" {svc_quoted} >&2; return 1; }}\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "  if [[ -f {img} ]]; then sha256sum {img} >/dev/null || return $?; fi\n"
+            ));
+        }
+    }
+}
+
+fn sha256_file_if_present(path: &std::path::Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(hex::encode(hasher.finalize()))
 }
 
 fn render_service_placement_and_hostfiles(
@@ -734,6 +786,13 @@ fn render_runtime_command(
         if service_needs_nv(service, runtime, allocation_gpu_requested) {
             out.push_str("    runtime_cmd+=(--nv)\n");
         }
+        if runtime
+            .isolation
+            .as_ref()
+            .is_some_and(|iso| iso.mount_home == Some(false))
+        {
+            out.push_str("    runtime_cmd+=(--no-home)\n");
+        }
         out.push_str("    if [[ -n \"$runtime_mounts\" ]]; then\n");
         out.push_str("      runtime_cmd+=(--bind \"$runtime_mounts\")\n");
         out.push_str("    fi\n");
@@ -935,6 +994,17 @@ pub fn build_sibling_shell_step_args(
             "--container-image={}",
             request.service.runtime_image.display()
         ));
+        if request.service.read_only {
+            args.push("--container-readonly".to_string());
+        }
+        if let Some(isolation) = request.runtime.isolation.as_ref() {
+            if isolation.mount_home == Some(false) {
+                args.push("--no-container-mount-home".to_string());
+            }
+            if isolation.remap_root == Some(false) {
+                args.push("--no-container-remap-root".to_string());
+            }
+        }
         if !joined_mounts.is_empty() {
             args.push(format!("--container-mounts={joined_mounts}"));
         }
@@ -958,6 +1028,14 @@ pub fn build_sibling_shell_step_args(
             request.allocation_gpu_requested,
         ) {
             args.push("--nv".to_string());
+        }
+        if request
+            .runtime
+            .isolation
+            .as_ref()
+            .is_some_and(|iso| iso.mount_home == Some(false))
+        {
+            args.push("--no-home".to_string());
         }
         if !joined_mounts.is_empty() {
             args.push("--bind".to_string());

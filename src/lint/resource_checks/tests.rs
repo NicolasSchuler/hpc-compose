@@ -10,7 +10,9 @@ use crate::spec::{
 
 fn service(name: &str, cpus: u32, gpus: u32) -> RuntimeService {
     RuntimeService {
+        read_only: false,
         name: name.into(),
+        wrap: None,
         runtime_image: PathBuf::from("/shared/cache/test.sqsh"),
         execution: ExecutionSpec::Exec(vec!["true".into()]),
         environment: Vec::new(),
@@ -133,11 +135,11 @@ fn started_healthy_and_unrelated_services_remain_potentially_active() {
         );
         assert_eq!(
             findings(&result, "HPC010")[0].field.as_deref(),
-            Some("services.second.x-slurm.cpus_per_task")
+            Some("services.second.slurm.cpus_per_task")
         );
         assert_eq!(
             findings(&result, "HPC011")[0].field.as_deref(),
-            Some("services.second.x-slurm.gpus")
+            Some("services.second.slurm.gpus")
         );
     }
 }
@@ -378,7 +380,7 @@ fn per_task_gpu_requests_use_explicit_step_task_counts() {
     assert!(gpu[0].message.contains("(2 tasks) × 2 GPUs/task = 4 GPUs"));
     assert_eq!(
         gpu[0].field.as_deref(),
-        Some("services.first.x-slurm.gpus_per_task")
+        Some("services.first.slurm.gpus_per_task")
     );
 }
 
@@ -585,7 +587,7 @@ fn openmp_uses_the_same_override_order_as_rendered_launch_environment() {
     let result = analyze(&plan, Some(&profile));
     assert_eq!(
         findings(&result, "HPC012")[0].field.as_deref(),
-        Some("x-env.env.OMP_NUM_THREADS")
+        Some("slurm.env.OMP_NUM_THREADS")
     );
     plan.ordered_services[0]
         .slurm
@@ -596,12 +598,12 @@ fn openmp_uses_the_same_override_order_as_rendered_launch_environment() {
     let omp = findings(&result, "HPC012");
     assert_eq!(
         omp[0].field.as_deref(),
-        Some("services.first.x-env.env.OMP_NUM_THREADS")
+        Some("services.first.slurm.env.OMP_NUM_THREADS")
     );
     assert!(
         omp[0]
             .message
-            .contains("OMP_NUM_THREADS=3 from service x-env.env")
+            .contains("OMP_NUM_THREADS=3 from service slurm.env")
     );
     let rendered = render_script_with_options(
         &plan,
@@ -671,7 +673,9 @@ fn sleep_readiness_warns_only_on_healthy_edges() {
         DependencyCondition::ServiceCompletedSuccessfully,
     ] {
         let mut first = service("first", 2, 1);
-        first.readiness = Some(ReadinessSpec::Sleep { seconds: 5 });
+        first.readiness = Some(ReadinessSpec::Sleep {
+            duration: crate::spec::SpecDuration(5),
+        });
         let mut second = service("second", 2, 1);
         edge(&mut second, "first", condition);
         let result = analyze(&runtime(vec![first, second]), None);
@@ -705,16 +709,16 @@ fn observable_readiness_probes_do_not_warn_about_fixed_delays() {
         Some(ReadinessSpec::Tcp {
             port: 8000,
             host: None,
-            timeout_seconds: None,
+            timeout: None,
         }),
         Some(ReadinessSpec::Http {
             url: "http://localhost:8000".into(),
             status_code: 200,
-            timeout_seconds: None,
+            timeout: None,
         }),
         Some(ReadinessSpec::Log {
             pattern: "ready".into(),
-            timeout_seconds: None,
+            timeout: None,
         }),
     ] {
         let mut first = service("first", 2, 1);
@@ -768,7 +772,7 @@ fn unknown_details_identify_the_rule_service_and_missing_field() {
         .expect("missing CPU request");
     assert_eq!(missing.rule, "HPC010");
     assert_eq!(missing.service.as_deref(), Some("missing_cpu"));
-    assert_eq!(missing.field, "services.missing_cpu.x-slurm.cpus_per_task");
+    assert_eq!(missing.field, "services.missing_cpu.slurm.cpus_per_task");
     assert_eq!(missing.scope, LimitationScope::TotalAndPerNode);
     assert!(missing.recommendation.contains("not zero"));
     let inherited = result
@@ -777,7 +781,7 @@ fn unknown_details_identify_the_rule_service_and_missing_field() {
         .find(|detail| detail.code == "inherited_task_count")
         .expect("inherited task count");
     assert_eq!(inherited.service.as_deref(), Some("inherited_tasks"));
-    assert_eq!(inherited.field, "services.inherited_tasks.x-slurm.ntasks");
+    assert_eq!(inherited.field, "services.inherited_tasks.slurm.ntasks");
     assert_eq!(inherited.scope, LimitationScope::Total);
     assert!(findings(&result, "HPC010").is_empty());
 }
@@ -797,7 +801,7 @@ fn per_node_unknowns_do_not_describe_known_totals_as_unknown() {
     assert_eq!(allocation_cpu.len(), 1);
     assert_eq!(allocation_cpu[0].code, "unresolved_node_distribution");
     assert_eq!(allocation_cpu[0].scope, LimitationScope::PerNode);
-    assert_eq!(allocation_cpu[0].field, "x-slurm.ntasks_per_node");
+    assert_eq!(allocation_cpu[0].field, "slurm.ntasks_per_node");
 }
 
 #[test]
@@ -818,7 +822,7 @@ fn openmp_unknowns_use_the_effective_field_and_do_not_warn() {
         .find(|detail| detail.rule == "HPC012")
         .expect("unresolved nested thread count");
     assert_eq!(detail.code, "non_scalar_openmp_threads");
-    assert_eq!(detail.field, "x-env.env.OMP_NUM_THREADS");
+    assert_eq!(detail.field, "slurm.env.OMP_NUM_THREADS");
     assert_eq!(detail.service.as_deref(), Some("worker"));
     assert_eq!(detail.scope, LimitationScope::InjectedThreads);
     assert!(findings(&result, "HPC012").is_empty());
@@ -848,13 +852,12 @@ fn unsupported_requests_point_to_the_declared_gpu_fields() {
         .push(("OMP_NUM_THREADS".into(), "8".into()));
     let result = analyze(&runtime(vec![worker]), None);
     assert!(result.limitation_details.iter().any(|detail| {
-        detail.code == "mixed_gpu_requests"
-            && detail.field == "services.worker.x-slurm.gpus_per_node"
+        detail.code == "mixed_gpu_requests" && detail.field == "services.worker.slurm.gpus_per_node"
     }));
     assert!(result.limitation_details.iter().any(|detail| {
         detail.rule == "HPC012"
             && detail.code == "unresolved_openmp_launch"
-            && detail.field == "services.worker.x-slurm.cpus_per_gpu"
+            && detail.field == "services.worker.slurm.cpus_per_gpu"
     }));
     assert!(
         !result
@@ -920,7 +923,7 @@ fn host_mpi_openmp_override_is_attributed_to_its_winning_source_field() {
     let yaml = r#"
 runtime:
   backend: host
-x-slurm:
+slurm:
   nodes: 1
   ntasks: 1
   cpus_per_task: 2
@@ -929,7 +932,7 @@ services:
     command: ["true"]
     environment:
       OMP_NUM_THREADS: "2"
-    x-slurm:
+    slurm:
       cpus_per_task: 2
       mpi:
         type: pmix
@@ -951,12 +954,12 @@ services:
     assert_eq!(omp.len(), 1, "{result:?}");
     assert_eq!(
         omp[0].field.as_deref(),
-        Some("services.worker.x-slurm.mpi.host_mpi.env.OMP_NUM_THREADS")
+        Some("services.worker.slurm.mpi.host_mpi.env.OMP_NUM_THREADS")
     );
     assert!(
         omp[0]
             .message
-            .contains("OMP_NUM_THREADS=8 from service x-slurm.mpi.host_mpi.env")
+            .contains("OMP_NUM_THREADS=8 from service slurm.mpi.host_mpi.env")
     );
     runtime
         .slurm
@@ -966,7 +969,7 @@ services:
     let result = analyze(&runtime, None);
     assert_eq!(
         findings(&result, "HPC012")[0].field.as_deref(),
-        Some("x-env.env.OMP_NUM_THREADS")
+        Some("slurm.env.OMP_NUM_THREADS")
     );
 }
 
@@ -974,16 +977,16 @@ services:
 fn hpc008_flags_only_inconsistent_task_geometry() {
     let mut findings = Vec::new();
     // Consistent: 2 * 4 == 8 -> no finding.
-    check_task_geometry(Some(2), Some(8), Some(4), None, "x-slurm", &mut findings);
+    check_task_geometry(Some(2), Some(8), Some(4), None, "slurm", &mut findings);
     assert!(findings.is_empty());
     // Any field missing -> no finding.
-    check_task_geometry(Some(2), None, Some(4), None, "x-slurm", &mut findings);
+    check_task_geometry(Some(2), None, Some(4), None, "slurm", &mut findings);
     assert!(findings.is_empty());
     // Partial layouts are valid: per-node tasks are a maximum.
-    check_task_geometry(Some(2), Some(4), Some(4), None, "x-slurm", &mut findings);
+    check_task_geometry(Some(2), Some(4), Some(4), None, "slurm", &mut findings);
     assert!(findings.is_empty());
     // The requested total exceeds that maximum.
-    check_task_geometry(Some(2), Some(9), Some(4), None, "x-slurm", &mut findings);
+    check_task_geometry(Some(2), Some(9), Some(4), None, "slurm", &mut findings);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].code, "HPC008");
     assert_eq!(findings[0].level, crate::findings::LintLevel::Warning);

@@ -54,7 +54,9 @@ use table::{Cell, Column, Shrink, Table};
 
 #[cfg(test)]
 use cache::{CacheArtifactInspect, CacheInspectService, print_cache_inspect, print_prune_result};
-pub(crate) use cache::{CacheInspectReport, CachePruneReport, source_image_display};
+pub(crate) use cache::{
+    CacheInspectReport, CachePruneReport, CacheSignReport, source_image_display,
+};
 pub(crate) use common::{resolve_output_format, resolve_stats_output_format};
 pub(crate) use trends::{job_trends_csv, print_job_trends_report};
 pub(crate) use workspace::{
@@ -4486,36 +4488,39 @@ fn execution_form_label(execution: &ExecutionSpec) -> &'static str {
 fn readiness_description(readiness: Option<&hpc_compose::spec::ReadinessSpec>) -> String {
     match readiness {
         None => "none".to_string(),
-        Some(hpc_compose::spec::ReadinessSpec::Sleep { seconds }) => {
-            format!("sleep {}s", seconds)
+        Some(hpc_compose::spec::ReadinessSpec::Sleep { duration }) => {
+            format!("sleep {}s", duration.as_seconds())
         }
         Some(hpc_compose::spec::ReadinessSpec::Tcp {
             host,
             port,
-            timeout_seconds,
+            timeout,
         }) => format!(
             "tcp {}:{} (timeout {}s)",
             host.as_deref().unwrap_or("127.0.0.1"),
             port,
-            timeout_seconds.unwrap_or(60)
+            timeout
+                .map(hpc_compose::spec::SpecDuration::as_seconds)
+                .unwrap_or(60)
         ),
-        Some(hpc_compose::spec::ReadinessSpec::Log {
-            pattern,
-            timeout_seconds,
-        }) => format!(
+        Some(hpc_compose::spec::ReadinessSpec::Log { pattern, timeout }) => format!(
             "log '{}' (timeout {}s)",
             pattern,
-            timeout_seconds.unwrap_or(60)
+            timeout
+                .map(hpc_compose::spec::SpecDuration::as_seconds)
+                .unwrap_or(60)
         ),
         Some(hpc_compose::spec::ReadinessSpec::Http {
             url,
             status_code,
-            timeout_seconds,
+            timeout,
         }) => format!(
             "http {} (status {} timeout {}s)",
             url,
             status_code,
-            timeout_seconds.unwrap_or(60)
+            timeout
+                .map(hpc_compose::spec::SpecDuration::as_seconds)
+                .unwrap_or(60)
         ),
     }
 }

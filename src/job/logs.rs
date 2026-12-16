@@ -94,7 +94,7 @@ pub fn translate_pending_reason(reason: &str) -> Option<&'static str> {
         "Resources" => "waiting for enough nodes or resources to free up",
         "ReqNodeNotAvail" => "requested nodes are unavailable (down, drained, or reserved)",
         "PartitionTimeLimit" => {
-            "requested walltime exceeds the partition limit; lower x-slurm.time or pick another partition"
+            "requested walltime exceeds the partition limit; lower slurm.time or pick another partition"
         }
         "PartitionDown" | "PartitionInactive" => {
             "the partition is down or inactive; the job starts once it is back"
@@ -1155,7 +1155,7 @@ mod tests {
         fs::write(
             &compose,
             format!(
-                "name: demo\nservices:\n  api:\n    image: {}\n    command: /bin/true\nx-slurm:\n  cache_dir: {}\n",
+                "name: demo\nservices:\n  api:\n    image: {}\n    command: /bin/true\nslurm:\n  cache_dir: {}\n",
                 local_image.display(),
                 tmpdir.path().join("cache").display()
             ),
@@ -1422,7 +1422,7 @@ mod tests {
             (
                 "PartitionTimeLimit",
                 Some(
-                    "requested walltime exceeds the partition limit; lower x-slurm.time or pick another partition",
+                    "requested walltime exceeds the partition limit; lower slurm.time or pick another partition",
                 ),
             ),
             (

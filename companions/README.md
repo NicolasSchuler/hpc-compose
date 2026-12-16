@@ -99,7 +99,7 @@ companions/hpc-compose-mcp/target/debug/hpc-compose-mcp benchmark \
   --hpc-compose-bin "$PWD/target/debug/hpc-compose" --json
 ```
 
-The benchmark passes the generated `x-slurm.phases` overlay to
+The benchmark passes the generated `slurm.phases` overlay to
 `doctor phases` after the base specification. The overlay uses `!override`
 so pre-existing phases cannot satisfy the proposed checks. Look for
 `doctor_phases_ok=true` to confirm that the CLI observed the proposed

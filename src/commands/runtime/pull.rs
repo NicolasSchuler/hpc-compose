@@ -95,7 +95,7 @@ pub(crate) fn pull(
     // Same preconditions as `artifacts`/export_artifacts, but read-only.
     let export_template = record.artifact_export_dir.as_deref().with_context(|| {
         format!(
-            "tracked submission metadata for job {} does not include x-slurm.artifacts.export_dir; resubmit with artifact tracking enabled",
+            "tracked submission metadata for job {} does not include slurm.artifacts.export_dir; resubmit with artifact tracking enabled",
             record.job_id
         )
     })?;

@@ -763,7 +763,8 @@ fn factor_rejection_reason(
         let value = record
             .config_snapshot_yaml
             .as_deref()
-            .and_then(|raw| serde_norway::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|raw| crate::spec::parse_upgraded_snapshot_yaml(raw).ok())
+            .and_then(|yaml| serde_json::to_value(yaml).ok())
             .and_then(|config| {
                 segments
                     .iter()
@@ -1023,6 +1024,13 @@ fn plain_field_label(section: &str, path: &str) -> String {
             {
                 return variable.to_string();
             }
+            if let Some(svc) = path
+                .strip_prefix("services.")
+                .and_then(|rest| rest.strip_suffix(".wrap"))
+                && !svc.is_empty()
+            {
+                return format!("{svc} profiler wrapper");
+            }
         }
         "provenance" => {
             let label = match path {
@@ -1047,6 +1055,18 @@ fn plain_field_label(section: &str, path: &str) -> String {
                             _ => return None,
                         };
                         Some(format!("{svc} {desc}"))
+                    })
+                    .or_else(|| {
+                        path.strip_prefix("provenance.service_wraps.")
+                            .and_then(|rest| rest.rsplit_once('.'))
+                            .and_then(|(svc, field)| {
+                                let desc = match field {
+                                    "label" => "profiler wrapper",
+                                    "argv_sha256" => "profiler wrapper argv SHA-256",
+                                    _ => return None,
+                                };
+                                Some(format!("{svc} {desc}"))
+                            })
                     })
                     .or_else(|| {
                         path.strip_prefix("provenance.image_refs.")

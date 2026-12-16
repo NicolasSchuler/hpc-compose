@@ -114,7 +114,7 @@ pub(super) fn render_service_assertion_registration(
         .normalized_artifacts_contain()
         .unwrap_or_default();
     let max_duration = assertions
-        .max_duration_seconds
+        .max_duration_seconds()
         .map(|value| value.to_string())
         .unwrap_or_default();
     out.push_str("  local assert_index=${SERVICE_INDEX_BY_NAME[\"$service_name\"]}\n");

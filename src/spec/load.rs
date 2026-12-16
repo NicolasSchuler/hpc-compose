@@ -365,14 +365,16 @@ impl ComposeSpec {
         let usage =
             track_interpolation_usage(vars, false, |inputs| spec.interpolate_with_vars(inputs))
                 .with_context(|| format!("failed to interpolate spec at {}", path.display()))?;
-        // Fold each service's `env_file:` into its `environment` before
-        // validation so the merged keys are name-checked and the planner,
-        // redaction, and `config` all see a single environment. Done only on
-        // the load path (like interpolation), not in `validate()`/the planner,
-        // which must stay path-free and idempotent.
+        // Fold top-level `environment:` defaults (lowest precedence) and each
+        // service's `env_file:` into its `environment` before validation so
+        // merged keys are name-checked and the planner, redaction, and `config`
+        // all see a single environment. Done only on the load path (like
+        // interpolation), not in `validate()`/the planner, which must stay
+        // path-free and idempotent.
+        let top_level_defaults = spec.environment.to_pairs()?;
         let project_dir = path.parent().unwrap_or_else(|| Path::new("."));
         for (name, service) in &mut spec.services {
-            service.resolve_env_file(name, project_dir)?;
+            service.resolve_env_file(name, project_dir, &top_level_defaults)?;
         }
         // A named resource profile may still supply the allocation size.
         spec.validate_with_pending_profile(spec.slurm.resources.is_some())?;
@@ -381,7 +383,9 @@ impl ComposeSpec {
 
     fn interpolate_for_usage(&mut self, vars: &InterpolationVars) -> Result<()> {
         interpolate_optional_string(&mut self.name, vars)?;
-        self.software_env.interpolate(vars)?;
+        interpolate_vec_strings(&mut self.modules.load, vars)?;
+        interpolate_optional_string(&mut self.spack, vars)?;
+        self.environment.interpolate_values(vars)?;
         self.slurm.interpolate(vars)?;
         for (name, service) in &mut self.services {
             interpolate_service_for_usage(service, vars)
@@ -392,8 +396,17 @@ impl ComposeSpec {
 
     fn interpolate_with_vars(&mut self, vars: &InterpolationVars) -> Result<()> {
         interpolate_optional_string(&mut self.name, vars)?;
-        self.software_env.reject_job_time_variables("x-env.env")?;
-        self.software_env.interpolate(vars)?;
+        self.software_env().reject_job_time_variables("slurm.env")?;
+        for (key, value) in self.environment.to_pairs()? {
+            if let Some(var) = super::interpolate::job_time_variable_reference(&value) {
+                anyhow::bail!(
+                    "environment.{key} references ${var}, which is set only inside the running job, but this field is interpolated on the submission host when the spec is loaded and passed to the job literally; read ${var} at run time in a string-form command or script (for example `python train.py --rank ${var}`) or in the program itself"
+                );
+            }
+        }
+        interpolate_vec_strings(&mut self.modules.load, vars)?;
+        interpolate_optional_string(&mut self.spack, vars)?;
+        self.environment.interpolate_values(vars)?;
         self.slurm.interpolate(vars)?;
         for (name, service) in &mut self.services {
             service
@@ -423,21 +436,18 @@ fn interpolate_service_for_usage(
     if let Some(env_file) = &mut service.env_file {
         env_file.interpolate_paths(vars)?;
     }
+    interpolate_vec_strings(&mut service.modules.load, vars)?;
+    interpolate_optional_string(&mut service.spack, vars)?;
     interpolate_vec_strings(&mut service.volumes, vars)?;
     interpolate_optional_string(&mut service.working_dir, vars)?;
-    if let Some(healthcheck) = &mut service.healthcheck {
-        healthcheck.interpolate(vars)?;
+    if let Some(readiness) = &mut service.readiness {
+        readiness.interpolate(vars)?;
     }
     if let Some(assertions) = &mut service.assertions {
         assertions.interpolate(vars)?;
     }
-    service.software_env.interpolate(vars)?;
     service.slurm.interpolate(vars)?;
-    if let Some(prepare) = &mut service.runtime.prepare {
-        interpolate_vec_strings(&mut prepare.mounts, vars)?;
-        prepare.env.interpolate_values(vars)?;
-    }
-    if let Some(prepare) = &mut service.enroot.prepare {
+    if let Some(prepare) = &mut service.prepare {
         interpolate_vec_strings(&mut prepare.mounts, vars)?;
         prepare.env.interpolate_values(vars)?;
     }
@@ -458,13 +468,14 @@ mod tests {
             &path,
             r#"
 services:
-  "${KEY_IGNORED:-not-a-value}":
+  app:
     image: "${IMAGE:-redis:7}"
     command:
       - sh
       - -lc
       - "echo ${OUTER:-${INNER:-fallback}}"
     environment:
+      "${KEY_IGNORED:-not-a-value}": literal
       PRESENT: "${PRESENT:-unused}"
       EMPTY: "${EMPTY:-empty-default}"
 "#,

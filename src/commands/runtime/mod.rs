@@ -118,6 +118,7 @@ pub(crate) struct LaunchOptions {
     pub notify: hpc_compose::cli::TerminalNotificationMode,
     pub parent_job: Option<String>,
     pub relation: hpc_compose::job::repository::LineageRelation,
+    pub wrap: Vec<String>,
 }
 
 /// The options of the public `up` command. `up` forwards to
@@ -136,6 +137,7 @@ pub(crate) struct UpOptions {
     pub notify: hpc_compose::cli::TerminalNotificationMode,
     pub parent_job: Option<String>,
     pub relation: hpc_compose::job::repository::LineageRelation,
+    pub wrap: Vec<String>,
 }
 
 /// Per-run overrides for runtime metrics sampling, from `up --metrics-interval`
@@ -172,7 +174,7 @@ impl MetricsOverrides {
         if let Some(interval) = self.interval_seconds {
             let metrics = slurm.metrics.get_or_insert_with(MetricsConfig::default);
             metrics.enabled = Some(true);
-            metrics.interval_seconds = Some(interval);
+            metrics.interval = Some(hpc_compose::spec::SpecDuration(interval));
             if metrics.collectors.is_empty() {
                 metrics.collectors = vec![
                     MetricsCollector::Gpu,
@@ -350,11 +352,12 @@ pub(crate) fn collect_submit_provenance(
     script_path: &Path,
 ) -> Option<hpc_compose::job::repository::JobProvenance> {
     let repo_root = crate::path_util::repo_root_or_cwd(cwd);
-    let provenance = hpc_compose::job::repository::collect_provenance(
+    let mut provenance = hpc_compose::job::repository::collect_provenance(
         &repo_root,
         env!("CARGO_PKG_VERSION"),
         image_refs_from_plan(plan),
     );
+    provenance.service_wraps = service_wraps_from_plan(plan);
     let mut generated = vec![crate::path_util::absolute_path(script_path, cwd)];
     let runtime =
         crate::tracked_paths::resolve_runtime_root(cwd, plan.slurm.runtime_root.as_deref());
@@ -402,6 +405,22 @@ fn image_refs_from_plan(plan: &RuntimePlan) -> std::collections::BTreeMap<String
         .collect()
 }
 
+fn service_wraps_from_plan(
+    plan: &RuntimePlan,
+) -> std::collections::BTreeMap<String, hpc_compose::job::repository::ServiceWrapProvenance> {
+    plan.ordered_services
+        .iter()
+        .filter_map(|service| {
+            service.wrap.as_deref().map(|argv| {
+                (
+                    service.name.clone(),
+                    hpc_compose::job::repository::service_wrap_provenance(argv),
+                )
+            })
+        })
+        .collect()
+}
+
 /// Stringifies an image source as launched (remote ref or local artifact path).
 fn image_source_label(source: &ImageSource) -> String {
     match source {
@@ -422,13 +441,13 @@ pub(crate) fn attach_resolved_artifact_provenance(
 ) {
     let summary_by_service: std::collections::BTreeMap<
         &str,
-        &hpc_compose::prepare::ArtifactStatus,
+        &hpc_compose::prepare::ServicePrepareResult,
     > = prepare_summary
         .map(|summary| {
             summary
                 .services
                 .iter()
-                .map(|item| (item.service_name.as_str(), &item.runtime_image))
+                .map(|item| (item.service_name.as_str(), item))
                 .collect()
         })
         .unwrap_or_default();
@@ -444,7 +463,10 @@ pub(crate) fn attach_resolved_artifact_provenance(
             .prepare
             .as_ref()
             .map(crate::cache::compute_prepare_recipe_sha256);
-        if let Some(status) = summary_by_service.get(service.name.as_str()) {
+        let mut base_verification = None;
+        let mut runtime_verification = None;
+        if let Some(entry) = summary_by_service.get(service.name.as_str()) {
+            let status = &entry.runtime_image;
             artifact_sha256 = status.artifact_sha256.clone();
             if status.registry_digest.is_some() {
                 registry_digest = status.registry_digest.clone();
@@ -455,9 +477,18 @@ pub(crate) fn attach_resolved_artifact_provenance(
             if status.prepare_recipe_sha256.is_some() {
                 prepare_recipe_sha256 = status.prepare_recipe_sha256.clone();
             }
+            if status.verification.is_some() {
+                runtime_verification = status.verification.clone();
+            }
+            if let Some(base_status) = &entry.base_image
+                && base_status.verification.is_some()
+            {
+                base_verification = base_status.verification.clone();
+            }
         }
         if (artifact_sha256.is_none()
             || registry_digest.is_none()
+            || runtime_verification.is_none()
             || (service.prepare.is_some() && base_artifact_sha256.is_none()))
             && let Ok(Some(manifest)) =
                 hpc_compose::cache::load_manifest_if_exists(&service.runtime_image)
@@ -474,6 +505,19 @@ pub(crate) fn attach_resolved_artifact_provenance(
             if prepare_recipe_sha256.is_none() {
                 prepare_recipe_sha256 = manifest.prepare_recipe_sha256;
             }
+            if runtime_verification.is_none() {
+                runtime_verification = manifest.verification;
+            }
+        }
+        if base_verification.is_none() && matches!(service.source, ImageSource::Remote(_)) {
+            let base_path = hpc_compose::runtime_plan::base_image_path_for_backend(
+                &plan.cache_dir,
+                service,
+                plan.runtime.backend,
+            );
+            if let Ok(Some(manifest)) = hpc_compose::cache::load_manifest_if_exists(&base_path) {
+                base_verification = manifest.verification;
+            }
         }
         if artifact_sha256.is_none() && service.runtime_image.is_file() {
             artifact_sha256 = crate::cache::sha256_artifact_file(&service.runtime_image);
@@ -482,6 +526,8 @@ pub(crate) fn attach_resolved_artifact_provenance(
             || registry_digest.is_some()
             || base_artifact_sha256.is_some()
             || prepare_recipe_sha256.is_some()
+            || base_verification.is_some()
+            || runtime_verification.is_some()
         {
             provenance.image_digests.insert(
                 service.name.clone(),
@@ -490,6 +536,8 @@ pub(crate) fn attach_resolved_artifact_provenance(
                     registry_digest,
                     base_artifact_sha256,
                     prepare_recipe_sha256,
+                    base_verification,
+                    runtime_verification,
                 },
             );
         }
@@ -655,14 +703,14 @@ fn requested_walltime(plan: &RuntimePlan) -> Option<RequestedWalltime> {
 
 fn ensure_batch_submission_supported(plan: &RuntimePlan, watch: bool, local: bool) -> Result<()> {
     if local && plan.slurm.array.is_some() {
-        bail!("--local does not support x-slurm.array");
+        bail!("--local does not support slurm.array");
     }
     if local && plan.slurm.has_scheduler_dependency() {
         bail!("--local does not support Slurm job dependencies");
     }
     if watch && plan.slurm.array.is_some() {
         bail!(
-            "x-slurm.array requires --detach because live watch/log fan-out is not array-aware yet"
+            "slurm.array requires --detach because live watch/log fan-out is not array-aware yet"
         );
     }
     Ok(())
@@ -862,7 +910,7 @@ fn maybe_check_resume_diff(
 
     let Some(resume_dir) = resume_dir else {
         if resume_diff_only {
-            println!("resume diff: x-slurm.resume is not configured");
+            println!("resume diff: slurm.resume is not configured");
             return Ok(true);
         }
         return Ok(false);
@@ -1243,6 +1291,7 @@ fn prepare_slurm_submission<F>(
     context: &ResolvedContext,
     script_out: Option<PathBuf>,
     time_override: Option<String>,
+    wrap: &[String],
     flags: PrepareFlags,
     watch: bool,
     allow_resume_changes: bool,
@@ -1264,11 +1313,14 @@ where
     let load::LoadedSubmission {
         effective_config,
         runtime_plan,
-    } = load::load_submission_with_overrides(load::LoadRequest::from_context(context), |slurm| {
-        if let Some(time) = time_override {
-            slurm.time = Some(time);
-        }
-    })?;
+    } = load::load_submission_with_overrides(
+        load::LoadRequest::from_context(context).with_wrap_overrides(wrap)?,
+        |slurm| {
+            if let Some(time) = time_override {
+                slurm.time = Some(time);
+            }
+        },
+    )?;
     let effective_config_yaml = crate::job::repository::effective_config_snapshot_yaml(
         &effective_config,
         &crate::redaction::diagnostic_secret_values(context),
@@ -1444,15 +1496,19 @@ pub(crate) fn launch(
         notify,
         parent_job,
         relation,
+        wrap,
     } = options;
     let file = context.compose_file.value.clone();
     let overlay_files = context.effective_compose_files()[1..].to_vec();
     let load::LoadedSubmission {
         effective_config,
         runtime_plan,
-    } = load::load_submission_with_overrides(load::LoadRequest::from_context(&context), |slurm| {
-        metrics_overrides.apply(slurm);
-    })?;
+    } = load::load_submission_with_overrides(
+        load::LoadRequest::from_context(&context).with_wrap_overrides(&wrap)?,
+        |slurm| {
+            metrics_overrides.apply(slurm);
+        },
+    )?;
     let effective_config_yaml = crate::job::repository::effective_config_snapshot_yaml(
         &effective_config,
         &crate::redaction::diagnostic_secret_values(&context),
@@ -1877,6 +1933,7 @@ pub(crate) fn up(
         notify,
         parent_job,
         relation,
+        wrap,
     } = options;
     let _up_lock = if dry_run {
         None
@@ -1899,6 +1956,7 @@ pub(crate) fn up(
             notify,
             parent_job,
             relation,
+            wrap,
         },
         queue_warn_after_seconds,
         format.or(Some(OutputFormat::Text)),

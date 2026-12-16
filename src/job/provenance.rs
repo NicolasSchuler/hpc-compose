@@ -11,6 +11,56 @@ use std::path::Path;
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// Redaction-safe profiler/command wrapper provenance recorded per service.
+///
+/// Stores only the wrapper executable basename (`label`, never full host paths)
+/// and a SHA-256 digest over the full wrapper argv (`argv_sha256`) so `diff`
+/// and `diff --jobs` can flag profiled vs. unprofiled runs as confounders
+/// without leaking host paths or secrets.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct ServiceWrapProvenance {
+    /// Basename of `wrap[0]` (e.g. `nsys`, `perf`, `likwid-perfctr`).
+    pub label: String,
+    /// Lowercase hex SHA-256 digest of the full length-prefixed wrapper argv.
+    pub argv_sha256: String,
+}
+
+/// Derives a redaction-safe tool label (basename only, never full paths) from
+/// a wrapper executable token.
+#[must_use]
+pub fn wrap_tool_label(program: &str) -> String {
+    let trimmed = program.trim();
+    Path::new(trimmed)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+/// Computes redaction-safe wrapper provenance from a resolved wrapper `argv`.
+#[must_use]
+pub fn service_wrap_provenance(argv: &[String]) -> ServiceWrapProvenance {
+    let label = argv
+        .first()
+        .map(|program| wrap_tool_label(program))
+        .unwrap_or_default();
+    let mut hasher = Sha256::new();
+    for token in argv {
+        hasher.update((token.len() as u64).to_le_bytes());
+        hasher.update(token.as_bytes());
+        hasher.update([0u8]);
+    }
+    let digest = hasher.finalize();
+    let mut argv_sha256 = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(argv_sha256, "{byte:02x}");
+    }
+    ServiceWrapProvenance { label, argv_sha256 }
+}
 
 /// Git state captured at submit time; only populated inside a working tree.
 #[allow(missing_docs)]
@@ -43,6 +93,13 @@ pub struct ResolvedImageDigest {
     /// the runtime image was customized during `prepare`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepare_recipe_sha256: Option<String>,
+    /// Verification receipt recorded for the base image under `runtime.verify`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_verification: Option<crate::trust::ContainerVerificationReceipt>,
+    /// Verification receipt recorded for the final runtime image under
+    /// `runtime.verify`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_verification: Option<crate::trust::ContainerVerificationReceipt>,
 }
 
 /// Provenance pinned into a tracked submission record. Descriptive only.
@@ -67,6 +124,11 @@ pub struct JobProvenance {
     /// the approval-gated submit path; `None` when source was not snapshotted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_content_hash: Option<String>,
+    /// Per-service redaction-safe profiler/command wrapper provenance (`label`
+    /// basename + full `argv_sha256`) when `services.<svc>.wrap` or `--wrap`
+    /// was active at submit time.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub service_wraps: BTreeMap<String, ServiceWrapProvenance>,
 }
 
 /// Collects provenance for a submission: the tool version, the git state of
@@ -84,6 +146,7 @@ pub fn collect_provenance(
         image_digests: BTreeMap::new(),
         staged_inputs: BTreeMap::new(),
         source_content_hash: None,
+        service_wraps: BTreeMap::new(),
     }
 }
 

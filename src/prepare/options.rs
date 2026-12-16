@@ -16,6 +16,16 @@ pub struct PrepareOptions {
     pub apptainer_bin: String,
     /// Path or binary name for `singularity`.
     pub singularity_bin: String,
+    /// Path or binary name for `cosign` (used when `runtime.verify` runs OCI
+    /// verification).
+    pub cosign_bin: String,
+    /// Optional default container verification public key / `allowed_signers`
+    /// path from settings (`[defaults.trust].container_verify_key`).
+    pub container_verify_key: Option<String>,
+    /// Default container verification policy from settings
+    /// (`[defaults.trust].containers`) used when the compose spec omits
+    /// `runtime.verify`.
+    pub default_verify_policy: crate::trust::ContainerTrustPolicy,
     /// Keep failed temporary prepare containers/artifacts for debugging instead of cleaning up.
     pub keep_failed_prep: bool,
     /// Rebuild base and prepared artifacts even when matching cache entries already exist.
@@ -39,6 +49,9 @@ impl Default for PrepareOptions {
             enroot_bin: "enroot".to_string(),
             apptainer_bin: "apptainer".to_string(),
             singularity_bin: "singularity".to_string(),
+            cosign_bin: "cosign".to_string(),
+            container_verify_key: None,
+            default_verify_policy: crate::trust::ContainerTrustPolicy::Off,
             keep_failed_prep: false,
             force_rebuild: false,
             enroot_temp_dir: None,
@@ -184,6 +197,10 @@ pub struct ArtifactStatus {
     /// this artifact was customized during `prepare`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepare_recipe_sha256: Option<String>,
+    /// Cryptographic container verification receipt recorded under
+    /// `runtime.verify`, when verification ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<crate::trust::ContainerVerificationReceipt>,
 }
 
 /// Preparation results for one service.

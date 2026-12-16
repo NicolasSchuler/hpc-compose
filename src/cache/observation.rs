@@ -155,12 +155,14 @@ mod tests {
         prepare: Option<PreparedImageSpec>,
     ) -> RuntimeService {
         RuntimeService {
+            read_only: false,
             name: "service".into(),
             runtime_image,
             execution: ExecutionSpec::Shell("true".into()),
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,

@@ -9,8 +9,8 @@ use super::interpolate::{
     interpolate_vec_strings,
 };
 use super::validation::{
-    validate_artifact_bundle_name, validate_artifact_path, validate_resume_path,
-    validate_sbatch_safe_string, validate_stage_path,
+    SpecDuration, normalize_artifact_path, validate_artifact_bundle_name, validate_artifact_path,
+    validate_resume_path, validate_sbatch_safe_string, validate_stage_path,
 };
 use crate::domain::{HF_URI_SCHEME, StagedInputKind, validate_hf_repo, validate_hf_revision};
 use crate::spec_error::SpecError;
@@ -224,7 +224,7 @@ pub enum ArtifactCollectPolicy {
 /// Default compute-node teardown SHA-256 digest budget in seconds.
 pub(super) const DEFAULT_ARTIFACT_DIGEST_TIMEOUT_SECONDS: u64 = 60;
 
-/// Top-level `x-slurm.artifacts` configuration.
+/// Top-level `slurm.artifacts` configuration.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -240,7 +240,7 @@ pub struct ArtifactsConfig {
     #[serde(default)]
     pub digests: bool,
     #[serde(default)]
-    pub digest_timeout_seconds: Option<u64>,
+    pub digest_timeout: Option<SpecDuration>,
 }
 
 /// Top-level `x-slurm.resume` configuration.
@@ -263,23 +263,23 @@ pub struct ArtifactBundleSpec {
 impl ScratchConfig {
     pub(super) fn validate(&self) -> Result<()> {
         if self.base.trim().is_empty() {
-            bail!("x-slurm.scratch.base must not be empty");
+            bail!("slurm.scratch.base must not be empty");
         }
         if self.base.contains('\0') {
-            bail!("x-slurm.scratch.base must not contain null bytes");
+            bail!("slurm.scratch.base must not contain null bytes");
         }
         if self.mount.trim().is_empty() {
-            bail!("x-slurm.scratch.mount must not be empty");
+            bail!("slurm.scratch.mount must not be empty");
         }
         let mount = Path::new(self.mount.trim());
         if !mount.is_absolute() {
             bail!(
-                "x-slurm.scratch.mount must be an absolute container path, got '{}'",
+                "slurm.scratch.mount must be an absolute container path, got '{}'",
                 self.mount
             );
         }
         if self.mount.contains('\0') {
-            bail!("x-slurm.scratch.mount must not contain null bytes");
+            bail!("slurm.scratch.mount must not contain null bytes");
         }
         Ok(())
     }
@@ -293,20 +293,20 @@ impl ScratchConfig {
 
 impl StageInConfig {
     pub(super) fn validate(&self, index: usize) -> Result<()> {
-        validate_stage_path(&self.to, &format!("x-slurm.stage_in[{index}].to"))?;
+        validate_stage_path(&self.to, &format!("slurm.stage_in[{index}].to"))?;
         match (self.from.as_deref(), self.hf.as_ref()) {
             (Some(_), Some(_)) => {
                 bail!(
-                    "x-slurm.stage_in[{index}] must set exactly one of 'from' (filesystem path) or 'hf' (HuggingFace source), not both"
+                    "slurm.stage_in[{index}] must set exactly one of 'from' (filesystem path) or 'hf' (HuggingFace source), not both"
                 );
             }
             (None, None) => {
                 bail!(
-                    "x-slurm.stage_in[{index}] must set either 'from' (filesystem path) or 'hf' (HuggingFace source)"
+                    "slurm.stage_in[{index}] must set either 'from' (filesystem path) or 'hf' (HuggingFace source)"
                 );
             }
             (Some(from), None) => {
-                validate_stage_path(from, &format!("x-slurm.stage_in[{index}].from"))?;
+                validate_stage_path(from, &format!("slurm.stage_in[{index}].from"))?;
             }
             (None, Some(hf)) => {
                 hf.validate(index)?;
@@ -356,8 +356,8 @@ impl HfStageSource {
 
 impl StageOutConfig {
     pub(super) fn validate(&self, index: usize) -> Result<()> {
-        validate_stage_path(&self.from, &format!("x-slurm.stage_out[{index}].from"))?;
-        validate_stage_path(&self.to, &format!("x-slurm.stage_out[{index}].to"))?;
+        validate_stage_path(&self.from, &format!("slurm.stage_out[{index}].from"))?;
+        validate_stage_path(&self.to, &format!("slurm.stage_out[{index}].to"))?;
         Ok(())
     }
 
@@ -372,11 +372,11 @@ impl BurstBufferConfig {
     pub(super) fn validate(&self) -> Result<()> {
         for (index, directive) in self.directives.iter().enumerate() {
             if !directive.starts_with("#BB ") && !directive.starts_with("#DW ") {
-                bail!("x-slurm.burst_buffer.directives[{index}] must start with '#BB ' or '#DW '");
+                bail!("slurm.burst_buffer.directives[{index}] must start with '#BB ' or '#DW '");
             }
             validate_sbatch_safe_string(
                 Some(directive.as_str()),
-                &format!("x-slurm.burst_buffer.directives[{index}]"),
+                &format!("slurm.burst_buffer.directives[{index}]"),
             )?;
         }
         Ok(())
@@ -384,16 +384,32 @@ impl BurstBufferConfig {
 }
 
 impl ArtifactsConfig {
-    /// Returns artifact bundles with the legacy top-level `paths` exposed as `default`.
+    /// Returns artifact bundles with top-level `paths` exposed as `default` and
+    /// relative paths resolved under `/hpc-compose/job`.
     #[must_use]
     pub fn normalized_bundles(&self) -> BTreeMap<String, Vec<String>> {
         let mut bundles = self
             .bundles
             .iter()
-            .map(|(name, bundle)| (name.clone(), bundle.paths.clone()))
+            .map(|(name, bundle)| {
+                (
+                    name.clone(),
+                    bundle
+                        .paths
+                        .iter()
+                        .map(|path| normalize_artifact_path(path))
+                        .collect(),
+                )
+            })
             .collect::<BTreeMap<_, _>>();
         if !self.paths.is_empty() {
-            bundles.insert("default".to_string(), self.paths.clone());
+            bundles.insert(
+                "default".to_string(),
+                self.paths
+                    .iter()
+                    .map(|path| normalize_artifact_path(path))
+                    .collect(),
+            );
         }
         bundles
     }
@@ -404,7 +420,7 @@ impl ArtifactsConfig {
         };
         if export_dir.trim().is_empty() {
             return Err(SpecError::EmptyField {
-                field: "x-slurm.artifacts.export_dir".into(),
+                field: "slurm.artifacts.export_dir".into(),
             }
             .into());
         }
@@ -417,16 +433,14 @@ impl ArtifactsConfig {
         for (name, bundle) in &self.bundles {
             validate_artifact_bundle_name(name)?;
             if bundle.paths.is_empty() {
-                bail!(
-                    "x-slurm.artifacts.bundles.{name}.paths must contain at least one source path"
-                );
+                bail!("slurm.artifacts.bundles.{name}.paths must contain at least one source path");
             }
             for path in &bundle.paths {
                 validate_artifact_path(path)?;
             }
         }
-        if let Some(0) = self.digest_timeout_seconds {
-            bail!("x-slurm.artifacts.digest_timeout_seconds must be at least 1");
+        if matches!(self.digest_timeout.map(SpecDuration::as_seconds), Some(0)) {
+            bail!("slurm.artifacts.digest_timeout must be at least 1 second");
         }
         Ok(())
     }

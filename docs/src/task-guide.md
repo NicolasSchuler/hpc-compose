@@ -35,7 +35,7 @@ Spark, see the [framework examples](examples.md).
 
 **Different services on different nodes.** If the mapping is known in
 advance, assign explicit [node indices](example-source.md#multi-node-partitioned)
-with `x-slurm.placement`. The mapping stays fixed within the allocation.
+with `slurm.placement`. The mapping stays fixed within the allocation.
 Independent scheduling of services across arbitrary nodes is outside this model.
 
 For an unfamiliar MPI or network setup, preview `doctor mpi-smoke` or
@@ -57,7 +57,7 @@ For an unfamiliar MPI or network setup, preview `doctor mpi-smoke` or
 ## 4. Choose one run or an array
 
 For one configuration, use an ordinary job. For many independent variations
-of the same script, consider a Slurm array. Set `x-slurm.array` and use
+of the same script, consider a Slurm array. Set `slurm.array` and use
 `SLURM_ARRAY_TASK_ID` to select the input for each task. Preview the range
 before submitting. Each task can consume a separate allocation.
 

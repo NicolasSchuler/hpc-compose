@@ -1,0 +1,18 @@
+extends: ./minimal-batch.yaml
+
+name: minimal-batch-profiled
+
+slurm:
+  job_name: minimal-batch-profiled
+  artifacts:
+    collect: always
+    export_dir: results
+    paths:
+      - profile.txt
+
+services:
+  app:
+    # Overlay-friendly profiler wrapper: wraps the inherited command without duplicating it.
+    # Swap for `nsys profile --trace=cuda,nvtx -o /hpc-compose/job/profile` on GPU nodes,
+    # or override ad hoc with: hpc-compose up -f examples/minimal-batch.yaml --wrap "perf stat -d --"
+    wrap: "perf stat -o /hpc-compose/job/profile.txt --"

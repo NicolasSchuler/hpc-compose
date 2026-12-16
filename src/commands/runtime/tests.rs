@@ -17,13 +17,13 @@ use std::process::{Command, Stdio};
 fn write_compose(root: &Path) -> PathBuf {
     let compose = root.join("compose.yaml");
     fs::write(
-            &compose,
-            format!(
-                "name: demo\nservices:\n  app:\n    image: docker://redis:7\nx-slurm:\n  cache_dir: {}\n",
-                root.join("cache").display()
-            ),
-        )
-        .expect("write compose");
+        &compose,
+        format!(
+            "name: demo\nservices:\n  app:\n    image: docker://redis:7\nslurm:\n  cache_dir: {}\n",
+            root.join("cache").display()
+        ),
+    )
+    .expect("write compose");
     compose
 }
 
@@ -34,7 +34,7 @@ fn write_local_compose(root: &Path) -> PathBuf {
     fs::write(
             &compose,
             format!(
-                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\nx-slurm:\n  cache_dir: {}\n",
+                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\nslurm:\n  cache_dir: {}\n",
                 local_image.display(),
                 root.join("cache-local").display()
             ),
@@ -50,7 +50,7 @@ fn write_local_compose_with_services(root: &Path) -> PathBuf {
     fs::write(
             &compose,
             format!(
-                "name: demo\nservices:\n  api:\n    image: {}\n    command: /bin/true\n    readiness:\n      type: log\n      pattern: ready\n      timeout_seconds: 5\n  worker:\n    image: {}\n    command: /bin/true\nx-slurm:\n  cache_dir: {}\n",
+                "name: demo\nservices:\n  api:\n    image: {}\n    command: /bin/true\n    readiness:\n      type: log\n      pattern: ready\n      timeout: 5\n  worker:\n    image: {}\n    command: /bin/true\nslurm:\n  cache_dir: {}\n",
                 local_image.display(),
                 local_image.display(),
                 root.join("cache-rich").display()
@@ -109,11 +109,14 @@ fn context_for(compose: &Path, cwd: &Path) -> ResolvedContext {
             scancel: resolved_string("/definitely/missing-scancel"),
             ssh: resolved_string("/definitely/missing-ssh"),
             rsync: resolved_string("/definitely/missing-rsync"),
+            ssh_keygen: resolved_string("/definitely/missing-ssh-keygen"),
+            cosign: resolved_string("/definitely/missing-cosign"),
         },
         huggingface_cli_bin: "huggingface-cli".to_string(),
         interpolation_vars: BTreeMap::new(),
         interpolation_var_sources: BTreeMap::new(),
         watch: Default::default(),
+        trust: Default::default(),
     }
 }
 
@@ -191,7 +194,7 @@ fn dev_watch_inference_uses_directory_mounts_and_explicit_roots() {
     fs::write(
             &compose,
             format!(
-                "name: demo\nx-slurm:\n  cache_dir: {}\nservices:\n  api:\n    image: {}\n    command: /bin/true\n    volumes:\n      - {}:/workspace\n      - ./relative-src:/relative\n      - {}:/config.toml:ro\n      - {}:/cache\n  worker:\n    image: {}\n    command: /bin/true\n    volumes:\n      - {}:/workspace\n",
+                "name: demo\nslurm:\n  cache_dir: {}\nservices:\n  api:\n    image: {}\n    command: /bin/true\n    volumes:\n      - {}:/workspace\n      - ./relative-src:/relative\n      - {}:/config.toml:ro\n      - {}:/cache\n  worker:\n    image: {}\n    command: /bin/true\n    volumes:\n      - {}:/workspace\n",
                 cache_dir.display(),
                 local_image.display(),
                 source_dir.display(),
@@ -348,9 +351,9 @@ fn preemption_contract_requires_resume_requeue_signal_and_assertion() {
     let incomplete_plan = load::load_runtime_plan_from_path(&incomplete).expect("incomplete plan");
     let err = validate_preemption_contract(&incomplete_plan).expect_err("missing contract");
     let message = err.to_string();
-    assert!(message.contains("x-slurm.resume"));
-    assert!(message.contains("x-slurm.requeue: true"));
-    assert!(message.contains("x-slurm.signal"));
+    assert!(message.contains("slurm.resume"));
+    assert!(message.contains("slurm.requeue: true"));
+    assert!(message.contains("slurm.signal"));
     assert!(message.contains("assert"));
 
     let complete = tmpdir.path().join("preemption.yaml");
@@ -358,11 +361,11 @@ fn preemption_contract_requires_resume_requeue_signal_and_assertion() {
         &complete,
         r#"
 name: preemption-test
-x-slurm:
+slurm:
   requeue: true
   signal:
     name: USR1
-    at_seconds: 5
+    at: 5
   resume:
     path: /shared/preemption-test
 services:
@@ -608,6 +611,8 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
         Some(OutputFormat::Json),
         Vec::new(),
         false,
+        false,
+        None,
         true,
     )
     .expect_err("artifacts should require a tracked submission");
@@ -1027,7 +1032,7 @@ fn local_submit_support_and_warning_helpers_cover_non_linux_paths() {
     fs::write(
             &distributed,
             format!(
-                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\n    x-slurm:\n      nodes: 2\nx-slurm:\n  cache_dir: {}\n  nodes: 2\n",
+                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\n    slurm:\n      nodes: 2\nslurm:\n  cache_dir: {}\n  nodes: 2\n",
                 local_image.display(),
                 tmpdir.path().join("cache-distributed").display()
             ),
@@ -1046,7 +1051,7 @@ fn local_submit_support_and_warning_helpers_cover_non_linux_paths() {
     fs::write(
             &extra_args,
             format!(
-                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\n    x-slurm:\n      extra_srun_args:\n        - --network=site\nx-slurm:\n  cache_dir: {}\n",
+                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\n    slurm:\n      extra_srun_args:\n        - --network=site\nslurm:\n  cache_dir: {}\n",
                 local_image.display(),
                 tmpdir.path().join("cache-extra").display()
             ),
@@ -1061,7 +1066,7 @@ fn local_submit_support_and_warning_helpers_cover_non_linux_paths() {
     fs::write(
             &mpi,
             format!(
-                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\n    x-slurm:\n      mpi:\n        type: pmix\nx-slurm:\n  cache_dir: {}\n",
+                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\n    slurm:\n      mpi:\n        type: pmix\nslurm:\n  cache_dir: {}\n",
                 local_image.display(),
                 tmpdir.path().join("cache-mpi").display()
             ),
@@ -1069,13 +1074,13 @@ fn local_submit_support_and_warning_helpers_cover_non_linux_paths() {
         .expect("mpi compose");
     let mpi_plan = load::load_runtime_plan_from_path(&mpi).expect("mpi plan");
     let mpi_err = ensure_local_plan_supported(&mpi_plan).expect_err("mpi unsupported");
-    assert!(mpi_err.to_string().contains("x-slurm.mpi"));
+    assert!(mpi_err.to_string().contains("slurm.mpi"));
 
     let multi_node = tmpdir.path().join("multi-node.yaml");
     fs::write(
             &multi_node,
             format!(
-                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\n    x-slurm:\n      nodes: 1\nx-slurm:\n  cache_dir: {}\n  nodes: 2\n",
+                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\n    slurm:\n      nodes: 1\nslurm:\n  cache_dir: {}\n  nodes: 2\n",
                 local_image.display(),
                 tmpdir.path().join("cache-nodes").display()
             ),
@@ -1303,7 +1308,7 @@ fn local_watch_cancel_and_rollback_helpers_cover_terminal_paths() {
     fs::write(
             &reservation_compose,
             format!(
-                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\nx-slurm:\n  cache_dir: {}\n  error: local.err\n  submit_args:\n    - --exclusive\n",
+                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\nslurm:\n  cache_dir: {}\n  error: local.err\n  submit_args:\n    - --exclusive\n",
                 local_image.display(),
                 tmpdir.path().join("cache-reservation").display()
             ),
@@ -1320,7 +1325,7 @@ fn local_watch_cancel_and_rollback_helpers_cover_terminal_paths() {
     fs::write(
             &first_class_compose,
             format!(
-                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\nx-slurm:\n  cache_dir: {}\n  reservation: maint_2026\n  licenses: ansys:2,comsol:1\n",
+                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\nslurm:\n  cache_dir: {}\n  reservation: maint_2026\n  licenses: ansys:2,comsol:1\n",
                 local_image.display(),
                 tmpdir.path().join("cache-first-class").display()
             ),
@@ -1753,12 +1758,14 @@ fn active_allocation_target_omits_sbatch_directives_while_preserving_body() {
             ..SlurmConfig::default()
         },
         ordered_services: vec![RuntimeService {
+            read_only: false,
             name: "app".into(),
             runtime_image: std::path::PathBuf::from("/shared/cache/app.sqsh"),
             execution: ExecutionSpec::Shell("echo ok".into()),
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -1828,6 +1835,7 @@ fn attach_submit_source_snapshot_pins_hash_only_inside_a_git_tree() {
         image_digests: BTreeMap::new(),
         staged_inputs: BTreeMap::new(),
         source_content_hash: None,
+        service_wraps: std::collections::BTreeMap::new(),
     };
 
     // No git provenance => the source is not snapshotted (nothing to pin), and
@@ -1886,7 +1894,7 @@ fn metrics_overrides_validate_and_apply() {
     fs::write(
         &with,
         format!(
-            "name: demo\nx-slurm:\n  cache_dir: {}\n  metrics:\n    enabled: true\n    interval_seconds: 5\nservices:\n  app:\n    image: docker://redis:7\n    command: /bin/true\n",
+            "name: demo\nslurm:\n  cache_dir: {}\n  metrics:\n    enabled: true\n    interval: 5\nservices:\n  app:\n    image: docker://redis:7\n    command: /bin/true\n",
             tmpdir.path().join("c1").display()
         ),
     )
@@ -1913,7 +1921,7 @@ fn metrics_overrides_validate_and_apply() {
     fs::write(
         &without,
         format!(
-            "name: demo\nx-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: docker://redis:7\n    command: /bin/true\n",
+            "name: demo\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: docker://redis:7\n    command: /bin/true\n",
             tmpdir.path().join("c2").display()
         ),
     )
@@ -1932,7 +1940,7 @@ fn metrics_overrides_validate_and_apply() {
         .as_ref()
         .expect("metrics created");
     assert_eq!(metrics.enabled, Some(true));
-    assert_eq!(metrics.interval_seconds, Some(10));
+    assert_eq!(metrics.interval, Some(crate::spec::SpecDuration(10)));
     assert!(!metrics.collectors.is_empty());
 
     let context = context_for(&without, tmpdir.path());
@@ -1951,11 +1959,8 @@ fn metrics_overrides_validate_and_apply() {
     assert_eq!(effective.time.as_deref(), Some("00:15:00"));
     assert_eq!(effective.time, executed.time);
     let metrics = effective.metrics.unwrap();
-    assert_eq!(metrics.interval_seconds, 12);
-    assert_eq!(
-        metrics.interval_seconds,
-        executed.metrics_interval_seconds()
-    );
+    assert_eq!(metrics.interval, 12);
+    assert_eq!(metrics.interval, executed.metrics_interval_seconds());
     assert_eq!(metrics.collectors, executed.metrics_collectors());
     let authored = load::load_effective_config(request).unwrap();
     assert!(authored.slurm.metrics.is_none());
@@ -1969,7 +1974,7 @@ fn enrich_sbatch_failure_adds_association_hint_only_for_account_errors() {
     );
     assert!(enriched.contains("Invalid account"));
     assert!(enriched.contains("sacctmgr -nP show assoc"));
-    assert!(enriched.contains("x-slurm.account"));
+    assert!(enriched.contains("slurm.account"));
 
     // Invalid QOS is also an association problem.
     assert!(enrich_sbatch_failure("Invalid qos specification").contains("sacctmgr"));
@@ -2122,7 +2127,7 @@ fn collect_publish_secrets_harvests_context_name_matched_and_tracked_secrets() {
     fs::write(
         &tracked_compose,
         format!(
-            "name: tracked\nsecrets:\n  overlay_tok:\n    file: {}\nservices:\n  app:\n    image: docker://redis:7\nx-slurm:\n  cache_dir: {}\n",
+            "name: tracked\nsecrets:\n  overlay_tok:\n    file: {}\nservices:\n  app:\n    image: docker://redis:7\nslurm:\n  cache_dir: {}\n",
             secret_file.display(),
             tmpdir.path().join("cache").display()
         ),
@@ -2197,6 +2202,10 @@ fn jobs_export_verify_error_mentions_include_annotations_and_job_list_quoting_is
             report: false,
             badge: false,
             verify: Some(PathBuf::from("/tmp/some-bundle")),
+            sign: false,
+            sign_key: None,
+            verify_key: None,
+            allowed_signers: None,
             archive_root: None,
             format: None,
         },

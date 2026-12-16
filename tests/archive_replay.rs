@@ -144,7 +144,7 @@ fn archive_observation_freezes_restart_windows_and_watchdog_at_latest_evidence()
         &compose,
         concat!(
             "services:\n  app:\n    image: alpine:3.20\n    command: ['true']\n",
-            "x-slurm:\n  watchdog:\n    enabled: true\n    grace_period_seconds: 60\n"
+            "slurm:\n  watchdog:\n    enabled: true\n    grace_period: 60s\n"
         ),
     )
     .unwrap();
@@ -1395,7 +1395,7 @@ fn jobs_export_after_rotation_never_republishes_legacy_execution_material() {
         &project,
         "compose.yaml",
         &format!(
-            "secrets:\n  material:\n    file: material.txt\nx-slurm:\n  cache_dir: {}\n  nodes: 1\nservices:\n  app:\n    image: {}\n    command: ['echo', '${{material}}']\n    environment:\n      LABEL: ${{material}}\n",
+            "secrets:\n  material:\n    file: material.txt\nslurm:\n  cache_dir: {}\n  nodes: 1\nservices:\n  app:\n    image: {}\n    command: ['echo', '${{material}}']\n    environment:\n      LABEL: ${{material}}\n",
             project.join("cache").display(),
             image.display()
         ),
@@ -1481,7 +1481,7 @@ fn jobs_export_after_rotation_never_republishes_legacy_execution_material() {
                 .unwrap();
         let config: Value =
             serde_norway::from_str(exported["config_snapshot_yaml"].as_str().unwrap()).unwrap();
-        assert_eq!(config["x-slurm"]["nodes"], 1);
+        assert_eq!(config["slurm"]["nodes"], 1);
         assert!(config["services"]["app"].get("environment").is_none());
         assert!(config["services"]["app"].get("command").is_none());
         for (rel, bytes) in snapshot_tree(&out) {
@@ -1512,7 +1512,7 @@ fn jobs_export_by_job_id_scrubs_secrets_declared_only_in_tracked_overlay() {
         root,
         "base.yaml",
         &format!(
-            "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: ['echo', 'hi']\n",
+            "slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: ['echo', 'hi']\n",
             cache_dir.display(),
             image.display()
         ),
@@ -1600,7 +1600,7 @@ fn jobs_export_keeps_everyday_values_that_equal_a_short_session_variable() {
         root,
         "compose.yaml",
         &format!(
-            "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: ['echo', 'hi']\n    environment:\n      TP_SIZE: \"1\"\n",
+            "slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: ['echo', 'hi']\n    environment:\n      TP_SIZE: \"1\"\n",
             cache_dir.display(),
             image.display()
         ),

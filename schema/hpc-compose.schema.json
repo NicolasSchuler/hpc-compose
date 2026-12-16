@@ -1,37 +1,17 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema",
   "$id": "https://nicolasschuler.github.io/hpc-compose/schema/hpc-compose.schema.json",
-  "title": "hpc-compose specification",
-  "description": "Compose-like specification accepted by hpc-compose. Rust validation remains the semantic source of truth.",
+  "title": "hpc-compose specification (v2)",
+  "description": "Compose-like specification (v2) accepted by hpc-compose v0.5+. Rust validation remains the semantic source of truth.",
   "type": "object",
   "additionalProperties": false,
   "oneOf": [
     {
-      "required": ["services"],
-      "not": { "required": ["steps"] }
-    },
-    {
-      "required": ["steps"],
-      "not": { "required": ["services"] }
+      "required": ["services"]
     },
     {
       "required": ["extends"],
-      "not": {
-        "anyOf": [
-          { "required": ["services"] },
-          { "required": ["steps"] }
-        ]
-      }
-    }
-  ],
-  "allOf": [
-    {
-      "not": {
-        "required": ["modules", "x-env"],
-        "properties": {
-          "x-env": { "required": ["modules"] }
-        }
-      }
+      "not": { "required": ["services"] }
     }
   ],
   "properties": {
@@ -42,15 +22,15 @@
       "oneOf": [
         {
           "type": "string",
-          "const": "1"
+          "const": "2"
         },
         {
           "type": "integer",
-          "const": 1
+          "const": 2
         }
       ],
-      "default": "1",
-      "description": "hpc-compose spec schema version. Omit for v1, or set to string \"1\" / integer 1."
+      "default": "2",
+      "description": "hpc-compose spec schema version. Omit for v2, or set to string \"2\" / integer 2."
     },
     "name": {
       "type": "string"
@@ -59,28 +39,29 @@
       "$ref": "#/definitions/runtime"
     },
     "modules": {
-      "$ref": "#/definitions/stringList",
-      "description": "List-only shorthand for top-level x-env.modules.load."
+      "$ref": "#/definitions/modulesSpec",
+      "description": "Environment modules loaded in the batch script before hooks and steps."
+    },
+    "spack": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Absolute path to a Spack environment view activated in the batch script."
+    },
+    "environment": {
+      "$ref": "#/definitions/environment",
+      "description": "Shared container environment defaults (lowest precedence, beneath service env_file and service environment; never exported to the outer Slurm batch shell)."
     },
     "services": {
       "type": "object",
       "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+      },
       "additionalProperties": {
         "$ref": "#/definitions/service"
       }
     },
-    "steps": {
-      "type": "object",
-      "minProperties": 1,
-      "additionalProperties": {
-        "$ref": "#/definitions/service"
-      },
-      "description": "Alias for services."
-    },
-    "x-env": {
-      "$ref": "#/definitions/softwareEnv"
-    },
-    "x-slurm": {
+    "slurm": {
       "$ref": "#/definitions/slurm"
     },
     "secrets": {
@@ -131,6 +112,26 @@
       "type": "integer",
       "minimum": 1
     },
+    "specDuration": {
+      "oneOf": [
+        { "type": "integer", "minimum": 0 },
+        {
+          "type": "string",
+          "pattern": "^(?:[0-9]+h(?:[0-9]+m)?(?:[0-9]+s)?|[0-9]+m(?:[0-9]+s)?|[0-9]+s)$"
+        }
+      ],
+      "description": "Duration in seconds as a non-negative integer or descending non-duplicate h/m/s string (e.g. 30, '30s', '2m30s', '1h')."
+    },
+    "positiveSpecDuration": {
+      "oneOf": [
+        { "type": "integer", "minimum": 1 },
+        {
+          "type": "string",
+          "pattern": "^(?:[0-9]+h(?:[0-9]+m)?(?:[0-9]+s)?|[0-9]+m(?:[0-9]+s)?|[0-9]+s)$"
+        }
+      ],
+      "description": "Positive duration (>= 1s) as an integer or descending h/m/s string."
+    },
     "lineSafeString": {
       "type": "string",
       "not": {
@@ -161,7 +162,7 @@
           "pattern": "^([0-9]+(:[0-9]{1,2}){0,2}|[0-9]+-[0-9]{1,2}(:[0-9]{1,2}){0,2})$"
         }
       ],
-      "description": "Slurm --time walltime: minutes (90), MM:SS (90:00), HH:MM:SS (1:00:00), D-HH (1-00), D-HH:MM (1-00:30), or D-HH:MM:SS. Bare 1h/30m is rejected."
+      "description": "Slurm --time walltime: minutes (90), MM:SS (90:00), HH:MM:SS (1:00:00), D-HH (1-00), D-HH:MM (1-00:30), or D-HH:MM:SS."
     },
     "mountSpec": {
       "type": "string",
@@ -178,32 +179,53 @@
       "type": "array",
       "items": { "$ref": "#/definitions/mountSpec" }
     },
-    "jobDependency": {
+    "modulesSpec": {
       "oneOf": [
-        {
-          "type": "string",
-          "pattern": "^[1-9][0-9]*(_[0-9]+)?$"
-        },
+        { "$ref": "#/definitions/stringList" },
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["id"],
           "properties": {
-            "id": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*(_[0-9]+)?$"
-            },
-            "condition": {
-              "type": "string",
-              "enum": ["afterany", "afterok", "afternotok"]
-            }
+            "purge": { "type": "boolean" },
+            "load": { "$ref": "#/definitions/stringList" }
           }
         }
       ]
     },
+    "jobDependency": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(_[0-9]+)?$"
+        },
+        "condition": {
+          "type": "string",
+          "enum": ["afterok", "afterany", "afternotok"]
+        },
+        "singleton": { "type": "boolean" }
+      }
+    },
+    "jobDependencySpec": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        { "$ref": "#/definitions/jobDependency" }
+      ]
+    },
     "command": {
       "oneOf": [
-        { "type": "string" },
+        {
+          "type": "string",
+          "not": { "pattern": "\\n" }
+        },
         {
           "type": "array",
           "items": { "type": "string" }
@@ -231,12 +253,6 @@
         }
       ]
     },
-    "duration": {
-      "oneOf": [
-        { "type": "integer", "minimum": 0 },
-        { "type": "string" }
-      ]
-    },
     "secrets": {
       "type": "object",
       "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
@@ -246,7 +262,7 @@
     "secretSource": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Exactly one of 'file' or 'env' must be set. 'file' reads the secret from a file relative to the compose directory; 'env' reads a named environment variable.",
+      "description": "Exactly one of 'file' or 'env' must be set.",
       "properties": {
         "file": { "type": "string" },
         "env": { "type": "string" }
@@ -275,7 +291,50 @@
           "type": "string",
           "enum": ["auto", "none", "nvidia"],
           "default": "auto"
+        },
+        "verify": {
+          "description": "Opt-in container image verification policy (1-line shorthand such as 'blessed_base' or full mapping).",
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": ["off", "warn", "blessed_base", "blessed_only"]
+            },
+            { "$ref": "#/definitions/runtimeVerify" }
+          ]
+        },
+        "isolation": {
+          "$ref": "#/definitions/runtimeIsolation",
+          "description": "Opt-in portable container filesystem and user-namespace hardening."
         }
+      }
+    },
+    "runtimeVerify": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "policy": {
+          "type": "string",
+          "enum": ["off", "warn", "blessed_base", "blessed_only"],
+          "default": "off"
+        },
+        "method": {
+          "type": "string",
+          "enum": ["auto", "digest", "ssh_sig", "cosign", "apptainer"],
+          "default": "auto"
+        },
+        "key": { "type": "string", "minLength": 1 },
+        "cert_identity": { "type": "string", "minLength": 1 },
+        "cert_oidc_issuer": { "type": "string", "minLength": 1 },
+        "require_digest": { "type": "boolean" },
+        "at_launch": { "type": "boolean", "default": false }
+      }
+    },
+    "runtimeIsolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mount_home": { "type": "boolean" },
+        "remap_root": { "type": "boolean" }
       }
     },
     "slurm": {
@@ -315,20 +374,21 @@
         "error": { "$ref": "#/definitions/lineSafeString" },
         "chdir": { "$ref": "#/definitions/lineSafeString" },
         "array": { "$ref": "#/definitions/arraySpec" },
-        "after_job": { "$ref": "#/definitions/jobDependency" },
-        "dependency": {
-          "type": "string",
-          "enum": ["singleton"]
-        },
+        "dependency": { "$ref": "#/definitions/jobDependencySpec" },
         "requeue": {
           "type": "boolean",
-          "description": "Render #SBATCH --requeue (true) or --no-requeue (false) to control whether Slurm requeues the whole job after node failure or preemption."
+          "description": "Render #SBATCH --requeue (true) or --no-requeue (false)."
         },
-        "signal": { "$ref": "#/definitions/signal" },
+        "signal": { "$ref": "#/definitions/signalSpec" },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Host batch-shell environment variables exported before setup, stage_in, readiness probes, and hooks, and forwarded into containers with higher precedence than service.environment."
+        },
         "cache_dir": { "type": "string" },
         "enroot_temp_dir": {
           "type": "string",
-          "description": "Override for enroot's prepare-time temporary extraction scratch (ENROOT_TEMP_PATH), separate from cache_dir. Point at fast node-local storage (e.g. /tmp/${USER}-hpc-compose-enroot) when the shared cache filesystem causes `Stale file handle` errors during image import; the final image and layer cache stay under cache_dir. Defaults to <cache_dir>/enroot/tmp."
+          "description": "Override for enroot's prepare-time temporary extraction scratch (ENROOT_TEMP_PATH)."
         },
         "runtime_root": { "type": "string" },
         "cleanup": { "$ref": "#/definitions/cleanup" },
@@ -341,32 +401,35 @@
           "type": "array",
           "items": { "$ref": "#/definitions/stageOut" }
         },
-        "burst_buffer": { "$ref": "#/definitions/burstBuffer" },
-        "metrics": { "$ref": "#/definitions/metrics" },
-        "watchdog": { "$ref": "#/definitions/watchdog" },
+        "burst_buffer": { "$ref": "#/definitions/burstBufferSpec" },
+        "metrics": { "$ref": "#/definitions/metricsSpec" },
+        "watchdog": { "$ref": "#/definitions/watchdogSpec" },
         "artifacts": { "$ref": "#/definitions/artifacts" },
-        "resume": { "$ref": "#/definitions/resume" },
-        "notify": { "$ref": "#/definitions/notify" },
+        "resume": { "$ref": "#/definitions/resumeSpec" },
+        "notify": { "$ref": "#/definitions/notifySpec" },
         "setup": { "$ref": "#/definitions/stringList" },
         "submit_args": {
           "type": "array",
           "items": { "$ref": "#/definitions/lineSafeString" },
-          "description": "Raw SBATCH pass-through lines for options without a typed field. Planner-owned first-class flags are rejected; remaining entries are line-safe but not otherwise validated against Slurm semantics."
+          "description": "Raw SBATCH pass-through lines for options without a typed field."
         },
         "parallelism": { "$ref": "#/definitions/parallelism" },
         "complete_on": {
-          "type": "array",
-          "minItems": 1,
-          "uniqueItems": true,
-          "items": { "type": "string", "minLength": 1 },
-          "description": "Driver services whose joint successful completion ends the Slurm allocation cleanly and stops remaining companion services via bounded SIGTERM->SIGKILL teardown."
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1 }
+            }
+          ],
+          "description": "Driver service(s) whose joint successful completion ends the Slurm allocation cleanly."
         },
-        "teardown_grace_seconds": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 600,
+        "teardown_grace": {
+          "$ref": "#/definitions/positiveSpecDuration",
           "default": 15,
-          "description": "Seconds to wait after SIGTERM before escalating remaining live services to SIGKILL during supervisor teardown."
+          "description": "Grace period after SIGTERM before escalating live services to SIGKILL (1s..600s)."
         },
         "phases": {
           "type": "array",
@@ -377,7 +440,7 @@
           "type": "array",
           "maxItems": 32,
           "items": { "$ref": "#/definitions/extractRule" },
-          "description": "Optional declarative read-side regex rules extracting numeric application metrics (e.g., train_loss, tokens/s) from service logs for synchronized report plots."
+          "description": "Optional declarative read-side regex rules extracting numeric application metrics from service logs."
         }
       }
     },
@@ -469,12 +532,28 @@
         }
       }
     },
+    "burstBufferSpec": {
+      "oneOf": [
+        {
+          "$ref": "#/definitions/lineSafeString",
+          "pattern": "^#(BB|DW) "
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/lineSafeString",
+            "pattern": "^#(BB|DW) "
+          }
+        },
+        { "$ref": "#/definitions/burstBuffer" }
+      ]
+    },
     "metrics": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
-        "interval_seconds": { "$ref": "#/definitions/positiveInteger" },
+        "interval": { "$ref": "#/definitions/positiveSpecDuration" },
         "collectors": {
           "type": "array",
           "items": {
@@ -484,6 +563,13 @@
         }
       }
     },
+    "metricsSpec": {
+      "oneOf": [
+        { "type": "boolean" },
+        { "$ref": "#/definitions/positiveSpecDuration" },
+        { "$ref": "#/definitions/metrics" }
+      ]
+    },
     "watchdog": {
       "type": "object",
       "additionalProperties": false,
@@ -492,19 +578,25 @@
         "action": {
           "type": "string",
           "enum": ["warn", "cancel"],
-          "default": "warn",
-          "description": "The current implementation accepts only warn; cancel is reserved for a future runtime-enforced watchdog and is rejected by hpc-compose validation."
+          "default": "warn"
         },
-        "grace_period_seconds": { "$ref": "#/definitions/positiveInteger" },
+        "grace_period": { "$ref": "#/definitions/positiveSpecDuration" },
         "gpu": { "$ref": "#/definitions/watchdogResource" },
         "cpu": { "$ref": "#/definitions/watchdogResource" }
       }
+    },
+    "watchdogSpec": {
+      "oneOf": [
+        { "type": "boolean" },
+        { "type": "string", "enum": ["warn", "cancel"] },
+        { "$ref": "#/definitions/watchdog" }
+      ]
     },
     "watchdogResource": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "window_seconds": { "$ref": "#/definitions/positiveInteger" },
+        "window": { "$ref": "#/definitions/positiveSpecDuration" },
         "compute_below_pct": {
           "type": "integer",
           "minimum": 0,
@@ -536,9 +628,9 @@
         },
         "enter": { "$ref": "#/definitions/phaseTrigger" },
         "exit": { "$ref": "#/definitions/phaseTrigger" },
-        "min_seconds": { "$ref": "#/definitions/positiveInteger" },
-        "expect_seconds": { "$ref": "#/definitions/positiveInteger" },
-        "warn_after_seconds": { "$ref": "#/definitions/positiveInteger" },
+        "min": { "$ref": "#/definitions/positiveSpecDuration" },
+        "expect": { "$ref": "#/definitions/positiveSpecDuration" },
+        "warn_after": { "$ref": "#/definitions/positiveSpecDuration" },
         "expect_idle": {
           "type": "array",
           "uniqueItems": true,
@@ -557,6 +649,11 @@
     },
     "phaseTrigger": {
       "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "description": "Shorthand: 'marker', '<svc>:marker', '<svc>:started|healthy|ready|exited', or '<svc>:log:<ere>'."
+        },
         {
           "type": "object",
           "additionalProperties": false,
@@ -599,37 +696,6 @@
         "cpu": { "$ref": "#/definitions/watchdogResource" }
       }
     },
-    "softwareEnv": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "modules": {
-          "oneOf": [
-            { "$ref": "#/definitions/stringList" },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "purge": { "type": "boolean" },
-                "load": { "$ref": "#/definitions/stringList" }
-              }
-            }
-          ]
-        },
-        "spack": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["view"],
-          "properties": {
-            "view": { "type": "string", "minLength": 1 }
-          }
-        },
-        "env": {
-          "type": "object",
-          "additionalProperties": { "type": "string" }
-        }
-      }
-    },
     "artifacts": {
       "type": "object",
       "additionalProperties": false,
@@ -644,15 +710,15 @@
         "bundles": {
           "type": "object",
           "additionalProperties": {
-            "$ref": "#/definitions/artifactBundle"
+            "$ref": "#/definitions/artifactBundleSpec"
           }
         },
         "digests": {
           "type": "boolean",
           "default": false
         },
-        "digest_timeout_seconds": {
-          "$ref": "#/definitions/positiveInteger",
+        "digest_timeout": {
+          "$ref": "#/definitions/positiveSpecDuration",
           "default": 60
         }
       }
@@ -664,6 +730,12 @@
         "paths": { "$ref": "#/definitions/stringList" }
       }
     },
+    "artifactBundleSpec": {
+      "oneOf": [
+        { "$ref": "#/definitions/stringList" },
+        { "$ref": "#/definitions/artifactBundle" }
+      ]
+    },
     "resume": {
       "type": "object",
       "additionalProperties": false,
@@ -672,14 +744,13 @@
         "path": { "type": "string" }
       }
     },
-    "notify": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "email": { "$ref": "#/definitions/emailNotify" }
-      }
+    "resumeSpec": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        { "$ref": "#/definitions/resume" }
+      ]
     },
-    "emailNotify": {
+    "notify": {
       "type": "object",
       "additionalProperties": false,
       "required": ["to"],
@@ -707,6 +778,12 @@
         }
       }
     },
+    "notifySpec": {
+      "oneOf": [
+        { "$ref": "#/definitions/lineSafeString", "minLength": 1 },
+        { "$ref": "#/definitions/notify" }
+      ]
+    },
     "service": {
       "type": "object",
       "additionalProperties": false,
@@ -720,28 +797,6 @@
           "not": {
             "required": ["script", "entrypoint"]
           }
-        },
-        {
-          "not": {
-            "required": ["modules", "x-env"],
-            "properties": {
-              "x-env": { "required": ["modules"] }
-            }
-          }
-        },
-        {
-          "not": {
-            "required": ["readiness", "healthcheck"]
-          }
-        },
-        {
-          "not": {
-            "required": ["x-runtime", "x-enroot"],
-            "properties": {
-              "x-runtime": { "required": ["prepare"] },
-              "x-enroot": { "required": ["prepare"] }
-            }
-          }
         }
       ],
       "properties": {
@@ -749,23 +804,34 @@
         "image": { "type": "string" },
         "command": { "$ref": "#/definitions/command" },
         "entrypoint": { "$ref": "#/definitions/command" },
+        "wrap": {
+          "$ref": "#/definitions/command",
+          "description": "Overlay-friendly command wrapper (e.g. profiler argv such as 'nsys profile ...' or ['perf', 'stat', '--']) prepended to the resolved service command without duplicating command/script."
+        },
         "script": { "type": "string", "minLength": 1 },
         "env_file": { "$ref": "#/definitions/envFile" },
         "environment": { "$ref": "#/definitions/environment" },
         "modules": {
-          "$ref": "#/definitions/stringList",
-          "description": "List-only shorthand for service x-env.modules.load."
+          "$ref": "#/definitions/modulesSpec",
+          "description": "Per-service environment modules."
+        },
+        "spack": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Absolute path to a per-service Spack environment view."
         },
         "volumes": { "$ref": "#/definitions/mountSpecList" },
         "working_dir": { "type": "string" },
         "depends_on": { "$ref": "#/definitions/dependsOn" },
         "readiness": { "$ref": "#/definitions/readiness" },
-        "healthcheck": { "$ref": "#/definitions/healthcheck" },
         "assert": { "$ref": "#/definitions/serviceAssert" },
-        "x-env": { "$ref": "#/definitions/softwareEnv" },
-        "x-slurm": { "$ref": "#/definitions/serviceSlurm" },
-        "x-runtime": { "$ref": "#/definitions/serviceRuntime" },
-        "x-enroot": { "$ref": "#/definitions/serviceEnroot" }
+        "prepare": { "$ref": "#/definitions/prepareSpec" },
+        "read_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "Mount the container root filesystem read-only (Pyxis --container-readonly; Apptainer/Singularity default)."
+        },
+        "slurm": { "$ref": "#/definitions/serviceSlurm" }
       }
     },
     "dependsOn": {
@@ -777,7 +843,20 @@
         {
           "type": "object",
           "additionalProperties": {
-            "$ref": "#/definitions/dependencyCondition"
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "started",
+                  "healthy",
+                  "completed_successfully",
+                  "service_started",
+                  "service_healthy",
+                  "service_completed_successfully"
+                ]
+              },
+              { "$ref": "#/definitions/dependencyCondition" }
+            ]
           }
         }
       ]
@@ -795,12 +874,17 @@
     "readiness": {
       "oneOf": [
         {
+          "type": "string",
+          "minLength": 1,
+          "description": "Shorthand: 'http(s)://...', 'tcp://host:port', 'tcp:<port>', 'sleep:<duration>', or 'log:<pattern>'."
+        },
+        {
           "type": "object",
           "additionalProperties": false,
-          "required": ["type", "seconds"],
+          "required": ["type", "duration"],
           "properties": {
             "type": { "const": "sleep" },
-            "seconds": { "$ref": "#/definitions/nonNegativeInteger" }
+            "duration": { "$ref": "#/definitions/specDuration" }
           }
         },
         {
@@ -811,7 +895,7 @@
             "type": { "const": "tcp" },
             "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
             "host": { "type": "string", "minLength": 1, "pattern": "\\S" },
-            "timeout_seconds": { "$ref": "#/definitions/positiveInteger" }
+            "timeout": { "$ref": "#/definitions/positiveSpecDuration" }
           }
         },
         {
@@ -824,9 +908,9 @@
               "type": "string",
               "minLength": 1,
               "pattern": "\\S",
-              "description": "POSIX extended regular expression (matched with grep -E) to look for in the service log. Escape literal regex metacharacters such as (, ), +, ?, [, ], ., and |."
+              "description": "POSIX extended regular expression (matched with grep -E)."
             },
-            "timeout_seconds": { "$ref": "#/definitions/positiveInteger" }
+            "timeout": { "$ref": "#/definitions/positiveSpecDuration" }
           }
         },
         {
@@ -837,22 +921,10 @@
             "type": { "const": "http" },
             "url": { "type": "string", "minLength": 1, "pattern": "\\S" },
             "status_code": { "type": "integer", "minimum": 100, "maximum": 599 },
-            "timeout_seconds": { "$ref": "#/definitions/positiveInteger" }
+            "timeout": { "$ref": "#/definitions/positiveSpecDuration" }
           }
         }
       ]
-    },
-    "healthcheck": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "test": { "$ref": "#/definitions/command" },
-        "timeout": { "$ref": "#/definitions/duration" },
-        "disable": { "type": "boolean" },
-        "interval": { "$ref": "#/definitions/duration" },
-        "retries": { "$ref": "#/definitions/nonNegativeInteger" },
-        "start_period": { "$ref": "#/definitions/duration" }
-      }
     },
     "serviceAssert": {
       "type": "object",
@@ -860,7 +932,7 @@
       "anyOf": [
         { "required": ["exit_code"] },
         { "required": ["artifacts_contain"] },
-        { "required": ["max_duration_seconds"] }
+        { "required": ["max_duration"] }
       ],
       "properties": {
         "exit_code": {
@@ -871,9 +943,9 @@
         "artifacts_contain": {
           "type": "string",
           "minLength": 1,
-          "description": "Glob pattern that must match at least one path under /hpc-compose/job. Relative patterns are resolved under /hpc-compose/job."
+          "description": "Glob pattern that must match at least one path under /hpc-compose/job."
         },
-        "max_duration_seconds": { "$ref": "#/definitions/positiveInteger" }
+        "max_duration": { "$ref": "#/definitions/positiveSpecDuration" }
       }
     },
     "serviceSlurm": {
@@ -883,8 +955,12 @@
         { "not": { "required": ["cpus_per_task", "cpus_per_gpu"] } }
       ],
       "properties": {
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
         "nodes": { "$ref": "#/definitions/positiveInteger" },
-        "placement": { "$ref": "#/definitions/servicePlacement" },
+        "placement": { "$ref": "#/definitions/servicePlacementSpec" },
         "ntasks": { "$ref": "#/definitions/positiveInteger" },
         "ntasks_per_node": { "$ref": "#/definitions/positiveInteger" },
         "cpus_per_task": { "$ref": "#/definitions/positiveInteger" },
@@ -902,18 +978,17 @@
         "time_limit": { "$ref": "#/definitions/walltime" },
         "extra_srun_args": {
           "type": "array",
-          "items": { "$ref": "#/definitions/lineSafeString" },
-          "description": "Raw srun arguments for options without a typed service field. Planner-owned resource, placement, and binding flags are rejected."
+          "items": { "$ref": "#/definitions/lineSafeString" }
         },
-        "mpi": { "$ref": "#/definitions/mpi" },
-        "failure_policy": { "$ref": "#/definitions/failurePolicy" },
+        "mpi": { "$ref": "#/definitions/mpiSpec" },
+        "failure_policy": { "$ref": "#/definitions/failurePolicySpec" },
         "prologue": { "$ref": "#/definitions/serviceHook" },
         "epilogue": { "$ref": "#/definitions/serviceHook" },
         "hooks": {
           "type": "array",
           "items": { "$ref": "#/definitions/serviceEventHook" }
         },
-        "scratch": { "$ref": "#/definitions/serviceScratch" },
+        "scratch": { "$ref": "#/definitions/serviceScratchSpec" },
         "parallelism": { "$ref": "#/definitions/parallelism" }
       }
     },
@@ -923,6 +998,12 @@
       "properties": {
         "enabled": { "type": "boolean" }
       }
+    },
+    "serviceScratchSpec": {
+      "oneOf": [
+        { "type": "boolean" },
+        { "$ref": "#/definitions/serviceScratch" }
+      ]
     },
     "serviceHook": {
       "oneOf": [
@@ -986,6 +1067,13 @@
         { "required": ["share_with"] }
       ]
     },
+    "servicePlacementSpec": {
+      "oneOf": [
+        { "$ref": "#/definitions/nonNegativeInteger" },
+        { "type": "string", "minLength": 1 },
+        { "$ref": "#/definitions/servicePlacement" }
+      ]
+    },
     "mpi": {
       "type": "object",
       "additionalProperties": false,
@@ -1003,13 +1091,18 @@
           "type": "string",
           "enum": ["openmpi", "mpich", "intel_mpi", "mvapich2", "cray_mpi", "hpe_mpi", "unknown"]
         },
-        "launcher": {
-          "type": "string",
-          "enum": ["srun"]
-        },
         "expected_ranks": { "$ref": "#/definitions/positiveInteger" },
         "host_mpi": { "$ref": "#/definitions/hostMpi" }
       }
+    },
+    "mpiSpec": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.+-]*$"
+        },
+        { "$ref": "#/definitions/mpi" }
+      ]
     },
     "parallelism": {
       "type": "object",
@@ -1018,29 +1111,30 @@
       "properties": {
         "tensor": { "$ref": "#/definitions/positiveInteger" },
         "pipeline": { "$ref": "#/definitions/positiveInteger" }
-      },
-      "description": "Descriptive tensor/pipeline parallelism geometry. Validation-only: no #SBATCH/srun flag is emitted; tensor * pipeline is cross-checked against nodes * gpus_per_node and surfaced as HPC_COMPOSE_TP_SIZE/HPC_COMPOSE_PP_SIZE."
+      }
     },
     "signal": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "at_seconds"],
+      "required": ["name", "at"],
       "properties": {
         "name": { "$ref": "#/definitions/signalName" },
-        "at_seconds": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 65535,
-          "description": "Seconds before the job's time limit at which Slurm sends the signal."
-        },
+        "at": { "$ref": "#/definitions/positiveSpecDuration" },
         "shell": {
           "type": "string",
           "enum": ["step", "batch"],
-          "default": "step",
-          "description": "Delivery target: step (default, no prefix) reaches each service's job step directly; batch (B: prefix) reaches only the batch shell and installs a non-exiting forwarding trap."
+          "default": "step"
         }
-      },
-      "description": "Renders #SBATCH --signal=[B:]<name>@<at_seconds> so a preemptible job receives an early-warning signal before its time limit."
+      }
+    },
+    "signalSpec": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^(?:B:)?[A-Za-z0-9]+@(?:[0-9]+|[0-9]+h(?:[0-9]+m)?(?:[0-9]+s)?|[0-9]+m(?:[0-9]+s)?|[0-9]+s)$"
+        },
+        { "$ref": "#/definitions/signal" }
+      ]
     },
     "signalName": {
       "oneOf": [
@@ -1052,8 +1146,7 @@
           "type": "integer",
           "enum": [1, 2, 3, 10, 12, 15]
         }
-      ],
-      "description": "Signal to deliver, given by name (USR1) or numeric alias (10)."
+      ]
     },
     "hostMpi": {
       "type": "object",
@@ -1072,24 +1165,19 @@
           "enum": ["fail_job", "ignore", "restart_on_failure"]
         },
         "max_restarts": { "$ref": "#/definitions/nonNegativeInteger" },
-        "backoff_seconds": { "$ref": "#/definitions/nonNegativeInteger" },
-        "window_seconds": { "$ref": "#/definitions/nonNegativeInteger" },
+        "backoff": { "$ref": "#/definitions/specDuration" },
+        "window": { "$ref": "#/definitions/specDuration" },
         "max_restarts_in_window": { "$ref": "#/definitions/nonNegativeInteger" }
       }
     },
-    "serviceEnroot": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "prepare": { "$ref": "#/definitions/prepare" }
-      }
-    },
-    "serviceRuntime": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "prepare": { "$ref": "#/definitions/prepare" }
-      }
+    "failurePolicySpec": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^(?:fail_job|abort|ignore|restart|restart_on_failure|restart:[1-9][0-9]*)$"
+        },
+        { "$ref": "#/definitions/failurePolicy" }
+      ]
     },
     "prepare": {
       "type": "object",
@@ -1106,6 +1194,17 @@
         "root": { "type": "boolean" }
       }
     },
+    "prepareSpec": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        { "$ref": "#/definitions/prepare" }
+      ]
+    },
     "extractRule": {
       "type": "object",
       "additionalProperties": false,
@@ -1113,29 +1212,24 @@
       "properties": {
         "name": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
-          "description": "Metric identifier (e.g., train_loss, eval_acc, tokens_per_sec)."
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
         },
         "service": {
           "type": "string",
-          "minLength": 1,
-          "description": "Service name in services: whose log file is scanned."
+          "minLength": 1
         },
         "pattern": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 512,
-          "description": "Rust regex capturing the numeric value with (?P<value>...) or the first capture group, plus optional (?P<step>...) and (?P<ts>...)."
+          "maxLength": 512
         },
         "unit": {
           "type": "string",
-          "maxLength": 32,
-          "description": "Optional display unit (e.g., tok/s, ms, %)."
+          "maxLength": 32
         },
         "direction": {
           "type": "string",
-          "enum": ["lower_is_better", "higher_is_better"],
-          "description": "Optional optimization polarity for report summaries."
+          "enum": ["lower_is_better", "higher_is_better"]
         }
       }
     }

@@ -16,6 +16,7 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
             strict_env,
             allow_warnings,
             fix,
+            migrate,
             dry_run,
             format,
         } => {
@@ -26,6 +27,7 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
                     strict_env,
                     allow_warnings,
                     fix,
+                    migrate,
                     dry_run,
                 },
                 format,
@@ -35,10 +37,11 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
         AuthoringCommand::Render {
             output,
             annotate,
+            wrap,
             format,
         } => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
-            spec::render(context, output, annotate, format)
+            spec::render(context, output, annotate, wrap, format)
         }
         AuthoringCommand::Explain {
             field,
@@ -113,6 +116,7 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
             tree,
             dependencies,
             dependencies_format,
+            wrap,
             format,
         } => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
@@ -122,6 +126,7 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
                 tree,
                 dependencies,
                 dependencies_format,
+                wrap,
                 format,
             )
         }
@@ -140,6 +145,7 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
             show_script,
             annotate,
             explain,
+            wrap,
             format,
         } => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
@@ -151,6 +157,7 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
                 show_script,
                 annotate,
                 explain,
+                wrap,
                 format,
                 options.quiet,
             )

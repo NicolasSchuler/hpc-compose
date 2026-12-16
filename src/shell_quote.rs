@@ -88,6 +88,27 @@ fn quote_if_needed_for_shell_word(value: &str) -> String {
 /// Returns an error on unclosed single/double quotes or a trailing lone
 /// backslash rather than silently truncating arguments.
 pub(crate) fn split_shell_words(input: &str) -> Result<Vec<String>, String> {
+    split_shell_words_impl(input, false)
+}
+
+/// Splits a service `wrap` string into an exec-form argv vector.
+///
+/// Uses POSIX single-quote, double-quote, and backslash-escape rules, while
+/// rejecting empty input and unquoted shell metacharacters (`|`, `&`, `;`,
+/// `<`, `>`, `(`, `)`, `$`, `` ` ``) because `wrap` prepends directly to the
+/// service argv without invoking an intermediate shell.
+pub(crate) fn split_wrap_words(input: &str) -> Result<Vec<String>, String> {
+    let words = split_shell_words_impl(input, true)?;
+    if words.is_empty() {
+        return Err("wrap must contain at least one wrapper token".to_string());
+    }
+    Ok(words)
+}
+
+fn split_shell_words_impl(
+    input: &str,
+    reject_unquoted_shell_ops: bool,
+) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
     let mut current = String::new();
     let mut in_word = false;
@@ -152,6 +173,13 @@ pub(crate) fn split_shell_words(input: &str) -> Result<Vec<String>, String> {
                 }
             }
             other => {
+                if reject_unquoted_shell_ops
+                    && matches!(other, '|' | '&' | ';' | '<' | '>' | '(' | ')' | '$' | '`')
+                {
+                    return Err(format!(
+                        "unquoted shell operator '{other}' is not allowed in wrap; wrap is tokenized directly into an exec argv without a shell (quote literal characters or use script:)"
+                    ));
+                }
                 in_word = true;
                 current.push(other);
             }
@@ -169,7 +197,7 @@ pub(crate) fn split_shell_words(input: &str) -> Result<Vec<String>, String> {
 mod tests {
     use super::{
         join_quoted_for_shell, quote, quote_always_with_backslash_apostrophe,
-        quote_if_needed_for_display, split_shell_words,
+        quote_if_needed_for_display, split_shell_words, split_wrap_words,
     };
     use proptest::prelude::*;
 
@@ -306,6 +334,44 @@ mod tests {
                 "ControlPath=~/.ssh/cm-%r@%h:%p",
             ]
         );
+    }
+
+    #[test]
+    fn split_wrap_words_handles_quoting_and_rejects_unquoted_shell_operators() {
+        assert_eq!(
+            split_wrap_words(
+                "nsys profile --trace=cuda,nvtx -o '/hpc-compose/job/run with spaces'"
+            )
+            .unwrap(),
+            vec![
+                "nsys",
+                "profile",
+                "--trace=cuda,nvtx",
+                "-o",
+                "/hpc-compose/job/run with spaces",
+            ]
+        );
+        // Quoted metacharacters stay literal.
+        assert_eq!(
+            split_wrap_words("likwid-perfctr -g 'FLOPS_DP|MEM' --").unwrap(),
+            vec!["likwid-perfctr", "-g", "FLOPS_DP|MEM", "--"]
+        );
+        // Empty input and unquoted shell operators are rejected.
+        assert!(split_wrap_words("   ").is_err());
+        for bad in [
+            "nsys profile | tee out.log",
+            "nsys profile && echo done",
+            "nsys profile; rm -rf /",
+            "nsys profile > out.log",
+            "nsys profile < in.txt",
+            "nsys $(whoami)",
+            "nsys `whoami`",
+            "(nsys profile)",
+            "nsys profile -o $HOME/out",
+        ] {
+            let err = split_wrap_words(bad).expect_err(&format!("expected error for: {bad}"));
+            assert!(err.contains("not allowed in wrap"), "{bad} -> {err}");
+        }
     }
 
     proptest! {

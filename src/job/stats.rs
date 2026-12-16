@@ -2949,10 +2949,10 @@ mod tests {
                 "  app:\n",
                 "    image: alpine:3.20\n",
                 "    command: [\"sh\", \"-c\", \"true\"]\n",
-                "x-slurm:\n",
+                "slurm:\n",
                 "  watchdog:\n",
                 "    enabled: true\n",
-                "    grace_period_seconds: 60\n",
+                "    grace_period: 60s\n",
                 "  phases:\n",
                 "    - name: load\n",
                 "      enter: { type: marker }\n",
@@ -3085,7 +3085,7 @@ mod tests {
                 "  app:\n",
                 "    image: alpine:3.20\n",
                 "    command: [\"sh\", \"-c\", \"true\"]\n",
-                "x-slurm:\n",
+                "slurm:\n",
                 "  nodes: 4\n",
                 "  phases:\n",
                 "    - name: disk_phase\n",
@@ -3096,10 +3096,10 @@ mod tests {
         fs::write(
             &overlay_path,
             concat!(
-                "x-slurm:\n",
+                "slurm:\n",
                 "  watchdog:\n",
                 "    enabled: true\n",
-                "    grace_period_seconds: 60\n",
+                "    grace_period: 60s\n",
             ),
         )
         .expect("overlay");

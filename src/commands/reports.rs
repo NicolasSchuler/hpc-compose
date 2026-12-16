@@ -226,7 +226,11 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                 ro_crate,
                 report,
                 badge,
+                sign,
+                sign_key,
                 verify,
+                verify_key,
+                allowed_signers,
                 archive_root,
                 remote,
                 format,
@@ -237,8 +241,13 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                             "jobs export --verify cannot be combined with --remote",
                         );
                     }
+                    // Best-effort settings lookup so `[defaults.trust]` /
+                    // `HPC_COMPOSE_ALLOWED_SIGNERS` applies when CLI flags are omitted.
+                    let maybe_ctx =
+                        resolve_command_context(options, file, BinaryOverrides::default(), None)
+                            .ok();
                     return runtime::jobs_export(
-                        None,
+                        maybe_ctx,
                         runtime::JobsExportCliOptions {
                             job_id,
                             jobs,
@@ -250,7 +259,11 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                             ro_crate,
                             report,
                             badge,
+                            sign,
+                            sign_key,
                             verify,
+                            verify_key,
+                            allowed_signers,
                             archive_root,
                             format,
                         },
@@ -262,7 +275,7 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                     );
                 }
                 let context = if archive_root.is_some() {
-                    None
+                    resolve_command_context(options, file, BinaryOverrides::default(), None).ok()
                 } else {
                     Some(resolve_command_context(
                         options,
@@ -288,7 +301,11 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                             ro_crate,
                             report,
                             badge,
+                            sign,
+                            sign_key,
                             verify,
+                            verify_key,
+                            allowed_signers,
                             archive_root,
                             format,
                         },
@@ -308,7 +325,11 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                             ro_crate,
                             report,
                             badge,
+                            sign,
+                            sign_key,
                             verify,
+                            verify_key,
+                            allowed_signers,
                             archive_root,
                             format,
                         },

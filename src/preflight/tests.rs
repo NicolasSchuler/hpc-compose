@@ -75,12 +75,14 @@ fn runtime_plan(tmpdir: &Path) -> RuntimePlan {
         runtime: crate::spec::RuntimeConfig::default(),
         slurm: SlurmConfig::default(),
         ordered_services: vec![RuntimeService {
+            read_only: false,
             name: "app".into(),
             runtime_image: tmpdir.join("cache/base/app.sqsh"),
             execution: ExecutionSpec::Shell("echo hi".into()),
             environment: Vec::new(),
             volumes: vec![tmpdir.join("src").display().to_string() + ":/src"],
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -243,7 +245,7 @@ fn preflight_reports_missing_mounts() {
             .unwrap_or_else(|| panic!("missing {kind} should block preflight"));
         let advice = item.remediation.as_deref().expect("mount guidance");
         assert!(advice.contains("before preflight"), "{advice}");
-        assert!(!advice.contains("x-slurm.setup"), "{advice}");
+        assert!(!advice.contains("slurm.setup"), "{advice}");
     }
 }
 
@@ -282,7 +284,6 @@ fn preflight_checks_requested_mpi_types() {
         mpi_type: MpiType::new("pmix").expect("mpi type"),
         profile: None,
         implementation: None,
-        launcher: Default::default(),
         expected_ranks: None,
         host_mpi: None,
     });
@@ -309,7 +310,6 @@ fn preflight_checks_requested_mpi_types() {
         mpi_type: MpiType::new("pmi1").expect("mpi type"),
         profile: None,
         implementation: None,
-        launcher: Default::default(),
         expected_ranks: None,
         host_mpi: None,
     });
@@ -351,7 +351,6 @@ fn preflight_checks_mpi_profiles_and_reports_host_mpi_snippet() {
         mpi_type: MpiType::new("pmi1").expect("mpi type"),
         profile: Some(MpiProfile::Openmpi),
         implementation: None,
-        launcher: Default::default(),
         expected_ranks: None,
         host_mpi: None,
     });
@@ -424,7 +423,6 @@ fn preflight_warns_when_mpi_list_query_fails() {
         mpi_type: MpiType::new("pmix").expect("mpi type"),
         profile: None,
         implementation: None,
-        launcher: Default::default(),
         expected_ranks: None,
         host_mpi: None,
     });
@@ -734,7 +732,7 @@ fn structured_software_env_preflight_warns_for_host_side_setup() {
     let mut report = Report::default();
     check_software_environment(&mut report, &plan);
     let text = report.render();
-    assert!(text.contains("x-env.modules is host-side"));
+    assert!(text.contains("modules is host-side"));
     assert!(text.contains("Spack view is missing"));
 }
 
@@ -758,8 +756,8 @@ fn site_policy_profile_warns_without_mutating_specs() {
     check_site_policy(&mut report, &plan, &profile);
     let text = report.render();
     assert!(text.contains("runtime.backend=pyxis is not listed"));
-    assert!(text.contains("recommends x-slurm.account=proj"));
-    assert!(text.contains("requires x-slurm.partition=gpu"));
+    assert!(text.contains("recommends slurm.account=proj"));
+    assert!(text.contains("requires slurm.partition=gpu"));
 }
 
 #[test]
@@ -863,12 +861,14 @@ fn local_sqsh_presence_and_mount_presence_are_reported() {
         runtime: crate::spec::RuntimeConfig::default(),
         slurm: SlurmConfig::default(),
         ordered_services: vec![RuntimeService {
+            read_only: false,
             name: "local".into(),
             runtime_image: local_image.clone(),
             execution: ExecutionSpec::Shell("echo hi".into()),
             environment: Vec::new(),
             volumes: vec![tmpdir.path().join("src").display().to_string() + ":/src"],
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -916,7 +916,7 @@ fn resume_path_reports_ok_and_temp_root_warning() {
     check_resume_path(&mut report, &plan);
     let text = report.render();
     assert!(text.contains("node-local temporary root"));
-    assert!(text.contains("x-slurm.resume.path"));
+    assert!(text.contains("slurm.resume.path"));
 }
 
 #[test]
@@ -930,12 +930,14 @@ fn skip_prepare_skips_local_services_without_prepare() {
         runtime: crate::spec::RuntimeConfig::default(),
         slurm: SlurmConfig::default(),
         ordered_services: vec![RuntimeService {
+            read_only: false,
             name: "local".into(),
             runtime_image: local.clone(),
             execution: ExecutionSpec::Shell("echo hi".into()),
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -1052,7 +1054,7 @@ fn metrics_collectors_are_reported_as_contextual_warnings() {
     let mut plan = runtime_plan(tmpdir.path());
     plan.slurm.metrics = Some(MetricsConfig {
         enabled: Some(true),
-        interval_seconds: Some(5),
+        interval: Some(crate::spec::SpecDuration(5)),
         collectors: vec![MetricsCollector::Gpu, MetricsCollector::Slurm],
     });
 
@@ -1106,7 +1108,7 @@ fn available_metrics_collectors_preserve_exact_order_and_messages() {
     let mut plan = runtime_plan(tmpdir.path());
     plan.slurm.metrics = Some(MetricsConfig {
         enabled: Some(true),
-        interval_seconds: Some(5),
+        interval: Some(crate::spec::SpecDuration(5)),
         collectors: vec![MetricsCollector::Gpu, MetricsCollector::Slurm],
     });
 
@@ -1151,7 +1153,7 @@ fn http_readiness_requires_curl_on_host() {
     plan.ordered_services[0].readiness = Some(ReadinessSpec::Http {
         url: "http://127.0.0.1:8080/health".into(),
         status_code: 200,
-        timeout_seconds: Some(30),
+        timeout: Some(crate::spec::SpecDuration(30)),
     });
 
     let report = run(&plan, &Options::default());
@@ -1196,7 +1198,7 @@ fn multi_node_preflight_requires_scontrol_and_rejects_localhost_distributed_read
     plan.ordered_services[0].readiness = Some(ReadinessSpec::Tcp {
         host: None,
         port: 29500,
-        timeout_seconds: None,
+        timeout: None,
     });
 
     let report = run(
@@ -1274,12 +1276,14 @@ fn registry_credentials_cover_ok_and_warn_variants() {
         slurm: SlurmConfig::default(),
         ordered_services: vec![
             RuntimeService {
+                read_only: false,
                 name: "hub".into(),
                 runtime_image: tmpdir.path().join("hub.sqsh"),
                 execution: ExecutionSpec::Shell("echo hi".into()),
                 environment: Vec::new(),
                 volumes: Vec::new(),
                 working_dir: None,
+                wrap: None,
                 depends_on: Vec::new(),
                 readiness: None,
                 assertions: None,
@@ -1290,12 +1294,14 @@ fn registry_credentials_cover_ok_and_warn_variants() {
                 source: ImageSource::Remote("docker://redis:7".into()),
             },
             RuntimeService {
+                read_only: false,
                 name: "ngc".into(),
                 runtime_image: tmpdir.path().join("ngc.sqsh"),
                 execution: ExecutionSpec::Shell("echo hi".into()),
                 environment: Vec::new(),
                 volumes: Vec::new(),
                 working_dir: None,
+                wrap: None,
                 depends_on: Vec::new(),
                 readiness: None,
                 assertions: None,
@@ -1306,12 +1312,14 @@ fn registry_credentials_cover_ok_and_warn_variants() {
                 source: ImageSource::Remote("docker://nvcr.io/nvidia/pytorch:24.01-py3".into()),
             },
             RuntimeService {
+                read_only: false,
                 name: "kit".into(),
                 runtime_image: tmpdir.path().join("kit.sqsh"),
                 execution: ExecutionSpec::Shell("echo hi".into()),
                 environment: Vec::new(),
                 volumes: Vec::new(),
                 working_dir: None,
+                wrap: None,
                 depends_on: Vec::new(),
                 readiness: None,
                 assertions: None,
@@ -1322,12 +1330,14 @@ fn registry_credentials_cover_ok_and_warn_variants() {
                 source: ImageSource::Remote("docker://registry.scc.kit.edu#proj/app:latest".into()),
             },
             RuntimeService {
+                read_only: false,
                 name: "ghcr".into(),
                 runtime_image: tmpdir.path().join("ghcr.sqsh"),
                 execution: ExecutionSpec::Shell("echo hi".into()),
                 environment: Vec::new(),
                 volumes: Vec::new(),
                 working_dir: None,
+                wrap: None,
                 depends_on: Vec::new(),
                 readiness: None,
                 assertions: None,
@@ -1338,12 +1348,14 @@ fn registry_credentials_cover_ok_and_warn_variants() {
                 source: ImageSource::Remote("docker://ghcr.io/example/private:latest".into()),
             },
             RuntimeService {
+                read_only: false,
                 name: "local".into(),
                 runtime_image: tmpdir.path().join("local.sqsh"),
                 execution: ExecutionSpec::Shell("echo hi".into()),
                 environment: Vec::new(),
                 volumes: Vec::new(),
                 working_dir: None,
+                wrap: None,
                 depends_on: Vec::new(),
                 readiness: None,
                 assertions: None,
@@ -1448,4 +1460,88 @@ fn host_module_command_available_detects_moduleshome_init_bash() {
         &[],
         false
     ));
+}
+
+#[test]
+fn preflight_probes_pyxis_isolation_flags_and_container_verify_prereqs() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let fake_srun = tmpdir.path().join("srun");
+    write_fake_binary(
+        &fake_srun,
+        "#!/bin/sh\necho 'Usage: srun [--container-image=IMAGE] [--container-readonly]'\n",
+    );
+    let mut plan = RuntimePlan {
+        name: "iso-preflight".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: crate::spec::RuntimeConfig {
+            backend: crate::spec::RuntimeBackend::Pyxis,
+            gpu: crate::spec::RuntimeGpuPolicy::Auto,
+            verify: Some(crate::spec::RuntimeVerifyConfig {
+                policy: crate::trust::ContainerTrustPolicy::BlessedBase,
+                method: crate::spec::RuntimeVerifyMethod::SshSig,
+                key: Some(tmpdir.path().join("missing.pub").display().to_string()),
+                cert_identity: None,
+                cert_oidc_issuer: None,
+                require_digest: Some(true),
+                at_launch: false,
+            }),
+            isolation: Some(crate::spec::RuntimeIsolationConfig {
+                mount_home: Some(false),
+                remap_root: Some(false),
+            }),
+        },
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![RuntimeService {
+            read_only: true,
+            name: "app".into(),
+            runtime_image: tmpdir.path().join("app.sqsh"),
+            execution: ExecutionSpec::Shell("echo ok".into()),
+            environment: Vec::new(),
+            volumes: Vec::new(),
+            working_dir: None,
+            wrap: None,
+            depends_on: Vec::new(),
+            readiness: None,
+            assertions: None,
+            failure_policy: ServiceFailurePolicy::default(),
+            placement: ServicePlacement::default(),
+            slurm: ServiceSlurmConfig::default(),
+            prepare: None,
+            source: ImageSource::Remote("docker://python:3.12".into()),
+        }],
+    };
+    let mut report = Report::default();
+    super::tools::check_pyxis_support_for_plan(
+        &mut report,
+        &fake_srun.display().to_string(),
+        Some(&plan),
+    );
+    let rendered = report.render_verbose();
+    assert!(
+        rendered.contains("--no-container-mount-home")
+            && rendered.contains("--no-container-remap-root"),
+        "missing Pyxis isolation flags must be reported: {rendered}"
+    );
+    assert!(
+        !rendered.contains("--container-readonly is not listed"),
+        "supported --container-readonly must not fail: {rendered}"
+    );
+
+    // Check container verification key probe fails when missing.
+    let mut vreport = Report::default();
+    super::tools::check_container_verification_prerequisites(&mut vreport, &plan);
+    let vtext = vreport.render_verbose();
+    assert!(vtext.contains("missing.pub"), "{vtext}");
+
+    // When key exists, verification prereq check passes cleanly.
+    let real_key = tmpdir.path().join("verify.pub");
+    fs::write(
+        &real_key,
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKey test@hpc\n",
+    )
+    .expect("key");
+    plan.runtime.verify.as_mut().unwrap().key = Some(real_key.display().to_string());
+    let mut ok_report = Report::default();
+    super::tools::check_container_verification_prerequisites(&mut ok_report, &plan);
+    assert!(!ok_report.has_errors(), "{}", ok_report.render_verbose());
 }

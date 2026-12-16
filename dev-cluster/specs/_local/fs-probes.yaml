@@ -6,7 +6,7 @@ name: dev-cluster-local-fs-probes
 runtime:
   backend: host
 
-x-slurm:
+slurm:
   job_name: devcluster-fs-probes
   time: "00:01:00"
   nodes: 1

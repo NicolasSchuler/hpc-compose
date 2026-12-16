@@ -1,0 +1,36 @@
+{
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/cache-sign.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "fingerprint": {
+      "type": "string"
+    },
+    "image_path": {
+      "type": "string"
+    },
+    "namespace": {
+      "type": "string"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "signature_path": {
+      "type": "string"
+    },
+    "verify_hint": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "image_path",
+    "signature_path",
+    "fingerprint",
+    "namespace",
+    "verify_hint"
+  ],
+  "title": "CacheSignReport",
+  "type": "object"
+}

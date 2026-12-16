@@ -127,6 +127,56 @@ pub(super) struct BaseArtifactOutcome {
     pub(super) action: ArtifactAction,
     pub(super) artifact_sha256: Option<String>,
     pub(super) registry_digest: Option<String>,
+    pub(super) verification: Option<crate::trust::ContainerVerificationReceipt>,
+}
+
+/// Checks that a reused cached artifact on disk still matches the SHA-256
+/// digest recorded in its committed sidecar manifest (and any prior
+/// verification receipt). Must be called while holding the per-artifact build
+/// lock so a concurrent tamper or partial write cannot pass unnoticed.
+fn verify_cached_artifact_integrity_locked(
+    target: &Path,
+    expected_content_digest: Option<&str>,
+    existing_verification: Option<&crate::trust::ContainerVerificationReceipt>,
+    expected_trust_root_sha256: Option<&str>,
+) -> Result<()> {
+    let actual_sha256 = crate::cache::sha256_artifact_file(target).with_context(|| {
+        format!(
+            "cached container artifact '{}' is missing or unreadable during integrity check",
+            target.display()
+        )
+    })?;
+    if let Some(expected) = expected_content_digest
+        && !expected.is_empty()
+        && actual_sha256 != expected
+    {
+        bail!(
+            "cached container artifact '{}' failed integrity check under lock: expected sha256 {expected}, found {actual_sha256} (artifact was modified after import; run `hpc-compose prepare --force-rebuild` or remove the tampered cache entry)",
+            target.display()
+        );
+    }
+    if let Some(receipt) = existing_verification {
+        if !receipt.verified_artifact_sha256.is_empty()
+            && actual_sha256 != receipt.verified_artifact_sha256
+        {
+            bail!(
+                "cached container artifact '{}' does not match its recorded verification receipt: expected sha256 {}, found {actual_sha256}",
+                target.display(),
+                receipt.verified_artifact_sha256
+            );
+        }
+        if let (Some(expected_root), Some(recorded_root)) = (
+            expected_trust_root_sha256,
+            receipt.trust_root_sha256.as_deref(),
+        ) && expected_root != recorded_root
+        {
+            bail!(
+                "cached container artifact '{}' was verified against a different trust root (recorded {recorded_root}, active policy requires {expected_root}); re-run with `--force-rebuild` or update `runtime.verify.key`",
+                target.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -135,6 +185,8 @@ pub(super) fn run_base_artifact_transaction(
     service: &RuntimeService,
     cache_key: &str,
     force_rebuild: bool,
+    verify_cache_integrity: bool,
+    expected_trust_root_sha256: Option<&str>,
     refreshed: &mut HashSet<PathBuf>,
     reporter: &dyn PrepareReporter,
     build: impl FnOnce(&Path) -> Result<()>,
@@ -158,10 +210,19 @@ pub(super) fn run_base_artifact_transaction(
         cache_key,
         needs_build,
     )?;
+    if !needs_build && verify_cache_integrity {
+        verify_cached_artifact_integrity_locked(
+            target,
+            manifest.content_digest.as_deref(),
+            manifest.verification.as_ref(),
+            expected_trust_root_sha256,
+        )?;
+    }
     Ok(BaseArtifactOutcome {
         action,
         artifact_sha256: manifest.content_digest,
         registry_digest: manifest.registry_digest,
+        verification: manifest.verification,
     })
 }
 
@@ -171,6 +232,8 @@ pub(super) struct PreparedArtifactTransaction<'a> {
     pub(super) cache_key: &'a str,
     pub(super) base_artifact_sha256: Option<&'a str>,
     pub(super) force_rebuild: bool,
+    pub(super) verify_cache_integrity: bool,
+    pub(super) expected_trust_root_sha256: Option<&'a str>,
     pub(super) reporter: &'a dyn PrepareReporter,
 }
 
@@ -218,9 +281,18 @@ pub(super) fn run_prepared_artifact_transaction(
             registry_digest: manifest.registry_digest,
             base_artifact_sha256: manifest.base_content_digest,
             prepare_recipe_sha256: manifest.prepare_recipe_sha256,
+            verification: manifest.verification,
         })
     } else {
         let digests = touch_manifest_returning_digests(&service.runtime_image)?;
+        if tx.verify_cache_integrity {
+            verify_cached_artifact_integrity_locked(
+                &service.runtime_image,
+                digests.content_digest.as_deref(),
+                digests.verification.as_ref(),
+                tx.expected_trust_root_sha256,
+            )?;
+        }
         Ok(ArtifactStatus {
             path: service.runtime_image.clone(),
             action: ArtifactAction::Reused,
@@ -233,6 +305,7 @@ pub(super) fn run_prepared_artifact_transaction(
             prepare_recipe_sha256: digests
                 .prepare_recipe_sha256
                 .or_else(|| Some(crate::cache::compute_prepare_recipe_sha256(prepare))),
+            verification: digests.verification,
         })
     }
 }

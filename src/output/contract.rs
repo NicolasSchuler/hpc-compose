@@ -28,10 +28,10 @@ use serde::Serialize;
 use hpc_compose::cache::CacheEntryManifest;
 use hpc_compose::diagnostics::{GroupedReport, Notice};
 use hpc_compose::job::{
-    ArtifactExportReport, CleanupReport, FreshnessLevel, JobDiffReport, JobEventsReport,
-    JobInventoryEntry, JobInventoryScan, JobMatrixReport, JobTrendsReport, MetricsProbeReport,
-    PsSnapshot, RunBundleExportReport, RunBundleVerifyReport, SpecDiffReport, StatsSnapshot,
-    StatusSnapshot,
+    ArtifactExportReport, ArtifactVerifyReport, CleanupReport, FreshnessLevel, JobDiffReport,
+    JobEventsReport, JobInventoryEntry, JobInventoryScan, JobMatrixReport, JobTrendsReport,
+    MetricsProbeReport, PsSnapshot, RunBundleExportReport, RunBundleVerifyReport, SpecDiffReport,
+    StatsSnapshot, StatusSnapshot,
 };
 use hpc_compose::prepare::PrepareSummary;
 use hpc_compose::runtime_plan::RuntimePlan;
@@ -39,7 +39,7 @@ use hpc_compose::spec::EffectiveComposeConfig;
 
 // Owned output DTOs that carry their own `schema_version` field (no envelope).
 use super::{
-    CacheInspectReport, CachePruneReport, CancelOutput, DependencyGraphOutput,
+    CacheInspectReport, CachePruneReport, CacheSignReport, CancelOutput, DependencyGraphOutput,
     InterpolationVarsOutput, RenderOutput, SubmitOutput, ValidateOutput,
 };
 
@@ -276,11 +276,30 @@ flatten_envelope!(
     StatsOutput,
     StatsSnapshot
 );
+/// Payload inside `artifacts --format json` (keeps export output byte-identical
+/// while supporting additive `artifacts --verify --format json`).
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub(crate) enum ArtifactsPayload {
+    Export(Box<ArtifactExportReport>),
+    Verify(ArtifactVerifyReport),
+}
+
 flatten_envelope!(
-    /// `artifacts` export report (`--format json`).
+    /// `artifacts` export or verify report (`--format json`).
     ArtifactsOutput,
-    ArtifactExportReport
+    ArtifactsPayload
 );
+
+impl ArtifactsOutput {
+    pub(crate) fn exported(report: ArtifactExportReport) -> Self {
+        Self::new(ArtifactsPayload::Export(Box::new(report)))
+    }
+
+    pub(crate) fn verified(report: ArtifactVerifyReport) -> Self {
+        Self::new(ArtifactsPayload::Verify(report))
+    }
+}
 flatten_envelope!(
     /// `diff` two-run comparison (`--format json`).
     DiffOutput,
@@ -439,6 +458,7 @@ output_schemas! {
     "render" => RenderOutput,
     "cache-inspect" => CacheInspectReport,
     "cache-prune" => CachePruneReport,
+    "cache-sign" => CacheSignReport,
     "up" => SubmitOutput,
     "cancel" => CancelOutput,
     "restart" => RestartOutput,
@@ -722,7 +742,8 @@ mod tests {
                 &schema["$defs"]["EffectiveServiceConfig"],
             ),
         ] {
-            assert!(instance.get("x-env").is_none());
+            assert!(instance.get("modules").is_none());
+            assert!(instance.get("spack").is_none());
             for required in definition["required"].as_array().expect("required fields") {
                 let field = required.as_str().expect("field name");
                 assert!(

@@ -667,7 +667,7 @@ pub fn run_benchmark_with_cli(hpc_compose_bin: Option<&str>) -> Result<OfflineBe
         &spec_path,
         concat!(
             "services:\n  app:\n    image: alpine:3.20\n",
-            "x-slurm:\n  phases:\n    - name: previous\n      enter: {type: log, service: app, pattern: never-matched}\n"
+            "slurm:\n  phases:\n    - name: previous\n      enter: {type: log, service: app, pattern: never-matched}\n"
         ),
     )?;
     let p_ver = verify_phases_draft(

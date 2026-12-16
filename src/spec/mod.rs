@@ -6,6 +6,7 @@ mod env;
 mod healthcheck;
 mod interpolate;
 mod load;
+mod migrate_v1;
 mod mpi;
 mod observability;
 mod parse;
@@ -15,42 +16,46 @@ mod slurm;
 mod storage;
 mod validation;
 
-pub use compose::{ComposeSpec, RuntimeBackend, RuntimeConfig, RuntimeGpuPolicy, SecretSpec};
+pub use compose::{
+    ComposeSpec, RuntimeBackend, RuntimeConfig, RuntimeGpuPolicy, RuntimeIsolationConfig,
+    RuntimeVerifyConfig, RuntimeVerifyMethod, SecretSpec,
+};
 pub use effective::{
     EffectiveArtifactsConfig, EffectiveComposeConfig, EffectiveDependsOnCondition,
-    EffectiveEmailNotifyConfig, EffectiveFailurePolicyConfig, EffectiveJobDependency,
-    EffectiveMetricsConfig, EffectiveNotifyConfig, EffectivePrepareSpec, EffectiveServiceConfig,
-    EffectiveServiceEnrootConfig, EffectiveServiceRuntimeConfig, EffectiveServiceSlurmConfig,
-    EffectiveSlurmConfig, EffectiveWatchdogConfig, EffectiveWatchdogResourceConfig,
+    EffectiveFailurePolicyConfig, EffectiveJobDependency, EffectiveMetricsConfig,
+    EffectiveNotifyConfig, EffectivePrepareSpec, EffectiveServiceConfig,
+    EffectiveServiceSlurmConfig, EffectiveSlurmConfig, EffectiveWatchdogConfig,
+    EffectiveWatchdogResourceConfig,
 };
 pub use env::{EnvFileSpec, EnvironmentSpec, ModuleEnvSpec, SoftwareEnvConfig, SpackEnvSpec};
-pub use healthcheck::{HealthcheckDuration, HealthcheckSpec, HealthcheckTest, ReadinessSpec};
+pub use healthcheck::ReadinessSpec;
 pub(crate) use load::{ComposeInput, ResolvedSpec};
 pub use load::{
     missing_defaulted_variables, missing_defaulted_variables_many, referenced_variables,
     referenced_variables_many,
 };
-pub use mpi::{HostMpiConfig, MpiConfig, MpiImplementation, MpiLauncher, MpiProfile, MpiType};
+pub use migrate_v1::{
+    parse_upgraded_snapshot_yaml, upgrade_v1_authoring_yaml_value, upgrade_v1_yaml_value,
+};
+pub use mpi::{HostMpiConfig, MpiConfig, MpiImplementation, MpiProfile, MpiType};
 pub(crate) use observability::extract_value_capture_index;
 pub use observability::{
-    DEFAULT_PHASE_TRACK, EmailNotifyConfig, ExtractRuleSpec, MetricDirection, MetricsCollector,
-    MetricsConfig, NotifyConfig, NotifyEvent, PhaseIdleResource, PhaseServiceEvent, PhaseSpec,
-    PhaseTriggerSpec, PhaseWatchdogOverride, WatchdogAction, WatchdogConfig,
-    WatchdogResourceConfig,
+    DEFAULT_PHASE_TRACK, ExtractRuleSpec, MetricDirection, MetricsCollector, MetricsConfig,
+    NotifyConfig, NotifyEvent, PhaseIdleResource, PhaseServiceEvent, PhaseSpec, PhaseTriggerSpec,
+    PhaseWatchdogOverride, WatchdogAction, WatchdogConfig, WatchdogResourceConfig,
 };
 pub use parse::OverlayProvenance;
 pub(crate) use raw_options::{raw_options, raw_options_are_opaque};
 pub use service::{
     CommandSpec, DependencyCondition, DependsOnConditionSpec, DependsOnSpec, PrepareSpec,
-    ServiceAssertSpec, ServiceDependency, ServiceEnrootConfig, ServiceRuntimeConfig, ServiceSpec,
+    ServiceAssertSpec, ServiceDependency, ServiceSpec,
 };
 pub(crate) use slurm::validate_parallelism;
 pub use slurm::{
-    JobDependency, JobDependencyCondition, JobDependencyMode, JobDependencySpec, ParallelismConfig,
-    ResourceProfile, ServiceEventHookSpec, ServiceFailureMode, ServiceFailurePolicy,
-    ServiceFailurePolicySpec, ServiceHookContext, ServiceHookEvent, ServiceHookSpec,
-    ServicePlacementSpec, ServiceSlurmConfig, SignalConfig, SignalName, SignalShellTarget,
-    SlurmConfig,
+    JobDependencyCondition, JobDependencySpec, ParallelismConfig, ResourceProfile,
+    ServiceEventHookSpec, ServiceFailureMode, ServiceFailurePolicy, ServiceFailurePolicySpec,
+    ServiceHookContext, ServiceHookEvent, ServiceHookSpec, ServicePlacementSpec,
+    ServiceSlurmConfig, SignalConfig, SignalName, SignalShellTarget, SlurmConfig,
 };
 pub use storage::{
     ArtifactBundleSpec, ArtifactCollectPolicy, ArtifactsConfig, BurstBufferConfig, CleanupConfig,
@@ -59,7 +64,10 @@ pub use storage::{
     StageOutWhen,
 };
 pub(crate) use validation::gres_gpu_count;
-pub use validation::{gres_requests_gpu, parse_short_duration, parse_slurm_time_limit};
+pub use validation::{
+    SpecDuration, gres_requests_gpu, parse_short_duration, parse_slurm_time_limit,
+    parse_spec_duration,
+};
 
 #[cfg(test)]
 use std::path::Path;
@@ -72,7 +80,7 @@ use interpolate::interpolate_string;
 use parse::load_raw_spec;
 #[cfg(test)]
 use validation::{
-    default_true, parse_duration_seconds, parse_healthcheck_argv, parse_http_probe, parse_nc_probe,
+    default_true, parse_healthcheck_argv, parse_http_probe, parse_nc_probe,
     validate_artifact_bundle_name, validate_artifact_path, validate_resume_path,
     validate_safe_env_name, validate_service_assert_artifact_pattern, validate_service_script,
     validate_slurm_job_id, validate_slurm_log_pattern,

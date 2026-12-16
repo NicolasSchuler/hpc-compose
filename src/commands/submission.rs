@@ -11,6 +11,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
             launch,
             prepare_verbose,
             script_out,
+            wrap,
             sbatch_bin,
             srun_bin,
             squeue_bin,
@@ -127,6 +128,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                             notify: hpc_compose::cli::TerminalNotificationMode::Off,
                             parent_job: parent_job.clone(),
                             relation: relation.into_relation(),
+                            wrap: wrap.clone(),
                         },
                         queue_warn_after_seconds,
                         watch_mode,
@@ -166,6 +168,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                         yes,
                         parent_job,
                         relation,
+                        wrap,
                     },
                 );
             }
@@ -190,6 +193,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                     notify: hpc_compose::cli::TerminalNotificationMode::resolve(notify),
                     parent_job,
                     relation: relation.into_relation(),
+                    wrap,
                 },
                 queue_warn_after_seconds,
                 watch_mode,
@@ -205,6 +209,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
             dev_cluster,
             preemption,
             time,
+            wrap,
             timeout,
             preemption_grace,
             script_out,
@@ -242,6 +247,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                 timeout,
                 preemption_grace,
                 script_out,
+                wrap,
                 runtime::PrepareFlags {
                     keep_failed_prep: launch.keep_failed_prep,
                     skip_prepare: launch.skip_prepare,
@@ -324,6 +330,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
         SubmissionCommand::Run {
             launch,
             args,
+            wrap,
             image,
             resources,
             time,
@@ -377,6 +384,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                     context,
                     image,
                     args,
+                    wrap,
                     runtime::ResourceCliOptions {
                         resources,
                         time,
@@ -422,6 +430,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                     context,
                     service,
                     cmd,
+                    wrap,
                     script_out,
                     runtime::PrepareFlags {
                         keep_failed_prep: launch.keep_failed_prep,

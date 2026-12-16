@@ -3,7 +3,7 @@ name: static-checks
 runtime:
   backend: host
 
-x-slurm:
+slurm:
   job_name: static-checks
   time: "00:01:00"
   nodes: 1
@@ -15,7 +15,7 @@ x-slurm:
 services:
   prepare_input:
     command: ["/bin/sh", "-c", "printf 'Input stage completed successfully\\n'"]
-    x-slurm:
+    slurm:
       ntasks: 1
       cpus_per_task: 2
 
@@ -29,6 +29,6 @@ services:
       - /bin/sh
       - -c
       - 'printf "Work stage launched with OMP_NUM_THREADS=%s\n" "$$OMP_NUM_THREADS"'
-    x-slurm:
+    slurm:
       ntasks: 1
       cpus_per_task: 2

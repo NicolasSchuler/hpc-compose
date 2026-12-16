@@ -11,7 +11,7 @@ name: array-sweep-lite
 # a single index (`3`), a range (`0-3`), a strided range (`0-9:2`), an explicit
 # list (`0,3,8`), and an optional concurrency cap (`0-9%4` runs at most 4 tasks
 # at once) when you just want N numbered replicas from one sbatch.
-x-slurm:
+slurm:
   job_name: array-sweep-lite
   time: "00:15:00"
   mem: 4G
@@ -22,12 +22,11 @@ x-slurm:
   # only makes sense with `x-slurm.array` above — hpc-compose rejects it when
   # `array` is unset.
   notify:
-    email:
-      to: you@example.edu
-      on:
-        - end
-        - fail
-        - array_tasks
+    to: you@example.edu
+    on:
+      - end
+      - fail
+      - array_tasks
   cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
 
 services:

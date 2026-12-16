@@ -27,13 +27,13 @@ For `restart_on_failure`, the batch script enforces two limits during one live e
 - a lifetime cap through `max_restarts`
 - a rolling-window cap through `max_restarts_in_window` within `window_seconds`
 
-If a service omits the rolling-window fields, `hpc-compose` still enables crash-loop protection with `window_seconds: 60` and `max_restarts_in_window: <resolved max_restarts>`.
+If a service omits the rolling-window fields, `hpc-compose` still enables crash-loop protection with `window: 60` and `max_restarts_in_window: <resolved max_restarts>`.
 
 Use `status` to inspect the tracked policy state after submission. The text view includes a `RESTARTS` column (`1/5`) and a per-service failure-policy detail line (for example `failure policy: restart_on_failure, 1/3 failures in 60s window`).
 
 Use `logs` to inspect the corresponding restart messages from the batch script when you need to distinguish lifetime-cap exhaustion from rolling-window exhaustion.
 
-Use per-service `x-slurm.hooks` when you want host-side notifications around those policy transitions. `on: restart` runs before a granted relaunch; `on: window_exhausted` runs when the rolling-window guard blocks another restart. These hooks are best-effort and do not change the service policy outcome.
+Use per-service `slurm.hooks` when you want host-side notifications around those policy transitions. `on: restart` runs before a granted relaunch; `on: window_exhausted` runs when the rolling-window guard blocks another restart. These hooks are best-effort and do not change the service policy outcome.
 
 The supervisor records each launch, exit and restart in `events.jsonl`. A retried service appends to the same log. A log readiness check looks for new output from the current launch. If a service exhausts its retries while another service waits for it, the job retains the failing service's exit code.
 
@@ -41,8 +41,8 @@ The supervisor records each launch, exit and restart in `events.jsonl`. A retrie
 
 When a job finishes, fails, or receives `SIGTERM`/`SIGINT` (or a file-based `<job>/control/stop.request` from `cancel --graceful` / `down --graceful`), the in-allocation supervisor runs bounded teardown:
 
-- **`x-slurm.complete_on`:** names one or more driver services. Once all driver services exit `0`, the supervisor stops remaining live companion services (for example an inference server) cleanly with `stop_reason: "completed_trigger"`, without marking them as failed.
-- **`x-slurm.teardown_grace_seconds`** (default `15`, range `1`–`600`): seconds the supervisor waits after sending `SIGTERM` to each live service before escalating remaining processes to `SIGKILL`.
+- **`slurm.complete_on`:** names one or more driver services. Once all driver services exit `0`, the supervisor stops remaining live companion services (for example an inference server) cleanly with `stop_reason: "completed_trigger"`, without marking them as failed.
+- **`slurm.teardown_grace_seconds`** (default `15`, range `1`–`600`): seconds the supervisor waits after sending `SIGTERM` to each live service before escalating remaining processes to `SIGKILL`.
 - **`stop_reason` values** recorded per service in `state.json`: `"completed_trigger"` (`complete_on` finished), `"graceful_stop"` (`control/stop.request`), or `"cleanup"` (supervisor shutdown/signal teardown). Services carrying a `stop_reason` are never reported as failed by `status`, `ps`, `watch`, `debug`, or `diff`.
 - **Cleanup sequence.** The supervisor stops metrics sampling, drains the services, checks assertions, collects configured artifacts and runs `stage_out`. It writes the terminal state and `job.finished` event before applying scratch and runtime cache cleanup policies and writing `<job>/control/stopped`.
 
@@ -50,9 +50,9 @@ A failed stage-out changes a successful job to `FAILED` and preserves scratch fo
 
 ## Which paths must be shared
 
-- The resolved cache directory must be visible from both the login node and the compute nodes. It may come from `x-slurm.cache_dir`, project settings, or the builtin `$HOME/.cache/hpc-compose` fallback.
-- Relative host paths in `volumes`, local image paths, and `x-runtime.prepare.mounts` resolve against the compose file directory.
-- Each submitted job writes per-job runtime state under `<runtime-root>/<job-id>` on the host. `<runtime-root>` defaults to `<submit-dir>/.hpc-compose` and can be overridden with `x-slurm.runtime_root`.
+- The resolved cache directory must be visible from both the login node and the compute nodes. It may come from `slurm.cache_dir`, project settings, or the builtin `$HOME/.cache/hpc-compose` fallback.
+- Relative host paths in `volumes`, local image paths, and `prepare.mounts` resolve against the compose file directory.
+- Each submitted job writes per-job runtime state under `<runtime-root>/<job-id>` on the host. `<runtime-root>` defaults to `<submit-dir>/.hpc-compose` and can be overridden with `slurm.runtime_root`.
 - The active job workspace is mounted into containerized services at `/hpc-compose/job`. For ordinary runs that workspace is `<runtime-root>/<job-id>`; for resume-aware attempts it is `<runtime-root>/<job-id>/attempts/<attempt>`, with top-level paths kept as the latest view.
 - Both single-node and multi-node jobs populate `/hpc-compose/job/allocation/{primary_node,nodes.txt}` and export allocation-wide `HPC_COMPOSE_NODE...` variables plus service-scoped `HPC_COMPOSE_SERVICE_NODE...` variables.
 - The planner reserves the job workspace and any enabled resume and scratch destinations after normalizing paths. With `scratch.mount: /scratch`, the job's scratch binding takes priority over an optional site-wide `/scratch` mount. See [volume rules](spec-reference.md#volumes) for explicit bind mounts.
@@ -77,7 +77,7 @@ The cache must live on storage shared between login and compute nodes because `p
 
 - Single-node services share the host network on one node.
 - In a multi-node job, helper services stay on the allocation's primary node by default.
-- A distributed service may span the full allocation, or services may use `x-slurm.placement` to select explicit allocation node subsets.
+- A distributed service may span the full allocation, or services may use `slurm.placement` to select explicit allocation node subsets.
 - Partitioned services should use service-scoped metadata such as `HPC_COMPOSE_SERVICE_PRIMARY_NODE`, `HPC_COMPOSE_SERVICE_NODE_COUNT`, `HPC_COMPOSE_SERVICE_NODELIST`, and `HPC_COMPOSE_SERVICE_NODELIST_FILE`.
 - `ports`, custom Docker networks, and service-name DNS are not part of the model.
 - Use `depends_on` plus `readiness` when a dependent service must wait for real availability rather than process start.
@@ -87,17 +87,17 @@ Use `127.0.0.1` only when both sides are intentionally on the same node. For mul
 
 If a service binds its TCP port before it is actually ready, prefer HTTP or log-based readiness over plain TCP readiness.
 
-## `volumes` vs `x-runtime.prepare`
+## `volumes` vs `prepare`
 
 | Mechanism | Use it for | When it is applied | Reuse behavior |
 | --- | --- | --- | --- |
 | `volumes` | fast-changing source code, model directories, input data, checkpoint paths | at runtime inside the allocation | reads live host content every normal run |
-| `x-runtime.prepare.commands` | slower-changing dependencies, tools, and image customization | before submission on the login node | cached until the prepared artifact changes |
+| `prepare.commands` | slower-changing dependencies, tools, and image customization | before submission on the login node | cached until the prepared artifact changes |
 
 Recommended default:
 
 - keep active source trees in `volumes`
-- keep slower-changing dependency installation in `x-runtime.prepare.commands`
+- keep slower-changing dependency installation in `prepare.commands`
 - use `prepare.mounts` only when the prepare step truly needs host files
 
 <div class="callout warning">
@@ -112,17 +112,17 @@ sbatch script. Two static-safe tools map that script back to the spec that
 produced it:
 
 - `render --annotate` (and `plan --show-script --annotate`) interleaves
-  provenance comments into the preview: `# <- x-slurm.mem` markers above
+  provenance comments into the preview: `# <- slurm.mem` markers above
   SBATCH directives, readiness gates, and dependency waits, and
-  `# --- artifact helpers (x-slurm.artifacts) ---` banners above feature
+  `# --- artifact helpers (slurm.artifacts) ---` banners above feature
   blocks. Annotations are preview-only; submitted scripts never contain them.
 - `explain` queries the same mapping in both directions without needing the
-  comments: `--field x-slurm.time` lists the script lines a spec field
+  comments: `--field slurm.time` lists the script lines a spec field
   generated (prefix matching is allowed, e.g. `services.app.readiness`),
   `--line N` names the field behind one script line, and the bare command
   prints the full line-range map.
 
-Start with the redacted field map. Use `--field x-slurm.time` to trace a
+Start with the redacted field map. Use `--field slurm.time` to trace a
 time limit or `--line 42` to look up a specific script line.
 
 ```bash

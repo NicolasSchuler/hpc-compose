@@ -78,6 +78,7 @@ fn remote_options() -> RemoteUpOptions {
         yes: false,
         parent_job: None,
         relation: crate::cli::LineageRelationArg::Rerun,
+        wrap: Vec::new(),
     }
 }
 
@@ -268,7 +269,7 @@ fn remote_protect_filters_cover_export_dir_and_rendered_script() {
     let compose = project.join("compose.yaml");
     fs::write(
             &compose,
-            "services:\n  app:\n    image: redis:7\nx-slurm:\n  artifacts:\n    export_dir: ./results/${SLURM_JOB_ID}\n    paths:\n      - /hpc-compose/job/metrics/**\n",
+            "services:\n  app:\n    image: redis:7\nslurm:\n  artifacts:\n    export_dir: ./results/${SLURM_JOB_ID}\n    paths:\n      - /hpc-compose/job/metrics/**\n",
         )
         .expect("compose");
     let context = resolve(&ResolveRequest {
@@ -338,7 +339,7 @@ fn remote_protect_filters_use_context_vars_and_protect_every_ancestor() {
     let compose = project.join("compose.yaml");
     fs::write(
             &compose,
-            "services:\n  app:\n    image: redis:7\nx-slurm:\n  artifacts:\n    export_dir: ./${OUT_ROOT}/${SLURM_JOB_ID}\n    paths:\n      - /hpc-compose/job/metrics/**\n",
+            "services:\n  app:\n    image: redis:7\nslurm:\n  artifacts:\n    export_dir: ./${OUT_ROOT}/${SLURM_JOB_ID}\n    paths:\n      - /hpc-compose/job/metrics/**\n",
         )
         .expect("compose");
     let mut context = resolve(&ResolveRequest {
@@ -459,6 +460,7 @@ fn forwarded_flags_preserve_behavioral_up_options() {
         yes: true,
         parent_job: None,
         relation: crate::cli::LineageRelationArg::Rerun,
+        wrap: Vec::new(),
     })
     .unwrap();
     assert_eq!(
@@ -505,6 +507,7 @@ fn remote_opts_with_metrics(metrics: MetricsOverrides) -> RemoteUpOptions {
         yes: false,
         parent_job: None,
         relation: crate::cli::LineageRelationArg::Rerun,
+        wrap: Vec::new(),
     }
 }
 
@@ -2195,7 +2198,7 @@ fn remote_diff_against_spec_gates_older_remote_and_enriches_unsupported_flag_err
         &compose,
         concat!(
             "name: diff-skew\n",
-            "x-slurm:\n",
+            "slurm:\n",
             "  cache_dir: /shared/cache\n",
             "services:\n",
             "  app:\n",
@@ -2319,7 +2322,7 @@ fn remote_diff_against_spec_redacts_name_matched_env_secrets_with_diagnostic_val
         &compose,
         concat!(
             "name: remote-redact-diff\n",
-            "x-slurm:\n",
+            "slurm:\n",
             "  cache_dir: /shared/cache\n",
             "services:\n",
             "  app:\n",
@@ -2543,6 +2546,10 @@ fn remote_jobs_export_cleans_local_and_remote_staging_on_rsync_spawn_failure() {
             report: false,
             badge: false,
             verify: None,
+            sign: false,
+            sign_key: None,
+            verify_key: None,
+            allowed_signers: None,
             archive_root: None,
             format: Some(OutputFormat::Json),
         },

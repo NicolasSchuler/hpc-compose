@@ -75,21 +75,21 @@ pub(super) fn ensure_local_plan_supported(plan: &RuntimePlan) -> Result<()> {
         }
         if !service.slurm.extra_srun_args.is_empty() {
             bail!(
-                "--local does not support services.<name>.x-slurm.extra_srun_args; service '{}' sets: {}",
+                "--local does not support services.<name>.slurm.extra_srun_args; service '{}' sets: {}",
                 service.name,
                 service.slurm.extra_srun_args.join(" ")
             );
         }
         if service.slurm.mpi.is_some() {
             bail!(
-                "--local does not support x-slurm.mpi; service '{}' requests MPI launch integration",
+                "--local does not support slurm.mpi; service '{}' requests MPI launch integration",
                 service.name
             );
         }
     }
     if plan.slurm.allocation_nodes() > 1 {
         bail!(
-            "--local currently supports only single-host specs; x-slurm.nodes resolved to {}",
+            "--local currently supports only single-host specs; slurm.nodes resolved to {}",
             plan.slurm.allocation_nodes()
         );
     }
@@ -103,17 +103,17 @@ pub(super) fn warn_local_ignored_scheduler_settings(plan: &RuntimePlan) {
         .iter()
         .any(|arg| arg.contains("reservation"))
     {
-        hpc_compose::diagnostics::warn("--local ignores reservation-related x-slurm.submit_args");
+        hpc_compose::diagnostics::warn("--local ignores reservation-related slurm.submit_args");
     }
     if plan.slurm.reservation.is_some() {
-        hpc_compose::diagnostics::warn("--local ignores x-slurm.reservation");
+        hpc_compose::diagnostics::warn("--local ignores slurm.reservation");
     }
     if plan.slurm.licenses.is_some() {
-        hpc_compose::diagnostics::warn("--local ignores x-slurm.licenses");
+        hpc_compose::diagnostics::warn("--local ignores slurm.licenses");
     }
     if plan.slurm.error.is_some() {
         hpc_compose::diagnostics::warn(
-            "--local ignores x-slurm.error and writes batch stderr into the local batch log",
+            "--local ignores slurm.error and writes batch stderr into the local batch log",
         );
     }
 }
@@ -698,9 +698,11 @@ pub(super) struct LocalLaunchOutcome {
     pub(super) submit_output: output::SubmitOutput,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn prepare_local_launch<F>(
     context: &ResolvedContext,
     script_out: Option<PathBuf>,
+    wrap: &[String],
     flags: PrepareFlags,
     output_format: OutputFormat,
     quiet: bool,
@@ -721,7 +723,9 @@ where
     let load::LoadedSubmission {
         effective_config,
         runtime_plan,
-    } = load::load_submission_inputs(load::LoadRequest::from_context(context))?;
+    } = load::load_submission_inputs(
+        load::LoadRequest::from_context(context).with_wrap_overrides(wrap)?,
+    )?;
     let effective_config_yaml = crate::job::repository::effective_config_snapshot_yaml(
         &effective_config,
         &crate::redaction::diagnostic_secret_values(context),
@@ -989,7 +993,7 @@ mod tests {
         fs::write(
             &compose,
             format!(
-                "name: local-stop\nruntime:\n  backend: host\nx-slurm:\n  cache_dir: {}\nservices:\n  app:\n    command: [\"sleep\", \"30\"]\n",
+                "name: local-stop\nruntime:\n  backend: host\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    command: [\"sleep\", \"30\"]\n",
                 tmpdir.path().join("cache").display()
             ),
         )

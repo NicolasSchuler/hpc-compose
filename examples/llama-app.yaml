@@ -1,6 +1,6 @@
 name: llama-stack
 
-x-slurm:
+slurm:
   job_name: llama-stack
   time: "02:00:00"
   mem: 32G
@@ -21,8 +21,8 @@ services:
       type: tcp
       host: 127.0.0.1
       port: 8080
-      timeout_seconds: 60
-    x-slurm:
+      timeout: 60
+    slurm:
       gpus: 1
       cpus_per_task: 4
 
@@ -40,9 +40,8 @@ services:
       - python
       - -m
       - main
-    x-runtime:
-      prepare:
-        commands:
-          - pip install --no-cache-dir openai fastapi uvicorn
-    x-slurm:
+    prepare:
+      commands:
+        - pip install --no-cache-dir openai fastapi uvicorn
+    slurm:
       cpus_per_task: 2

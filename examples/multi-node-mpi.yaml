@@ -1,56 +1,46 @@
 name: multi-node-mpi
-
-x-slurm:
-  job_name: multi-node-mpi
-  time: "00:20:00"
-  nodes: 2
-  ntasks_per_node: 2
-  cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
-
 services:
   bootstrap:
     image: alpine:3.20
-    command:
-      - /bin/sh
-      - -lc
-      - |
-        echo "primary=$(cat /hpc-compose/job/allocation/primary_node)"
-        sleep 30
-    readiness:
-      type: sleep
-      seconds: 1
-    x-slurm:
+    slurm:
       nodes: 1
       ntasks: 1
-
+    readiness:
+      type: sleep
+      duration: 1s
+    script: |
+      echo "primary=$(cat /hpc-compose/job/allocation/primary_node)"
+      sleep 30
   mpi:
     image: python:3.11-slim
     depends_on:
       bootstrap:
         condition: service_healthy
-    command:
-      - /bin/sh
-      - -lc
-      - |
-        echo "primary=$(cat /hpc-compose/job/allocation/primary_node)"
-        echo "nodes=$(tr '\n' ' ' < /hpc-compose/job/allocation/nodes.txt)"
-        echo "mpi_hostfile=$$HPC_COMPOSE_MPI_HOSTFILE"
-        cat "$$HPC_COMPOSE_MPI_HOSTFILE"
-        python - <<'PY'
-        import os
-        print("mpi placeholder")
-        print("node_count", os.environ["HPC_COMPOSE_NODE_COUNT"])
-        print("mpi_type", os.environ["HPC_COMPOSE_MPI_TYPE"])
-        PY
-    readiness:
-      type: sleep
-      seconds: 2
-    x-slurm:
+    slurm:
       nodes: 2
       ntasks_per_node: 2
       mpi:
         type: pmix
         profile: openmpi
         implementation: openmpi
-        launcher: srun
         expected_ranks: 4
+    readiness:
+      type: sleep
+      duration: 2s
+    script: |
+      echo "primary=$(cat /hpc-compose/job/allocation/primary_node)"
+      echo "nodes=$(tr '\n' ' ' < /hpc-compose/job/allocation/nodes.txt)"
+      echo "mpi_hostfile=$HPC_COMPOSE_MPI_HOSTFILE"
+      cat "$HPC_COMPOSE_MPI_HOSTFILE"
+      python - <<'PY'
+      import os
+      print("mpi placeholder")
+      print("node_count", os.environ["HPC_COMPOSE_NODE_COUNT"])
+      print("mpi_type", os.environ["HPC_COMPOSE_MPI_TYPE"])
+      PY
+slurm:
+  job_name: multi-node-mpi
+  time: 00:20:00
+  nodes: 2
+  ntasks_per_node: 2
+  cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}

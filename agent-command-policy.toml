@@ -60,7 +60,13 @@ summary = "Prepare images, open a Slurm allocation, and run a shell or command."
 path = "artifacts"
 authorization_tier = "scoped-local-mutation"
 effects = ["local-read", "local-write"]
-summary = "Export tracked artifact bundles into the configured local destination."
+summary = "Export tracked artifact bundles into the configured local destination (or verify exported artifacts with --verify)."
+
+[[commands.overrides]]
+flags = ["--verify"]
+authorization_tier = "automatic-read-only"
+remove_effects = ["local-write"]
+description = "Verifies exported artifact digests and optional detached SSHSIG signatures without writing."
 
 [[commands.overrides]]
 flags = ["--remote"]
@@ -97,6 +103,12 @@ flags = ["--dry-run"]
 authorization_tier = "automatic-read-only"
 remove_effects = ["local-write", "local-delete"]
 description = "Previews the cache entries that would be pruned without deleting anything."
+
+[[commands]]
+path = "cache sign"
+authorization_tier = "scoped-local-mutation"
+effects = ["local-read", "local-write"]
+summary = "Write a detached OpenSSH SSHSIG sidecar (`<image>.sshsig`) for a cached or local container image."
 
 [[commands]]
 path = "cancel"

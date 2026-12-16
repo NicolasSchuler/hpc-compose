@@ -31,6 +31,7 @@ fn write_cache_manifest(artifact: &Path, kind: CacheEntryKind, service_name: &st
         registry_digest: None,
         base_content_digest: None,
         prepare_recipe_sha256: None,
+        verification: None,
     };
     let manifest_path = hpc_compose::cache::manifest_path_for(artifact);
     if let Some(parent) = manifest_path.parent() {
@@ -53,18 +54,17 @@ fn write_mixed_cache_inspect_compose(root: &Path, cache_dir: &Path) -> std::path
             r#"
 runtime:
   backend: apptainer
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   prepared:
     image: redis:7
     command: /bin/true
-    x-runtime:
-      prepare:
-        commands:
-          - /bin/true
-        mounts:
-          - ./cluster-only-deps:/deps
+    prepare:
+      commands:
+        - /bin/true
+      mounts:
+        - ./cluster-only-deps:/deps
   local:
     image: {}
     command: /bin/true
@@ -344,7 +344,7 @@ fn cache_list_uses_profile_cache_dir_when_omitted() {
         "profile-compose.yaml",
         r#"
 name: demo
-x-slurm:
+slurm:
   job_name: demo
   time: "00:10:00"
 services:
@@ -357,10 +357,9 @@ services:
       - python
       - -m
       - main
-    x-enroot:
-      prepare:
-        commands:
-          - pip install --no-cache-dir click
+    prepare:
+      commands:
+        - pip install --no-cache-dir click
 "#,
     );
     fs::create_dir_all(tmpdir.path().join(".hpc-compose")).expect("settings dir");
@@ -415,7 +414,7 @@ fn cache_inspect_host_backend_ignores_cwd_artifact_sidecar() {
             r#"
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
@@ -807,7 +806,7 @@ fn cache_inspect_keeps_artifact_and_sidecar_presence_independent_for_sif_paths()
             r#"
 runtime:
   backend: singularity
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   remote:
@@ -933,7 +932,7 @@ fn cache_inspect_local_sqsh_reports_present_and_missing_without_base_artifact() 
         "local-sqsh.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   present:
@@ -1030,7 +1029,7 @@ fn cache_prune_argument_validation_and_all_unused_path_work() {
         &format!(
             r#"
 name: other
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   redis:
@@ -1317,7 +1316,7 @@ fn cache_prune_all_unused_defaults_to_plan_cache_dir() {
         &format!(
             r#"
 name: other
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   redis:
@@ -1360,7 +1359,7 @@ fn cache_prune_age_uses_profile_context_cache_dir() {
         &format!(
             r#"
 name: demo
-x-slurm:
+slurm:
   job_name: demo
   time: "00:10:00"
   cache_dir: {}
@@ -1374,10 +1373,9 @@ services:
       - python
       - -m
       - main
-    x-enroot:
-      prepare:
-        commands:
-          - pip install --no-cache-dir click
+    prepare:
+      commands:
+        - pip install --no-cache-dir click
 "#,
             cache_dir.display()
         ),
@@ -1546,16 +1544,15 @@ fn prepared_cache_keeps_new_and_legacy_recipe_values_out_of_diagnostics() {
 secrets:
   material:
     env: TEST_BUILD_MATERIAL
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
     image: redis:7
-    x-runtime:
-      prepare:
-        commands: ["true private-command-canary"]
-        env:
-          MODE: ${{material}}
+    prepare:
+      commands: ["true private-command-canary"]
+      env:
+        MODE: ${{material}}
 "#,
             cache.path().display()
         ),
@@ -1646,7 +1643,7 @@ fn a_prepare_command_and_an_environment_assignment_build_distinct_artifacts() {
             tmp.path(),
             "compose.yaml",
             &format!(
-                "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: redis:7\n    x-runtime:\n      prepare:\n{recipe}\n",
+                "slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: redis:7\n    prepare:\n{recipe}\n",
                 cache.path().display()
             ),
         );
@@ -1666,8 +1663,8 @@ fn a_prepare_command_and_an_environment_assignment_build_distinct_artifacts() {
         let report: Value = serde_json::from_str(&stdout_text(&output)).expect("prepare json");
         report["services"][0]["runtime_image"].clone()
     };
-    let first = prepare("        commands: ['true', 'MODE=fast']");
-    let second = prepare("        commands: ['true']\n        env: {MODE: fast}");
+    let first = prepare("      commands: ['true', 'MODE=fast']");
+    let second = prepare("      commands: ['true']\n      env: {MODE: fast}");
     assert_eq!(first["action"], "built");
     assert_eq!(second["action"], "built");
     assert_ne!(first["path"], second["path"]);

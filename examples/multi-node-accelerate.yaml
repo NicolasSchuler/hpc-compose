@@ -1,34 +1,29 @@
 name: multi-node-accelerate
-
-x-slurm:
-  job_name: multi-node-accelerate
-  time: "04:00:00"
-  nodes: 2
-  gpus_per_node: 4
-  cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
-
 services:
   trainer:
     image: pytorch/pytorch:2.12.1-cuda13.2-cudnn9-runtime
-    command:
-      - /bin/sh
-      - -lc
-      - |
-        echo "master=$$HPC_COMPOSE_DIST_MASTER_ADDR"
-        echo "nodes=$$HPC_COMPOSE_SERVICE_NODELIST"
-        echo "machine_rank=$$HPC_COMPOSE_DIST_NODE_RANK"
-        accelerate launch \
-          --multi_gpu \
-          --num_machines "$$HPC_COMPOSE_DIST_NNODES" \
-          --num_processes "$$HPC_COMPOSE_DIST_WORLD_SIZE" \
-          --machine_rank "$$HPC_COMPOSE_DIST_NODE_RANK" \
-          --main_process_ip "$$HPC_COMPOSE_DIST_MASTER_ADDR" \
-          --main_process_port "$$HPC_COMPOSE_DIST_MASTER_PORT" \
-          train.py
-    readiness:
-      type: sleep
-      seconds: 5
-    x-slurm:
+    slurm:
       nodes: 2
       ntasks_per_node: 1
       gpus_per_node: 4
+    readiness:
+      type: sleep
+      duration: 5s
+    script: |
+      echo "master=$HPC_COMPOSE_DIST_MASTER_ADDR"
+      echo "nodes=$HPC_COMPOSE_SERVICE_NODELIST"
+      echo "machine_rank=$HPC_COMPOSE_DIST_NODE_RANK"
+      accelerate launch \
+        --multi_gpu \
+        --num_machines "$HPC_COMPOSE_DIST_NNODES" \
+        --num_processes "$HPC_COMPOSE_DIST_WORLD_SIZE" \
+        --machine_rank "$HPC_COMPOSE_DIST_NODE_RANK" \
+        --main_process_ip "$HPC_COMPOSE_DIST_MASTER_ADDR" \
+        --main_process_port "$HPC_COMPOSE_DIST_MASTER_PORT" \
+        train.py
+slurm:
+  job_name: multi-node-accelerate
+  time: 04:00:00
+  nodes: 2
+  gpus_per_node: 4
+  cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}

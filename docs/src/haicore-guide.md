@@ -81,7 +81,7 @@ module spider
 A reproducible host-runtime setup belongs in the spec:
 
 ```yaml
-x-slurm:
+slurm:
   setup:
     - module purge
     - module load category/name/version

@@ -7,12 +7,14 @@ use crate::spec::{ServiceFailurePolicy, ServiceSlurmConfig};
 
 fn runtime_service() -> RuntimeService {
     RuntimeService {
+        read_only: false,
         name: "svc".into(),
         runtime_image: PathBuf::from("/shared/cache/prepared/svc.sqsh"),
         execution: ExecutionSpec::Shell("echo hi".into()),
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
         readiness: None,
         assertions: None,
@@ -544,6 +546,7 @@ fn scan_cache_derives_artifact_path_from_manifest_location() {
         registry_digest: None,
         base_content_digest: None,
         prepare_recipe_sha256: None,
+        verification: None,
     };
     fs::write(
         manifest_path_for(&artifact),
@@ -666,12 +669,14 @@ fn cache_key_registry_and_reference_helpers_cover_remaining_branches() {
     );
 
     let local_service = RuntimeService {
+        read_only: false,
         name: "local".into(),
         runtime_image: PathBuf::from("/tmp/local.sqsh"),
         execution: ExecutionSpec::Shell("echo hi".into()),
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
         readiness: None,
         assertions: None,

@@ -415,16 +415,19 @@ pub(crate) fn metrics_probe(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn artifacts(
     context: ResolvedContext,
     job_id: Option<String>,
     format: Option<OutputFormat>,
     bundles: Vec<String>,
     tarball: bool,
+    sign: bool,
+    sign_key: Option<PathBuf>,
     quiet: bool,
 ) -> Result<()> {
     let output_format = output::resolve_output_format(format);
-    let report = super::export_artifacts_with_progress(
+    let mut report = super::export_artifacts_with_progress(
         !quiet && output_format == OutputFormat::Text,
         &context.compose_file.value,
         job_id.as_deref(),
@@ -433,16 +436,77 @@ pub(crate) fn artifacts(
             tarball,
         },
     )?;
+    if sign || sign_key.is_some() || context.trust.sign {
+        let key_source = crate::signing::discover_signing_key(
+            sign_key.as_deref(),
+            context.trust.signing_key.as_deref(),
+            &context.cwd,
+        )?;
+        crate::job::archives::sign_exported_artifact_bundles(
+            &mut report,
+            &key_source,
+            &context.binaries.ssh_keygen.value,
+        )?;
+    }
     match output_format {
         OutputFormat::Text => {
             output::print_artifact_export_report(&report)
                 .context("failed to write artifacts output")?;
+            if report.bundles.iter().any(|b| b.signature_path.is_some()) {
+                for bundle in &report.bundles {
+                    if let Some(sig) = &bundle.signature_path {
+                        println!(
+                            "  signature ({}): {} ({})",
+                            bundle.name,
+                            sig.display(),
+                            bundle.signer_fingerprint.as_deref().unwrap_or("")
+                        );
+                    }
+                }
+                println!(
+                    "  verify:     hpc-compose artifacts --verify {} --verify-key <AUTHOR_PUBKEY>",
+                    report.export_dir.display()
+                );
+            }
         }
         OutputFormat::Json => {
             println!(
                 "{}",
-                crate::output::to_pretty_json(&output::contract::ArtifactsOutput::new(report))
+                crate::output::to_pretty_json(&output::contract::ArtifactsOutput::exported(report))
                     .context("failed to serialize artifacts output")?
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn artifacts_verify(
+    context: Option<&ResolvedContext>,
+    export_dir: PathBuf,
+    bundles: Vec<String>,
+    verify_key: Option<String>,
+    allowed_signers: Option<PathBuf>,
+    format: Option<OutputFormat>,
+) -> Result<()> {
+    let (verify_key, allowed_signers) =
+        super::lifecycle::resolve_verify_trust_inputs(verify_key, allowed_signers, context);
+    let report = hpc_compose::job::archives::verify_exported_artifacts_with_trust(
+        &export_dir,
+        &bundles,
+        verify_key.as_deref(),
+        allowed_signers.as_deref(),
+    )?;
+    match output::resolve_output_format(format) {
+        OutputFormat::Text => {
+            for line in report.text_lines() {
+                println!("{line}");
+            }
+        }
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                crate::output::to_pretty_json(&output::contract::ArtifactsOutput::verified(report))
+                    .context("failed to serialize artifacts verify output")?
             );
         }
     }
@@ -1018,7 +1082,7 @@ mod tests {
             format!(
                 concat!(
                     "name: spec-diff-redact\n",
-                    "x-slurm:\n",
+                    "slurm:\n",
                     "  cache_dir: {}\n",
                     "services:\n",
                     "  app:\n",

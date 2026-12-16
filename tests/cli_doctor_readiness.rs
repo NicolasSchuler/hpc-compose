@@ -43,7 +43,7 @@ fn doctor_uses_resolved_plan_cache_dir_when_file_is_provided() {
         tmpdir.path(),
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
@@ -142,7 +142,7 @@ services:
       type: http
       url: http://127.0.0.1:8000/health
       status_code: 204
-      timeout_seconds: 7
+      timeout: 7
 "#,
     );
 
@@ -196,7 +196,7 @@ services:
     command: python worker.py
     readiness:
       type: sleep
-      seconds: 1
+      duration: 1
 "#,
     );
 
@@ -242,7 +242,7 @@ services:
     readiness:
       type: tcp
       port: {port}
-      timeout_seconds: 2
+      timeout: 2
 "#
         ),
     );
@@ -312,7 +312,7 @@ services:
       type: http
       url: http://127.0.0.1:{port}/health
       status_code: 204
-      timeout_seconds: 1
+      timeout: 1
 "#
         ),
     );
@@ -366,7 +366,7 @@ services:
     readiness:
       type: log
       pattern: ready
-      timeout_seconds: 1
+      timeout: 1
 "#,
     );
 

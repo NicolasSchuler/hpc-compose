@@ -202,20 +202,20 @@ pub fn render_structured_script(
         ann.section(
             &mut out,
             "artifact helpers",
-            &["x-slurm.artifacts"],
+            &["slurm.artifacts"],
             render_artifact_helpers,
         );
     }
     if features.transfer_helpers_enabled {
         let mut stage_sources = Vec::new();
         if features.scratch_enabled {
-            stage_sources.push("x-slurm.scratch");
+            stage_sources.push("slurm.scratch");
         }
         if !plan.slurm.stage_in.is_empty() {
-            stage_sources.push("x-slurm.stage_in");
+            stage_sources.push("slurm.stage_in");
         }
         if !plan.slurm.stage_out.is_empty() {
-            stage_sources.push("x-slurm.stage_out");
+            stage_sources.push("slurm.stage_out");
         }
         ann.section(&mut out, "stage/scratch helpers", &stage_sources, |out| {
             render_stage_helpers(out, plan);
@@ -225,7 +225,7 @@ pub fn render_structured_script(
         ann.section(
             &mut out,
             "huggingface stage-in helpers",
-            &["x-slurm.stage_in"],
+            &["slurm.stage_in"],
             |out| render_hf_stage_in(out, plan, &options.huggingface_cli_bin),
         );
     }
@@ -233,7 +233,7 @@ pub fn render_structured_script(
         ann.section(
             &mut out,
             "metrics helpers",
-            &["x-slurm.metrics"],
+            &["slurm.metrics"],
             render_metrics_helpers,
         );
     }
@@ -241,13 +241,13 @@ pub fn render_structured_script(
         ann.section(
             &mut out,
             "software env helpers",
-            &["x-slurm.software_env"],
+            &["slurm.software_env"],
             render_software_env_helpers,
         );
     }
 
     if features.phases_enabled {
-        ann.section(&mut out, "phase helpers", &["x-slurm.phases"], |out| {
+        ann.section(&mut out, "phase helpers", &["slurm.phases"], |out| {
             render_phase_helpers(out, plan);
         });
     }
@@ -300,16 +300,13 @@ fn render_startup_and_services(
         out.push_str("transition_lifecycle setup\n\n");
     }
     if !plan.slurm.software_env.is_empty() {
-        ann.section(
-            out,
-            "global software env",
-            &["x-slurm.software_env"],
-            |out| render_apply_software_env(out, &plan.slurm.software_env, ""),
-        );
+        ann.section(out, "global software env", &["slurm.software_env"], |out| {
+            render_apply_software_env(out, &plan.slurm.software_env, "")
+        });
         out.push('\n');
     }
     if !plan.slurm.setup.is_empty() {
-        ann.section(out, "setup commands", &["x-slurm.setup"], |out| {
+        ann.section(out, "setup commands", &["slurm.setup"], |out| {
             for setup in &plan.slurm.setup {
                 out.push_str(setup);
                 out.push('\n');

@@ -7,7 +7,7 @@ name: dev-cluster-local-preemption
 runtime:
   backend: host
 
-x-slurm:
+slurm:
   job_name: devcluster-preempt-${DEVCLUSTER_CASE_ID:-manual}
   time: "00:02:00"
   nodes: 1
@@ -17,7 +17,7 @@ x-slurm:
   requeue: true
   signal:
     name: USR1
-    at_seconds: 30
+    at: 30
     shell: step
   resume:
     path: /var/cache/hpc-compose/resume/devcluster-preempt-${DEVCLUSTER_CASE_ID:-manual}

@@ -526,6 +526,12 @@ Examples:
   hpc-compose cache prune --age 7 --cache-dir '<shared-cache-dir>' --yes
   hpc-compose cache prune --age 7 --yes --format json";
 
+pub(super) const CACHE_SIGN_HELP: &str = "\
+Examples:
+  hpc-compose cache sign /shared/images/pytorch-2.4.sqsh
+  hpc-compose cache sign /shared/images/pytorch-2.4.sqsh --sign-key ~/.ssh/id_ed25519
+  hpc-compose cache sign /shared/images/pytorch-2.4.sqsh --format json";
+
 pub(super) const WORKSPACE_HELP: &str = "\
 Examples:
   hpc-compose workspace status

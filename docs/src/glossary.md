@@ -11,10 +11,10 @@ Use these definitions to find the guide that explains each term in detail.
 <dd>A moved or exported run directory passed to <code>--archive-root &lt;DIR&gt;</code> on read-only inspection commands (<code>status</code>, <code>ps</code>, <code>stats</code>, <code>logs</code>, <code>events</code>, <code>debug</code>, <code>watch</code>, <code>diff</code>) for offline replay without live Slurm access, and to <code>jobs export</code> to re-export from it. See <a href="runtime-observability.md#offline-archive-replay---archive-root">Offline Archive Replay</a>.</dd>
 
 <dt id="artifact-bundle">artifact bundle</dt>
-<dd>A named group of output paths declared under <code>x-slurm.artifacts</code> and exported with <code>hpc-compose artifacts</code>. See <a href="spec-reference.md#x-slurmartifacts"><code>x-slurm.artifacts</code></a>.</dd>
+<dd>A named group of output paths declared under <code>slurm.artifacts</code> and exported with <code>hpc-compose artifacts</code>. See <a href="spec-reference.md#slurmartifacts"><code>slurm.artifacts</code></a>.</dd>
 
 <dt id="cache-directory">cache directory</dt>
-<dd>Shared storage for imported and prepared images, visible from both the submission host and the compute nodes. See <a href="spec-reference.md#x-slurmcache_dir"><code>x-slurm.cache_dir</code></a>.</dd>
+<dd>Shared storage for imported and prepared images, visible from both the submission host and the compute nodes. See <a href="spec-reference.md#slurmcache_dir"><code>slurm.cache_dir</code></a>.</dd>
 
 <dt id="checkpoint">checkpoint (attempt state)</dt>
 <dd>Per-attempt run state recorded under <code>&lt;runtime-root&gt;/&lt;job-id&gt;/attempts/&lt;n&gt;/</code> for resume-aware runs, surfaced by <code>status --verify</code> and distinct from any model checkpoints your training code writes. See <a href="failure-recovery.md">Recover From Failures</a>.</dd>
@@ -32,7 +32,7 @@ Use these definitions to find the guide that explains each term in detail.
 <dd>The name of the sampler's per-tick health file <code>metrics/coverage.jsonl</code> and of the fields read from it: <code>coverage_ratio</code> in <code>stats --summary</code>, the collector coverage with its sticky <code>degraded</code> and recent <code>currently_degraded</code> flags, and the node counts in the <code>NODE COVERAGE</code> column. They tell genuine idle GPUs apart from sampler timeouts or unreachable nodes. The share of the run they show as observed is called <a href="#telemetry-uptime">telemetry uptime</a>. See <a href="runtime-observability.md#metrics">Metrics</a>.</dd>
 
 <dt id="failure-policy">failure policy</dt>
-<dd>Per-service restart behavior under <code>services.&lt;name&gt;.x-slurm.failure_policy</code>. See <a href="spec-reference.md#servicesnamex-slurmfailure_policy"><code>failure_policy</code></a>.</dd>
+<dd>Per-service restart behavior under <code>services.&lt;name&gt;.slurm.failure_policy</code>. See <a href="spec-reference.md#servicesnameslurmfailure_policy"><code>failure_policy</code></a>.</dd>
 
 <dt id="host-facts">host facts</dt>
 <dd>The always-on, redaction-safe hardware snapshot captured in <code>&lt;runtime-root&gt;/&lt;job-id&gt;/host.json</code> (CPU, memory, NVIDIA/AMD GPU inventory, driver/CUDA/ROCm versions, Slurm version). See <a href="files-and-directories.md#per-job-runtime-root">Per-job runtime root</a>.</dd>
@@ -50,7 +50,7 @@ Use these definitions to find the guide that explains each term in detail.
 <dd>Checks of local tools, paths, backend support, and optional cluster profiles before a run. See <a href="cli-reference.md#plan-and-run"><code>preflight</code></a>.</dd>
 
 <dt id="prepare">prepare</dt>
-<dd>The login-node phase that imports base images and builds prepared runtime artifacts, reused later by <code>up</code> and <code>run</code>. See <a href="spec-reference.md#x-runtimeprepare-and-x-enrootprepare"><code>x-runtime.prepare</code></a>.</dd>
+<dd>The login-node phase that imports base images and builds prepared runtime artifacts, reused later by <code>up</code> and <code>run</code>. See <a href="spec-reference.md#prepare"><code>prepare</code></a>.</dd>
 
 <dt id="profile">profile</dt>
 <dd>A named settings block in <code>.hpc-compose/settings.toml</code>, selected with <code>--profile &lt;name&gt;</code>. See <a href="cli-reference.md#common-flags">Common Flags</a>.</dd>
@@ -59,7 +59,7 @@ Use these definitions to find the guide that explains each term in detail.
 <dd>A gate that holds a dependent service until a probe passes; types are <code>sleep</code>, <code>tcp</code>, <code>http</code>, and <code>log</code>. See <a href="spec-reference.md#readiness"><code>readiness</code></a>.</dd>
 
 <dt id="resume">resume</dt>
-<dd>Resume-aware reruns backed by a shared <code>x-slurm.resume.path</code> and attempt-aware state. See <a href="spec-reference.md#x-slurmresume"><code>x-slurm.resume</code></a>.</dd>
+<dd>Resume-aware reruns backed by a shared <code>slurm.resume.path</code> and attempt-aware state. See <a href="spec-reference.md#slurmresume"><code>slurm.resume</code></a>.</dd>
 
 <dt id="run-bundle">run bundle</dt>
 <dd>A publish-safe, pseudonymized, <code>--archive-root</code>-replayable directory exported by <code>hpc-compose jobs export --out &lt;DIR&gt;</code> with <code>bundle-receipt.json</code>, <code>redaction-report.json</code>, and <code>SHA256SUMS</code> (verified offline with <code>jobs export --verify</code>). See <a href="artifacts-and-resume.md#provenance-lineage-and-publish-safe-run-bundles">Publish-Safe Run Bundles</a>.</dd>
@@ -85,11 +85,11 @@ Use these definitions to find the guide that explains each term in detail.
 <dt id="workspace">workspace</dt>
 <dd>Site-managed storage with an expiry date, allocated through the <code>ws_*</code> tools and managed with <code>hpc-compose workspace status/allocate/extend/release</code>; a common home for the shared cache directory. See <a href="workspaces.md">Manage Cluster Workspaces</a>.</dd>
 
-<dt id="x-runtime-prepare"><code>x-runtime.prepare</code></dt>
-<dd>The spec block for image-preparation commands and mounts; <code>x-enroot.prepare</code> is an accepted Pyxis/Enroot alias. See <a href="spec-reference.md#x-runtimeprepare-and-x-enrootprepare"><code>x-runtime.prepare</code></a>.</dd>
+<dt id="x-runtime-prepare"><code>prepare</code></dt>
+<dd>The spec block for image-preparation commands and mounts; <code>prepare</code> is an accepted Pyxis/Enroot alias. See <a href="spec-reference.md#prepare"><code>prepare</code></a>.</dd>
 
 <dt id="x-slurm"><code>x-slurm</code></dt>
-<dd>The spec section for Slurm settings and <code>hpc-compose</code> runtime extensions, available at the top level and per service. See <a href="spec-reference.md#x-slurm"><code>x-slurm</code></a>.</dd>
+<dd>The spec section for Slurm settings and <code>hpc-compose</code> runtime extensions, available at the top level and per service. See <a href="spec-reference.md#slurm"><code>x-slurm</code></a>.</dd>
 
 </dl>
 

@@ -1,40 +1,21 @@
 name: llm-curl-workflow
-
-x-slurm:
-  job_name: llm-curl-workflow
-  time: "00:30:00"
-  mem: 32G
-  cpus_per_task: 8
-  gpus: 1
-  # Uncomment if your cluster requires them.
-  # partition: gpu
-  # account: my-project
-  # Set CACHE_DIR to a path visible from the submission host and compute nodes.
-  cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
-  complete_on:
-    - curl_client
-
 services:
   llm:
     image: ghcr.io/ggml-org/llama.cpp:server-cuda
     environment:
       MODEL_FILE: model.gguf
     volumes:
-      - $HOME/models:/models
-    command:
-      - /bin/sh
-      - -lc
-      - |
-        set -eu
-        exec /app/llama-server -m /models/$$MODEL_FILE --host 0.0.0.0 --port 8080
-    readiness:
-      type: log
-      pattern: "main: model loaded"
-      timeout_seconds: 300
-    x-slurm:
+    - $HOME/models:/models
+    slurm:
       gpus: 1
       cpus_per_task: 4
-
+    readiness:
+      type: log
+      pattern: 'main: model loaded'
+      timeout: 5m
+    script: |
+      set -eu
+      exec /app/llama-server -m /models/$MODEL_FILE --host 0.0.0.0 --port 8080
   curl_client:
     image: debian:bookworm-slim
     depends_on:
@@ -42,38 +23,43 @@ services:
         condition: service_healthy
     environment:
       LLM_BASE_URL: http://127.0.0.1:8080
-    command:
-      - /bin/sh
-      - -lc
-      - |
-        set -eu
-        cat >/tmp/request.json <<'JSON'
-        {
-          "model": "local-model",
-          "messages": [
-            {
-              "role": "system",
-              "content": "You are a concise assistant."
-            },
-            {
-              "role": "user",
-              "content": "Explain what readiness checks do in one sentence."
-            }
-          ],
-          "temperature": 0.2,
-          "max_tokens": 64
-        }
-        JSON
-        echo "Sending test request to $$LLM_BASE_URL/v1/chat/completions"
-        curl --fail --show-error --silent \
-          -H 'Content-Type: application/json' \
-          --data @/tmp/request.json \
-          "$$LLM_BASE_URL/v1/chat/completions"
-    x-runtime:
-      prepare:
-        commands:
-          - apt-get update
-          - apt-get install -y --no-install-recommends bash ca-certificates curl
-          - rm -rf /var/lib/apt/lists/*
-    x-slurm:
+    prepare:
+      commands:
+      - apt-get update
+      - apt-get install -y --no-install-recommends bash ca-certificates curl
+      - rm -rf /var/lib/apt/lists/*
+    slurm:
       cpus_per_task: 1
+    script: |
+      set -eu
+      cat >/tmp/request.json <<'JSON'
+      {
+        "model": "local-model",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a concise assistant."
+          },
+          {
+            "role": "user",
+            "content": "Explain what readiness checks do in one sentence."
+          }
+        ],
+        "temperature": 0.2,
+        "max_tokens": 64
+      }
+      JSON
+      echo "Sending test request to $LLM_BASE_URL/v1/chat/completions"
+      curl --fail --show-error --silent \
+        -H 'Content-Type: application/json' \
+        --data @/tmp/request.json \
+        "$LLM_BASE_URL/v1/chat/completions"
+slurm:
+  job_name: llm-curl-workflow
+  time: 00:30:00
+  mem: 32G
+  cpus_per_task: 8
+  gpus: 1
+  cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
+  complete_on:
+  - curl_client

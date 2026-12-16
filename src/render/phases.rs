@@ -23,11 +23,11 @@ pub(super) fn render_phase_helpers(out: &mut String, plan: &RuntimePlan) {
         .collect();
     let min_seconds: Vec<String> = phases
         .iter()
-        .map(|p| p.min_seconds.unwrap_or(0).to_string())
+        .map(|p| p.min_seconds().unwrap_or(0).to_string())
         .collect();
     let warn_after_seconds: Vec<String> = phases
         .iter()
-        .map(|p| p.warn_after_seconds.unwrap_or(0).to_string())
+        .map(|p| p.warn_after_seconds().unwrap_or(0).to_string())
         .collect();
 
     let mut enter_kind = Vec::with_capacity(phases.len());

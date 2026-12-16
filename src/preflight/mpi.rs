@@ -29,7 +29,7 @@ pub(super) fn check_mpi_support(
                 contextual: false,
                 message: format!("failed to query '{srun_bin} --mpi=list': {err}"),
                 remediation: Some(
-                    "Run 'srun --mpi=list' on the target cluster and confirm the requested x-slurm.mpi.type is available.".to_string(),
+                    "Run 'srun --mpi=list' on the target cluster and confirm the requested slurm.mpi.type is available.".to_string(),
                 ),
             });
             return;
@@ -44,7 +44,7 @@ pub(super) fn check_mpi_support(
             contextual: false,
             message: format!("'{srun_bin} --mpi=list' exited without listing MPI plugin types"),
             remediation: Some(
-                "Run 'srun --mpi=list' on the target cluster and confirm the requested x-slurm.mpi.type is available.".to_string(),
+                "Run 'srun --mpi=list' on the target cluster and confirm the requested slurm.mpi.type is available.".to_string(),
             ),
         });
         return;
@@ -69,10 +69,10 @@ pub(super) fn check_mpi_support(
                 level: Level::Warn,
                 contextual: false,
                 message: format!(
-                    "service '{service_name}' requests x-slurm.mpi.type='{mpi_type}', but 'srun --mpi=list' did not advertise it"
+                    "service '{service_name}' requests slurm.mpi.type='{mpi_type}', but 'srun --mpi=list' did not advertise it"
                 ),
                 remediation: Some(
-                    "Use a supported services.<name>.x-slurm.mpi.type for this cluster, or keep site-specific MPI launch flags in services.<name>.x-slurm.extra_srun_args.".to_string(),
+                    "Use a supported services.<name>.slurm.mpi.type for this cluster, or keep site-specific MPI launch flags in services.<name>.slurm.extra_srun_args.".to_string(),
                 ),
             });
         }
@@ -83,7 +83,7 @@ pub(super) fn check_mpi_support(
                     level: Level::Ok,
                     contextual: false,
                     message: format!(
-                        "service '{service_name}' MPI profile '{}' is compatible with x-slurm.mpi.type='{mpi_type}'",
+                        "service '{service_name}' MPI profile '{}' is compatible with slurm.mpi.type='{mpi_type}'",
                         profile.as_str()
                     ),
                     remediation: None,
@@ -93,7 +93,7 @@ pub(super) fn check_mpi_support(
                     level: Level::Warn,
                     contextual: false,
                     message: format!(
-                        "service '{service_name}' MPI profile '{}' usually expects {}, but x-slurm.mpi.type='{mpi_type}' was requested",
+                        "service '{service_name}' MPI profile '{}' usually expects {}, but slurm.mpi.type='{mpi_type}' was requested",
                         profile.as_str(),
                         preferred_mpi_type_description(profile)
                     ),
@@ -117,7 +117,7 @@ pub(super) fn check_mpi_support(
                         "service '{service_name}' uses MPI profile 'intel_mpi' without I_MPI_PMI_LIBRARY and no Slurm PMI-2 library was discovered"
                     ),
                     remediation: Some(
-                        "Set services.<name>.x-slurm.mpi.host_mpi.env.I_MPI_PMI_LIBRARY to the cluster's libpmi2.so path.".to_string(),
+                        "Set services.<name>.slurm.mpi.host_mpi.env.I_MPI_PMI_LIBRARY to the cluster's libpmi2.so path.".to_string(),
                     ),
                 });
             }
@@ -144,13 +144,13 @@ pub(super) fn check_mpi_support(
 pub(super) fn profile_mpi_type_remediation(profile: MpiProfile) -> &'static str {
     match profile {
         MpiProfile::Openmpi => {
-            "Use x-slurm.mpi.type=pmix, a versioned pmix_v* plugin, or pmi2 if that is what this cluster advertises."
+            "Use slurm.mpi.type=pmix, a versioned pmix_v* plugin, or pmi2 if that is what this cluster advertises."
         }
         MpiProfile::Mpich => {
-            "Use x-slurm.mpi.type=pmi2, or a PMIx plugin only when this MPICH stack is PMIx-capable on this cluster."
+            "Use slurm.mpi.type=pmi2, or a PMIx plugin only when this MPICH stack is PMIx-capable on this cluster."
         }
         MpiProfile::IntelMpi => {
-            "Use x-slurm.mpi.type=pmi2 and set I_MPI_PMI_LIBRARY when the Intel MPI stack needs Slurm's PMI-2 library."
+            "Use slurm.mpi.type=pmi2 and set I_MPI_PMI_LIBRARY when the Intel MPI stack needs Slurm's PMI-2 library."
         }
     }
 }
@@ -178,7 +178,7 @@ fn matching_mpi_installation(
 
 fn host_mpi_remediation_snippet(install: &MpiInstallationProfile) -> String {
     let mut lines = vec!["Add an explicit host MPI block, for example:".to_string()];
-    lines.push("x-slurm.mpi.host_mpi:".to_string());
+    lines.push("slurm.mpi.host_mpi:".to_string());
     if !install.bind_paths.is_empty() {
         lines.push("  bind_paths:".to_string());
         for bind in &install.bind_paths {

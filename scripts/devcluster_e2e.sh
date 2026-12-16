@@ -993,7 +993,7 @@ policy_expect_no_warning unknown-account
 pass "validate has nothing to warn about for the base spec, the debug QOS and an unknown account"
 policy_expect_warning time-over-partition-limit "exceeds partition 'short' max_time"
 policy_expect_warning misspelled-partition "did you mean 'short'?"
-policy_expect_warning unknown-qos "x-slurm.qos='express' is not present in the cluster profile"
+policy_expect_warning unknown-qos "slurm.qos='express' is not present in the cluster profile"
 policy_expect_warning feature-not-in-partition "was not found in partition 'short' features"
 policy_expect_warning gpu-on-cpu-partition "partition 'short' does not report GPU GRES"
 

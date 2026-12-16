@@ -104,13 +104,13 @@ pub(super) fn evaluate_smoke_snapshot(
 pub(super) fn validate_preemption_contract(plan: &RuntimePlan) -> Result<()> {
     let mut missing = Vec::new();
     if plan.slurm.resume_dir().is_none() {
-        missing.push("x-slurm.resume");
+        missing.push("slurm.resume");
     }
     if plan.slurm.requeue != Some(true) {
-        missing.push("x-slurm.requeue: true");
+        missing.push("slurm.requeue: true");
     }
     if plan.slurm.signal.is_none() {
-        missing.push("x-slurm.signal");
+        missing.push("slurm.signal");
     }
     if !plan.ordered_services.iter().any(|service| {
         service
@@ -440,11 +440,13 @@ fn manual_smoke_cancel_command(context: &ResolvedContext, record: &SubmissionRec
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn smoke_test_via_dev_cluster(
     context: &ResolvedContext,
     time: &str,
     timeout: &str,
     script_out: Option<PathBuf>,
+    wrap: &[String],
     flags: PrepareFlags,
     output_format: OutputFormat,
     quiet: bool,
@@ -508,6 +510,9 @@ pub(super) fn smoke_test_via_dev_cluster(
     }
     if let Some(path) = script_out {
         args.extend([OsString::from("--script-out"), OsString::from(path)]);
+    }
+    for entry in wrap {
+        args.extend([OsString::from("--wrap"), OsString::from(entry)]);
     }
     if flags.keep_failed_prep {
         args.push(OsString::from("--keep-failed-prep"));
@@ -636,6 +641,7 @@ pub(crate) fn smoke_test(
     timeout: String,
     preemption_grace: Option<String>,
     script_out: Option<PathBuf>,
+    wrap: Vec<String>,
     flags: PrepareFlags,
     format: Option<OutputFormat>,
     quiet: bool,
@@ -679,6 +685,7 @@ pub(crate) fn smoke_test(
             &time,
             &timeout,
             script_out,
+            &wrap,
             flags,
             output_format,
             quiet,
@@ -697,6 +704,7 @@ pub(crate) fn smoke_test(
         let prepared = prepare_local_launch(
             &context,
             script_out,
+            &wrap,
             flags,
             output_format,
             quiet,
@@ -716,6 +724,7 @@ pub(crate) fn smoke_test(
             &context,
             script_out,
             Some(time),
+            &wrap,
             flags,
             false,
             false,
@@ -895,7 +904,7 @@ fn run_smoke_phases(inputs: SmokePhaseInputs<'_>) -> Result<SmokePhaseResult> {
         if !ready {
             (ready_snapshot, ready_timed_out)
         } else {
-            let signal = preemption_signal.context("test --preemption requires x-slurm.signal")?;
+            let signal = preemption_signal.context("test --preemption requires slurm.signal")?;
             progress.set_phase(format!("sending {}", signal.name.as_str()));
             send_preemption_signal(context, record, signal)?;
             phases.push(SmokePhase {
@@ -1003,7 +1012,7 @@ mod tests {
             format!(
                 concat!(
                     "name: smoke-tracked\n",
-                    "x-slurm:\n",
+                    "slurm:\n",
                     "  cache_dir: {}\n",
                     "services:\n",
                     "  app:\n",

@@ -36,7 +36,7 @@ mod tests {
         fs::write(
             &compose,
             r#"name: snapshot-demo
-x-slurm:
+slurm:
   cache_dir: /shared/hpc-compose-cache
 services:
   app:
@@ -69,7 +69,7 @@ services:
 runtime:
   backend: pyxis
   gpu: auto
-x-slurm:
+slurm:
   cache_dir: /shared/hpc-compose-cache
 services:
   app:
@@ -79,7 +79,7 @@ services:
       API_TOKEN: <redacted>
       MIRROR: <redacted>
       SAFE: visible
-    x-slurm:
+    slurm:
       failure_policy:
         mode: fail_job
 "#;
@@ -89,8 +89,10 @@ services:
         // typed config, so every field the writer omits must be optional.
         let reloaded: EffectiveComposeConfig = serde_norway::from_str(&snapshot)
             .expect("snapshot loads back as the typed effective config");
-        assert!(reloaded.software_env.is_empty());
-        assert!(reloaded.services["app"].software_env.is_empty());
+        assert!(reloaded.modules.is_empty() && reloaded.spack.is_none());
+        assert!(
+            reloaded.services["app"].modules.is_empty() && reloaded.services["app"].spack.is_none()
+        );
 
         let runtime_plan = crate::runtime_plan::build_runtime_plan(&plan);
         let script_path = tmpdir.path().join("job.sbatch");

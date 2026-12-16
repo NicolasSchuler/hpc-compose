@@ -178,6 +178,10 @@ pub struct JobBundleReceiptEntry {
     /// and `prepare_recipe_sha256` when `x-runtime.prepare` customized a base image).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub service_images: BTreeMap<String, super::provenance::ResolvedImageDigest>,
+    /// Per-service redaction-safe profiler/command wrapper provenance (`label`
+    /// basename + `argv_sha256`) when `services.<svc>.wrap` or `--wrap` was active.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub service_wraps: BTreeMap<String, super::provenance::ServiceWrapProvenance>,
 }
 
 /// Top-level `bundle-receipt.json` sealing a publish-safe run bundle.
@@ -267,6 +271,15 @@ pub struct RunBundleExportReport {
     /// Hex SHA-256 of `<out_dir>.tar.gz` when `--tarball` was enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tarball_sha256: Option<String>,
+    /// Path to `SIGNATURES/01-author-<fp16>.sshsig` when `--sign` was enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_path: Option<PathBuf>,
+    /// Path to `<out_dir>.tar.gz.sha256.sshsig` when `--tarball --sign` was enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tarball_signature_path: Option<PathBuf>,
+    /// Canonical `SHA256:...` public-key fingerprint used when `--sign` was enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_fingerprint: Option<String>,
     /// Total number of hashed files listed in `SHA256SUMS`.
     pub file_count: usize,
     /// Sealed bundle receipt.
@@ -290,6 +303,10 @@ pub struct RunBundleVerifyReport {
     pub receipt: RunBundleReceipt,
     /// Aggregate redaction summary from `redaction-report.json`.
     pub redaction: RedactionSummary,
+    /// Cryptographic signature and chain-of-custody verification report when
+    /// signatures or a trust policy are present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<crate::trust::BundleTrustReport>,
 }
 
 impl RunBundleVerifyReport {
@@ -303,7 +320,7 @@ impl RunBundleVerifyReport {
         } else {
             format!(": {}", self.jobs_replayed.join(", "))
         };
-        vec![
+        let mut lines = vec![
             format!(
                 "Bundle integrity verified: {} ({} files match SHA256SUMS; {} job(s) load offline{jobs})",
                 self.bundle_dir.display(),
@@ -311,8 +328,34 @@ impl RunBundleVerifyReport {
                 self.jobs_replayed.len(),
             ),
             "  checked: digests, receipt bindings, schemas, safe paths, event order".to_string(),
-            "  not checked: equivalence with the original run's results".to_string(),
-        ]
+        ];
+        if let Some(trust) = self.trust.as_ref() {
+            match trust.signature_status {
+                crate::trust::SignatureStatus::Verified => {
+                    for sig in trust.author_signatures.iter().filter(|s| s.valid) {
+                        lines.push(format!(
+                            "  signature: VERIFIED ({}, {}, {})",
+                            sig.principal, sig.key_fingerprint, sig.namespace
+                        ));
+                    }
+                }
+                crate::trust::SignatureStatus::PresentUnverified => {
+                    let count = trust.author_signatures.len();
+                    lines.push(format!(
+                        "  signature: PRESENT BUT UNVERIFIED ({count} detached .sshsig file(s); pass --verify-key <PUB> or --allowed-signers <FILE> to verify)"
+                    ));
+                }
+                crate::trust::SignatureStatus::Failed => {
+                    lines.push(format!(
+                        "  signature: FAILED ({})",
+                        trust.failures.join("; ")
+                    ));
+                }
+                crate::trust::SignatureStatus::Unsigned => {}
+            }
+        }
+        lines.push("  not checked: equivalence with the original run's results".to_string());
+        lines
     }
 }
 
@@ -321,6 +364,16 @@ impl RunBundleVerifyReport {
 pub fn export_run_bundle(
     records: &[SubmissionRecord],
     options: &RunBundleExportOptions,
+) -> Result<RunBundleExportReport> {
+    export_run_bundle_with_signing(records, options, None)
+}
+
+/// Exports a publish-safe run bundle and optionally signs `SHA256SUMS` (and
+/// `<out>.tar.gz.sha256` when `--tarball` is set) using `SSHSIG`.
+pub(crate) fn export_run_bundle_with_signing(
+    records: &[SubmissionRecord],
+    options: &RunBundleExportOptions,
+    signing: Option<(&crate::signing::SigningKeySource, &str)>,
 ) -> Result<RunBundleExportReport> {
     if records.is_empty() {
         bail!("jobs export requires at least one tracked job record");
@@ -401,6 +454,35 @@ pub fn export_run_bundle(
     let result = export_into_staging(records, &effective_options, &staging_dir);
     match result {
         Ok(mut staged) => {
+            // Optional post-seal Role-B author signature over SHA256SUMS, written
+            // inside `SIGNATURES/` BEFORE packing any `--tarball` so the tarball
+            // carries the detached bundle signature as well.
+            let signed_bundle_rel: Option<(String, String)> =
+                if let Some((key_source, ssh_keygen_bin)) = signing {
+                    let signed = match crate::signing::sign_file(
+                        crate::trust::SignatureNamespace::BundleV1,
+                        &staged.checksums_path,
+                        key_source,
+                        ssh_keygen_bin,
+                    ) {
+                        Ok(signed) => signed,
+                        Err(err) => {
+                            let _ = fs::remove_dir_all(&staging_dir);
+                            return Err(err);
+                        }
+                    };
+                    let sig_name = crate::signing::author_signature_filename(&signed.short_key_id);
+                    let sig_rel = format!("{}/{sig_name}", crate::signing::SIGNATURES_DIR_NAME);
+                    let sig_path = staging_dir.join(&sig_rel);
+                    if let Err(err) = crate::signing::write_signature_file(&sig_path, &signed.pem) {
+                        let _ = fs::remove_dir_all(&staging_dir);
+                        return Err(err);
+                    }
+                    Some((sig_rel, signed.key_fingerprint))
+                } else {
+                    None
+                };
+
             // Build the deterministic tarball from the staged directory BEFORE
             // committing `out_dir`, so a tarball error never leaves a committed
             // directory blocking retry.
@@ -448,6 +530,10 @@ pub fn export_run_bundle(
             staged.badge_path = options
                 .badge_generator
                 .map(|_| out_dir.join(BADGE_FILE_NAME));
+            if let Some((sig_rel, fp)) = signed_bundle_rel {
+                staged.signature_path = Some(out_dir.join(sig_rel));
+                staged.signer_fingerprint = Some(fp);
+            }
             if let Some((tarball_name, tarball_path, sha_path, tmp_tar, sha)) = staged_tarball {
                 if let Err(err) = publish_file_no_clobber(&tmp_tar, &tarball_path) {
                     let _ = fs::remove_file(&tmp_tar);
@@ -457,6 +543,17 @@ pub fn export_run_bundle(
                     &sha_path,
                     format!("{sha}  {tarball_name}\n").as_bytes(),
                 )?;
+                if let Some((key_source, ssh_keygen_bin)) = signing {
+                    let tar_signed = crate::signing::sign_file(
+                        crate::trust::SignatureNamespace::TarballV1,
+                        &sha_path,
+                        key_source,
+                        ssh_keygen_bin,
+                    )?;
+                    let tar_sig_path = crate::signing::sidecar_signature_path(&sha_path);
+                    crate::signing::write_signature_file(&tar_sig_path, &tar_signed.pem)?;
+                    staged.tarball_signature_path = Some(tar_sig_path);
+                }
                 staged.tarball_path = Some(tarball_path);
                 staged.tarball_sha256 = Some(sha);
             }
@@ -671,6 +768,9 @@ fn export_into_staging(
         badge_path: badge_included.then(|| staging_dir.join(BADGE_FILE_NAME)),
         tarball_path: None,
         tarball_sha256: None,
+        signature_path: None,
+        tarball_signature_path: None,
+        signer_fingerprint: None,
         file_count: file_digests.len(),
         receipt,
         redaction: redaction_summary,
@@ -1141,6 +1241,11 @@ fn export_one_job(
             .provenance
             .as_ref()
             .map(|p| p.image_digests.clone())
+            .unwrap_or_default(),
+        service_wraps: exported_record
+            .provenance
+            .as_ref()
+            .map(|p| p.service_wraps.clone())
             .unwrap_or_default(),
     };
 
@@ -2189,6 +2294,9 @@ fn build_redacted_record(
             })
             .collect();
         prov.staged_inputs = scrubbed_staged;
+        for wrap in prov.service_wraps.values_mut() {
+            wrap.label = super::provenance::wrap_tool_label(&wrap.label);
+        }
     }
     if let Some(lineage) = out.lineage.as_mut()
         && let Some(parent_compose) = lineage.parent_compose_file.as_ref()
@@ -2285,6 +2393,7 @@ fn redact_config_snapshot_yaml(
                             | "complete_on"
                             | "phases"
                             | "extract"
+                            | "teardown_grace"
                             | "teardown_grace_seconds"
                     )
                 )
@@ -2334,9 +2443,33 @@ fn redact_config_snapshot_yaml(
             service.retain(|key, _| {
                 matches!(
                     key.as_str(),
-                    Some("depends_on" | "image" | "readiness" | "x-slurm" | "environment")
+                    Some(
+                        "depends_on"
+                            | "image"
+                            | "readiness"
+                            | "slurm"
+                            | "x-slurm"
+                            | "environment"
+                            | "wrap"
+                    )
                 )
             });
+            if let Some(wrap) = service.get_mut("wrap") {
+                let first_token = match wrap {
+                    Value::Sequence(items) => items.first().and_then(Value::as_str),
+                    Value::String(raw) => raw.split_whitespace().next(),
+                    _ => None,
+                };
+                let label = first_token
+                    .map(super::provenance::wrap_tool_label)
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or_else(|| "wrapper".to_string());
+                let placeholder = format!("<redacted-wrap:{label}>");
+                if let Some(token) = first_token {
+                    redactor.scrub_path_value(token, &placeholder);
+                }
+                *wrap = Value::Sequence(vec![Value::String(placeholder)]);
+            }
             if let Some(readiness) = service.get_mut("readiness") {
                 let keep = readiness.as_mapping_mut().is_some_and(|map| {
                     // Retain only redaction-safe structural fields (never URLs,
@@ -2345,7 +2478,15 @@ fn redact_config_snapshot_yaml(
                     map.retain(|k, _| {
                         matches!(
                             k.as_str(),
-                            Some("type" | "port" | "seconds" | "status_code" | "timeout_seconds")
+                            Some(
+                                "type"
+                                    | "port"
+                                    | "duration"
+                                    | "seconds"
+                                    | "status_code"
+                                    | "timeout"
+                                    | "timeout_seconds"
+                            )
                         )
                     });
                     map.get("type").and_then(Value::as_str).is_some()
@@ -2372,14 +2513,16 @@ fn redact_config_snapshot_yaml(
                     service.remove("environment");
                 }
             }
-            if let Some(slurm) = service.get_mut("x-slurm") {
-                slurm.as_mapping_mut()?.retain(|key, _| {
-                    resource(key)
-                        || matches!(
-                            key.as_str(),
-                            Some("failure_policy" | "placement" | "time_limit")
-                        )
-                });
+            for section in ["slurm", "x-slurm"] {
+                if let Some(slurm) = service.get_mut(section) {
+                    slurm.as_mapping_mut()?.retain(|key, _| {
+                        resource(key)
+                            || matches!(
+                                key.as_str(),
+                                Some("failure_policy" | "placement" | "time_limit")
+                            )
+                    });
+                }
             }
             if let Some(image) = service.get_mut("image")
                 && let Some(raw) = image.as_str()
@@ -2880,6 +3023,44 @@ pub fn verify_run_bundle(bundle_dir: &Path) -> Result<RunBundleVerifyReport> {
 
     let jobs_replayed = verify_archive_replay_in_dir(bundle_dir, &receipt.jobs)?;
 
+    // Strictly validate SIGNATURES/ whenever present (rejecting symlinks,
+    // rogue filenames, nested directories, >64 KiB files, or >64 entries).
+    let sig_dir = bundle_dir.join(crate::signing::SIGNATURES_DIR_NAME);
+    let trust = if fs::symlink_metadata(&sig_dir).is_ok() {
+        let sig_files = crate::signing::read_signature_dir_checked(&sig_dir)?;
+        if sig_files.is_empty() {
+            None
+        } else {
+            let checksums_bytes = fs::read(bundle_dir.join(CHECKSUMS_FILE_NAME))?;
+            let mut author_signatures = Vec::new();
+            for (filename, pem) in sig_files {
+                let (key_fingerprint, namespace) = crate::trust::inspect_sshsig_envelope(&pem)?;
+                author_signatures.push(crate::trust::VerifiedSignatureRecord {
+                    filename,
+                    principal: "<unverified>".to_string(),
+                    key_fingerprint,
+                    namespace,
+                    valid: false,
+                    detail: Some(
+                        "signature present; pass --verify-key or --allowed-signers to verify"
+                            .to_string(),
+                    ),
+                });
+            }
+            Some(crate::trust::BundleTrustReport {
+                bundle_root_sha256: crate::trust::sha256_hex(&checksums_bytes),
+                signature_status: crate::trust::SignatureStatus::PresentUnverified,
+                author_signatures,
+                witness_signatures: Vec::new(),
+                container_chain: Vec::new(),
+                policy_satisfied: true,
+                failures: Vec::new(),
+            })
+        }
+    } else {
+        None
+    };
+
     Ok(RunBundleVerifyReport {
         bundle_dir: bundle_dir.to_path_buf(),
         verified: true,
@@ -2887,7 +3068,258 @@ pub fn verify_run_bundle(bundle_dir: &Path) -> Result<RunBundleVerifyReport> {
         jobs_replayed,
         receipt,
         redaction: report.summary,
+        trust,
     })
+}
+
+/// Verifies an exported run bundle directory OR `.tar.gz` tarball offline,
+/// enforcing detached `SSHSIG` verification whenever `verify_key` or
+/// `allowed_signers` is provided.
+pub fn verify_run_bundle_with_trust(
+    target: &Path,
+    verify_key: Option<&str>,
+    allowed_signers: Option<&Path>,
+) -> Result<RunBundleVerifyReport> {
+    let anchor = crate::signing::load_trust_anchor(
+        verify_key,
+        allowed_signers,
+        &[
+            crate::trust::SignatureNamespace::BundleV1,
+            crate::trust::SignatureNamespace::TarballV1,
+        ],
+    )?;
+
+    let meta = fs::symlink_metadata(target)
+        .with_context(|| format!("failed to inspect bundle '{}'", target.display()))?;
+    if meta.file_type().is_symlink() {
+        bail!(
+            "refusing to verify symlinked bundle path '{}'",
+            target.display()
+        );
+    }
+
+    if meta.is_file() {
+        return verify_run_bundle_tarball_with_trust(target, anchor.as_ref());
+    }
+    verify_run_bundle_dir_with_anchor(target, anchor.as_ref())
+}
+
+fn verify_run_bundle_tarball_with_trust(
+    tarball_path: &Path,
+    anchor: Option<&crate::signing::LoadedTrustAnchor>,
+) -> Result<RunBundleVerifyReport> {
+    // Check sibling `.sha256` and `.sha256.sshsig` if present.
+    let sha_path = PathBuf::from(format!("{}.sha256", tarball_path.display()));
+    if fs::symlink_metadata(&sha_path).is_ok() {
+        crate::signing::ensure_regular_non_symlink(&sha_path, "tarball checksum file")?;
+        let sha_bytes = fs::read(&sha_path)
+            .with_context(|| format!("failed to read '{}'", sha_path.display()))?;
+        let sha_text = String::from_utf8(sha_bytes.clone())
+            .with_context(|| format!("non-UTF-8 checksum file '{}'", sha_path.display()))?;
+        let first_line = sha_text
+            .lines()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("empty checksum file '{}'", sha_path.display()))?;
+        let (expected_sha, _) = first_line.split_once("  ").ok_or_else(|| {
+            anyhow::anyhow!("malformed checksum line in '{}'", sha_path.display())
+        })?;
+        let actual_sha = sha256_file(tarball_path)?;
+        if actual_sha != expected_sha.trim() {
+            bail!(
+                "tarball SHA-256 mismatch for '{}': expected {}, observed {}",
+                tarball_path.display(),
+                expected_sha.trim(),
+                actual_sha
+            );
+        }
+        let tar_sig_path = crate::signing::sidecar_signature_path(&sha_path);
+        if fs::symlink_metadata(&tar_sig_path).is_ok()
+            && let Some(anchor) = anchor
+        {
+            let pem = crate::signing::read_sshsig_file_bounded(&tar_sig_path)?;
+            let sig_name = tar_sig_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("tarball.sha256.sshsig");
+            let rec = crate::trust::verify_sshsig_bytes(
+                sig_name,
+                &pem,
+                crate::trust::SignatureNamespace::TarballV1,
+                &sha_bytes,
+                &anchor.signers,
+                Some(crate::time_util::unix_timestamp_now()),
+            )?;
+            if !rec.valid {
+                bail!(
+                    "tarball signature verification failed for '{}': {}",
+                    tar_sig_path.display(),
+                    rec.detail
+                        .unwrap_or_else(|| "invalid signature".to_string())
+                );
+            }
+        }
+    }
+
+    // Extract tarball safely into an isolated temporary directory rejecting
+    // symlinks, hardlinks, absolute paths, and `..` traversal.
+    let tmp_root = env_temp_verify_dir()?;
+    let res = (|| {
+        let file = File::open(tarball_path)
+            .with_context(|| format!("failed to open tarball '{}'", tarball_path.display()))?;
+        let decoder = flate2::read::GzDecoder::new(file);
+        let mut archive = tar::Archive::new(decoder);
+        let mut top_dirs: BTreeSet<String> = BTreeSet::new();
+        for entry in archive
+            .entries()
+            .with_context(|| format!("failed to read tarball '{}'", tarball_path.display()))?
+        {
+            let mut entry = entry?;
+            let entry_type = entry.header().entry_type();
+            if !(entry_type.is_file() || entry_type.is_dir()) {
+                bail!(
+                    "disallowed non-regular tar entry type ({entry_type:?}) inside '{}'",
+                    tarball_path.display()
+                );
+            }
+            let rel_path = entry.path()?.into_owned();
+            if rel_path.is_absolute() {
+                bail!(
+                    "disallowed absolute path '{}' inside tarball '{}'",
+                    rel_path.display(),
+                    tarball_path.display()
+                );
+            }
+            let mut first_comp: Option<String> = None;
+            for comp in rel_path.components() {
+                let Component::Normal(part) = comp else {
+                    bail!(
+                        "disallowed path traversal '{}' inside tarball '{}'",
+                        rel_path.display(),
+                        tarball_path.display()
+                    );
+                };
+                if first_comp.is_none() {
+                    first_comp = Some(part.to_string_lossy().into_owned());
+                }
+            }
+            if let Some(top) = first_comp {
+                top_dirs.insert(top);
+            }
+            let dst = tmp_root.join(&rel_path);
+            if entry_type.is_dir() {
+                fs::create_dir_all(&dst)?;
+            } else {
+                if let Some(parent) = dst.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut out = OpenOptions::new().write(true).create_new(true).open(&dst)?;
+                std::io::copy(&mut entry, &mut out)?;
+            }
+        }
+        let extracted_root = if top_dirs.len() == 1 {
+            let top = top_dirs.into_iter().next().expect("one top dir");
+            let candidate = tmp_root.join(top);
+            if candidate.is_dir() {
+                candidate
+            } else {
+                tmp_root.clone()
+            }
+        } else {
+            tmp_root.clone()
+        };
+        let mut report = verify_run_bundle_dir_with_anchor(&extracted_root, anchor)?;
+        report.bundle_dir = tarball_path.to_path_buf();
+        Ok(report)
+    })();
+    let _ = fs::remove_dir_all(&tmp_root);
+    res
+}
+
+fn env_temp_verify_dir() -> Result<PathBuf> {
+    let id = BUNDLE_STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("hpc-compose-verify-{}-{id}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dir)
+}
+
+fn verify_run_bundle_dir_with_anchor(
+    bundle_dir: &Path,
+    anchor: Option<&crate::signing::LoadedTrustAnchor>,
+) -> Result<RunBundleVerifyReport> {
+    let mut report = verify_run_bundle(bundle_dir)?;
+    let Some(anchor) = anchor else {
+        return Ok(report);
+    };
+
+    let checksums_path = bundle_dir.join(CHECKSUMS_FILE_NAME);
+    let checksums_bytes = fs::read(&checksums_path)
+        .with_context(|| format!("failed to read {}", checksums_path.display()))?;
+    let bundle_root_sha256 = crate::trust::sha256_hex(&checksums_bytes);
+    let sig_dir = bundle_dir.join(crate::signing::SIGNATURES_DIR_NAME);
+    if fs::symlink_metadata(&sig_dir).is_err() {
+        bail!(
+            "bundle '{}' is unsigned; trust policy ({}) requires a valid author signature in {}/",
+            bundle_dir.display(),
+            anchor.source_label,
+            crate::signing::SIGNATURES_DIR_NAME
+        );
+    }
+    let sig_files = crate::signing::read_signature_dir_checked(&sig_dir)?;
+    if sig_files.is_empty() {
+        bail!(
+            "bundle '{}' contains no .sshsig files in {}/; trust policy ({}) requires a valid author signature",
+            bundle_dir.display(),
+            crate::signing::SIGNATURES_DIR_NAME,
+            anchor.source_label
+        );
+    }
+
+    let now = crate::time_util::unix_timestamp_now();
+    let mut author_signatures = Vec::new();
+    let mut failures = Vec::new();
+    for (filename, pem) in sig_files {
+        let rec = crate::trust::verify_sshsig_bytes(
+            &filename,
+            &pem,
+            crate::trust::SignatureNamespace::BundleV1,
+            &checksums_bytes,
+            &anchor.signers,
+            Some(now),
+        )?;
+        if !rec.valid {
+            failures.push(format!(
+                "{}: {}",
+                filename,
+                rec.detail
+                    .as_deref()
+                    .unwrap_or("signature verification failed")
+            ));
+        }
+        author_signatures.push(rec);
+    }
+    let valid_count = author_signatures.iter().filter(|r| r.valid).count();
+    if valid_count == 0 {
+        bail!(
+            "bundle signature verification failed for '{}': {}",
+            bundle_dir.display(),
+            failures.join("; ")
+        );
+    }
+    report.trust = Some(crate::trust::BundleTrustReport {
+        bundle_root_sha256,
+        signature_status: crate::trust::SignatureStatus::Verified,
+        author_signatures,
+        witness_signatures: Vec::new(),
+        container_chain: Vec::new(),
+        policy_satisfied: true,
+        failures: Vec::new(),
+    });
+    Ok(report)
 }
 
 fn verify_receipt_binding(
@@ -2949,6 +3381,12 @@ fn collect_bundle_relative_files(root: &Path) -> Result<Vec<String>> {
                 bail!("unexpected symlink {} inside bundle", path.display());
             }
             if meta.is_dir() {
+                if dir == base
+                    && path.file_name().and_then(|n| n.to_str())
+                        == Some(crate::signing::SIGNATURES_DIR_NAME)
+                {
+                    continue;
+                }
                 walk(base, &path, out)?;
             } else if meta.is_file() {
                 let rel_path = path.strip_prefix(base).expect("path under base");
@@ -3024,6 +3462,12 @@ fn write_deterministic_bundle_tarball(
         tar.follow_symlinks(false);
         let mut all_files = collect_bundle_relative_files(bundle_dir)?;
         all_files.push(CHECKSUMS_FILE_NAME.to_string());
+        let sig_dir = bundle_dir.join(crate::signing::SIGNATURES_DIR_NAME);
+        if fs::symlink_metadata(&sig_dir).is_ok() {
+            for (name, _) in crate::signing::read_signature_dir_checked(&sig_dir)? {
+                all_files.push(format!("{}/{name}", crate::signing::SIGNATURES_DIR_NAME));
+            }
+        }
         all_files.sort();
         for rel in all_files {
             let src = bundle_dir.join(&rel);
@@ -3985,7 +4429,7 @@ services:
             .expect("watchdog must parse from redacted snapshot")
             .expect("watchdog present");
         assert!(watchdog.enabled);
-        assert_eq!(watchdog.grace_period_seconds, 60);
+        assert_eq!(watchdog.grace_period, 60);
         assert_eq!(
             crate::spec::EffectiveComposeConfig::snapshot_metrics_interval_seconds(&redacted),
             Some(5)
@@ -4031,6 +4475,7 @@ services:
             verified: true,
             files_verified: 11,
             jobs_replayed: vec!["76009".to_string()],
+            trust: None,
             receipt: RunBundleReceipt {
                 schema_version: BUNDLE_RECEIPT_SCHEMA_VERSION,
                 export_policy_version: BUNDLE_EXPORT_POLICY_VERSION,
@@ -4221,6 +4666,7 @@ services:
                     "dataset-digest".into(),
                 )]),
                 source_content_hash: None,
+                service_wraps: std::collections::BTreeMap::new(),
             });
             let script = format!("export LABEL='{secret}'\n");
             fs::write(&record.script_path, &script).unwrap();
@@ -4351,6 +4797,7 @@ services:
             image_digests: BTreeMap::new(),
             staged_inputs: BTreeMap::new(),
             source_content_hash: None,
+            service_wraps: std::collections::BTreeMap::new(),
         });
         record.config_snapshot_yaml = Some(
             "x-slurm:\n  account: secret-acct\n  partition: gpu-a100\n  cache_dir: /home/batch/cache\n  reservation: maint-99\n  notify:\n    email:\n      to: ops@example.edu\nservices:\n  batch-worker:\n    image: /hkfs/work/workspace/scratch/batch/local.sqsh\n"
@@ -4973,10 +5420,13 @@ services:
                     registry_digest: Some(format!("sha256:{}", "0".repeat(64))),
                     base_artifact_sha256: Some("c".repeat(64)),
                     prepare_recipe_sha256: Some("d".repeat(64)),
+                    base_verification: None,
+                    runtime_verification: None,
                 },
             )]),
             staged_inputs: BTreeMap::new(),
             source_content_hash: Some("e".repeat(64)),
+service_wraps: std::collections::BTreeMap::new(),
         });
 
         let out_dir = tmpdir.path().join("bundle-prov");
@@ -5424,6 +5874,37 @@ services:
         assert!(
             err.to_string().contains("subject array must not be empty"),
             "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn redact_config_snapshot_yaml_scrubs_wrap_host_paths_and_flags() {
+        let raw = r#"
+name: profiled
+runtime:
+  backend: pyxis
+  gpu: auto
+slurm:
+  time: "00:10:00"
+  cache_dir: /shared/alice/cache
+services:
+  train:
+    image: python:3.11-slim
+    wrap:
+      - /opt/nvidia/nsight/bin/nsys
+      - profile
+      - --output=/home/alice/secret_run/out
+"#;
+        let mut redactor = PublishRedactor::default();
+        let redacted =
+            redact_config_snapshot_yaml(raw, &mut redactor, &BTreeSet::new()).expect("redacted");
+        assert!(
+            redacted.contains("<redacted-wrap:nsys>"),
+            "expected redacted wrap placeholder:\n{redacted}"
+        );
+        assert!(
+            !redacted.contains("/opt/nvidia") && !redacted.contains("secret_run"),
+            "raw wrap host path or flags leaked:\n{redacted}"
         );
     }
 }

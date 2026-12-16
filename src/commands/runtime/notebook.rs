@@ -10,8 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use hpc_compose::spec::{
-    CommandSpec, DependsOnSpec, EnvironmentSpec, ReadinessSpec, ServiceEnrootConfig,
-    ServiceRuntimeConfig, ServiceSlurmConfig, ServiceSpec, SoftwareEnvConfig,
+    CommandSpec, DependsOnSpec, EnvironmentSpec, ModuleEnvSpec, ReadinessSpec, ServiceSlurmConfig,
+    ServiceSpec,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -154,7 +154,7 @@ pub(crate) fn build_server_command(args: &NotebookArgs, token: &str) -> Vec<Stri
 pub(crate) fn readiness_spec(preset: &NotebookPreset) -> ReadinessSpec {
     ReadinessSpec::Log {
         pattern: preset.readiness_log_pattern.to_string(),
-        timeout_seconds: None,
+        timeout: None,
     }
 }
 
@@ -174,19 +174,20 @@ pub(crate) fn build_notebook_service_spec(
         image: Some(image.to_string()),
         command: Some(CommandSpec::Vec(command)),
         entrypoint: None,
+        wrap: None,
         script: None,
         env_file: None,
         environment: EnvironmentSpec::Map(env),
+        modules: ModuleEnvSpec::default(),
+        spack: None,
         volumes: args.volumes.clone(),
         working_dir: args.working_dir.clone(),
         depends_on: DependsOnSpec::None,
         readiness: Some(readiness),
-        healthcheck: None,
         assertions: None,
-        software_env: SoftwareEnvConfig::default(),
+        prepare: None,
+        read_only: false,
         slurm: ServiceSlurmConfig::default(),
-        runtime: ServiceRuntimeConfig::default(),
-        enroot: ServiceEnrootConfig::default(),
     }
 }
 

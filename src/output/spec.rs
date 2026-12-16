@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use hpc_compose::context::{ResolvedValue, ValueSource};
 use hpc_compose::lint::{AnalysisLimitation, LintFinding};
-use hpc_compose::lint_fix::AppliedFix;
+use hpc_compose::lint_fix::{AppliedFix, MigratedFileSummary};
 use hpc_compose::term::StyleContext;
 use serde::Serialize;
 
@@ -220,6 +220,8 @@ pub(crate) struct LintOutput {
     pub(crate) limitation_details: Vec<AnalysisLimitation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) applied_fixes: Vec<AppliedFix>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) migrated_files: Vec<MigratedFileSummary>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]

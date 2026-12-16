@@ -44,11 +44,12 @@ Global `--offline` removes network/SSH and scheduler effects, but it does not ma
 | Command path | Base tier | Base effects | Flag-sensitive overrides |
 | --- | --- | --- | --- |
 | `hpc-compose alloc` | `explicit-quota` | `local-read`, `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `polls`, `sensitive-output` | — |
-| `hpc-compose artifacts` | `scoped-local-mutation` | `local-read`, `local-write` | `--remote`: tier `explicit-runtime-or-external-mutation`, adds `network-or-ssh` |
+| `hpc-compose artifacts` | `scoped-local-mutation` | `local-read`, `local-write` | `--verify`: tier `automatic-read-only`, removes `local-write`<br>`--remote`: tier `explicit-runtime-or-external-mutation`, adds `network-or-ssh` |
 | `hpc-compose cache` | `automatic-read-only` | None | — |
 | `hpc-compose cache inspect` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose cache list` | `automatic-read-only` | `local-read` | — |
 | `hpc-compose cache prune` | `explicit-destructive` | `local-read`, `local-write`, `local-delete` | `--dry-run`: tier `automatic-read-only`, removes `local-write`, `local-delete` |
+| `hpc-compose cache sign` | `scoped-local-mutation` | `local-read`, `local-write` | — |
 | `hpc-compose cancel` | `explicit-destructive` | `local-read`, `scheduler-cancel` | `--graceful`: adds `local-write`, `polls`, removes `scheduler-cancel`<br>`--remote`: adds `network-or-ssh` |
 | `hpc-compose clean` | `explicit-destructive` | `local-read`, `local-write`, `local-delete` | `--dry-run`: tier `automatic-read-only`, removes `local-write`, `local-delete` |
 | `hpc-compose completions` | `automatic-read-only` | `local-read` | — |

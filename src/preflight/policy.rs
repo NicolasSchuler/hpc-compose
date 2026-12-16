@@ -147,7 +147,7 @@ pub(super) fn check_distributed_launch_hints(
                     service.name
                 ),
                 remediation: Some(
-                    "Align HPC_COMPOSE_DIST_NPROC_PER_NODE/NPROC_PER_NODE with x-slurm.gpus_per_node unless this launcher intentionally uses a different process count."
+                    "Align HPC_COMPOSE_DIST_NPROC_PER_NODE/NPROC_PER_NODE with slurm.gpus_per_node unless this launcher intentionally uses a different process count."
                         .to_string(),
                 ),
             });
@@ -223,10 +223,10 @@ pub(super) fn check_site_policy(report: &mut Report, plan: &RuntimePlan, profile
                 level: Level::Warn,
                 contextual: false,
                 message: format!(
-                    "cluster profile recommends x-slurm.{key}={value}, but the spec does not set it"
+                    "cluster profile recommends slurm.{key}={value}, but the spec does not set it"
                 ),
                 remediation: Some(format!(
-                    "Add x-slurm.{key}: {value} if it applies to this job."
+                    "Add slurm.{key}: {value} if it applies to this job."
                 )),
             });
         }
@@ -237,24 +237,24 @@ pub(super) fn check_site_policy(report: &mut Report, plan: &RuntimePlan, profile
             Some(actual) if actual == *expected => report.items.push(Item {
                 level: Level::Ok,
                 contextual: false,
-                message: format!("cluster profile required x-slurm.{key} is set to {expected}"),
+                message: format!("cluster profile required slurm.{key} is set to {expected}"),
                 remediation: None,
             }),
             Some(actual) => report.items.push(Item {
                 level: Level::Warn,
                 contextual: false,
                 message: format!(
-                    "cluster profile requires x-slurm.{key}={expected}, but the spec sets {actual}"
+                    "cluster profile requires slurm.{key}={expected}, but the spec sets {actual}"
                 ),
-                remediation: Some(format!("Set x-slurm.{key}: {expected} for this site policy.")),
+                remediation: Some(format!("Set slurm.{key}: {expected} for this site policy.")),
             }),
             None => report.items.push(Item {
                 level: Level::Warn,
                 contextual: false,
                 message: format!(
-                    "cluster profile requires x-slurm.{key}={expected}, but the spec does not set it"
+                    "cluster profile requires slurm.{key}={expected}, but the spec does not set it"
                 ),
-                remediation: Some(format!("Add x-slurm.{key}: {expected} for this site policy.")),
+                remediation: Some(format!("Add slurm.{key}: {expected} for this site policy.")),
             }),
         }
     }

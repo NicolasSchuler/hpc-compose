@@ -1,90 +1,64 @@
 name: dev-cluster-multi-service
-
-# Two host-backend services proving ordering, bounded readiness, declarative
-# shutdown (`complete_on`), host facts, and sampled CPU metrics against the
-# REAL Slurm scheduler: a `server` HTTP listener and a `client` that starts once
-# the server passes its HTTP readiness gate, validates the payload, does ~2.5s
-# of light work so >=2 1s CPU samples capture a utilization delta, and exits 0.
-# `x-slurm.complete_on: [client]` then cleanly stops `server` (recording
-# `stop_reason: "completed_trigger"` with zero `first_failure`) so the job
-# drains to COMPLETED without manual sentinel files.
-#
-# Shared scratch uses $HPC_COMPOSE_JOB_DIR, the portable per-job scratch path
-# hpc-compose injects into every service (the real on-node job dir under `host`,
-# /hpc-compose/job under the container backends). Don't hard-code /hpc-compose/job
-# in host service commands: it isn't mounted there and writing to it needs root.
 runtime:
   backend: host
-
-x-slurm:
-  job_name: dev-cluster-multi-service
-  time: "00:05:00"
-  nodes: 1
-  cpus_per_task: 2
-  mem: 512M
-  # The dev-cluster container sets CACHE_DIR=/var/cache/hpc-compose.
-  cache_dir: ${CACHE_DIR:-/var/cache/hpc-compose}
-  complete_on:
-    - client
-  teardown_grace_seconds: 5
-  metrics:
-    interval_seconds: 1
-    collectors:
-      - cpu
-
 services:
   server:
-    command:
-      - /bin/sh
-      - -lc
-      - |
-        set -eu
-        www="$$HPC_COMPOSE_JOB_DIR/www"
-        mkdir -p "$$www"
-        printf 'hpc-compose-dev-cluster-ok\n' >"$$www/health"
-        # python3 is shipped in the dev-cluster image; --bind keeps it on loopback.
-        echo "server: starting http.server on 127.0.0.1:8080"
-        exec python3 -m http.server 8080 --bind 127.0.0.1 --directory "$$www"
-    # The client's depends_on gate waits until this HTTP probe passes.
+    slurm:
+      cpus_per_task: 1
     readiness:
       type: http
       url: http://127.0.0.1:8080/health
       status_code: 200
-      timeout_seconds: 30
-    x-slurm:
-      cpus_per_task: 1
-
+      timeout: 30s
+    script: |
+      set -eu
+      www="$HPC_COMPOSE_JOB_DIR/www"
+      mkdir -p "$www"
+      printf 'hpc-compose-dev-cluster-ok\n' >"$www/health"
+      # python3 is shipped in the dev-cluster image; --bind keeps it on loopback.
+      echo "server: starting http.server on 127.0.0.1:8080"
+      exec python3 -m http.server 8080 --bind 127.0.0.1 --directory "$www"
   client:
     depends_on:
       server:
         condition: service_healthy
-    command:
-      - /bin/sh
-      - -lc
-      - |
-        set -eu
-        echo "client: server is ready, sending request"
-        body="$$(curl --fail --show-error --silent http://127.0.0.1:8080/health)"
-        echo "client: server returned: $$body"
-        printf '%s' "$$body" | grep -q 'hpc-compose-dev-cluster-ok' || {
-          echo "client: unexpected payload from server" >&2
-          exit 1
-        }
-        # Run ~2.5s of light work so the 1s CPU sampler records >=2 ticks and a
-        # numeric CPU utilization delta before complete_on tears down the server.
-        python3 -c '
-        import time
-        deadline = time.monotonic() + 2.5
-        acc = 0
-        while time.monotonic() < deadline:
-            for i in range(10000):
-                acc += i * i
-            time.sleep(0.05)
-        print("client: work checksum", acc % 1000)
-        '
-        echo "client: readiness gate + request succeeded"
-    # Make the success contract explicit: the smoke is only green on exit 0.
+    slurm:
+      cpus_per_task: 1
     assert:
       exit_code: 0
-    x-slurm:
-      cpus_per_task: 1
+    script: |
+      set -eu
+      echo "client: server is ready, sending request"
+      body="$(curl --fail --show-error --silent http://127.0.0.1:8080/health)"
+      echo "client: server returned: $body"
+      printf '%s' "$body" | grep -q 'hpc-compose-dev-cluster-ok' || {
+        echo "client: unexpected payload from server" >&2
+        exit 1
+      }
+      # Run ~2.5s of light work so the 1s CPU sampler records >=2 ticks and a
+      # numeric CPU utilization delta before complete_on tears down the server.
+      python3 -c '
+      import time
+      deadline = time.monotonic() + 2.5
+      acc = 0
+      while time.monotonic() < deadline:
+          for i in range(10000):
+              acc += i * i
+          time.sleep(0.05)
+      print("client: work checksum", acc % 1000)
+      '
+      echo "client: readiness gate + request succeeded"
+slurm:
+  job_name: dev-cluster-multi-service
+  time: 00:05:00
+  nodes: 1
+  cpus_per_task: 2
+  mem: 512M
+  cache_dir: ${CACHE_DIR:-/var/cache/hpc-compose}
+  complete_on:
+  - client
+  metrics:
+    collectors:
+    - cpu
+    interval: 1s
+  teardown_grace: 5s

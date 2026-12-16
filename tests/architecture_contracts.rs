@@ -691,6 +691,22 @@ fn core_pipeline_layering_is_enforced() {
         "insight",
         &["watch_ui", "report", "commands", "output"],
     );
+    // Layer 0b `trust` is a pure cryptographic primitive module: it may depend
+    // only on Layer 0 `domain` (zero filesystem, subprocess, spec, or UI edges).
+    let trust_deps = &graph["trust"];
+    assert!(
+        trust_deps.iter().all(|dep| dep == "domain"),
+        "layer-0b `trust` may depend only on `domain`, found {trust_deps:?}"
+    );
+    // Layer 2 `signing` must stay below presentation/CLI/planner/job layers.
+    assert_no_edges(
+        &graph,
+        "signing",
+        &[
+            "spec", "planner", "lint", "job", "insight", "watch_ui", "report", "commands",
+            "output", "cli",
+        ],
+    );
 }
 
 fn discover_submodules(dir: &Path) -> BTreeSet<String> {
@@ -1399,6 +1415,38 @@ fn cluster_submodules_form_strict_acyclic_dag() {
         assert!(
             deps.iter().all(|dep| dep == "model"),
             "layer-1 cluster module `{layer1}` may depend only on `model`, found {deps:?}"
+        );
+    }
+}
+
+#[test]
+fn signing_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("signing");
+    assert!(
+        facade_super_refs.is_empty(),
+        "signing submodules must import directly from sibling submodules rather than through the mod.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "signing submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    let backend_deps = &graph["backend"];
+    assert!(
+        backend_deps.is_empty(),
+        "layer-0 signing leaf `backend` must have zero sibling dependencies, found {backend_deps:?}"
+    );
+
+    for layer1 in ["ssh_sig", "cosign", "apptainer", "store"] {
+        let deps = &graph[layer1];
+        assert!(
+            deps.iter().all(|dep| dep == "backend"),
+            "layer-1 signing module `{layer1}` may depend only on `backend`, found {deps:?}"
         );
     }
 }

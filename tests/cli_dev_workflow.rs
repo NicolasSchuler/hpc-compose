@@ -17,7 +17,7 @@ fn test_command_requires_explicit_execution_mode() {
         tmpdir.path(),
         "compose.yaml",
         &format!(
-            "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
+            "slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
             tmpdir.path().join("cache").display(),
             local_image.display()
         ),
@@ -43,7 +43,7 @@ fn test_preemption_rejects_missing_contract_before_submission() {
         tmpdir.path(),
         "compose.yaml",
         &format!(
-            "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
+            "slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
             tmpdir.path().join("cache").display(),
             local_image.display()
         ),
@@ -86,7 +86,7 @@ fn test_submit_success_outputs_json_and_applies_time_override() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   api:
@@ -151,7 +151,7 @@ services:
     assert_eq!(record.requested_walltime.as_ref().unwrap().seconds, 120);
     let submitted: Value =
         serde_norway::from_str(record.config_snapshot_yaml.as_deref().unwrap()).unwrap();
-    assert_eq!(submitted["x-slurm"]["time"], "00:02:00");
+    assert_eq!(submitted["slurm"]["time"], "00:02:00");
     let diff = run_cli(
         tmpdir.path(),
         &["diff", "--against-spec", "--format", "json"],
@@ -163,7 +163,7 @@ services:
             .as_array()
             .unwrap()
             .iter()
-            .any(|entry| { entry["path"] == "x-slurm.time" && entry["left"] == "00:02:00" }),
+            .any(|entry| { entry["path"] == "slurm.time" && entry["left"] == "00:02:00" }),
         "{diff}"
     );
 }
@@ -177,7 +177,7 @@ fn test_submit_reports_job_id_on_stderr_before_the_terminal_state() {
         tmpdir.path(),
         "compose.yaml",
         &format!(
-            "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
+            "slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
             tmpdir.path().join("cache").display(),
             local_image.display()
         ),
@@ -238,12 +238,12 @@ fn test_submit_passes_scheduler_dependency_on_sbatch_cli() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
-  after_job:
+  dependency:
     id: "12345"
     condition: afterok
-  dependency: singleton
+    singleton: true
 services:
   api:
     image: {}
@@ -327,7 +327,7 @@ fn test_local_success_outputs_json_and_tracks_local_backend() {
         tmpdir.path(),
         "compose.yaml",
         &format!(
-            "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
+            "slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
             tmpdir.path().join("cache").display(),
             local_image.display()
         ),
@@ -392,7 +392,7 @@ fn test_local_rejects_scheduler_dependency_before_launcher_render() {
         "local-dependency.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
   dependency: singleton
 services:
@@ -439,7 +439,7 @@ fn test_submit_fails_when_sbatch_output_has_no_trackable_job_id() {
         tmpdir.path(),
         "compose.yaml",
         &format!(
-            "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
+            "slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
             tmpdir.path().join("cache").display(),
             local_image.display()
         ),
@@ -491,7 +491,7 @@ fn test_submit_reports_nonzero_service_exit() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
@@ -561,7 +561,7 @@ fn test_submit_reports_readiness_timeout() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
@@ -570,7 +570,7 @@ services:
     readiness:
       type: log
       pattern: never-ready
-      timeout_seconds: 1
+      timeout: 1
 "#,
             tmpdir.path().join("cache").display(),
             local_image.display()
@@ -628,7 +628,7 @@ fn test_submit_timeout_triggers_best_effort_cancel() {
         tmpdir.path(),
         "compose.yaml",
         &format!(
-            "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
+            "slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
             tmpdir.path().join("cache").display(),
             local_image.display()
         ),
@@ -701,7 +701,7 @@ fn test_submit_fails_when_ignored_service_did_not_complete() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   main:
@@ -710,7 +710,7 @@ services:
   sidecar:
     image: {}
     command: /bin/false
-    x-slurm:
+    slurm:
       failure_policy:
         mode: ignore
 "#,
@@ -777,7 +777,7 @@ fn dev_rejects_missing_watch_path_before_launch() {
         tmpdir.path(),
         "compose.yaml",
         &format!(
-            "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
+            "slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
             tmpdir.path().join("cache").display(),
             local_image.display()
         ),
@@ -816,7 +816,7 @@ fn dev_rejects_no_watchable_mounts_without_explicit_watch_path() {
         tmpdir.path(),
         "compose.yaml",
         &format!(
-            "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
+            "slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
             tmpdir.path().join("cache").display(),
             local_image.display()
         ),
@@ -863,7 +863,7 @@ fn dev_ignores_cache_dir_volume_when_inferring_watch_targets() {
         "dev-cache.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
@@ -919,7 +919,7 @@ fn tmux_uses_one_tail_pane_per_tracked_local_service() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   api:
@@ -1011,7 +1011,7 @@ fn logs_tmux_supports_tracked_slurm_records() {
         tmpdir.path(),
         "compose.yaml",
         &format!(
-            "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
+            "slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
             tmpdir.path().join("cache").display(),
             local_image.display()
         ),
@@ -1084,7 +1084,7 @@ fn tmux_existing_session_not_opened_by_hpc_compose_is_refused_and_left_untouched
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   api:
@@ -1172,7 +1172,7 @@ fn tmux_missing_binary_reports_actionable_error() {
         tmpdir.path(),
         "compose.yaml",
         &format!(
-            "x-slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
+            "slurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: /bin/true\n",
             tmpdir.path().join("cache").display(),
             local_image.display()
         ),
@@ -1223,7 +1223,7 @@ fn logs_tmux_service_filters_to_single_pane() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   api:

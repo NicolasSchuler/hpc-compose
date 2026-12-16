@@ -236,7 +236,7 @@ pub(super) struct PhaseWatchdogContext {
     pub(super) active_watchdog_override: Option<PhaseWatchdogOverride>,
 }
 
-/// Loads declared `x-slurm.phases` for `record` from its persisted config
+/// Loads declared `slurm.phases` for `record` from its persisted config
 /// snapshot, falling back to `spec_path` when not in `archive_mode`.
 #[must_use]
 pub(crate) fn load_declared_phases_for_record(
@@ -912,9 +912,9 @@ fn reconstruct_declared_timeline(
             current_overrun: false,
             too_short: false,
             too_short_elapsed: None,
-            expect_seconds: spec.expect_seconds,
-            warn_after_seconds: spec.warn_after_seconds,
-            min_seconds: spec.min_seconds,
+            expect_seconds: spec.expect_seconds(),
+            warn_after_seconds: spec.warn_after_seconds(),
+            min_seconds: spec.min_seconds(),
             expect_idle: spec.expect_idle.clone(),
             watchdog: spec.watchdog.clone(),
             earliest_not_before: None,
@@ -2563,9 +2563,9 @@ mod tests {
                 enter: PhaseTriggerSpec::Marker { service: None },
                 exit: None,
                 expect_idle: vec![PhaseIdleResource::Gpu, PhaseIdleResource::Cpu],
-                expect_seconds: Some(30),
-                warn_after_seconds: Some(60),
-                min_seconds: Some(10),
+                expect: Some(crate::spec::SpecDuration(30)),
+                warn_after: Some(crate::spec::SpecDuration(60)),
+                min: Some(crate::spec::SpecDuration(10)),
                 repeat: false,
                 expect_count: None,
                 watchdog: None,
@@ -2579,14 +2579,14 @@ mod tests {
                 },
                 exit: None,
                 expect_idle: vec![PhaseIdleResource::Gpu],
-                expect_seconds: Some(20),
-                warn_after_seconds: Some(40),
-                min_seconds: None,
+                expect: Some(crate::spec::SpecDuration(20)),
+                warn_after: Some(crate::spec::SpecDuration(40)),
+                min: None,
                 repeat: false,
                 expect_count: None,
                 watchdog: Some(PhaseWatchdogOverride {
                     gpu: Some(WatchdogResourceConfig {
-                        window_seconds: Some(15),
+                        window: Some(crate::spec::SpecDuration(15)),
                         compute_below_pct: Some(5),
                         memory_resident_above_pct: None,
                     }),
@@ -2599,9 +2599,9 @@ mod tests {
                 enter: PhaseTriggerSpec::Marker { service: None },
                 exit: None,
                 expect_idle: Vec::new(),
-                expect_seconds: None,
-                warn_after_seconds: None,
-                min_seconds: None,
+                expect: None,
+                warn_after: None,
+                min: None,
                 repeat: false,
                 expect_count: None,
                 watchdog: None,
@@ -2612,9 +2612,9 @@ mod tests {
                 enter: PhaseTriggerSpec::Marker { service: None },
                 exit: None,
                 expect_idle: vec![PhaseIdleResource::Cpu],
-                expect_seconds: None,
-                warn_after_seconds: Some(15),
-                min_seconds: None,
+                expect: None,
+                warn_after: Some(crate::spec::SpecDuration(15)),
+                min: None,
                 repeat: true,
                 expect_count: Some(2),
                 watchdog: None,
@@ -2694,26 +2694,26 @@ mod tests {
   client:
     image: busybox
     command: ["sh", "-c", "true"]
-x-slurm:
+slurm:
   phases:
     - name: model_load
       enter: { type: marker }
-      min_seconds: 10
+      min: 10
       expect_idle: [gpu, cpu]
     - name: eval
       enter: { type: service, service: client, on: started }
-      warn_after_seconds: 40
+      warn_after: 40
       expect_idle: [gpu]
       watchdog:
         gpu:
-          window_seconds: 15
+          window: 15
           compute_below_pct: 5
     - name: cleanup
       enter: { type: marker }
     - name: checkpoint_flush
       track: io
       enter: { type: marker }
-      warn_after_seconds: 15
+      warn_after: 15
       expect_idle: [cpu]
 "#,
         )
@@ -3074,9 +3074,9 @@ x-slurm:
                 enter: PhaseTriggerSpec::Marker { service: None },
                 exit: None,
                 expect_idle: Vec::new(),
-                expect_seconds: None,
-                warn_after_seconds: Some(10),
-                min_seconds: None,
+                expect: None,
+                warn_after: Some(crate::spec::SpecDuration(10)),
+                min: None,
                 repeat: true,
                 expect_count: Some(2),
                 watchdog: None,
@@ -3087,9 +3087,9 @@ x-slurm:
                 enter: PhaseTriggerSpec::Marker { service: None },
                 exit: None,
                 expect_idle: Vec::new(),
-                expect_seconds: None,
-                warn_after_seconds: None,
-                min_seconds: None,
+                expect: None,
+                warn_after: None,
+                min: None,
                 repeat: false,
                 expect_count: None,
                 watchdog: None,

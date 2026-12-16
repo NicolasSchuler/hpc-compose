@@ -849,6 +849,23 @@ tr.row-factor td{background:var(--fresh-auth-tint);color:var(--fresh-auth-label)
 .yaml-box details p{margin:6px 0 0}
 .adaptive-card.quarantined{padding:10px;border:2px dashed var(--text-primary);background:var(--tel-unobserved-bg) repeating-linear-gradient(135deg,var(--tel-unobserved-hatch) 0 1px,transparent 1px 4px)}
 .q-plate{padding:12px 14px;border:1px solid var(--border-control);border-radius:8px;background:var(--surface-card);color:var(--text-primary)}
+.custody-anchors{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-bottom:12px}
+.custody-anchor{padding:8px 10px;border:1px solid var(--border-hairline);border-radius:8px;background:var(--surface-inset)}
+.custody-anchor-k{display:block;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--text-secondary);margin-bottom:2px}
+.custody-anchor-v{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-family:var(--font-mono);font-size:12px;color:var(--text-primary);word-break:break-all}
+.custody-services{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}
+.custody-svc{padding:10px 12px;border:1px solid var(--border-hairline);border-radius:8px;background:var(--surface-inset)}
+.custody-svc-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:6px;font-weight:600;font-size:13px;color:var(--text-primary)}
+.custody-chain{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary)}
+.custody-step{display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border:1px solid var(--border-control);border-radius:6px;background:var(--surface-card);font-family:var(--font-mono);font-size:11.5px;color:var(--text-primary)}
+.custody-arrow{color:var(--text-muted);font-weight:600}
+.custody-callout{padding:10px 12px;border:1px dashed var(--border-control);border-radius:8px;background:var(--surface-inset)}
+.custody-callout-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:6px;font-size:12.5px;color:var(--text-primary)}
+.custody-callout-note{margin:0 0 8px;font-size:12px;color:var(--text-secondary);line-height:1.45}
+.custody-callout .cmd-list{margin-bottom:0}
+.custody-run-block{margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--border-hairline)}
+.custody-run-block:last-of-type{margin-bottom:10px;padding-bottom:0;border-bottom:none}
+.custody-run-title{font-size:12.5px;font-weight:600;margin:0 0 6px;color:var(--text-primary)}
 .hidden{display:none !important}
 @media (scripting:none){.controls{display:none}.print-figure.screen-collapsed{display:block}}
 @media (forced-colors:active){
@@ -3725,6 +3742,183 @@ function makeFoldCard(titleText, ariaLabel, openByDefault) {
   return { card, details: det, summary: sum, tools, body };
 }
 
+function shortDigest(hex, n) {
+  if (!hex) return ND;
+  const s = String(hex);
+  return s.length > (n || 12) ? s.slice(0, n || 12) : s;
+}
+
+function shortImageRef(ref) {
+  if (!ref) return ND;
+  const s = String(ref);
+  const idx = s.indexOf("@sha256:");
+  if (idx >= 0 && s.length > idx + 20) {
+    return s.slice(0, idx + 20) + "…";
+  }
+  return s;
+}
+
+function makeCustodyReceiptBadge(receipt, roleLabel) {
+  if (!receipt) {
+    return el("span", "pill pill-neutral", (roleLabel ? roleLabel + ": " : "") + "Unverified");
+  }
+  const backend = String(receipt.backend || "verified").replace(/_/g, " ");
+  const principal = receipt.principal || receipt.key_fingerprint || "";
+  const txt = "Recorded at prepare: verified (" + backend + (principal ? ", " + principal : "") + ")";
+  const p = el("span", "pill pill-auth", txt);
+  p.title = "Prepare-time container verification receipt (fingerprint " + (receipt.key_fingerprint || ND) + ", namespace " + (receipt.namespace || ND) + ").";
+  return p;
+}
+
+function appendCustodyBody(container, custody) {
+  const anchors = [];
+  if (custody.git_sha) {
+    anchors.push({
+      k: "Git commit",
+      v: shortDigest(custody.git_sha, 12) + (custody.git_branch ? " (" + custody.git_branch + ")" : ""),
+      title: custody.git_sha,
+      pill: custody.git_dirty ? { cls: "pill pill-warn", text: "dirty" } : null
+    });
+  }
+  if (custody.source_content_hash) {
+    anchors.push({ k: "Source snapshot", v: "sha256:" + shortDigest(custody.source_content_hash, 12), title: custody.source_content_hash });
+  }
+  if (custody.script_sha256) {
+    anchors.push({ k: "Rendered script", v: "sha256:" + shortDigest(custody.script_sha256, 12), title: custody.script_sha256 });
+  }
+  if (custody.effective_config_sha256) {
+    anchors.push({ k: "Effective config", v: "sha256:" + shortDigest(custody.effective_config_sha256, 12), title: custody.effective_config_sha256 });
+  }
+  if (anchors.length > 0) {
+    const grid = el("div", "custody-anchors");
+    for (const a of anchors) {
+      const box = el("div", "custody-anchor");
+      box.appendChild(el("span", "custody-anchor-k", a.k));
+      const val = el("div", "custody-anchor-v");
+      const code = el("span", null, a.v);
+      if (a.title) code.title = a.title;
+      val.appendChild(code);
+      if (a.pill) val.appendChild(el("span", a.pill.cls, a.pill.text));
+      box.appendChild(val);
+      grid.appendChild(box);
+    }
+    container.appendChild(grid);
+  }
+
+  const svcs = custody.services || [];
+  if (svcs.length > 0) {
+    const list = el("div", "custody-services");
+    for (const svc of svcs) {
+      const row = el("div", "custody-svc");
+      const head = el("div", "custody-svc-head");
+      head.appendChild(el("span", null, svc.service));
+      if (svc.wrap_label) {
+        const wp = el("span", "pill pill-warn mono", "wrap: " + svc.wrap_label + (svc.wrap_argv_sha256 ? " · " + shortDigest(svc.wrap_argv_sha256, 10) : ""));
+        if (svc.wrap_argv_sha256) wp.title = "Profiler/command wrapper argv SHA-256: " + svc.wrap_argv_sha256;
+        head.appendChild(wp);
+      }
+      row.appendChild(head);
+
+      const chain = el("div", "custody-chain");
+      const pushStep = (label, fullTitle) => {
+        if (chain.childNodes.length > 0) chain.appendChild(el("span", "custody-arrow", "→"));
+        const st = el("span", "custody-step", label);
+        if (fullTitle) st.title = fullTitle;
+        chain.appendChild(st);
+      };
+      if (svc.image_ref) pushStep(shortImageRef(svc.image_ref), svc.image_ref);
+      if (svc.registry_digest) pushStep("oci " + shortDigest(svc.registry_digest, 19), svc.registry_digest);
+      if (svc.base_artifact_sha256) {
+        pushStep("base sha256:" + shortDigest(svc.base_artifact_sha256, 12), svc.base_artifact_sha256);
+      }
+      if (svc.base_verification) {
+        chain.appendChild(makeCustodyReceiptBadge(svc.base_verification, "base"));
+      }
+      if (svc.prepare_recipe_sha256) {
+        pushStep("prepare recipe:" + shortDigest(svc.prepare_recipe_sha256, 12), svc.prepare_recipe_sha256);
+      }
+      if (svc.artifact_sha256) {
+        pushStep("runtime sha256:" + shortDigest(svc.artifact_sha256, 12), svc.artifact_sha256);
+      }
+      if (svc.runtime_verification) {
+        chain.appendChild(makeCustodyReceiptBadge(svc.runtime_verification, "runtime"));
+      } else if (!svc.base_verification && (svc.image_ref || svc.artifact_sha256)) {
+        chain.appendChild(makeCustodyReceiptBadge(null, null));
+      }
+      row.appendChild(chain);
+      list.appendChild(row);
+    }
+    container.appendChild(list);
+  }
+}
+
+function appendExternalVerifyCallout(container, archiveLabel) {
+  const bundleArg = archiveLabel && archiveLabel !== ARCHIVE_ROOT_PLACEHOLDER ? archiveLabel : "<bundle-dir-or-tarball>";
+  const callout = el("div", "custody-callout");
+  const head = el("div", "custody-callout-head");
+  head.appendChild(el("span", "pill pill-neutral", "Sealed inside bundle"));
+  head.appendChild(el("strong", null, "Verify detached signatures externally via CLI"));
+  callout.appendChild(head);
+  callout.appendChild(el("p", "custody-callout-note",
+    "This offline HTML file lives inside the sealed bundle and intentionally never claims self-verified signature status. Run either command outside the browser against your trusted public key or allowed_signers file:"));
+  const bar = el("div", "cmd-list");
+  const cmds = [
+    ["Verify bundle (hpc-compose)", "hpc-compose jobs export --verify " + bundleArg + " --verify-key <pubkey.pub>"],
+    ["Verify SHA256SUMS (OpenSSH)", "ssh-keygen -Y verify -f allowed_signers -I <principal> -n hpc-compose:bundle:v1 -s SIGNATURES/<author>.sshsig < SHA256SUMS"]
+  ];
+  for (const pair of cmds) {
+    const b = el("button", "qcmd");
+    b.type = "button";
+    b.title = pair[1];
+    b.setAttribute("aria-label", "Copy command: " + pair[0]);
+    const h = el("span", "qcmd-head");
+    h.appendChild(el("span", null, pair[0]));
+    const copyLbl = el("span", "qcmd-copy", "Copy");
+    h.appendChild(copyLbl);
+    b.appendChild(h);
+    b.appendChild(el("code", null, pair[1]));
+    b.addEventListener("click", () => copyText(pair[1], copyLbl));
+    bar.appendChild(b);
+  }
+  callout.appendChild(bar);
+  container.appendChild(callout);
+}
+
+function renderChainOfCustody(model) {
+  const custody = model.chain_of_custody;
+  if (!custody) return null;
+  const svcs = custody.services || [];
+  const verifiedCount = svcs.filter(s => s.base_verification || s.runtime_verification).length;
+  const wrappedCount = svcs.filter(s => s.wrap_label).length;
+  const fold = makeFoldCard("Provenance & Chain of Custody", "Provenance and chain of custody", true);
+  fold.tools.appendChild(el("span", "pill pill-neutral", "Sealed inside bundle · verify externally"));
+  if (verifiedCount > 0) {
+    fold.tools.appendChild(el("span", "pill pill-auth", verifiedCount + "/" + svcs.length + " container receipt" + (verifiedCount === 1 ? "" : "s")));
+  }
+  if (wrappedCount > 0) {
+    fold.tools.appendChild(el("span", "pill pill-warn", wrappedCount + " profiler wrap" + (wrappedCount === 1 ? "" : "s")));
+  }
+  appendCustodyBody(fold.body, custody);
+  appendExternalVerifyCallout(fold.body, model.archive_label);
+  return fold.card;
+}
+
+function renderComparisonChainOfCustody(model) {
+  const withCustody = (model.runs || []).filter(r => r && r.chain_of_custody);
+  if (withCustody.length === 0) return null;
+  const fold = makeFoldCard("Provenance & Chain of Custody", "Provenance and chain of custody", false);
+  fold.tools.appendChild(el("span", "pill pill-neutral", "Sealed inside bundle · verify externally"));
+  fold.tools.appendChild(el("span", "pill pill-neutral", plural(withCustody.length, "run", "runs")));
+  for (const r of withCustody) {
+    const blk = el("div", "custody-run-block");
+    blk.appendChild(el("h4", "custody-run-title", "Job " + r.job_id + (r.display_name && r.display_name !== ("Job " + r.job_id) ? " · " + r.display_name : "")));
+    appendCustodyBody(blk, r.chain_of_custody);
+    fold.body.appendChild(blk);
+  }
+  appendExternalVerifyCallout(fold.body, model.archive_label);
+  return fold.card;
+}
+
 function renderFiles(model, openByDefault) {
   const inv = model.files_inventory || {};
   const entries = inv.entries || [];
@@ -5730,6 +5924,8 @@ function renderSingleRun(model) {
 
   if (appCard) main.appendChild(appCard);
   main.appendChild(topo);
+  const custodyCard = renderChainOfCustody(model);
+  if (custodyCard) main.appendChild(custodyCard);
   main.appendChild(filesCard);
 
   // Accessible Table View for phases and telemetry uptime.
@@ -6002,7 +6198,7 @@ function renderAdaptivePanel(entries) {
     if (rec.draft && rec.draft.yaml) {
       const box = el("div", "yaml-box");
       const yHead = el("div", "yaml-head");
-      const kindLbl = rec.draft.kind === "phases" ? "x-slurm.phases" : "extract";
+      const kindLbl = rec.draft.kind === "phases" ? "slurm.phases" : "extract";
       yHead.appendChild(el("span", null, "DRAFT · " + kindLbl + " · not applied" + (rec.draft.verified_locally ? " · verified locally" : "")));
       const copyBtn = el("button", "btn", "Copy YAML");
       copyBtn.type = "button";
@@ -7431,6 +7627,8 @@ function renderComparison(model) {
     }
     main.appendChild(cmdCard);
   }
+  const cmpCustodyCard = renderComparisonChainOfCustody(model);
+  if (cmpCustodyCard) main.appendChild(cmpCustodyCard);
 
   // Table view: the same comparison as plain tables, with raw numbers.
   const tHost = document.getElementById("hpc-table-view");
@@ -8097,5 +8295,83 @@ mod tests {
         assert!(APP_JS.contains(
             "const isHexDigest = !flat && v != null && /^[0-9a-f]{64}$/i.test(String(v));"
         ));
+    }
+
+    #[test]
+    fn chain_of_custody_panel_is_non_circular_and_csp_clean() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let mut run = crate::report::test_fixtures::FixtureRun::new("94001");
+        run.gpus = 2;
+        crate::report::test_fixtures::write_tracked_job(tmp.path(), &run);
+        let mut model = crate::report::series::load_single_run_model_from_archive_with_options(
+            tmp.path(),
+            Some("94001"),
+            "bundle-94001",
+            false,
+        )
+        .expect("load model");
+        model.chain_of_custody = Some(crate::report::series::ReportChainOfCustody {
+            git_sha: Some("abcdef1234567890abcdef1234567890abcdef12".to_string()),
+            git_dirty: true,
+            git_branch: Some("main".to_string()),
+            source_content_hash: Some("11".repeat(32)),
+            script_sha256: Some("22".repeat(32)),
+            effective_config_sha256: Some("33".repeat(32)),
+            services: vec![
+                crate::report::series::ReportServiceCustody {
+                    service: "trainer".to_string(),
+                    image_ref: Some(
+                        "docker://nvcr.io/nvidia/pytorch:24.09-py3@sha256:4444444444444444444444444444444444444444444444444444444444444444"
+                            .to_string(),
+                    ),
+                    registry_digest: Some(format!("sha256:{}", "44".repeat(32))),
+                    base_artifact_sha256: Some("55".repeat(32)),
+                    prepare_recipe_sha256: Some("66".repeat(32)),
+                    artifact_sha256: Some("77".repeat(32)),
+                    base_verification: Some(crate::trust::ContainerVerificationReceipt {
+                        backend: crate::trust::VerificationBackendKind::SshSig,
+                        verified_artifact_sha256: "55".repeat(32),
+                        verified_artifact_size_bytes: 1_048_576,
+                        verified_at_unix: 1_765_000_000,
+                        principal: "release-bot@hpc.example".to_string(),
+                        key_fingerprint: "SHA256:testfingerprint12345".to_string(),
+                        namespace: crate::trust::SignatureNamespace::ContainerV1
+                            .as_str()
+                            .to_string(),
+                        trust_root_sha256: Some("88".repeat(32)),
+                        offline: true,
+                    }),
+                    runtime_verification: None,
+                    wrap_label: Some("nsys".to_string()),
+                    wrap_argv_sha256: Some("99".repeat(32)),
+                },
+                crate::report::series::ReportServiceCustody {
+                    service: "helper".to_string(),
+                    image_ref: Some("docker://alpine:3.20".to_string()),
+                    registry_digest: None,
+                    base_artifact_sha256: None,
+                    prepare_recipe_sha256: None,
+                    artifact_sha256: Some("aa".repeat(32)),
+                    base_verification: None,
+                    runtime_verification: None,
+                    wrap_label: None,
+                    wrap_argv_sha256: None,
+                },
+            ],
+        });
+        let html = render_single_run_html(
+            &model,
+            "hpc-compose stats --archive-root bundle-94001 --html report.html",
+        );
+        assert!(html.contains("Provenance & Chain of Custody"));
+        assert!(html.contains("Sealed inside bundle"));
+        assert!(html.contains("Verify detached signatures externally via CLI"));
+        assert!(html.contains("hpc-compose jobs export --verify "));
+        assert!(html.contains("ssh-keygen -Y verify"));
+        assert!(html.contains("release-bot@hpc.example"));
+        assert!(!html.contains("style=\""), "strict CSP: no inline styles");
+        if let Ok(dump_path) = std::env::var("HPC_COMPOSE_DUMP_CUSTODY_HTML") {
+            std::fs::write(dump_path, &html).expect("dump custody html");
+        }
     }
 }

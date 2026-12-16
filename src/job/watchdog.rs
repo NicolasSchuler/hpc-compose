@@ -301,7 +301,7 @@ pub(super) fn polling_window_seconds(
     let active = phases.active_watchdog_override.as_ref();
     let gpu = merge_phase_watchdog_override(&config.gpu, active.and_then(|o| o.gpu.as_ref()));
     let cpu = merge_phase_watchdog_override(&config.cpu, active.and_then(|o| o.cpu.as_ref()));
-    gpu.window_seconds.max(cpu.window_seconds)
+    gpu.window.max(cpu.window)
 }
 
 fn build_watchdog(
@@ -417,7 +417,7 @@ fn classify_watchdog_for_record(
                 "watchdog waits for RUNNING jobs; scheduler state is {}",
                 scheduler.state
             ),
-            grace_period_seconds: config.grace_period_seconds,
+            grace_period_seconds: config.grace_period,
             observations: Vec::new(),
             telemetry_coverage: Vec::new(),
             confidence_notes: Vec::new(),
@@ -430,23 +430,23 @@ fn classify_watchdog_for_record(
             action: config.action,
             status: WatchdogStatus::Pending,
             message: "waiting for job start timestamp".to_string(),
-            grace_period_seconds: config.grace_period_seconds,
+            grace_period_seconds: config.grace_period,
             observations: Vec::new(),
             telemetry_coverage: Vec::new(),
             confidence_notes: Vec::new(),
         };
     };
     let age = now.saturating_sub(started_at);
-    if age < config.grace_period_seconds {
+    if age < config.grace_period {
         return WatchdogSnapshot {
             enabled: true,
             action: config.action,
             status: WatchdogStatus::Pending,
             message: format!(
                 "watchdog grace period active ({age}/{}s)",
-                config.grace_period_seconds
+                config.grace_period
             ),
-            grace_period_seconds: config.grace_period_seconds,
+            grace_period_seconds: config.grace_period,
             observations: Vec::new(),
             telemetry_coverage: Vec::new(),
             confidence_notes: Vec::new(),
@@ -477,8 +477,7 @@ fn classify_watchdog_for_record(
         HistorySource::Recorded(data) | HistorySource::Fleet(data) => data,
     };
     let coverage_events = &telemetry.coverage_events;
-    let slurm_window =
-        matches!(source, HistorySource::Fleet(_)).then_some(cpu_policy.window_seconds);
+    let slurm_window = matches!(source, HistorySource::Fleet(_)).then_some(cpu_policy.window);
     let history = watchdog_history(&metrics_dir, telemetry, slurm_window);
     let gpu_coverage = effective_collector_coverage(&history.collectors, "gpu", expected_nodes);
     let cpu_coverage = effective_collector_coverage(&history.collectors, "cpu", expected_nodes);
@@ -499,7 +498,7 @@ fn classify_watchdog_for_record(
             resource: WatchdogResource::Gpu,
             status: WatchdogStatus::Ok,
             classification: WatchdogClassification::Active,
-            window_seconds: gpu_policy.window_seconds,
+            window_seconds: gpu_policy.window,
             observed_seconds: 0,
             sample_count: gpu_samples.len(),
             mean_compute_pct: None,
@@ -536,7 +535,7 @@ fn classify_watchdog_for_record(
             resource: WatchdogResource::Cpu,
             status: WatchdogStatus::Ok,
             classification: WatchdogClassification::Active,
-            window_seconds: cpu_policy.window_seconds,
+            window_seconds: cpu_policy.window,
             observed_seconds: 0,
             sample_count: cpu_samples.len(),
             mean_compute_pct: None,
@@ -582,7 +581,7 @@ fn classify_watchdog_for_record(
         action: config.action,
         status,
         message,
-        grace_period_seconds: config.grace_period_seconds,
+        grace_period_seconds: config.grace_period,
         observations,
         telemetry_coverage,
         confidence_notes,
@@ -597,7 +596,10 @@ fn merge_phase_watchdog_override(
         return base.clone();
     };
     EffectiveWatchdogResourceConfig {
-        window_seconds: ov.window_seconds.unwrap_or(base.window_seconds),
+        window: ov
+            .window
+            .map(crate::spec::SpecDuration::as_seconds)
+            .unwrap_or(base.window),
         compute_below_pct: ov.compute_below_pct.unwrap_or(base.compute_below_pct),
         memory_resident_above_pct: ov
             .memory_resident_above_pct
@@ -839,7 +841,7 @@ fn classify_resource_window(
             resource,
             status: WatchdogStatus::Pending,
             classification: WatchdogClassification::NoSamples,
-            window_seconds: policy.window_seconds,
+            window_seconds: policy.window,
             observed_seconds: 0,
             sample_count: 0,
             mean_compute_pct: None,
@@ -850,13 +852,13 @@ fn classify_resource_window(
         };
     }
 
-    let selected = recent_window_samples(samples, policy.window_seconds, interval_seconds);
-    if selected.observed_seconds < policy.window_seconds {
+    let selected = recent_window_samples(samples, policy.window, interval_seconds);
+    if selected.observed_seconds < policy.window {
         return WatchdogObservation {
             resource,
             status: WatchdogStatus::Pending,
             classification: WatchdogClassification::InsufficientWindow,
-            window_seconds: policy.window_seconds,
+            window_seconds: policy.window,
             observed_seconds: selected.observed_seconds,
             sample_count: selected.samples.len(),
             mean_compute_pct: selected.mean_compute_pct,
@@ -867,7 +869,7 @@ fn classify_resource_window(
                 "{} watchdog collecting history ({}/{}s)",
                 resource.as_str(),
                 selected.observed_seconds,
-                policy.window_seconds
+                policy.window
             ),
         };
     }
@@ -877,7 +879,7 @@ fn classify_resource_window(
             resource,
             status: WatchdogStatus::Pending,
             classification: WatchdogClassification::MissingComputeSignal,
-            window_seconds: policy.window_seconds,
+            window_seconds: policy.window,
             observed_seconds: selected.observed_seconds,
             sample_count: selected.samples.len(),
             mean_compute_pct: selected.mean_compute_pct,
@@ -896,7 +898,7 @@ fn classify_resource_window(
             resource,
             status: WatchdogStatus::Ok,
             classification: WatchdogClassification::Active,
-            window_seconds: policy.window_seconds,
+            window_seconds: policy.window,
             observed_seconds: selected.observed_seconds,
             sample_count: selected.samples.len(),
             mean_compute_pct: selected.mean_compute_pct,
@@ -968,7 +970,7 @@ fn classify_resource_window(
         resource,
         status: WatchdogStatus::Warning,
         classification,
-        window_seconds: policy.window_seconds,
+        window_seconds: policy.window,
         observed_seconds: selected.observed_seconds,
         sample_count: selected.samples.len(),
         mean_compute_pct: selected.mean_compute_pct,
@@ -1007,7 +1009,7 @@ fn coverage_complete_in_evaluation_window(
     interval_seconds: Option<u64>,
     expected_nodes: u32,
 ) -> Option<bool> {
-    let start = evaluation_window_start_unix(samples, policy.window_seconds, interval_seconds)?;
+    let start = evaluation_window_start_unix(samples, policy.window, interval_seconds)?;
     coverage_complete_since(coverage_events, resource.as_str(), start, expected_nodes)
 }
 
@@ -1188,7 +1190,7 @@ mod tests {
 
     fn policy() -> EffectiveWatchdogResourceConfig {
         EffectiveWatchdogResourceConfig {
-            window_seconds: 120,
+            window: 120,
             compute_below_pct: 2,
             memory_resident_above_pct: 20,
         }
@@ -1501,7 +1503,7 @@ mod tests {
         let config = EffectiveWatchdogConfig {
             enabled: true,
             action: WatchdogAction::Warn,
-            grace_period_seconds: 60,
+            grace_period: 60,
             gpu: policy(),
             cpu: policy(),
         };
@@ -1675,22 +1677,14 @@ mod tests {
         let second = tmp.path().join("second.yaml");
         fs::write(
             &first,
-            "x-slurm:\n  watchdog:\n    enabled: true\n    grace_period_seconds: 30\n",
+            "slurm:\n  watchdog:\n    enabled: true\n    grace_period: 30\n",
         )
         .unwrap();
-        fs::write(
-            &second,
-            "x-slurm:\n  watchdog:\n    grace_period_seconds: 90\n",
-        )
-        .unwrap();
+        fs::write(&second, "slurm:\n  watchdog:\n    grace_period: 90\n").unwrap();
         record.overlay_files = vec![first, second];
         let mut notes = Vec::new();
         let policy = watchdog_config_for_record(&record.compose_file, &record, false, &mut notes);
-        assert_eq!(
-            policy.map(|p| p.grace_period_seconds),
-            Some(90),
-            "{notes:?}"
-        );
+        assert_eq!(policy.map(|p| p.grace_period), Some(90), "{notes:?}");
         assert!(
             watchdog_config_for_record(&record.compose_file, &record, true, &mut notes).is_none()
         );
@@ -1712,7 +1706,7 @@ mod tests {
         let config = EffectiveWatchdogConfig {
             enabled: true,
             action: WatchdogAction::Warn,
-            grace_period_seconds: 60,
+            grace_period: 60,
             gpu: policy(),
             cpu: policy(),
         };
@@ -1734,7 +1728,7 @@ mod tests {
         let external_spec = tmpdir.path().join("external-compose.yaml");
         fs::write(
             &external_spec,
-            "services:\n  app:\n    image: alpine:3.20\nx-slurm:\n  watchdog:\n    enabled: true\n",
+            "services:\n  app:\n    image: alpine:3.20\nslurm:\n  watchdog:\n    enabled: true\n",
         )
         .expect("external spec");
         let outcome = build_watchdog_snapshot_bounded(

@@ -168,6 +168,38 @@
         }
       ]
     },
+    "MigratedFileSummary": {
+      "description": "Summary of one file examined by `hpc-compose lint --migrate`.",
+      "properties": {
+        "changed": {
+          "description": "`true` when the file required v1 -> v2 changes.",
+          "type": "boolean"
+        },
+        "diff": {
+          "description": "Unified diff (populated under `--dry-run` or when changed).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notes": {
+          "description": "Advisory migration notes (for example skipped `command -> script` rewrites).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "Path to the compose file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "changed"
+      ],
+      "type": "object"
+    },
     "SuggestedFix": {
       "description": "A machine-readable remediation that `lint --fix` can apply to the source\ncompose file.\n\nOnly findings whose fix is deterministic and semantics-preserving carry a\n[`SuggestedFix`]; everything else stays advisory.",
       "oneOf": [
@@ -246,6 +278,12 @@
     "limitations": {
       "items": {
         "type": "string"
+      },
+      "type": "array"
+    },
+    "migrated_files": {
+      "items": {
+        "$ref": "#/$defs/MigratedFileSummary"
       },
       "type": "array"
     },

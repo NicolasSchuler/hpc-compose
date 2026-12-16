@@ -12,7 +12,7 @@ name: dev-cluster-simulated-gpu
 runtime:
   backend: host
 
-x-slurm:
+slurm:
   job_name: dev-cluster-simulated-gpu
   partition: gpu
   time: "00:05:00"
@@ -22,7 +22,7 @@ x-slurm:
   gpus: 2
   cache_dir: ${CACHE_DIR:-/var/cache/hpc-compose}
   metrics:
-    interval_seconds: 1
+    interval: 1
     collectors:
       - cpu
       - gpu

@@ -155,7 +155,7 @@ pub(crate) fn is_node_local_path(path: &str) -> bool {
 pub(crate) fn cache_path_policy_issue(path: &Path) -> Option<String> {
     if is_node_local_path(&path.to_string_lossy()) {
         return Some(format!(
-            "x-slurm.cache_dir resolves to '{}', which is typically node-local and not shared; choose a shared filesystem path instead",
+            "slurm.cache_dir resolves to '{}', which is typically node-local and not shared; choose a shared filesystem path instead",
             path.display()
         ));
     }
@@ -169,7 +169,7 @@ pub(crate) fn cache_path_policy_issue(path: &Path) -> Option<String> {
 pub(crate) fn runtime_root_policy_issue(path: &Path) -> Option<String> {
     if is_node_local_path(&path.to_string_lossy()) {
         return Some(format!(
-            "x-slurm.runtime_root resolves to '{}', which is typically node-local and not shared; choose a shared filesystem path so per-job logs and state stay visible from compute nodes",
+            "slurm.runtime_root resolves to '{}', which is typically node-local and not shared; choose a shared filesystem path so per-job logs and state stay visible from compute nodes",
             path.display()
         ));
     }
@@ -322,14 +322,14 @@ mod tests {
         assert_eq!(
             cache_path_policy_issue(Path::new("/tmp/hpc-compose")),
             Some(
-                "x-slurm.cache_dir resolves to '/tmp/hpc-compose', which is typically node-local and not shared; choose a shared filesystem path instead"
+                "slurm.cache_dir resolves to '/tmp/hpc-compose', which is typically node-local and not shared; choose a shared filesystem path instead"
                     .to_string()
             )
         );
         assert_eq!(
             runtime_root_policy_issue(Path::new("/tmp/runs")),
             Some(
-                "x-slurm.runtime_root resolves to '/tmp/runs', which is typically node-local and not shared; choose a shared filesystem path so per-job logs and state stay visible from compute nodes"
+                "slurm.runtime_root resolves to '/tmp/runs', which is typically node-local and not shared; choose a shared filesystem path so per-job logs and state stay visible from compute nodes"
                     .to_string()
             )
         );

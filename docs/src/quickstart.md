@@ -27,7 +27,7 @@ The file defines one service named `app` and sets a ten-minute time limit.
 ```yaml
 name: minimal-batch
 
-x-slurm:
+slurm:
   job_name: minimal-batch
   time: "00:10:00"
   mem: 4G
@@ -85,7 +85,7 @@ and compute nodes can both access.
 ### Choose shared storage
 
 Ask your site for a writable cache directory. Insert this line under
-`x-slurm`, aligned with `cpus_per_task`. Replace the example path with
+`slurm`, aligned with `cpus_per_task`. Replace the example path with
 your directory. This is also where you resolve a cache warning (`HPC004`)
 from the offline check.
 
@@ -96,7 +96,7 @@ from the offline check.
 Use a directory your account can write to. Avoid node-local paths such as
 `/tmp`, `/dev/shm` and `$TMPDIR`. If you already use a
 [settings profile](files-and-directories.md#cache-directory), you can set
-the cache there instead. An explicit `x-slurm.cache_dir` takes precedence.
+the cache there instead. An explicit `slurm.cache_dir` takes precedence.
 
 Set your site’s account and partition if required. Check the final settings
 before contacting Slurm.

@@ -20,8 +20,11 @@ Exit successfully when only warning\-level findings are present.
 \fB--fix\fR
 Apply every auto\-fixable finding to the compose file in place.
 .TP
+\fB--migrate\fR
+Upgrade v1 (v0.4.x) compose specs to v2 (v0.5.0+) in place.
+.TP
 \fB--dry\-run\fR
-With \-\-fix, print a unified diff of the proposed changes without writing.
+With \-\-fix or \-\-migrate, print a unified diff of the proposed changes without writing.
 .TP
 \fB--format\fR \fIFORMAT\fR
 Output format. Possible values: text, json.

@@ -1,79 +1,22 @@
 name: eval-harness
-
-x-slurm:
-  job_name: eval-harness
-  time: "01:00:00"
-  mem: 64G
-  cpus_per_task: 8
-  gpus: 1
-  cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
-  metrics:
-    enabled: true
-    interval_seconds: 5
-    collectors:
-      - gpu
-      - slurm
-      - cpu
-  watchdog:
-    enabled: true
-    action: warn
-  phases:
-    - name: model_load
-      enter:
-        type: service
-        service: vllm
-        on: started
-      exit:
-        type: service
-        service: vllm
-        on: healthy
-      expect_seconds: 180
-      warn_after_seconds: 600
-      expect_idle:
-        - gpu
-    - name: eval
-      enter:
-        type: service
-        service: client
-        on: started
-      exit:
-        type: service
-        service: client
-        on: exited
-      min_seconds: 10
-      expect_seconds: 1200
-      warn_after_seconds: 2400
-  complete_on:
-    - client
-  artifacts:
-    digests: true
-    export_dir: ./results/${SLURM_JOB_ID}
-    paths:
-      - /hpc-compose/job/results/**
-
-# Benchmark a served model (pass MODEL_NAME/env overrides as needed).
 services:
   vllm:
     image: vllm/vllm-openai:v0.6.3@sha256:b8374cee0a1acaec8b64525ff77560f30443f67bd0fc1956a3529504a89f823b
     environment:
-      MODEL_NAME: "${model:-facebook/opt-125m}"
-    command:
-      - /bin/sh
-      - -lc
-      - |
-        set -eu
-        exec python -m vllm.entrypoints.openai.api_server \
-          --model "$$MODEL_NAME" \
-          --host 0.0.0.0 \
-          --port 8000
+      MODEL_NAME: ${model:-facebook/opt-125m}
+    slurm:
+      gpus: 1
+      cpus_per_task: 4
     readiness:
       type: http
       url: http://127.0.0.1:8000/health
-      timeout_seconds: 600
-    x-slurm:
-      gpus: 1
-      cpus_per_task: 4
-
+      timeout: 10m
+    script: |
+      set -eu
+      exec python -m vllm.entrypoints.openai.api_server \
+        --model "$MODEL_NAME" \
+        --host 0.0.0.0 \
+        --port 8000
   client:
     image: python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
     depends_on:
@@ -81,22 +24,68 @@ services:
         condition: service_healthy
     environment:
       OPENAI_BASE_URL: http://127.0.0.1:8000/v1
-      MODEL_NAME: "${model:-facebook/opt-125m}"
-      TASKS: "${tasks:-hellaswag}"
-    command:
-      - /bin/sh
-      - -lc
-      - |
-        set -eu
-        mkdir -p /hpc-compose/job/results
-        lm_eval \
-          --model local-completions \
-          --model_args "base_url=$$OPENAI_BASE_URL/completions,model=$$MODEL_NAME,num_concurrent=4" \
-          --tasks "$$TASKS" \
-          --output_path /hpc-compose/job/results
-    x-runtime:
-      prepare:
-        commands:
-          - pip install --no-cache-dir lm-eval
-    x-slurm:
+      MODEL_NAME: ${model:-facebook/opt-125m}
+      TASKS: ${tasks:-hellaswag}
+    prepare:
+      commands:
+      - pip install --no-cache-dir lm-eval
+    slurm:
       cpus_per_task: 2
+    script: |
+      set -eu
+      mkdir -p /hpc-compose/job/results
+      lm_eval \
+        --model local-completions \
+        --model_args "base_url=$OPENAI_BASE_URL/completions,model=$MODEL_NAME,num_concurrent=4" \
+        --tasks "$TASKS" \
+        --output_path /hpc-compose/job/results
+slurm:
+  job_name: eval-harness
+  time: 01:00:00
+  mem: 64G
+  cpus_per_task: 8
+  gpus: 1
+  cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
+  metrics:
+    enabled: true
+    collectors:
+    - gpu
+    - slurm
+    - cpu
+    interval: 5s
+  watchdog:
+    enabled: true
+    action: warn
+  phases:
+  - name: model_load
+    enter:
+      type: service
+      service: vllm
+      on: started
+    exit:
+      type: service
+      service: vllm
+      on: healthy
+    expect_idle:
+    - gpu
+    expect: 3m
+    warn_after: 10m
+  - name: eval
+    enter:
+      type: service
+      service: client
+      on: started
+    exit:
+      type: service
+      service: client
+      on: exited
+    expect: 20m
+    min: 10s
+    warn_after: 40m
+  complete_on:
+  - client
+  artifacts:
+    digests: true
+    export_dir: ./results/${SLURM_JOB_ID}
+    paths:
+    - /hpc-compose/job/results/**

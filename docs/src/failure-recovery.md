@@ -23,7 +23,7 @@ name: recovery-demo
 runtime:
   backend: pyxis
 
-x-slurm:
+slurm:
   time: "00:05:00"
   cpus_per_task: 2
   mem: 2G
@@ -59,7 +59,7 @@ services:
     readiness:
       type: tcp
       port: 8000
-      timeout_seconds: 30
+      timeout: 30
 ```
 
 <a name="stage-1-invalid-field"></a>

@@ -10,7 +10,7 @@ This reference explains the displays, shortcuts and measurements in the
 Use the project folder from submission. The CLI finds the tracked job in
 `.hpc-compose/jobs/<job-id>.json` next to the compose file. Logs and state
 live in `<runtime-root>/<job-id>/`. The runtime root defaults to
-`<submit-dir>/.hpc-compose` and can be set with `x-slurm.runtime_root`.
+`<submit-dir>/.hpc-compose` and can be set with `slurm.runtime_root`.
 
 | What do you need? | Command | Useful options |
 | --- | --- | --- |
@@ -109,7 +109,7 @@ line mode or `logs --lines 200` for more context on a small screen.
 
 The header shows GPU, VRAM, power, CPU and RSS when available. Check the
 attention row for gaps, warnings and probe failures. The phase strip uses
-`x-slurm.phases` or the default sequence of `queue`, `boot_to_ready`,
+`slurm.phases` or the default sequence of `queue`, `boot_to_ready`,
 `active_run` and `teardown`. Charts appear automatically at 100×30 or
 larger, with gaps hatched.
 
@@ -121,7 +121,7 @@ WALL limit 2h │ GPU ████░░░░ mean 52% · peak 95% │ CPU mean
 PHASE ▲ stage_weights 16m 49s / 5m (warn after 15m) ▸ ✓ train 38m / 40m
 ```
 
-The telemetry panel's statistics column then reads `mean · p95 · peak`; while the job runs it reads `now · p95 · peak`. In the whole-run window of a live job, p95 and peak come from every sampler tick so far, not from the chart's merged columns, so they do not change when the chart compacts its history; past about 260,000 ticks per series the percentile reads every other tick and the header shows `p95≈`. A phase that ran longer than its `warn_after_seconds` is marked `▲` and names the threshold (`(warn after 15m)`). Idle GPU time is stated in GPU-hours or GPU-minutes (`2.5 GPU-h`).
+The telemetry panel's statistics column then reads `mean · p95 · peak`; while the job runs it reads `now · p95 · peak`. In the whole-run window of a live job, p95 and peak come from every sampler tick so far, not from the chart's merged columns, so they do not change when the chart compacts its history; past about 260,000 ticks per series the percentile reads every other tick and the header shows `p95≈`. A phase that ran longer than its `warn_after` is marked `▲` and names the threshold (`(warn after 15m)`). Idle GPU time is stated in GPU-hours or GPU-minutes (`2.5 GPU-h`).
 
 While the job runs, the telemetry comes from the sampler files at the metrics cadence (every 5 seconds by default), independent of the 30-second minimum between `sstat` queries. The header gauges, the per-node GPU rows, and the panel's `now` column all read the newest sampler tick in which every node reported, so they agree with each other. When only some nodes reported in that tick, the view keeps the last stats refresh, whose totals are lower bounds (`≥`). `t` cycles the charts through the whole run, the last 15 minutes, and the last 5 minutes; the panel title names the window and the time one column covers (`Telemetry · last 5 min · 3s per column`), and a notice confirms the change (`telemetry window: last 5 min`).
 
@@ -243,7 +243,7 @@ The CLI stores one log per service.
 <runtime-root>/<job-id>/logs/<service>.log
 ```
 
-Unless `x-slurm.output` is set, real submissions also write the top-level batch log under `<runtime-root>/logs/hpc-compose-<job-id>.out`. Check the batch log first when a job fails before any service log appears.
+Unless `slurm.output` is set, real submissions also write the top-level batch log under `<runtime-root>/logs/hpc-compose-<job-id>.out`. Check the batch log first when a job fails before any service log appears.
 
 Service names containing non-alphanumeric characters are encoded in log filenames. Prefer `[a-zA-Z0-9_-]` in service names for readability.
 
@@ -255,15 +255,15 @@ hpc-compose marks each dashboard session it opens. When the session name is alre
 
 ## Event Hooks
 
-Per-service `x-slurm.hooks` can run host-side observability scripts when `restart_on_failure` accepts a restart or when the rolling restart window blocks a crash loop. Hook stdout/stderr is appended to that service's log, and non-zero hook exits are logged without changing the restart or failure outcome.
+Per-service `slurm.hooks` can run host-side observability scripts when `restart_on_failure` accepts a restart or when the rolling restart window blocks a crash loop. Hook stdout/stderr is appended to that service's log, and non-zero hook exits are logged without changing the restart or failure outcome.
 
-Use `on: restart` for retry notifications and `on: window_exhausted` for crash-loop alerts. Event hooks receive service identity, exit code, Slurm attempt, and restart-window counters through `HPC_COMPOSE_*` environment variables; see [Spec reference](spec-reference.md#servicesnamex-slurmhooks) for the full list.
+Use `on: restart` for retry notifications and `on: window_exhausted` for crash-loop alerts. Event hooks receive service identity, exit code, Slurm attempt, and restart-window counters through `HPC_COMPOSE_*` environment variables; see [Spec reference](spec-reference.md#servicesnameslurmhooks) for the full list.
 
 ## Metrics
 
-Every run writes an allowlisted, redaction-safe hardware and runtime snapshot to `<runtime-root>/<job-id>/host.json` (kernel, architecture, Slurm version, allocation nodelist/node count, runtime backend/version, and GPU model/driver/VRAM capacity — never GPU UUIDs, serial numbers, or environment secrets), even when `x-slurm.metrics` is disabled.
+Every run writes an allowlisted, redaction-safe hardware and runtime snapshot to `<runtime-root>/<job-id>/host.json` (kernel, architecture, Slurm version, allocation nodelist/node count, runtime backend/version, and GPU model/driver/VRAM capacity — never GPU UUIDs, serial numbers, or environment secrets), even when `slurm.metrics` is disabled.
 
-When `x-slurm.metrics` is enabled, sampler files are written under:
+When `slurm.metrics` is enabled, sampler files are written under:
 
 ```text
 <runtime-root>/<job-id>/metrics/
@@ -330,7 +330,7 @@ On a multi-node allocation the collector fans out through `srun` (the same mecha
 
 ### Idle resource watchdog
 
-`x-slurm.watchdog` turns sampler history into advisory idle-resource warnings. It is opt-in and currently warn-only:
+`slurm.watchdog` turns sampler history into advisory idle-resource warnings. It is opt-in and currently warn-only:
 
 - `status` and `stats` print a `Watchdog:` block and expose a structured `watchdog` object in JSON.
 - `watch` adds a compact `watchdog: ...` segment to the metrics line only when a warning is active.
@@ -419,17 +419,17 @@ Phases (declared, sampler 5s):
   conservation: ok  total_wh=1523.2538  unattributed=23s
 ```
 
-- **Canonical fallback:** Without `x-slurm.phases`, jobs partition into `queue`, `boot_to_ready`, `active_run`, `teardown`, and `unobserved_tail`.
-- **Flags:** `overrun` marks a phase that ran past its `warn_after_seconds`, `partial_telemetry` a phase with any stretch the sampler did not observe, and `sub_interval` a phase shorter than one sampler interval, whose energy is withheld (`— (<5s)`) rather than guessed. The queue has no telemetry and reads `unobserved`.
+- **Canonical fallback:** Without `slurm.phases`, jobs partition into `queue`, `boot_to_ready`, `active_run`, `teardown`, and `unobserved_tail`.
+- **Flags:** `overrun` marks a phase that ran past its `warn_after`, `partial_telemetry` a phase with any stretch the sampler did not observe, and `sub_interval` a phase shorter than one sampler interval, whose energy is withheld (`— (<5s)`) rather than guessed. The queue has no telemetry and reads `unobserved`.
 - **Conservation:** Disjoint `"main"` phases plus `(unattributed)`, withheld sub-interval energy, and partial-telemetry residuals add up to the total duration, idle GPU-seconds, and GPU-Wh; the `conservation:` line says whether they do (`ok`) or leave a `residual`.
-- **Live strip:** `watch` shows the active phase with its elapsed time and expected duration, repeat counts (`3/5` or `×2`), phases of other tracks as `[track:name 2m]`, and a phase that ran past its `warn_after_seconds` with `▲` and the threshold (`(warn after 15m)`).
+- **Live strip:** `watch` shows the active phase with its elapsed time and expected duration, repeat counts (`3/5` or `×2`), phases of other tracks as `[track:name 2m]`, and a phase that ran past its `warn_after` with `▲` and the threshold (`(warn after 15m)`).
 
-### Application Metrics (`x-slurm.extract` & `$HPC_COMPOSE_APP_METRICS_FILE`)
+### Application Metrics (`slurm.extract` & `$HPC_COMPOSE_APP_METRICS_FILE`)
 
-To plot application-reported series such as training loss, throughput, or evaluation accuracy directly alongside hardware telemetry in offline HTML reports (tagged with `A · app-reported` provenance so they are never confused with hardware-measured NVML/Slurm telemetry), declare read-side log parsers under `x-slurm.extract` or emit JSONL rows to `$HPC_COMPOSE_APP_METRICS_FILE`:
+To plot application-reported series such as training loss, throughput, or evaluation accuracy directly alongside hardware telemetry in offline HTML reports (tagged with `A · app-reported` provenance so they are never confused with hardware-measured NVML/Slurm telemetry), declare read-side log parsers under `slurm.extract` or emit JSONL rows to `$HPC_COMPOSE_APP_METRICS_FILE`:
 
 ```yaml
-x-slurm:
+slurm:
   extract:
     - name: train_loss
       service: trainer
@@ -568,7 +568,7 @@ An unchanged spec alone doesn’t establish that a job should run again.
 
 Running allocations poll `<runtime-root>/<job-id>/control/` on shared storage (no daemon or extra port):
 
-- **In-place restart (`restart <service>... | --all` or `watch` `r`):** writes `<job-root>/control/restart/`; supervisor terminates (`SIGTERM` → `teardown_grace_seconds` → `SIGKILL`), relaunches inside the same allocation, and writes `ack-<request-id>` for `restart --wait`.
+- **In-place restart (`restart <service>... | --all` or `watch` `r`):** writes `<job-root>/control/restart/`; supervisor terminates (`SIGTERM` → `teardown_grace` → `SIGKILL`), relaunches inside the same allocation, and writes `ack-<request-id>` for `restart --wait`.
 - **Graceful stop (`cancel --graceful` / `down --graceful`, optional `--timeout <DURATION>`):** writes `<job-root>/control/stop.request`; supervisor runs bounded teardown, flushes final metrics, collects artifacts, and writes `control/stopped`. `cancel --graceful` keeps metadata; `down --graceful` exports artifacts and reaps metadata.
 - **Interactive sibling shell (`hpc-compose shell --service <name> [--remote]`):** opens a fresh interactive `srun --jobid=<id> --overlap --pty --nodes=1 --ntasks=1` step targeting the service's node, image, active attempt directory mount (`/hpc-compose/job`), mounts, environment, and working directory, guarding against local spec drift (`--allow-drift` overrides). With `--remote`, it allocates an interactive PTY (`ssh -t`, `RemoteCommand=none`) over the active ControlMaster socket. Because it is a sibling Slurm step rather than `docker exec`, it prints an explicit notice to stderr and does not attach to the running service's process namespace.
 

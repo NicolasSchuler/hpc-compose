@@ -63,12 +63,14 @@ fn test_prepare_options() -> PrepareOptions {
 
 fn fake_service(tmpdir: &Path) -> RuntimeService {
     RuntimeService {
+        read_only: false,
         name: "svc".into(),
         runtime_image: tmpdir.join("prepared/svc.sqsh"),
         execution: ExecutionSpec::Shell("echo ready".into()),
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
         readiness: None,
         assertions: None,
@@ -97,7 +99,9 @@ fn runtime_plan_conversion_preserves_planned_service_contract() {
         force_rebuild: true,
     };
     let planned = PlannedService {
+        read_only: false,
         name: "app".into(),
+        wrap: None,
         image: ImageSource::Remote("docker://python:3.11-slim".into()),
         execution: ExecutionSpec::Exec(vec!["python".into(), "-m".into(), "app".into()]),
         environment: vec![("ENV".into(), "prod".into())],
@@ -108,7 +112,9 @@ fn runtime_plan_conversion_preserves_planned_service_contract() {
             condition: crate::spec::DependencyCondition::ServiceStarted,
             implicit: false,
         }],
-        readiness: Some(ReadinessSpec::Sleep { seconds: 1 }),
+        readiness: Some(ReadinessSpec::Sleep {
+            duration: crate::spec::SpecDuration(1),
+        }),
         assertions: None,
         failure_policy: ServiceFailurePolicy::default(),
         placement: ServicePlacement {
@@ -481,12 +487,14 @@ fn fake_sif_prepared_plan(root: &Path, forced_by_mounts: bool) -> RuntimePlan {
         },
         slurm: SlurmConfig::default(),
         ordered_services: vec![RuntimeService {
+            read_only: false,
             name: "svc".into(),
             runtime_image: root.join("cache/prepared/svc.sif"),
             execution: ExecutionSpec::Shell("echo ready".into()),
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -1382,12 +1390,14 @@ fn prepare_mounts_force_rebuild_even_with_existing_image() {
 #[test]
 fn identical_remote_images_share_base_cache_path() {
     let service_a = RuntimeService {
+        read_only: false,
         name: "a".into(),
         runtime_image: PathBuf::from("/tmp/a.sqsh"),
         execution: ExecutionSpec::ImageDefault,
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
         readiness: None,
         assertions: None,
@@ -1422,12 +1432,14 @@ fn force_rebuild_refreshes_one_shared_remote_base_per_backend() {
         let compose = root.join("compose.yaml");
         fs::write(&compose, "services: {}\n").expect("compose");
         let remote_service = |name: &str| PlannedService {
+            read_only: false,
             name: name.to_string(),
             image: ImageSource::Remote("docker://example.com/shared:1".into()),
             execution: ExecutionSpec::ImageDefault,
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -1511,12 +1523,14 @@ fn force_rebuild_refreshes_one_shared_remote_base_per_backend() {
 #[test]
 fn sif_backends_use_sif_cache_paths_for_remote_images() {
     let service = RuntimeService {
+        read_only: false,
         name: "app".into(),
         runtime_image: PathBuf::from("/tmp/app.sif"),
         execution: ExecutionSpec::ImageDefault,
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
         readiness: None,
         assertions: None,
@@ -1762,12 +1776,14 @@ fn helper_defaults_and_paths_cover_remaining_prepare_helpers() {
 
     let cache_dir = Path::new("/shared/cache");
     let service = RuntimeService {
+        read_only: false,
         name: "svc/name".into(),
         runtime_image: PathBuf::from("/tmp/runtime.sqsh"),
         execution: ExecutionSpec::ImageDefault,
         environment: Vec::new(),
         volumes: Vec::new(),
         working_dir: None,
+        wrap: None,
         depends_on: Vec::new(),
         readiness: None,
         assertions: None,
@@ -1946,12 +1962,14 @@ fn prepare_runtime_plan_covers_local_missing_and_remote_without_prepare() {
         runtime: crate::spec::RuntimeConfig::default(),
         slurm: SlurmConfig::default(),
         ordered_services: vec![RuntimeService {
+            read_only: false,
             name: "local-present".into(),
             runtime_image: local_present_path.clone(),
             execution: ExecutionSpec::ImageDefault,
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -1987,12 +2005,14 @@ fn prepare_runtime_plan_covers_local_missing_and_remote_without_prepare() {
         runtime: crate::spec::RuntimeConfig::default(),
         slurm: SlurmConfig::default(),
         ordered_services: vec![RuntimeService {
+            read_only: false,
             name: "local".into(),
             runtime_image: tmpdir.path().join("local.sqsh"),
             execution: ExecutionSpec::ImageDefault,
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -2031,12 +2051,14 @@ fn prepare_runtime_plan_covers_local_missing_and_remote_without_prepare() {
         runtime: crate::spec::RuntimeConfig::default(),
         slurm: SlurmConfig::default(),
         ordered_services: vec![RuntimeService {
+            read_only: false,
             name: "redis".into(),
             runtime_image: tmpdir.path().join("cache2/base/redis.sqsh"),
             execution: ExecutionSpec::ImageDefault,
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -2081,12 +2103,14 @@ fn local_sqsh_prepare_and_helper_failures_cover_remaining_branches() {
         runtime: crate::spec::RuntimeConfig::default(),
         slurm: SlurmConfig::default(),
         ordered_services: vec![RuntimeService {
+            read_only: false,
             name: "local-prepared".into(),
             runtime_image: tmpdir.path().join("cache/prepared/local-prepared.sqsh"),
             execution: ExecutionSpec::ImageDefault,
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -2258,12 +2282,14 @@ fn sif_remote_base_builds_reuses_and_writes_manifest() {
         },
         slurm: SlurmConfig::default(),
         ordered_services: vec![PlannedService {
+            read_only: false,
             name: "app".into(),
             image: ImageSource::Remote("docker://example.com/app:1".into()),
             execution: ExecutionSpec::ImageDefault,
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -2330,12 +2356,14 @@ fn sif_local_images_are_validated_for_sif_backends() {
         },
         slurm: SlurmConfig::default(),
         ordered_services: vec![RuntimeService {
+            read_only: false,
             name: "local-sif".into(),
             runtime_image: local_sif.clone(),
             execution: ExecutionSpec::ImageDefault,
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -2429,12 +2457,14 @@ fn sif_prepare_sequence_uses_sandbox_flags_and_backend_cache_key() {
         },
         slurm: SlurmConfig::default(),
         ordered_services: vec![PlannedService {
+            read_only: false,
             name: "prepared-sif".into(),
             image: ImageSource::Remote("docker://example.com/prepared:1".into()),
             execution: ExecutionSpec::ImageDefault,
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -2510,12 +2540,14 @@ fn failed_sif_prepare_cleanup_respects_keep_failed_prep() {
             },
             slurm: SlurmConfig::default(),
             ordered_services: vec![RuntimeService {
+                read_only: false,
                 name: "bad-prepare".into(),
                 runtime_image: tmpdir.path().join("cache/prepared/bad-prepare.sif"),
                 execution: ExecutionSpec::ImageDefault,
                 environment: Vec::new(),
                 volumes: Vec::new(),
                 working_dir: None,
+                wrap: None,
                 depends_on: Vec::new(),
                 readiness: None,
                 assertions: None,
@@ -2569,12 +2601,14 @@ fn runtime_path_and_command_helpers_cover_remaining_branches() {
         slurm: SlurmConfig::default(),
         ordered_services: vec![
             PlannedService {
+                read_only: false,
                 name: "local".into(),
                 image: ImageSource::LocalSqsh(PathBuf::from("/tmp/local.sqsh")),
                 execution: ExecutionSpec::ImageDefault,
                 environment: Vec::new(),
                 volumes: Vec::new(),
                 working_dir: None,
+                wrap: None,
                 depends_on: Vec::new(),
                 readiness: None,
                 assertions: None,
@@ -2584,12 +2618,14 @@ fn runtime_path_and_command_helpers_cover_remaining_branches() {
                 prepare: None,
             },
             PlannedService {
+                read_only: false,
                 name: "prepared".into(),
                 image: ImageSource::LocalSqsh(PathBuf::from("/tmp/base.sqsh")),
                 execution: ExecutionSpec::ImageDefault,
                 environment: Vec::new(),
                 volumes: Vec::new(),
                 working_dir: None,
+                wrap: None,
                 depends_on: Vec::new(),
                 readiness: None,
                 assertions: None,
@@ -2882,12 +2918,14 @@ fn sif_sandbox_root_dir_follows_scratch_redirect_and_cleans_up_on_drop() {
             ..SlurmConfig::default()
         },
         ordered_services: vec![RuntimeService {
+            read_only: false,
             name: "app".into(),
             runtime_image,
             execution: ExecutionSpec::ImageDefault,
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: Vec::new(),
             readiness: None,
             assertions: None,
@@ -3248,4 +3286,348 @@ fn canonicalize_sif_remote_ref_rewrites_enroot_hash_separator() {
         canonicalize_sif_remote_ref("docker://ghcr.io/org/app:v2"),
         "docker://ghcr.io/org/app:v2"
     );
+}
+
+#[test]
+fn runtime_verify_enforces_local_sshsig_cache_hit_integrity_and_blessed_only() {
+    use ssh_key::{LineEnding, PrivateKey, private::Ed25519Keypair};
+    use std::os::unix::fs::PermissionsExt;
+
+    let write_exec = |path: &Path, body: &str| {
+        fs::write(path, body).expect("write script");
+        let mut perms = fs::metadata(path).expect("meta").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(path, perms).expect("chmod");
+    };
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let kp = Ed25519Keypair::from_seed(&[77u8; 32]);
+    let priv_key = PrivateKey::new(kp.into(), "release@hpc.example").expect("priv key");
+    let priv_path = tmpdir.path().join("id_ed25519");
+    let pub_path = tmpdir.path().join("id_ed25519.pub");
+    fs::write(
+        &priv_path,
+        priv_key.to_openssh(LineEnding::LF).expect("pem"),
+    )
+    .expect("write priv");
+    fs::write(
+        &pub_path,
+        format!("{}\n", priv_key.public_key().to_openssh().expect("pub")),
+    )
+    .expect("write pub");
+
+    // 1. Local .sqsh missing signature fails closed under blessed_base.
+    let local_sqsh = tmpdir.path().join("blessed.sqsh");
+    fs::write(&local_sqsh, b"valid-blessed-sqsh-image").expect("write sqsh");
+    let mut plan = RuntimePlan {
+        name: "verify-local".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Pyxis,
+            gpu: crate::spec::RuntimeGpuPolicy::Auto,
+            verify: Some(crate::spec::RuntimeVerifyConfig {
+                policy: crate::trust::ContainerTrustPolicy::BlessedBase,
+                method: crate::spec::RuntimeVerifyMethod::SshSig,
+                key: Some(pub_path.display().to_string()),
+                cert_identity: None,
+                cert_oidc_issuer: None,
+                require_digest: None,
+                at_launch: false,
+            }),
+            isolation: None,
+        },
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![RuntimeService {
+            read_only: false,
+            name: "app".into(),
+            runtime_image: local_sqsh.clone(),
+            execution: ExecutionSpec::Shell("echo ok".into()),
+            environment: Vec::new(),
+            volumes: Vec::new(),
+            working_dir: None,
+            wrap: None,
+            depends_on: Vec::new(),
+            readiness: None,
+            assertions: None,
+            failure_policy: ServiceFailurePolicy::default(),
+            placement: ServicePlacement::default(),
+            slurm: ServiceSlurmConfig::default(),
+            prepare: None,
+            source: ImageSource::LocalSqsh(local_sqsh.clone()),
+        }],
+    };
+    let fake_enroot = tmpdir.path().join("fake-enroot");
+    write_exec(
+        &fake_enroot,
+        r#"#!/bin/sh
+if [ "$1" = "import" ]; then
+  out=""
+  while [ $# -gt 0 ]; do
+    if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi
+    shift
+  done
+  printf 'fake-imported-sqsh' > "$out"
+  exit 0
+fi
+if [ "$1" = "export" ]; then
+  out=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -o|--output) out="$2"; shift 2 ;;
+      --output=*) out="${1#--output=}"; shift ;;
+      *) shift ;;
+    esac
+  done
+  printf 'fake-prepared-sqsh' > "$out"
+  exit 0
+fi
+exit 0
+"#,
+    );
+    let opts = PrepareOptions {
+        enroot_bin: fake_enroot.display().to_string(),
+        ..PrepareOptions::default()
+    };
+
+    let err = prepare_runtime_plan(&plan, &opts).expect_err("unsigned local sqsh must fail");
+    assert!(
+        err.to_string()
+            .contains("missing detached container signature"),
+        "{err:#}"
+    );
+
+    // 2. Sign local .sqsh -> verification passes and records receipt.
+    let signed = crate::signing::sign_file(
+        crate::trust::SignatureNamespace::ContainerV1,
+        &local_sqsh,
+        &crate::signing::SigningKeySource::KeyPath(priv_path.clone()),
+        "ssh-keygen",
+    )
+    .expect("sign local sqsh");
+    crate::signing::write_signature_file(
+        &crate::signing::container_signature_path(&local_sqsh),
+        &signed.pem,
+    )
+    .expect("write sidecar");
+    let summary = prepare_runtime_plan(&plan, &opts).expect("signed local sqsh must pass");
+    let receipt = summary.services[0]
+        .runtime_image
+        .verification
+        .as_ref()
+        .expect("verification receipt recorded");
+    assert_eq!(
+        receipt.backend,
+        crate::trust::VerificationBackendKind::SshSig
+    );
+    assert_eq!(receipt.principal, "release@hpc.example");
+
+    // 3. Warn policy continues even if local image is tampered.
+    fs::write(&local_sqsh, b"tampered-sqsh").expect("tamper sqsh");
+    let err = prepare_runtime_plan(&plan, &opts).expect_err("tampered local sqsh must fail");
+    assert!(err.to_string().contains("verification failed"), "{err:#}");
+    plan.runtime.verify.as_mut().unwrap().policy = crate::trust::ContainerTrustPolicy::Warn;
+    let warned = prepare_runtime_plan(&plan, &opts).expect("warn policy should continue");
+    assert!(warned.services[0].runtime_image.verification.is_none());
+
+    // 4. Remote OCI with Enroot `#` separator + `@sha256:` + fake cosign + cache-hit tamper detection.
+    let fake_cosign = tmpdir.path().join("fake-cosign");
+    let cosign_log = tmpdir.path().join("cosign.log");
+    write_exec(
+        &fake_cosign,
+        &format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\nexit 0\n",
+            cosign_log.display()
+        ),
+    );
+    let digest = "a".repeat(64);
+    let pinned_ref = format!("docker://nvcr.io#nvidia/pytorch:24.09@sha256:{digest}");
+    let unpinned_ref = "docker://nvcr.io#nvidia/pytorch:24.09".to_string();
+    let cosign_opts = PrepareOptions {
+        enroot_bin: fake_enroot.display().to_string(),
+        cosign_bin: fake_cosign.display().to_string(),
+        ..PrepareOptions::default()
+    };
+    let mut remote_plan = RuntimePlan {
+        name: "verify-oci".into(),
+        cache_dir: tmpdir.path().join("cache-oci"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Pyxis,
+            gpu: crate::spec::RuntimeGpuPolicy::Auto,
+            verify: Some(crate::spec::RuntimeVerifyConfig {
+                policy: crate::trust::ContainerTrustPolicy::BlessedBase,
+                method: crate::spec::RuntimeVerifyMethod::Cosign,
+                key: Some(pub_path.display().to_string()),
+                cert_identity: None,
+                cert_oidc_issuer: None,
+                require_digest: Some(true),
+                at_launch: false,
+            }),
+            isolation: None,
+        },
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![RuntimeService {
+            read_only: false,
+            name: "trainer".into(),
+            runtime_image: tmpdir.path().join("cache-oci/base/placeholder.sqsh"),
+            execution: ExecutionSpec::Shell("echo ok".into()),
+            environment: Vec::new(),
+            volumes: Vec::new(),
+            working_dir: None,
+            wrap: None,
+            depends_on: Vec::new(),
+            readiness: None,
+            assertions: None,
+            failure_policy: ServiceFailurePolicy::default(),
+            placement: ServicePlacement::default(),
+            slurm: ServiceSlurmConfig::default(),
+            prepare: None,
+            source: ImageSource::Remote(unpinned_ref),
+        }],
+    };
+    let unpinned_err =
+        prepare_runtime_plan(&remote_plan, &cosign_opts).expect_err("unpinned ref must fail");
+    assert!(
+        unpinned_err.to_string().contains("@sha256:"),
+        "{unpinned_err:#}"
+    );
+
+    remote_plan.ordered_services[0].source = ImageSource::Remote(pinned_ref);
+    let base_path = base_image_path_for_backend(
+        &remote_plan.cache_dir,
+        &remote_plan.ordered_services[0],
+        RuntimeBackend::Pyxis,
+    );
+    remote_plan.ordered_services[0].runtime_image = base_path.clone();
+    let first = prepare_runtime_plan(&remote_plan, &cosign_opts).expect("cosign verify + import");
+    assert_eq!(
+        first.services[0].runtime_image.action,
+        ArtifactAction::Built
+    );
+    let cosign_invoked = fs::read_to_string(&cosign_log).expect("cosign log");
+    assert!(
+        cosign_invoked.contains(&format!("nvcr.io/nvidia/pytorch:24.09@sha256:{digest}")),
+        "Enroot `#` must be canonicalized to `/` for cosign: {cosign_invoked}"
+    );
+    assert!(first.services[0].runtime_image.verification.is_some());
+
+    // Tamper the cached .sqsh on shared storage -> cache-hit integrity re-hash under lock fails closed!
+    fs::write(&base_path, b"corrupted-cached-sqsh").expect("tamper cached sqsh");
+    let tamper_err =
+        prepare_runtime_plan(&remote_plan, &cosign_opts).expect_err("tampered cache hit must fail");
+    assert!(
+        tamper_err
+            .to_string()
+            .contains("failed integrity check under lock"),
+        "{tamper_err:#}"
+    );
+
+    // 5. BlessedOnly rejects unsigned prepared image, then accepts once signed.
+    fs::write(&base_path, b"fake-imported-sqsh").expect("restore base sqsh");
+    let prep = PreparedImageSpec {
+        commands: vec!["echo prep".into()],
+        mounts: Vec::new(),
+        env: Vec::new(),
+        root: false,
+        force_rebuild: false,
+    };
+    remote_plan.ordered_services[0].prepare = Some(prep.clone());
+    let prepared_path = remote_plan.cache_dir.join("prepared/trainer-prepared.sqsh");
+    remote_plan.ordered_services[0].runtime_image = prepared_path.clone();
+    remote_plan.runtime.verify.as_mut().unwrap().policy =
+        crate::trust::ContainerTrustPolicy::BlessedOnly;
+    let err = prepare_runtime_plan(&remote_plan, &cosign_opts)
+        .expect_err("blessed_only must reject unsigned prepared image");
+    assert!(
+        err.to_string().contains("blessed_only") && err.to_string().contains("cache sign"),
+        "{err:#}"
+    );
+
+    // Sign the prepared image and re-run -> succeeds!
+    let prep_signed = crate::signing::sign_file(
+        crate::trust::SignatureNamespace::ContainerV1,
+        &prepared_path,
+        &crate::signing::SigningKeySource::KeyPath(priv_path),
+        "ssh-keygen",
+    )
+    .expect("sign prepared sqsh");
+    crate::signing::write_signature_file(
+        &crate::signing::container_signature_path(&prepared_path),
+        &prep_signed.pem,
+    )
+    .expect("write prepared sidecar");
+    let ok = prepare_runtime_plan(&remote_plan, &cosign_opts)
+        .expect("signed prepared image passes blessed_only");
+    assert!(ok.services[0].runtime_image.verification.is_some());
+}
+
+#[test]
+fn runtime_verify_apptainer_sif_invokes_offline_verify() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let sif = tmpdir.path().join("app.sif");
+    fs::write(&sif, b"fake-sif-image").expect("write sif");
+    let fake_apptainer = tmpdir.path().join("fake-apptainer");
+    let log = tmpdir.path().join("apptainer.log");
+    fs::write(
+        &fake_apptainer,
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 0\n", log.display()),
+    )
+    .expect("write fake apptainer");
+    let mut perms = fs::metadata(&fake_apptainer).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_apptainer, perms).expect("chmod");
+    let plan = RuntimePlan {
+        name: "verify-sif".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Apptainer,
+            gpu: crate::spec::RuntimeGpuPolicy::Auto,
+            verify: Some(crate::spec::RuntimeVerifyConfig {
+                policy: crate::trust::ContainerTrustPolicy::BlessedBase,
+                method: crate::spec::RuntimeVerifyMethod::Apptainer,
+                key: None,
+                cert_identity: None,
+                cert_oidc_issuer: None,
+                require_digest: None,
+                at_launch: false,
+            }),
+            isolation: None,
+        },
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![RuntimeService {
+            read_only: false,
+            name: "app".into(),
+            runtime_image: sif.clone(),
+            execution: ExecutionSpec::Shell("echo ok".into()),
+            environment: Vec::new(),
+            volumes: Vec::new(),
+            working_dir: None,
+            wrap: None,
+            depends_on: Vec::new(),
+            readiness: None,
+            assertions: None,
+            failure_policy: ServiceFailurePolicy::default(),
+            placement: ServicePlacement::default(),
+            slurm: ServiceSlurmConfig::default(),
+            prepare: None,
+            source: ImageSource::LocalSif(sif.clone()),
+        }],
+    };
+    let opts = PrepareOptions {
+        apptainer_bin: fake_apptainer.display().to_string(),
+        ..PrepareOptions::default()
+    };
+    let summary = prepare_runtime_plan(&plan, &opts).expect("apptainer verify should succeed");
+    assert_eq!(
+        summary.services[0]
+            .runtime_image
+            .verification
+            .as_ref()
+            .expect("receipt")
+            .backend,
+        crate::trust::VerificationBackendKind::ApptainerSif
+    );
+    let logged = fs::read_to_string(&log).expect("log");
+    assert!(logged.contains("verify --local"), "{logged}");
 }

@@ -57,8 +57,8 @@ pub(super) enum Reason {
 impl LimitationContext<'_> {
     pub(super) fn record(&mut self, reason: Reason, field: &str, scope: LimitationScope) {
         let path = match self.service {
-            Some(service) => format!("services.{service}.x-slurm.{field}"),
-            None => format!("x-slurm.{field}"),
+            Some(service) => format!("services.{service}.slurm.{field}"),
+            None => format!("slurm.{field}"),
         };
         self.record_at(reason, path, scope);
     }

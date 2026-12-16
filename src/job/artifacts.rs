@@ -104,6 +104,75 @@ pub struct BundleExportReport {
     pub exported_paths: Vec<PathBuf>,
     pub files: Vec<ArtifactEntryMetadata>,
     pub warnings: Vec<String>,
+    /// Detached `SSHSIG` path (`_hpc-compose/bundles/<name>.sigs/01-author-<fp16>.sshsig`) when `--sign` was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_path: Option<PathBuf>,
+    /// Canonical `SHA256:...` public-key fingerprint used when `--sign` was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_fingerprint: Option<String>,
+}
+
+/// Verification summary for one exported artifact bundle.
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct ArtifactBundleVerifyEntry {
+    pub name: String,
+    pub checksum_path: PathBuf,
+    pub files_verified: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<crate::trust::BundleTrustReport>,
+}
+
+/// Offline verification report returned by [`verify_exported_artifacts_with_trust`].
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct ArtifactVerifyReport {
+    pub export_dir: PathBuf,
+    pub verified: bool,
+    pub bundles: Vec<ArtifactBundleVerifyEntry>,
+}
+
+impl ArtifactVerifyReport {
+    /// Human-readable `artifacts --verify` summary lines.
+    #[must_use]
+    pub fn text_lines(&self) -> Vec<String> {
+        let total_files: usize = self.bundles.iter().map(|b| b.files_verified).sum();
+        let mut lines = vec![format!(
+            "Artifact export verified: {} ({} bundle(s), {} file(s) match SHA-256 checksums)",
+            self.export_dir.display(),
+            self.bundles.len(),
+            total_files
+        )];
+        for bundle in &self.bundles {
+            if let Some(trust) = bundle.trust.as_ref() {
+                match trust.signature_status {
+                    crate::trust::SignatureStatus::Verified => {
+                        for sig in trust.author_signatures.iter().filter(|s| s.valid) {
+                            lines.push(format!(
+                                "  bundle '{}': signature VERIFIED ({}, {}, {})",
+                                bundle.name, sig.principal, sig.key_fingerprint, sig.namespace
+                            ));
+                        }
+                    }
+                    crate::trust::SignatureStatus::PresentUnverified => {
+                        lines.push(format!(
+                            "  bundle '{}': signature PRESENT BUT UNVERIFIED (pass --verify-key <PUB> or --allowed-signers <FILE> to verify)",
+                            bundle.name
+                        ));
+                    }
+                    crate::trust::SignatureStatus::Failed => {
+                        lines.push(format!(
+                            "  bundle '{}': signature FAILED ({})",
+                            bundle.name,
+                            trust.failures.join("; ")
+                        ));
+                    }
+                    crate::trust::SignatureStatus::Unsigned => {}
+                }
+            }
+        }
+        lines
+    }
 }
 
 /// One exported artifact entry captured in provenance output.
@@ -747,6 +816,8 @@ fn export_artifacts_impl(
             exported_paths: bundle_exported_paths,
             files,
             warnings: bundle_warnings,
+            signature_path: None,
+            signer_fingerprint: None,
         });
     }
 
@@ -763,6 +834,247 @@ fn export_artifacts_impl(
         exported_paths,
         tarball_paths,
         warnings,
+    })
+}
+
+/// Signs every exported bundle's `_hpc-compose/bundles/<name>.sha256` sidecar
+/// into `_hpc-compose/bundles/<name>.sigs/01-author-<fp16>.sshsig` under
+/// `hpc-compose:artifact:v1`.
+pub(crate) fn sign_exported_artifact_bundles(
+    report: &mut ArtifactExportReport,
+    key_source: &crate::signing::SigningKeySource,
+    ssh_keygen_bin: &str,
+) -> Result<()> {
+    for bundle in &mut report.bundles {
+        let signed = crate::signing::sign_file(
+            crate::trust::SignatureNamespace::ArtifactV1,
+            &bundle.checksum_path,
+            key_source,
+            ssh_keygen_bin,
+        )?;
+        let sigs_dir = report
+            .export_dir
+            .join("_hpc-compose")
+            .join("bundles")
+            .join(format!("{}.sigs", bundle.name));
+        let sig_name = crate::signing::author_signature_filename(&signed.short_key_id);
+        let sig_path = sigs_dir.join(sig_name);
+        crate::signing::write_signature_file(&sig_path, &signed.pem)?;
+        bundle.signature_path = Some(sig_path);
+        bundle.signer_fingerprint = Some(signed.key_fingerprint);
+    }
+    Ok(())
+}
+
+/// Verifies exported standalone artifact bundles under `export_dir` offline,
+/// checking every SHA-256 entry in `_hpc-compose/bundles/<name>.sha256` and
+/// enforcing detached `SSHSIG` verification whenever `verify_key` or
+/// `allowed_signers` is provided.
+pub fn verify_exported_artifacts_with_trust(
+    export_dir: &Path,
+    selected_bundles: &[String],
+    verify_key: Option<&str>,
+    allowed_signers: Option<&Path>,
+) -> Result<ArtifactVerifyReport> {
+    let anchor = crate::signing::load_trust_anchor(
+        verify_key,
+        allowed_signers,
+        &[crate::trust::SignatureNamespace::ArtifactV1],
+    )?;
+
+    let bundles_meta_dir = export_dir.join("_hpc-compose").join("bundles");
+    let meta = fs::symlink_metadata(&bundles_meta_dir).with_context(|| {
+        format!(
+            "artifact export metadata directory '{}' was not found",
+            bundles_meta_dir.display()
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        bail!(
+            "'{}' must be a regular directory",
+            bundles_meta_dir.display()
+        );
+    }
+
+    let mut bundle_names: Vec<String> = if selected_bundles.is_empty() {
+        let mut discovered = Vec::new();
+        for entry in fs::read_dir(&bundles_meta_dir)? {
+            let entry = entry?;
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if let Some(stem) = name.strip_suffix(".sha256") {
+                discovered.push(stem.to_string());
+            }
+        }
+        discovered.sort();
+        discovered
+    } else {
+        selected_bundles.to_vec()
+    };
+    bundle_names.sort();
+    bundle_names.dedup();
+    if bundle_names.is_empty() {
+        bail!(
+            "no exported artifact checksum manifests (*.sha256) found under '{}'",
+            bundles_meta_dir.display()
+        );
+    }
+
+    let mut verified_bundles = Vec::with_capacity(bundle_names.len());
+    for name in bundle_names {
+        let checksum_path = bundles_meta_dir.join(format!("{name}.sha256"));
+        crate::signing::ensure_regular_non_symlink(&checksum_path, "artifact checksum file")?;
+        let checksum_bytes = fs::read(&checksum_path)
+            .with_context(|| format!("failed to read '{}'", checksum_path.display()))?;
+        let checksum_text = String::from_utf8(checksum_bytes.clone())
+            .with_context(|| format!("non-UTF-8 checksum file '{}'", checksum_path.display()))?;
+
+        let mut files_verified = 0usize;
+        for (line_idx, raw_line) in checksum_text.lines().enumerate() {
+            let line = raw_line.trim_end_matches('\r');
+            if line.is_empty() {
+                continue;
+            }
+            let Some((expected_sha, rel)) = line.split_once("  ") else {
+                bail!(
+                    "malformed checksum line {} in '{}'",
+                    line_idx + 1,
+                    checksum_path.display()
+                );
+            };
+            let rel_path = Path::new(rel);
+            if rel_path.is_absolute()
+                || rel_path
+                    .components()
+                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
+            {
+                bail!(
+                    "unsafe path '{rel}' in artifact checksum manifest '{}'",
+                    checksum_path.display()
+                );
+            }
+            let full = export_dir.join(rel_path);
+            let (actual_sha, _, _) = crate::signing::hash_file_sha256_and_sha512(&full)?;
+            if actual_sha != expected_sha {
+                bail!(
+                    "SHA-256 mismatch for artifact '{}': expected {}, observed {}",
+                    rel,
+                    expected_sha,
+                    actual_sha
+                );
+            }
+            files_verified += 1;
+        }
+        if files_verified == 0 {
+            bail!(
+                "artifact checksum manifest '{}' contains no entries",
+                checksum_path.display()
+            );
+        }
+
+        let sigs_dir = bundles_meta_dir.join(format!("{name}.sigs"));
+        let has_sigs_dir = fs::symlink_metadata(&sigs_dir).is_ok();
+        let trust = if let Some(anchor) = anchor.as_ref() {
+            if !has_sigs_dir {
+                bail!(
+                    "artifact bundle '{}' is unsigned; trust policy ({}) requires a valid author signature in '{}'",
+                    name,
+                    anchor.source_label,
+                    sigs_dir.display()
+                );
+            }
+            let sig_files = crate::signing::read_signature_dir_checked(&sigs_dir)?;
+            if sig_files.is_empty() {
+                bail!(
+                    "artifact bundle '{}' contains no .sshsig files in '{}'",
+                    name,
+                    sigs_dir.display()
+                );
+            }
+            let now = crate::time_util::unix_timestamp_now();
+            let mut author_signatures = Vec::new();
+            let mut failures = Vec::new();
+            for (filename, pem) in sig_files {
+                let rec = crate::trust::verify_sshsig_bytes(
+                    &filename,
+                    &pem,
+                    crate::trust::SignatureNamespace::ArtifactV1,
+                    &checksum_bytes,
+                    &anchor.signers,
+                    Some(now),
+                )?;
+                if !rec.valid {
+                    failures.push(format!(
+                        "{}: {}",
+                        filename,
+                        rec.detail.as_deref().unwrap_or("signature invalid")
+                    ));
+                }
+                author_signatures.push(rec);
+            }
+            if !author_signatures.iter().any(|r| r.valid) {
+                bail!(
+                    "artifact signature verification failed for bundle '{}': {}",
+                    name,
+                    failures.join("; ")
+                );
+            }
+            Some(crate::trust::BundleTrustReport {
+                bundle_root_sha256: crate::trust::sha256_hex(&checksum_bytes),
+                signature_status: crate::trust::SignatureStatus::Verified,
+                author_signatures,
+                witness_signatures: Vec::new(),
+                container_chain: Vec::new(),
+                policy_satisfied: true,
+                failures: Vec::new(),
+            })
+        } else if has_sigs_dir {
+            let sig_files = crate::signing::read_signature_dir_checked(&sigs_dir)?;
+            if sig_files.is_empty() {
+                None
+            } else {
+                let mut author_signatures = Vec::new();
+                for (filename, pem) in sig_files {
+                    let (key_fingerprint, namespace) = crate::trust::inspect_sshsig_envelope(&pem)?;
+                    author_signatures.push(crate::trust::VerifiedSignatureRecord {
+                        filename,
+                        principal: "<unverified>".to_string(),
+                        key_fingerprint,
+                        namespace,
+                        valid: false,
+                        detail: Some(
+                            "signature present; pass --verify-key or --allowed-signers to verify"
+                                .to_string(),
+                        ),
+                    });
+                }
+                Some(crate::trust::BundleTrustReport {
+                    bundle_root_sha256: crate::trust::sha256_hex(&checksum_bytes),
+                    signature_status: crate::trust::SignatureStatus::PresentUnverified,
+                    author_signatures,
+                    witness_signatures: Vec::new(),
+                    container_chain: Vec::new(),
+                    policy_satisfied: true,
+                    failures: Vec::new(),
+                })
+            }
+        } else {
+            None
+        };
+
+        verified_bundles.push(ArtifactBundleVerifyEntry {
+            name,
+            checksum_path,
+            files_verified,
+            trust,
+        });
+    }
+
+    Ok(ArtifactVerifyReport {
+        export_dir: export_dir.to_path_buf(),
+        verified: true,
+        bundles: verified_bundles,
     })
 }
 

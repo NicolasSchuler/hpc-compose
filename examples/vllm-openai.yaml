@@ -1,37 +1,22 @@
 name: vllm-openai
-
-x-slurm:
-  job_name: vllm-openai
-  time: "01:00:00"
-  mem: 64G
-  cpus_per_task: 8
-  gpus: 1
-  cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
-  complete_on:
-    - client
-
 services:
   vllm:
     image: vllm/vllm-openai:v0.6.3@sha256:b8374cee0a1acaec8b64525ff77560f30443f67bd0fc1956a3529504a89f823b
     environment:
       MODEL_NAME: facebook/opt-125m
-    command:
-      - /bin/sh
-      - -lc
-      - |
-        set -eu
-        exec python -m vllm.entrypoints.openai.api_server \
-          --model $$MODEL_NAME \
-          --host 0.0.0.0 \
-          --port 8000
-    readiness:
-      type: log
-      pattern: "Uvicorn running on"
-      timeout_seconds: 300
-    x-slurm:
+    slurm:
       gpus: 1
       cpus_per_task: 4
-
+    readiness:
+      type: log
+      pattern: Uvicorn running on
+      timeout: 5m
+    script: |
+      set -eu
+      exec python -m vllm.entrypoints.openai.api_server \
+        --model $MODEL_NAME \
+        --host 0.0.0.0 \
+        --port 8000
   client:
     image: python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
     depends_on:
@@ -40,32 +25,37 @@ services:
     environment:
       OPENAI_BASE_URL: http://127.0.0.1:8000/v1
       MODEL_NAME: facebook/opt-125m
-    command:
-      - /bin/sh
-      - -lc
-      - |
-        set -eu
-        python -c "
-        import openai, os
-
-        client = openai.OpenAI(
-            base_url=os.environ['OPENAI_BASE_URL'],
-            api_key='unused',
-        )
-        response = client.chat.completions.create(
-            model=os.environ['MODEL_NAME'],
-            messages=[
-                {'role': 'system', 'content': 'You are a concise assistant.'},
-                {'role': 'user', 'content': 'What is HPC in one sentence?'},
-            ],
-            max_tokens=64,
-            temperature=0.2,
-        )
-        print(response.choices[0].message.content)
-        "
-    x-runtime:
-      prepare:
-        commands:
-          - pip install --no-cache-dir openai
-    x-slurm:
+    prepare:
+      commands:
+      - pip install --no-cache-dir openai
+    slurm:
       cpus_per_task: 2
+    script: |
+      set -eu
+      python -c "
+      import openai, os
+
+      client = openai.OpenAI(
+          base_url=os.environ['OPENAI_BASE_URL'],
+          api_key='unused',
+      )
+      response = client.chat.completions.create(
+          model=os.environ['MODEL_NAME'],
+          messages=[
+              {'role': 'system', 'content': 'You are a concise assistant.'},
+              {'role': 'user', 'content': 'What is HPC in one sentence?'},
+          ],
+          max_tokens=64,
+          temperature=0.2,
+      )
+      print(response.choices[0].message.content)
+      "
+slurm:
+  job_name: vllm-openai
+  time: 01:00:00
+  mem: 64G
+  cpus_per_task: 8
+  gpus: 1
+  cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
+  complete_on:
+  - client

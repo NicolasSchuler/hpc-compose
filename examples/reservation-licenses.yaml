@@ -11,7 +11,7 @@ name: reservation-licenses
 # Both are passed through verbatim (transport safety only) — Slurm validates the
 # reservation name and the `name[:count]` license grammar at submit time. The
 # reservation itself is created out-of-band by your site's ops team.
-x-slurm:
+slurm:
   job_name: reservation-licenses
   time: "00:30:00"
   mem: 8G

@@ -286,14 +286,18 @@ mod tests {
         let cases = [
             Case {
                 label: "sleep default",
-                readiness: ReadinessSpec::Sleep { seconds: 5 },
+                readiness: ReadinessSpec::Sleep {
+                    duration: crate::spec::SpecDuration(5),
+                },
                 timeout_override: None,
                 log_file: None,
                 expected_json: r#"{"probe_type":"sleep","target":{"kind":"sleep","seconds":5},"timeout_seconds":5,"required_tool":null,"generated_behavior":"wait_for_sleep \"$pid\" \"$name\" 5"}"#,
             },
             Case {
                 label: "sleep override",
-                readiness: ReadinessSpec::Sleep { seconds: 5 },
+                readiness: ReadinessSpec::Sleep {
+                    duration: crate::spec::SpecDuration(5),
+                },
                 timeout_override: Some(9),
                 log_file: None,
                 expected_json: r#"{"probe_type":"sleep","target":{"kind":"sleep","seconds":9},"timeout_seconds":9,"required_tool":null,"generated_behavior":"wait_for_sleep \"$pid\" \"$name\" 5"}"#,
@@ -303,7 +307,7 @@ mod tests {
                 readiness: ReadinessSpec::Tcp {
                     host: None,
                     port: 7001,
-                    timeout_seconds: None,
+                    timeout: None,
                 },
                 timeout_override: None,
                 log_file: None,
@@ -314,7 +318,7 @@ mod tests {
                 readiness: ReadinessSpec::Tcp {
                     host: Some("node02".into()),
                     port: 7002,
-                    timeout_seconds: Some(17),
+                    timeout: Some(crate::spec::SpecDuration(17)),
                 },
                 timeout_override: None,
                 log_file: None,
@@ -325,7 +329,7 @@ mod tests {
                 readiness: ReadinessSpec::Tcp {
                     host: Some("node03".into()),
                     port: 7003,
-                    timeout_seconds: Some(17),
+                    timeout: Some(crate::spec::SpecDuration(17)),
                 },
                 timeout_override: Some(23),
                 log_file: None,
@@ -335,7 +339,7 @@ mod tests {
                 label: "log default timeout and file",
                 readiness: ReadinessSpec::Log {
                     pattern: "ready.*now".into(),
-                    timeout_seconds: None,
+                    timeout: None,
                 },
                 timeout_override: None,
                 log_file: Some(PathBuf::from("/tmp/app.log")),
@@ -345,7 +349,7 @@ mod tests {
                 label: "log override beats explicit timeout",
                 readiness: ReadinessSpec::Log {
                     pattern: "READY".into(),
-                    timeout_seconds: Some(17),
+                    timeout: Some(crate::spec::SpecDuration(17)),
                 },
                 timeout_override: Some(23),
                 log_file: None,
@@ -356,7 +360,7 @@ mod tests {
                 readiness: ReadinessSpec::Http {
                     url: "http://127.0.0.1:8080/health".into(),
                     status_code: 204,
-                    timeout_seconds: None,
+                    timeout: None,
                 },
                 timeout_override: None,
                 log_file: None,
@@ -367,7 +371,7 @@ mod tests {
                 readiness: ReadinessSpec::Http {
                     url: "https://node02/ready".into(),
                     status_code: 200,
-                    timeout_seconds: Some(17),
+                    timeout: Some(crate::spec::SpecDuration(17)),
                 },
                 timeout_override: None,
                 log_file: None,
@@ -378,7 +382,7 @@ mod tests {
                 readiness: ReadinessSpec::Http {
                     url: "https://node03/ready".into(),
                     status_code: 201,
-                    timeout_seconds: Some(17),
+                    timeout: Some(crate::spec::SpecDuration(17)),
                 },
                 timeout_override: Some(23),
                 log_file: None,
@@ -409,7 +413,7 @@ mod tests {
             &ReadinessSpec::Tcp {
                 host: None,
                 port,
-                timeout_seconds: Some(1),
+                timeout: Some(crate::spec::SpecDuration(1)),
             },
             None,
             None,
@@ -422,7 +426,7 @@ mod tests {
         let description = describe_readiness_probe(
             &ReadinessSpec::Log {
                 pattern: "server ready".into(),
-                timeout_seconds: Some(1),
+                timeout: Some(crate::spec::SpecDuration(1)),
             },
             None,
             Some(file.path().to_path_buf()),

@@ -153,9 +153,11 @@ fn build_plan_with_options_inner(
         let mut environment = environment;
         environment.extend(host_mpi_environment);
         let working_dir = service.working_dir.clone();
+        let wrap = service.resolved_wrap_argv(name)?;
         let execution = normalize::build_execution(
             service.entrypoint.as_ref(),
             service.command.as_ref(),
+            wrap.as_deref(),
             working_dir.as_deref(),
             name,
         )?;
@@ -182,8 +184,7 @@ fn build_plan_with_options_inner(
             home_dir.as_deref(),
         )?;
         let prepare = normalize::normalize_prepare_with_home(
-            service.runtime.prepare.clone(),
-            service.enroot.prepare.clone(),
+            service.prepare.clone(),
             spec.runtime.backend,
             &project_dir,
             name,
@@ -197,9 +198,11 @@ fn build_plan_with_options_inner(
                 name: name.clone(),
                 image,
                 execution,
+                wrap,
                 environment,
                 volumes,
                 working_dir,
+                read_only: service.read_only,
                 depends_on,
                 readiness: service.readiness.clone(),
                 assertions: service.assertions.clone(),

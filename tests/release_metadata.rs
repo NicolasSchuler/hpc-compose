@@ -488,13 +488,12 @@ fn serde_deny_unknown_fields<T: DeserializeOwned>() -> BTreeSet<String> {
 fn schema_nested_definitions_match_spec_struct_fields() {
     use hpc_compose::spec::{
         ArtifactBundleSpec, ArtifactsConfig, BurstBufferConfig, CleanupConfig,
-        DependsOnConditionSpec, EmailNotifyConfig, HealthcheckSpec, HfStageSource, HostMpiConfig,
-        MetricsConfig, MpiConfig, NotifyConfig, ParallelismConfig, PhaseSpec,
-        PhaseWatchdogOverride, PrepareSpec, ResumeConfig, RuntimeConfig, ScratchConfig, SecretSpec,
-        ServiceAssertSpec, ServiceEnrootConfig, ServiceEventHookSpec, ServiceFailurePolicySpec,
-        ServicePlacementSpec, ServiceRuntimeConfig, ServiceScratchConfig, ServiceSlurmConfig,
-        SignalConfig, SlurmConfig, SoftwareEnvConfig, StageInConfig, StageOutConfig,
-        WatchdogConfig, WatchdogResourceConfig,
+        DependsOnConditionSpec, HfStageSource, HostMpiConfig, JobDependencySpec, MetricsConfig,
+        MpiConfig, NotifyConfig, ParallelismConfig, PhaseSpec, PhaseWatchdogOverride, PrepareSpec,
+        ResumeConfig, RuntimeConfig, RuntimeIsolationConfig, RuntimeVerifyConfig, ScratchConfig,
+        SecretSpec, ServiceAssertSpec, ServiceEventHookSpec, ServiceFailurePolicySpec,
+        ServicePlacementSpec, ServiceScratchConfig, ServiceSlurmConfig, SignalConfig, SlurmConfig,
+        StageInConfig, StageOutConfig, WatchdogConfig, WatchdogResourceConfig,
     };
 
     let schema: JsonValue = serde_json::from_str(
@@ -519,6 +518,8 @@ fn schema_nested_definitions_match_spec_struct_fields() {
     }
 
     assert_definition_matches_struct!("/definitions/runtime", RuntimeConfig);
+    assert_definition_matches_struct!("/definitions/runtimeVerify", RuntimeVerifyConfig);
+    assert_definition_matches_struct!("/definitions/runtimeIsolation", RuntimeIsolationConfig);
     assert_definition_matches_struct!("/definitions/slurm", SlurmConfig);
     assert_definition_matches_struct!("/definitions/serviceSlurm", ServiceSlurmConfig);
     assert_definition_matches_struct!("/definitions/secretSource", SecretSpec);
@@ -537,7 +538,7 @@ fn schema_nested_definitions_match_spec_struct_fields() {
     assert_definition_matches_struct!("/definitions/artifactBundle", ArtifactBundleSpec);
     assert_definition_matches_struct!("/definitions/resume", ResumeConfig);
     assert_definition_matches_struct!("/definitions/notify", NotifyConfig);
-    assert_definition_matches_struct!("/definitions/emailNotify", EmailNotifyConfig);
+    assert_definition_matches_struct!("/definitions/jobDependency", JobDependencySpec);
     assert_definition_matches_struct!("/definitions/serviceScratch", ServiceScratchConfig);
     assert_definition_matches_struct!("/definitions/serviceEventHook", ServiceEventHookSpec);
     assert_definition_matches_struct!("/definitions/servicePlacement", ServicePlacementSpec);
@@ -546,13 +547,218 @@ fn schema_nested_definitions_match_spec_struct_fields() {
     assert_definition_matches_struct!("/definitions/signal", SignalConfig);
     assert_definition_matches_struct!("/definitions/hostMpi", HostMpiConfig);
     assert_definition_matches_struct!("/definitions/failurePolicy", ServiceFailurePolicySpec);
-    assert_definition_matches_struct!("/definitions/serviceEnroot", ServiceEnrootConfig);
-    assert_definition_matches_struct!("/definitions/serviceRuntime", ServiceRuntimeConfig);
     assert_definition_matches_struct!("/definitions/prepare", PrepareSpec);
-    assert_definition_matches_struct!("/definitions/softwareEnv", SoftwareEnvConfig);
     assert_definition_matches_struct!("/definitions/serviceAssert", ServiceAssertSpec);
-    assert_definition_matches_struct!("/definitions/healthcheck", HealthcheckSpec);
     assert_definition_matches_struct!("/definitions/dependencyCondition", DependsOnConditionSpec);
+}
+
+#[test]
+fn all_shipped_examples_conform_to_draft07_compose_schema() {
+    let schema: JsonValue = serde_json::from_str(
+        &fs::read_to_string(repo_root().join("schema/hpc-compose.schema.json"))
+            .expect("read schema"),
+    )
+    .expect("parse schema");
+
+    fn validate_node(
+        root: &JsonValue,
+        schema: &JsonValue,
+        instance: &JsonValue,
+        path: &str,
+    ) -> Vec<String> {
+        let mut errors = Vec::new();
+        let Some(obj) = schema.as_object() else {
+            return errors;
+        };
+        if let Some(ref_str) = obj.get("$ref").and_then(JsonValue::as_str) {
+            let pointer = ref_str.strip_prefix('#').unwrap_or(ref_str);
+            let target = root
+                .pointer(pointer)
+                .unwrap_or_else(|| panic!("unresolved $ref {ref_str}"));
+            errors.extend(validate_node(root, target, instance, path));
+        }
+        if let Some(expected_const) = obj.get("const")
+            && instance != expected_const
+        {
+            errors.push(format!(
+                "{path}: expected const {expected_const}, got {instance}"
+            ));
+        }
+        if let Some(enum_vals) = obj.get("enum").and_then(JsonValue::as_array)
+            && !enum_vals.contains(instance)
+        {
+            errors.push(format!(
+                "{path}: value {instance} not in enum {enum_vals:?}"
+            ));
+        }
+        if let Some(ty) = obj.get("type").and_then(JsonValue::as_str) {
+            let matches_type = match ty {
+                "object" => instance.is_object(),
+                "array" => instance.is_array(),
+                "string" => instance.is_string(),
+                "boolean" => instance.is_boolean(),
+                "integer" => instance.as_i64().is_some() || instance.as_u64().is_some(),
+                "number" => instance.is_number(),
+                "null" => instance.is_null(),
+                _ => true,
+            };
+            if !matches_type {
+                errors.push(format!("{path}: expected type {ty}, got {instance}"));
+                return errors;
+            }
+        }
+        if let Some(s) = instance.as_str() {
+            if let Some(min_len) = obj.get("minLength").and_then(JsonValue::as_u64)
+                && (s.chars().count() as u64) < min_len
+            {
+                errors.push(format!("{path}: string shorter than minLength {min_len}"));
+            }
+            if let Some(max_len) = obj.get("maxLength").and_then(JsonValue::as_u64)
+                && (s.chars().count() as u64) > max_len
+            {
+                errors.push(format!("{path}: string longer than maxLength {max_len}"));
+            }
+            if let Some(pat) = obj.get("pattern").and_then(JsonValue::as_str) {
+                // Allow `${...}` submit-host interpolation expressions in raw examples.
+                if !s.contains("${") {
+                    let re = regex::Regex::new(pat)
+                        .unwrap_or_else(|e| panic!("invalid schema regex {pat}: {e}"));
+                    if !re.is_match(s) {
+                        errors.push(format!(
+                            "{path}: string '{s}' did not match pattern '{pat}'"
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(n) = instance.as_i64() {
+            if let Some(min) = obj.get("minimum").and_then(JsonValue::as_i64)
+                && n < min
+            {
+                errors.push(format!("{path}: {n} < minimum {min}"));
+            }
+            if let Some(max) = obj.get("maximum").and_then(JsonValue::as_i64)
+                && n > max
+            {
+                errors.push(format!("{path}: {n} > maximum {max}"));
+            }
+        }
+        if let Some(arr) = instance.as_array() {
+            if let Some(min_items) = obj.get("minItems").and_then(JsonValue::as_u64)
+                && (arr.len() as u64) < min_items
+            {
+                errors.push(format!("{path}: array shorter than minItems {min_items}"));
+            }
+            if let Some(max_items) = obj.get("maxItems").and_then(JsonValue::as_u64)
+                && (arr.len() as u64) > max_items
+            {
+                errors.push(format!("{path}: array longer than maxItems {max_items}"));
+            }
+            if let Some(item_schema) = obj.get("items") {
+                for (i, item) in arr.iter().enumerate() {
+                    errors.extend(validate_node(
+                        root,
+                        item_schema,
+                        item,
+                        &format!("{path}[{i}]"),
+                    ));
+                }
+            }
+        }
+        if let Some(map) = instance.as_object() {
+            if let Some(min_props) = obj.get("minProperties").and_then(JsonValue::as_u64)
+                && (map.len() as u64) < min_props
+            {
+                errors.push(format!(
+                    "{path}: object has fewer than {min_props} properties"
+                ));
+            }
+            if let Some(required) = obj.get("required").and_then(JsonValue::as_array) {
+                for req in required.iter().filter_map(JsonValue::as_str) {
+                    if !map.contains_key(req) {
+                        errors.push(format!("{path}: missing required key '{req}'"));
+                    }
+                }
+            }
+            if let Some(prop_names) = obj.get("propertyNames") {
+                for k in map.keys() {
+                    errors.extend(validate_node(
+                        root,
+                        prop_names,
+                        &JsonValue::String(k.clone()),
+                        &format!("{path}.{k} (key)"),
+                    ));
+                }
+            }
+            let props = obj.get("properties").and_then(JsonValue::as_object);
+            let addl = obj.get("additionalProperties");
+            for (k, v) in map {
+                let child_path = format!("{path}.{k}");
+                if let Some(prop_schema) = props.and_then(|p| p.get(k)) {
+                    errors.extend(validate_node(root, prop_schema, v, &child_path));
+                } else if let Some(addl_schema) = addl {
+                    if addl_schema == &JsonValue::Bool(false) {
+                        errors.push(format!(
+                            "{child_path}: additional property '{k}' is forbidden"
+                        ));
+                    } else if addl_schema.is_object() {
+                        errors.extend(validate_node(root, addl_schema, v, &child_path));
+                    }
+                }
+            }
+        }
+        if let Some(all_of) = obj.get("allOf").and_then(JsonValue::as_array) {
+            for sub in all_of {
+                errors.extend(validate_node(root, sub, instance, path));
+            }
+        }
+        if let Some(any_of) = obj.get("anyOf").and_then(JsonValue::as_array)
+            && !any_of
+                .iter()
+                .any(|sub| validate_node(root, sub, instance, path).is_empty())
+        {
+            errors.push(format!("{path}: value did not match anyOf branches"));
+        }
+        if let Some(one_of) = obj.get("oneOf").and_then(JsonValue::as_array) {
+            let matches = one_of
+                .iter()
+                .filter(|sub| validate_node(root, sub, instance, path).is_empty())
+                .count();
+            if matches != 1 {
+                errors.push(format!(
+                    "{path}: value matched {matches} oneOf branches (expected 1): {instance}"
+                ));
+            }
+        }
+        if let Some(not_schema) = obj.get("not")
+            && validate_node(root, not_schema, instance, path).is_empty()
+        {
+            errors.push(format!("{path}: value matched forbidden `not` schema"));
+        }
+        errors
+    }
+
+    let examples_dir = repo_root().join("examples");
+    let mut entries: Vec<_> = fs::read_dir(&examples_dir)
+        .expect("read examples/")
+        .map(|e| e.expect("entry").path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("yaml"))
+        .collect();
+    entries.sort();
+    assert!(!entries.is_empty(), "expected shipped examples/*.yaml");
+
+    for example_path in entries {
+        let raw = fs::read_to_string(&example_path).expect("read example");
+        let yaml: serde_norway::Value = serde_norway::from_str(&raw).expect("parse example YAML");
+        let json: JsonValue = serde_json::to_value(&yaml).expect("YAML -> JSON");
+        let errs = validate_node(&schema, &schema, &json, "$");
+        assert!(
+            errs.is_empty(),
+            "example {} failed Draft-07 JSON Schema validation:\n{}",
+            example_path.display(),
+            errs.join("\n")
+        );
+    }
 }
 
 #[test]
@@ -607,6 +813,11 @@ fn settings_schema_matches_context_struct_fields() {
         json_object_keys(&schema, "/definitions/watchSettings/properties"),
         serde_deny_unknown_fields::<WatchSettings>(),
         "settings schema watchSettings should match WatchSettings serde fields"
+    );
+    assert_eq!(
+        json_object_keys(&schema, "/definitions/trustSettings/properties"),
+        serde_deny_unknown_fields::<hpc_compose::context::TrustSettings>(),
+        "settings schema trustSettings should match TrustSettings serde fields"
     );
     // Schema must mirror runtime validation forbidding both compose_file and non-empty compose_files.
     let profile_not = schema

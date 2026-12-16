@@ -3,8 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
-use anyhow::{bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_norway::{Mapping, Value};
 
 use super::compose::ComposeSpec;
@@ -13,7 +12,7 @@ use crate::domain::{MountParts, split_mount_parts};
 use crate::spec_error::SpecError;
 
 /// Tracks which compose file (base or overlay) supplied the winning value for
-/// each canonical dotted spec field path (e.g. `x-slurm.partition`,
+/// each canonical dotted spec field path (e.g. `slurm.partition`,
 /// `services.app.image`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OverlayProvenance {
@@ -47,10 +46,6 @@ impl OverlayProvenance {
         if !prefix.is_empty() {
             self.field_sources
                 .insert(prefix.to_string(), source_file.to_path_buf());
-            if let Some(mirrored) = mirror_modules_provenance_path(prefix) {
-                self.field_sources
-                    .insert(mirrored, source_file.to_path_buf());
-            }
         }
         if let Value::Mapping(map) = value {
             for (k, v) in map {
@@ -68,32 +63,9 @@ impl OverlayProvenance {
             return;
         }
         let dotted = format!("{prefix}.");
-        let mirrored = mirror_modules_provenance_path(prefix);
-        let mirrored_dotted = mirrored.as_deref().map(|m| format!("{m}."));
-        self.field_sources.retain(|k, _| {
-            if k == prefix || k.starts_with(&dotted) {
-                return false;
-            }
-            if let (Some(m), Some(md)) = (mirrored.as_deref(), mirrored_dotted.as_deref())
-                && (k == m || k.starts_with(md))
-            {
-                return false;
-            }
-            true
-        });
+        self.field_sources
+            .retain(|k, _| k != prefix && !k.starts_with(&dotted));
     }
-}
-
-fn mirror_modules_provenance_path(path: &str) -> Option<String> {
-    if path == "modules" {
-        return Some("x-env.modules".to_string());
-    }
-    if let Some(prefix) = path.strip_suffix(".modules")
-        && !prefix.ends_with(".x-env")
-    {
-        return Some(format!("{prefix}.x-env.modules"));
-    }
-    None
 }
 
 fn normalize_provenance_field_path(field_path: &str) -> String {
@@ -165,9 +137,8 @@ impl LoadSession {
             "at least one compose file path is required"
         );
         let mut provenance = OverlayProvenance::default();
-        let mut merged = load_merged_authoring_value(paths, Some(&mut provenance), self)?;
+        let merged = load_merged_authoring_value(paths, Some(&mut provenance), self)?;
         validate_root(&merged)?;
-        normalize_raw_spec(&mut merged)?;
         let spec = deserialize_spec(&paths[0], merged)?;
         Ok((spec, provenance))
     }
@@ -230,90 +201,16 @@ fn load_merged_authoring_value(
     session: &mut LoadSession,
 ) -> Result<Value> {
     let base_path = &paths[0];
-    let mut raw_base = load_resolved_value(base_path, session)?;
-    if paths.len() > 1 {
-        normalize_overlay_document_aliases(&mut raw_base, base_path)?;
-    }
+    let raw_base = load_resolved_value(base_path, session)?;
     let mut merged = strip_and_validate_tags(raw_base, "", base_path)?;
     if let Some(prov) = provenance.as_deref_mut() {
         prov.record_tree("", &merged, base_path);
     }
     for overlay_path in &paths[1..] {
-        let mut overlay = load_resolved_value(overlay_path, session)?;
-        normalize_overlay_document_aliases(&mut overlay, overlay_path)?;
+        let overlay = load_resolved_value(overlay_path, session)?;
         merged = merge_overlay_root(merged, overlay, overlay_path, provenance.as_deref_mut())?;
     }
     Ok(merged)
-}
-
-/// Normalizes per-document authoring aliases (`steps` -> `services`, `modules`
-/// -> `x-env.modules`) before multi-file overlay merging so a base using
-/// `modules` and an overlay using `x-env.modules` (or vice versa) merge cleanly
-/// while a single file setting both spellings is still rejected.
-fn normalize_overlay_document_aliases(value: &mut Value, source_file: &Path) -> Result<()> {
-    let Some(root) = value.as_mapping_mut() else {
-        return Ok(());
-    };
-    let steps_key = string_key("steps");
-    let services_key = string_key("services");
-    if !root.contains_key(&services_key)
-        && let Some(steps) = root.remove(&steps_key)
-    {
-        root.insert(services_key.clone(), steps);
-    }
-    normalize_overlay_modules_alias("root", root, source_file)?;
-    let Some(services) = root.get_mut(&services_key).and_then(Value::as_mapping_mut) else {
-        return Ok(());
-    };
-    for (name, service) in services {
-        let service_name = name.as_str().unwrap_or("<non-string>");
-        let Some(service_mapping) = service.as_mapping_mut() else {
-            continue;
-        };
-        normalize_overlay_modules_alias(
-            &format!("service '{service_name}'"),
-            service_mapping,
-            source_file,
-        )?;
-    }
-    Ok(())
-}
-
-fn normalize_overlay_modules_alias(
-    scope: &str,
-    mapping: &mut Mapping,
-    source_file: &Path,
-) -> Result<()> {
-    let modules_key = string_key("modules");
-    let x_env_key = string_key("x-env");
-    if !mapping.contains_key(&modules_key) {
-        return Ok(());
-    }
-    if mapping
-        .get(&x_env_key)
-        .and_then(Value::as_mapping)
-        .is_some_and(|x_env| x_env.contains_key(&modules_key))
-    {
-        bail!(
-            "{scope} sets both 'modules' and 'x-env.modules' in {}; use only one spelling",
-            source_file.display()
-        );
-    }
-    let Some(modules) = mapping.remove(&modules_key) else {
-        return Ok(());
-    };
-    let is_tagged = matches!(&modules, Value::Tagged(_));
-    if !is_tagged {
-        validate_module_list(scope, &modules)?;
-    }
-    let x_env = mapping
-        .entry(x_env_key)
-        .or_insert_with(|| Value::Mapping(Mapping::new()));
-    let Some(x_env_mapping) = x_env.as_mapping_mut() else {
-        bail!("{scope} sets modules shorthand but x-env is not a mapping");
-    };
-    x_env_mapping.insert(modules_key, modules);
-    Ok(())
 }
 
 #[cfg(feature = "fuzzing")]
@@ -324,10 +221,7 @@ fn reject_unresolved_extends(value: &Value, document: &str) -> Result<()> {
     if root.contains_key(string_key("extends")) {
         bail!("{document} must not contain root extends");
     }
-    for collection in ["services", "steps"] {
-        let Some(services) = root.get(string_key(collection)).and_then(Value::as_mapping) else {
-            continue;
-        };
+    if let Some(services) = root.get(string_key("services")).and_then(Value::as_mapping) {
         for (name, service) in services {
             if service
                 .as_mapping()
@@ -345,9 +239,10 @@ fn reject_unresolved_extends(value: &Value, document: &str) -> Result<()> {
 pub(super) fn load_fuzz_raw_spec_from_str(raw: &str) -> Result<ComposeSpec> {
     let mut value: Value =
         serde_norway::from_str(raw).context("failed to parse YAML from fuzz input")?;
-    validate_root(&value)?;
     reject_unresolved_extends(&value, "fuzz parser")?;
-    normalize_raw_spec(&mut value)?;
+    desugar_document(&mut value)?;
+    let value = strip_and_validate_tags(value, "", Path::new("<fuzz>"))?;
+    validate_root(&value)?;
     serde_norway::from_value(value).context("failed to deserialize fuzz spec")
 }
 
@@ -363,15 +258,14 @@ fn load_raw_spec_with_root_text(path: &Path, root_text: Option<&str>) -> Result<
         );
     }
     let raw = load_resolved_value(path, &mut session)?;
-    let mut value = strip_and_validate_tags(raw, "", path)?;
+    let value = strip_and_validate_tags(raw, "", path)?;
     validate_root(&value)?;
-    normalize_raw_spec(&mut value)?;
     deserialize_spec(path, value)
 }
 
 fn deserialize_spec(path: &Path, value: Value) -> Result<ComposeSpec> {
     // Deserialize through a path tracker so a type mismatch names the exact
-    // field (e.g. `services.app.x-slurm.nodes`), not just the file.
+    // field (e.g. `services.app.slurm.nodes`), not just the file.
     serde_path_to_error::deserialize(&value).map_err(|err| {
         let field = err.path().to_string();
         let friendly = explain_authoring_type_error(&value, err.path());
@@ -407,10 +301,10 @@ fn load_resolved_value(path: &Path, session: &mut LoadSession) -> Result<Value> 
     session.loading.push(identity);
     let result = (|| {
         let raw = session.text(path, session.loading.len() == 1)?;
-        let mut value = serde_norway::from_str(&raw)
+        let mut value: Value = serde_norway::from_str(&raw)
             .with_context(|| format!("failed to parse YAML at {}", path.display()))?;
+        desugar_document(&mut value)?;
         resolve_top_level_extends(path, &mut value, session)?;
-        normalize_steps_alias(&mut value)?;
         resolve_service_extends(path, &mut value, session)?;
         Ok(value)
     })();
@@ -431,6 +325,645 @@ fn spec_identity(path: &Path) -> PathBuf {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Per-file v2 shorthand desugaring (runs BEFORE extends and -f overlay merge)
+// ---------------------------------------------------------------------------
+
+fn desugar_with_tag<F>(value: &mut Value, transform: F) -> Result<()>
+where
+    F: FnOnce(&mut Value) -> Result<()>,
+{
+    match value {
+        Value::Tagged(tagged) => {
+            if tagged.tag == "!override" {
+                transform(&mut tagged.value)?;
+            }
+            Ok(())
+        }
+        other => transform(other),
+    }
+}
+
+fn desugar_document(value: &mut Value) -> Result<()> {
+    desugar_with_tag(value, |inner| {
+        let Some(root) = inner.as_mapping_mut() else {
+            return Ok(());
+        };
+        if let Some(version) = root.get_mut(string_key("version"))
+            && let Some(int_v) = version.as_u64()
+        {
+            *version = Value::String(int_v.to_string());
+        }
+        if let Some(runtime) = root.get_mut(string_key("runtime")) {
+            desugar_with_tag(runtime, desugar_runtime_value)?;
+        }
+        if let Some(modules) = root.get_mut(string_key("modules")) {
+            desugar_with_tag(modules, |v| desugar_modules_value(v, "modules"))?;
+        }
+        if let Some(slurm) = root.get_mut(string_key("slurm")) {
+            desugar_with_tag(slurm, desugar_top_slurm)?;
+        }
+        if let Some(services) = root.get_mut(string_key("services")) {
+            desugar_with_tag(services, |svcs| {
+                if let Some(svc_map) = svcs.as_mapping_mut() {
+                    for (name, svc) in svc_map.iter_mut() {
+                        let svc_name = name.as_str().unwrap_or("<service>").to_string();
+                        desugar_with_tag(svc, |v| desugar_service_value(v, &svc_name))?;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    })
+}
+
+fn desugar_runtime_value(value: &mut Value) -> Result<()> {
+    let Some(runtime) = value.as_mapping_mut() else {
+        return Ok(());
+    };
+    if let Some(verify) = runtime.get_mut(string_key("verify")) {
+        desugar_with_tag(verify, |v| {
+            if let Value::String(raw) = v {
+                let policy = raw.trim().to_string();
+                let mut map = Mapping::new();
+                map.insert(string_key("policy"), Value::String(policy));
+                *v = Value::Mapping(map);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+fn desugar_modules_value(value: &mut Value, field: &str) -> Result<()> {
+    if let Value::Sequence(items) = value {
+        for (index, item) in items.iter().enumerate() {
+            if !matches!(item, Value::String(_)) {
+                bail!("{field}[{index}] must be a string");
+            }
+        }
+        let load = std::mem::take(items);
+        let mut map = Mapping::new();
+        map.insert(string_key("load"), Value::Sequence(load));
+        *value = Value::Mapping(map);
+    }
+    Ok(())
+}
+
+fn desugar_top_slurm(value: &mut Value) -> Result<()> {
+    let Some(slurm) = value.as_mapping_mut() else {
+        return Ok(());
+    };
+    if let Some(metrics) = slurm.get_mut(string_key("metrics")) {
+        desugar_with_tag(metrics, desugar_metrics_value)?;
+    }
+    if let Some(watchdog) = slurm.get_mut(string_key("watchdog")) {
+        desugar_with_tag(watchdog, desugar_watchdog_value)?;
+    }
+    if let Some(complete_on) = slurm.get_mut(string_key("complete_on")) {
+        desugar_with_tag(complete_on, |v| {
+            if let Value::String(svc) = v {
+                let single = std::mem::take(svc);
+                *v = Value::Sequence(vec![Value::String(single)]);
+            }
+            Ok(())
+        })?;
+    }
+    if let Some(resume) = slurm.get_mut(string_key("resume")) {
+        desugar_with_tag(resume, |v| {
+            if let Value::String(path) = v {
+                let mut map = Mapping::new();
+                map.insert(string_key("path"), Value::String(std::mem::take(path)));
+                *v = Value::Mapping(map);
+            }
+            Ok(())
+        })?;
+    }
+    if let Some(notify) = slurm.get_mut(string_key("notify")) {
+        desugar_with_tag(notify, |v| {
+            if let Value::String(addr) = v {
+                let mut map = Mapping::new();
+                map.insert(string_key("to"), Value::String(std::mem::take(addr)));
+                *v = Value::Mapping(map);
+            }
+            Ok(())
+        })?;
+    }
+    if let Some(signal) = slurm.get_mut(string_key("signal")) {
+        desugar_with_tag(signal, desugar_signal_value)?;
+    }
+    if let Some(bb) = slurm.get_mut(string_key("burst_buffer")) {
+        desugar_with_tag(bb, |v| {
+            match v {
+                Value::String(line) => {
+                    let mut map = Mapping::new();
+                    map.insert(
+                        string_key("directives"),
+                        Value::Sequence(vec![Value::String(std::mem::take(line))]),
+                    );
+                    *v = Value::Mapping(map);
+                }
+                Value::Sequence(lines) => {
+                    let mut map = Mapping::new();
+                    map.insert(
+                        string_key("directives"),
+                        Value::Sequence(std::mem::take(lines)),
+                    );
+                    *v = Value::Mapping(map);
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+    }
+    if let Some(dep) = slurm.get_mut(string_key("dependency")) {
+        desugar_with_tag(dep, desugar_dependency_value)?;
+    }
+    if let Some(artifacts) = slurm.get_mut(string_key("artifacts")) {
+        desugar_with_tag(artifacts, |v| {
+            if let Some(art_map) = v.as_mapping_mut()
+                && let Some(bundles) = art_map.get_mut(string_key("bundles"))
+            {
+                desugar_with_tag(bundles, |b| {
+                    if let Some(b_map) = b.as_mapping_mut() {
+                        for (_, bundle_val) in b_map.iter_mut() {
+                            desugar_with_tag(bundle_val, |bv| {
+                                if let Value::Sequence(paths) = bv {
+                                    let mut map = Mapping::new();
+                                    map.insert(
+                                        string_key("paths"),
+                                        Value::Sequence(std::mem::take(paths)),
+                                    );
+                                    *bv = Value::Mapping(map);
+                                }
+                                Ok(())
+                            })?;
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })?;
+    }
+    if let Some(phases) = slurm.get_mut(string_key("phases")) {
+        desugar_with_tag(phases, |v| {
+            if let Some(seq) = v.as_sequence_mut() {
+                for (index, phase_val) in seq.iter_mut().enumerate() {
+                    if let Some(phase) = phase_val.as_mapping_mut() {
+                        for slot in ["enter", "exit"] {
+                            if let Some(trigger) = phase.get_mut(string_key(slot)) {
+                                let label = format!("slurm.phases[{index}].{slot}");
+                                desugar_with_tag(trigger, |tv| {
+                                    desugar_phase_trigger_value(tv, &label)
+                                })?;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+fn desugar_metrics_value(value: &mut Value) -> Result<()> {
+    match value {
+        Value::Bool(enabled) => {
+            let mut map = Mapping::new();
+            map.insert(string_key("enabled"), Value::Bool(*enabled));
+            *value = Value::Mapping(map);
+        }
+        Value::String(interval) => {
+            let mut map = Mapping::new();
+            map.insert(string_key("enabled"), Value::Bool(true));
+            map.insert(
+                string_key("interval"),
+                Value::String(std::mem::take(interval)),
+            );
+            *value = Value::Mapping(map);
+        }
+        Value::Number(n) => {
+            let mut map = Mapping::new();
+            map.insert(string_key("enabled"), Value::Bool(true));
+            map.insert(string_key("interval"), Value::Number(n.clone()));
+            *value = Value::Mapping(map);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn desugar_watchdog_value(value: &mut Value) -> Result<()> {
+    match value {
+        Value::Bool(enabled) => {
+            let mut map = Mapping::new();
+            map.insert(string_key("enabled"), Value::Bool(*enabled));
+            *value = Value::Mapping(map);
+        }
+        Value::String(action) => {
+            let mut map = Mapping::new();
+            map.insert(string_key("enabled"), Value::Bool(true));
+            map.insert(string_key("action"), Value::String(std::mem::take(action)));
+            *value = Value::Mapping(map);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn desugar_signal_value(value: &mut Value) -> Result<()> {
+    let Value::String(raw) = value else {
+        return Ok(());
+    };
+    let trimmed = raw.trim();
+    let (batch_shell, rest) = if let Some(after) = trimmed.strip_prefix("B:") {
+        (true, after)
+    } else {
+        (false, trimmed)
+    };
+    let Some((name, at_raw)) = rest.split_once('@') else {
+        bail!(
+            "slurm.signal shorthand '{trimmed}' must use '[B:]<SIGNAL>@<DURATION>' (for example 'USR1@90s' or 'B:USR1@2m')"
+        );
+    };
+    if name.trim().is_empty() || at_raw.trim().is_empty() {
+        bail!(
+            "slurm.signal shorthand '{trimmed}' must specify both signal name and lead time (for example 'USR1@90s')"
+        );
+    }
+    let mut map = Mapping::new();
+    map.insert(string_key("name"), Value::String(name.trim().to_string()));
+    let at_trimmed = at_raw.trim();
+    if at_trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        let secs = at_trimmed
+            .parse::<u64>()
+            .with_context(|| format!("invalid slurm.signal lead time '{at_trimmed}'"))?;
+        map.insert(string_key("at"), Value::Number(secs.into()));
+    } else {
+        map.insert(string_key("at"), Value::String(at_trimmed.to_string()));
+    }
+    if batch_shell {
+        map.insert(string_key("shell"), Value::String("batch".into()));
+    }
+    *value = Value::Mapping(map);
+    Ok(())
+}
+
+fn desugar_dependency_value(value: &mut Value) -> Result<()> {
+    match value {
+        Value::Number(n) => {
+            let mut map = Mapping::new();
+            map.insert(string_key("id"), Value::String(n.to_string()));
+            map.insert(string_key("condition"), Value::String("afterok".into()));
+            *value = Value::Mapping(map);
+        }
+        Value::String(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                bail!("slurm.dependency shorthand must not be empty");
+            }
+            let mut map = Mapping::new();
+            let mut saw_id = false;
+            for part in trimmed.split('+') {
+                let token = part.trim();
+                if token.is_empty() {
+                    bail!("slurm.dependency shorthand '{trimmed}' contains an empty '+' clause");
+                }
+                if token == "singleton" {
+                    map.insert(string_key("singleton"), Value::Bool(true));
+                    continue;
+                }
+                if saw_id {
+                    bail!(
+                        "slurm.dependency shorthand '{trimmed}' specifies multiple job ids; only one job id (optionally combined with '+singleton') is supported"
+                    );
+                }
+                saw_id = true;
+                if let Some((cond, id)) = token.split_once(':') {
+                    map.insert(string_key("condition"), Value::String(cond.to_string()));
+                    map.insert(string_key("id"), Value::String(id.to_string()));
+                } else {
+                    map.insert(string_key("id"), Value::String(token.to_string()));
+                    map.insert(string_key("condition"), Value::String("afterok".into()));
+                }
+            }
+            *value = Value::Mapping(map);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn desugar_phase_trigger_value(value: &mut Value, field: &str) -> Result<()> {
+    let Value::String(raw) = value else {
+        return Ok(());
+    };
+    let trimmed = raw.trim();
+    if trimmed == "marker" {
+        let mut map = Mapping::new();
+        map.insert(string_key("type"), Value::String("marker".into()));
+        *value = Value::Mapping(map);
+        return Ok(());
+    }
+    let Some((service, rest)) = trimmed.split_once(':') else {
+        bail!(
+            "{field} shorthand '{trimmed}' must be 'marker', '<service>:marker', '<service>:started|healthy|exited', or '<service>:log:<pattern>'"
+        );
+    };
+    let mut map = Mapping::new();
+    if rest == "marker" {
+        map.insert(string_key("type"), Value::String("marker".into()));
+        map.insert(string_key("service"), Value::String(service.to_string()));
+    } else if matches!(rest, "started" | "healthy" | "ready" | "exited") {
+        let on = if rest == "ready" { "healthy" } else { rest };
+        map.insert(string_key("type"), Value::String("service".into()));
+        map.insert(string_key("service"), Value::String(service.to_string()));
+        map.insert(string_key("on"), Value::String(on.to_string()));
+    } else if let Some(pattern) = rest.strip_prefix("log:") {
+        map.insert(string_key("type"), Value::String("log".into()));
+        map.insert(string_key("service"), Value::String(service.to_string()));
+        map.insert(string_key("pattern"), Value::String(pattern.to_string()));
+    } else {
+        bail!(
+            "{field} shorthand '{trimmed}' has unrecognized trigger '{rest}'; expected 'marker', 'started', 'healthy', 'exited', or 'log:<pattern>'"
+        );
+    }
+    *value = Value::Mapping(map);
+    Ok(())
+}
+
+fn desugar_service_value(value: &mut Value, service_name: &str) -> Result<()> {
+    let Some(service) = value.as_mapping_mut() else {
+        return Ok(());
+    };
+    if let Some(modules) = service.get_mut(string_key("modules")) {
+        let field = format!("service '{service_name}' modules");
+        desugar_with_tag(modules, |v| desugar_modules_value(v, &field))?;
+    }
+    if let Some(prepare) = service.get_mut(string_key("prepare")) {
+        desugar_with_tag(prepare, desugar_prepare_value)?;
+    }
+    if let Some(depends_on) = service.get_mut(string_key("depends_on")) {
+        desugar_with_tag(depends_on, desugar_depends_on_value)?;
+    }
+    if let Some(readiness) = service.get_mut(string_key("readiness")) {
+        let field = format!("service '{service_name}' readiness");
+        desugar_with_tag(readiness, |v| desugar_readiness_value(v, &field))?;
+    }
+    if let Some(slurm) = service.get_mut(string_key("slurm")) {
+        desugar_with_tag(slurm, |v| desugar_service_slurm(v, service_name))?;
+    }
+    Ok(())
+}
+
+fn desugar_prepare_value(value: &mut Value) -> Result<()> {
+    match value {
+        Value::String(cmd) => {
+            let mut map = Mapping::new();
+            map.insert(
+                string_key("commands"),
+                Value::Sequence(vec![Value::String(std::mem::take(cmd))]),
+            );
+            *value = Value::Mapping(map);
+        }
+        Value::Sequence(cmds) => {
+            let mut map = Mapping::new();
+            map.insert(
+                string_key("commands"),
+                Value::Sequence(std::mem::take(cmds)),
+            );
+            *value = Value::Mapping(map);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn desugar_depends_on_value(value: &mut Value) -> Result<()> {
+    let Some(map) = value.as_mapping_mut() else {
+        return Ok(());
+    };
+    for (_, cond_val) in map.iter_mut() {
+        desugar_with_tag(cond_val, |v| {
+            if let Value::String(cond) = v {
+                let normalized = match cond.as_str() {
+                    "started" => "service_started",
+                    "healthy" => "service_healthy",
+                    "completed_successfully" => "service_completed_successfully",
+                    other => other,
+                };
+                let mut inner = Mapping::new();
+                inner.insert(
+                    string_key("condition"),
+                    Value::String(normalized.to_string()),
+                );
+                *v = Value::Mapping(inner);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+fn desugar_readiness_value(value: &mut Value, field: &str) -> Result<()> {
+    if let Value::Number(num) = value {
+        let Some(port) = num.as_u64().and_then(|v| u16::try_from(v).ok()) else {
+            bail!("{field} integer port shorthand must be between 1 and 65535");
+        };
+        let mut map = Mapping::new();
+        map.insert(string_key("type"), Value::String("tcp".into()));
+        map.insert(string_key("port"), Value::Number(port.into()));
+        *value = Value::Mapping(map);
+        return Ok(());
+    }
+    let Value::String(raw) = value else {
+        return Ok(());
+    };
+    let trimmed = raw.trim();
+    let mut map = Mapping::new();
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        map.insert(string_key("type"), Value::String("http".into()));
+        map.insert(string_key("url"), Value::String(trimmed.to_string()));
+    } else if let Some(rest) = trimmed.strip_prefix("tcp://") {
+        let Some((host, port_str)) = rest.rsplit_once(':') else {
+            bail!(
+                "{field} shorthand '{trimmed}' must include a port (for example 'tcp://localhost:8080')"
+            );
+        };
+        let port = port_str.parse::<u16>().with_context(|| {
+            format!("{field} shorthand '{trimmed}' has invalid TCP port '{port_str}'")
+        })?;
+        map.insert(string_key("type"), Value::String("tcp".into()));
+        if !host.is_empty() {
+            map.insert(string_key("host"), Value::String(host.to_string()));
+        }
+        map.insert(string_key("port"), Value::Number(port.into()));
+    } else if let Some(port_str) = trimmed.strip_prefix("tcp:") {
+        let port = port_str.parse::<u16>().with_context(|| {
+            format!("{field} shorthand '{trimmed}' has invalid TCP port '{port_str}'")
+        })?;
+        map.insert(string_key("type"), Value::String("tcp".into()));
+        map.insert(string_key("port"), Value::Number(port.into()));
+    } else if let Some(dur) = trimmed.strip_prefix("sleep:") {
+        map.insert(string_key("type"), Value::String("sleep".into()));
+        let dur_trimmed = dur.trim();
+        if dur_trimmed.bytes().all(|b| b.is_ascii_digit()) && !dur_trimmed.is_empty() {
+            let secs = dur_trimmed.parse::<u64>().with_context(|| {
+                format!("{field} shorthand '{trimmed}' has invalid sleep duration")
+            })?;
+            map.insert(string_key("duration"), Value::Number(secs.into()));
+        } else {
+            map.insert(
+                string_key("duration"),
+                Value::String(dur_trimmed.to_string()),
+            );
+        }
+    } else if let Some(pattern) = trimmed.strip_prefix("log:") {
+        map.insert(string_key("type"), Value::String("log".into()));
+        map.insert(string_key("pattern"), Value::String(pattern.to_string()));
+    } else if let Some((host, port_str)) = trimmed.rsplit_once(':')
+        && !host.is_empty()
+        && !host.contains("://")
+        && let Ok(port) = port_str.parse::<u16>()
+    {
+        map.insert(string_key("type"), Value::String("tcp".into()));
+        map.insert(string_key("host"), Value::String(host.to_string()));
+        map.insert(string_key("port"), Value::Number(port.into()));
+    } else {
+        bail!(
+            "{field} shorthand '{trimmed}' is not recognized; use 'http(s)://...', 'tcp://host:port', 'tcp:<port>', 'sleep:<duration>', 'log:<pattern>', or a mapping"
+        );
+    }
+    *value = Value::Mapping(map);
+    Ok(())
+}
+
+fn desugar_service_slurm(value: &mut Value, service_name: &str) -> Result<()> {
+    let Some(slurm) = value.as_mapping_mut() else {
+        return Ok(());
+    };
+    if let Some(placement) = slurm.get_mut(string_key("placement")) {
+        let field = format!("service '{service_name}' slurm.placement");
+        desugar_with_tag(placement, |v| desugar_placement_value(v, &field))?;
+    }
+    if let Some(mpi) = slurm.get_mut(string_key("mpi")) {
+        desugar_with_tag(mpi, |v| {
+            if let Value::String(mpi_type) = v {
+                let mut map = Mapping::new();
+                map.insert(string_key("type"), Value::String(std::mem::take(mpi_type)));
+                *v = Value::Mapping(map);
+            }
+            Ok(())
+        })?;
+    }
+    if let Some(fp) = slurm.get_mut(string_key("failure_policy")) {
+        let field = format!("service '{service_name}' slurm.failure_policy");
+        desugar_with_tag(fp, |v| desugar_failure_policy_value(v, &field))?;
+    }
+    if let Some(scratch) = slurm.get_mut(string_key("scratch")) {
+        desugar_with_tag(scratch, |v| {
+            if let Value::Bool(enabled) = v {
+                let mut map = Mapping::new();
+                map.insert(string_key("enabled"), Value::Bool(*enabled));
+                *v = Value::Mapping(map);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+fn desugar_placement_value(value: &mut Value, field: &str) -> Result<()> {
+    match value {
+        Value::Number(n) => {
+            let Some(index) = n.as_u64() else {
+                bail!("{field} integer shorthand must be a non-negative node index");
+            };
+            let mut map = Mapping::new();
+            map.insert(string_key("node_range"), Value::String(index.to_string()));
+            *value = Value::Mapping(map);
+        }
+        Value::String(raw) => {
+            let trimmed = raw.trim();
+            let mut map = Mapping::new();
+            if let Some(target) = trimmed.strip_prefix("share:") {
+                map.insert(string_key("share_with"), Value::String(target.to_string()));
+            } else if let Some(cnt_str) = trimmed.strip_prefix("count:") {
+                let cnt = cnt_str.parse::<u32>().with_context(|| {
+                    format!("{field} count shorthand '{trimmed}' must be a positive integer")
+                })?;
+                map.insert(string_key("node_count"), Value::Number(cnt.into()));
+            } else if let Some(pct_str) = trimmed.strip_suffix('%') {
+                let pct = pct_str.parse::<u32>().with_context(|| {
+                    format!(
+                        "{field} percentage shorthand '{trimmed}' must be an integer percentage"
+                    )
+                })?;
+                map.insert(string_key("node_percent"), Value::Number(pct.into()));
+            } else if let Some(range) = trimmed
+                .strip_prefix("nodes:")
+                .or_else(|| trimmed.strip_prefix("node:"))
+            {
+                map.insert(string_key("node_range"), Value::String(range.to_string()));
+            } else {
+                map.insert(string_key("node_range"), Value::String(trimmed.to_string()));
+            }
+            *value = Value::Mapping(map);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn desugar_failure_policy_value(value: &mut Value, field: &str) -> Result<()> {
+    let Value::String(raw) = value else {
+        return Ok(());
+    };
+    let trimmed = raw.trim();
+    let mut map = Mapping::new();
+    match trimmed {
+        "fail_job" | "abort" => {
+            map.insert(string_key("mode"), Value::String("fail_job".into()));
+        }
+        "ignore" => {
+            map.insert(string_key("mode"), Value::String("ignore".into()));
+        }
+        "restart" | "restart_on_failure" => {
+            map.insert(
+                string_key("mode"),
+                Value::String("restart_on_failure".into()),
+            );
+        }
+        other => {
+            if let Some(count_str) = other.strip_prefix("restart:") {
+                let count = count_str.parse::<u32>().with_context(|| {
+                    format!(
+                        "{field} shorthand '{trimmed}' must use a positive integer after 'restart:'"
+                    )
+                })?;
+                map.insert(
+                    string_key("mode"),
+                    Value::String("restart_on_failure".into()),
+                );
+                map.insert(string_key("max_restarts"), Value::Number(count.into()));
+            } else {
+                bail!(
+                    "{field} shorthand '{trimmed}' is not recognized; use 'fail_job', 'ignore', 'restart', 'restart:<count>', or a mapping"
+                );
+            }
+        }
+    }
+    *value = Value::Mapping(map);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Extends resolution (shares the unified merge engine with -f overlays)
+// ---------------------------------------------------------------------------
+
 fn resolve_top_level_extends(
     path: &Path,
     value: &mut Value,
@@ -447,19 +980,11 @@ fn resolve_top_level_extends(
         bail!("root extends must be a file path string");
     };
     let base_path = resolve_extends_path(path, base_path);
-    let base = load_resolved_value(&base_path, session)
+    let raw_base = load_resolved_value(&base_path, session)
         .with_context(|| format!("failed to resolve root extends {}", base_path.display()))?;
-    normalize_steps_alias(value)?;
+    let base = strip_and_validate_tags(raw_base, "", &base_path)?;
     let child = std::mem::replace(value, Value::Mapping(Mapping::new()));
-    *value = merge_root_values(base, child)?;
-    Ok(())
-}
-
-fn normalize_steps_alias(value: &mut Value) -> Result<()> {
-    let root = value
-        .as_mapping_mut()
-        .context("top-level YAML document must be a mapping")?;
-    rename_steps_to_services(root);
+    *value = merge_overlay_root(base, child, path, None)?;
     Ok(())
 }
 
@@ -547,7 +1072,7 @@ fn resolve_service_value(
         );
     }
     let reference = parse_service_extends(service_name, &raw_extends)?;
-    let base = match reference {
+    let raw_base = match reference {
         ServiceExtendsRef::SameFile { service } => {
             resolve_service_by_name(path, services, &service, session, marks)?
         }
@@ -582,7 +1107,17 @@ fn resolve_service_value(
                 })?
         }
     };
-    merge_service_values(base, Value::Mapping(child_mapping))
+    let field_path = format!("services.{service_name}");
+    let base = strip_and_validate_tags(raw_base, &field_path, path)?;
+    merge_overlay_value(
+        base,
+        Value::Mapping(child_mapping),
+        MergeScope::Services,
+        Some(service_name),
+        &field_path,
+        path,
+        None,
+    )
 }
 
 enum ServiceExtendsRef {
@@ -654,13 +1189,9 @@ fn resolve_extends_path(current_path: &Path, raw: &str) -> PathBuf {
         .join(path)
 }
 
-fn merge_root_values(base: Value, child: Value) -> Result<Value> {
-    merge_values(base, child, MergeScope::Root, None)
-}
-
-fn merge_service_values(base: Value, child: Value) -> Result<Value> {
-    merge_values(base, child, MergeScope::Service, None)
-}
+// ---------------------------------------------------------------------------
+// Unified merge engine (used identically for extends: and -f overlays)
+// ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum MergeScope {
@@ -673,7 +1204,7 @@ enum MergeScope {
 
 fn overlay_child_scope(parent: MergeScope, key: Option<&str>) -> MergeScope {
     match (parent, key) {
-        (MergeScope::Root, Some("services" | "steps")) => MergeScope::Services,
+        (MergeScope::Root, Some("services")) => MergeScope::Services,
         (MergeScope::Services, _) => MergeScope::Service,
         (MergeScope::Service, _) => MergeScope::ServiceChild,
         _ => MergeScope::Generic,
@@ -701,10 +1232,6 @@ fn classify_yaml_tag(
             };
             match tag_str.as_str() {
                 "!reset" => {
-                    // Per Docker Compose `!reset` semantics, any value supplied
-                    // alongside `!reset` is a type-valid placeholder and is
-                    // discarded to reset/remove the target field. Validate
-                    // nested tags so unsupported tags cannot hide inside it.
                     let _ = strip_and_validate_tags(tagged.value, field_path, source_file)?;
                     Ok(OverlayTagDirective::ResetNull)
                 }
@@ -734,9 +1261,7 @@ fn strip_and_validate_tags(value: Value, field_path: &str, source_file: &Path) -
                     None => field_path.to_string(),
                 };
                 match classify_yaml_tag(v, &child_path, source_file)? {
-                    OverlayTagDirective::ResetNull => {
-                        // `!reset` with no value omits the key from its parent mapping.
-                    }
+                    OverlayTagDirective::ResetNull => {}
                     OverlayTagDirective::Replace(inner) => {
                         out.insert(k, inner);
                     }
@@ -886,7 +1411,8 @@ fn merge_overlay_value(
     source_file: &Path,
     mut provenance: Option<&mut OverlayProvenance>,
 ) -> Result<Value> {
-    let is_env_field = (parent_scope == MergeScope::Service && key == Some("environment"))
+    let is_env_field = (parent_scope == MergeScope::Root && key == Some("environment"))
+        || (parent_scope == MergeScope::Service && key == Some("environment"))
         || field_path.ends_with(".prepare.env");
     if is_env_field
         && matches!(base, Value::Mapping(_) | Value::Sequence(_))
@@ -940,7 +1466,7 @@ fn merge_overlay_value(
     {
         let mut out = env_file_to_sequence(base);
         let cleaned_child = strip_and_validate_tags(child, field_path, source_file)?;
-        out.extend(env_file_to_sequence(cleaned_child));
+        extend_dedup(&mut out, env_file_to_sequence(cleaned_child));
         if let Some(prov) = provenance.as_deref_mut() {
             prov.field_sources
                 .insert(field_path.to_string(), source_file.to_path_buf());
@@ -948,16 +1474,41 @@ fn merge_overlay_value(
         return Ok(Value::Sequence(out));
     }
 
-    let is_x_env_modules = key == Some("modules")
-        && (field_path == "x-env.modules" || field_path.ends_with(".x-env.modules"));
-    if is_x_env_modules {
-        match (base, child) {
-            (Value::Sequence(base_seq), Value::Mapping(child_map)) => {
-                let mut base_map = Mapping::new();
-                base_map.insert(string_key("load"), Value::Sequence(base_seq));
+    // Variant-aware replacement for tagged unions (readiness, phase triggers)
+    // and mutually-exclusive mappings (placement, failure_policy).
+    if let (Value::Mapping(base_ref), Value::Mapping(child_map)) = (&base, &child) {
+        if is_type_tagged_union(parent_scope, key, field_path) {
+            let base_type = base_ref.get(string_key("type")).and_then(Value::as_str);
+            let child_type = child_map.get(string_key("type")).and_then(Value::as_str);
+            if let (Some(bt), Some(ct)) = (base_type, child_type)
+                && bt != ct
+            {
+                let cleaned = strip_and_validate_tags(child, field_path, source_file)?;
+                if let Some(prov) = provenance.as_deref_mut() {
+                    prov.erase_subtree(field_path);
+                    prov.record_tree(field_path, &cleaned, source_file);
+                }
+                return Ok(cleaned);
+            }
+        } else if field_path.ends_with(".slurm.placement") {
+            let selectors = ["node_range", "node_count", "node_percent", "share_with"];
+            let child_selector = selectors
+                .iter()
+                .find(|s| child_map.contains_key(string_key(s)));
+            if let Some(chosen) = child_selector {
+                let mut base_map = base_ref.clone();
+                for other in selectors {
+                    if other != *chosen {
+                        base_map.remove(string_key(other));
+                    }
+                }
+                if *chosen == "share_with" {
+                    base_map.remove(string_key("start_index"));
+                    base_map.remove(string_key("exclude"));
+                }
                 merge_overlay_mappings(
                     &mut base_map,
-                    child_map,
+                    child_map.clone(),
                     MergeScope::Generic,
                     field_path,
                     source_file,
@@ -969,36 +1520,34 @@ fn merge_overlay_value(
                 }
                 return Ok(Value::Mapping(base_map));
             }
-            (Value::Mapping(mut base_map), Value::Sequence(child_seq)) => {
-                let cleaned_seq =
-                    strip_and_validate_tags(Value::Sequence(child_seq), field_path, source_file)?;
-                let mut child_map = Mapping::new();
-                child_map.insert(string_key("load"), cleaned_seq);
-                merge_overlay_mappings(
-                    &mut base_map,
-                    child_map,
-                    MergeScope::Generic,
-                    field_path,
-                    source_file,
-                    provenance.as_deref_mut(),
-                )?;
-                if let Some(prov) = provenance.as_deref_mut() {
-                    prov.field_sources
-                        .insert(field_path.to_string(), source_file.to_path_buf());
-                }
-                return Ok(Value::Mapping(base_map));
+        } else if field_path.ends_with(".slurm.failure_policy")
+            && matches!(
+                child_map.get(string_key("mode")).and_then(Value::as_str),
+                Some("fail_job" | "ignore")
+            )
+        {
+            let mut base_map = base_ref.clone();
+            for restart_only in [
+                "max_restarts",
+                "backoff",
+                "window",
+                "max_restarts_in_window",
+            ] {
+                base_map.remove(string_key(restart_only));
             }
-            (base, child) => {
-                return merge_overlay_general(
-                    base,
-                    child,
-                    parent_scope,
-                    key,
-                    field_path,
-                    source_file,
-                    provenance,
-                );
+            merge_overlay_mappings(
+                &mut base_map,
+                child_map.clone(),
+                MergeScope::Generic,
+                field_path,
+                source_file,
+                provenance.as_deref_mut(),
+            )?;
+            if let Some(prov) = provenance.as_deref_mut() {
+                prov.field_sources
+                    .insert(field_path.to_string(), source_file.to_path_buf());
             }
+            return Ok(Value::Mapping(base_map));
         }
     }
 
@@ -1011,6 +1560,12 @@ fn merge_overlay_value(
         source_file,
         provenance,
     )
+}
+
+fn is_type_tagged_union(parent_scope: MergeScope, key: Option<&str>, field_path: &str) -> bool {
+    (parent_scope == MergeScope::Service && key == Some("readiness"))
+        || field_path.ends_with(".enter")
+        || field_path.ends_with(".exit")
 }
 
 fn merge_overlay_general(
@@ -1073,14 +1628,14 @@ fn merge_overlay_general(
             else {
                 unreachable!("sequence remains sequence after tag stripping");
             };
-            base_seq.extend(cleaned_child);
+            if is_dedup_append_list_field(field_path) {
+                extend_dedup(&mut base_seq, cleaned_child);
+            } else {
+                base_seq.extend(cleaned_child);
+            }
             if let Some(prov) = provenance.as_deref_mut() {
                 prov.field_sources
                     .insert(field_path.to_string(), source_file.to_path_buf());
-                if let Some(mirrored) = mirror_modules_provenance_path(field_path) {
-                    prov.field_sources
-                        .insert(mirrored, source_file.to_path_buf());
-                }
             }
             Ok(Value::Sequence(base_seq))
         }
@@ -1096,10 +1651,24 @@ fn merge_overlay_general(
 }
 
 fn is_replace_list_field(parent_scope: MergeScope, key: Option<&str>, field_path: &str) -> bool {
-    (parent_scope == MergeScope::Service && matches!(key, Some("command" | "entrypoint")))
-        || field_path == "x-slurm.complete_on"
-        || field_path == "x-slurm.metrics.collectors"
-        || field_path.ends_with(".healthcheck.test")
+    (parent_scope == MergeScope::Service && matches!(key, Some("command" | "entrypoint" | "wrap")))
+        || field_path == "slurm.complete_on"
+        || field_path == "slurm.metrics.collectors"
+}
+
+fn is_dedup_append_list_field(field_path: &str) -> bool {
+    field_path == "modules.load"
+        || field_path.ends_with(".modules.load")
+        || field_path == "slurm.setup"
+        || field_path == "slurm.submit_args"
+}
+
+fn extend_dedup(base: &mut Vec<Value>, incoming: Vec<Value>) {
+    for item in incoming {
+        if !base.contains(&item) {
+            base.push(item);
+        }
+    }
 }
 
 fn env_value_to_mapping(value: Value, field_path: &str, source_file: &Path) -> Result<Mapping> {
@@ -1161,62 +1730,6 @@ fn env_file_to_sequence(value: Value) -> Vec<Value> {
     }
 }
 
-fn merge_values(base: Value, child: Value, scope: MergeScope, key: Option<&str>) -> Result<Value> {
-    if scope == MergeScope::Service
-        && key == Some("environment")
-        && matches!(base, Value::Mapping(_) | Value::Sequence(_))
-        && matches!(child, Value::Mapping(_) | Value::Sequence(_))
-    {
-        let mut base_map = env_value_to_mapping(base, "environment", Path::new("<extends>"))?;
-        let child_map = env_value_to_mapping(child, "environment", Path::new("<extends>"))?;
-        merge_mappings(&mut base_map, child_map, MergeScope::Generic)?;
-        return Ok(Value::Mapping(base_map));
-    }
-    match (base, child) {
-        (Value::Mapping(mut base), Value::Mapping(child)) => {
-            merge_mappings(&mut base, child, scope)?;
-            Ok(Value::Mapping(base))
-        }
-        (Value::Sequence(base), Value::Sequence(child))
-            if scope == MergeScope::Service && key == Some("volumes") =>
-        {
-            Ok(Value::Sequence(merge_volume_sequences(base, child)))
-        }
-        (Value::Sequence(mut base), Value::Sequence(child)) => {
-            base.extend(child);
-            Ok(Value::Sequence(base))
-        }
-        (_, child) => Ok(child),
-    }
-}
-
-fn merge_mappings(base: &mut Mapping, child: Mapping, scope: MergeScope) -> Result<()> {
-    for (key, child_value) in child {
-        let key_name = key.as_str().map(ToString::to_string);
-        let child_scope = child_scope(scope, key_name.as_deref());
-        match base.remove(&key) {
-            Some(base_value) => {
-                let merged =
-                    merge_values(base_value, child_value, child_scope, key_name.as_deref())?;
-                base.insert(key, merged);
-            }
-            None => {
-                base.insert(key, child_value);
-            }
-        }
-    }
-    Ok(())
-}
-
-fn child_scope(parent: MergeScope, key: Option<&str>) -> MergeScope {
-    match (parent, key) {
-        (MergeScope::Root, Some("services" | "steps")) => MergeScope::Services,
-        (MergeScope::Services, _) => MergeScope::Service,
-        (MergeScope::Service, _) => MergeScope::Service,
-        _ => MergeScope::Generic,
-    }
-}
-
 fn merge_volume_sequences(base: Vec<Value>, child: Vec<Value>) -> Vec<Value> {
     let mut out = base;
     for item in child {
@@ -1243,76 +1756,6 @@ fn volume_target(value: &Value) -> Option<String> {
 
 fn string_key(value: &str) -> Value {
     Value::String(value.to_string())
-}
-
-fn normalize_raw_spec(value: &mut Value) -> Result<()> {
-    let root = value
-        .as_mapping_mut()
-        .context("top-level YAML document must be a mapping")?;
-    ensure!(
-        !root.contains_key(string_key("extends")),
-        "internal error: root extends was not resolved"
-    );
-    rename_steps_to_services(root);
-    normalize_modules_alias("root", root)?;
-
-    let Some(services) = root
-        .get_mut(string_key("services"))
-        .and_then(Value::as_mapping_mut)
-    else {
-        return Ok(());
-    };
-
-    for (name, service) in services {
-        let service_name = name.as_str().unwrap_or("<non-string>");
-        let Some(service_mapping) = service.as_mapping_mut() else {
-            continue;
-        };
-        normalize_modules_alias(&format!("service '{service_name}'"), service_mapping)?;
-    }
-
-    Ok(())
-}
-
-fn rename_steps_to_services(root: &mut Mapping) {
-    let steps_key = string_key("steps");
-    let services_key = string_key("services");
-    if root.contains_key(&services_key) {
-        return;
-    }
-    if let Some(steps) = root.remove(&steps_key) {
-        root.insert(services_key, steps);
-    }
-}
-
-fn normalize_modules_alias(scope: &str, mapping: &mut Mapping) -> Result<()> {
-    let modules_key = string_key("modules");
-    let Some(modules) = mapping.remove(&modules_key) else {
-        return Ok(());
-    };
-    validate_module_list(scope, &modules)?;
-
-    let x_env_key = string_key("x-env");
-    let x_env = mapping
-        .entry(x_env_key)
-        .or_insert_with(|| Value::Mapping(Mapping::new()));
-    let Some(x_env_mapping) = x_env.as_mapping_mut() else {
-        bail!("{scope} sets modules shorthand but x-env is not a mapping");
-    };
-    x_env_mapping.insert(string_key("modules"), modules);
-    Ok(())
-}
-
-fn validate_module_list(scope: &str, value: &Value) -> Result<()> {
-    let Value::Sequence(items) = value else {
-        bail!("{scope} modules shorthand must be a list of strings");
-    };
-    for (index, item) in items.iter().enumerate() {
-        if !matches!(item, Value::String(_)) {
-            bail!("{scope} modules[{index}] must be a string");
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1401,36 +1844,30 @@ mod extends_tests {
         fs::write(
             &base,
             r#"
-x-env:
-  modules: [cuda/12.1]
+modules: [cuda/12.1]
 services:
   app:
     image: alpine:3.20
     env_file: base.env
     environment:
       BASE: "1"
-    x-env:
-      modules:
-        purge: true
-        load: [gcc/12]
-    readiness:
-      type: tcp
-      port: 8080
+    modules:
+      purge: true
+      load: [gcc/12]
+    readiness: tcp:8080
 "#,
         )
         .expect("base");
         fs::write(
             &overlay1,
             r#"
-x-env:
-  modules:
-    purge: true
-    load: [nccl/2.20]
+modules:
+  purge: true
+  load: [nccl/2.20]
 services:
   app:
     env_file: extra.env
-    x-env:
-      modules: [openmpi/5]
+    modules: [openmpi/5]
 "#,
         )
         .expect("overlay1");
@@ -1447,14 +1884,11 @@ services:
         let (spec, prov) =
             load_raw_specs_with_provenance(&[base.clone(), overlay1.clone(), overlay2.clone()])
                 .expect("merge overlays");
-        assert!(spec.software_env.modules.purge);
-        assert_eq!(
-            spec.software_env.modules.load,
-            vec!["cuda/12.1", "nccl/2.20"]
-        );
+        assert!(spec.modules.purge);
+        assert_eq!(spec.modules.load, vec!["cuda/12.1", "nccl/2.20"]);
         let app = spec.services.get("app").expect("app");
-        assert!(app.software_env.modules.purge);
-        assert_eq!(app.software_env.modules.load, vec!["gcc/12", "openmpi/5"]);
+        assert!(app.modules.purge);
+        assert_eq!(app.modules.load, vec!["gcc/12", "openmpi/5"]);
         assert_eq!(
             app.env_file.as_ref().expect("env_file").paths(),
             vec!["base.env", "extra.env"]
@@ -1503,27 +1937,33 @@ services:
     }
 
     #[test]
-    fn overlay_reset_with_payload_provenance_brackets_and_cross_file_aliases() {
+    fn overlay_reset_with_payload_and_variant_aware_shorthand_merge() {
         let dir = tempfile::tempdir().expect("tempdir");
 
-        // 1. `!reset` with a non-empty placeholder still clears the inherited key
-        //    and still rejects unknown tags nested inside its payload.
         let base = dir.path().join("base.yaml");
         fs::write(
             &base,
             concat!(
+                "slurm:\n",
+                "  signal: B:USR1@2m\n",
+                "  metrics:\n",
+                "    enabled: true\n",
+                "    interval: 10s\n",
+                "    collectors: [gpu, cpu]\n",
                 "services:\n",
                 "  db:\n",
                 "    image: redis:7\n",
                 "    command: [\"redis-server\"]\n",
+                "    readiness: http://localhost:8080/health\n",
                 "  app:\n",
                 "    image: python:3.12\n",
                 "    command: [\"python\", \"app.py\"]\n",
                 "    volumes:\n",
                 "      - ./a:/a\n",
                 "    depends_on:\n",
-                "      db:\n",
-                "        condition: service_started\n",
+                "      db: healthy\n",
+                "    slurm:\n",
+                "      failure_policy: restart:3\n",
             ),
         )
         .expect("base");
@@ -1531,23 +1971,48 @@ services:
         fs::write(
             &overlay,
             concat!(
+                "slurm:\n",
+                "  signal: USR1@90s\n",
+                "  metrics: 30s\n",
                 "services:\n",
+                "  db:\n",
+                "    readiness: tcp:6379\n",
                 "  app:\n",
                 "    command: [\"python\", \"override.py\"]\n",
                 "    volumes: !reset [\"./ignored:/ignored\"]\n",
+                "    slurm:\n",
+                "      failure_policy: ignore\n",
             ),
         )
         .expect("overlay");
         let (spec, prov) =
             load_raw_specs_with_provenance(&[base.clone(), overlay.clone()]).expect("merge");
+        // Minimal shorthand desugaring preserves base `shell: batch` and `collectors: [gpu, cpu]`!
+        let signal = spec.slurm.signal.as_ref().expect("signal");
+        assert_eq!(signal.at.as_seconds(), 90);
+        assert_eq!(signal.shell, crate::spec::SignalShellTarget::Batch);
+        let metrics = spec.slurm.metrics.as_ref().expect("metrics");
+        assert_eq!(metrics.interval.map(|d| d.as_seconds()), Some(30));
+        assert_eq!(metrics.collectors.len(), 2);
+        // Variant-aware replacement switches `db.readiness` from http to tcp cleanly!
+        let db = spec.services.get("db").expect("db");
+        assert!(matches!(
+            db.readiness,
+            Some(crate::spec::ReadinessSpec::Tcp { port: 6379, .. })
+        ));
         let app = spec.services.get("app").expect("app");
-        assert!(
-            app.volumes.is_empty(),
-            "!reset with non-empty placeholder must still clear volumes: {:?}",
-            app.volumes
+        assert!(app.volumes.is_empty());
+        assert_eq!(
+            app.slurm.failure_policy.as_ref().map(|fp| fp.mode),
+            Some(crate::spec::ServiceFailureMode::Ignore)
         );
-        // Bracket-normalized provenance lookup resolves `depends_on[db].condition` to base.yaml
-        // even though overlay.yaml modified another field on `services.app`.
+        assert_eq!(
+            app.slurm
+                .failure_policy
+                .as_ref()
+                .and_then(|fp| fp.max_restarts),
+            None
+        );
         assert_eq!(
             prov.source_file_for("services.app.depends_on[db].condition"),
             Some(base.as_path())
@@ -1563,64 +2028,9 @@ services:
             "services:\n  app:\n    volumes: !reset [!bogus \"./x:/x\"]\n",
         )
         .expect("bad nested");
-        let err = load_raw_specs_with_provenance(&[base.clone(), bad_nested])
+        let err = load_raw_specs_with_provenance(&[base, bad_nested])
             .expect_err("unknown nested tag under !reset must fail");
         assert!(format!("{err:#}").contains("!bogus"), "got: {err:#}");
-
-        // 2. Cross-file alias mixing (`modules` in base + `x-env.modules` in overlay,
-        //    `steps` in base + `services` in overlay) merges cleanly.
-        let alias_base = dir.path().join("alias-base.yaml");
-        fs::write(
-            &alias_base,
-            concat!(
-                "modules:\n",
-                "  - cuda/12.1\n",
-                "steps:\n",
-                "  train:\n",
-                "    image: python:3.12\n",
-                "    command: [\"echo\", \"base\"]\n",
-            ),
-        )
-        .expect("alias base");
-        let alias_overlay = dir.path().join("alias-overlay.yaml");
-        fs::write(
-            &alias_overlay,
-            concat!(
-                "x-env:\n",
-                "  modules:\n",
-                "    load: [nccl/2.20]\n",
-                "services:\n",
-                "  train:\n",
-                "    command: [\"echo\", \"overlay\"]\n",
-            ),
-        )
-        .expect("alias overlay");
-        let (merged, _) = load_raw_specs_with_provenance(&[alias_base, alias_overlay])
-            .expect("cross-file aliases should normalize before merging");
-        assert_eq!(
-            merged.software_env.modules.load,
-            vec!["cuda/12.1", "nccl/2.20"]
-        );
-        assert!(merged.services.contains_key("train"));
-
-        // Same-file duplicate alias + canonical key is still rejected.
-        let same_file_dup = dir.path().join("same-file-dup.yaml");
-        fs::write(
-            &same_file_dup,
-            concat!(
-                "modules:\n",
-                "  - cuda/12.1\n",
-                "x-env:\n",
-                "  modules:\n",
-                "    load: [nccl/2.20]\n",
-                "services:\n",
-                "  train:\n",
-                "    image: python:3.12\n",
-                "    command: [\"true\"]\n",
-            ),
-        )
-        .expect("dup");
-        assert!(load_raw_specs_with_provenance(&[same_file_dup.clone(), overlay]).is_err());
     }
 
     #[test]
@@ -1640,18 +2050,12 @@ services:
         let first = session.text(&dot_path, false).expect("first read");
         assert_eq!(first.as_ref(), initial);
 
-        // Mutate the file on disk; reading through an alternate relative
-        // spelling must still return the cached snapshot for the same file.
         let updated = "services:\n  base:\n    image: alpine:3.21\n";
         fs::write(&common, updated).expect("update common");
 
         let second = session.text(&parent_path, false).expect("cached read");
         assert_eq!(second.as_ref(), initial);
-        assert_eq!(
-            session.documents.len(),
-            1,
-            "alternate spellings of the same file must share one cache entry"
-        );
+        assert_eq!(session.documents.len(), 1);
 
         #[cfg(unix)]
         {
@@ -1662,7 +2066,6 @@ services:
             assert_eq!(session.documents.len(), 1);
         }
 
-        // `verify_unchanged` must detect the on-disk edit and cite the display path.
         let err = session
             .verify_unchanged()
             .expect_err("changed file must fail verification");

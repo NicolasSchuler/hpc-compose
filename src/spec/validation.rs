@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_norway::{Mapping, Value};
 
 use crate::domain::{MountParts, is_ascii_identifier, split_mount_parts};
@@ -10,33 +11,190 @@ use crate::tracked_paths::{
     JOB_CONTAINER_DIR, is_under_job_container_dir, under_job_container_dir,
 };
 
-const SUPPORTED_SPEC_VERSION: &str = "1";
+/// Regex pattern for duration shorthand strings in JSON Schema.
+pub(crate) const SPEC_DURATION_PATTERN: &str =
+    r"^(?:[0-9]+h(?:[0-9]+m)?(?:[0-9]+s)?|[0-9]+m(?:[0-9]+s)?|[0-9]+s)$";
+
+/// Non-negative duration in seconds accepted as either an integer (`30`) or a
+/// descending, non-duplicate `<n>h<n>m<n>s` string (`"30s"`, `"2m30s"`, `"1h"`).
+///
+/// Serializes canonically as an integer number of seconds so normalized outputs
+/// and JSON consumers receive a uniform numeric value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SpecDuration(pub u64);
+
+impl SpecDuration {
+    /// Returns the duration in whole seconds.
+    #[must_use]
+    pub const fn as_seconds(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<u64> for SpecDuration {
+    fn from(seconds: u64) -> Self {
+        Self(seconds)
+    }
+}
+
+impl From<SpecDuration> for u64 {
+    fn from(duration: SpecDuration) -> Self {
+        duration.0
+    }
+}
+
+impl Serialize for SpecDuration {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_u64(self.0)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawSpecDuration {
+    Seconds(u64),
+    String(String),
+}
+
+impl<'de> Deserialize<'de> for SpecDuration {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        match RawSpecDuration::deserialize(deserializer)? {
+            RawSpecDuration::Seconds(seconds) => Ok(Self(seconds)),
+            RawSpecDuration::String(raw) => parse_spec_duration(&raw)
+                .map(Self)
+                .map_err(de::Error::custom),
+        }
+    }
+}
+
+impl schemars::JsonSchema for SpecDuration {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("SpecDuration")
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "Duration in seconds as a non-negative integer (e.g. 30) or descending h/m/s string (e.g. '30s', '2m30s', '1h').",
+            "anyOf": [
+                { "type": "integer", "minimum": 0 },
+                { "type": "string", "pattern": SPEC_DURATION_PATTERN }
+            ]
+        })
+    }
+}
+
+/// Parses a strict `SpecDuration` string (`"30s"`, `"2m30s"`, `"1h"`, or
+/// descending non-duplicate combinations of `h`, `m`, `s`) into seconds using
+/// checked arithmetic.
+///
+/// # Errors
+///
+/// Returns an error when the input is empty, contains whitespace or invalid
+/// units, repeats or reorders units (`"30s1h"`, `"5m5m"`), or overflows `u64`.
+pub fn parse_spec_duration(raw: &str) -> Result<u64> {
+    if raw.is_empty() {
+        bail!("duration must not be empty; use values like 30s, 2m, or 1h30m");
+    }
+    if raw.bytes().any(|b| b.is_ascii_whitespace()) {
+        bail!("duration '{raw}' must not contain whitespace; use values like 30s, 2m, or 1h30m");
+    }
+    if raw.bytes().all(|b| b.is_ascii_digit()) {
+        bail!(
+            "duration string '{raw}' must include a unit suffix (h, m, or s) or be written as an unquoted integer"
+        );
+    }
+
+    let mut total = 0_u64;
+    let mut digits = String::new();
+    // Strict descending unit rank: h = 3, m = 2, s = 1.
+    let mut last_rank = 4_u8;
+
+    for ch in raw.chars() {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+            continue;
+        }
+        if digits.is_empty() {
+            bail!(
+                "invalid duration '{raw}'; expected descending non-duplicate segments like 30s, 2m30s, or 1h"
+            );
+        }
+        let (rank, factor) = match ch {
+            'h' => (3_u8, 3_600_u64),
+            'm' => (2_u8, 60_u64),
+            's' => (1_u8, 1_u64),
+            _ => {
+                bail!(
+                    "unsupported duration unit '{ch}' in '{raw}'; use h, m, or s (for example 30s, 2m, 1h30m)"
+                );
+            }
+        };
+        if rank >= last_rank {
+            bail!(
+                "duration '{raw}' must list units in descending order without duplicates (h, then m, then s)"
+            );
+        }
+        let value = digits
+            .parse::<u64>()
+            .with_context(|| format!("duration '{raw}' overflows 64-bit integer seconds"))?;
+        let segment = value
+            .checked_mul(factor)
+            .with_context(|| format!("duration '{raw}' overflows 64-bit integer seconds"))?;
+        total = total
+            .checked_add(segment)
+            .with_context(|| format!("duration '{raw}' overflows 64-bit integer seconds"))?;
+        digits.clear();
+        last_rank = rank;
+    }
+
+    if !digits.is_empty() {
+        bail!("invalid duration '{raw}'; trailing digits must have a unit suffix (h, m, or s)");
+    }
+
+    Ok(total)
+}
+
+const SUPPORTED_SPEC_VERSION: &str = "2";
 const ROOT_ALLOWED_KEYS: &[&str] = &[
-    "extends", "name", "modules", "runtime", "secrets", "services", "steps", "version", "x-env",
-    "x-slurm",
+    "environment",
+    "extends",
+    "modules",
+    "name",
+    "runtime",
+    "secrets",
+    "services",
+    "slurm",
+    "spack",
+    "version",
 ];
 const SERVICE_ALLOWED_KEYS: &[&str] = &[
-    "extends",
-    "image",
+    "assert",
     "command",
+    "depends_on",
     "entrypoint",
-    "script",
     "env_file",
     "environment",
+    "extends",
+    "image",
     "modules",
+    "prepare",
+    "read_only",
+    "readiness",
+    "script",
+    "slurm",
+    "spack",
     "volumes",
     "working_dir",
-    "depends_on",
-    "readiness",
-    "healthcheck",
-    "assert",
-    "x-env",
-    "x-slurm",
-    "x-runtime",
-    "x-enroot",
+    "wrap",
 ];
 
-/// Per-service `x-slurm` fields that select the allocation's partition/account/qos.
+/// Per-service `slurm` fields that select the allocation's partition/account/qos.
 /// These are job-level attributes fixed at submission: one hpc-compose allocation
 /// runs in a single partition/account/qos, so they cannot be routed per service.
 /// Rejected with a teaching error instead of serde's opaque "unknown field".
@@ -394,7 +552,7 @@ pub(super) fn parse_healthcheck_argv(items: &[String]) -> Result<Vec<String>> {
             };
             Ok(shell.split_whitespace().map(ToString::to_string).collect())
         }
-        _ => Err(SpecError::HealthcheckInvalidTest.into()),
+        _ => bail!("healthcheck.test must start with CMD or CMD-SHELL"),
     }
 }
 
@@ -445,66 +603,63 @@ pub(super) fn parse_http_probe(argv: &[String]) -> Option<String> {
 pub(super) fn parse_duration_seconds(raw: &str) -> Result<u64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        bail!("healthcheck duration must not be empty");
+        bail!("duration must not be empty");
     }
     if trimmed.chars().all(|ch| ch.is_ascii_digit()) {
         return trimmed
             .parse::<u64>()
-            .context("healthcheck duration must be a valid integer number of seconds");
+            .context("duration must be a valid integer number of seconds");
     }
-
-    let mut total = 0_u64;
-    let mut number = String::new();
-    for ch in trimmed.chars() {
-        if ch.is_ascii_digit() {
-            number.push(ch);
-            continue;
-        }
-        if number.is_empty() {
-            bail!("unsupported healthcheck duration '{trimmed}'; use values like 30s or 2m");
-        }
-        let value = number
-            .parse::<u64>()
-            .context("healthcheck duration segment must be numeric")?;
-        let factor = match ch {
-            'h' => 3600,
-            'm' => 60,
-            's' => 1,
-            _ => {
-                bail!("unsupported healthcheck duration unit '{ch}' in '{trimmed}'; use h, m, or s")
-            }
-        };
-        total = total.saturating_add(value.saturating_mul(factor));
-        number.clear();
-    }
-    if !number.is_empty() {
-        bail!("unsupported healthcheck duration '{trimmed}'; include a unit suffix");
-    }
-    Ok(total)
+    parse_spec_duration(trimmed)
 }
 
 pub(super) fn validate_artifact_bundle_name(name: &str) -> Result<()> {
     if name == "default" {
-        bail!("x-slurm.artifacts bundle name 'default' is reserved for top-level artifact paths");
+        bail!("slurm.artifacts bundle name 'default' is reserved for top-level artifact paths");
     }
     if name.is_empty()
         || !name
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
     {
-        bail!("x-slurm.artifacts bundle names must match [A-Za-z0-9_-]+, got '{name}'");
+        bail!("slurm.artifacts bundle names must match [A-Za-z0-9_-]+, got '{name}'");
     }
     Ok(())
 }
 
+/// Normalizes a declared artifact path: relative paths resolve under
+/// `/hpc-compose/job`, while absolute paths remain unchanged.
+#[must_use]
+pub(super) fn normalize_artifact_path(path: &str) -> String {
+    if path.starts_with('/') {
+        path.to_string()
+    } else {
+        under_job_container_dir(path)
+    }
+}
+
 pub(super) fn validate_artifact_path(path: &str) -> Result<()> {
-    let candidate = Path::new(path);
-    if !candidate.is_absolute() {
+    if path.trim().is_empty() {
         return Err(SpecError::ArtifactsInvalidPath {
             path: path.to_string(),
         }
         .into());
     }
+    if path.contains('\0') || path.contains('\n') || path.contains('\r') {
+        bail!("slurm.artifacts.paths entry must not contain line breaks or null bytes");
+    }
+    if !path.starts_with('/')
+        && Path::new(path)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(SpecError::ArtifactsInvalidPath {
+            path: path.to_string(),
+        }
+        .into());
+    }
+    let resolved = normalize_artifact_path(path);
+    let candidate = Path::new(&resolved);
 
     let mut normalized = Vec::new();
     for component in candidate.components() {
@@ -513,14 +668,14 @@ pub(super) fn validate_artifact_path(path: &str) -> Result<()> {
             std::path::Component::CurDir => {}
             std::path::Component::ParentDir => {
                 normalized.pop().context(format!(
-                    "x-slurm.artifacts.paths entry '{path}' escapes the root path"
+                    "slurm.artifacts.paths entry '{path}' escapes the root path"
                 ))?;
             }
             std::path::Component::Normal(part) => {
                 normalized.push(part.to_string_lossy().into_owned())
             }
             std::path::Component::Prefix(_) => {
-                bail!("x-slurm.artifacts.paths entry '{path}' must use Unix-style absolute paths");
+                bail!("slurm.artifacts.paths entry '{path}' must use Unix-style paths");
             }
         }
     }
@@ -542,7 +697,7 @@ pub(super) fn validate_artifact_path(path: &str) -> Result<()> {
 pub(super) fn validate_resume_path(path: &str) -> Result<()> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        bail!("x-slurm.resume.path must not be empty");
+        bail!("slurm.resume.path must not be empty");
     }
 
     let candidate = Path::new(trimmed);
@@ -560,14 +715,14 @@ pub(super) fn validate_resume_path(path: &str) -> Result<()> {
             std::path::Component::CurDir => {}
             std::path::Component::ParentDir => {
                 normalized.pop().context(format!(
-                    "x-slurm.resume.path entry '{path}' escapes the root path"
+                    "slurm.resume.path entry '{path}' escapes the root path"
                 ))?;
             }
             std::path::Component::Normal(part) => {
                 normalized.push(part.to_string_lossy().into_owned())
             }
             std::path::Component::Prefix(_) => {
-                bail!("x-slurm.resume.path '{path}' must use Unix-style absolute paths");
+                bail!("slurm.resume.path '{path}' must use Unix-style absolute paths");
             }
         }
     }
@@ -581,6 +736,22 @@ pub(super) fn validate_resume_path(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Validates that a service name matches `^[A-Za-z0-9][A-Za-z0-9_.-]*$`.
+pub(super) fn validate_service_name(name: &str) -> Result<()> {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        bail!("service name must not be empty");
+    };
+    if !first.is_ascii_alphanumeric()
+        || !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    {
+        bail!(
+            "service name '{name}' is invalid; service names must match ^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn validate_root(value: &Value) -> Result<()> {
     let Some(root) = value.as_mapping() else {
         return Err(SpecError::InvalidFieldType {
@@ -589,17 +760,10 @@ pub(super) fn validate_root(value: &Value) -> Result<()> {
         }
         .into());
     };
-    validate_mapping_keys("root", root, ROOT_ALLOWED_KEYS)?;
     validate_spec_version(root)?;
-    validate_modules_alias_conflict("root", root)?;
+    validate_mapping_keys("root", root, ROOT_ALLOWED_KEYS)?;
     let services_key = Value::String("services".into());
-    let steps_key = Value::String("steps".into());
-    let services = root.get(&services_key);
-    let steps = root.get(&steps_key);
-    if services.is_some() && steps.is_some() {
-        bail!("spec must not define both top-level 'services' and 'steps'; use only one");
-    }
-    let Some(services) = services.or(steps) else {
+    let Some(services) = root.get(&services_key) else {
         return Err(SpecError::MissingServices.into());
     };
     let Some(service_map) = services.as_mapping() else {
@@ -613,6 +777,7 @@ pub(super) fn validate_root(value: &Value) -> Result<()> {
         let Some(service_name) = name.as_str() else {
             bail!("service names must be strings");
         };
+        validate_service_name(service_name)?;
         let Some(service_mapping) = service.as_mapping() else {
             return Err(SpecError::InvalidFieldType {
                 field: service_name.to_string(),
@@ -625,7 +790,6 @@ pub(super) fn validate_root(value: &Value) -> Result<()> {
             service_mapping,
             SERVICE_ALLOWED_KEYS,
         )?;
-        validate_modules_alias_conflict(&format!("service '{service_name}'"), service_mapping)?;
         validate_script_conflicts(service_name, service_mapping)?;
         validate_service_slurm_allocation_routing_fields(service_name, service_mapping)?;
     }
@@ -653,7 +817,7 @@ fn spec_version_label(value: &Value) -> Result<String> {
     match value {
         Value::String(version) => Ok(version.clone()),
         Value::Number(version) => {
-            if version.as_u64() == Some(1) {
+            if version.as_u64() == Some(2) {
                 Ok(SUPPORTED_SPEC_VERSION.to_string())
             } else {
                 Ok(version.to_string())
@@ -667,17 +831,15 @@ fn spec_version_label(value: &Value) -> Result<String> {
 }
 
 fn migration_hint_for_version(version: &str) -> String {
-    if version == "2" {
-        return format!(
-            "hpc-compose supports schema version 1 only. If this is a v1 spec, use `version: \"1\"` or omit `version`; v1 accepts both `services` and `steps`. If this is a Docker Compose file, see {COMPOSE_MIGRATION_GUIDE_URL}"
-        );
+    if version == "1" {
+        return "hpc-compose v0.5+ uses spec version \"2\" (with `slurm:`, `prepare:`, `modules:`, `spack:`, and duration strings). Run `hpc-compose lint --migrate --dry-run` to preview automatic migration, then `hpc-compose lint --migrate` to upgrade in place.".to_string();
     }
     if looks_like_docker_compose_version(version) {
         return format!(
-            "Top-level `version` is the hpc-compose schema version, not a Docker Compose version. Use `version: \"1\"` or omit `version` after migrating; see {COMPOSE_MIGRATION_GUIDE_URL}"
+            "Top-level `version` is the hpc-compose schema version, not a Docker Compose version. Use `version: \"2\"` or omit `version` after migrating; see {COMPOSE_MIGRATION_GUIDE_URL}"
         );
     }
-    "Use `version: \"1\"` or omit `version` for v1 specs. Upgrade hpc-compose if this file targets a newer schema.".to_string()
+    "Use `version: \"2\"` or omit `version` for v2 specs. Upgrade hpc-compose if this file targets a newer schema.".to_string()
 }
 
 fn looks_like_docker_compose_version(version: &str) -> bool {
@@ -726,14 +888,15 @@ pub(super) fn explain_authoring_type_error(
         .collect::<Option<Vec<_>>>()?;
     // Only these fields use the untagged authoring DTOs. Other `env` keys
     // have different contracts: secret.env is a variable-name string and
-    // x-env.env is a mapping, so their serde diagnostics remain authoritative.
+    // slurm.env is a mapping, so their serde diagnostics remain authoritative.
     let key = match keys.as_slice() {
+        ["environment"] => "environment",
         [
             "services",
             _,
             key @ ("command" | "entrypoint" | "env_file" | "environment"),
         ] => *key,
-        ["services", _, "x-runtime" | "x-enroot", "prepare", "env"] => "env",
+        ["services", _, "prepare", "env"] => "env",
         _ => return None,
     };
     let field = path.to_string();
@@ -780,23 +943,6 @@ pub(super) fn explain_authoring_type_error(
     Some(invalid(field, expected, current))
 }
 
-fn validate_modules_alias_conflict(scope: &str, mapping: &Mapping) -> Result<()> {
-    let modules_key = Value::String("modules".into());
-    let x_env_key = Value::String("x-env".into());
-    let Some(x_env) = mapping.get(&x_env_key) else {
-        return Ok(());
-    };
-    let Some(x_env_mapping) = x_env.as_mapping() else {
-        return Ok(());
-    };
-    if mapping.contains_key(&modules_key)
-        && x_env_mapping.contains_key(Value::String("modules".into()))
-    {
-        bail!("{scope} sets both 'modules' and 'x-env.modules'; use only one spelling");
-    }
-    Ok(())
-}
-
 fn validate_script_conflicts(service_name: &str, mapping: &Mapping) -> Result<()> {
     if !mapping.contains_key(Value::String("script".into())) {
         return Ok(());
@@ -818,29 +964,29 @@ fn validate_script_conflicts(service_name: &str, mapping: &Mapping) -> Result<()
     Ok(())
 }
 
-/// Rejects per-service `x-slurm.partition`/`qos`/`account`. A single hpc-compose
+/// Rejects per-service `slurm.partition`/`qos`/`account`. A single hpc-compose
 /// allocation runs in one partition/account/qos, so these cannot be routed per
-/// service. Descends only into the service's own `x-slurm` mapping and never
-/// touches the top-level `x-slurm` (where `SlurmConfig` legitimately owns these
+/// service. Descends only into the service's own `slurm` mapping and never
+/// touches the top-level `slurm` (where `SlurmConfig` legitimately owns these
 /// fields). Runs in `validate_root` on the raw YAML, before serde's
 /// `deny_unknown_fields` would emit an opaque "unknown field" error.
 fn validate_service_slurm_allocation_routing_fields(
     service_name: &str,
     mapping: &Mapping,
 ) -> Result<()> {
-    let Some(x_slurm) = mapping.get(Value::String("x-slurm".into())) else {
+    let Some(slurm) = mapping.get(Value::String("slurm".into())) else {
         return Ok(());
     };
-    let Some(x_slurm) = x_slurm.as_mapping() else {
+    let Some(slurm) = slurm.as_mapping() else {
         return Ok(());
     };
     for field in SERVICE_SLURM_ALLOCATION_ROUTING_FIELDS {
-        if x_slurm.contains_key(Value::String((*field).to_string())) {
+        if slurm.contains_key(Value::String((*field).to_string())) {
             return Err(SpecError::UnsupportedServiceKey {
                 scope: format!("service '{service_name}'"),
-                key: format!("x-slurm.{field}"),
+                key: format!("slurm.{field}"),
                 help_text: format!(
-                    "service '{service_name}' sets x-slurm.{field}, but a single hpc-compose allocation runs in one partition/account/qos. Set x-slurm.{field} at the top level; components that need different partitions belong in separate compose files."
+                    "service '{service_name}' sets slurm.{field}, but a single hpc-compose allocation runs in one partition/account/qos. Set slurm.{field} at the top level; components that need different partitions belong in separate compose files."
                 ),
             }
             .into());
@@ -856,6 +1002,16 @@ fn validate_mapping_keys(scope: &str, mapping: &Mapping, allowed: &[&str]) -> Re
         };
         if allowed.contains(&key_name) {
             continue;
+        }
+        if let Some(hint) = v1_spec_migration_hint(key_name) {
+            return Err(SpecError::UnsupportedServiceKey {
+                scope: scope.to_string(),
+                key: key_name.to_string(),
+                help_text: format!(
+                    "{hint} Run `hpc-compose lint --migrate --dry-run` to preview upgrading this v1 spec to v2."
+                ),
+            }
+            .into());
         }
         let message = match compose_migration_hint(key_name) {
             Some(hint) => format!("{hint}. See {COMPOSE_MIGRATION_GUIDE_URL}"),
@@ -885,13 +1041,29 @@ fn validate_mapping_keys(scope: &str, mapping: &Mapping, allowed: &[&str]) -> Re
     Ok(())
 }
 
+/// Teaching hint for removed v1 spec keys so authors migrating from `v0.4.x`
+/// get an immediate, actionable upgrade path via `hpc-compose lint --migrate`.
+fn v1_spec_migration_hint(key: &str) -> Option<&'static str> {
+    match key {
+        "x-slurm" => Some("`x-slurm` was renamed to `slurm` in spec v2."),
+        "x-env" => Some(
+            "`x-env` was replaced by top-level/service `modules`, `spack`, and `slurm.env` in spec v2.",
+        ),
+        "x-runtime" => Some("`x-runtime.prepare` was flattened to `prepare` in spec v2."),
+        "x-enroot" => Some("`x-enroot.prepare` was replaced by `prepare` in spec v2."),
+        "steps" => Some("Top-level `steps` was removed in spec v2; use `services`."),
+        "healthcheck" => Some("`healthcheck` was removed in spec v2; use `readiness`."),
+        _ => None,
+    }
+}
+
 /// What to use instead of a Docker Compose key that hpc-compose does not
 /// support. Every suggested key exists in the spec (`SERVICE_ALLOWED_KEYS`,
-/// per-service `x-slurm`, or top-level `x-slurm`).
+/// per-service `slurm`, or top-level `slurm`).
 fn compose_migration_hint(key: &str) -> Option<&'static str> {
     let hint = match key {
         "build" => {
-            "build is not supported; use image: plus x-runtime.prepare to customize an image before submission"
+            "build is not supported; use image: plus prepare: to customize an image before submission"
         }
         "ports" | "expose" => {
             "ports do not need publishing: services share the node's host network, so a listening port is reachable directly; wait for it with readiness (tcp or http)"
@@ -906,28 +1078,28 @@ fn compose_migration_hint(key: &str) -> Option<&'static str> {
             "container and host names are not configurable: each service is addressed by its key under services (for example `hpc-compose logs --service <name>`) and runs on the allocation's nodes"
         }
         "restart" => {
-            "Compose restart policies are not supported; use services.<name>.x-slurm.failure_policy instead"
+            "Compose restart policies are not supported; use services.<name>.slurm.failure_policy instead"
         }
         "deploy" => {
-            "deploy is not supported; this tool targets one Slurm allocation, not a long-running orchestrator; set resources under x-slurm"
+            "deploy is not supported; this tool targets one Slurm allocation, not a long-running orchestrator; set resources under slurm"
         }
         "mem_limit" | "mem_reservation" | "memswap_limit" => {
-            "memory is requested from Slurm for the whole allocation, not per container: set top-level x-slurm.mem (memory per node)"
+            "memory is requested from Slurm for the whole allocation, not per container: set top-level slurm.mem (memory per node)"
         }
         "cpus" | "cpu_count" | "cpu_shares" | "cpuset" => {
-            "CPUs are requested from Slurm: set services.<name>.x-slurm.cpus_per_task (or top-level x-slurm.cpus_per_task)"
+            "CPUs are requested from Slurm: set services.<name>.slurm.cpus_per_task (or top-level slurm.cpus_per_task)"
         }
         "shm_size" => {
-            "shared memory (/dev/shm) comes from the compute node and counts toward the job's memory; raise top-level x-slurm.mem if it runs out"
+            "shared memory (/dev/shm) comes from the compute node and counts toward the job's memory; raise top-level slurm.mem if it runs out"
         }
         "ulimits" => {
-            "resource limits come from Slurm and the node; pass srun flags such as --propagate through services.<name>.x-slurm.extra_srun_args, or ask your site support for higher limits"
+            "resource limits come from Slurm and the node; pass srun flags such as --propagate through services.<name>.slurm.extra_srun_args, or ask your site support for higher limits"
         }
         "devices" => {
-            "devices are not mapped individually; request GPUs with x-slurm.gpus, x-slurm.gpus_per_node, or x-slurm.gres and the runtime exposes them"
+            "devices are not mapped individually; request GPUs with slurm.gpus, slurm.gpus_per_node, or slurm.gres and the runtime exposes them"
         }
         "user" => {
-            "containers run as your cluster user; per-service users are not supported (x-runtime.prepare.root requests root or fakeroot for image preparation commands where the backend supports it)"
+            "containers run as your cluster user; per-service users are not supported (prepare.root requests root or fakeroot for image preparation commands where the backend supports it)"
         }
         "privileged" | "cap_add" | "cap_drop" | "security_opt" => {
             "privileges and Linux capabilities cannot be changed on a shared cluster; services run unprivileged as your user"
@@ -945,7 +1117,7 @@ fn compose_migration_hint(key: &str) -> Option<&'static str> {
             "logging drivers are not supported; each service's stdout and stderr go to its own log file (see `hpc-compose logs`)"
         }
         "labels" => {
-            "labels have no effect on Slurm jobs; remove them (the job name comes from name or x-slurm.job_name)"
+            "labels have no effect on Slurm jobs; remove them (the job name comes from name or slurm.job_name)"
         }
         "tty" | "stdin_open" => {
             "batch services have no interactive terminal; use `hpc-compose run` or `hpc-compose shell` for an interactive session"

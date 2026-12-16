@@ -53,12 +53,16 @@ pub struct PlannedService {
     pub image: ImageSource,
     /// Normalized command/entrypoint execution mode.
     pub execution: ExecutionSpec,
+    /// Optional resolved profiler/wrapper argv prepended to the service execution.
+    pub wrap: Option<Vec<String>>,
     /// Resolved `KEY=VALUE` environment variables in launch order.
     pub environment: Vec<(String, String)>,
     /// Normalized bind-mount specifications (`host:container[:mode]`).
     pub volumes: Vec<String>,
     /// Container working directory override, if configured.
     pub working_dir: Option<String>,
+    /// Mount container rootfs read-only when `true`.
+    pub read_only: bool,
     /// Upstream service dependencies and completion conditions.
     pub depends_on: Vec<ServiceDependency>,
     /// Readiness probe configuration, if configured.

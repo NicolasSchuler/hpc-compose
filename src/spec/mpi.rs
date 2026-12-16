@@ -16,8 +16,6 @@ pub struct MpiConfig {
     pub profile: Option<MpiProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub implementation: Option<MpiImplementation>,
-    #[serde(default, skip_serializing_if = "MpiLauncher::is_default")]
-    pub launcher: MpiLauncher,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_ranks: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,23 +137,6 @@ impl MpiImplementation {
     }
 }
 
-/// MPI process launcher selected for the service.
-#[derive(
-    Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum MpiLauncher {
-    /// Slurm launches ranks directly with `srun --mpi=...`.
-    #[default]
-    Srun,
-}
-
-impl MpiLauncher {
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 /// Host MPI installation bindings injected into a containerized MPI service.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -180,14 +161,14 @@ impl MpiConfig {
             && profile.implementation() != implementation
         {
             bail!(
-                "service '{service_name}' x-slurm.mpi.profile={} conflicts with x-slurm.mpi.implementation={}",
+                "service '{service_name}' slurm.mpi.profile={} conflicts with slurm.mpi.implementation={}",
                 profile.as_str(),
                 implementation.as_str()
             );
         }
         validate_positive_u32(
             self.expected_ranks,
-            &format!("service '{service_name}' x-slurm.mpi.expected_ranks"),
+            &format!("service '{service_name}' slurm.mpi.expected_ranks"),
         )?;
         if let Some(host_mpi) = &self.host_mpi {
             host_mpi.validate(service_name)?;

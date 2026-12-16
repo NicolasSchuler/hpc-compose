@@ -32,9 +32,9 @@ file. The following check submits no job.
 hpc-compose preflight -f compose.yaml
 ```
 
-On the first `pyxis`/Enroot run, `prepare` imports the image with enroot — download, extract, then squashfs build — which can take several minutes for a multi-GB image; later runs reuse the cached `.sqsh`. The extraction scratch defaults to the shared cache (`<cache_dir>/enroot/tmp`); on shared NFS/Lustre/GPFS storage you can redirect it to node-local storage with `x-slurm.enroot_temp_dir` (or `cache.enroot_temp_dir`) to avoid slow imports and `Stale file handle` errors, while the layer cache and final `.sqsh` stay on the shared cache. See [Files and Directories](files-and-directories.md#cache-directory).
+On the first `pyxis`/Enroot run, `prepare` imports the image with enroot — download, extract, then squashfs build — which can take several minutes for a multi-GB image; later runs reuse the cached `.sqsh`. The extraction scratch defaults to the shared cache (`<cache_dir>/enroot/tmp`); on shared NFS/Lustre/GPFS storage you can redirect it to node-local storage with `slurm.enroot_temp_dir` (or `cache.enroot_temp_dir`) to avoid slow imports and `Stale file handle` errors, while the layer cache and final `.sqsh` stay on the shared cache. See [Files and Directories](files-and-directories.md#cache-directory).
 
-When the prepare scratch is node-local, also watch prepare-time bind mounts: `x-runtime.prepare.mounts` (and enroot prepare-hook mounts) run on the login node, so a mount whose **source** is on a network/shared filesystem can become a new failure point during prepare. Prefer a **dependency-only prepare** — install dependencies into the image during prepare (`pip install -r requirements.txt`, `uv pip install`, …) and mount your source tree as a **runtime** volume (`services.<name>.volumes`) rather than a `prepare.mounts` entry — so prepare stays independent of network-FS mounts. `examples/dev-python-app.yaml` shows source-mounted-at-runtime with deps baked in during prepare. `preflight` checks prepare mount sources (an absolute source is hinted as a possible cluster-workspace/site-storage path needing provisioning), and a prepare command that fails with bind mounts active lists the active mounts and suggests this pattern.
+When the prepare scratch is node-local, also watch prepare-time bind mounts: `prepare.mounts` (and enroot prepare-hook mounts) run on the login node, so a mount whose **source** is on a network/shared filesystem can become a new failure point during prepare. Prefer a **dependency-only prepare** — install dependencies into the image during prepare (`pip install -r requirements.txt`, `uv pip install`, …) and mount your source tree as a **runtime** volume (`services.<name>.volumes`) rather than a `prepare.mounts` entry — so prepare stays independent of network-FS mounts. `examples/dev-python-app.yaml` shows source-mounted-at-runtime with deps baked in during prepare. `preflight` checks prepare mount sources (an absolute source is hinted as a possible cluster-workspace/site-storage path needing provisioning), and a prepare command that fails with bind mounts active lists the active mounts and suggests this pattern.
 
 ### Installing Python packages (PEP 668 / externally-managed images)
 
@@ -44,7 +44,7 @@ How you install dependencies in `prepare` depends on the base image's Python:
 - **`pip install` is blocked** on images whose Python comes from the distribution package manager — e.g. `apt install python3` on an `ubuntu`/`debian` or `nvidia/cuda:*-ubuntu*` base. These ship an `EXTERNALLY-MANAGED` marker (PEP 668), so `python -m pip install …` fails with *"externally managed environment"*.
 
 For an externally managed image, create a virtual environment inside
-the service's `x-runtime.prepare` block. The following complete example
+the service's `prepare` block. The following complete example
 uses an image with `python3`, `venv` and `pip`. Substitute your own image
 with those tools and the packages you need.
 
@@ -52,11 +52,10 @@ with those tools and the packages you need.
 services:
   trainer:
     image: python:3.11-slim
-    x-runtime:
-      prepare:
-        commands:
-          - python3 -m venv --system-site-packages /opt/venv
-          - /opt/venv/bin/pip install --no-cache-dir numpy
+    prepare:
+      commands:
+        - python3 -m venv --system-site-packages /opt/venv
+        - /opt/venv/bin/pip install --no-cache-dir numpy
     command: ["/opt/venv/bin/python", "-c", "import numpy; print(numpy.__version__)"]
 ```
 
@@ -70,11 +69,10 @@ block under `services.trainer` with this alternative. Both approaches
 use the same interpreter path and leave the system Python untouched.
 
 ```yaml
-x-runtime:
-  prepare:
-    commands:
-      - uv venv --system-site-packages /opt/venv
-      - uv pip install --python /opt/venv/bin/python --no-cache numpy
+prepare:
+  commands:
+    - uv venv --system-site-packages /opt/venv
+    - uv pip install --python /opt/venv/bin/python --no-cache numpy
 ```
 
 ## Local Mode
@@ -86,7 +84,7 @@ x-runtime:
 - Pyxis-compatible Enroot tooling on the host for Pyxis, or `apptainer` for Apptainer
 - single-host specs only
 - no distributed or partitioned placement
-- no service-level `x-slurm.extra_srun_args`
+- no service-level `slurm.extra_srun_args`
 - no service-level MPI
 - no Slurm arrays or scheduler dependencies
 
@@ -100,8 +98,8 @@ Because there is no container:
 
 - `image` is optional
 - service `volumes` are rejected
-- `x-runtime.prepare` and `x-enroot.prepare` are rejected
-- `x-slurm.mpi.host_mpi.bind_paths` is rejected
+- `prepare` and `prepare` are rejected
+- `slurm.mpi.host_mpi.bind_paths` is rejected
 
 Use top-level or service-level `x-env` for host modules, Spack views, and environment variables.
 

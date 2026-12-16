@@ -63,8 +63,8 @@ const FIRST_CLASS_TOP_LEVEL_SLURM_FLAGS: &[(&str, &str)] = &[
     ("chdir", "-D"),
     ("array", "--array"),
     ("array", "-a"),
-    ("after_job", "--dependency"),
-    ("after_job", "-d"),
+    ("dependency", "--dependency"),
+    ("dependency", "-d"),
     ("requeue", "--requeue"),
     ("requeue", "--no-requeue"),
     ("signal", "--signal"),
@@ -447,7 +447,6 @@ pub(super) struct SubmitArgConflictContext<'a> {
     pub(super) has_gpus_per_task: bool,
     pub(super) has_ntasks_per_node: bool,
     pub(super) has_hint: bool,
-    pub(super) has_after_job: bool,
     pub(super) has_email_notify: bool,
 }
 
@@ -461,7 +460,7 @@ pub(super) struct ExtraSrunArgConflictContext<'a> {
 }
 
 pub(super) fn validate_submit_arg_conflicts(ctx: &SubmitArgConflictContext<'_>) -> Result<()> {
-    let field = "x-slurm.submit_args";
+    let field = "slurm.submit_args";
     let tokens = submit_tokens(ctx.submit_args, field)?;
     let set_fields = [
         ("mem", ctx.has_mem),
@@ -479,39 +478,30 @@ pub(super) fn validate_submit_arg_conflicts(ctx: &SubmitArgConflictContext<'_>) 
                 field,
                 index,
                 format!(
-                    "x-slurm.{typed_field} cannot be combined with raw {flag}; Slurm treats the two as mutually exclusive"
+                    "slurm.{typed_field} cannot be combined with raw {flag}; Slurm treats the two as mutually exclusive"
                 ),
-                format!("Keep either x-slurm.{typed_field} or {flag}."),
+                format!("Keep either slurm.{typed_field} or {flag}."),
             ));
         }
         if let Some((typed_field, _)) = FIRST_CLASS_TOP_LEVEL_SLURM_FLAGS
             .iter()
             .find(|(_, owned)| *owned == flag)
         {
-            let typed_field = if matches!(flag, "--dependency" | "-d") {
-                if ctx.has_after_job {
-                    "after_job"
-                } else {
-                    "dependency"
-                }
-            } else {
-                typed_field
-            };
             return Err(raw_error(
                 field,
                 index,
                 format!(
-                    "x-slurm.{typed_field} cannot be combined with raw {flag}; {flag} is planner-owned"
+                    "slurm.{typed_field} cannot be combined with raw {flag}; {flag} is planner-owned"
                 ),
-                format!("Use x-slurm.{typed_field} instead."),
+                format!("Use slurm.{typed_field} instead."),
             ));
         }
         if ctx.has_email_notify && matches!(flag, "--mail-type" | "--mail-user") {
             return Err(raw_error(
                 field,
                 index,
-                "x-slurm.notify.email cannot be combined with raw --mail-type/--mail-user submit args",
-                "Use x-slurm.notify.email for the recipient and notification events.",
+                "slurm.notify cannot be combined with raw --mail-type/--mail-user submit args",
+                "Use slurm.notify for the recipient and notification events.",
             ));
         }
         if matches!(
@@ -534,7 +524,7 @@ pub(super) fn validate_extra_srun_arg_conflicts(
     ctx: &ExtraSrunArgConflictContext<'_>,
     service_name: &str,
 ) -> Result<()> {
-    let field = format!("services.{service_name}.x-slurm.extra_srun_args");
+    let field = format!("services.{service_name}.slurm.extra_srun_args");
     let tokens = srun_tokens(ctx.extra_srun_args, &field)?;
     let set_fields = [
         ("mem_per_gpu", ctx.has_mem_per_gpu),
@@ -551,9 +541,9 @@ pub(super) fn validate_extra_srun_arg_conflicts(
                 &field,
                 index,
                 format!(
-                    "service '{service_name}' x-slurm.{typed_field} cannot be combined with raw {flag}; Slurm treats the two as mutually exclusive"
+                    "service '{service_name}' slurm.{typed_field} cannot be combined with raw {flag}; Slurm treats the two as mutually exclusive"
                 ),
-                format!("Keep either services.{service_name}.x-slurm.{typed_field} or {flag}."),
+                format!("Keep either services.{service_name}.slurm.{typed_field} or {flag}."),
             ));
         }
         if let Some((typed_field, _)) = FIRST_CLASS_SERVICE_SLURM_FLAGS
@@ -564,9 +554,9 @@ pub(super) fn validate_extra_srun_arg_conflicts(
                 &field,
                 index,
                 format!(
-                    "service '{service_name}' x-slurm.{typed_field} cannot be combined with raw {flag}; {flag} is planner-owned"
+                    "service '{service_name}' slurm.{typed_field} cannot be combined with raw {flag}; {flag} is planner-owned"
                 ),
-                format!("Use services.{service_name}.x-slurm.{typed_field} instead."),
+                format!("Use services.{service_name}.slurm.{typed_field} instead."),
             ));
         }
         if ctx.has_mpi && flag == "--mpi" {
@@ -574,9 +564,9 @@ pub(super) fn validate_extra_srun_arg_conflicts(
                 &field,
                 index,
                 format!(
-                    "service '{service_name}' sets both x-slurm.mpi and x-slurm.extra_srun_args with --mpi; use one service-level MPI source"
+                    "service '{service_name}' sets both slurm.mpi and slurm.extra_srun_args with --mpi; use one service-level MPI source"
                 ),
-                format!("Use services.{service_name}.x-slurm.mpi instead."),
+                format!("Use services.{service_name}.slurm.mpi instead."),
             ));
         }
         if flag == "--mpi" && value == Some("list") {
@@ -584,7 +574,7 @@ pub(super) fn validate_extra_srun_arg_conflicts(
                 &field,
                 index,
                 "raw --mpi=list lists MPI plugins instead of launching the service",
-                "Use service x-slurm.mpi to select MPI; run srun --mpi=list separately to inspect available plugins.",
+                "Use service slurm.mpi to select MPI; run srun --mpi=list separately to inspect available plugins.",
             ));
         }
         if let Some(help) = managed_srun_help(flag) {
@@ -607,13 +597,13 @@ pub(super) fn validate_extra_srun_arg_conflicts(
 fn managed_srun_help(flag: &str) -> Option<&'static str> {
     match flag {
         "--exclusive" => Some(
-            "Omit --exclusive: it conflicts with the generated --overlap needed for concurrent service steps. Use top-level x-slurm.submit_args for allocation exclusivity.",
+            "Omit --exclusive: it conflicts with the generated --overlap needed for concurrent service steps. Use top-level slurm.submit_args for allocation exclusivity.",
         ),
         "--job-name" | "-J" => {
             Some("Use the service name; hpc-compose assigns the step name for job tracking.")
         }
         "--nodelist" | "--nodefile" | "-w" | "-F" | "--exclude" | "-x" => {
-            Some("Use service x-slurm.placement to select nodes within the managed allocation.")
+            Some("Use service slurm.placement to select nodes within the managed allocation.")
         }
         "--chdir" | "-D" => Some("Use the service working_dir field."),
         "--export" | "--export-file" | "--container-env" => {
@@ -631,10 +621,10 @@ fn managed_srun_help(flag: &str) -> Option<&'static str> {
             "Use hpc-compose logs and the service's managed output; omit raw I/O redirection options.",
         ),
         "--task-prolog" | "--task-epilog" | "--prolog" | "--epilog" => {
-            Some("Use service x-slurm.prologue, x-slurm.epilogue, or x-slurm.hooks.")
+            Some("Use service slurm.prologue, slurm.epilogue, or slurm.hooks.")
         }
         "--dependency" | "-d" => Some(
-            "srun ignores --dependency for steps inside an allocation. Order services with depends_on; use top-level x-slurm.after_job for a dependency on another job.",
+            "srun ignores --dependency for steps inside an allocation. Order services with depends_on; use top-level slurm.dependency for a dependency on another job.",
         ),
         "--async"
         | "--no-allocate"
@@ -694,7 +684,7 @@ pub(crate) fn raw_options(args: &[String], is_srun: bool) -> Vec<RawOption> {
     let field = if is_srun {
         "extra_srun_args"
     } else {
-        "x-slurm.submit_args"
+        "slurm.submit_args"
     };
     let tokens = if is_srun {
         srun_tokens(args, field)

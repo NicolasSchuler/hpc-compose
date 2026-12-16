@@ -57,13 +57,13 @@ sbatch hello.sbatch
 ## Where `hpc-compose` Fits
 
 For the container version, save this as `compose.yaml`. It also uses the
-site's default partition. Add `x-slurm.partition` and `x-slurm.account`
+site's default partition. Add `slurm.partition` and `slurm.account`
 if your site requires them.
 
 ```yaml
 name: hello-slurm
 
-x-slurm:
+slurm:
   job_name: hello-slurm
   time: "00:10:00"
   cpus_per_task: 2
@@ -79,7 +79,7 @@ Check the plan and the generated time limit offline.
 
 ```bash
 hpc-compose --offline plan -f compose.yaml --tree --quiet
-hpc-compose --offline explain -f compose.yaml --field x-slurm.time
+hpc-compose --offline explain -f compose.yaml --field slurm.time
 ```
 
 **Optional submission.** This submits a separate job and can consume
@@ -94,7 +94,7 @@ hpc-compose up -f compose.yaml
 
 ## How YAML Maps To Slurm
 
-`hpc-compose` translates top-level and service `x-slurm` fields into `#SBATCH` directives and `srun` arguments. For the exact field-by-field mapping and the full command surface (`sbatch`, `srun`, `render`, `up`, tracked follow-ups), see [Spec Reference](spec-reference.md) and [CLI Reference](cli-reference.md). Prefer first-class fields when they exist; use raw `submit_args` or `extra_srun_args` only for site-specific options that `hpc-compose` does not model directly.
+`hpc-compose` translates top-level and service `slurm` fields into `#SBATCH` directives and `srun` arguments. For the exact field-by-field mapping and the full command surface (`sbatch`, `srun`, `render`, `up`, tracked follow-ups), see [Spec Reference](spec-reference.md) and [CLI Reference](cli-reference.md). Prefer first-class fields when they exist; use raw `submit_args` or `extra_srun_args` only for site-specific options that `hpc-compose` does not model directly.
 
 For a complete script preview, use a private terminal. The script can
 contain [resolved secrets](secrets.md#secrets-at-rest).
@@ -140,7 +140,7 @@ Inside a container, `cat /etc/os-release` should describe the container image. O
 | --- | --- | --- |
 | `plan` looks fine but `up` fails immediately | Static validation cannot check the cluster. | On the login node, `hpc-compose debug -f compose.yaml --preflight` can create the cache directory and write a test file there. |
 | `srun` does not accept `--container-image` | Pyxis is not available or not loaded in Slurm. | Read [Runtime Backends](runtime-backends.md) and use the site-supported backend. |
-| Cache warnings mention local paths | The cache path is not shared between login and compute nodes. | Configure `x-slurm.cache_dir` or `[profiles.<name>.cache]` (`dir = "..."`) in `.hpc-compose/settings.toml` with shared storage. |
+| Cache warnings mention local paths | The cache path is not shared between login and compute nodes. | Configure `slurm.cache_dir` or `[profiles.<name>.cache]` (`dir = "..."`) in `.hpc-compose/settings.toml` with shared storage. |
 | A GPU job waits longer than expected | The request may be larger than available idle resources. | Check site queue policy and start with the smallest useful request. |
 | More CPUs were requested but only one process appears | `cpus_per_task` adds threads per task; it does not create more tasks. | Use `ntasks` for more processes/ranks, and make the application use them. |
 | Docker Compose `ports` or service DNS do not work | This is one Slurm allocation, not a Docker Compose network. | See the networking stance in [Execution Model](execution-model.md). |

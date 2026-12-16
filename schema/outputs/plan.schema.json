@@ -36,7 +36,7 @@
     },
     "ArtifactsConfig": {
       "additionalProperties": false,
-      "description": "Top-level `x-slurm.artifacts` configuration.",
+      "description": "Top-level `slurm.artifacts` configuration.",
       "properties": {
         "bundles": {
           "additionalProperties": {
@@ -49,14 +49,16 @@
           "$ref": "#/$defs/ArtifactCollectPolicy",
           "default": "always"
         },
-        "digest_timeout_seconds": {
-          "default": null,
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+        "digest_timeout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecDuration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "digests": {
           "default": false,
@@ -104,6 +106,31 @@
       },
       "type": "object"
     },
+    "ContainerTrustPolicy": {
+      "description": "Opt-in container verification enforcement policy.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Container verification disabled (default).",
+          "type": "string"
+        },
+        {
+          "const": "warn",
+          "description": "Verify when possible and warn on failures without blocking launch.",
+          "type": "string"
+        },
+        {
+          "const": "blessed_base",
+          "description": "Require verified base images; allow tracked `prepare` derivation from verified bases.",
+          "type": "string"
+        },
+        {
+          "const": "blessed_only",
+          "description": "Require the final executed runtime image itself to be verified.",
+          "type": "string"
+        }
+      ]
+    },
     "DependencyCondition": {
       "description": "Normalized dependency conditions understood by the planner.",
       "oneOf": [
@@ -123,26 +150,6 @@
           "type": "string"
         }
       ]
-    },
-    "EmailNotifyConfig": {
-      "additionalProperties": false,
-      "description": "First-class Slurm email notification configuration.",
-      "properties": {
-        "on": {
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/NotifyEvent"
-          },
-          "type": "array"
-        },
-        "to": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "to"
-      ],
-      "type": "object"
     },
     "EnvironmentSpec": {
       "anyOf": [
@@ -385,41 +392,17 @@
         }
       ]
     },
-    "JobDependency": {
-      "additionalProperties": false,
-      "description": "Slurm job dependency mapping form.",
-      "properties": {
-        "condition": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JobDependencyCondition"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "id"
-      ],
-      "type": "object"
-    },
     "JobDependencyCondition": {
       "description": "Slurm job dependency condition for id-based dependencies.",
       "oneOf": [
         {
-          "const": "afterany",
-          "description": "Start after the target job terminates in any state.",
+          "const": "afterok",
+          "description": "Start after the target job succeeds.",
           "type": "string"
         },
         {
-          "const": "afterok",
-          "description": "Start after the target job succeeds.",
+          "const": "afterany",
+          "description": "Start after the target job terminates in any state.",
           "type": "string"
         },
         {
@@ -429,28 +412,31 @@
         }
       ]
     },
-    "JobDependencyMode": {
-      "description": "Slurm dependency mode that does not require an explicit job id.",
-      "oneOf": [
-        {
-          "const": "singleton",
-          "description": "Slurm singleton dependency.",
-          "type": "string"
-        }
-      ]
-    },
     "JobDependencySpec": {
-      "anyOf": [
-        {
-          "description": "Shorthand job id form, equivalent to `afterany:<id>`.",
-          "type": "string"
+      "additionalProperties": false,
+      "description": "Unified Slurm job dependency configuration (`slurm.dependency`).",
+      "properties": {
+        "condition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobDependencyCondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
-        {
-          "$ref": "#/$defs/JobDependency",
-          "description": "Mapping form with an explicit condition."
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "singleton": {
+          "type": "boolean"
         }
-      ],
-      "description": "Accepted `x-slurm.after_job` syntaxes."
+      },
+      "type": "object"
     },
     "MetricDirection": {
       "description": "Optimization polarity for an extracted application metric.",
@@ -489,7 +475,7 @@
     },
     "MetricsConfig": {
       "additionalProperties": false,
-      "description": "Top-level `x-slurm.metrics` configuration.",
+      "description": "Top-level `slurm.metrics` configuration.",
       "properties": {
         "collectors": {
           "default": [],
@@ -505,14 +491,16 @@
             "null"
           ]
         },
-        "interval_seconds": {
-          "default": null,
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+        "interval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecDuration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "type": "object"
@@ -548,9 +536,6 @@
               "type": "null"
             }
           ]
-        },
-        "launcher": {
-          "$ref": "#/$defs/MpiLauncher"
         },
         "profile": {
           "anyOf": [
@@ -611,16 +596,6 @@
         }
       ]
     },
-    "MpiLauncher": {
-      "description": "MPI process launcher selected for the service.",
-      "oneOf": [
-        {
-          "const": "srun",
-          "description": "Slurm launches ranks directly with `srun --mpi=...`.",
-          "type": "string"
-        }
-      ]
-    },
     "MpiProfile": {
       "description": "MPI compatibility profile used for validation and diagnostics.",
       "oneOf": [
@@ -647,20 +622,21 @@
     },
     "NotifyConfig": {
       "additionalProperties": false,
-      "description": "Top-level `x-slurm.notify` configuration.",
+      "description": "Top-level `slurm.notify` email notification configuration.",
       "properties": {
-        "email": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/EmailNotifyConfig"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+        "on": {
+          "items": {
+            "$ref": "#/$defs/NotifyEvent"
+          },
+          "type": "array"
+        },
+        "to": {
+          "type": "string"
         }
       },
+      "required": [
+        "to"
+      ],
       "type": "object"
     },
     "NotifyEvent": {
@@ -786,7 +762,7 @@
     },
     "PhaseSpec": {
       "additionalProperties": false,
-      "description": "One declared semantic lifecycle phase under `x-slurm.phases`.",
+      "description": "One declared semantic lifecycle phase under `slurm.phases`.",
       "properties": {
         "enter": {
           "$ref": "#/$defs/PhaseTriggerSpec"
@@ -795,6 +771,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/PhaseTriggerSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecDuration"
             },
             {
               "type": "null"
@@ -815,20 +801,14 @@
           },
           "type": "array"
         },
-        "expect_seconds": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "min_seconds": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+        "min": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecDuration"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "name": {
@@ -843,12 +823,14 @@
             "null"
           ]
         },
-        "warn_after_seconds": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+        "warn_after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecDuration"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "watchdog": {
@@ -1038,11 +1020,9 @@
           "additionalProperties": false,
           "description": "Wait for a fixed amount of time.",
           "properties": {
-            "seconds": {
-              "description": "Number of seconds to sleep.",
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
+            "duration": {
+              "$ref": "#/$defs/SpecDuration",
+              "description": "Duration to sleep (seconds or duration string such as `5s`)."
             },
             "type": {
               "const": "sleep",
@@ -1051,7 +1031,7 @@
           },
           "required": [
             "type",
-            "seconds"
+            "duration"
           ],
           "type": "object"
         },
@@ -1060,7 +1040,6 @@
           "description": "Poll a TCP port.",
           "properties": {
             "host": {
-              "default": null,
               "description": "Optional host; defaults to localhost inside the job.",
               "type": [
                 "string",
@@ -1074,15 +1053,16 @@
               "minimum": 0,
               "type": "integer"
             },
-            "timeout_seconds": {
-              "default": null,
-              "description": "Optional readiness timeout.",
-              "format": "uint64",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
-              ]
+            "timeout": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SpecDuration"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional readiness timeout."
             },
             "type": {
               "const": "tcp",
@@ -1103,15 +1083,16 @@
               "description": "Extended regular expression (POSIX ERE, matched with `grep -E`) to look for in the log.",
               "type": "string"
             },
-            "timeout_seconds": {
-              "default": null,
-              "description": "Optional readiness timeout.",
-              "format": "uint64",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
-              ]
+            "timeout": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SpecDuration"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional readiness timeout."
             },
             "type": {
               "const": "log",
@@ -1136,15 +1117,16 @@
               "minimum": 0,
               "type": "integer"
             },
-            "timeout_seconds": {
-              "default": null,
-              "description": "Optional readiness timeout.",
-              "format": "uint64",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
-              ]
+            "timeout": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SpecDuration"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional readiness timeout."
             },
             "type": {
               "const": "http",
@@ -1232,6 +1214,26 @@
         "gpu": {
           "$ref": "#/$defs/RuntimeGpuPolicy",
           "default": "auto"
+        },
+        "isolation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeIsolationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verify": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeVerifyConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "type": "object"
@@ -1255,6 +1257,27 @@
           "type": "string"
         }
       ]
+    },
+    "RuntimeIsolationConfig": {
+      "additionalProperties": false,
+      "description": "Opt-in portable container filesystem & user-namespace hardening (`runtime.isolation`).",
+      "properties": {
+        "mount_home": {
+          "description": "Disable automatic `$HOME` bind-mounting when explicitly `false`\n(Pyxis `--no-container-mount-home`, Apptainer/Singularity `--no-home`).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "remap_root": {
+          "description": "Disable Pyxis root-remapping when explicitly `false`\n(`--no-container-remap-root`; Apptainer/Singularity are already unprivileged).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "RuntimePlan": {
       "description": "A plan with concrete runtime image paths for every service.",
@@ -1344,6 +1367,9 @@
             }
           ]
         },
+        "read_only": {
+          "type": "boolean"
+        },
         "readiness": {
           "anyOf": [
             {
@@ -1374,6 +1400,15 @@
             "string",
             "null"
           ]
+        },
+        "wrap": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1389,6 +1424,78 @@
         "source"
       ],
       "type": "object"
+    },
+    "RuntimeVerifyConfig": {
+      "additionalProperties": false,
+      "description": "Opt-in container verification policy (`runtime.verify`).",
+      "properties": {
+        "at_launch": {
+          "type": "boolean"
+        },
+        "cert_identity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cert_oidc_issuer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "$ref": "#/$defs/RuntimeVerifyMethod",
+          "default": "auto"
+        },
+        "policy": {
+          "$ref": "#/$defs/ContainerTrustPolicy",
+          "default": "off"
+        },
+        "require_digest": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RuntimeVerifyMethod": {
+      "description": "Cryptographic verification method under `runtime.verify`.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Select verifier automatically based on image source (`.sqsh` -> `ssh_sig`,\n`.sif` -> `apptainer` / `ssh_sig`, remote OCI -> `cosign` or `digest`).",
+          "type": "string"
+        },
+        {
+          "const": "digest",
+          "description": "Enforce `@sha256:` digest pinning without invoking an external verifier.",
+          "type": "string"
+        },
+        {
+          "const": "ssh_sig",
+          "description": "Detached OpenSSH `SSHSIG` sidecar (`<image>.sshsig`).",
+          "type": "string"
+        },
+        {
+          "const": "cosign",
+          "description": "Air-gapped keyed or keyless OIDC `cosign verify` on remote OCI images.",
+          "type": "string"
+        },
+        {
+          "const": "apptainer",
+          "description": "Native `apptainer verify --local/--key` on `.sif` images.",
+          "type": "string"
+        }
+      ]
     },
     "ScratchCleanupPolicy": {
       "description": "Scratch cleanup policy during batch teardown.",
@@ -1471,14 +1578,16 @@
             "null"
           ]
         },
-        "max_duration_seconds": {
-          "default": null,
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+        "max_duration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecDuration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "type": "object"
@@ -1548,7 +1657,7 @@
     "ServiceFailurePolicy": {
       "description": "Normalized per-service failure policy with defaults resolved.",
       "properties": {
-        "backoff_seconds": {
+        "backoff": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1566,7 +1675,7 @@
         "mode": {
           "$ref": "#/$defs/ServiceFailureMode"
         },
-        "window_seconds": {
+        "window": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1575,24 +1684,26 @@
       "required": [
         "mode",
         "max_restarts",
-        "backoff_seconds",
-        "window_seconds",
+        "backoff",
+        "window",
         "max_restarts_in_window"
       ],
       "type": "object"
     },
     "ServiceFailurePolicySpec": {
       "additionalProperties": false,
-      "description": "Raw per-service failure policy declaration under `x-slurm.failure_policy`.",
+      "description": "Raw per-service failure policy declaration under `slurm.failure_policy`.",
       "properties": {
-        "backoff_seconds": {
-          "default": null,
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+        "backoff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecDuration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "max_restarts": {
           "default": null,
@@ -1616,14 +1727,16 @@
           "$ref": "#/$defs/ServiceFailureMode",
           "default": "fail_job"
         },
-        "window_seconds": {
-          "default": null,
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+        "window": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecDuration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "type": "object"
@@ -1841,7 +1954,7 @@
     },
     "ServiceSlurmConfig": {
       "additionalProperties": false,
-      "description": "Per-service `x-slurm` overrides.",
+      "description": "Per-service `slurm` overrides.",
       "properties": {
         "cpu_bind": {
           "default": null,
@@ -1874,6 +1987,12 @@
             "string",
             "null"
           ]
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
         },
         "epilogue": {
           "anyOf": [
@@ -2068,10 +2187,8 @@
       "additionalProperties": false,
       "description": "First-class Slurm `--signal` early-warning configuration.",
       "properties": {
-        "at_seconds": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+        "at": {
+          "$ref": "#/$defs/SpecDuration"
         },
         "name": {
           "$ref": "#/$defs/SignalName"
@@ -2083,7 +2200,7 @@
       },
       "required": [
         "name",
-        "at_seconds"
+        "at"
       ],
       "type": "object"
     },
@@ -2139,7 +2256,7 @@
     },
     "SlurmConfig": {
       "additionalProperties": false,
-      "description": "Top-level `x-slurm` configuration shared by all services.",
+      "description": "Top-level `slurm` configuration shared by all services.",
       "properties": {
         "account": {
           "default": null,
@@ -2147,17 +2264,6 @@
             "string",
             "null"
           ]
-        },
-        "after_job": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JobDependencySpec"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
         },
         "array": {
           "default": null,
@@ -2253,13 +2359,12 @@
         "dependency": {
           "anyOf": [
             {
-              "$ref": "#/$defs/JobDependencyMode"
+              "$ref": "#/$defs/JobDependencySpec"
             },
             {
               "type": "null"
             }
-          ],
-          "default": null
+          ]
         },
         "distribution": {
           "default": null,
@@ -2275,6 +2380,12 @@
             "string",
             "null"
           ]
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
         },
         "error": {
           "default": null,
@@ -2550,14 +2661,16 @@
           },
           "type": "array"
         },
-        "teardown_grace_seconds": {
-          "description": "Seconds to wait after SIGTERM before escalating live services to SIGKILL during teardown.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+        "teardown_grace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecDuration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Grace period after SIGTERM before escalating live services to SIGKILL during teardown."
         },
         "time": {
           "default": null,
@@ -2579,6 +2692,19 @@
         }
       },
       "type": "object"
+    },
+    "SpecDuration": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "pattern": "^(?:[0-9]+h(?:[0-9]+m)?(?:[0-9]+s)?|[0-9]+m(?:[0-9]+s)?|[0-9]+s)$",
+          "type": "string"
+        }
+      ],
+      "description": "Duration in seconds as a non-negative integer (e.g. 30) or descending h/m/s string (e.g. '30s', '2m30s', '1h')."
     },
     "StageInConfig": {
       "additionalProperties": false,
@@ -2690,7 +2816,7 @@
     },
     "WatchdogConfig": {
       "additionalProperties": false,
-      "description": "Top-level `x-slurm.watchdog` configuration.",
+      "description": "Top-level `slurm.watchdog` configuration.",
       "properties": {
         "action": {
           "anyOf": [
@@ -2732,14 +2858,16 @@
           ],
           "default": null
         },
-        "grace_period_seconds": {
-          "default": null,
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+        "grace_period": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecDuration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "type": "object"
@@ -2766,14 +2894,16 @@
             "null"
           ]
         },
-        "window_seconds": {
-          "default": null,
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+        "window": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecDuration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "type": "object"

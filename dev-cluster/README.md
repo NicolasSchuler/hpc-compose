@@ -324,7 +324,7 @@ part):
   CANCELLED terminal state (`specs/_extra/long-running.yaml`)
 - artifact teardown collection into the tracked payload dir, then `artifacts`
   export and `pull` resolution against a **real** manifest (`specs/artifacts.yaml`)
-- scheduler-level inter-job dependencies — `x-slurm.after_job` (afterok) holds a
+- scheduler-level inter-job dependencies — `slurm.after_job` (afterok) holds a
   consumer PENDING until the producer terminates, enforced ordering verified from
   accounting (`specs/_extra/dep-producer.yaml` + `dep-consumer.yaml`)
 - `failure_policy: ignore` — a nonzero service exit does NOT fail the job

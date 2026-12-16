@@ -93,8 +93,18 @@
         "local-read",
         "local-write"
       ],
-      "summary": "Export tracked artifact bundles into the configured local destination.",
+      "summary": "Export tracked artifact bundles into the configured local destination (or verify exported artifacts with --verify).",
       "overrides": [
+        {
+          "flags": [
+            "--verify"
+          ],
+          "authorization_tier": "automatic-read-only",
+          "remove_effects": [
+            "local-write"
+          ],
+          "description": "Verifies exported artifact digests and optional detached SSHSIG signatures without writing."
+        },
         {
           "flags": [
             "--remote"
@@ -151,6 +161,15 @@
           "description": "Previews the cache entries that would be pruned without deleting anything."
         }
       ]
+    },
+    {
+      "path": "cache sign",
+      "authorization_tier": "scoped-local-mutation",
+      "effects": [
+        "local-read",
+        "local-write"
+      ],
+      "summary": "Write a detached OpenSSH SSHSIG sidecar (`<image>.sshsig`) for a cached or local container image."
     },
     {
       "path": "cancel",

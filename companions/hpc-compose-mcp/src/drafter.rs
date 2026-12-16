@@ -421,7 +421,7 @@ fn phase_overlay(drafts: &[PhaseTriggerDraft], service: &str) -> Result<String> 
         value: serde_norway::to_value(entries)?,
     }));
     let overlay = std::collections::BTreeMap::from([(
-        "x-slurm",
+        "slurm",
         std::collections::BTreeMap::from([("phases", phases)]),
     )]);
     Ok(serde_norway::to_string(&overlay)?)
@@ -723,7 +723,7 @@ mod tests {
 
         let tmp = tempfile::tempdir().unwrap();
         let key = DraftCacheKey::from_image_and_command("sha256:abc", "python train.py");
-        save_cached_draft(tmp.path(), &key, "x-slurm:\n  phases: []\n").unwrap();
+        save_cached_draft(tmp.path(), &key, "slurm:\n  phases: []\n").unwrap();
         assert!(load_cached_draft(tmp.path(), &key).is_some());
     }
 
@@ -831,7 +831,7 @@ mod tests {
         ];
         let yaml = phase_overlay(&drafts, "trainer").unwrap();
         let parsed: serde_norway::Value = serde_norway::from_str(&yaml).unwrap();
-        let phases = match &parsed["x-slurm"]["phases"] {
+        let phases = match &parsed["slurm"]["phases"] {
             serde_norway::Value::Tagged(tagged) => tagged.value.as_sequence().unwrap(),
             other => panic!("expected !override tagged sequence, got {other:?}"),
         };

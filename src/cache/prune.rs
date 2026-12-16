@@ -610,6 +610,7 @@ fn staged_input_manifest_from_marker(dir: &Path) -> Result<Option<CacheEntryMani
             registry_digest: None,
             base_content_digest: None,
             prepare_recipe_sha256: None,
+            verification: None,
         }));
     }
 
@@ -652,6 +653,7 @@ fn staged_input_manifest_from_marker(dir: &Path) -> Result<Option<CacheEntryMani
         registry_digest: None,
         base_content_digest: None,
         prepare_recipe_sha256: None,
+        verification: None,
     }))
 }
 

@@ -1,6 +1,6 @@
 # Manage the Cache and Clean Up
 
-The resolved cache directory stores imported and prepared runtime artifacts. It comes from explicit `x-slurm.cache_dir`, then profile/default settings, then `$HOME/.cache/hpc-compose`. For real cluster runs, it must be visible from both the submission host and compute nodes; see [Execution Model](execution-model.md) for why prepared artifacts must live on shared storage.
+The resolved cache directory stores imported and prepared runtime artifacts. It comes from explicit `slurm.cache_dir`, then profile/default settings, then `$HOME/.cache/hpc-compose`. For real cluster runs, it must be visible from both the submission host and compute nodes; see [Execution Model](execution-model.md) for why prepared artifacts must live on shared storage.
 
 ## Choose A Cache Path
 
@@ -12,8 +12,8 @@ mkdir -p "${CACHE_DIR:?Set CACHE_DIR to your shared cache}" &&
   test -w "$CACHE_DIR"
 ```
 
-Export `CACHE_DIR` if your spec uses `x-slurm.cache_dir: ${CACHE_DIR}`.
-Otherwise, set `x-slurm.cache_dir` directly or replace `<shared-cache-dir>`
+Export `CACHE_DIR` if your spec uses `slurm.cache_dir: ${CACHE_DIR}`.
+Otherwise, set `slurm.cache_dir` directly or replace `<shared-cache-dir>`
 below with the absolute path in `.hpc-compose/settings.toml`.
 
 ```toml
@@ -60,9 +60,9 @@ still contain those values, so keep the cache private.
 
 Staged datasets, models, and source snapshots live in content-addressed stores under the same shared cache root: `cache_dir/datasets/<key>`, `cache_dir/models/<key>`, and `cache_dir/source/<key>`. The key is derived from the input spec (its source URI and pinned revision, or working-tree content hash for source snapshots), so identical inputs are materialized once and reused on later runs. Each staged directory carries a sidecar manifest (`<key>.dataset.json`, `<key>.model.json`, or `<key>.source.json`) so `cache list` and `cache prune` cover staged inputs alongside image artifacts.
 
-`cache`, `plan`, and `prepare` never download `hf://` inputs on the login node: `x-slurm.stage_in` entries with `hf:` sources are fetched and cached inside the Slurm job at runtime (reusing the cached directory on subsequent runs). Source snapshots are captured into `cache_dir/source/` on submission when configured.
+`cache`, `plan`, and `prepare` never download `hf://` inputs on the login node: `slurm.stage_in` entries with `hf:` sources are fetched and cached inside the Slurm job at runtime (reusing the cached directory on subsequent runs). Source snapshots are captured into `cache_dir/source/` on submission when configured.
 
-Use dedicated directories for the cache and any custom `x-slurm.runtime_root`.
+Use dedicated directories for the cache and any custom `slurm.runtime_root`.
 When they live inside the source tree, snapshots exclude those directories,
 generated job state and the submitted launcher, including a custom
 `--script-out` path. Authored settings in the default `.hpc-compose` directory
@@ -70,7 +70,7 @@ remain eligible for capture. If the cache or a custom runtime directory is the
 source root itself, source capture reports the overlap and skips the snapshot.
 List any other generated files or private inputs in `.hpcignore`.
 
-For Apptainer/Singularity backends, cached container layers also use `<cache_dir>/apptainer-cache` (with temporary extraction controlled by `x-slurm.enroot_temp_dir`, which sets `APPTAINER_TMPDIR` and `SINGULARITY_TMPDIR` alongside `ENROOT_TEMP_PATH`).
+For Apptainer/Singularity backends, cached container layers also use `<cache_dir>/apptainer-cache` (with temporary extraction controlled by `slurm.enroot_temp_dir`, which sets `APPTAINER_TMPDIR` and `SINGULARITY_TMPDIR` alongside `ENROOT_TEMP_PATH`).
 
 Each prepare reserves a private Enroot extraction directory. If you redirect
 scratch storage, the transient Enroot data directory or SIF sandbox also gets

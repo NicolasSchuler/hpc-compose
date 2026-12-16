@@ -22,13 +22,21 @@ pub struct SoftwareEnvConfig {
     pub env: BTreeMap<String, String>,
 }
 
-/// Accepted `x-env.modules` syntaxes.
+/// Accepted `modules` syntaxes (`["cuda/12.4"]` or `{ purge: true, load: [...] }`).
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ModuleEnvSpec {
     /// Whether to run `module purge` before loading modules.
     pub purge: bool,
     /// Module names to load in order.
     pub load: Vec<String>,
+}
+
+impl ModuleEnvSpec {
+    /// Returns true when neither `purge` nor any `load` entries are configured.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        !self.purge && self.load.is_empty()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -189,6 +197,23 @@ impl EnvironmentSpec {
 }
 
 impl SoftwareEnvConfig {
+    /// Constructs a normalized software environment from v2 `modules`, `spack`,
+    /// and `slurm.env` fields.
+    #[must_use]
+    pub(super) fn from_v2_fields(
+        modules: &ModuleEnvSpec,
+        spack: Option<&str>,
+        env: &BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            modules: modules.clone(),
+            spack: spack.map(|view| SpackEnvSpec {
+                view: view.to_string(),
+            }),
+            env: env.clone(),
+        }
+    }
+
     /// Returns true when no module, Spack, or environment setup is configured.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -206,14 +231,14 @@ impl SoftwareEnvConfig {
             }
         }
         if let Some(spack) = &self.spack {
-            validate_software_env_string(&spack.view, &format!("{field}.spack.view"))?;
+            validate_software_env_string(&spack.view, &format!("{field}.spack"))?;
             if !Path::new(&spack.view).is_absolute() {
-                bail!("{field}.spack.view must be an absolute path");
+                bail!("{field}.spack must be an absolute path");
             }
         }
         for (name, value) in &self.env {
-            validate_safe_env_name(name, &format!("{field}.env"))?;
-            validate_software_env_string(value, &format!("{field}.env.{name}"))?;
+            validate_safe_env_name(name, &format!("{field}.slurm.env"))?;
+            validate_software_env_string(value, &format!("{field}.slurm.env.{name}"))?;
         }
         Ok(())
     }
@@ -225,17 +250,6 @@ impl SoftwareEnvConfig {
                     "{prefix}.{key} references ${name}, which is set only inside the running job, but this field is interpolated on the submission host when the spec is loaded and passed to the job literally; read ${name} at run time in a string-form command or script (for example `python train.py --rank ${name}`) or in the program itself"
                 );
             }
-        }
-        Ok(())
-    }
-
-    pub(super) fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
-        interpolate_vec_strings(&mut self.modules.load, vars)?;
-        if let Some(spack) = &mut self.spack {
-            spack.view = interpolate_string(&spack.view, vars)?;
-        }
-        for value in self.env.values_mut() {
-            *value = interpolate_string(value, vars)?;
         }
         Ok(())
     }

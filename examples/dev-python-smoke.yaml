@@ -1,6 +1,6 @@
 name: dev-python-smoke
 
-x-slurm:
+slurm:
   job_name: dev-python-smoke
   time: "00:01:00"
   mem: 2G
@@ -16,7 +16,6 @@ services:
       - python
       - -c
       - "import main; print('smoke ok', flush=True)"
-    x-runtime:
-      prepare:
-        commands:
-          - pip install --no-cache-dir fastapi uvicorn openai
+    prepare:
+      commands:
+        - pip install --no-cache-dir fastapi uvicorn openai

@@ -49,34 +49,40 @@ pub(crate) fn effective_readiness(
     timeout_override: Option<u64>,
 ) -> EffectiveReadiness<'_> {
     match readiness {
-        ReadinessSpec::Sleep { seconds } => EffectiveReadiness::Sleep {
-            configured_seconds: *seconds,
-            effective_seconds: timeout_override.unwrap_or(*seconds),
-        },
+        ReadinessSpec::Sleep { duration } => {
+            let seconds = duration.as_seconds();
+            EffectiveReadiness::Sleep {
+                configured_seconds: seconds,
+                effective_seconds: timeout_override.unwrap_or(seconds),
+            }
+        }
         ReadinessSpec::Tcp {
             host,
             port,
-            timeout_seconds,
+            timeout,
         } => EffectiveReadiness::Tcp {
             host: host.as_deref().unwrap_or("127.0.0.1"),
             port: *port,
-            timeout_seconds: timeout_override.or(*timeout_seconds).unwrap_or(60),
+            timeout_seconds: timeout_override
+                .or(timeout.map(crate::spec::SpecDuration::as_seconds))
+                .unwrap_or(60),
         },
-        ReadinessSpec::Log {
+        ReadinessSpec::Log { pattern, timeout } => EffectiveReadiness::Log {
             pattern,
-            timeout_seconds,
-        } => EffectiveReadiness::Log {
-            pattern,
-            timeout_seconds: timeout_override.or(*timeout_seconds).unwrap_or(60),
+            timeout_seconds: timeout_override
+                .or(timeout.map(crate::spec::SpecDuration::as_seconds))
+                .unwrap_or(60),
         },
         ReadinessSpec::Http {
             url,
             status_code,
-            timeout_seconds,
+            timeout,
         } => EffectiveReadiness::Http {
             url,
             status_code: *status_code,
-            timeout_seconds: timeout_override.or(*timeout_seconds).unwrap_or(60),
+            timeout_seconds: timeout_override
+                .or(timeout.map(crate::spec::SpecDuration::as_seconds))
+                .unwrap_or(60),
         },
     }
 }
@@ -180,7 +186,7 @@ mod tests {
         ReadinessSpec::Http {
             url: url.into(),
             status_code: 200,
-            timeout_seconds: None,
+            timeout: None,
         }
     }
 
@@ -237,12 +243,14 @@ mod tests {
     fn readiness_uses_implicit_localhost_covers_every_variant() {
         assert!(!readiness_uses_implicit_localhost(None));
         assert!(!readiness_uses_implicit_localhost(Some(
-            &ReadinessSpec::Sleep { seconds: 5 }
+            &ReadinessSpec::Sleep {
+                duration: crate::spec::SpecDuration(5)
+            }
         )));
         assert!(!readiness_uses_implicit_localhost(Some(
             &ReadinessSpec::Log {
                 pattern: "ready".into(),
-                timeout_seconds: None,
+                timeout: None,
             }
         )));
 
@@ -257,7 +265,7 @@ mod tests {
                 readiness_uses_implicit_localhost(Some(&ReadinessSpec::Tcp {
                     host: host.map(str::to_string),
                     port: 8080,
-                    timeout_seconds: None,
+                    timeout: None,
                 })),
                 expected,
                 "TCP host {host:?}"
@@ -326,13 +334,15 @@ mod tests {
     #[test]
     fn readiness_endpoint_preserves_variants_placeholder_and_url_bytes() {
         assert_eq!(
-            readiness_endpoint(&ReadinessSpec::Sleep { seconds: 1 }),
+            readiness_endpoint(&ReadinessSpec::Sleep {
+                duration: crate::spec::SpecDuration(1)
+            }),
             None
         );
         assert_eq!(
             readiness_endpoint(&ReadinessSpec::Log {
                 pattern: "ready".into(),
-                timeout_seconds: None,
+                timeout: None,
             }),
             None
         );
@@ -340,7 +350,7 @@ mod tests {
             readiness_endpoint(&ReadinessSpec::Tcp {
                 host: None,
                 port: 7001,
-                timeout_seconds: Some(2),
+                timeout: Some(crate::spec::SpecDuration(2)),
             }),
             Some(ReadinessEndpoint {
                 host: "<host>".into(),
@@ -352,7 +362,7 @@ mod tests {
             readiness_endpoint(&ReadinessSpec::Tcp {
                 host: Some("node02".into()),
                 port: 7002,
-                timeout_seconds: None,
+                timeout: None,
             }),
             Some(ReadinessEndpoint {
                 host: "node02".into(),

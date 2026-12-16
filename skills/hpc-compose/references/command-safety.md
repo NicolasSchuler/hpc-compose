@@ -14,7 +14,7 @@ May run automatically when its independent sensitive-output guard is also satisf
 
 Requires authorization for the named local write scope.
 
-`artifacts`, `doctor cluster-report`, `jobs export`, `notebook promote`, `preflight`, `workspace status`.
+`artifacts`, `cache sign`, `doctor cluster-report`, `jobs export`, `notebook promote`, `preflight`, `workspace status`.
 
 ## 3. `explicit-runtime-or-external-mutation`
 
@@ -43,6 +43,7 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | Global | `--offline` | unchanged | removes `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` | The CLI rejects SSH, network-backed delegation, scheduler contact, submissions, allocations, and cancels before invoking external tools. Local mutation and sensitive-output guards still apply. |
 | Global | `--verbose` | unchanged | adds `sensitive-output` | Verbose diagnostics may reveal resolved paths, runtime details, or command material. |
 | Global | `--debug` | unchanged | adds `sensitive-output` | Debug diagnostics may reveal resolved paths, runtime details, or command material. |
+| `artifacts` | `--verify` | `automatic-read-only` | removes `local-write` | Verifies exported artifact digests and optional detached SSHSIG signatures without writing. |
 | `artifacts` | `--remote` | `explicit-runtime-or-external-mutation` | adds `network-or-ssh` | Delegates tracked artifact export to the login node over SSH. |
 | `cache prune` | `--dry-run` | `automatic-read-only` | removes `local-write`, `local-delete` | Previews the cache entries that would be pruned without deleting anything. |
 | `cancel` | `--graceful` | unchanged | adds `local-write`, `polls`; removes `scheduler-cancel` | Writes a shared-storage stop.request control file and waits for the in-allocation supervisor to stop services and collect artifacts without calling scancel. |

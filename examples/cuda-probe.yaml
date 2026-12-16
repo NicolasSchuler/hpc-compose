@@ -20,7 +20,7 @@ name: cuda-probe
 runtime:
   backend: pyxis
 
-x-slurm:
+slurm:
   job_name: cuda-probe
   time: "00:10:00"
   cpus_per_task: 2

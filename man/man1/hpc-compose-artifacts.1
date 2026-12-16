@@ -26,6 +26,21 @@ Artifact bundle name to export; may be passed multiple times.
 \fB--tarball\fR
 Also create tar.gz archives for exported bundles.
 .TP
+\fB--sign\fR
+Sign each exported bundle's .sha256 manifest with SSHSIG (smart SSH key auto\-discovery).
+.TP
+\fB--sign\-key\fR \fIPATH\fR
+Explicit SSH signing key path for \-\-sign.
+.TP
+\fB--verify\fR \fIDIR\fR
+Verify an existing exported artifact directory offline (checksums and optional detached signatures).
+.TP
+\fB--verify\-key\fR \fIPUB_OR_STR\fR
+Verify detached SSHSIG signatures against this OpenSSH public key path or inline key (implies fail\-closed).
+.TP
+\fB--allowed\-signers\fR \fIFILE\fR
+Verify detached SSHSIG signatures against this OpenSSH allowed_signers file (implies fail\-closed).
+.TP
 \fB-f\fR, \fB--file\fR \fIFILE\fR
 Compose specification file(s) to read; repeat \-f/\-\-file to merge overlays left\-to\-right (Docker Compose semantics, including !reset and !override tags). The first file anchors relative paths, .env, and .hpc\-compose/. When omitted, hpc\-compose uses the active context compose_files/compose_file, then ./compose.yaml, then ./compose.yml. Accepted before or after the subcommand; HPC_COMPOSE_FILE sets a default (splitting multiple files on ':' / ';') that an explicit \-f/\-\-file overrides. Environment: HPC_COMPOSE_FILE.
 .TP

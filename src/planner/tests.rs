@@ -12,31 +12,31 @@ use super::placement::{parse_node_index_expr, resolved_rank_count};
 use super::*;
 use crate::spec::{
     CommandSpec, ComposeSpec, DependencyCondition, DependsOnConditionSpec, DependsOnSpec,
-    EnvironmentSpec, HostMpiConfig, MpiConfig, MpiLauncher, MpiType, PrepareSpec, ReadinessSpec,
-    ResourceProfile, RuntimeBackend, RuntimeConfig, ServiceDependency, ServiceEnrootConfig,
-    ServiceFailureMode, ServiceFailurePolicy, ServiceFailurePolicySpec, ServiceHookContext,
-    ServiceHookSpec, ServicePlacementSpec, ServiceRuntimeConfig, ServiceSlurmConfig, ServiceSpec,
-    SlurmConfig,
+    EnvironmentSpec, HostMpiConfig, MpiConfig, MpiType, PrepareSpec, ReadinessSpec,
+    ResourceProfile, RuntimeBackend, RuntimeConfig, ServiceDependency, ServiceFailureMode,
+    ServiceFailurePolicy, ServiceFailurePolicySpec, ServiceHookContext, ServiceHookSpec,
+    ServicePlacementSpec, ServiceSlurmConfig, ServiceSpec, SlurmConfig,
 };
 
 fn service(image: &str) -> ServiceSpec {
     ServiceSpec {
+        read_only: false,
         image: Some(image.to_string()),
         command: None,
         entrypoint: None,
+        wrap: None,
         script: None,
         env_file: None,
         environment: EnvironmentSpec::None,
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
         volumes: Vec::new(),
         working_dir: None,
         depends_on: DependsOnSpec::None,
         readiness: None,
-        healthcheck: None,
         assertions: None,
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        prepare: None,
         slurm: ServiceSlurmConfig::default(),
-        runtime: ServiceRuntimeConfig::default(),
-        enroot: ServiceEnrootConfig::default(),
     }
 }
 
@@ -58,10 +58,13 @@ fn resource_profile_defaults_preserve_explicit_slurm_values() {
     );
 
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         name: Some("profile-demo".to_string()),
         runtime: RuntimeConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         slurm: SlurmConfig {
             resources: Some("gpu-small".to_string()),
             mem: Some("32G".to_string()),
@@ -116,6 +119,7 @@ fn resource_profile_defaults_include_new_resource_fields() {
     let plan = build_plan_with_options(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
@@ -123,7 +127,9 @@ fn resource_profile_defaults_include_new_resource_fields() {
                 resources: Some("accelerated".into()),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([("app".into(), service("redis:7"))]),
         },
         PlanOptions {
@@ -181,11 +187,14 @@ proptest! {
             services.insert(name, spec);
         }
         let spec = ComposeSpec {
+        version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
             slurm: SlurmConfig::default(),
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services,
             };
         let plan = build_plan(Path::new("."), spec).expect("plan");
@@ -206,11 +215,14 @@ proptest! {
 #[test]
 fn bare_images_normalize_to_docker_uri() {
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([("redis".into(), service("redis:7"))]),
     };
     let plan = build_plan(Path::new("."), spec).expect("plan");
@@ -223,6 +235,7 @@ fn bare_images_normalize_to_docker_uri() {
 #[test]
 fn host_backend_allows_command_without_image() {
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig {
             backend: RuntimeBackend::Host,
@@ -230,7 +243,9 @@ fn host_backend_allows_command_without_image() {
         },
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -248,6 +263,7 @@ fn host_backend_allows_command_without_image() {
 #[test]
 fn host_backend_rejects_service_volumes() {
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig {
             backend: RuntimeBackend::Host,
@@ -255,7 +271,9 @@ fn host_backend_rejects_service_volumes() {
         },
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -275,6 +293,7 @@ fn host_backend_rejects_service_volumes() {
 #[test]
 fn host_backend_rejects_host_mpi_bind_paths() {
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig {
             backend: RuntimeBackend::Host,
@@ -282,7 +301,9 @@ fn host_backend_rejects_host_mpi_bind_paths() {
         },
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -293,7 +314,6 @@ fn host_backend_rejects_host_mpi_bind_paths() {
                         mpi_type: MpiType::new("pmix").expect("mpi type"),
                         profile: None,
                         implementation: None,
-                        launcher: MpiLauncher::default(),
                         expected_ranks: None,
                         host_mpi: Some(HostMpiConfig {
                             bind_paths: vec!["/opt/mpi:/opt/mpi:ro".into()],
@@ -350,11 +370,14 @@ fn mount_whitespace_is_normalized_consistently_between_validation_and_planning()
     std::fs::write(&compose, "services: {}\n").expect("write");
 
     let spec_with_mount = |mount: &str| ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -400,6 +423,7 @@ fn build_execution_rejects_ambiguous_mixed_forms() {
         Some(&CommandSpec::Vec(vec!["/bin/app".into()])),
         Some(&CommandSpec::String("serve".into())),
         None,
+        None,
         "app",
     );
     assert!(result.is_err());
@@ -417,6 +441,7 @@ fn build_execution_rejects_exec_form_starting_with_an_option() {
             "hostname".into(),
         ])),
         None,
+        None,
         "app",
     )
     .expect_err("leading option in exec form");
@@ -426,7 +451,16 @@ fn build_execution_rejects_exec_form_starting_with_an_option() {
     );
 
     // Shell form and a working_dir wrapper put /bin/sh first, so they stay valid.
-    assert!(build_execution(None, Some(&CommandSpec::String("-x".into())), None, "app").is_ok());
+    assert!(
+        build_execution(
+            None,
+            Some(&CommandSpec::String("-x".into())),
+            None,
+            None,
+            "app"
+        )
+        .is_ok()
+    );
 }
 
 #[test]
@@ -438,6 +472,7 @@ fn build_execution_allows_exec_form() {
             "--port".into(),
             "8080".into(),
         ])),
+        None,
         None,
         "app",
     )
@@ -456,7 +491,7 @@ fn build_execution_allows_exec_form() {
 
 #[test]
 fn working_dir_requires_explicit_command() {
-    let result = build_execution(None, None, Some("/work"), "app");
+    let result = build_execution(None, None, None, Some("/work"), "app");
     assert!(result.is_err());
 }
 
@@ -468,11 +503,14 @@ fn container_hooks_require_explicit_command_or_entrypoint() {
         script: "echo prepare".into(),
     });
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([("app".into(), app)]),
     };
 
@@ -498,11 +536,14 @@ fn prepare_mounts_force_rebuild() {
 #[test]
 fn topo_sort_orders_dependencies() {
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([
             (
                 "app".into(),
@@ -530,11 +571,14 @@ fn topo_sort_orders_dependencies() {
 #[test]
 fn build_plan_rejects_reserved_runtime_mount_destination() {
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -564,14 +608,14 @@ fn plan_resolves_equivalent_volume_mpi_and_automatic_destinations() {
             &compose,
             format!(
                 r#"
-x-slurm:
+slurm:
   resume: {{path: /shared/checkpoints}}
   scratch: {{base: /shared/work, mount: "{scratch}"}}
 services:
   worker:
     image: alpine:3.20
     volumes: ["{volume}"]
-    x-slurm:
+    slurm:
       scratch: {{enabled: {enabled}}}
       mpi:
         type: pmix
@@ -610,7 +654,7 @@ fn cache_dir_policy_flags_tmp() {
     assert_eq!(
         cache_path_policy_issue(Path::new("/tmp/hpc-compose")),
         Some(
-            "x-slurm.cache_dir resolves to '/tmp/hpc-compose', which is typically node-local and not shared; choose a shared filesystem path instead"
+            "slurm.cache_dir resolves to '/tmp/hpc-compose', which is typically node-local and not shared; choose a shared filesystem path instead"
                 .to_string()
         )
     );
@@ -622,7 +666,7 @@ fn runtime_root_policy_flags_node_local_override() {
     assert_eq!(
         runtime_root_policy_issue(Path::new("/tmp/runs")),
         Some(
-            "x-slurm.runtime_root resolves to '/tmp/runs', which is typically node-local and not shared; choose a shared filesystem path so per-job logs and state stay visible from compute nodes"
+            "slurm.runtime_root resolves to '/tmp/runs', which is typically node-local and not shared; choose a shared filesystem path so per-job logs and state stay visible from compute nodes"
                 .to_string()
         )
     );
@@ -664,13 +708,18 @@ fn registry_host_extracts_explicit_registry_hosts() {
 #[test]
 fn readiness_is_cloned_into_plan() {
     let mut svc = service("redis:7");
-    svc.readiness = Some(ReadinessSpec::Sleep { seconds: 5 });
+    svc.readiness = Some(ReadinessSpec::Sleep {
+        duration: crate::spec::SpecDuration(5),
+    });
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([("redis".into(), svc)]),
     };
     let tmpdir = tempfile::tempdir().expect("tmpdir");
@@ -679,7 +728,9 @@ fn readiness_is_cloned_into_plan() {
     let plan = build_plan(&compose, spec).expect("plan");
     assert_eq!(
         plan.ordered_services[0].readiness,
-        Some(ReadinessSpec::Sleep { seconds: 5 })
+        Some(ReadinessSpec::Sleep {
+            duration: crate::spec::SpecDuration(5)
+        })
     );
 }
 
@@ -692,11 +743,14 @@ fn build_plan_rejects_empty_services_and_accepts_multi_node_single_service() {
     let err = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: None,
             slurm: SlurmConfig::default(),
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::new(),
         },
     )
@@ -706,6 +760,7 @@ fn build_plan_rejects_empty_services_and_accepts_multi_node_single_service() {
     let plan = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: None,
@@ -714,7 +769,9 @@ fn build_plan_rejects_empty_services_and_accepts_multi_node_single_service() {
                 ntasks_per_node: Some(4),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([("app".into(), service("redis:7"))]),
         },
     )
@@ -736,6 +793,7 @@ fn build_plan_rejects_overlapping_full_allocation_services() {
     std::fs::write(&compose, "services: {}\n").expect("write");
 
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
@@ -743,7 +801,9 @@ fn build_plan_rejects_overlapping_full_allocation_services() {
             nodes: Some(2),
             ..SlurmConfig::default()
         },
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([
             (
                 "a".into(),
@@ -781,6 +841,7 @@ fn build_plan_accepts_disjoint_partitioned_services() {
     let plan = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
@@ -788,7 +849,9 @@ fn build_plan_accepts_disjoint_partitioned_services() {
                 nodes: Some(8),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([
                 (
                     "a".into(),
@@ -846,6 +909,7 @@ fn plan_resolves_sparse_placement_with_start_index_and_exclude() {
     let plan = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
@@ -853,7 +917,9 @@ fn plan_resolves_sparse_placement_with_start_index_and_exclude() {
                 nodes: Some(8),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([(
                 "workers".into(),
                 ServiceSpec {
@@ -889,6 +955,7 @@ fn build_plan_resolves_node_percent_with_start_index_and_exclude() {
     let plan = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
@@ -896,7 +963,9 @@ fn build_plan_resolves_node_percent_with_start_index_and_exclude() {
                 nodes: Some(10),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([(
                 "workers".into(),
                 ServiceSpec {
@@ -931,6 +1000,7 @@ fn build_plan_rejects_start_index_outside_allocation() {
     let err = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
@@ -938,7 +1008,9 @@ fn build_plan_rejects_start_index_outside_allocation() {
                 nodes: Some(2),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([(
                 "app".into(),
                 ServiceSpec {
@@ -971,6 +1043,7 @@ fn build_plan_rejects_node_count_when_start_index_leaves_too_few_nodes() {
     let err = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
@@ -978,7 +1051,9 @@ fn build_plan_rejects_node_count_when_start_index_leaves_too_few_nodes() {
                 nodes: Some(3),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([(
                 "app".into(),
                 ServiceSpec {
@@ -1010,6 +1085,7 @@ fn build_plan_resolves_explicit_full_allocation_range_as_distributed() {
     let plan = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
@@ -1017,7 +1093,9 @@ fn build_plan_resolves_explicit_full_allocation_range_as_distributed() {
                 nodes: Some(4),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([(
                 "trainer".into(),
                 ServiceSpec {
@@ -1050,6 +1128,7 @@ fn build_plan_rejects_service_nodes_mismatch_with_explicit_placement() {
     let err = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
@@ -1057,7 +1136,9 @@ fn build_plan_rejects_service_nodes_mismatch_with_explicit_placement() {
                 nodes: Some(4),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([(
                 "app".into(),
                 ServiceSpec {
@@ -1091,6 +1172,7 @@ fn build_plan_rejects_unknown_share_with_target_with_context() {
     let err = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
@@ -1098,7 +1180,9 @@ fn build_plan_rejects_unknown_share_with_target_with_context() {
                 nodes: Some(2),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([(
                 "sidecar".into(),
                 ServiceSpec {
@@ -1132,6 +1216,7 @@ fn build_plan_share_with_recomputes_task_geometry_for_sharer() {
     let plan = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
@@ -1141,7 +1226,9 @@ fn build_plan_share_with_recomputes_task_geometry_for_sharer() {
                 ntasks_per_node: Some(2),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([
                 (
                     "worker".into(),
@@ -1196,6 +1283,7 @@ fn plan_step_task_geometry_respects_service_overrides_before_allocation_defaults
     let plan = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
@@ -1205,7 +1293,9 @@ fn plan_step_task_geometry_respects_service_overrides_before_allocation_defaults
                 ntasks_per_node: Some(4),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([
                 (
                     "inherits".into(),
@@ -1295,11 +1385,14 @@ fn single_node_steps_inherit_allocation_task_geometry() {
         let plan = build_plan(
             &compose,
             ComposeSpec {
+                version: None,
                 secrets: BTreeMap::new(),
                 runtime: RuntimeConfig::default(),
                 name: Some("single-node".into()),
                 slurm,
-                software_env: crate::spec::SoftwareEnvConfig::default(),
+                modules: crate::spec::ModuleEnvSpec::default(),
+                spack: None,
+                environment: EnvironmentSpec::None,
                 services: BTreeMap::from([("app".into(), service("alpine:3.20"))]),
             },
         )
@@ -1319,6 +1412,7 @@ fn service_step_cannot_exceed_explicit_allocation_resources() {
     let err = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("gpu-fit".into()),
@@ -1326,7 +1420,9 @@ fn service_step_cannot_exceed_explicit_allocation_resources() {
                 gpus: Some(1),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([(
                 "app".into(),
                 ServiceSpec {
@@ -1349,6 +1445,7 @@ fn service_step_cannot_exceed_explicit_allocation_resources() {
     let err = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("task-fit".into()),
@@ -1356,7 +1453,9 @@ fn service_step_cannot_exceed_explicit_allocation_resources() {
                 ntasks: Some(2),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([(
                 "app".into(),
                 ServiceSpec {
@@ -1386,6 +1485,7 @@ fn multi_node_gres_is_compared_as_an_allocation_wide_gpu_total() {
     let plan = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("gpu-fit".into()),
@@ -1394,7 +1494,9 @@ fn multi_node_gres_is_compared_as_an_allocation_wide_gpu_total() {
                 gres: Some("gpu:4".into()),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([(
                 "app".into(),
                 ServiceSpec {
@@ -1420,6 +1522,7 @@ fn multi_node_service_gres_cannot_exceed_allocation_wide_gpus() {
     let err = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("gpu-fit".into()),
@@ -1428,7 +1531,9 @@ fn multi_node_service_gres_cannot_exceed_allocation_wide_gpus() {
                 gpus: Some(8),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([(
                 "app".into(),
                 ServiceSpec {
@@ -1458,6 +1563,7 @@ fn plan_rejects_missing_resource_profile_reference() {
     let err = build_plan_with_options(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
@@ -1465,7 +1571,9 @@ fn plan_rejects_missing_resource_profile_reference() {
                 resources: Some("missing".into()),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([("app".into(), service("redis:7"))]),
         },
         PlanOptions::default(),
@@ -1486,6 +1594,7 @@ fn plan_resolves_cache_dir_with_missing_synthetic_spec_path_and_project_override
     let explicit = build_plan_with_options(
         Path::new("synthetic/compose.yaml"),
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
@@ -1493,7 +1602,9 @@ fn plan_resolves_cache_dir_with_missing_synthetic_spec_path_and_project_override
                 cache_dir: Some("./cache".into()),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([("app".into(), service("redis:7"))]),
         },
         PlanOptions {
@@ -1509,11 +1620,14 @@ fn plan_resolves_cache_dir_with_missing_synthetic_spec_path_and_project_override
     let fallback = build_plan_with_options(
         Path::new("synthetic/compose.yaml"),
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
             slurm: SlurmConfig::default(),
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([("app".into(), service("redis:7"))]),
         },
         PlanOptions {
@@ -1534,6 +1648,7 @@ fn plan_rejects_service_nodes_mismatch_and_mpi_expected_rank_mismatch() {
     std::fs::write(&compose, "services: {}\n").expect("write");
 
     let nodes_mismatch = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
@@ -1541,7 +1656,9 @@ fn plan_rejects_service_nodes_mismatch_and_mpi_expected_rank_mismatch() {
             nodes: Some(4),
             ..SlurmConfig::default()
         },
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -1561,6 +1678,7 @@ fn plan_rejects_service_nodes_mismatch_and_mpi_expected_rank_mismatch() {
     assert!(err.to_string().contains("resolves to 1 node"));
 
     let rank_mismatch = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
@@ -1568,7 +1686,9 @@ fn plan_rejects_service_nodes_mismatch_and_mpi_expected_rank_mismatch() {
             nodes: Some(2),
             ..SlurmConfig::default()
         },
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "trainer".into(),
             ServiceSpec {
@@ -1578,7 +1698,6 @@ fn plan_rejects_service_nodes_mismatch_and_mpi_expected_rank_mismatch() {
                         mpi_type: MpiType::new("pmix").expect("mpi type"),
                         profile: None,
                         implementation: None,
-                        launcher: MpiLauncher::default(),
                         expected_ranks: Some(5),
                         host_mpi: None,
                     }),
@@ -1621,11 +1740,14 @@ fn plan_normalizes_host_mpi_bind_paths_env_and_rejects_backend_prepare_conflicts
     let plan = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
             slurm: SlurmConfig::default(),
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([(
                 "trainer".into(),
                 ServiceSpec {
@@ -1638,7 +1760,6 @@ fn plan_normalizes_host_mpi_bind_paths_env_and_rejects_backend_prepare_conflicts
                             mpi_type: MpiType::new("pmix").expect("mpi type"),
                             profile: None,
                             implementation: None,
-                            launcher: MpiLauncher::default(),
                             expected_ranks: None,
                             host_mpi: Some(HostMpiConfig {
                                 bind_paths: vec!["./mpi:/opt/mpi:ro".into()],
@@ -1673,6 +1794,7 @@ fn plan_normalizes_host_mpi_bind_paths_env_and_rejects_backend_prepare_conflicts
     );
 
     let host_prepare = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig {
             backend: RuntimeBackend::Host,
@@ -1680,20 +1802,20 @@ fn plan_normalizes_host_mpi_bind_paths_env_and_rejects_backend_prepare_conflicts
         },
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
                 image: None,
                 command: Some(CommandSpec::String("/bin/true".into())),
-                runtime: ServiceRuntimeConfig {
-                    prepare: Some(PrepareSpec {
-                        commands: vec!["echo prepare".into()],
-                        mounts: Vec::new(),
-                        env: EnvironmentSpec::None,
-                        root: true,
-                    }),
-                },
+                prepare: Some(PrepareSpec {
+                    commands: vec!["echo prepare".into()],
+                    mounts: Vec::new(),
+                    env: EnvironmentSpec::None,
+                    root: true,
+                }),
                 ..service("ignored:latest")
             },
         )]),
@@ -1701,34 +1823,6 @@ fn plan_normalizes_host_mpi_bind_paths_env_and_rejects_backend_prepare_conflicts
     let err = build_plan(&compose, host_prepare).expect_err("host prepare conflict");
     assert!(err.to_string().contains("image prepare"));
     assert!(err.to_string().contains("runtime.backend=host"));
-
-    let enroot_prepare_with_sif = ComposeSpec {
-        secrets: BTreeMap::new(),
-        runtime: RuntimeConfig {
-            backend: RuntimeBackend::Apptainer,
-            ..RuntimeConfig::default()
-        },
-        name: Some("demo".into()),
-        slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
-        services: BTreeMap::from([(
-            "app".into(),
-            ServiceSpec {
-                enroot: ServiceEnrootConfig {
-                    prepare: Some(PrepareSpec {
-                        commands: vec!["echo prepare".into()],
-                        mounts: Vec::new(),
-                        env: EnvironmentSpec::None,
-                        root: true,
-                    }),
-                },
-                ..service("docker://redis:7")
-            },
-        )]),
-    };
-    let err = build_plan(&compose, enroot_prepare_with_sif).expect_err("enroot prepare conflict");
-    assert!(err.to_string().contains("x-enroot.prepare"));
-    assert!(err.to_string().contains("runtime.backend=apptainer"));
 }
 
 #[test]
@@ -1740,6 +1834,7 @@ fn build_plan_resolves_percent_with_ceil_minimum_one() {
     let plan = build_plan(
         &compose,
         ComposeSpec {
+            version: None,
             secrets: BTreeMap::new(),
             runtime: RuntimeConfig::default(),
             name: Some("demo".into()),
@@ -1747,7 +1842,9 @@ fn build_plan_resolves_percent_with_ceil_minimum_one() {
                 nodes: Some(8),
                 ..SlurmConfig::default()
             },
-            software_env: crate::spec::SoftwareEnvConfig::default(),
+            modules: crate::spec::ModuleEnvSpec::default(),
+            spack: None,
+            environment: EnvironmentSpec::None,
             services: BTreeMap::from([(
                 "workers".into(),
                 ServiceSpec {
@@ -1777,6 +1874,7 @@ fn build_plan_rejects_accidental_overlap_unless_allowed_or_shared() {
     std::fs::write(&compose, "services: {}\n").expect("write");
 
     let overlapping = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
@@ -1784,7 +1882,9 @@ fn build_plan_rejects_accidental_overlap_unless_allowed_or_shared() {
             nodes: Some(8),
             ..SlurmConfig::default()
         },
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([
             (
                 "a".into(),
@@ -1818,6 +1918,7 @@ fn build_plan_rejects_accidental_overlap_unless_allowed_or_shared() {
     assert!(err.to_string().contains("overlap"));
 
     let allowed = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
@@ -1825,7 +1926,9 @@ fn build_plan_rejects_accidental_overlap_unless_allowed_or_shared() {
             nodes: Some(8),
             ..SlurmConfig::default()
         },
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([
             (
                 "a".into(),
@@ -1859,6 +1962,7 @@ fn build_plan_rejects_accidental_overlap_unless_allowed_or_shared() {
     build_plan(&compose, allowed).expect("overlap allowed");
 
     let shared = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
@@ -1866,7 +1970,9 @@ fn build_plan_rejects_accidental_overlap_unless_allowed_or_shared() {
             nodes: Some(8),
             ..SlurmConfig::default()
         },
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([
             (
                 "ps".into(),
@@ -1917,6 +2023,7 @@ fn build_plan_rejects_invalid_partitioned_placements() {
     std::fs::write(&compose, "services: {}\n").expect("write");
 
     let out_of_bounds = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
@@ -1924,7 +2031,9 @@ fn build_plan_rejects_invalid_partitioned_placements() {
             nodes: Some(2),
             ..SlurmConfig::default()
         },
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "a".into(),
             ServiceSpec {
@@ -1943,6 +2052,7 @@ fn build_plan_rejects_invalid_partitioned_placements() {
     assert!(err.to_string().contains("only has 2 node"));
 
     let empty_after_exclude = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
@@ -1950,7 +2060,9 @@ fn build_plan_rejects_invalid_partitioned_placements() {
             nodes: Some(2),
             ..SlurmConfig::default()
         },
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "a".into(),
             ServiceSpec {
@@ -1970,6 +2082,7 @@ fn build_plan_rejects_invalid_partitioned_placements() {
     assert!(err.to_string().contains("empty node set"));
 
     let cycle = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
@@ -1977,7 +2090,9 @@ fn build_plan_rejects_invalid_partitioned_placements() {
             nodes: Some(2),
             ..SlurmConfig::default()
         },
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([
             (
                 "a".into(),
@@ -2019,6 +2134,7 @@ fn build_plan_rejects_distributed_readiness_with_localhost_semantics() {
     std::fs::write(&compose, "services: {}\n").expect("write");
 
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
@@ -2026,14 +2142,16 @@ fn build_plan_rejects_distributed_readiness_with_localhost_semantics() {
             nodes: Some(2),
             ..SlurmConfig::default()
         },
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "trainer".into(),
             ServiceSpec {
                 readiness: Some(ReadinessSpec::Tcp {
                     host: None,
                     port: 29500,
-                    timeout_seconds: None,
+                    timeout: None,
                 }),
                 ..service("python:3.11-slim")
             },
@@ -2051,6 +2169,7 @@ fn distributed_http_readiness_uses_current_authority_classifier() {
     std::fs::write(&compose, "services: {}\n").expect("write");
 
     let spec_for_url = |url: &str| ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
@@ -2058,14 +2177,16 @@ fn distributed_http_readiness_uses_current_authority_classifier() {
             nodes: Some(2),
             ..SlurmConfig::default()
         },
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
                 readiness: Some(ReadinessSpec::Http {
                     url: url.into(),
                     status_code: 200,
-                    timeout_seconds: None,
+                    timeout: None,
                 }),
                 ..service("redis:7")
             },
@@ -2104,6 +2225,7 @@ fn build_plan_rejects_non_primary_placement_readiness_with_localhost_semantics()
     std::fs::write(&compose, "services: {}\n").expect("write");
 
     let explicit_non_primary = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
@@ -2111,14 +2233,16 @@ fn build_plan_rejects_non_primary_placement_readiness_with_localhost_semantics()
             nodes: Some(2),
             ..SlurmConfig::default()
         },
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
                 readiness: Some(ReadinessSpec::Tcp {
                     host: None,
                     port: 6379,
-                    timeout_seconds: None,
+                    timeout: None,
                 }),
                 slurm: ServiceSlurmConfig {
                     placement: Some(ServicePlacementSpec {
@@ -2136,6 +2260,7 @@ fn build_plan_rejects_non_primary_placement_readiness_with_localhost_semantics()
     assert!(err.to_string().contains("localhost semantics"));
 
     let shared_multi_node = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
@@ -2143,7 +2268,9 @@ fn build_plan_rejects_non_primary_placement_readiness_with_localhost_semantics()
             nodes: Some(4),
             ..SlurmConfig::default()
         },
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([
             (
                 "ps".into(),
@@ -2151,7 +2278,7 @@ fn build_plan_rejects_non_primary_placement_readiness_with_localhost_semantics()
                     readiness: Some(ReadinessSpec::Tcp {
                         host: None,
                         port: 6379,
-                        timeout_seconds: None,
+                        timeout: None,
                     }),
                     slurm: ServiceSlurmConfig {
                         placement: Some(ServicePlacementSpec {
@@ -2219,6 +2346,7 @@ fn build_prepare_and_execution_cover_error_and_string_variants() {
             None,
             Some(&CommandSpec::String("echo hi".into())),
             None,
+            None,
             "svc"
         )
         .expect("shell"),
@@ -2227,6 +2355,7 @@ fn build_prepare_and_execution_cover_error_and_string_variants() {
     assert_eq!(
         build_execution(
             Some(&CommandSpec::String("python".into())),
+            None,
             None,
             None,
             "svc"
@@ -2238,6 +2367,7 @@ fn build_prepare_and_execution_cover_error_and_string_variants() {
         build_execution(
             Some(&CommandSpec::String("python".into())),
             Some(&CommandSpec::String("-m main".into())),
+            None,
             None,
             "svc"
         )
@@ -2251,12 +2381,14 @@ fn topo_sort_and_normalize_helpers_cover_error_branches() {
     let services = BTreeMap::from([(
         "app".into(),
         PlannedService {
+            read_only: false,
             name: "app".into(),
             image: ImageSource::Remote("docker://redis:7".into()),
             execution: ExecutionSpec::ImageDefault,
             environment: Vec::new(),
             volumes: Vec::new(),
             working_dir: None,
+            wrap: None,
             depends_on: vec![ServiceDependency {
                 name: "missing".into(),
                 condition: DependencyCondition::ServiceStarted,
@@ -2296,12 +2428,14 @@ fn topo_sort_and_normalize_helpers_cover_error_branches() {
         (
             "a".into(),
             PlannedService {
+                read_only: false,
                 name: "a".into(),
                 image: ImageSource::Remote("docker://redis:7".into()),
                 execution: ExecutionSpec::ImageDefault,
                 environment: Vec::new(),
                 volumes: Vec::new(),
                 working_dir: None,
+                wrap: None,
                 depends_on: vec![ServiceDependency {
                     name: "b".into(),
                     condition: DependencyCondition::ServiceStarted,
@@ -2318,12 +2452,14 @@ fn topo_sort_and_normalize_helpers_cover_error_branches() {
         (
             "b".into(),
             PlannedService {
+                read_only: false,
                 name: "b".into(),
                 image: ImageSource::Remote("docker://redis:7".into()),
                 execution: ExecutionSpec::ImageDefault,
                 environment: Vec::new(),
                 volumes: Vec::new(),
                 working_dir: None,
+                wrap: None,
                 depends_on: vec![ServiceDependency {
                     name: "a".into(),
                     condition: DependencyCondition::ServiceStarted,
@@ -2457,11 +2593,14 @@ fn resolve_cache_dir_and_existing_path_cover_defaults_and_failures() {
 #[test]
 fn build_plan_rejects_service_healthy_without_readiness() {
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([
             (
                 "app".into(),
@@ -2489,11 +2628,14 @@ fn build_plan_rejects_service_healthy_without_readiness() {
 #[test]
 fn build_plan_preserves_dependency_conditions() {
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([
             (
                 "app".into(),
@@ -2520,7 +2662,7 @@ fn build_plan_preserves_dependency_conditions() {
                 ServiceSpec {
                     readiness: Some(ReadinessSpec::Log {
                         pattern: "ready".into(),
-                        timeout_seconds: Some(5),
+                        timeout: Some(crate::spec::SpecDuration(5)),
                     }),
                     ..service("redis:7")
                 },
@@ -2550,11 +2692,14 @@ fn build_plan_preserves_dependency_conditions() {
 #[test]
 fn build_plan_normalizes_failure_policy_defaults_and_overrides() {
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([
             ("default".into(), service("redis:7")),
             (
@@ -2564,8 +2709,8 @@ fn build_plan_normalizes_failure_policy_defaults_and_overrides() {
                         failure_policy: Some(ServiceFailurePolicySpec {
                             mode: ServiceFailureMode::RestartOnFailure,
                             max_restarts: None,
-                            backoff_seconds: None,
-                            window_seconds: None,
+                            backoff: None,
+                            window: None,
                             max_restarts_in_window: None,
                         }),
                         ..ServiceSlurmConfig::default()
@@ -2580,8 +2725,8 @@ fn build_plan_normalizes_failure_policy_defaults_and_overrides() {
                         failure_policy: Some(ServiceFailurePolicySpec {
                             mode: ServiceFailureMode::RestartOnFailure,
                             max_restarts: Some(7),
-                            backoff_seconds: Some(9),
-                            window_seconds: Some(11),
+                            backoff: Some(crate::spec::SpecDuration(9)),
+                            window: Some(crate::spec::SpecDuration(11)),
                             max_restarts_in_window: Some(4),
                         }),
                         ..ServiceSlurmConfig::default()
@@ -2596,8 +2741,8 @@ fn build_plan_normalizes_failure_policy_defaults_and_overrides() {
                         failure_policy: Some(ServiceFailurePolicySpec {
                             mode: ServiceFailureMode::Ignore,
                             max_restarts: None,
-                            backoff_seconds: None,
-                            window_seconds: None,
+                            backoff: None,
+                            window: None,
                             max_restarts_in_window: None,
                         }),
                         ..ServiceSlurmConfig::default()
@@ -2655,11 +2800,14 @@ fn build_plan_normalizes_failure_policy_defaults_and_overrides() {
 #[test]
 fn build_plan_applies_partial_restart_window_overrides() {
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([
             (
                 "window-seconds-only".into(),
@@ -2668,8 +2816,8 @@ fn build_plan_applies_partial_restart_window_overrides() {
                         failure_policy: Some(ServiceFailurePolicySpec {
                             mode: ServiceFailureMode::RestartOnFailure,
                             max_restarts: Some(4),
-                            backoff_seconds: Some(9),
-                            window_seconds: Some(30),
+                            backoff: Some(crate::spec::SpecDuration(9)),
+                            window: Some(crate::spec::SpecDuration(30)),
                             max_restarts_in_window: None,
                         }),
                         ..ServiceSlurmConfig::default()
@@ -2684,8 +2832,8 @@ fn build_plan_applies_partial_restart_window_overrides() {
                         failure_policy: Some(ServiceFailurePolicySpec {
                             mode: ServiceFailureMode::RestartOnFailure,
                             max_restarts: Some(6),
-                            backoff_seconds: Some(7),
-                            window_seconds: None,
+                            backoff: Some(crate::spec::SpecDuration(7)),
+                            window: None,
                             max_restarts_in_window: Some(2),
                         }),
                         ..ServiceSlurmConfig::default()
@@ -2733,11 +2881,14 @@ fn build_plan_rejects_invalid_failure_policy_combinations() {
     std::fs::write(&compose, "services: {}\n").expect("write");
 
     let invalid_non_restart = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -2745,8 +2896,8 @@ fn build_plan_rejects_invalid_failure_policy_combinations() {
                     failure_policy: Some(ServiceFailurePolicySpec {
                         mode: ServiceFailureMode::FailJob,
                         max_restarts: Some(2),
-                        backoff_seconds: None,
-                        window_seconds: None,
+                        backoff: None,
+                        window: None,
                         max_restarts_in_window: Some(1),
                     }),
                     ..ServiceSlurmConfig::default()
@@ -2762,11 +2913,14 @@ fn build_plan_rejects_invalid_failure_policy_combinations() {
     );
 
     let invalid_restart = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -2774,8 +2928,8 @@ fn build_plan_rejects_invalid_failure_policy_combinations() {
                     failure_policy: Some(ServiceFailurePolicySpec {
                         mode: ServiceFailureMode::RestartOnFailure,
                         max_restarts: Some(0),
-                        backoff_seconds: Some(5),
-                        window_seconds: Some(10),
+                        backoff: Some(crate::spec::SpecDuration(5)),
+                        window: Some(crate::spec::SpecDuration(10)),
                         max_restarts_in_window: Some(2),
                     }),
                     ..ServiceSlurmConfig::default()
@@ -2788,11 +2942,14 @@ fn build_plan_rejects_invalid_failure_policy_combinations() {
     assert!(err.to_string().contains("max_restarts"));
 
     let invalid_window = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -2800,8 +2957,8 @@ fn build_plan_rejects_invalid_failure_policy_combinations() {
                     failure_policy: Some(ServiceFailurePolicySpec {
                         mode: ServiceFailureMode::RestartOnFailure,
                         max_restarts: Some(2),
-                        backoff_seconds: Some(5),
-                        window_seconds: Some(0),
+                        backoff: Some(crate::spec::SpecDuration(5)),
+                        window: Some(crate::spec::SpecDuration(0)),
                         max_restarts_in_window: Some(1),
                     }),
                     ..ServiceSlurmConfig::default()
@@ -2811,14 +2968,17 @@ fn build_plan_rejects_invalid_failure_policy_combinations() {
         )]),
     };
     let err = build_plan(&compose, invalid_window).expect_err("invalid restart window");
-    assert!(err.to_string().contains("window_seconds"));
+    assert!(err.to_string().contains("window"));
 
     let invalid_window_count = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([(
             "app".into(),
             ServiceSpec {
@@ -2826,8 +2986,8 @@ fn build_plan_rejects_invalid_failure_policy_combinations() {
                     failure_policy: Some(ServiceFailurePolicySpec {
                         mode: ServiceFailureMode::RestartOnFailure,
                         max_restarts: Some(2),
-                        backoff_seconds: Some(5),
-                        window_seconds: Some(10),
+                        backoff: Some(crate::spec::SpecDuration(5)),
+                        window: Some(crate::spec::SpecDuration(10)),
                         max_restarts_in_window: Some(0),
                     }),
                     ..ServiceSlurmConfig::default()
@@ -2843,11 +3003,14 @@ fn build_plan_rejects_invalid_failure_policy_combinations() {
 #[test]
 fn build_plan_rejects_dependencies_on_ignore_services() {
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         runtime: RuntimeConfig::default(),
         name: Some("demo".into()),
         slurm: SlurmConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         services: BTreeMap::from([
             (
                 "app".into(),
@@ -2863,8 +3026,8 @@ fn build_plan_rejects_dependencies_on_ignore_services() {
                         failure_policy: Some(ServiceFailurePolicySpec {
                             mode: ServiceFailureMode::Ignore,
                             max_restarts: None,
-                            backoff_seconds: None,
-                            window_seconds: None,
+                            backoff: None,
+                            window: None,
                             max_restarts_in_window: None,
                         }),
                         ..ServiceSlurmConfig::default()
@@ -3021,10 +3184,13 @@ fn build_plan_with_explicit_home_dir_expands_home_and_cache_purely() {
     services.insert("app".to_string(), app);
 
     let spec = ComposeSpec {
+        version: None,
         secrets: BTreeMap::new(),
         name: Some("explicit-home".to_string()),
         runtime: RuntimeConfig::default(),
-        software_env: crate::spec::SoftwareEnvConfig::default(),
+        modules: crate::spec::ModuleEnvSpec::default(),
+        spack: None,
+        environment: EnvironmentSpec::None,
         slurm: SlurmConfig::default(),
         services,
     };
@@ -3151,4 +3317,111 @@ fn normalize_runtime_mounts_normalizes_scratch_destination_before_collision_chec
     )
     .expect("non-colliding volume allowed");
     assert_eq!(normalized, vec!["/repo/data:/data"]);
+}
+
+#[test]
+fn wrap_composes_across_exec_shell_script_working_dir_and_rejects_image_default() {
+    let wrap_argv = vec![
+        "nsys".to_string(),
+        "profile".to_string(),
+        "--trace=cuda,nvtx".to_string(),
+    ];
+    let err = build_execution(None, None, Some(&wrap_argv), None, "trainer")
+        .expect_err("ImageDefault + wrap must fail");
+    assert!(
+        err.to_string()
+            .contains("sets wrap without an explicit command, entrypoint, or script"),
+        "unexpected error: {err}"
+    );
+
+    let exec_wrapped = build_execution(
+        None,
+        Some(&CommandSpec::Vec(vec!["python".into(), "train.py".into()])),
+        Some(&wrap_argv),
+        None,
+        "trainer",
+    )
+    .expect("wrap exec form");
+    assert_eq!(
+        exec_wrapped,
+        ExecutionSpec::Exec(vec![
+            "nsys".into(),
+            "profile".into(),
+            "--trace=cuda,nvtx".into(),
+            "python".into(),
+            "train.py".into(),
+        ])
+    );
+
+    let shell_wrapped = build_execution(
+        None,
+        Some(&CommandSpec::String("python train.py --epochs 10".into())),
+        Some(&wrap_argv),
+        Some("/work"),
+        "trainer",
+    )
+    .expect("wrap shell form with working_dir");
+    assert_eq!(
+        shell_wrapped,
+        ExecutionSpec::Exec(vec![
+            "nsys".into(),
+            "profile".into(),
+            "--trace=cuda,nvtx".into(),
+            "/bin/sh".into(),
+            "-lc".into(),
+            "python train.py --epochs 10".into(),
+        ])
+    );
+    let rendered_argv = crate::render::execution_argv(&shell_wrapped, Some("/work"));
+    assert_eq!(rendered_argv[0], "/bin/sh");
+    assert_eq!(rendered_argv[2], "cd \"$1\" && shift && exec \"$@\"");
+    assert_eq!(rendered_argv[4], "/work");
+    assert_eq!(rendered_argv[5], "nsys");
+    assert_eq!(rendered_argv[8], "/bin/sh");
+    assert_eq!(rendered_argv[10], "python train.py --epochs 10");
+}
+
+#[test]
+fn wrap_renders_cleanly_across_all_four_runtime_backends() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    for (backend, image_line) in [
+        ("pyxis", "image: python:3.11-slim"),
+        ("apptainer", "image: python:3.11-slim"),
+        ("singularity", "image: python:3.11-slim"),
+        ("host", ""),
+    ] {
+        let compose = tmpdir.path().join(format!("compose-{backend}.yaml"));
+        std::fs::write(
+            &compose,
+            format!(
+                "runtime:\n  backend: {backend}\nservices:\n  app:\n    {image_line}\n    command: [\"python\", \"train.py\"]\n    wrap: \"/opt/nvidia/bin/nsys profile --trace=cuda,nvtx -o '/hpc-compose/job/my run'\"\n"
+            ),
+        )
+        .expect("write compose");
+        let spec = ComposeSpec::load(&compose).expect("load spec");
+        let plan = build_plan(&compose, spec).expect("plan");
+        let runtime_plan = crate::runtime_plan::build_runtime_plan(&plan);
+        assert_eq!(
+            runtime_plan.ordered_services[0].wrap.as_deref(),
+            Some(
+                [
+                    "/opt/nvidia/bin/nsys".to_string(),
+                    "profile".to_string(),
+                    "--trace=cuda,nvtx".to_string(),
+                    "-o".to_string(),
+                    "/hpc-compose/job/my run".to_string(),
+                ]
+                .as_slice()
+            )
+        );
+        let script = crate::render::render_script(&runtime_plan).expect("render script");
+        assert!(
+            script.contains("/opt/nvidia/bin/nsys")
+                && script.contains("--trace=cuda,nvtx")
+                && script.contains("'/hpc-compose/job/my run'")
+                && script.contains("python")
+                && script.contains("train.py"),
+            "backend {backend} rendered unexpected script:\n{script}"
+        );
+    }
 }

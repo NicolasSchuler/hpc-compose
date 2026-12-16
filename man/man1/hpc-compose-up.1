@@ -17,6 +17,9 @@ Stream the raw image\-prepare tool output (enroot/apptainer) live instead of sum
 \fB--script\-out\fR \fIOUTPUT\fR
 Write the rendered launcher script to this path before submission or local launch.
 .TP
+\fB--wrap\fR \fI[SERVICE=]ARGV\fR
+Wrap all services or one SERVICE with a profiler/launcher argv (repeatable).
+.TP
 \fB--local\fR
 Launch the plan locally on this Linux host instead of submitting it to Slurm.
 .TP

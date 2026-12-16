@@ -3,29 +3,39 @@ use std::collections::BTreeMap;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::env::SoftwareEnvConfig;
+use super::env::{EnvironmentSpec, ModuleEnvSpec, SoftwareEnvConfig};
 use super::observability::{PhaseServiceEvent, PhaseTriggerSpec};
 use super::service::ServiceSpec;
 use super::slurm::SlurmConfig;
 use super::validation::{
     validate_mount_syntax, validate_safe_env_name, validate_sbatch_safe_string,
+    validate_service_name,
 };
-use crate::spec_error::SpecError;
 
 /// Top-level compose file accepted by `hpc-compose`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ComposeSpec {
+    /// Optional schema version (`"2"`).
+    #[serde(default)]
+    pub version: Option<String>,
     /// Optional application / Slurm job name.
     #[serde(default)]
     pub name: Option<String>,
     /// Top-level runtime backend and GPU visibility policy.
     #[serde(default)]
     pub runtime: RuntimeConfig,
-    /// Top-level `x-env` software/module activation defaults.
-    #[serde(rename = "x-env", default)]
-    pub software_env: SoftwareEnvConfig,
-    /// Top-level `x-slurm` allocation, logging, cache, and lifecycle settings.
-    #[serde(rename = "x-slurm", default)]
+    /// Top-level environment modules loaded in the batch script before hooks and steps.
+    #[serde(default)]
+    pub modules: ModuleEnvSpec,
+    /// Optional top-level Spack environment view path activated in the batch script.
+    #[serde(default)]
+    pub spack: Option<String>,
+    /// Shared container environment defaults folded beneath every service's
+    /// `env_file:` and `environment:` (never exported to the outer batch shell).
+    #[serde(default)]
+    pub environment: EnvironmentSpec,
+    /// Top-level `slurm` allocation, logging, cache, host env, and lifecycle settings.
+    #[serde(default)]
     pub slurm: SlurmConfig,
     /// Named secrets resolved from local files or environment variables.
     /// Each resolved value feeds the interpolation map tagged as a secret, so
@@ -68,6 +78,101 @@ impl SecretSpec {
     }
 }
 
+/// Cryptographic verification method under `runtime.verify`.
+#[derive(
+    Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeVerifyMethod {
+    /// Select verifier automatically based on image source (`.sqsh` -> `ssh_sig`,
+    /// `.sif` -> `apptainer` / `ssh_sig`, remote OCI -> `cosign` or `digest`).
+    #[default]
+    Auto,
+    /// Enforce `@sha256:` digest pinning without invoking an external verifier.
+    Digest,
+    /// Detached OpenSSH `SSHSIG` sidecar (`<image>.sshsig`).
+    SshSig,
+    /// Air-gapped keyed or keyless OIDC `cosign verify` on remote OCI images.
+    Cosign,
+    /// Native `apptainer verify --local/--key` on `.sif` images.
+    Apptainer,
+}
+
+/// Opt-in container verification policy (`runtime.verify`).
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeVerifyConfig {
+    #[serde(default)]
+    pub policy: crate::trust::ContainerTrustPolicy,
+    #[serde(default)]
+    pub method: RuntimeVerifyMethod,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_oidc_issuer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_digest: Option<bool>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub at_launch: bool,
+}
+
+impl RuntimeVerifyConfig {
+    /// Returns `true` when remote OCI references must carry an explicit `@sha256:` pin.
+    #[must_use]
+    pub fn enforces_digest_pin(&self) -> bool {
+        self.require_digest.unwrap_or(self.policy.is_enforcing())
+            || matches!(self.method, RuntimeVerifyMethod::Digest)
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        if self.cert_identity.is_some() != self.cert_oidc_issuer.is_some() {
+            bail!(
+                "runtime.verify must set both `cert_identity` and `cert_oidc_issuer` together for keyless OIDC verification"
+            );
+        }
+        if matches!(self.method, RuntimeVerifyMethod::Cosign)
+            && self.policy.is_active()
+            && self.key.is_none()
+            && self.cert_identity.is_none()
+        {
+            bail!(
+                "runtime.verify with method=cosign requires either `key` (offline keyed mode) or `cert_identity` + `cert_oidc_issuer`"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Opt-in portable container filesystem & user-namespace hardening (`runtime.isolation`).
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeIsolationConfig {
+    /// Disable automatic `$HOME` bind-mounting when explicitly `false`
+    /// (Pyxis `--no-container-mount-home`, Apptainer/Singularity `--no-home`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount_home: Option<bool>,
+    /// Disable Pyxis root-remapping when explicitly `false`
+    /// (`--no-container-remap-root`; Apptainer/Singularity are already unprivileged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remap_root: Option<bool>,
+}
+
+impl RuntimeIsolationConfig {
+    /// Returns `true` when any hardening flag explicitly requests container isolation.
+    #[must_use]
+    pub fn disables_any_default(&self) -> bool {
+        self.mount_home == Some(false) || self.remap_root == Some(false)
+    }
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 /// Top-level runtime backend configuration.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -77,6 +182,10 @@ pub struct RuntimeConfig {
     pub backend: RuntimeBackend,
     #[serde(default)]
     pub gpu: RuntimeGpuPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<RuntimeVerifyConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<RuntimeIsolationConfig>,
 }
 
 /// Runtime backend used to launch each service inside a Slurm step.
@@ -148,12 +257,6 @@ impl RuntimeBackend {
     #[must_use]
     pub fn supports_image_prepare(self) -> bool {
         self.is_containerized()
-    }
-
-    /// Returns true when this backend accepts the legacy `x-enroot.prepare` alias.
-    #[must_use]
-    pub fn supports_enroot_prepare_alias(self) -> bool {
-        self.uses_pyxis()
     }
 
     /// Returns true when Slurm steps pass `--container-*` Pyxis flags.
@@ -231,14 +334,21 @@ pub enum RuntimeGpuPolicy {
 }
 
 impl ComposeSpec {
+    /// Returns the normalized top-level host-side software environment assembled
+    /// from `modules`, `spack`, and `slurm.env`.
+    #[must_use]
+    pub fn software_env(&self) -> SoftwareEnvConfig {
+        SoftwareEnvConfig::from_v2_fields(&self.modules, self.spack.as_deref(), &self.slurm.env)
+    }
+
     /// Runs full semantic validation and normalization of the spec.
     ///
     /// This is the interpolation-independent half of `load`: it validates every
     /// invariant the planner and renderer assume and normalizes services
-    /// (script/command promotion, healthcheck-into-readiness). It is idempotent
-    /// -- running it again on an already-normalized spec is a no-op and never
-    /// errors -- so the planner can re-run it as an enforcement chokepoint even
-    /// after `load` already validated once.
+    /// (script/command promotion). It is idempotent -- running it again on an
+    /// already-normalized spec is a no-op and never errors -- so the planner
+    /// can re-run it as an enforcement chokepoint even after `load` already
+    /// validated once.
     ///
     /// # Errors
     ///
@@ -250,32 +360,64 @@ impl ComposeSpec {
     pub(super) fn validate_with_pending_profile(&mut self, pending: bool) -> Result<()> {
         // `name` is the job-name fallback rendered into the #SBATCH header.
         validate_sbatch_safe_string(self.name.as_deref(), "name")?;
-        self.software_env.validate("x-env")?;
+        self.environment.validate_names("environment")?;
+        let top_software_env = self.software_env();
+        top_software_env.validate("root")?;
         for (name, secret) in &self.secrets {
             secret.validate(name)?;
         }
-        self.slurm.software_env = self.software_env.clone();
+        self.slurm.software_env = top_software_env;
         self.slurm.validate_with_pending_profile(pending)?;
+        if let Some(verify) = &self.runtime.verify {
+            verify.validate()?;
+            if self.runtime.backend.is_host() && verify.policy.is_active() {
+                bail!("runtime.verify is not supported with runtime.backend: host");
+            }
+        }
+        if let Some(isolation) = &self.runtime.isolation
+            && self.runtime.backend.is_host()
+            && isolation.disables_any_default()
+        {
+            bail!("runtime.isolation is not supported with runtime.backend: host");
+        }
         for (name, service) in &mut self.services {
+            validate_service_name(name)?;
+            if service.read_only && self.runtime.backend.is_host() {
+                bail!(
+                    "service '{name}' sets read_only: true, which is not supported with runtime.backend: host"
+                );
+            }
+            if let Some(verify) = &self.runtime.verify
+                && verify.policy.is_active()
+                && let Some(image) = service.image.as_deref()
+            {
+                let trimmed = image.trim();
+                let is_local_artifact = trimmed.starts_with('.')
+                    || trimmed.starts_with('/')
+                    || trimmed.starts_with('~')
+                    || trimmed.ends_with(".sqsh")
+                    || trimmed.ends_with(".squashfs")
+                    || trimmed.ends_with(".sif");
+                if !is_local_artifact {
+                    if verify.policy.is_enforcing()
+                        && (trimmed.starts_with("dockerd://") || trimmed.starts_with("podman://"))
+                    {
+                        bail!(
+                            "service '{name}' image '{trimmed}' uses a local daemon scheme disallowed under enforcing runtime.verify policy '{}'",
+                            verify.policy.as_str()
+                        );
+                    }
+                    if verify.enforces_digest_pin() && !crate::trust::has_sha256_digest_pin(trimmed)
+                    {
+                        bail!(
+                            "service '{name}' image '{trimmed}' must be pinned with an immutable @sha256:<64-hex> digest when runtime.verify requires digest pinning"
+                        );
+                    }
+                }
+            }
             service.normalize_script_and_command(name)?;
-            service.normalize_healthcheck(name)?;
             if let Some(readiness) = &service.readiness {
                 readiness.validate(name)?;
-            }
-            if service.runtime.prepare.is_some() && service.enroot.prepare.is_some() {
-                return Err(SpecError::DuplicatePrepareHook {
-                    service: name.clone(),
-                }
-                .into());
-            }
-            if !self.runtime.backend.supports_enroot_prepare_alias()
-                && service.enroot.prepare.is_some()
-            {
-                return Err(SpecError::EnrootPrepareRequiresPyxis {
-                    service: name.clone(),
-                    backend: self.runtime.backend.as_str().to_string(),
-                }
-                .into());
             }
             for (index, volume) in service.volumes.iter().enumerate() {
                 validate_mount_syntax(volume, &format!("service '{name}' volumes[{index}]"))?;
@@ -283,16 +425,16 @@ impl ComposeSpec {
             service
                 .environment
                 .validate_names(&format!("service '{name}' environment"))?;
-            service
-                .software_env
-                .validate(&format!("service '{name}' x-env"))?;
+            let svc_software_env = service.software_env();
+            svc_software_env.validate(&format!("service '{name}'"))?;
             if let Some(assertions) = &service.assertions {
                 assertions.validate(name)?;
             }
-            service.slurm.software_env = service.software_env.clone();
+            service.slurm.software_env = svc_software_env;
             service.slurm.validate(name)?;
-            service.runtime.validate(name)?;
-            service.enroot.validate(name)?;
+            if let Some(prepare) = &service.prepare {
+                prepare.validate(&format!("service '{name}' prepare"))?;
+            }
         }
         if let Some(complete_on) = &self.slurm.complete_on {
             let service_names: Vec<&str> = self.services.keys().map(String::as_str).collect();
@@ -301,7 +443,7 @@ impl ComposeSpec {
                     anyhow::bail!(
                         "{}",
                         crate::suggest::unknown_name(
-                            "x-slurm.complete_on service",
+                            "slurm.complete_on service",
                             driver,
                             &service_names
                         )
@@ -320,7 +462,7 @@ impl ComposeSpec {
                     == Some(0)
                 {
                     anyhow::bail!(
-                        "service '{name}' sets assert.exit_code: 0, which conflicts with x-slurm.complete_on ([{drivers_display}]): companion services are stopped via signal by the supervisor once driver services complete"
+                        "service '{name}' sets assert.exit_code: 0, which conflicts with slurm.complete_on ([{drivers_display}]): companion services are stopped via signal by the supervisor once driver services complete"
                     );
                 }
             }
@@ -340,7 +482,7 @@ impl ComposeSpec {
                         anyhow::bail!(
                             "{}",
                             crate::suggest::unknown_name(
-                                &format!("x-slurm.phases[{index}].{slot}.service"),
+                                &format!("slurm.phases[{index}].{slot}.service"),
                                 svc,
                                 &service_names
                             )
@@ -356,7 +498,7 @@ impl ComposeSpec {
                             .is_some_and(|spec| spec.readiness.is_none())
                     {
                         anyhow::bail!(
-                            "x-slurm.phases[{index}] ('{}') {slot} trigger watches service '{service}' on: healthy, but service '{service}' has no readiness or healthcheck probe configured; add a readiness/healthcheck probe or use on: started",
+                            "slurm.phases[{index}] ('{}') {slot} trigger watches service '{service}' on: healthy, but service '{service}' has no readiness probe configured; add a readiness probe or use on: started",
                             phase.name
                         );
                     }
@@ -370,7 +512,7 @@ impl ComposeSpec {
                     anyhow::bail!(
                         "{}",
                         crate::suggest::unknown_name(
-                            &format!("x-slurm.extract[{index}].service"),
+                            &format!("slurm.extract[{index}].service"),
                             &rule.service,
                             &service_names
                         )

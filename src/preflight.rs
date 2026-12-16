@@ -49,7 +49,7 @@ pub(crate) fn run_with_fs_probe_reporter(
         }
         if srun_available {
             if plan.runtime.backend.uses_pyxis() {
-                tools::check_pyxis_support(&mut report, &options.srun_bin);
+                tools::check_pyxis_support_for_plan(&mut report, &options.srun_bin, Some(plan));
             }
             mpi::check_mpi_support(
                 &mut report,
@@ -75,6 +75,7 @@ pub(crate) fn run_with_fs_probe_reporter(
     registry::check_registry_credentials(&mut report, plan);
     tools::check_readiness_host_tools(&mut report, plan);
     tools::check_metrics_collectors(&mut report, plan);
+    tools::check_container_verification_prerequisites(&mut report, plan);
     tools::check_software_environment(&mut report, plan);
 
     if options.skip_prepare {

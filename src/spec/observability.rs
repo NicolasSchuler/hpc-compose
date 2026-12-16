@@ -5,26 +5,18 @@ use serde::{Deserialize, Serialize};
 
 use super::interpolate::{InterpolationVars, interpolate_optional_string, interpolate_string};
 use super::validation::{
-    validate_phase_identifier, validate_portable_phase_ere, validate_sbatch_safe_string,
+    SpecDuration, validate_phase_identifier, validate_portable_phase_ere,
+    validate_sbatch_safe_string,
 };
 use crate::spec_error::SpecError;
 
-/// Top-level `x-slurm.notify` configuration.
-#[allow(missing_docs)]
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct NotifyConfig {
-    #[serde(default)]
-    pub email: Option<EmailNotifyConfig>,
-}
-
-/// First-class Slurm email notification configuration.
+/// Top-level `slurm.notify` email notification configuration.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct EmailNotifyConfig {
+pub struct NotifyConfig {
     pub to: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on: Vec<NotifyEvent>,
 }
 
@@ -73,7 +65,7 @@ pub enum MetricsCollector {
     Cpu,
 }
 
-/// Top-level `x-slurm.metrics` configuration.
+/// Top-level `slurm.metrics` configuration.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -81,14 +73,14 @@ pub struct MetricsConfig {
     #[serde(default)]
     pub enabled: Option<bool>,
     #[serde(default)]
-    pub interval_seconds: Option<u64>,
+    pub interval: Option<SpecDuration>,
     #[serde(default)]
     pub collectors: Vec<MetricsCollector>,
 }
 
 impl MetricsConfig {
     pub(super) fn validate(&self) -> Result<()> {
-        if matches!(self.interval_seconds, Some(0)) {
+        if matches!(self.interval.map(SpecDuration::as_seconds), Some(0)) {
             return Err(SpecError::MetricsIntervalTooLow.into());
         }
         Ok(())
@@ -105,7 +97,7 @@ pub enum WatchdogAction {
     Cancel,
 }
 
-/// Top-level `x-slurm.watchdog` configuration.
+/// Top-level `slurm.watchdog` configuration.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -115,7 +107,7 @@ pub struct WatchdogConfig {
     #[serde(default)]
     pub action: Option<WatchdogAction>,
     #[serde(default)]
-    pub grace_period_seconds: Option<u64>,
+    pub grace_period: Option<SpecDuration>,
     #[serde(default)]
     pub gpu: Option<WatchdogResourceConfig>,
     #[serde(default)]
@@ -128,7 +120,7 @@ pub struct WatchdogConfig {
 #[serde(deny_unknown_fields)]
 pub struct WatchdogResourceConfig {
     #[serde(default)]
-    pub window_seconds: Option<u64>,
+    pub window: Option<SpecDuration>,
     #[serde(default)]
     pub compute_below_pct: Option<u32>,
     #[serde(default)]
@@ -152,24 +144,25 @@ impl WatchdogConfig {
     /// Returns the effective grace period in seconds.
     #[must_use]
     pub fn grace_period_seconds(&self) -> u64 {
-        self.grace_period_seconds
+        self.grace_period
+            .map(SpecDuration::as_seconds)
             .unwrap_or(DEFAULT_WATCHDOG_GRACE_PERIOD_SECONDS)
     }
 
     pub(super) fn validate(&self) -> Result<()> {
         if self.action == Some(WatchdogAction::Cancel) {
             bail!(
-                "x-slurm.watchdog.action=cancel is reserved for a future runtime-enforced watchdog; the current implementation supports only action: warn"
+                "slurm.watchdog.action=cancel is reserved for a future runtime-enforced watchdog; the current implementation supports only action: warn"
             );
         }
-        if matches!(self.grace_period_seconds, Some(0)) {
-            bail!("x-slurm.watchdog.grace_period_seconds must be at least 1");
+        if matches!(self.grace_period.map(SpecDuration::as_seconds), Some(0)) {
+            bail!("slurm.watchdog.grace_period must be at least 1 second");
         }
         if let Some(gpu) = &self.gpu {
-            gpu.validate("x-slurm.watchdog.gpu")?;
+            gpu.validate("slurm.watchdog.gpu")?;
         }
         if let Some(cpu) = &self.cpu {
-            cpu.validate("x-slurm.watchdog.cpu")?;
+            cpu.validate("slurm.watchdog.cpu")?;
         }
         Ok(())
     }
@@ -177,8 +170,8 @@ impl WatchdogConfig {
 
 impl WatchdogResourceConfig {
     fn validate(&self, field: &str) -> Result<()> {
-        if matches!(self.window_seconds, Some(0)) {
-            bail!("{field}.window_seconds must be at least 1");
+        if matches!(self.window.map(SpecDuration::as_seconds), Some(0)) {
+            bail!("{field}.window must be at least 1 second");
         }
         validate_watchdog_percent(
             self.compute_below_pct,
@@ -201,22 +194,18 @@ fn validate_watchdog_percent(value: Option<u32>, field: &str) -> Result<()> {
 
 impl NotifyConfig {
     pub(super) fn validate(&self, has_array: bool) -> Result<()> {
-        if let Some(email) = &self.email {
-            if email.to.trim().is_empty() {
-                bail!("x-slurm.notify.email.to must not be empty");
-            }
-            validate_sbatch_safe_string(Some(email.to.as_str()), "x-slurm.notify.email.to")?;
-            if email.on.contains(&NotifyEvent::ArrayTasks) && !has_array {
-                return Err(SpecError::ArrayTasksRequiresArray.into());
-            }
+        if self.to.trim().is_empty() {
+            bail!("slurm.notify.to must not be empty");
+        }
+        validate_sbatch_safe_string(Some(self.to.as_str()), "slurm.notify.to")?;
+        if self.on.contains(&NotifyEvent::ArrayTasks) && !has_array {
+            return Err(SpecError::ArrayTasksRequiresArray.into());
         }
         Ok(())
     }
 
     pub(super) fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
-        if let Some(email) = &mut self.email {
-            email.to = interpolate_string(&email.to, vars)?;
-        }
+        self.to = interpolate_string(&self.to, vars)?;
         Ok(())
     }
 }
@@ -401,9 +390,10 @@ impl PhaseTriggerSpec {
             Self::Marker { service } => {
                 interpolate_optional_string(service, vars)?;
             }
-            Self::Log { service, pattern } => {
+            Self::Log { service, .. } => {
+                // Regex patterns are strictly literal and never submit-host
+                // interpolated so `$` end-of-line anchors need no `$$` escape.
                 *service = interpolate_string(service, vars)?;
-                *pattern = interpolate_string(pattern, vars)?;
             }
         }
         Ok(())
@@ -437,7 +427,7 @@ fn is_false_phase(value: &bool) -> bool {
     !*value
 }
 
-/// One declared semantic lifecycle phase under `x-slurm.phases`.
+/// One declared semantic lifecycle phase under `slurm.phases`.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -449,11 +439,11 @@ pub struct PhaseSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<PhaseTriggerSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_seconds: Option<u64>,
+    pub min: Option<SpecDuration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expect_seconds: Option<u64>,
+    pub expect: Option<SpecDuration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub warn_after_seconds: Option<u64>,
+    pub warn_after: Option<SpecDuration>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expect_idle: Vec<PhaseIdleResource>,
     #[serde(default, skip_serializing_if = "is_false_phase")]
@@ -471,6 +461,24 @@ impl PhaseSpec {
         self.track.as_deref().unwrap_or(DEFAULT_PHASE_TRACK)
     }
 
+    /// Returns `min` in seconds, when configured.
+    #[must_use]
+    pub fn min_seconds(&self) -> Option<u64> {
+        self.min.map(SpecDuration::as_seconds)
+    }
+
+    /// Returns `expect` in seconds, when configured.
+    #[must_use]
+    pub fn expect_seconds(&self) -> Option<u64> {
+        self.expect.map(SpecDuration::as_seconds)
+    }
+
+    /// Returns `warn_after` in seconds, when configured.
+    #[must_use]
+    pub fn warn_after_seconds(&self) -> Option<u64> {
+        self.warn_after.map(SpecDuration::as_seconds)
+    }
+
     /// Returns `true` when either `enter` or `exit` uses a `type: log` trigger.
     #[must_use]
     pub fn uses_log_trigger(&self) -> bool {
@@ -486,7 +494,7 @@ impl PhaseSpec {
     }
 
     fn validate(&self, index: usize) -> Result<()> {
-        let field = format!("x-slurm.phases[{index}]");
+        let field = format!("slurm.phases[{index}]");
         validate_phase_identifier(&self.name, &format!("{field}.name"))?;
         if let Some(track) = self.track.as_deref() {
             validate_phase_identifier(track, &format!("{field}.track"))?;
@@ -495,34 +503,35 @@ impl PhaseSpec {
         if let Some(exit) = &self.exit {
             exit.validate(&format!("{field}.exit"))?;
         }
-        if matches!(self.min_seconds, Some(0)) {
-            bail!("{field}.min_seconds must be at least 1");
+        let min_seconds = self.min_seconds();
+        let expect_seconds = self.expect_seconds();
+        let warn_after_seconds = self.warn_after_seconds();
+        if matches!(min_seconds, Some(0)) {
+            bail!("{field}.min must be at least 1 second");
         }
-        if matches!(self.expect_seconds, Some(0)) {
-            bail!("{field}.expect_seconds must be at least 1");
+        if matches!(expect_seconds, Some(0)) {
+            bail!("{field}.expect must be at least 1 second");
         }
-        if matches!(self.warn_after_seconds, Some(0)) {
-            bail!("{field}.warn_after_seconds must be at least 1");
+        if matches!(warn_after_seconds, Some(0)) {
+            bail!("{field}.warn_after must be at least 1 second");
         }
-        if let (Some(min_s), Some(exp_s)) = (self.min_seconds, self.expect_seconds)
+        if let (Some(min_s), Some(exp_s)) = (min_seconds, expect_seconds)
             && min_s > exp_s
         {
-            bail!(
-                "{field} has min_seconds ({min_s}) > expect_seconds ({exp_s}); min_seconds must not exceed expect_seconds"
-            );
+            bail!("{field} has min ({min_s}s) > expect ({exp_s}s); min must not exceed expect");
         }
-        if let (Some(exp_s), Some(warn_s)) = (self.expect_seconds, self.warn_after_seconds)
+        if let (Some(exp_s), Some(warn_s)) = (expect_seconds, warn_after_seconds)
             && exp_s > warn_s
         {
             bail!(
-                "{field} has expect_seconds ({exp_s}) > warn_after_seconds ({warn_s}); expect_seconds must not exceed warn_after_seconds"
+                "{field} has expect ({exp_s}s) > warn_after ({warn_s}s); expect must not exceed warn_after"
             );
         }
-        if let (Some(min_s), Some(warn_s)) = (self.min_seconds, self.warn_after_seconds)
+        if let (Some(min_s), Some(warn_s)) = (min_seconds, warn_after_seconds)
             && min_s > warn_s
         {
             bail!(
-                "{field} has min_seconds ({min_s}) > warn_after_seconds ({warn_s}); min_seconds must not exceed warn_after_seconds"
+                "{field} has min ({min_s}s) > warn_after ({warn_s}s); min must not exceed warn_after"
             );
         }
         if let Some(count) = self.expect_count {
@@ -568,7 +577,7 @@ pub(super) fn validate_phases(phases: &[PhaseSpec]) -> Result<()> {
         phase.validate(index)?;
         if !seen_names.insert(phase.name.as_str()) {
             bail!(
-                "x-slurm.phases contains duplicate phase name '{}'",
+                "slurm.phases contains duplicate phase name '{}'",
                 phase.name
             );
         }
@@ -627,8 +636,9 @@ pub struct ExtractRuleSpec {
 
 impl ExtractRuleSpec {
     pub(super) fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
+        // Regex patterns are strictly literal and never submit-host
+        // interpolated so `$` end-of-line anchors need no `$$` escape.
         self.service = interpolate_string(&self.service, vars)?;
-        self.pattern = interpolate_string(&self.pattern, vars)?;
         interpolate_optional_string(&mut self.unit, vars)?;
         Ok(())
     }
@@ -659,13 +669,13 @@ pub(crate) fn extract_value_capture_index(compiled: &regex::Regex) -> Option<usi
 pub(super) fn validate_extract_rules(rules: &[ExtractRuleSpec]) -> Result<()> {
     if rules.len() > MAX_EXTRACT_RULES {
         bail!(
-            "x-slurm.extract defines {} rules; at most {MAX_EXTRACT_RULES} are supported",
+            "slurm.extract defines {} rules; at most {MAX_EXTRACT_RULES} are supported",
             rules.len()
         );
     }
     let mut seen_names = BTreeSet::new();
     for (index, rule) in rules.iter().enumerate() {
-        let field = format!("x-slurm.extract[{index}]");
+        let field = format!("slurm.extract[{index}]");
         validate_phase_identifier(&rule.name, &format!("{field}.name"))?;
         if !seen_names.insert(rule.name.as_str()) {
             bail!(
@@ -712,9 +722,9 @@ mod phase_tests {
             enter: PhaseTriggerSpec::Marker { service: None },
             exit: None,
             expect_idle: Vec::new(),
-            expect_seconds: None,
-            warn_after_seconds: None,
-            min_seconds: None,
+            expect: None,
+            warn_after: None,
+            min: None,
             repeat: false,
             expect_count: None,
             watchdog: None,
@@ -732,15 +742,15 @@ mod phase_tests {
         p.expect_count = Some(3);
         assert!(validate_phases(&[p]).is_err());
 
-        // min_seconds > expect_seconds and expect_seconds > warn_after_seconds.
+        // min > expect and expect > warn_after.
         let mut p = base_phase("step");
-        p.min_seconds = Some(60);
-        p.expect_seconds = Some(30);
+        p.min = Some(SpecDuration(60));
+        p.expect = Some(SpecDuration(30));
         assert!(validate_phases(&[p]).is_err());
 
         let mut p = base_phase("step");
-        p.expect_seconds = Some(120);
-        p.warn_after_seconds = Some(60);
+        p.expect = Some(SpecDuration(120));
+        p.warn_after = Some(SpecDuration(60));
         assert!(validate_phases(&[p]).is_err());
 
         // Duplicate expect_idle resource.
@@ -767,7 +777,7 @@ mod phase_tests {
         let mut p = base_phase("step");
         p.watchdog = Some(PhaseWatchdogOverride {
             gpu: Some(WatchdogResourceConfig {
-                window_seconds: Some(0),
+                window: Some(SpecDuration(0)),
                 compute_below_pct: None,
                 memory_resident_above_pct: None,
             }),

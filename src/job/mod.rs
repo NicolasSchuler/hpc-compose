@@ -72,7 +72,8 @@ pub mod repository {
         SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
     };
     pub use super::provenance::{
-        GitProvenance, JobProvenance, ResolvedImageDigest, collect_provenance,
+        GitProvenance, JobProvenance, ResolvedImageDigest, ServiceWrapProvenance,
+        collect_provenance, service_wrap_provenance, wrap_tool_label,
     };
     pub use super::record::{
         InventoryFailureBrief, InventoryPatternFindingBrief, InventoryServiceBrief,
@@ -245,18 +246,21 @@ pub mod archives {
         JobAnnotationRecord, ProvenanceClass, append_annotation_jsonl, load_annotations_jsonl,
         verify_annotation_numbers_by_reference,
     };
+    pub(crate) use super::artifacts::sign_exported_artifact_bundles;
     pub use super::artifacts::{
-        ArtifactBundleManifest, ArtifactEntryMetadata, ArtifactExportOptions, ArtifactExportReport,
-        ArtifactManifest, BundleExportReport, artifact_manifest_path_for_record,
-        artifact_payload_dir_for_record, artifacts_dir_for_record, export_artifacts,
-        resolve_export_dir,
+        ArtifactBundleManifest, ArtifactBundleVerifyEntry, ArtifactEntryMetadata,
+        ArtifactExportOptions, ArtifactExportReport, ArtifactManifest, ArtifactVerifyReport,
+        BundleExportReport, artifact_manifest_path_for_record, artifact_payload_dir_for_record,
+        artifacts_dir_for_record, export_artifacts, resolve_export_dir,
+        verify_exported_artifacts_with_trust,
     };
+    pub(crate) use super::bundle::export_run_bundle_with_signing;
     pub use super::bundle::{
         BUNDLE_EXPORT_POLICY_VERSION, BUNDLE_RECEIPT_SCHEMA_VERSION, BundleOmission,
         BundleReportGenerator, JobBundleReceiptEntry, REDACTION_REPORT_SCHEMA_VERSION,
         RedactionReport, RedactionSummary, RunBundleExportOptions, RunBundleExportReport,
         RunBundleReceipt, RunBundleVerifyReport, build_bundle_tarball_no_clobber,
-        export_run_bundle, verify_run_bundle,
+        export_run_bundle, verify_run_bundle, verify_run_bundle_with_trust,
     };
 }
 

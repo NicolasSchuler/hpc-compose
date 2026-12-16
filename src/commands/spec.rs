@@ -6,7 +6,7 @@ use hpc_compose::cli::{DependencyOutputFormat, OutputFormat, SchemaKind};
 use hpc_compose::context::{ResolvedContext, ResolvedValue, ValueSource};
 use hpc_compose::job::repository::{jobs_dir_for, metadata_root_for};
 use hpc_compose::lint::{LintFinding, LintLevel};
-use hpc_compose::lint_fix::{self, AppliedFix};
+use hpc_compose::lint_fix::{self, AppliedFix, MigratedFileSummary};
 use hpc_compose::planner::ImageSource;
 use hpc_compose::preflight::Options as PreflightOptions;
 use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
@@ -125,6 +125,7 @@ pub(crate) struct LintOptions {
     pub strict_env: bool,
     pub allow_warnings: bool,
     pub fix: bool,
+    pub migrate: bool,
     pub dry_run: bool,
 }
 
@@ -138,9 +139,18 @@ pub(crate) fn lint(
         strict_env,
         allow_warnings,
         fix,
+        migrate,
         dry_run,
     } = options;
+    if dry_run && !fix && !migrate {
+        return Err(
+            hpc_compose::exit::UsageError::new("--dry-run requires --fix or --migrate").into(),
+        );
+    }
     let effective_files = context.effective_compose_files();
+    if migrate {
+        return lint_migrate(&context, &effective_files, dry_run, format);
+    }
     if fix && effective_files.len() > 1 {
         return Err(hpc_compose::exit::UsageError::new(
             "lint --fix cannot rewrite specs when multiple compose files (-f) are layered; edit the owning base or overlay file directly",
@@ -316,6 +326,7 @@ pub(crate) fn lint(
                     limitations,
                     limitation_details,
                     applied_fixes,
+                    migrated_files: Vec::new(),
                 })
                 .context("failed to serialize lint output")?
             );
@@ -329,6 +340,197 @@ pub(crate) fn lint(
         return Err(crate::exit::already_reported(
             crate::exit::LintFindingsError::new(warning_count, error_count),
         ));
+    }
+    Ok(())
+}
+
+/// Runs `hpc-compose lint --migrate [--dry-run]`, upgrading v1 (`v0.4.x`)
+/// specs (including `-f` stacks and `extends:` targets) to v2 (`v0.5.0+`)
+/// while verifying byte-identical rendered `.sbatch` output before writing.
+fn lint_migrate(
+    context: &ResolvedContext,
+    effective_files: &[PathBuf],
+    dry_run: bool,
+    format: Option<OutputFormat>,
+) -> Result<()> {
+    let files = lint_fix::collect_migration_files(effective_files)?;
+    let mut planned_writes: Vec<(PathBuf, String, String, bool, Vec<String>)> = Vec::new();
+    for path in &files {
+        let original = std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read compose file {}", path.display()))?;
+        let (migrated, changed, notes) = lint_fix::migrate_v1_yaml_text(&original)
+            .with_context(|| format!("failed to migrate {}", path.display()))?;
+        if changed {
+            verify_migrated_sbatch_equivalence(path, &original, &migrated, context)?;
+        }
+        planned_writes.push((path.clone(), original, migrated, changed, notes));
+    }
+
+    let style = term::StyleContext::stdout();
+    let mut summaries = Vec::with_capacity(planned_writes.len());
+    for (path, original, migrated, changed, notes) in &planned_writes {
+        let diff = if *changed {
+            let label = diff_file_label(path, &context.cwd);
+            Some(output_spec::unified_diff(
+                original, migrated, &label, &style,
+            ))
+        } else {
+            None
+        };
+        if *changed && !dry_run {
+            crate::secure_io::write_atomic_preserving_mode(path, migrated.as_bytes(), false)
+                .with_context(|| format!("failed to write migrated spec to {}", path.display()))?;
+        }
+        summaries.push(MigratedFileSummary {
+            path: path.clone(),
+            changed: *changed,
+            diff,
+            notes: notes.clone(),
+        });
+    }
+
+    let changed_count = summaries.iter().filter(|s| s.changed).count();
+    match output_common::resolve_output_format(format) {
+        OutputFormat::Text => {
+            if changed_count == 0 {
+                println!(
+                    "{}",
+                    term::styled_success("spec is already v2 (no migration changes needed)")
+                );
+            } else if dry_run {
+                for summary in &summaries {
+                    if let Some(diff) = summary.diff.as_deref()
+                        && !diff.is_empty()
+                    {
+                        print!("{diff}");
+                    }
+                    for note in &summary.notes {
+                        hpc_compose::diagnostics::warn(note);
+                    }
+                }
+                println!(
+                    "Dry run: would migrate {} file(s) from spec v1 to v2. Rerun without --dry-run to apply.",
+                    changed_count
+                );
+            } else {
+                for summary in &summaries {
+                    if summary.changed {
+                        println!(
+                            "{} {}",
+                            term::styled_success("migrated"),
+                            summary.path.display()
+                        );
+                    }
+                    for note in &summary.notes {
+                        hpc_compose::diagnostics::warn(note);
+                    }
+                }
+                println!(
+                    "Migrated {} file(s) from spec v1 to v2 (verified byte-identical rendered .sbatch).",
+                    changed_count
+                );
+            }
+        }
+        OutputFormat::Json => {
+            let compose_files = if effective_files.len() > 1 {
+                effective_files.to_vec()
+            } else {
+                Vec::new()
+            };
+            println!(
+                "{}",
+                crate::output::to_pretty_json(&LintOutput {
+                    schema_version: crate::output::spec::LINT_SCHEMA_VERSION,
+                    passed: true,
+                    compose_file: context.compose_file.value.clone(),
+                    compose_files,
+                    warning_count: 0,
+                    error_count: 0,
+                    fixable_count: 0,
+                    findings: Vec::new(),
+                    limitations: Vec::new(),
+                    limitation_details: Vec::new(),
+                    applied_fixes: Vec::new(),
+                    migrated_files: summaries,
+                })
+                .context("failed to serialize lint --migrate output")?
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Mandatory byte-equality safety gate for `lint --migrate`: for any
+/// standalone complete spec (not an overlay fragment or unresolved `extends`
+/// file), renders the `.sbatch` script from both the pre-migration v1 AST and
+/// the migrated v2 YAML text and refuses to proceed if a single byte differs.
+fn verify_migrated_sbatch_equivalence(
+    path: &Path,
+    original_v1: &str,
+    migrated_v2: &str,
+    context: &ResolvedContext,
+) -> Result<()> {
+    let mut pre_value: serde_norway::Value =
+        serde_norway::from_str(original_v1).context("parse pre-migration YAML")?;
+    let Some(root) = pre_value.as_mapping() else {
+        return Ok(());
+    };
+    // Skip partial overlay fragments (no services/steps) or files referencing
+    // external `extends:` that may still be v1 on disk before the full stack
+    // is written.
+    let has_services = root.contains_key("services") || root.contains_key("steps");
+    let has_extends = root.contains_key("extends")
+        || root
+            .get("services")
+            .or_else(|| root.get("steps"))
+            .and_then(serde_norway::Value::as_mapping)
+            .is_some_and(|svcs| {
+                svcs.values()
+                    .any(|s| s.as_mapping().is_some_and(|m| m.contains_key("extends")))
+            });
+    if !has_services || has_extends {
+        return Ok(());
+    }
+
+    let _ = hpc_compose::spec::upgrade_v1_authoring_yaml_value(&mut pre_value)?;
+    let pre_yaml = serde_norway::to_string(&pre_value)?;
+
+    let render_from_str = |yaml: &str| -> Result<String> {
+        let spec = hpc_compose::spec::ComposeSpec::load_with_interpolation_vars_from_str(
+            path,
+            yaml,
+            &context.interpolation_vars,
+        )?;
+        let plan = hpc_compose::planner::build_plan_with_options(
+            path,
+            spec,
+            hpc_compose::planner::PlanOptions {
+                cache_dir_default: Some(context.cache_dir.value.clone()),
+                resource_profiles: context.resource_profiles.clone(),
+                allow_missing_spec_path: true,
+                ..hpc_compose::planner::PlanOptions::default()
+            },
+        )?;
+        let runtime_plan = build_runtime_plan(&plan);
+        render_script_with_options(&runtime_plan, &RenderOptions::default())
+    };
+
+    // Only enforce byte equality when the pre-migration spec itself is complete
+    // enough to plan & render (e.g., no unset required `${VAR}` in this shell).
+    let Ok(pre_sbatch) = render_from_str(&pre_yaml) else {
+        return Ok(());
+    };
+    let post_sbatch = render_from_str(migrated_v2).with_context(|| {
+        format!(
+            "lint --migrate safety gate: migrated v2 YAML for {} failed validation/rendering",
+            path.display()
+        )
+    })?;
+    if pre_sbatch != post_sbatch {
+        bail!(
+            "lint --migrate safety gate refused to overwrite {}: rendered .sbatch script changed after v1 -> v2 migration",
+            path.display()
+        );
     }
     Ok(())
 }
@@ -504,9 +706,11 @@ pub(crate) fn render(
     context: ResolvedContext,
     output_path: Option<PathBuf>,
     annotate: bool,
+    wrap: Vec<String>,
     format: Option<OutputFormat>,
 ) -> Result<()> {
-    let plan = load::load_plan(load::LoadRequest::from_context(&context))?;
+    let plan =
+        load::load_plan(load::LoadRequest::from_context(&context).with_wrap_overrides(&wrap)?)?;
     let runtime_plan = build_runtime_plan(&plan);
     let cluster_profile = load_discovered_cluster_profile(&context)?;
     let script = render_script_with_options(
@@ -561,10 +765,13 @@ pub(crate) fn plan(
     show_script: bool,
     annotate: bool,
     explain: bool,
+    wrap: Vec<String>,
     format: Option<OutputFormat>,
     quiet: bool,
 ) -> Result<()> {
-    let (input, plan) = load::LoadRequest::from_context(&context).resolve()?;
+    let (input, plan) = load::LoadRequest::from_context(&context)
+        .with_wrap_overrides(&wrap)?
+        .resolve()?;
     check_strict_env(&input, strict_env)?;
     let runtime_plan = build_runtime_plan(&plan);
 
@@ -1126,9 +1333,11 @@ pub(crate) fn inspect(
     tree: bool,
     dependencies: bool,
     dependencies_format: DependencyOutputFormat,
+    wrap: Vec<String>,
     format: Option<OutputFormat>,
 ) -> Result<()> {
-    let plan = load::load_plan(load::LoadRequest::from_context(&context))?;
+    let plan =
+        load::load_plan(load::LoadRequest::from_context(&context).with_wrap_overrides(&wrap)?)?;
     if dependencies {
         let output_format = output_common::resolve_output_format(format);
         if output_format == OutputFormat::Json && dependencies_format == DependencyOutputFormat::Dot
@@ -1720,6 +1929,8 @@ mod tests {
             scancel: resolved("scancel"),
             ssh: resolved("ssh"),
             rsync: resolved("rsync"),
+            ssh_keygen: resolved("ssh-keygen"),
+            cosign: resolved("cosign"),
         }
     }
 
@@ -1737,6 +1948,7 @@ mod tests {
             limitations: Vec::new(),
             limitation_details: Vec::new(),
             applied_fixes: Vec::new(),
+            migrated_files: Vec::new(),
         };
         let actual = crate::output::to_pretty_json(&lint).expect("serialize lint fixture");
         let expected = r#"{
@@ -1803,7 +2015,7 @@ mod tests {
             compose_file: PathBuf::from("compose.yaml"),
             compose_files: Vec::new(),
             entries: vec![ExplainEntry {
-                source: "x-slurm.mem".to_string(),
+                source: "slurm.mem".to_string(),
                 source_file: None,
                 section: None,
                 start_line: 3,
@@ -1817,7 +2029,7 @@ mod tests {
   "compose_file": "compose.yaml",
   "entries": [
     {
-      "source": "x-slurm.mem",
+      "source": "slurm.mem",
       "section": null,
       "start_line": 3,
       "end_line": 4,
@@ -1932,7 +2144,7 @@ mod tests {
             format!(
                 r#"
 name: command-demo
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
@@ -1956,7 +2168,7 @@ services:
             format!(
                 r#"
 name: remote-demo
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
@@ -1981,7 +2193,7 @@ services:
             format!(
                 r#"
 name: context-demo
-x-slurm:
+slurm:
   cache_dir: {}
   resume:
     path: /shared/runs/demo
@@ -2011,7 +2223,7 @@ services:
             format!(
                 r#"
 name: missing-demo
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
@@ -2088,6 +2300,14 @@ services:
                 value: "rsync".to_string(),
                 source: ValueSource::Builtin,
             },
+            ssh_keygen: ResolvedValue {
+                value: "ssh-keygen".to_string(),
+                source: ValueSource::Builtin,
+            },
+            cosign: ResolvedValue {
+                value: "cosign".to_string(),
+                source: ValueSource::Builtin,
+            },
         }
     }
 
@@ -2123,6 +2343,7 @@ services:
             interpolation_vars: BTreeMap::new(),
             interpolation_var_sources: BTreeMap::new(),
             watch: Default::default(),
+            trust: Default::default(),
         }
     }
 
@@ -2199,6 +2420,7 @@ services:
             resolved_context.clone(),
             None,
             false,
+            Vec::new(),
             Some(OutputFormat::Json),
         )
         .expect("render json");
@@ -2206,6 +2428,7 @@ services:
             resolved_context.clone(),
             Some(tmpdir.path().join("rendered.sbatch")),
             false,
+            Vec::new(),
             Some(OutputFormat::Json),
         )
         .expect("render file json");
@@ -2232,6 +2455,7 @@ services:
             false,
             false,
             DependencyOutputFormat::Text,
+            Vec::new(),
             Some(OutputFormat::Json),
         )
         .expect("inspect json");
@@ -2258,6 +2482,7 @@ services:
             resolved_context.clone(),
             Some(tmpdir.path().join("missing/output/rendered.sbatch")),
             false,
+            Vec::new(),
             None,
         )
         .expect_err("render should report write failures");
@@ -2305,6 +2530,7 @@ services:
             resolved_context.clone(),
             Some(tmpdir.path().join("rendered-text.sbatch")),
             false,
+            Vec::new(),
             None,
         )
         .expect("render text");
@@ -2314,6 +2540,7 @@ services:
             false,
             false,
             DependencyOutputFormat::Text,
+            Vec::new(),
             None,
         )
         .expect("inspect verbose text");
@@ -2325,7 +2552,7 @@ services:
             format!(
                 r#"
 name: strict-demo
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:

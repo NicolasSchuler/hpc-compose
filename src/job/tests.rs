@@ -25,12 +25,14 @@ fn runtime_plan(tmpdir: &Path) -> RuntimePlan {
         slurm: SlurmConfig::default(),
         ordered_services: vec![
             RuntimeService {
+                read_only: false,
                 name: "api".into(),
                 runtime_image: tmpdir.join("api.sqsh"),
                 execution: ExecutionSpec::Shell("echo api".into()),
                 environment: Vec::new(),
                 volumes: Vec::new(),
                 working_dir: None,
+                wrap: None,
                 depends_on: Vec::new(),
                 readiness: None,
                 assertions: None,
@@ -41,12 +43,14 @@ fn runtime_plan(tmpdir: &Path) -> RuntimePlan {
                 source: ImageSource::Remote("docker://redis:7".into()),
             },
             RuntimeService {
+                read_only: false,
                 name: "worker".into(),
                 runtime_image: tmpdir.join("worker.sqsh"),
                 execution: ExecutionSpec::Shell("echo worker".into()),
                 environment: Vec::new(),
                 volumes: Vec::new(),
                 working_dir: None,
+                wrap: None,
                 depends_on: Vec::new(),
                 readiness: None,
                 assertions: None,
@@ -336,7 +340,7 @@ fn build_status_snapshot_and_log_selection_cover_additional_paths() {
     let compose = tmpdir.path().join("compose.yaml");
     fs::write(
         &compose,
-        "x-slurm:\n  nodes: 4\nservices:\n  app:\n    image: redis:7\n",
+        "slurm:\n  nodes: 4\nservices:\n  app:\n    image: redis:7\n",
     )
     .expect("compose");
     let plan = runtime_plan(tmpdir.path());
@@ -1680,7 +1684,7 @@ fn export_artifacts_copies_payloads_into_resolved_directory() {
     fs::write(
         &compose,
         r#"
-x-slurm:
+slurm:
   artifacts:
     export_dir: ./results/${SLURM_JOB_ID}
     paths:
@@ -1766,7 +1770,7 @@ fn export_artifacts_uses_tracked_export_dir_without_reparsing_compose() {
     fs::write(
         &compose,
         r#"
-x-slurm:
+slurm:
   artifacts:
     export_dir: ./results/${SLURM_JOB_ID}
     paths:
@@ -1845,7 +1849,7 @@ fn export_artifacts_preserves_symlinks() {
     fs::write(
         &compose,
         r#"
-x-slurm:
+slurm:
   artifacts:
     export_dir: ./results/${SLURM_JOB_ID}
     paths:
@@ -1954,7 +1958,7 @@ fn export_artifacts_requires_manifest_and_configured_block() {
     fs::write(
         &compose,
         r#"
-x-slurm:
+slurm:
   artifacts:
     export_dir: ./results
     paths:
@@ -1989,7 +1993,7 @@ fn export_artifacts_reports_manifest_mismatch_and_missing_payloads() {
     fs::write(
         &compose,
         r#"
-x-slurm:
+slurm:
   artifacts:
     export_dir: ./results/${SLURM_JOB_ID}
     paths:
@@ -2101,7 +2105,7 @@ fn export_artifacts_supports_named_bundles_and_tarballs() {
     fs::write(
         &compose,
         r#"
-x-slurm:
+slurm:
   artifacts:
     export_dir: ./results/${SLURM_JOB_ID}
     paths:

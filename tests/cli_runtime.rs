@@ -50,7 +50,7 @@ fn write_static_advisory_compose(tmpdir: &Path, cache_dir: &Path) -> PathBuf {
         "static-advisories.yaml",
         &format!(
             r#"name: static-advisories
-x-slurm:
+slurm:
   time: '00:10:00'
   cache_dir: {}
   nodes: 1
@@ -66,22 +66,21 @@ services:
       OMP_PROC_BIND: close
     readiness:
       type: sleep
-      seconds: 1
-    x-slurm:
+      duration: 1
+    slurm:
       ntasks: 1
       cpus_per_task: 3
       gpus: 1
-    x-runtime:
-      prepare:
-        commands:
-          - echo prepared
+    prepare:
+      commands:
+        - echo prepared
   worker:
     image: python:3.11-slim
     command: /bin/true
     depends_on:
       bootstrap:
         condition: service_healthy
-    x-slurm:
+    slurm:
       ntasks: 1
       cpus_per_task: 3
       gpus: 1
@@ -222,12 +221,12 @@ fn batch_signal_is_forwarded_to_the_running_service_step() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
   time: "00:10:00"
   signal:
     name: USR1
-    at_seconds: 60
+    at: 60
     shell: batch
 services:
   app:
@@ -349,7 +348,7 @@ fn up_print_endpoints_surfaces_readiness_endpoints_in_json() {
         &compose,
         format!(
             r#"name: endpoints-test
-x-slurm:
+slurm:
   cache_dir: {cache_dir}
   time: "00:10:00"
 services:
@@ -370,7 +369,7 @@ services:
     command: ["true"]
     readiness:
       type: sleep
-      seconds: 1
+      duration: 1
 "#
         ),
     )
@@ -487,7 +486,7 @@ fn alloc_exports_hpc_compose_environment_inside_salloc() {
         &format!(
             r#"
 name: alloc-demo
-x-slurm:
+slurm:
   cache_dir: {}
   job_name: alloc-demo
   nodes: 2
@@ -500,7 +499,7 @@ services:
     command: ["echo", "ok"]
     environment:
       OMP_NUM_THREADS: '4'
-    x-slurm:
+    slurm:
       cpus_per_task: 2
 "#,
             cache_dir.display(),
@@ -588,7 +587,7 @@ fn alloc_rejects_array_and_scheduler_dependency_before_salloc() {
         "array.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   array: 0-3
 services:
   app:
@@ -613,7 +612,7 @@ services:
         ],
     );
     assert_failure(&array);
-    assert!(stderr_text(&array).contains("alloc does not support x-slurm.array"));
+    assert!(stderr_text(&array).contains("alloc does not support slurm.array"));
     assert!(!salloc_called.exists());
 
     let dependency_compose = write_compose(
@@ -621,8 +620,8 @@ services:
         "dependency.yaml",
         &format!(
             r#"
-x-slurm:
-  after_job: "12345"
+slurm:
+  dependency: "12345"
 services:
   app:
     image: {}
@@ -669,7 +668,7 @@ fn alloc_rejects_singleton_dependency_before_salloc() {
         "singleton.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   dependency: singleton
 services:
   app:
@@ -712,7 +711,7 @@ fn run_service_inside_allocation_uses_srun_without_sbatch() {
         &format!(
             r#"
 name: run-alloc
-x-slurm:
+slurm:
   cache_dir: {}
   cpus_per_task: 2
 services:
@@ -721,7 +720,7 @@ services:
     command: ["echo", "base"]
     environment:
       OMP_NUM_THREADS: '4'
-    x-slurm:
+    slurm:
       cpus_per_task: 2
 "#,
             cache_dir.display(),
@@ -812,7 +811,7 @@ fn status_array_merges_squeue_and_sacct_rows() {
         &format!(
             r#"
 name: array-demo
-x-slurm:
+slurm:
   cache_dir: {}
   array: "7-8"
 services:
@@ -901,7 +900,7 @@ fn status_and_stats_degrade_when_scheduler_commands_are_missing() {
         &format!(
             r#"
 name: missing-tools
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
@@ -976,7 +975,7 @@ fn status_reads_scheduler_times_in_utc_when_the_caller_runs_in_another_time_zone
         &format!(
             r#"
 name: scheduler-time-zone
-x-slurm:
+slurm:
   cache_dir: {}
   time: "01:00:00"
 services:
@@ -1080,18 +1079,18 @@ fn status_and_stats_surface_idle_resource_watchdog_warning() {
         &format!(
             r#"
 name: watchdog-demo
-x-slurm:
+slurm:
   cache_dir: {}
   metrics:
-    interval_seconds: 60
+    interval: 60
   watchdog:
-    grace_period_seconds: 1
+    grace_period: 1
     gpu:
-      window_seconds: 120
+      window: 120
       compute_below_pct: 2
       memory_resident_above_pct: 20
     cpu:
-      window_seconds: 120
+      window: 120
       compute_below_pct: 5
       memory_resident_above_pct: 20
 services:
@@ -1254,7 +1253,7 @@ fn concurrent_up_invocations_for_same_spec_fail_fast_on_lock() {
         &format!(
             r#"
 name: lock-demo
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
@@ -1332,7 +1331,7 @@ fn submit_passes_burst_buffer_directives_to_sbatch_script() {
         "compose.yaml",
         &format!(
             r##"
-x-slurm:
+slurm:
   cache_dir: {}
   burst_buffer:
     directives:
@@ -1407,7 +1406,7 @@ fn submit_runtime_stages_through_shared_scratch_and_cleans_up_on_success() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
   scratch:
     scope: shared
@@ -1473,7 +1472,7 @@ fn up_renders_cluster_side_huggingface_stage_in_step() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
   stage_in:
     - to: /models/llama
@@ -1586,21 +1585,19 @@ fn submit_runtime_loads_top_level_and_service_modules() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   cache_dir: {}
-x-env:
-  modules:
-    purge: true
-    load:
-      - gcc/13
+modules:
+  purge: true
+  load:
+    - gcc/13
 services:
   app:
     image: {}
     command: /bin/true
-    x-env:
-      modules:
-        load:
-          - cuda/12.4
+    modules:
+      load:
+        - cuda/12.4
 "#,
             cache_dir.display(),
             local_image.display()
@@ -1813,16 +1810,15 @@ fn submit_sif_backend_runs_prepare_render_submit_with_fake_runtime(backend: &str
             r#"
 runtime:
   backend: {backend}
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
     image: docker://alpine:3.19
     command: /bin/true
-    x-runtime:
-      prepare:
-        commands:
-          - echo prepared
+    prepare:
+      commands:
+        - echo prepared
 "#,
             cache_dir.display()
         ),
@@ -1896,11 +1892,11 @@ services:
   app:
     image: {}
     command: /bin/true
-    x-slurm:
+    slurm:
       failure_policy:
         mode: restart_on_failure
         max_restarts: 3
-        backoff_seconds: 1
+        backoff: 1
 "#,
             local_image.display()
         ),
@@ -1979,7 +1975,7 @@ services:
   sidecar:
     image: {}
     command: /bin/false
-    x-slurm:
+    slurm:
       failure_policy:
         mode: ignore
 "#,
@@ -2053,11 +2049,11 @@ services:
   flaky:
     image: {}
     command: /bin/false
-    x-slurm:
+    slurm:
       failure_policy:
         mode: restart_on_failure
         max_restarts: 1
-        backoff_seconds: 1
+        backoff: 1
 "#,
             local_image.display()
         ),
@@ -2098,12 +2094,12 @@ services:
   loopy:
     image: {}
     command: /bin/false
-    x-slurm:
+    slurm:
       failure_policy:
         mode: restart_on_failure
         max_restarts: 5
-        backoff_seconds: 1
-        window_seconds: 60
+        backoff: 1
+        window: 60
         max_restarts_in_window: 2
 "#,
             local_image.display()
@@ -2152,12 +2148,12 @@ services:
   spaced:
     image: {}
     command: /bin/false
-    x-slurm:
+    slurm:
       failure_policy:
         mode: restart_on_failure
         max_restarts: 5
-        backoff_seconds: 1
-        window_seconds: 2
+        backoff: 1
+        window: 2
         max_restarts_in_window: 1
 "#,
             local_image.display()
@@ -2469,7 +2465,7 @@ fn logs_command_filters_by_grep_and_coarse_since() {
         &format!(
             r#"
 name: demo
-x-slurm:
+slurm:
   job_name: demo
   time: "00:10:00"
   cache_dir: {}
@@ -4976,10 +4972,10 @@ fn run_command_sanitizes_default_script_path_for_service_names() {
         &format!(
             r#"
 name: demo
-x-slurm:
+slurm:
   cache_dir: {}
 services:
-  "svc/name":
+  "svc.name":
     image: {}
 "#,
             tmpdir.path().join("cache").display(),
@@ -5008,7 +5004,7 @@ services:
             squeue.to_str().expect("path"),
             "--sacct-bin",
             sacct.to_str().expect("path"),
-            "svc/name",
+            "svc.name",
             "--",
             "/bin/true",
         ],
@@ -5017,7 +5013,7 @@ services:
     assert!(
         tmpdir
             .path()
-            .join("hpc-compose-run-svc_x2f_name.sbatch")
+            .join("hpc-compose-run-svc_x2e_name.sbatch")
             .exists()
     );
     assert!(stdout_text(&run).contains(".hpc-compose/latest-run.json"));
@@ -5116,11 +5112,11 @@ fn up_command_passes_job_dependencies_on_sbatch_cli() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
-  after_job:
+slurm:
+  dependency:
     id: "12345"
     condition: afterok
-  dependency: singleton
+    singleton: true
 services:
   app:
     image: {}
@@ -5165,11 +5161,11 @@ fn run_command_passes_scheduler_dependency_to_sbatch_cli_and_tracks_latest_run()
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
-  after_job:
+slurm:
+  dependency:
     id: "12345"
     condition: afterok
-  dependency: singleton
+    singleton: true
 services:
   app:
     image: {}
@@ -5228,7 +5224,7 @@ fn run_command_rejects_arrays_before_sbatch_and_script_write() {
         "array-run.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   array: 0-3
 services:
   app:
@@ -5260,7 +5256,7 @@ services:
         ],
     );
     assert_failure(&output);
-    assert!(stderr_text(&output).contains("x-slurm.array requires --detach"));
+    assert!(stderr_text(&output).contains("slurm.array requires --detach"));
     assert!(!script_out.exists());
     assert!(!sbatch_log.exists());
 }
@@ -5276,7 +5272,7 @@ fn up_host_backend_detach_renders_direct_host_runtime() {
 name: host-demo
 runtime:
   backend: host
-x-slurm:
+slurm:
   job_name: host-demo
   time: "00:02:00"
   cache_dir: {}
@@ -5335,7 +5331,7 @@ fn up_gres_overrides_gpu_aliases_in_allocation_and_service_steps() {
         &format!(
             r#"
 name: gres-demo
-x-slurm:
+slurm:
   job_name: gres-demo
   time: "00:02:00"
   cache_dir: {}
@@ -5346,7 +5342,7 @@ services:
     command:
       - python
       - train.py
-    x-slurm:
+    slurm:
       gres: gpu:h100:1
 "#,
             tmpdir.path().join("cache").display(),
@@ -5389,7 +5385,7 @@ fn local_submit_rejects_scheduler_arrays_and_dependencies() {
         "array.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   array: 0-3
 services:
   app:
@@ -5412,15 +5408,15 @@ services:
         ],
     );
     assert_failure(&array);
-    assert!(stderr_text(&array).contains("--local does not support x-slurm.array"));
+    assert!(stderr_text(&array).contains("--local does not support slurm.array"));
 
     let dependency_compose = write_compose(
         tmpdir.path(),
         "dependency.yaml",
         &format!(
             r#"
-x-slurm:
-  after_job: "12345"
+slurm:
+  dependency: "12345"
 services:
   app:
     image: {}
@@ -5455,7 +5451,7 @@ fn array_submit_requires_detached_mode() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   array: 0-3
 services:
   app:
@@ -5480,7 +5476,7 @@ services:
         ],
     );
     assert_failure(&output);
-    assert!(stderr_text(&output).contains("x-slurm.array requires --detach"));
+    assert!(stderr_text(&output).contains("slurm.array requires --detach"));
 }
 
 #[test]
@@ -6188,7 +6184,7 @@ fn notebook_promote_writes_batch_spec_from_latest_record() {
     assert!(yaml.contains("/hpc-compose/notebook-promote/analysis.ipynb"));
     assert!(yaml.contains("/hpc-compose/notebook-promote/analysis.promoted.ipynb"));
     assert!(yaml.contains("${SEED:-1}"));
-    assert!(yaml.contains("x-runtime"));
+    assert!(yaml.contains("prepare:"));
     assert!(yaml.contains("pip install --no-cache-dir -r /hpc-compose/prepare/requirements.txt"));
     assert!(yaml.contains("pip install --no-cache-dir pandas"));
     assert!(yaml.contains("pip install --no-cache-dir papermill"));
@@ -6829,7 +6825,7 @@ fn submit_json_keeps_stdout_parseable_when_resume_diff_blocks_submission() {
         &format!(
             r#"
 name: demo
-x-slurm:
+slurm:
   cache_dir: {}
   resume:
     path: {}
@@ -6865,7 +6861,7 @@ services:
         format!(
             r#"
 name: demo
-x-slurm:
+slurm:
   cache_dir: {}
   resume:
     path: {}
@@ -7364,7 +7360,7 @@ fn reach_prints_multiplexed_tunnel_for_tcp_readiness_service() {
         &compose,
         format!(
             r#"name: reach-test
-x-slurm:
+slurm:
   cache_dir: {}
   time: "00:10:00"
 services:
@@ -7487,7 +7483,7 @@ fn reach_http_readiness_url_points_the_browser_at_the_loopback_tunnel_end() {
         &compose,
         format!(
             r#"name: reach-http
-x-slurm:
+slurm:
   cache_dir: {}
   time: "00:10:00"
 services:
@@ -7562,7 +7558,7 @@ fn pull_prints_multiplexed_rsync_line_and_copies_nothing() {
         &compose,
         format!(
             r#"name: pull-test
-x-slurm:
+slurm:
   cache_dir: {}
   time: "00:10:00"
   artifacts:
@@ -8251,7 +8247,7 @@ fn diff_command_reports_compact_resource_and_outcome_changes() {
 name: demo
 runtime:
   backend: pyxis
-x-slurm:
+slurm:
   time: "00:10:00"
   cpus_per_task: 2
   mem: 4G
@@ -8266,7 +8262,7 @@ services:
 name: demo
 runtime:
   backend: pyxis
-x-slurm:
+slurm:
   time: "00:20:00"
   cpus_per_task: 4
   mem: 8G
@@ -8318,6 +8314,7 @@ services:
         image_digests: std::collections::BTreeMap::new(),
         staged_inputs: std::collections::BTreeMap::new(),
         source_content_hash: None,
+        service_wraps: std::collections::BTreeMap::new(),
     });
     second.provenance = Some(JobProvenance {
         tool_version: "0.0.2".to_string(),
@@ -8330,6 +8327,7 @@ services:
         image_digests: std::collections::BTreeMap::new(),
         staged_inputs: std::collections::BTreeMap::new(),
         source_content_hash: None,
+        service_wraps: std::collections::BTreeMap::new(),
     });
     write_submission_record(&first).expect("write first");
     write_submission_record(&second).expect("write second");
@@ -8368,7 +8366,7 @@ services:
     assert!(text_stdout.contains("11111"));
     assert!(text_stdout.contains("22222"));
     assert!(text_stdout.contains("scheduler.state"));
-    assert!(text_stdout.contains("x-slurm.time"));
+    assert!(text_stdout.contains("slurm.time"));
     assert!(text_stdout.contains("services.app.image"));
 
     let json = run_cli(
@@ -8384,7 +8382,7 @@ services:
             .as_array()
             .unwrap()
             .iter()
-            .any(|change| change["path"] == "x-slurm.time")
+            .any(|change| change["path"] == "slurm.time")
     );
     // Provenance pinned on each record (#9) is surfaced as provenance_changes.
     let provenance_changes = value["provenance_changes"]
@@ -8432,13 +8430,12 @@ fn diff_malformed_config_snapshot_reports_note_and_keeps_outcome_changes() {
     fs::write(&script, "#!/bin/bash\n").expect("script");
 
     let left_options = SubmissionRecordBuildOptions {
-        config_snapshot_yaml: Some("x-slurm: [not valid".to_string()),
+        config_snapshot_yaml: Some("slurm: [not valid".to_string()),
         ..SubmissionRecordBuildOptions::default()
     };
     let right_options = SubmissionRecordBuildOptions {
         config_snapshot_yaml: Some(
-            "x-slurm:\n  time: \"00:20:00\"\nservices:\n  app:\n    image: python:3.11\n"
-                .to_string(),
+            "slurm:\n  time: \"00:20:00\"\nservices:\n  app:\n    image: python:3.11\n".to_string(),
         ),
         ..SubmissionRecordBuildOptions::default()
     };
@@ -8582,7 +8579,7 @@ fn diff_jobs_builds_nway_matrix_text_and_csv() {
     // Same partition across all three; differing time + per-service image.
     let snapshot = |time: &str, image: &str| {
         format!(
-            "name: demo\nx-slurm:\n  partition: gpu\n  time: \"{time}\"\nservices:\n  app:\n    image: {image}\n",
+            "name: demo\nslurm:\n  partition: gpu\n  time: \"{time}\"\nservices:\n  app:\n    image: {image}\n",
         )
     };
     write_matrix_record(
@@ -8633,7 +8630,7 @@ fn diff_jobs_builds_nway_matrix_text_and_csv() {
     let rows = value["rows"].as_array().expect("rows array");
     let time_row = rows
         .iter()
-        .find(|row| row["path"] == "x-slurm.time")
+        .find(|row| row["path"] == "slurm.time")
         .expect("time row present");
     assert_eq!(time_row["section"], "resources");
     assert_eq!(
@@ -8646,7 +8643,7 @@ fn diff_jobs_builds_nway_matrix_text_and_csv() {
         ["00:10:00", "00:20:00", "00:30:00"]
     );
     // The identical partition field is collapsed (no row).
-    assert!(!rows.iter().any(|row| row["path"] == "x-slurm.partition"));
+    assert!(!rows.iter().any(|row| row["path"] == "slurm.partition"));
 
     // Text: legend lists every run, and differing rows are shown.
     let text = run_cli(tmpdir.path(), &["diff", "--jobs", "11111,22222,33333"]);
@@ -8655,7 +8652,7 @@ fn diff_jobs_builds_nway_matrix_text_and_csv() {
     assert!(text_stdout.contains("11111"));
     assert!(text_stdout.contains("22222"));
     assert!(text_stdout.contains("33333"));
-    assert!(text_stdout.contains("x-slurm.time"));
+    assert!(text_stdout.contains("slurm.time"));
     assert!(text_stdout.contains("services.app.image"));
 
     // CSV: header is section,field,<job_id>... with quoted cells. The unified
@@ -8673,7 +8670,7 @@ fn diff_jobs_builds_nway_matrix_text_and_csv() {
         "\"section\",\"field\",\"11111\",\"22222\",\"33333\""
     );
     assert!(csv_stdout.lines().any(|line| {
-        line.starts_with("\"resources\",\"x-slurm.time\",")
+        line.starts_with("\"resources\",\"slurm.time\",")
             && line.contains("\"00:10:00\"")
             && line.contains("\"00:30:00\"")
     }));
@@ -8732,7 +8729,7 @@ fn write_spec_diff_compose(
         &format!(
             r#"
 name: demo
-x-slurm:
+slurm:
   job_name: demo
   time: "00:10:00"
   cache_dir: {cache}
@@ -9853,7 +9850,7 @@ fn submit_local_lifecycle_covers_status_ps_watch_artifacts_and_stats() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   artifacts:
     export_dir: ./exports/${{SLURM_JOB_ID}}
     paths:
@@ -9865,7 +9862,7 @@ services:
     readiness:
       type: log
       pattern: ready
-      timeout_seconds: 5
+      timeout: 5
   client:
     image: {}
     command: /bin/sh -lc "cat \"$HPC_COMPOSE_NODELIST_FILE\" > /hpc-compose/job/result.txt"
@@ -10047,7 +10044,7 @@ services:
     assert:
       exit_code: 0
       artifacts_contain: "model/*.pt"
-      max_duration_seconds: 30
+      max_duration: 30
 "#,
             local_image.display()
         ),
@@ -10182,7 +10179,7 @@ services:
     command: /bin/sh -lc "exit 7"
     assert:
       exit_code: 0
-    x-slurm:
+    slurm:
       failure_policy:
         mode: ignore
 "#,
@@ -10232,7 +10229,7 @@ services:
     image: {}
     command: /bin/sh -lc "sleep 2"
     assert:
-      max_duration_seconds: 1
+      max_duration: 1
 "#,
             local_image.display()
         ),
@@ -10588,7 +10585,7 @@ fn submit_local_failure_rolls_back_tracked_latest_record() {
         "compose.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   output: {}
 services:
   app:
@@ -10649,7 +10646,7 @@ fn submit_local_rejects_multi_node_distributed_and_extra_srun_args() {
         tmpdir.path(),
         "multi-node.yaml",
         &format!(
-            "x-slurm:\n  nodes: 2\nservices:\n  app:\n    image: {}\n    command: /bin/true\n  helper:\n    image: {}\n    command: /bin/true\n",
+            "slurm:\n  nodes: 2\nservices:\n  app:\n    image: {}\n    command: /bin/true\n  helper:\n    image: {}\n    command: /bin/true\n",
             local_image.display(),
             local_image.display()
         ),
@@ -10674,13 +10671,13 @@ fn submit_local_rejects_multi_node_distributed_and_extra_srun_args() {
         "distributed.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   nodes: 2
 services:
   app:
     image: {}
     command: /bin/true
-    x-slurm:
+    slurm:
       nodes: 2
 "#,
             local_image.display()
@@ -10706,13 +10703,13 @@ services:
         "partitioned.yaml",
         &format!(
             r#"
-x-slurm:
+slurm:
   nodes: 3
 services:
   app:
     image: {}
     command: /bin/true
-    x-slurm:
+    slurm:
       placement:
         node_range: "0-1"
 "#,
@@ -10743,7 +10740,7 @@ services:
   app:
     image: {}
     command: /bin/true
-    x-slurm:
+    slurm:
       extra_srun_args:
         - --mpi=none
 "#,
@@ -10763,7 +10760,7 @@ services:
         ],
     );
     assert_failure(&extra_srun_output);
-    assert!(stderr_text(&extra_srun_output).contains("x-slurm.extra_srun_args"));
+    assert!(stderr_text(&extra_srun_output).contains("slurm.extra_srun_args"));
 
     let mpi = write_compose(
         tmpdir.path(),
@@ -10774,7 +10771,7 @@ services:
   app:
     image: {}
     command: /bin/true
-    x-slurm:
+    slurm:
       mpi:
         type: pmix
 "#,
@@ -10794,7 +10791,7 @@ services:
         ],
     );
     assert_failure(&mpi_output);
-    assert!(stderr_text(&mpi_output).contains("x-slurm.mpi"));
+    assert!(stderr_text(&mpi_output).contains("slurm.mpi"));
 }
 
 #[test]
@@ -11088,7 +11085,7 @@ fn artifact_collection_handles_overlapping_paths_without_nested_directories() {
         &format!(
             r#"
 name: demo
-x-slurm:
+slurm:
   job_name: demo
   time: "00:10:00"
   cache_dir: {}
@@ -11171,12 +11168,12 @@ fn artifacts_command_exports_named_bundle_tarball_and_skips_default_bundle() {
         &format!(
             r#"
 name: demo
-x-slurm:
+slurm:
   job_name: demo
   time: "00:10:00"
   cache_dir: {}
   metrics:
-    interval_seconds: 1
+    interval: 1
   artifacts:
     collect: always
     export_dir: ./results/${{SLURM_JOB_ID}}
@@ -11492,7 +11489,7 @@ fn submit_partitioned_multi_node_services_emit_subset_nodelists_and_service_meta
         &format!(
             r#"
 name: partitioned-demo
-x-slurm:
+slurm:
   job_name: partitioned-demo
   nodes: 8
   cache_dir: {}
@@ -11500,19 +11497,19 @@ services:
   a:
     image: {}
     command: /bin/true
-    x-slurm:
+    slurm:
       placement:
         node_range: "0-3"
   ps:
     image: {}
     command: /bin/true
-    x-slurm:
+    slurm:
       placement:
         share_with: a
   b:
     image: {}
     command: /bin/true
-    x-slurm:
+    slurm:
       ntasks_per_node: 2
       mpi:
         type: pmix
@@ -11521,7 +11518,7 @@ services:
   excluded:
     image: {}
     command: /bin/true
-    x-slurm:
+    slurm:
       placement:
         node_count: 2
         exclude: "1,7"
@@ -12427,7 +12424,7 @@ fn run_service_mode_rejects_unknown_service_naming_it() {
         &format!(
             r#"
 name: run-unknown
-x-slurm:
+slurm:
   cache_dir: {}
 services:
   app:
@@ -13268,7 +13265,7 @@ fn stats_summary_diff_jobs_csv_and_archive_root_replay() {
             "service_logs": {
                 "server": format!("{orig_root}/logs/server.log")
             },
-            "config_snapshot_yaml": format!("name: bench\nx-slurm:\n  gpus: 1\nservices:\n  server:\n    image: vllm/vllm-openai@sha256:aaaa\n    environment:\n      TAG: run-{job_id}\n"),
+            "config_snapshot_yaml": format!("name: bench\nslurm:\n  gpus: 1\nservices:\n  server:\n    image: vllm/vllm-openai@sha256:aaaa\n    environment:\n      TAG: run-{job_id}\n"),
         });
         fs::write(
             jobs_dir.join(format!("{job_id}.json")),
@@ -13622,9 +13619,9 @@ fn down_graceful_and_cancel_graceful_collect_artifacts_without_scancel() {
 name: graceful-demo
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: {cache}
-  teardown_grace_seconds: 2
+  teardown_grace: 2
   artifacts:
     collect: on_success
     export_dir: results/${{SLURM_JOB_ID}}
@@ -13754,9 +13751,9 @@ services:
 name: graceful-cancel-demo
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: {cache}
-  teardown_grace_seconds: 2
+  teardown_grace: 2
   artifacts:
     collect: on_success
     export_dir: results/${{SLURM_JOB_ID}}
@@ -13877,7 +13874,7 @@ fn up_submits_private_staged_script_immune_to_public_script_out_mutation_and_kee
         root,
         "compose.yaml",
         &format!(
-            "x-slurm:\n  cache_dir: {}\n  stage_in:\n    - hf:\n        repo: org/model\n        kind: model\n        revision: v1.0.0\n      to: /models/a\n    - hf:\n        repo: org/model\n        kind: model\n        revision: v2.0.0\n      to: /models/b\nservices:\n  app:\n    image: {}\n    command: ['echo', 'ok']\n",
+            "slurm:\n  cache_dir: {}\n  stage_in:\n    - hf:\n        repo: org/model\n        kind: model\n        revision: v1.0.0\n      to: /models/a\n    - hf:\n        repo: org/model\n        kind: model\n        revision: v2.0.0\n      to: /models/b\nservices:\n  app:\n    image: {}\n    command: ['echo', 'ok']\n",
             cache_dir.display(),
             image.display()
         ),
@@ -14003,7 +14000,7 @@ services:
     readiness:
       type: log
       pattern: READY
-      timeout_seconds: 5
+      timeout: 5
 "#,
     );
     let sbatch_pass = make_sbatch("sbatch-pass", "77101");
@@ -14071,7 +14068,7 @@ services:
     readiness:
       type: log
       pattern: READY
-      timeout_seconds: 5
+      timeout: 5
 "#,
     );
     let sbatch_fail = make_sbatch("sbatch-fail", "77102");
@@ -14926,7 +14923,7 @@ fn stats_and_diff_by_phase_conserve_canonical_and_declared_phases_across_formats
         r#"
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: /tmp/cache
 services:
   server:
@@ -14939,7 +14936,7 @@ services:
     let jobs_dir = proj.join(".hpc-compose/jobs");
     fs::create_dir_all(&jobs_dir).expect("jobs dir");
 
-    // Job 88001: canonical built-in phases (no x-slurm.phases declared).
+    // Job 88001: canonical built-in phases (no slurm.phases declared).
     let j1_root = proj.join(".hpc-compose/88001");
     fs::create_dir_all(j1_root.join("metrics")).expect("j1 metrics");
     fs::write(
@@ -15011,13 +15008,13 @@ services:
     )
     .expect("write j1 gpu");
 
-    // Job 88002: declared x-slurm.phases with expect_idle + sub-interval warmup + secondary track: io.
+    // Job 88002: declared slurm.phases with expect_idle + sub-interval warmup + secondary track: io.
     let j2_root = proj.join(".hpc-compose/88002");
     fs::create_dir_all(j2_root.join("metrics")).expect("j2 metrics");
     let config_snapshot_yaml = r#"
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: /tmp/cache
   phases:
     - name: model_load
@@ -15035,7 +15032,7 @@ x-slurm:
       expect_idle: [gpu]
 services:
   server:
-    x-slurm:
+    slurm:
       failure_policy:
         mode: fail_job
 "#;
@@ -15326,7 +15323,7 @@ fn phases_runtime_end_to_end_markers_logs_overrun_and_export_replay() {
             r#"
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: {}
   metrics:
     enabled: false
@@ -15334,7 +15331,7 @@ x-slurm:
     - name: boot
       enter: {{ type: service, service: app, on: started }}
       exit: {{ type: marker, service: app }}
-      warn_after_seconds: 1
+      warn_after: 1
       expect_idle: [gpu]
     - name: compute
       enter: {{ type: log, service: app, pattern: "^compute: start" }}
@@ -16286,7 +16283,7 @@ fn stage5b1_annotations_default_omission_opt_in_export_and_tier3_html_quarantine
         }],
         draft: Some(hpc_compose::job::AnnotationDraftArtifact {
             kind: hpc_compose::job::DraftArtifactKind::Phases,
-            yaml: "x-slurm:\n  phases: []\n".to_string(),
+            yaml: "slurm:\n  phases: []\n".to_string(),
             verified_locally: true,
             verification_summary: Some("doctor phases matched cleanly".to_string()),
             cache_key: None,
@@ -16754,7 +16751,7 @@ fn cancel_graceful_on_a_queued_job_explains_withdrawal_instead_of_waiting_for_a_
 name: queued-demo
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: {cache}
 services:
   worker:
@@ -16858,7 +16855,7 @@ fn tracked_job_with_service_logs(dir: &Path, job_id: &str, services: &[&str]) ->
     let image = dir.join("local.sqsh");
     fs::write(&image, "sqsh").expect("image");
     let mut compose = format!(
-        "x-slurm:\n  cache_dir: {}\nservices:\n",
+        "slurm:\n  cache_dir: {}\nservices:\n",
         dir.join("cache").display()
     );
     for service in services {

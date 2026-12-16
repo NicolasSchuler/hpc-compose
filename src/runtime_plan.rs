@@ -37,9 +37,13 @@ pub struct RuntimeService {
     pub name: String,
     pub runtime_image: PathBuf,
     pub execution: ExecutionSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<Vec<String>>,
     pub environment: Vec<(String, String)>,
     pub volumes: Vec<String>,
     pub working_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_only: bool,
     pub depends_on: Vec<ServiceDependency>,
     pub readiness: Option<ReadinessSpec>,
     pub assertions: Option<ServiceAssertSpec>,
@@ -48,6 +52,10 @@ pub struct RuntimeService {
     pub slurm: ServiceSlurmConfig,
     pub prepare: Option<PreparedImageSpec>,
     pub source: ImageSource,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// Returns whether this service permits job-level scratch when it is configured.
@@ -157,9 +165,11 @@ fn derive_runtime_service_with_mounts(
             mount_fingerprints,
         ),
         execution: service.execution.clone(),
+        wrap: service.wrap.clone(),
         environment: service.environment.clone(),
         volumes: service.volumes.clone(),
         working_dir: service.working_dir.clone(),
+        read_only: service.read_only,
         depends_on: service.depends_on.clone(),
         readiness: service.readiness.clone(),
         assertions: service.assertions.clone(),
@@ -572,7 +582,9 @@ mod tests {
         prepare: Option<PreparedImageSpec>,
     ) -> PlannedService {
         PlannedService {
+            read_only: false,
             name: name.into(),
+            wrap: None,
             image,
             execution: ExecutionSpec::ImageDefault,
             environment: Vec::new(),

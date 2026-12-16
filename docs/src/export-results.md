@@ -6,7 +6,7 @@ a replay of the run itself, use
 
 > **Before you start** · Use the login node and project folder that hold the
 > job record. The submitted YAML needs
-> [`x-slurm.artifacts`](spec-reference.md#x-slurmartifacts). Step 1 may
+> [`slurm.artifacts`](spec-reference.md#slurmartifacts). Step 1 may
 > query Slurm. Step 2 writes files without submitting another job.
 
 ## 1. Check what the job collected
@@ -86,7 +86,7 @@ out the archives and export records.
 </details>
 
 For a job that may restart, keep the live checkpoint in
-[`x-slurm.resume.path`](artifacts-and-resume.md#resume-aware-runs).
+[`slurm.resume.path`](artifacts-and-resume.md#resume-aware-runs).
 An exported copy won’t automatically be loaded on the next attempt.
 
 ## Read Next

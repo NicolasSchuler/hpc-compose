@@ -33,7 +33,7 @@ const RESOURCE_VARIABLES: &[(&str, &str)] = &[
     ("SBATCH_USE_MIN_NODES", "use-min-nodes"),
     ("SBATCH_SPREAD_JOB", "spread-job"),
     // Regression: a SBATCH_ACCOUNT exported in ~/.bashrc silently replaced
-    // x-slurm.account.
+    // slurm.account.
     ("SBATCH_ACCOUNT", "account"),
     ("SBATCH_PARTITION", "partition"),
     ("SBATCH_QOS", "qos"),
@@ -80,7 +80,7 @@ fn findings(slurm: &SlurmConfig, mut read: impl FnMut(&str) -> Option<String>) -
             }
             let effect = configured.map_or_else(
                 || format!("supplies --{} outside the declared resource budget", field.replace('_', "-")),
-                |configured| format!("overrides x-slurm.{field}={}", display_value(&configured)),
+                |configured| format!("overrides slurm.{field}={}", display_value(&configured)),
             );
             Some(LintFinding::warning(
                 "HPC014",
@@ -89,8 +89,8 @@ fn findings(slurm: &SlurmConfig, mut read: impl FnMut(&str) -> Option<String>) -
                     display_value(&value)
                 ),
                 None,
-                Some(if field.contains('-') { "x-slurm.submit_args".to_string() } else { format!("x-slurm.{field}") }),
-                format!("Keep {name} if this override is intentional; otherwise unset it before submission and use the supported x-slurm fields. sbatch environment options take precedence over script directives."),
+                Some(if field.contains('-') { "slurm.submit_args".to_string() } else { format!("slurm.{field}") }),
+                format!("Keep {name} if this override is intentional; otherwise unset it before submission and use the supported slurm fields. sbatch environment options take precedence over script directives."),
             ))
         })
         .collect()
@@ -131,7 +131,7 @@ mod tests {
             _ => None,
         });
         assert_eq!(report.len(), 2);
-        assert!(report[0].message.contains("overrides x-slurm.gpus=\"2\""));
+        assert!(report[0].message.contains("overrides slurm.gpus=\"2\""));
         assert!(report[1].message.contains("supplies --mem"));
         assert!(
             report
@@ -163,14 +163,14 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(report.len(), 4, "{messages:?}");
         assert!(
-            messages[0].contains("SBATCH_ACCOUNT=\"proj-b\" overrides x-slurm.account=\"proj-a\"")
+            messages[0].contains("SBATCH_ACCOUNT=\"proj-b\" overrides slurm.account=\"proj-a\"")
         );
         assert!(messages[1].contains("SBATCH_PARTITION=\"gpu\" supplies --partition"));
         assert!(
             findings(&slurm, |name| (name == "SBATCH_TIMELIMIT")
                 .then(|| "2:00:00".into()))[0]
                 .message
-                .contains("overrides x-slurm.time=\"01:00:00\"")
+                .contains("overrides slurm.time=\"01:00:00\"")
         );
     }
 

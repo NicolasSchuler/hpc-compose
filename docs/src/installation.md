@@ -217,7 +217,7 @@ target/release/hpc-compose --offline validate -f examples/minimal-batch.yaml --q
 target/release/hpc-compose --offline plan -f examples/minimal-batch.yaml --quiet
 ```
 
-To point the binary at a shared cache when you run a job, set `x-slurm.cache_dir` in the spec or configure `[profiles.<name>.cache]` (`dir = "..."`) in `.hpc-compose/settings.toml`. (`--cache-dir` is only accepted by `cache list` and `cache prune`.)
+To point the binary at a shared cache when you run a job, set `slurm.cache_dir` in the spec or configure `[profiles.<name>.cache]` (`dir = "..."`) in `.hpc-compose/settings.toml`. (`--cache-dir` is only accepted by `cache list` and `cache prune`.)
 
 ## Build the manual locally
 

@@ -1,11 +1,26 @@
 name: nextflow-bridge
-
 runtime:
   backend: host
-
-x-slurm:
+services:
+  nextflow:
+    slurm:
+      ntasks: 1
+    environment:
+      NEXTFLOW_PIPELINE: main.nf
+      NEXTFLOW_ARGS: ''
+    script: |
+      # Write under HPC_COMPOSE_JOB_DIR (the portable per-job scratch path) so
+      # this spec runs on both the container and host backends; artifacts below
+      # are declared with the equivalent /hpc-compose/job/** convention.
+      mkdir -p "$HPC_COMPOSE_JOB_DIR/nextflow-work" "$HPC_COMPOSE_JOB_DIR/reports"
+      nextflow run "${NEXTFLOW_PIPELINE:-main.nf}" \
+        -work-dir "$HPC_COMPOSE_JOB_DIR/nextflow-work" \
+        -with-report "$HPC_COMPOSE_JOB_DIR/reports/report.html" \
+        -with-trace "$HPC_COMPOSE_JOB_DIR/reports/trace.txt" \
+        ${NEXTFLOW_ARGS:-}
+slurm:
   job_name: nextflow-bridge
-  time: "02:00:00"
+  time: 02:00:00
   nodes: 1
   cpus_per_task: 8
   mem: 16G
@@ -13,27 +28,6 @@ x-slurm:
   artifacts:
     export_dir: ./results/${SLURM_JOB_ID}
     paths:
-      - /hpc-compose/job/nextflow-work/**
-      - /hpc-compose/job/reports/**
-      - /hpc-compose/job/logs/**
-
-services:
-  nextflow:
-    command:
-      - /bin/sh
-      - -lc
-      - |
-        # Write under HPC_COMPOSE_JOB_DIR (the portable per-job scratch path) so
-        # this spec runs on both the container and host backends; artifacts below
-        # are declared with the equivalent /hpc-compose/job/** convention.
-        mkdir -p "$$HPC_COMPOSE_JOB_DIR/nextflow-work" "$$HPC_COMPOSE_JOB_DIR/reports"
-        nextflow run "$${NEXTFLOW_PIPELINE:-main.nf}" \
-          -work-dir "$$HPC_COMPOSE_JOB_DIR/nextflow-work" \
-          -with-report "$$HPC_COMPOSE_JOB_DIR/reports/report.html" \
-          -with-trace "$$HPC_COMPOSE_JOB_DIR/reports/trace.txt" \
-          $${NEXTFLOW_ARGS:-}
-    environment:
-      NEXTFLOW_PIPELINE: main.nf
-      NEXTFLOW_ARGS: ""
-    x-slurm:
-      ntasks: 1
+    - /hpc-compose/job/nextflow-work/**
+    - /hpc-compose/job/reports/**
+    - /hpc-compose/job/logs/**

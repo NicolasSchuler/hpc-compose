@@ -8,9 +8,7 @@ use anyhow::{Context, Result, bail};
 use hpc_compose::cli::OutputFormat;
 use hpc_compose::context::{ResolvedContext, ValueSource};
 use hpc_compose::job::{
-    archives::{
-        ArtifactExportOptions, RunBundleExportOptions, export_run_bundle, verify_run_bundle,
-    },
+    archives::{ArtifactExportOptions, RunBundleExportOptions},
     lifecycle::{
         CleanupMode, CleanupReport, build_cleanup_report, build_deep_cleanup_report,
         run_cleanup_report, run_deep_cleanup_report,
@@ -605,7 +603,11 @@ pub(crate) struct JobsExportCliOptions {
     pub(crate) ro_crate: bool,
     pub(crate) report: bool,
     pub(crate) badge: bool,
+    pub(crate) sign: bool,
+    pub(crate) sign_key: Option<PathBuf>,
     pub(crate) verify: Option<PathBuf>,
+    pub(crate) verify_key: Option<String>,
+    pub(crate) allowed_signers: Option<PathBuf>,
     pub(crate) archive_root: Option<PathBuf>,
     pub(crate) format: Option<OutputFormat>,
 }
@@ -625,13 +627,24 @@ pub(crate) fn jobs_export(
             || options.ro_crate
             || options.report
             || options.badge
+            || options.sign
+            || options.sign_key.is_some()
             || options.archive_root.is_some()
         {
             return crate::commands::usage_error(
-                "jobs export --verify cannot be combined with export flags (--out, --job-id, --jobs, --tarball, --include-logs, --include-artifacts, --include-annotations, --ro-crate, --report, --badge, --archive-root)",
+                "jobs export --verify cannot be combined with export flags (--out, --job-id, --jobs, --tarball, --include-logs, --include-artifacts, --include-annotations, --ro-crate, --report, --badge, --sign, --sign-key, --archive-root)",
             );
         }
-        let report = verify_run_bundle(&verify_dir)?;
+        let (verify_key, allowed_signers) = resolve_verify_trust_inputs(
+            options.verify_key,
+            options.allowed_signers,
+            context.as_ref(),
+        );
+        let report = hpc_compose::job::archives::verify_run_bundle_with_trust(
+            &verify_dir,
+            verify_key.as_deref(),
+            allowed_signers.as_deref(),
+        )?;
         match output::resolve_output_format(options.format) {
             OutputFormat::Text => {
                 for line in report.text_lines() {
@@ -702,7 +715,32 @@ pub(crate) fn jobs_export(
     let known_secrets =
         collect_publish_secrets(context.as_ref(), &records, options.archive_root.is_some());
 
-    let report = export_run_bundle(
+    let want_sign = options.sign
+        || options.sign_key.is_some()
+        || context.as_ref().is_some_and(|ctx| ctx.trust.sign);
+    let resolved_signing = if want_sign {
+        let cwd = context
+            .as_ref()
+            .map(|ctx| ctx.cwd.clone())
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let configured_key = context
+            .as_ref()
+            .and_then(|ctx| ctx.trust.signing_key.as_deref());
+        let ssh_keygen_bin = context
+            .as_ref()
+            .map(|ctx| ctx.binaries.ssh_keygen.value.clone())
+            .unwrap_or_else(|| "ssh-keygen".to_string());
+        let key_source = crate::signing::discover_signing_key(
+            options.sign_key.as_deref(),
+            configured_key,
+            &cwd,
+        )?;
+        Some((key_source, ssh_keygen_bin))
+    } else {
+        None
+    };
+
+    let report = crate::job::archives::export_run_bundle_with_signing(
         &records,
         &RunBundleExportOptions {
             out_dir,
@@ -720,6 +758,9 @@ pub(crate) fn jobs_export(
                 .badge
                 .then_some(crate::report::render_bundle_badge_svg),
         },
+        resolved_signing
+            .as_ref()
+            .map(|(key, bin)| (key, bin.as_str())),
     )?;
 
     match output::resolve_output_format(options.format) {
@@ -752,10 +793,26 @@ pub(crate) fn jobs_export(
                     report.tarball_sha256.as_deref().unwrap_or("")
                 );
             }
+            if let Some(sig) = &report.signature_path {
+                println!(
+                    "  signature:  {} ({})",
+                    sig.display(),
+                    report.signer_fingerprint.as_deref().unwrap_or("")
+                );
+            }
+            if let Some(tar_sig) = &report.tarball_signature_path {
+                println!("  tar-sig:    {}", tar_sig.display());
+            }
             println!(
                 "  replay:     hpc-compose status --offline --archive-root {}",
                 report.out_dir.display()
             );
+            if report.signature_path.is_some() {
+                println!(
+                    "  verify:     hpc-compose jobs export --verify {} --verify-key <AUTHOR_PUBKEY>",
+                    report.out_dir.display()
+                );
+            }
         }
         OutputFormat::Json => {
             println!(
@@ -768,6 +825,28 @@ pub(crate) fn jobs_export(
         }
     }
     Ok(())
+}
+
+pub(super) fn resolve_verify_trust_inputs(
+    cli_verify_key: Option<String>,
+    cli_allowed_signers: Option<PathBuf>,
+    context: Option<&ResolvedContext>,
+) -> (Option<String>, Option<PathBuf>) {
+    if cli_verify_key.is_some() || cli_allowed_signers.is_some() {
+        return (cli_verify_key, cli_allowed_signers);
+    }
+    let Some(ctx) = context else {
+        let env_signers = std::env::var(hpc_compose::context::ALLOWED_SIGNERS_ENV)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        return (None, env_signers);
+    };
+    if let Some(key) = ctx.trust.verify_key.clone() {
+        return (Some(key), None);
+    }
+    (None, ctx.trust.allowed_signers.clone())
 }
 
 pub(crate) fn jobs_trends(

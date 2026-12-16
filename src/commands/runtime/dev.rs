@@ -690,6 +690,7 @@ pub(crate) fn dev(
     let prepared = prepare_local_launch(
         &context,
         script_out,
+        &[],
         flags,
         OutputFormat::Text,
         quiet,
@@ -1034,7 +1035,7 @@ mod tests {
         write(
             &compose,
             &format!(
-                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\nx-slurm:\n  cache_dir: {}\n",
+                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\nslurm:\n  cache_dir: {}\n",
                 image.display(),
                 root.join("cache").display()
             ),

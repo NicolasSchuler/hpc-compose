@@ -9,17 +9,19 @@ This page is intentionally complete. If you are new, start with [Quickstart](qui
 | Need | Section |
 | --- | --- |
 | Overall YAML shape | [Top-level shape](#top-level-shape) and [Top-level fields](#top-level-fields) |
+| Formal grammar & merge rules | [Formal Language Grammar](#formal-language-grammar) |
 | Shared templates and overrides | [`extends`](#extends) |
 | Runtime backend choice | [`runtime`](#runtime) and [Runtime Backends](runtime-backends.md) |
-| Slurm allocation settings | [`x-slurm`](#x-slurm) |
+| Slurm allocation settings | [`slurm`](#slurm) |
+| Modules, Spack, and environment | [`modules`, `spack`, and `environment`](#modules-spack-and-environment) |
 | Resource profiles | [Resource profiles](#resource-profiles) |
 | Secrets | [`secrets`](#secrets) and [Secrets](secrets.md) |
 | Service command, image, env, and mounts | [Service fields](#service-fields), [Image rules](#image-rules), [`command` and `entrypoint`](#command-and-entrypoint), [`environment`](#environment), [`volumes`](#volumes) |
-| Startup ordering | [`depends_on`](#depends_on), [`readiness`](#readiness), and [`healthcheck`](#healthcheck) |
+| Startup ordering | [`depends_on`](#depends_on) and [`readiness`](#readiness) |
 | Post-run contracts | [`assert`](#assert) |
-| Multi-node placement and MPI | [Multi-node placement rules](#multi-node-placement-rules), [`services.<name>.x-slurm.placement`](#servicesnamex-slurmplacement), and [`services.<name>.x-slurm.mpi`](#servicesnamex-slurmmpi) |
-| Prepared images | [`x-runtime.prepare` and `x-enroot.prepare`](#x-runtimeprepare-and-x-enrootprepare) |
-| Metrics, artifacts, and resume | [`x-slurm.metrics`](#x-slurmmetrics), [`x-slurm.artifacts`](#x-slurmartifacts), and [`x-slurm.resume`](#x-slurmresume) |
+| Multi-node placement and MPI | [Multi-node placement rules](#multi-node-placement-rules), [`services.<name>.slurm.placement`](#servicesnameslurmplacement), and [`services.<name>.slurm.mpi`](#servicesnameslurmmpi) |
+| Prepared images | [`prepare`](#prepare) |
+| Metrics, artifacts, and resume | [`slurm.metrics`](#slurmmetrics), [`slurm.artifacts`](#slurmartifacts), and [`slurm.resume`](#slurmresume) |
 | Runtime env vars in services | [Allocation metadata inside services](#allocation-metadata-inside-services) |
 | Unsupported Compose features | [Unsupported Compose keys](#unsupported-compose-keys) |
 
@@ -27,12 +29,12 @@ This page is intentionally complete. If you are new, start with [Quickstart](qui
 
 ```yaml
 name: demo
-version: "1"
+version: "2"
 
 runtime:
   backend: pyxis
 
-x-slurm:
+slurm:
   time: "00:30:00"
 
 services:
@@ -46,14 +48,14 @@ services:
 | Field | Shape | Default | Notes |
 | --- | --- | --- | --- |
 | `extends` | string | omitted | Top-level authoring-only path to a base spec. The base is resolved before interpolation, validation, planning, and `config` output. |
-| `name` | string | omitted | Used as the Slurm job name when `x-slurm.job_name` is not set. |
-| `version` | string `"1"` or integer `1` | `1` | hpc-compose spec schema version. Omit (defaults to `"1"`) or set explicitly to `"1"`; Docker Compose values such as `"3.9"` are rejected with a migration hint. |
+| `name` | string | omitted | Used as the Slurm job name when `slurm.job_name` is not set. |
+| `version` | string `"2"` or integer `2` | `"2"` | hpc-compose spec schema version. Omit (defaults to `"2"`) or set explicitly to `"2"`; legacy v1 specs (`version: "1"`, `x-slurm`, etc.) can be upgraded with `hpc-compose lint --migrate --dry-run`. |
 | `runtime` | mapping | `backend: pyxis` | Selects the service runtime backend and GPU passthrough policy. |
-| `services` | mapping | required | Must contain at least one service. |
-| `steps` | mapping | alias for `services` | Use either `services` or `steps`, not both. |
-| `modules` | list of strings | omitted | List-only shorthand for top-level `x-env.modules.load`; cannot be combined with `x-env.modules`. |
-| `x-env` | mapping | omitted | Structured host-side module, Spack view, and environment setup shared by all services. |
-| `x-slurm` | mapping | omitted | Top-level Slurm settings and shared runtime defaults. |
+| `services` | mapping | required | Must contain at least one service. Service names must match `^[A-Za-z0-9][A-Za-z0-9_.-]*$`. |
+| `modules` | list of strings or `{ purge, load }` mapping | omitted | Host-side Environment Modules/Lmod setup loaded in the batch script before `slurm.setup`. |
+| `spack` | absolute path string | omitted | Optional host-side Spack environment view path activated in the batch script. |
+| `environment` | mapping or list of `KEY=VALUE` strings | omitted | Shared container environment defaults folded beneath every service's `env_file:` and `environment:` (never exported to the outer batch shell; use `slurm.env` for host/batch-shell exports). |
+| `slurm` | mapping | omitted | Top-level Slurm allocation, host env (`slurm.env`), metrics, phases, artifacts, and lifecycle settings. |
 | `secrets` | mapping | omitted | Named secret sources resolved into the interpolation map and redacted in `config`/`context` output. See [`secrets`](#secrets). |
 
 ## `extends`
@@ -65,7 +67,7 @@ Top-level `extends` points at a base YAML file:
 ```yaml
 extends: cluster-base.yaml
 
-x-slurm:
+slurm:
   time: "02:00:00"
 
 services:
@@ -97,13 +99,13 @@ Rules:
 - A service mapping can select `{ file, service }`; omit `file` to select a service from the same file. `service` is required in both cases.
 - Extends references are recursive and cycles are rejected.
 - Maps merge recursively. Sequences append base-first. Child scalars replace base scalars.
-- Service `environment` normalizes list↔map forms before merging, so a child map overrides matching keys without dropping base list entries (and vice versa). (In `extends`, switching `depends_on` between list and map replaces the base value; in multi-file `-f` overlays, `depends_on` normalizes list↔map and merges by service name.)
+- Service `environment` and `depends_on` normalize list↔map forms before merging, so a child map overrides matching keys without dropping base list entries (and vice versa).
 - Service `volumes` merge by container target, so a child mount for `/data` replaces the base mount for `/data` while unrelated base mounts are kept.
 - Relative host paths in the final plan resolve against the **first** `-f` compose file (the leaf file in an `extends` chain, or the base file in a multi-file `-f base.yaml -f overlay.yaml` stack).
 - A command reads each Compose document once for secret declarations, interpolation, variable diagnostics and planning. After writing a fix, `lint --fix` reads the updated file to verify it.
 - Use the YAML tags `!reset` (delete/unset an inherited field) and `!override` (replace a mapping or sequence wholesale instead of merging/appending) in both `extends` and multi-file `-f` overlays (for example `command: !override ["python", "eval.py"]` or `readiness: !reset`).
 
-**`extends` vs. multi-file `-f` overlays:** Both support `!reset` and `!override`, normalize `environment`, and deduplicate `volumes` by container target. Multi-file `-f` overlays also normalize list↔map `depends_on` and **replace** `command`, `entrypoint`, `x-slurm.complete_on`, `x-slurm.metrics.collectors`, and `healthcheck.test` lists, whereas `extends` appends sequences unless `!override` or a string-form command is used. Review the effective merged spec with `hpc-compose config -f child.yaml` before running it.
+**Unified `extends` and multi-file `-f` merge algebra:** In spec v2, `extends` and multi-file `-f` overlays share the exact same merge engine: both desugar shorthands per file before merging, support `!reset` and `!override`, normalize `environment` and `depends_on`, deduplicate `volumes` by container target, perform variant-aware replacement on `readiness`, `phases[*].enter`/`exit`, `placement`, and `failure_policy`, and replace `command`, `entrypoint`, `slurm.complete_on`, and `slurm.metrics.collectors` lists. See [Formal Language Grammar](#formal-language-grammar) for the normative 8-stage evaluation pipeline. Review the effective merged spec with `hpc-compose config -f child.yaml` before running it.
 
 ## `secrets`
 
@@ -124,61 +126,61 @@ services:
 
 See [Secrets](secrets.md) for the full redaction model, resolution order, and what is deferred (Vault/KMS, `/run/secrets` file mounts).
 
-## `x-env`
+## `modules`, `spack`, and `environment`
 
-`x-env` is structured host-side software setup. It is available at the top level and under `services.<name>`.
+Host-side software setup (`modules`, `spack`, and `slurm.env`) is available both at the top level and under `services.<name>`. Top-level `environment` defines shared container environment defaults folded beneath every service's `env_file:` and `environment:`.
 
 ```yaml
-x-env:
-  modules:
-    - cuda/12.4
-    - openmpi/5
-  spack:
-    view: /shared/spack/views/ml
+modules:
+  - cuda/12.4
+  - openmpi/5
+spack: /shared/spack/views/ml
+environment:
+  PYTHONUNBUFFERED: "1"
+slurm:
   env:
     HDF5_USE_FILE_LOCKING: "FALSE"
 
 services:
   app:
     image: python:3.11-slim
-    x-env:
-      modules:
-        purge: false
-        load:
-          - netcdf/4.9
+    modules:
+      purge: false
+      load:
+        - netcdf/4.9
+    slurm:
       env:
         OMP_NUM_THREADS: "8"
 ```
 
 Supported forms:
 
-- `modules: [name, ...]`
-- `modules: { purge: bool, load: [name, ...] }`
-- `spack: { view: /path/to/view }`
-- `env: { KEY: VALUE }`
+- `modules: [name, ...]` (list shorthand) or `modules: { purge: bool, load: [name, ...] }`
+- `spack: /path/to/view` (absolute path string)
+- `environment: { KEY: VALUE }` or `environment: ["KEY=VALUE", ...]` (container-only defaults at top level; never exported to the outer batch shell)
+- `slurm.env: { KEY: VALUE }` (host/batch-shell exports, also forwarded into Pyxis containers)
 
 Rules:
 
-- Top-level `x-env` renders before `x-slurm.setup`.
-- Service-level `x-env` renders immediately before that service's `srun`.
-- `env` entries are exported on the host and forwarded into Pyxis containers.
-- Service-level `x-env.env` overrides top-level `x-env.env` when the same variable is set.
-- Top-level `modules: [...]` and service-level `modules: [...]` are shorthand for the matching `x-env.modules.load` list. The shorthand is list-only and cannot be combined with `x-env.modules` at the same scope.
-- `spack.view` must be an absolute path; it prepends `bin`, `lib`, `lib64`, and Python site-package paths only when those directories exist.
-- Module names in `x-env.modules.load` (and `modules: [...]`) must be non-empty and must not start with `-`; `x-env.env` values must be non-empty and must not contain line breaks or null bytes (and reject job-time variables such as `${SLURM_PROCID}`).
-- Modules and Spack views are host-side setup. Container filesystem visibility still requires explicit `volumes`, `x-slurm.mpi.host_mpi.bind_paths`, or other site-specific binds.
+- Top-level `modules`, `spack`, and `slurm.env` render before `slurm.setup`.
+- Service-level `modules`, `spack`, and `slurm.env` render immediately before that service's `srun`.
+- `slurm.env` entries are exported on the host and forwarded into Pyxis containers; service-level `slurm.env` overrides top-level `slurm.env` when the same variable is set.
+- Top-level `environment` provides container-only defaults at lowest precedence (`top-level environment` < `service env_file` < `service environment`).
+- `spack` must be an absolute path; it prepends `bin`, `lib`, `lib64`, and Python site-package paths only when those directories exist.
+- Module names in `modules` must be non-empty and must not start with `-`; `slurm.env` values must be non-empty and must not contain line breaks or null bytes (and reject job-time variables such as `${SLURM_PROCID}`).
+- Modules and Spack views are host-side setup. Container filesystem visibility still requires explicit `volumes`, `slurm.mpi.host_mpi.bind_paths`, or other site-specific binds.
 
 ## Settings and lint commands
 
 CLI behavior for the settings-aware commands (`--profile`, `--settings-file`, `context`, `validate --strict-env`, `lint`, `schema`), including lint auto-fix, lives in [CLI Reference](cli-reference.md): see [Settings-aware commands](cli-reference.md#settings-aware-commands) and [Lint rules](cli-reference.md#lint-rules). The rule table is in [Lint Rules](lint-rules.md). This page describes only the YAML these commands operate on.
 
-## `x-slurm`
+## `slurm`
 
-These fields live under the top-level `x-slurm` block.
+These fields live under the top-level `slurm` block.
 
 | Field | Shape | Default | Notes |
 | --- | --- | --- | --- |
-| `resources` | string | omitted | Name of a `[resource_profiles.<name>]` entry in `.hpc-compose/settings.toml`. Profile values are defaults only; explicit `x-slurm` fields win. |
+| `resources` | string | omitted | Name of a `[resource_profiles.<name>]` entry in `.hpc-compose/settings.toml`. Profile values are defaults only; explicit `slurm` fields win. |
 | `job_name` | string | `name` when present | Rendered as `#SBATCH --job-name`. |
 | `partition` | string | omitted | Passed through to `#SBATCH --partition`. |
 | `account` | string | omitted | Passed through to `#SBATCH --account`. |
@@ -207,10 +209,10 @@ These fields live under the top-level `x-slurm` block.
 | `error` | string | omitted | Passed through to `#SBATCH --error`. |
 | `chdir` | string | omitted | Passed through to `#SBATCH --chdir`. |
 | `array` | string | omitted | Slurm array spec such as `0`, `1-10`, `1-10:2`, `0,3,8-12`, or `0-99%10`. Rendered as `#SBATCH --array`. |
-| `after_job` | string or mapping | omitted | Scheduler dependency on a prior job id. String shorthand means `afterany:<id>`; mapping supports `{ id, condition }`. |
-| `dependency` | string | omitted | Currently supports `singleton`, combined with `after_job` when both are set. |
-| `requeue` | boolean | omitted | `true` renders `#SBATCH --requeue`; `false` renders `#SBATCH --no-requeue`. Controls whether Slurm requeues the whole job after node failure or preemption. See [`x-slurm.requeue`](#x-slurmrequeue). |
-| `signal` | mapping `{ name, at_seconds, shell? }` | omitted | Renders `#SBATCH --signal=[B:]<name>@<sec>` so a preemptible job gets an early-warning signal before its time limit. Raw `--signal` in `x-slurm.submit_args` is rejected. See [`x-slurm.signal`](#x-slurmsignal). |
+| `dependency` | string or mapping | omitted | Scheduler dependency on a prior job id. String shorthand means `afterany:<id>`; mapping supports `{ id, condition }`. |
+| `dependency` | string | omitted | Currently supports `singleton`, combined with `dependency` when both are set. |
+| `requeue` | boolean | omitted | `true` renders `#SBATCH --requeue`; `false` renders `#SBATCH --no-requeue`. Controls whether Slurm requeues the whole job after node failure or preemption. See [`slurm.requeue`](#slurmrequeue). |
+| `signal` | mapping `{ name, at_seconds, shell? }` | omitted | Renders `#SBATCH --signal=[B:]<name>@<sec>` so a preemptible job gets an early-warning signal before its time limit. Raw `--signal` in `slurm.submit_args` is rejected. See [`slurm.signal`](#slurmsignal). |
 | `cache_dir` | string | settings profile, settings defaults, then `$HOME/.cache/hpc-compose` | Must resolve to shared storage visible from the login node and the compute nodes. |
 | `enroot_temp_dir` | string | `<cache_dir>/enroot/tmp` | Override for prepare-time temporary extraction scratch (`ENROOT_TEMP_PATH` for Pyxis/Enroot, plus `APPTAINER_TMPDIR` / `SINGULARITY_TMPDIR` for Apptainer/Singularity), separate from `cache_dir`. Point it at fast node-local storage (e.g. `/tmp/${USER}-hpc-compose-enroot`) when the shared cache filesystem raises `Stale file handle` (ESTALE) errors during image import; the final image and layer cache (`<cache_dir>/enroot/cache` or `<cache_dir>/apptainer-cache`) still live under `cache_dir`. |
 | `runtime_root` | string | `<submit_dir>/.hpc-compose` | Directory that holds per-job runtime state (`<runtime_root>/<job_id>/{logs,metrics,state.json,artifacts}`). Relative values resolve against the submit directory. Must be visible from both login and compute nodes; node-local overrides are rejected by preflight. |
@@ -221,18 +223,18 @@ These fields live under the top-level `x-slurm` block.
 | `burst_buffer` | mapping | omitted | Raw `#BB` / `#DW` directives for site-specific burst-buffer systems. |
 | `metrics` | mapping | omitted | Enables runtime metrics sampling. |
 | `watchdog` | mapping | omitted | Enables advisory idle-resource warnings in `status`, `stats`, and `watch`. |
-| `phases` | list of mappings | omitted | Declares semantic lifecycle phases for read-side telemetry attribution, watch progress, and phase-scoped watchdog overrides. See [`x-slurm.phases`](#x-slurmphases). |
-| `extract` | list of mappings | omitted | Declares read-side regex rules extracting numeric application metrics (`train_loss`, `tokens/s`, etc.) from service logs for offline reports and publish-safe exports. See [`x-slurm.extract`](#x-slurmextract). |
+| `phases` | list of mappings | omitted | Declares semantic lifecycle phases for read-side telemetry attribution, watch progress, and phase-scoped watchdog overrides. See [`slurm.phases`](#slurmphases). |
+| `extract` | list of mappings | omitted | Declares read-side regex rules extracting numeric application metrics (`train_loss`, `tokens/s`, etc.) from service logs for offline reports and publish-safe exports. See [`slurm.extract`](#slurmextract). |
 | `artifacts` | mapping | omitted | Enables tracked artifact collection and export metadata. |
 | `resume` | mapping | omitted | Enables checkpoint-aware resume semantics with a shared host path mounted into every service. |
 | `notify` | mapping | omitted | First-class Slurm email notification settings. |
 | `setup` | list of strings | omitted | Raw shell lines inserted into the generated batch script before service launches. |
 | `complete_on` | list of service names | omitted | Driver services whose joint successful completion (`exit 0`) ends the allocation cleanly and stops remaining live companion services via bounded `SIGTERM`→`SIGKILL` teardown (`stop_reason: "completed_trigger"`, without marking companions as failed). Must be non-empty, unique, reference declared services, and cannot be combined with `assert.exit_code: 0` on non-driver services. |
-| `teardown_grace_seconds` | integer (`1`..`600`) | `15` | Seconds the supervisor waits after sending `SIGTERM` to live services during teardown before escalating remaining PIDs to `SIGKILL`. |
+| `teardown_grace` | integer (`1`..`600`) | `15` | Seconds the supervisor waits after sending `SIGTERM` to live services during teardown before escalating remaining PIDs to `SIGKILL`. |
 | `submit_args` | list of strings | omitted | Raw Slurm arguments for options without a typed field, appended as `#SBATCH ...` lines. Planner-owned first-class flags are rejected here. |
-| `parallelism` | mapping `{ tensor, pipeline }` | omitted | Descriptive tensor/pipeline geometry. Validation-only: no `#SBATCH`/`srun` flag is emitted. See [`x-slurm.parallelism`](#x-slurmparallelism). |
+| `parallelism` | mapping `{ tensor, pipeline }` | omitted | Descriptive tensor/pipeline geometry. Validation-only: no `#SBATCH`/`srun` flag is emitted. See [`slurm.parallelism`](#slurmparallelism). |
 
-### `x-slurm.parallelism`
+### `slurm.parallelism`
 
 `parallelism` records the tensor (`tensor`) and pipeline (`pipeline`) sizes a job
 intends to use. Both fields are required and must be at least `1`. It is purely
@@ -241,13 +243,13 @@ emits **no** extra `#SBATCH` or `srun` flags.
 
 When `gpus_per_node` is set at the same scope, validation/planning cross-checks
 that `tensor * pipeline == nodes * gpus_per_node` (using the service's explicit
-`nodes`, its explicit `x-slurm.placement` node count when `nodes` is omitted, or
+`nodes`, its explicit `slurm.placement` node count when `nodes` is omitted, or
 `1` when both are omitted). A mismatch fails `validate`/`plan`/`config` with a
 scoped diagnostic; the check is skipped entirely when `gpus_per_node` is not
 set.
 
 ```yaml
-x-slurm:
+slurm:
   nodes: 2
   gpus_per_node: 4
   parallelism:
@@ -271,7 +273,7 @@ mem = "32G"
 Reference one from the spec:
 
 ```yaml
-x-slurm:
+slurm:
   resources: gpu-small
   mem: 64G
 ```
@@ -291,10 +293,10 @@ settings as changes during resume.
 
 Allowed profile fields are: `partition`, `account`, `qos`, `time`, `nodes`, `ntasks`, `ntasks_per_node`, `cpus_per_task`, `mem`, `gres`, `gpus`, `gpus_per_node`, `gpus_per_task`, `cpus_per_gpu`, `mem_per_gpu`, `gpu_bind`, `cpu_bind`, `mem_bind`, `distribution`, `hint`, and `constraint`.
 
-### `x-slurm.array`
+### `slurm.array`
 
 ```yaml
-x-slurm:
+slurm:
   array: 0-99%10
   output: logs/%A_%a.out
 services:
@@ -305,56 +307,56 @@ services:
 
 `array` accepts Slurm list, range, step, and concurrency forms such as `0`, `1-10`, `1-10:2`, `0,3,8-12`, and `0-99%10`. Values with spaces, null bytes, malformed ranges, negative numbers, zero step, or zero concurrency are rejected.
 
-### `x-slurm.requeue`
+### `slurm.requeue`
 
 ```yaml
-x-slurm:
+slurm:
   requeue: true
 ```
 
-`requeue: true` renders `#SBATCH --requeue`; `requeue: false` renders `#SBATCH --no-requeue`. Omit it to inherit the partition/cluster default. Requeue is a whole-job, scheduler-level property: after a node failure or a preemption, Slurm puts the entire job back in the queue and reruns the batch script from the top. Slurm increments `SLURM_RESTART_COUNT` on each requeue; when [`x-slurm.resume`](#x-slurmresume) is configured, hpc-compose exports `HPC_COMPOSE_ATTEMPT` and `HPC_COMPOSE_IS_RESUME` to services (hooks always receive `HPC_COMPOSE_ATTEMPT`), so requeue composes with `x-slurm.resume` with no extra configuration. Raw `--requeue` / `--no-requeue` entries in `x-slurm.submit_args` are always rejected (use the typed `x-slurm.requeue` field instead).
+`requeue: true` renders `#SBATCH --requeue`; `requeue: false` renders `#SBATCH --no-requeue`. Omit it to inherit the partition/cluster default. Requeue is a whole-job, scheduler-level property: after a node failure or a preemption, Slurm puts the entire job back in the queue and reruns the batch script from the top. Slurm increments `SLURM_RESTART_COUNT` on each requeue; when [`slurm.resume`](#slurmresume) is configured, hpc-compose exports `HPC_COMPOSE_ATTEMPT` and `HPC_COMPOSE_IS_RESUME` to services (hooks always receive `HPC_COMPOSE_ATTEMPT`), so requeue composes with `slurm.resume` with no extra configuration. Raw `--requeue` / `--no-requeue` entries in `slurm.submit_args` are always rejected (use the typed `slurm.requeue` field instead).
 
 #### `requeue` vs. `failure_policy`
 
-`requeue` and [`services.<name>.x-slurm.failure_policy`](#servicesnamex-slurmfailure_policy) operate at different levels and compose cleanly:
+`requeue` and [`services.<name>.slurm.failure_policy`](#servicesnameslurmfailure_policy) operate at different levels and compose cleanly:
 
-| | `x-slurm.requeue` | `services.<name>.x-slurm.failure_policy` |
+| | `slurm.requeue` | `services.<name>.slurm.failure_policy` |
 | --- | --- | --- |
 | Level | Whole job (scheduler) | One service (inside the allocation) |
 | Trigger | Node failure or preemption | A service process exits non-zero |
 | Mechanism | Slurm re-queues and re-runs the batch script | The in-job supervisor restarts the service in place |
-| Attempt counter | Bumps `SLURM_RESTART_COUNT` (and `HPC_COMPOSE_ATTEMPT` when `x-slurm.resume` is configured or inside hooks) | Bumps the per-service `restart_count` (`HPC_COMPOSE_RESTART_COUNT`) only |
-| State | Fresh allocation; reloads from `x-slurm.resume` | Same allocation; no reallocation |
+| Attempt counter | Bumps `SLURM_RESTART_COUNT` (and `HPC_COMPOSE_ATTEMPT` when `slurm.resume` is configured or inside hooks) | Bumps the per-service `restart_count` (`HPC_COMPOSE_RESTART_COUNT`) only |
+| State | Fresh allocation; reloads from `slurm.resume` | Same allocation; no reallocation |
 
 A requeued job re-runs each service's `failure_policy` from a clean slate. Use `requeue` to survive losing the node; use `failure_policy` to absorb transient per-service crashes without giving up the allocation.
 
-### `x-slurm.signal`
+### `slurm.signal`
 
 ```yaml
-x-slurm:
+slurm:
   signal:
     name: USR1      # HUP, INT, QUIT, USR1, USR2, TERM, or the numeric alias (10)
-    at_seconds: 60  # 1-65535 seconds before the time limit
+    at: 60  # 1-65535 seconds before the time limit
     shell: step     # step (default) or batch
 ```
 
 `signal` renders `#SBATCH --signal=[B:]<name>@<at_seconds>`, asking Slurm to deliver `<name>` roughly `<at_seconds>` seconds before the job's time limit (and on some preemption paths). Use it to trigger an in-app checkpoint before the allocation ends.
 
 - `name` accepts the signal by name (`USR1`) or numeric alias (`10`); anything outside `HUP`/`INT`/`QUIT`/`USR1`/`USR2`/`TERM` is rejected.
-- `at_seconds` must be between `1` and `65535`.
+- `at` must be between `1` and `65535`.
 - `shell` selects the delivery target:
   - `step` (default) delivers the signal straight to each service's job step. The application receives it directly — the checkpoint convention most trainers (for example, PyTorch Lightning's `SIGUSR1`) expect. No trap is added to the batch script.
   - `batch` (`B:` prefix) delivers only to the batch shell. hpc-compose then installs a **non-exiting** forwarding trap that relays the signal to the running services; the job keeps running so it can checkpoint. `INT`/`TERM` in `batch` mode reuse the existing teardown traps and add no extra forwarding.
 
-Setting `signal` alongside a raw `--signal` entry in `x-slurm.submit_args` is rejected. See [Artifacts and Resume](artifacts-and-resume.md#requeue-and-the-resume-attempt-counter) for how signal-driven checkpoints pair with requeue.
+Setting `signal` alongside a raw `--signal` entry in `slurm.submit_args` is rejected. See [Artifacts and Resume](artifacts-and-resume.md#requeue-and-the-resume-attempt-counter) for how signal-driven checkpoints pair with requeue.
 
-Array jobs currently require `hpc-compose up --detach`; live watch/log fan-out for per-task array elements is future work. `--local` rejects array specs. Slurm provides `SLURM_ARRAY_JOB_ID`, `SLURM_ARRAY_TASK_ID`, `SLURM_ARRAY_TASK_COUNT`, `SLURM_ARRAY_TASK_MAX`, `SLURM_ARRAY_TASK_MIN`, and `SLURM_ARRAY_TASK_STEP`; for Pyxis jobs, `hpc-compose` forwards these names into the container when `x-slurm.array` is set. Prefer output patterns such as `%A_%a` so task logs do not overwrite each other.
+Array jobs currently require `hpc-compose up --detach`; live watch/log fan-out for per-task array elements is future work. `--local` rejects array specs. Slurm provides `SLURM_ARRAY_JOB_ID`, `SLURM_ARRAY_TASK_ID`, `SLURM_ARRAY_TASK_COUNT`, `SLURM_ARRAY_TASK_MAX`, `SLURM_ARRAY_TASK_MIN`, and `SLURM_ARRAY_TASK_STEP`; for Pyxis jobs, `hpc-compose` forwards these names into the container when `slurm.array` is set. Prefer output patterns such as `%A_%a` so task logs do not overwrite each other.
 
-### `x-slurm.after_job` and `x-slurm.dependency`
+### `slurm.dependency` and `slurm.dependency`
 
 ```yaml
-x-slurm:
-  after_job:
+slurm:
+  dependency:
     id: "12345"
     condition: afterok
   dependency: singleton
@@ -366,10 +368,10 @@ x-slurm:
 
 Dependencies are passed to `sbatch` as CLI arguments, not rendered as `#SBATCH` lines, because dependency job ids are commonly dynamic. `--local` rejects scheduler dependencies.
 
-### `x-slurm.setup`
+### `slurm.setup`
 
 ```yaml
-x-slurm:
+slurm:
   setup:
     - module load enroot
     - source /shared/env.sh
@@ -382,10 +384,10 @@ x-slurm:
   - The script runs under `set -euo pipefail`.
   - Shell quoting and escaping are the user's responsibility.
 
-### `x-slurm.submit_args`
+### `slurm.submit_args`
 
 ```yaml
-x-slurm:
+slurm:
   submit_args:
     - '--comment="deadline run"'
 ```
@@ -397,27 +399,26 @@ x-slurm:
   - An unescaped `#` outside quotes starts a directive comment. The scanner handles quoting and backslashes but performs no shell expansion.
   - Entries are rejected if they contain line breaks or null bytes, or if they contain no option at all (empty, or only a comment such as a pasted `#SBATCH --exclusive`, which Slurm would never apply).
   - Abbreviated long options (`--part=` for `--partition`) are rejected; write the full option name.
-  - Flags represented by first-class fields are planner-owned and rejected here even when the typed field is omitted. This includes aliases, multiple options on a line, and attached short forms such as `-N2`, `-n4`, or `-G1`. Use the corresponding typed field (`nodes`, `ntasks`, `gpus`, `reservation`, `licenses`, `array`, `after_job`, and so on).
+  - Flags represented by first-class fields are planner-owned and rejected here even when the typed field is omitted. This includes aliases, multiple options on a line, and attached short forms such as `-N2`, `-n4`, or `-G1`. Use the corresponding typed field (`nodes`, `ntasks`, `gpus`, `reservation`, `licenses`, `array`, `dependency`, and so on).
   - Launch or detachment options that conflict with the generated script's supervision are rejected. Generated step identity, placement, container, redirection, working-directory, environment-export, and hook options are also protected where the launcher owns them. Site-specific options remain available, but their resource effects may be unknown to static analysis; see [static analysis limitations](cli-reference.md#what-static-resource-checks-establish). Abbreviated long options (`--exclus` for `--exclusive`) are rejected, because they would bypass these checks. The check is not a complete Slurm option validator.
   - Raw options that contradict a typed field are rejected: `--mem-per-cpu` next to `mem` or `mem_per_gpu`, `--ntasks-per-gpu` next to `gpus_per_task` or `ntasks_per_node`, and `--ntasks-per-core`, `--threads-per-core`, `--cores-per-socket`, `--sockets-per-node` or `-B` next to `hint`. The same pairs are rejected in a service's `extra_srun_args`.
   - A raw `--export` that exports less than `ALL` (`NONE`, `NIL`, or a variable list) shapes the batch job's environment only: the generated script sets `SLURM_EXPORT_ENV=ALL` before launching services, so their steps keep the environment it builds.
-  - Prefer [`x-slurm.notify`](#x-slurmnotify) for email settings. The submission host's recognized resource-related `SBATCH_*` variables are checked separately by preflight and submission (`HPC014`); unset unintended overrides rather than relying on directive text alone.
+  - Prefer [`slurm.notify`](#slurmnotify) for email settings. The submission host's recognized resource-related `SBATCH_*` variables are checked separately by preflight and submission (`HPC014`); unset unintended overrides rather than relying on directive text alone.
 
-### `x-slurm.notify`
+### `slurm.notify`
 
 ```yaml
-x-slurm:
+slurm:
   notify:
-    email:
-      to: user@example.com
-      on: [end, fail]
+    to: user@example.com
+    on: [end, fail]
 ```
 
 | Field | Shape | Default | Notes |
 | --- | --- | --- | --- |
-| `notify.email` | mapping | omitted | Email notification target block (`to`, optional `on`). |
-| `notify.email.to` | string | required | Rendered as `#SBATCH --mail-user`. |
-| `notify.email.on` | list of events | `[end, fail]` | Rendered as `#SBATCH --mail-type`. |
+| `notify` | mapping | omitted | Email notification target block (`to`, optional `on`). |
+| `notify.to` | string | required | Rendered as `#SBATCH --mail-user`. |
+| `notify.on` | list of events | `[end, fail]` | Rendered as `#SBATCH --mail-type`. |
 
 Supported events:
 
@@ -445,13 +446,13 @@ Rules:
 - If `all` is present, it replaces all other events, except `array_tasks`,
   which is a modifier Slurm accepts alongside `ALL` (renders `ALL,ARRAY_TASKS`).
 - `array_tasks` mails once per array task, so it is only meaningful for a job
-  array; using it without [`x-slurm.array`](#x-slurmarray) is rejected.
-- Cannot be combined with raw `--mail-type` or `--mail-user` in `x-slurm.submit_args`.
+  array; using it without [`slurm.array`](#slurmarray) is rejected.
+- Cannot be combined with raw `--mail-type` or `--mail-user` in `slurm.submit_args`.
 
-### `x-slurm.cache_dir`
+### `slurm.cache_dir`
 
 - Shape: string
-- Default precedence: explicit `x-slurm.cache_dir`, then `[profiles.<name>.cache].dir`, then `[defaults.cache].dir`, then `$HOME/.cache/hpc-compose`.
+- Default precedence: explicit `slurm.cache_dir`, then `[profiles.<name>.cache].dir`, then `[defaults.cache].dir`, then `$HOME/.cache/hpc-compose`.
 - Notes:
   - Relative paths and environment variables are resolved against the compose file directory.
   - Settings cache paths are resolved against the settings base directory.
@@ -468,7 +469,7 @@ dir = "/cluster/shared/hpc-compose-cache"
 dir = "/cluster/shared/dev-hpc-compose-cache"
 ```
 
-### `x-slurm.runtime_root`
+### `slurm.runtime_root`
 
 - Shape: string
 - Default: `<submit_dir>/.hpc-compose`, where `<submit_dir>` is the directory you submit from.
@@ -485,24 +486,56 @@ dir = "/cluster/shared/dev-hpc-compose-cache"
 runtime:
   backend: apptainer
   gpu: auto
+  verify: blessed_base
+  isolation:
+    mount_home: false
+    remap_root: false
 ```
 
 | Field | Shape | Default | Notes |
 | --- | --- | --- | --- |
 | `backend` | `pyxis`, `apptainer`, `singularity`, or `host` | `pyxis` | Selects the runtime used inside Slurm steps. |
 | `gpu` | `auto`, `none`, or `nvidia` | `auto` | For Apptainer/Singularity, controls `--nv`; `auto` enables it when Slurm GPU resources are requested. |
+| `verify` | `off`, `warn`, `blessed_base`, `blessed_only`, or mapping | `off` | Opt-in container verification policy (see [`runtime.verify`](#runtimeverify) below). Rejected under `backend: host`. |
+| `isolation` | mapping (`mount_home`, `remap_root`) | omitted | Opt-in portable container hardening (see [`runtime.isolation`](#runtimeisolation-and-servicesnameread_only) below). Rejected under `backend: host`. |
+
+### `runtime.verify`
+
+`runtime.verify` adds opt-in cryptographic verification and `@sha256:` digest enforcement for container images during `prepare`, recording a `ContainerVerificationReceipt` on the cache manifest and submission provenance:
+
+```yaml
+runtime:
+  verify:
+    policy: blessed_base        # off | warn | blessed_base | blessed_only
+    method: auto                # auto | digest | ssh_sig | cosign | apptainer
+    key: ~/.ssh/blessed.pub     # public key or OpenSSH allowed_signers (or [defaults.trust].container_verify_key)
+    require_digest: true        # defaults to true for enforcing policies
+    at_launch: false            # optional compute-node sha256sum guard before srun
+```
+
+- **1-line shorthand:** `runtime.verify: blessed_base` (or `off`, `warn`, `blessed_only`) expands to `{ policy: <level>, method: auto }` and inherits `[defaults.trust].container_verify_key` from settings when set.
+- **Policies:** `off` disables verification; `warn` reports failures as notices and continues; `blessed_base` enforces verification on base images while permitting transparent `prepare:` customization; `blessed_only` requires the final prepared runtime image itself to carry a valid signature (sign prepared artifacts with `hpc-compose cache sign <IMAGE_PATH>`).
+- **Backends & cache safety:** supports `@sha256:` pinning (including Enroot `#` URI canonicalization), detached `<image>.sshsig` sidecars (`hpc-compose:container:v1`), air-gapped `cosign verify --key ... --insecure-ignore-tlog=true` or keyless OIDC (`cert_identity` + `cert_oidc_issuer`), and `apptainer verify --local`/`--key`. On cache hits under an active policy, `prepare` re-hashes the cached `.sqsh`/`.sif` under its per-artifact build lock to detect tampering on shared storage.
+
+### `runtime.isolation` and `services.<name>.read_only`
+
+Portable opt-in container hardening (omitting these fields leaves rendered `.sbatch` scripts byte-identical):
+
+- `runtime.isolation.mount_home: false`: emits `--no-container-mount-home` on Pyxis and `--no-home` on Apptainer/Singularity (also applied in `shell --service`).
+- `runtime.isolation.remap_root: false`: emits `--no-container-remap-root` on Pyxis (no-op on unprivileged Apptainer/Singularity).
+- `services.<name>.read_only: true`: emits `--container-readonly` on Pyxis (Apptainer/Singularity `.sif` images are read-only by default). `preflight` probes `srun --help` for the requested Pyxis flags, and `HPC019` warns when `read_only: true` lacks `slurm.scratch` or a writable `/tmp` mount.
 
 Backend notes:
 
 - `pyxis` uses `srun --container-*` flags and Enroot `.sqsh` artifacts.
 - `apptainer` and `singularity` build or reuse `.sif` artifacts and launch them through `apptainer exec/run` or `singularity exec/run` inside `srun`.
-- `host` runs commands directly under `srun`; services must set `command` or `entrypoint`, and image prepare blocks, service `volumes`, and `x-slurm.mpi.host_mpi.bind_paths` are not allowed because no container bind mount is applied.
-- `x-enroot.prepare` is a Pyxis/Enroot compatibility spelling. Prefer `x-runtime.prepare` for new specs, especially with Apptainer/Singularity.
+- `host` runs commands directly under `srun`; services must set `command` or `entrypoint`, and image prepare blocks, service `volumes`, and `slurm.mpi.host_mpi.bind_paths` are not allowed because no container bind mount is applied.
+- `prepare` is a Pyxis/Enroot compatibility spelling. Prefer `prepare` for new specs, especially with Apptainer/Singularity.
 
-### `x-slurm.scratch`, `stage_in`, `stage_out`, and `burst_buffer`
+### `slurm.scratch`, `stage_in`, `stage_out`, and `burst_buffer`
 
 ```yaml
-x-slurm:
+slurm:
   scratch:
     scope: shared
     base: /scratch/$USER/jobs
@@ -538,7 +571,7 @@ x-slurm:
 A `stage_in` entry can fetch a HuggingFace model or dataset instead of copying a filesystem path. Set the typed `hf` block (in place of `from`) and a destination `to`:
 
 ```yaml
-x-slurm:
+slurm:
   cache_dir: /cluster/shared/hpc-compose-cache
   stage_in:
     - to: /models/llama-3.1-8b
@@ -552,39 +585,39 @@ x-slurm:
 - `hf.revision` must be an **immutable pin** — a full/short git commit SHA or an explicit non-floating tag (for example `v1.0.0`, `refs/tags/v1.0.0`). Floating refs such as `main`, `master`, or `HEAD` are rejected so the rendered job is reproducible.
 - `hf.kind` is `model` (default) or `dataset`; datasets are fetched with `huggingface-cli download --repo-type dataset`.
 - The download runs **inside the Slurm allocation** on the compute node, never on your laptop or over SSH — this preserves the OTP-per-SSH and laptop-driven contract. The rendered batch script contains a guarded `huggingface-cli download <repo> --revision <sha> --local-dir <cache-path>` step; it never mounts or passes an `hf://` URI to the container runtime.
-- Artifacts land in a content-addressed directory under `x-slurm.cache_dir` (`<cache_dir>/{models,datasets}/<key>`) and are guarded by a completion marker, so a repeated job reuses the staged copy instead of re-downloading. For node-local scratch the job copies the staged data from shared storage to the destination on each participating node. Shared destinations need only one copy.
+- Artifacts land in a content-addressed directory under `slurm.cache_dir` (`<cache_dir>/{models,datasets}/<key>`) and are guarded by a completion marker, so a repeated job reuses the staged copy instead of re-downloading. For node-local scratch the job copies the staged data from shared storage to the destination on each participating node. Shared destinations need only one copy.
 - For gated repos, export `HF_TOKEN` in the **job** environment; it is imported at runtime by `huggingface-cli` and is never written into the rendered script, the submission record, or the cache manifest. `HF_HOME`/`HF_HUB_CACHE` are honored only via `${VAR:-default}` guards.
 - Override the CLI invoked inside the job with `--huggingface-cli-bin <PATH>` (default `huggingface-cli`).
 
 #### Per-service scratch opt-out
 
-When top-level `x-slurm.scratch` is configured, every service receives the scratch mount by default. To exclude an individual service (for example, a sidecar that should not see job-local scratch), set `services.<name>.x-slurm.scratch.enabled: false`:
+When top-level `slurm.scratch` is configured, every service receives the scratch mount by default. To exclude an individual service (for example, a sidecar that should not see job-local scratch), set `services.<name>.slurm.scratch.enabled: false`:
 
 ```yaml
 services:
   helper:
     image: busybox
     command: /bin/true
-    x-slurm:
+    slurm:
       scratch:
         enabled: false
 ```
 
 ### Multi-node placement rules
 
-- `x-slurm.nodes > 1` reserves a multi-node allocation.
+- `slurm.nodes > 1` reserves a multi-node allocation.
 - Helper services remain single-node steps and are pinned to the allocation's primary node.
 - When a multi-node job has exactly one service, that service defaults to the distributed full-allocation step.
-- Services may use `services.<name>.x-slurm.placement` to select explicit allocation node indices.
+- Services may use `services.<name>.slurm.placement` to select explicit allocation node indices.
 - Overlapping explicit placements are rejected unless one side sets `allow_overlap: true` or uses `share_with`.
 - Any service not confined to the primary node (distributed services or partitioned services targeting non-primary nodes) may use `readiness.type: sleep` or `readiness.type: log`, or TCP/HTTP readiness only with an explicit non-local host or URL.
 
-### `x-slurm.metrics`
+### `slurm.metrics`
 
 ```yaml
-x-slurm:
+slurm:
   metrics:
-    interval_seconds: 5
+    interval: 5
     collectors: [gpu, slurm, cpu]
 ```
 
@@ -593,7 +626,7 @@ x-slurm:
 - Notes:
   - Omitting the block disables runtime metrics sampling.
   - If the block is present and `enabled` is omitted, metrics sampling is enabled.
-  - `interval_seconds` defaults to `5` and must be at least `1`.
+  - `interval` defaults to `5` and must be at least `1`.
   - `collectors` defaults to `[gpu, slurm, cpu]`.
   - Supported collectors:
     - `gpu` samples device and process telemetry through `nvidia-smi` (NVIDIA, including MIG) or `amd-smi` / `rocm-smi` (AMD ROCm)
@@ -603,22 +636,22 @@ x-slurm:
   - Sampler files are written under the active job workspace's `metrics/` directory and are also visible inside containers at `/hpc-compose/job/metrics`. For ordinary runs that is `<runtime-root>/<job-id>/metrics`; for resume-aware attempts it is `<runtime-root>/<job-id>/attempts/<attempt>/metrics`.
   - Diagnostics are written under `metrics/diagnostics/` when available, including `nvidia-smi topo -m`, `nvidia-smi -q`, selected fabric/GPU environment variables, and best-effort `ibstat`, `ibv_devinfo`, `ucx_info -v`, and `fi_info` output.
 
-### `x-slurm.watchdog`
+### `slurm.watchdog`
 
 ```yaml
-x-slurm:
+slurm:
   metrics:
-    interval_seconds: 60
+    interval: 60
   watchdog:
     enabled: true
     action: warn
-    grace_period_seconds: 600
+    grace_period: 600
     gpu:
-      window_seconds: 1800
+      window: 1800
       compute_below_pct: 2
       memory_resident_above_pct: 20
     cpu:
-      window_seconds: 1800
+      window: 1800
       compute_below_pct: 5
       memory_resident_above_pct: 20
 ```
@@ -629,7 +662,7 @@ x-slurm:
   - Omitting the block disables the watchdog. If the block is present and `enabled` is omitted, the watchdog is enabled.
   - The current implementation is advisory and read-side only. It warns in `status`, `stats`, and the `watch` metrics line; it does not fire hooks or cancel jobs.
   - `action` defaults to `warn`. `cancel` is reserved for a future runtime-enforced implementation and is rejected by validation.
-  - `grace_period_seconds` defaults to `600` and must be at least `1`.
+  - `grace_period` defaults to `600` and must be at least `1`.
   - `gpu.window_seconds` and `cpu.window_seconds` default to `1800` and must be at least `1`.
   - `gpu.compute_below_pct` defaults to `2`; `cpu.compute_below_pct` defaults to `5`; both must be integers from `0` to `100`.
   - `memory_resident_above_pct` defaults to `20` for both resources and must be an integer from `0` to `100`.
@@ -637,27 +670,27 @@ x-slurm:
   - CPU compute uses the `cpu` sampler's host utilization rows. CPU memory residency uses `slurm.jsonl` step RSS against memory in `AllocTRES` when Slurm reports both; otherwise CPU warnings are compute-only and say that memory residency is unavailable.
   - The warning is conservative: the scheduler must report `RUNNING`, the grace period must have elapsed, and the configured history window must be covered by sampler timestamps before an idle classification is emitted.
 
-### `x-slurm.phases`
+### `slurm.phases`
 
 ```yaml
-x-slurm:
+slurm:
   phases:
     - name: model_load
       enter: { type: service, service: vllm, on: started }
       exit: { type: service, service: vllm, on: healthy }
-      expect_seconds: 180
-      warn_after_seconds: 600
+      expect: 180
+      warn_after: 600
       expect_idle: [gpu]
     - name: warmup
       enter: { type: marker }
-      warn_after_seconds: 180
+      warn_after: 180
     - name: eval
       enter: { type: log, service: client, pattern: "^Running [0-9]+ tasks" }
-      min_seconds: 10
-      expect_seconds: 1200
-      warn_after_seconds: 2400
+      min: 10
+      expect: 1200
+      warn_after: 2400
       watchdog:
-        gpu: { window_seconds: 300, compute_below_pct: 10 }
+        gpu: { window: 300, compute_below_pct: 10 }
 ```
 
 - Shape: sequence of phase objects (optional; omitted specs still partition into canonical phases `queue`, `boot_to_ready`, `active_run`, `teardown`, `unobserved_tail` in `stats --by-phase` / `diff --jobs --by-phase`).
@@ -670,9 +703,9 @@ x-slurm:
 - `min_seconds <= expect_seconds <= warn_after_seconds` (positive); `expect_count` requires `repeat: true`.
 - `expect_idle: [gpu | cpu]` suppresses watchdog warnings across active tracks while splitting `declared_idle_gpu_seconds` from `undeclared_idle_gpu_seconds`. Per-phase `watchdog: { gpu, cpu }` overrides thresholds and clips sample windows to `ts >= phase.entered_at`.
 
-### `x-slurm.extract`
+### `slurm.extract`
 
-Optional list of up to `32` read-side log-metric parser rules (also accepting direct JSONL rows in `$HPC_COMPOSE_APP_METRICS_FILE`; see [Monitor a Run](runtime-observability.md#application-metrics-x-slurmextract--hpc_compose_app_metrics_file)):
+Optional list of up to `32` read-side log-metric parser rules (also accepting direct JSONL rows in `$HPC_COMPOSE_APP_METRICS_FILE`; see [Monitor a Run](runtime-observability.md#application-metrics-slurmextract--hpc_compose_app_metrics_file)):
 
 - `name` (required, unique): metric identifier matching `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`.
 - `service` (required): declared service whose log is scanned.
@@ -680,10 +713,10 @@ Optional list of up to `32` read-side log-metric parser rules (also accepting di
 - `unit` (optional, `<= 32` printable chars) and `direction` (`lower_is_better` | `higher_is_better`).
 - `jobs export` materializes numeric rows into `app_metrics.jsonl` (`app_metrics_sha256`) and redacts `extract[*].pattern`.
 
-### `x-slurm.artifacts`
+### `slurm.artifacts`
 
 ```yaml
-x-slurm:
+slurm:
   artifacts:
     collect: always
     export_dir: ./results/${SLURM_JOB_ID}
@@ -713,12 +746,12 @@ x-slurm:
   - `hpc-compose artifacts --tarball` also writes one `<bundle>.tar.gz` archive per exported bundle (preserving symlinks without dereferencing) and records `tarball_sha256` in provenance.
   - Export writes per-bundle provenance metadata under `<export_dir>/_hpc-compose/bundles/<bundle>.json` and a standard `sha256sum -c` checksum sidecar under `<export_dir>/_hpc-compose/bundles/<bundle>.sha256` (with paths relative to `<export_dir>`).
   - `digests` (boolean, default `false`) opts into compute-node SHA-256 hashing of regular collected files during teardown into `manifest.json` (`file_digests`, manifest schema v4). When present, `hpc-compose artifacts` cross-verifies exported file digests against the compute-node digests and fails before publishing on any mismatch or missing expected file.
-  - `digest_timeout_seconds` (positive integer, default `60`) bounds total compute-node teardown hashing time; if the budget expires, remaining files are recorded as `null` with a warning rather than aborting teardown.
+  - `digest_timeout` (positive integer, default `60`) bounds total compute-node teardown hashing time; if the budget expires, remaining files are recorded as `null` with a warning rather than aborting teardown.
 
-### `x-slurm.resume`
+### `slurm.resume`
 
 ```yaml
-x-slurm:
+slurm:
   resume:
     path: /shared/$USER/runs/my-run
 ```
@@ -789,23 +822,23 @@ Multi-node services also receive distributed launch helpers:
 
 `HPC_COMPOSE_DIST_NPROC_PER_NODE` is derived from a service environment override, GPU requests, `ntasks_per_node`, then `1`. The distributed hostfile is written under `/hpc-compose/job/allocation/distributed-hostfiles/`. When a discovered `.hpc-compose/cluster.toml` contains `[distributed.env]`, those profile variables are injected only for multi-node services; explicit service `environment` values win on name conflicts and are still the durable config source.
 
-Services that configure `services.<name>.x-slurm.mpi` also receive:
+Services that configure `services.<name>.slurm.mpi` also receive:
 
 - `HPC_COMPOSE_MPI_TYPE`
-- `HPC_COMPOSE_MPI_PROFILE` when `x-slurm.mpi.profile` is set
-- `HPC_COMPOSE_MPI_IMPLEMENTATION` when `x-slurm.mpi.implementation` is set or implied by `x-slurm.mpi.profile`
+- `HPC_COMPOSE_MPI_PROFILE` when `slurm.mpi.profile` is set
+- `HPC_COMPOSE_MPI_IMPLEMENTATION` when `slurm.mpi.implementation` is set or implied by `slurm.mpi.profile`
 - `HPC_COMPOSE_MPI_HOSTFILE`
 
 The MPI hostfile is written under `/hpc-compose/job/allocation/mpi-hostfiles/` and contains the service's effective node list. When `ntasks_per_node` is known, each host line includes `slots=<ntasks_per_node>`. For a single-node service with `ntasks` but no `ntasks_per_node`, the hostfile uses `slots=<ntasks>`. Otherwise it emits one node per line without slots.
 
 MPI services also forward common PMI, PMIx, and Slurm rank variables into the container through Pyxis `--container-env`, including `PMI_RANK`, `PMI_SIZE`, `PMIX_RANK`, `PMIX_NAMESPACE`, `SLURM_PROCID`, `SLURM_LOCALID`, `SLURM_NODEID`, `SLURM_NTASKS`, and `SLURM_TASKS_PER_NODE`.
 
-Services that configure `services.<name>.x-slurm.parallelism` also receive:
+Services that configure `services.<name>.slurm.parallelism` also receive:
 
 - `HPC_COMPOSE_TP_SIZE` (the declared `tensor` value)
 - `HPC_COMPOSE_PP_SIZE` (the declared `pipeline` value)
 
-These are descriptive literal exports. They are emitted for every service that declares `parallelism`, including single-node services, and are per-service only: a top-level `x-slurm.parallelism` block is validated and shown by `hpc-compose config` (or `config --format json`) but does not by itself export env into services.
+These are descriptive literal exports. They are emitted for every service that declares `parallelism`, including single-node services, and are per-service only: a top-level `slurm.parallelism` block is validated and shown by `hpc-compose config` (or `config --format json`) but does not by itself export env into services.
 
 ### `gres` and `gpus`
 
@@ -819,6 +852,7 @@ Setting both a GPU-carrying `gres` (for example `gres: gpu:2`) and `gpus` at the
 | `image` | string | required unless `runtime.backend: host` | Can be a remote image reference, a local `.sqsh` / `.squashfs` path for Pyxis, or a local `.sif` path for Apptainer/Singularity. |
 | `command` | string or list of strings | omitted | Shell form or exec form. |
 | `entrypoint` | string or list of strings | omitted | Must use the same form as `command` when both are present. |
+| `wrap` | string or list of strings | omitted | Overlay-friendly profiler/command wrapper argv prepended to the resolved `command`/`entrypoint`/`script` without duplicating the base command. |
 | `script` | string | omitted | Multi-line shell script sugar for `command: ["/bin/sh", "-lc", script]`; mutually exclusive with `command` and `entrypoint`. |
 | `env_file` | string or list of strings | omitted | Dotenv-style files read on the submit host and folded into `environment`. See [`env_file`](#env_file). |
 | `environment` | mapping or list of `KEY=VALUE` strings | omitted | Both forms normalize to key/value pairs. |
@@ -830,7 +864,7 @@ Setting both a GPU-carrying `gres` (for example `gres: gpu:2`) and `gpus` at the
 | `healthcheck` | mapping | omitted | Compose-compatible sugar for a subset of `readiness`. Mutually exclusive with `readiness`. |
 | `assert` | mapping | omitted | Post-run service contract checked during batch cleanup and surfaced in `status`. |
 | `x-env` | mapping | omitted | Structured host-side module, Spack view, and environment setup for this service. |
-| `x-slurm` | mapping | omitted | Per-service Slurm overrides. |
+| `slurm` | mapping | omitted | Per-service Slurm overrides. |
 | `x-runtime` | mapping | omitted | Backend-neutral image preparation rules. |
 | `x-enroot` | mapping | omitted | Pyxis/Enroot preparation compatibility alias. |
 
@@ -894,6 +928,25 @@ arguments interpolate at spec-load time; use `$$` when an explicit shell
 argument must receive a literal dollar sign. `inspect --verbose -f compose.yaml`
 shows the resolved execution form and arguments.
 
+### Overlay-friendly profiler wrapper (`wrap`)
+
+`services.<name>.wrap` prepends a profiler or launcher argv (such as `nsys profile`, `rocprof`, `likwid-perfctr`, or `perf stat --`) onto the service's resolved `command`, `entrypoint`, or `script` so overlays can toggle profiling without duplicating the base command:
+
+```yaml
+services:
+  train:
+    wrap: "nsys profile --trace=cuda,nvtx -o /hpc-compose/job/profile"
+```
+
+Rules:
+
+- Accepts a single-line string (tokenized with POSIX quoting; unquoted shell operators `| & ; < > ( ) $ \`` are rejected) or a non-empty list of strings.
+- Requires an explicit `command`, `entrypoint`, or `script` on the service (image-default services cannot be wrapped).
+- Interpolates `${VAR}` at spec-load time and rejects job-time variables (`SLURM_*`, `HPC_COMPOSE_*`) that would be frozen before launch.
+- Preserves `working_dir`, container hooks, `exec` signal forwarding (`SIGTERM` -> `SIGKILL`), and `slurm.complete_on` across all runtime backends (`pyxis`, `apptainer`, `singularity`, `host`, and `--local`).
+- Records redaction-safe provenance (`label` = basename of `wrap[0]` only, plus `argv_sha256`), redacts raw wrapper arguments in exported bundle config snapshots, and flags profiled vs. unprofiled differences as a profiler confounder in `diff`, `diff --jobs`, and `diff --jobs --html`.
+- Can also be supplied or overridden ad hoc via repeatable `--wrap <[SERVICE=]ARGV>` on `up`, `render`, `plan`, `inspect`, `run`, and `test`.
+
 ## `environment`
 
 Accepted forms:
@@ -919,14 +972,14 @@ Rules:
 - List items must use `KEY=VALUE` syntax.
 - `.env` from the compose file directory is loaded automatically when present.
 - Shell environment variables override `.env`; `.env` fills only missing variables.
-- `environment`, `x-runtime.prepare.env`, and compatibility `x-enroot.prepare.env` values support `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:?message}`, and `${VAR?message}` interpolation.
+- `environment`, `prepare.env`, and compatibility `prepare.env` values support `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:?message}`, and `${VAR?message}` interpolation.
 - Missing variables without defaults are errors.
 - Required-variable forms fail at spec-load time with your own message: `${VAR:?message}` errors when `VAR` is unset **or** empty, while `${VAR?message}` errors only when `VAR` is unset (an empty value passes). The `message` is itself interpolated, and an empty message (`${VAR:?}`) falls back to a generic `'VAR' is required` diagnostic. Use these to fail fast at `validate`/`config` time instead of submitting a job that dies later on a missing credential.
 - Use `$$` for a literal dollar sign in interpolated fields.
 - Exec-form `command` and `entrypoint` lists cannot begin with an argument starting with `-` (which `srun` would parse as its own option).
 - Variables that only the running job sets (`SLURM_PROCID`, `SLURM_LOCALID`, `SLURM_JOB_ID`, `SLURM_ARRAY_TASK_ID`, `CUDA_VISIBLE_DEVICES`, `HPC_COMPOSE_DIST_*`, ...) are rejected in `environment`, `x-env.env` (both top-level and service-level) and exec-form `command`/`entrypoint` items: these fields are interpolated on the submission host and reach the job as literal text, so `$$VAR` is not expanded per task either. Read such variables in a string-form `command` or `script`, or in the program.
 - String-form shell snippets are still literal. For example, `$PATH` inside a string-form `command` is not expanded at plan time.
-- hpc-compose adds defaults to every service step, before the service's own values, so a value you set for the same name wins: `OMP_NUM_THREADS` equal to the step's `cpus_per_task` when that is above 1 (skipped when `cpus_per_gpu` is set or for commands using `torchrun`, `torch.distributed.*`, `deepspeed`, `accelerate launch`, or `horovodrun`), `PYTHONUNBUFFERED=1`, and, when `x-slurm.scratch` is configured, `TMPDIR` set to the scratch directory. Set `PYTHONUNBUFFERED: ""` (or your own `OMP_NUM_THREADS`, `TMPDIR`) to change them.
+- hpc-compose adds defaults to every service step, before the service's own values, so a value you set for the same name wins: `OMP_NUM_THREADS` equal to the step's `cpus_per_task` when that is above 1 (skipped when `cpus_per_gpu` is set or for commands using `torchrun`, `torch.distributed.*`, `deepspeed`, `accelerate launch`, or `horovodrun`), `PYTHONUNBUFFERED=1`, and, when `slurm.scratch` is configured, `TMPDIR` set to the scratch directory. Set `PYTHONUNBUFFERED: ""` (or your own `OMP_NUM_THREADS`, `TMPDIR`) to change them.
 
 For example, guarding a deployment target:
 
@@ -987,7 +1040,7 @@ Rules:
 - Every containerized service also gets an automatic shared mount at `/hpc-compose/job`, backed by the active job workspace on the host. For ordinary runs that is `<runtime-root>/<job-id>`; for resume-aware attempts it is `<runtime-root>/<job-id>/attempts/<attempt>`.
 - The planner compares destinations after resolving repeated slashes, `.`, `..` and trailing slashes. For example, `/hpc-compose/./job/` and `/hpc-compose/job` name the same destination.
 - `/hpc-compose/job` is reserved. With resume enabled, `/hpc-compose/resume` is also reserved. Services using configured scratch reserve its mount point. To use the scratch destination for an explicit volume instead, disable scratch on that service.
-- The same destination can appear only once across `volumes` and `x-slurm.mpi.host_mpi.bind_paths`. Identical mappings coalesce. Different sources or access modes at one destination fail planning. An explicit volume or configured scratch takes precedence over an optional site mount such as `/scratch`.
+- The same destination can appear only once across `volumes` and `slurm.mpi.host_mpi.bind_paths`. Identical mappings coalesce. Different sources or access modes at one destination fail planning. An explicit volume or configured scratch takes precedence over an optional site mount such as `/scratch`.
 - `shell --service` checks the same destinations against the tracked job's workspace, resume path and scratch mount.
 
 <div class="callout warning">
@@ -1034,7 +1087,7 @@ Supported types:
 ```yaml
 readiness:
   type: sleep
-  seconds: 5
+  duration: 5
 ```
 
 - `seconds` is required.
@@ -1047,12 +1100,12 @@ readiness:
   type: tcp
   host: 127.0.0.1
   port: 6379
-  timeout_seconds: 30
+  timeout: 30
 ```
 
 - `host` defaults to `127.0.0.1`.
-- `timeout_seconds` defaults to `60`.
-- `port` and an explicit `timeout_seconds` must be at least `1`; an explicit `host` must not be empty.
+- `timeout` defaults to `60`.
+- `port` and an explicit `timeout` must be at least `1`; an explicit `host` must not be empty.
 
 ### Log
 
@@ -1060,12 +1113,12 @@ readiness:
 readiness:
   type: log
   pattern: "Server started"
-  timeout_seconds: 60
+  timeout: 60
 ```
 
-- `timeout_seconds` defaults to `60`.
+- `timeout` defaults to `60`.
 - `pattern` is matched as a **POSIX extended regular expression (`grep -E`)** against the service log file, not a literal substring. Escape regex metacharacters such as `(`, `)`, `+`, `?`, `[`, `]`, `{`, `}`, `.`, and `|` when matching a literal log line (for example `Uvicorn running on http://0\.0\.0\.0:8000 \(Press CTRL\+C to quit\)`).
-- `pattern` must not be empty, and an explicit `timeout_seconds` must be at least `1`.
+- `pattern` must not be empty, and an explicit `timeout` must be at least `1`.
 
 ### HTTP
 
@@ -1074,12 +1127,12 @@ readiness:
   type: http
   url: http://127.0.0.1:8080/health
   status_code: 200
-  timeout_seconds: 30
+  timeout: 30
 ```
 
 - `status_code` defaults to `200`.
-- `timeout_seconds` defaults to `60`.
-- `url` must not be empty, `status_code` must be from `100` through `599`, and an explicit `timeout_seconds` must be at least `1`.
+- `timeout` defaults to `60`.
+- `url` must not be empty, `status_code` must be from `100` through `599`, and an explicit `timeout` must be at least `1`.
 - The readiness check polls the URL through `curl`.
 
 ## `healthcheck`
@@ -1104,14 +1157,14 @@ Rules:
   - plain string form `"nc -z HOST PORT"` (parsed like `CMD-SHELL`)
   - recognized `curl` probes against `http://` or `https://` URLs
   - recognized `wget --spider` probes against `http://` or `https://` URLs
-- `timeout` maps to `timeout_seconds` (the **total** readiness wait budget, not a per-retry timeout).
+- `timeout` maps to `timeout` (the **total** readiness wait budget, not a per-retry timeout).
 - `disable: true` disables readiness for that service.
 - `interval`, `retries`, and `start_period` are parsed but rejected.
 - HTTP-style healthchecks normalize to `readiness.type: http` with `status_code: 200`.
 
 ## `assert`
 
-`assert` defines post-run contracts for a service. Checks run in the rendered script's `cleanup()` after services are reaped and before artifact collection or stage-out. Any failed assertion marks the job failed, even when the service uses `x-slurm.failure_policy.mode: ignore`.
+`assert` defines post-run contracts for a service. Checks run in the rendered script's `cleanup()` after services are reaped and before artifact collection or stage-out. Any failed assertion marks the job failed, even when the service uses `slurm.failure_policy.mode: ignore`.
 
 ```yaml
 services:
@@ -1121,18 +1174,18 @@ services:
     assert:
       exit_code: 0
       artifacts_contain: "model/*.pt"
-      max_duration_seconds: 7200
+      max_duration: 7200
 ```
 
 | Field | Shape | Notes |
 | --- | --- | --- |
 | `exit_code` | integer `0..255` | Expected final service exit code. |
 | `artifacts_contain` | string | Glob that must match at least one path. Relative patterns resolve under `/hpc-compose/job`; absolute patterns must stay under `/hpc-compose/job`. |
-| `max_duration_seconds` | positive integer | Maximum wall-clock seconds from first service launch to terminal service exit, including restart time. |
+| `max_duration` | positive integer | Maximum wall-clock seconds from first service launch to terminal service exit, including restart time. |
 
 At least one assertion field is required. Assertion results are written into runtime `state.json`; `hpc-compose status --format json` includes them under each service's `assertions` object.
 
-## Service-level `x-slurm`
+## Service-level `slurm`
 
 These fields live under `services.<name>.x-slurm`.
 
@@ -1161,17 +1214,17 @@ These fields live under `services.<name>.x-slurm`.
 | `prologue` | string or mapping | omitted | Per-service shell hook run before each launch attempt. String shorthand runs on the host. |
 | `epilogue` | string or mapping | omitted | Per-service shell hook run after each service exit attempt. String shorthand runs on the host. |
 | `hooks` | list of mappings | omitted | Host-side event hooks for failure-policy transitions such as accepted restarts and crash-loop window exhaustion. |
-| `scratch` | mapping | omitted | Per-service scratch opt-out. Set `enabled: false` to exclude a service from the shared scratch mount when top-level `x-slurm.scratch` is configured. |
-| `parallelism` | mapping `{ tensor, pipeline }` | omitted | Descriptive per-service tensor/pipeline geometry. Validation-only and cross-checked against this service's `gpus_per_node`. See [`x-slurm.parallelism`](#x-slurmparallelism). |
+| `scratch` | mapping | omitted | Per-service scratch opt-out. Set `enabled: false` to exclude a service from the shared scratch mount when top-level `slurm.scratch` is configured. |
+| `parallelism` | mapping `{ tensor, pipeline }` | omitted | Descriptive per-service tensor/pipeline geometry. Validation-only and cross-checked against this service's `gpus_per_node`. See [`slurm.parallelism`](#slurmparallelism). |
 
-`partition`, `qos`, and `account` are deliberately **absent** from this table. They are job-level attributes fixed at submission: a single hpc-compose allocation runs in exactly one partition/account/qos, so they cannot be routed per service. Setting `services.<name>.x-slurm.partition`/`qos`/`account` is a validation error that points you at the top-level [`x-slurm`](#x-slurm) fields. Routing different components to different partitions/accounts is a heterogeneous-job feature; see [Heterogeneous Jobs](roadmap.md#heterogeneous-jobs) on the roadmap.
+`partition`, `qos`, and `account` are deliberately **absent** from this table. They are job-level attributes fixed at submission: a single hpc-compose allocation runs in exactly one partition/account/qos, so they cannot be routed per service. Setting `services.<name>.slurm.partition`/`qos`/`account` is a validation error that points you at the top-level [`slurm`](#slurm) fields. Routing different components to different partitions/accounts is a heterogeneous-job feature; see [Heterogeneous Jobs](roadmap.md#heterogeneous-jobs) on the roadmap.
 
-### Global vs. per-service `x-slurm` precedence
+### Global vs. per-service `slurm` precedence
 
-Fifteen resource fields exist in **both** the top-level `x-slurm` block and each `services.<name>.x-slurm` block: `nodes`, `ntasks`, `ntasks_per_node`, `cpus_per_task`, `gpus`, `gres`, `gpus_per_node`, `gpus_per_task`, `cpus_per_gpu`, `mem_per_gpu`, `gpu_bind`, `cpu_bind`, `mem_bind`, `distribution`, and `hint`. They are **not** merged field-by-field into a single effective value. Instead they target two independent scopes:
+Fifteen resource fields exist in **both** the top-level `slurm` block and each `services.<name>.x-slurm` block: `nodes`, `ntasks`, `ntasks_per_node`, `cpus_per_task`, `gpus`, `gres`, `gpus_per_node`, `gpus_per_task`, `cpus_per_gpu`, `mem_per_gpu`, `gpu_bind`, `cpu_bind`, `mem_bind`, `distribution`, and `hint`. They are **not** merged field-by-field into a single effective value. Instead they target two independent scopes:
 
-- **Top-level `x-slurm`** renders the job's `#SBATCH` allocation header (the whole-job `sbatch` request).
-- **Per-service `x-slurm`** renders that service's own `srun` step line inside the allocation.
+- **Top-level `slurm`** renders the job's `#SBATCH` allocation header (the whole-job `sbatch` request).
+- **Per-service `slurm`** renders that service's own `srun` step line inside the allocation.
 
 The rule per field is:
 
@@ -1211,14 +1264,14 @@ literal text `$VAR` on the `srun` line, so job-time values such as
 `$SLURM_JOB_ID` cannot be passed this way. Read them inside the service command
 or script instead.
 
-### `services.<name>.x-slurm.prologue` / `epilogue`
+### `services.<name>.slurm.prologue` / `epilogue`
 
 ```yaml
 services:
   trainer:
     image: trainer:latest
     command: python train.py
-    x-slurm:
+    slurm:
       prologue: |
         module load cuda/12.1
         nvidia-smi
@@ -1236,14 +1289,14 @@ services:
 - Hook stdout/stderr is written to the service log.
 - Container hooks require an explicit `command` or `entrypoint`; image-default services cannot be wrapped.
 
-### `services.<name>.x-slurm.hooks`
+### `services.<name>.slurm.hooks`
 
 ```yaml
 services:
   trainer:
     image: trainer:latest
     command: python train.py
-    x-slurm:
+    slurm:
       failure_policy:
         mode: restart_on_failure
       hooks:
@@ -1262,27 +1315,27 @@ services:
 - `restart` runs after a non-zero exit has passed the lifetime and rolling-window guards, after restart counters are recorded, and before backoff/relaunch.
 - `window_exhausted` runs only when the rolling-window guard blocks another restart. It does not run for lifetime `max_restarts` exhaustion.
 - Event hooks are best-effort observability hooks. A non-zero hook exit is logged to the service log and does not change the restart or failure-policy outcome.
-- Compute nodes on shared clusters typically lack outbound internet access (and many site policies disallow compute-node webhook egress). Record structured state on shared storage for login-node or laptop `--remote` inspection, or configure Slurm controller mail via [`x-slurm.notify`](#x-slurmnotify).
+- Compute nodes on shared clusters typically lack outbound internet access (and many site policies disallow compute-node webhook egress). Record structured state on shared storage for login-node or laptop `--remote` inspection, or configure Slurm controller mail via [`slurm.notify`](#slurmnotify).
 - Event hook scripts are emitted as trusted shell and are not Compose-interpolated.
 - Event hooks receive `HPC_COMPOSE_HOOK_PHASE`, `HPC_COMPOSE_SERVICE_NAME`, `HPC_COMPOSE_SERVICE_LOG`, `HPC_COMPOSE_SERVICE_EXIT_CODE`, `HPC_COMPOSE_ATTEMPT`, `HPC_COMPOSE_RESTART_COUNT`, `HPC_COMPOSE_MAX_RESTARTS`, `HPC_COMPOSE_WINDOW_SECONDS`, `HPC_COMPOSE_MAX_RESTARTS_IN_WINDOW`, and `HPC_COMPOSE_RESTART_FAILURES_IN_WINDOW`.
 
-### `services.<name>.x-slurm.placement`
+### `services.<name>.slurm.placement`
 
 ```yaml
-x-slurm:
+slurm:
   nodes: 8
 services:
   a:
     image: app:a
-    x-slurm:
+    slurm:
       placement: { node_range: "0-3" }
   b:
     image: app:b
-    x-slurm:
+    slurm:
       placement: { node_range: "4-7" }
   ps:
     image: app:b
-    x-slurm:
+    slurm:
       placement: { share_with: b }
 ```
 
@@ -1303,23 +1356,22 @@ Optional fields:
 
 Node indices are resolved against the Slurm allocation order from `scontrol show hostnames "$SLURM_JOB_NODELIST"`. At runtime, containers receive both allocation-wide metadata (`HPC_COMPOSE_NODELIST`) and service-scoped metadata (`HPC_COMPOSE_SERVICE_NODELIST`, `HPC_COMPOSE_SERVICE_NODELIST_FILE`, `HPC_COMPOSE_SERVICE_PRIMARY_NODE`, `HPC_COMPOSE_SERVICE_NODE_COUNT`).
 
-### `services.<name>.x-slurm.mpi`
+### `services.<name>.slurm.mpi`
 
 ```yaml
-x-slurm:
+slurm:
   nodes: 2
 services:
   trainer:
     image: mpi-image:latest
     command: /usr/local/bin/train
-    x-slurm:
+    slurm:
       nodes: 2
       ntasks_per_node: 4
       mpi:
         type: pmix_v4
         profile: openmpi
         implementation: openmpi
-        launcher: srun
         expected_ranks: 8
         host_mpi:
           bind_paths:
@@ -1352,18 +1404,18 @@ Profile-specific compatibility checks are intentionally conservative:
 - `profile: mpich` expects `pmi2` or a PMIx-capable setup.
 - `profile: intel_mpi` expects `pmi2`; preflight and doctor warn when no `I_MPI_PMI_LIBRARY` or cluster-profile PMI2 library is visible.
 
-### `services.<name>.x-slurm.failure_policy`
+### `services.<name>.slurm.failure_policy`
 
 ```yaml
 services:
   worker:
     image: python:3.11-slim
-    x-slurm:
+    slurm:
       failure_policy:
         mode: restart_on_failure
         max_restarts: 3
-        backoff_seconds: 5
-        window_seconds: 60
+        backoff: 5
+        window: 60
         max_restarts_in_window: 3
 ```
 
@@ -1371,7 +1423,7 @@ services:
 | --- | --- | --- | --- |
 | `mode` | `fail_job` \| `ignore` \| `restart_on_failure` | `fail_job` | `fail_job` keeps fail-fast behavior. `ignore` keeps the job running after non-zero exits. `restart_on_failure` restarts on non-zero exits only. |
 | `max_restarts` | integer | `3` when `mode=restart_on_failure` | Required to be at least `1` after defaults are applied. Valid only for `restart_on_failure`. |
-| `backoff_seconds` | integer | `5` when `mode=restart_on_failure` | Fixed delay between restart attempts. Required to be at least `1` after defaults are applied. Valid only for `restart_on_failure`. |
+| `backoff` | integer | `5` when `mode=restart_on_failure` | Fixed delay between restart attempts. Required to be at least `1` after defaults are applied. Valid only for `restart_on_failure`. |
 | `window_seconds` | integer | `60` when `mode=restart_on_failure` | Rolling window for counting restart-triggering exits. Required to be at least `1` after defaults are applied. Valid only for `restart_on_failure`. |
 | `max_restarts_in_window` | integer | resolved `max_restarts` when `mode=restart_on_failure` | Maximum restart-triggering exits allowed within `window_seconds`. Required to be at least `1` after defaults are applied. Valid only for `restart_on_failure`. |
 
@@ -1379,11 +1431,11 @@ Rules:
 
 - In a multi-node allocation, implicit helper services are pinned to `HPC_COMPOSE_PRIMARY_NODE`.
 - Explicit service placements may not overlap unless one side sets `placement.allow_overlap: true` or uses `placement.share_with`.
-- `max_restarts`, `backoff_seconds`, `window_seconds`, and `max_restarts_in_window` are rejected unless `mode: restart_on_failure`.
+- `max_restarts`, `backoff`, `window_seconds`, and `max_restarts_in_window` are rejected unless `mode: restart_on_failure`.
 - Restart attempts count relaunches after the initial launch.
 - Restarts trigger only for non-zero exits.
 - `restart_on_failure` enforces both a lifetime cap (`max_restarts`) and a rolling-window cap (`max_restarts_in_window` within `window_seconds`) during one live batch-script execution.
-- If you omit the rolling-window fields, `restart_on_failure` still enables default crash-loop protection with `window_seconds: 60` and `max_restarts_in_window: <resolved max_restarts>`.
+- If you omit the rolling-window fields, `restart_on_failure` still enables default crash-loop protection with `window: 60` and `max_restarts_in_window: <resolved max_restarts>`.
 - Services configured with `mode: ignore` cannot be used as dependencies in `depends_on`.
 
 Examples:
@@ -1394,7 +1446,7 @@ Use the defaults when you only need bounded retries:
 services:
   worker:
     image: python:3.11-slim
-    x-slurm:
+    slurm:
       failure_policy:
         mode: restart_on_failure
 ```
@@ -1402,8 +1454,8 @@ services:
 That resolves to:
 
 - `max_restarts: 3`
-- `backoff_seconds: 5`
-- `window_seconds: 60`
+- `backoff: 5`
+- `window: 60`
 - `max_restarts_in_window: 3`
 
 Use explicit fields when you need a larger lifetime budget but still want a tighter crash-loop guard:
@@ -1412,12 +1464,12 @@ Use explicit fields when you need a larger lifetime budget but still want a tigh
 services:
   worker:
     image: python:3.11-slim
-    x-slurm:
+    slurm:
       failure_policy:
         mode: restart_on_failure
         max_restarts: 8
-        backoff_seconds: 10
-        window_seconds: 60
+        backoff: 10
+        window: 60
         max_restarts_in_window: 3
 ```
 
@@ -1429,32 +1481,31 @@ Semantics:
 - If a non-zero exit would exceed the rolling-window cap, the job fails immediately and that blocked exit is not recorded as a consumed restart.
 - Successful exits do not trigger restarts and do not add entries to the rolling window.
 - The rolling window is attempt-local to one live batch-script execution. It is not hydrated from prior `state.json`, resume metadata, or Slurm requeue history.
-- `x-slurm.hooks` can observe accepted `restart` events and blocked `window_exhausted` events without changing the policy decision.
+- `slurm.hooks` can observe accepted `restart` events and blocked `window_exhausted` events without changing the policy decision.
 
 Tracked state:
 
 - `status --format json` includes `failure_policy_mode`, `restart_count`, `max_restarts`, `window_seconds`, `max_restarts_in_window`, `restart_failures_in_window`, and `last_exit_code` for each tracked service.
 - Text `status` renders the live rolling-window budget as `window=<current>/<max>@<seconds>s`.
 
-Unknown keys under top-level `x-slurm` or per-service `x-slurm` cause hard errors.
+Unknown keys under top-level `slurm` or per-service `slurm` cause hard errors.
 
-## `x-runtime.prepare` and `x-enroot.prepare`
+## `prepare`
 
-`x-runtime.prepare` lets a service build a prepared runtime image from its base image before submission. `x-enroot.prepare` remains accepted as a Pyxis-only compatibility spelling.
+`prepare` lets a service build a prepared runtime image from its base image before submission across any container backend (`pyxis`, `apptainer`, `singularity`). It accepts either a list of shell commands (`prepare: ["pip install click"]`) or a full mapping:
 
 ```yaml
 services:
   app:
     image: python:3.11-slim
-    x-runtime:
-      prepare:
-        commands:
-          - pip install --no-cache-dir numpy pandas
-        mounts:
-          - ./requirements.txt:/tmp/requirements.txt
-        env:
-          PIP_CACHE_DIR: /tmp/pip-cache
-        root: true
+    prepare:
+      commands:
+        - pip install --no-cache-dir numpy pandas
+      mounts:
+        - ./requirements.txt:/tmp/requirements.txt
+      env:
+        PIP_CACHE_DIR: /tmp/pip-cache
+      root: true
 ```
 
 | Field | Shape | Default | Notes |
@@ -1466,30 +1517,126 @@ services:
 
 Rules:
 
-- If `x-runtime.prepare` or `x-enroot.prepare` is present, `commands` cannot be empty.
-- A service may not set both spellings.
-- `x-enroot.prepare` is rejected when `runtime.backend` is not `pyxis`.
+- If `prepare` is present, `commands` cannot be empty.
+- `prepare` is rejected when `runtime.backend` is `host`.
 - Local files and bounded directories in `prepare.mounts` are content-hashed into the prepared image cache key so unchanged mounts reuse cached images; if any mount source is missing, unreadable, or exceeds the fingerprint limit at plan time, the service rebuilds on `prepare` or `up`.
 - Prepare mounts use the same normalized destination checks within the prepare step. Runtime reservations apply only when launching services.
 - Remote base images are imported under `cache_dir/base`.
 - Prepared images are exported under `cache_dir/prepared`.
-- Unknown keys under `x-runtime`, `x-enroot`, or `prepare` cause hard errors.
+- Unknown keys under `prepare` cause hard errors.
+
+## Formal Language Grammar
+
+The structural schema of `hpc-compose` spec v2 is defined machine-readably in `schema/hpc-compose.schema.json` (Draft-07 JSON Schema, emitted by `hpc-compose schema`). The EBNF micro-grammars and 8-stage evaluation semantics below normatively define every string shorthand, interpolation rule, and overlay merge invariant.
+
+### EBNF Micro-Grammars
+
+```ebnf
+(* Identifiers *)
+service_name    = ALPHA_NUM , { ALPHA_NUM | "_" | "." | "-" } ;
+env_name        = ( ALPHA | "_" ) , { ALPHA | DIGIT | "_" } ;
+
+(* SpecDuration: non-negative integer seconds OR strictly descending h/m/s components *)
+spec_duration   = uint64_yaml_int
+                | dur_hours , [ dur_minutes ] , [ dur_seconds ]
+                | dur_minutes , [ dur_seconds ]
+                | dur_seconds ;
+dur_hours       = uint , "h" ;
+dur_minutes     = uint , "m" ;
+dur_seconds     = uint , "s" ;
+
+(* Readiness shorthand: bare port int, host:port, tcp://, http(s)://, sleep:, log: *)
+readiness_short = port_int
+                | "http://" , uri_rest
+                | "https://" , uri_rest
+                | "tcp://" , host , ":" , port_uint
+                | "tcp:" , port_uint
+                | host_no_scheme , ":" , port_uint
+                | "sleep:" , ( uint | spec_duration )
+                | "log:" , ere_pattern ;
+
+(* Phase trigger shorthand *)
+phase_trigger   = "marker"
+                | service_name , ":marker"
+                | service_name , ":" , ( "started" | "healthy" | "ready" | "exited" )
+                | service_name , ":log:" , ere_pattern ;
+
+(* Slurm signal shorthand: [B:]<NAME>@<DURATION> *)
+signal_short    = [ "B:" ] , signal_name , "@" , ( uint | spec_duration ) ;
+signal_name     = "USR1" | "USR2" | "TERM" | "INT" | "HUP" | "CONT" | "ALRM"
+                | "SIGUSR1" | "SIGUSR2" | "SIGTERM" | "SIGINT" | "SIGHUP" ;
+
+(* Slurm dependency shorthand *)
+dep_short       = "singleton"
+                | slurm_job_id
+                | ( "afterok" | "afterany" | "afternotok" ) , ":" , slurm_job_id ;
+slurm_job_id    = pos_uint , [ "_" , uint ] ;
+
+(* Service placement shorthand *)
+placement_short = nonneg_int                           (* single node_range *)
+                | "nodes:" , node_range_expr
+                | "node:" , node_range_expr
+                | "count:" , pos_uint
+                | pos_uint , "%"
+                | "share:" , service_name
+                | node_range_expr ;
+
+(* Service failure_policy shorthand *)
+failure_short   = "fail_job" | "abort" | "ignore" | "restart" | "restart_on_failure" ;
+
+(* Submit-host variable interpolation *)
+interp_expr     = "$$"                                 (* literal "$" *)
+                | "$" , env_name
+                | "${" , env_name , "}"
+                | "${" , env_name , ":-" , interp_val , "}"
+                | "${" , env_name , "-"  , interp_val , "}"
+                | "${" , env_name , ":?" , err_msg , "}"
+                | "${" , env_name , "?"  , err_msg , "}" ;
+```
+
+**Interpolation & literal-regex exemptions:**
+
+- Submit-host interpolation expands `interp_expr` in typed string fields (`image`, `volumes`, `working_dir`, `env_file`, `environment`, `modules`, `spack`, `slurm.*`, `prepare.*`, `command` list elements, `readiness.url`, `readiness.host`, `slurm.notify.to`, `slurm.dependency.id`).
+- **Never interpolated (always literal):**
+  - `services.<name>.script` and single-line string-form `services.<name>.command` (shell variables expand at job runtime; `HPC018` warns if `$$VAR` appears inside `script:`).
+  - Regex patterns: `readiness.pattern` (`type: log`), `slurm.phases[*].enter`/`exit` `pattern` (`type: log`), and `slurm.extract[*].pattern` (so `$` end-of-line anchors never collide with variable expansion).
+  - `slurm.setup`, `slurm.burst_buffer.directives`, and service hook `script` bodies.
+
+### Normative 8-Stage Evaluation & Merge Pipeline
+
+Every spec-reading command (`validate`, `lint`, `config`, `plan`, `inspect`, `render`, `preflight`, `up`, `run`, `test`) executes the exact same 8 deterministic stages:
+
+1. **YAML Parse & Tag Capture:** Parse each compose file as a `serde_norway::Value`, preserving `!reset` and `!override` YAML tags and rejecting non-mapping roots.
+2. **Per-File Shorthand Desugaring:** Before any merge occurs, expand every shorthand scalar/list in each file into a **minimal partial mapping** containing only the authored fields (omitting defaulted keys so overlay merges preserve base fields). Integer `version: 2` normalizes to `"2"`.
+3. **Recursive `extends:` Resolution:** Resolve root `extends:` and service `extends:` chains depth-first (rejecting cycles), merging parent → child with the unified merge algebra below.
+4. **Left-to-Right `-f` Overlay Merge:** Merge multi-file stacks (`-f base.yaml -f site.yaml ...`) left-to-right using the **identical** merge algebra as `extends:`:
+   - `!reset` removes the key from the target mapping.
+   - `!override` replaces the target value wholesale without recursive merge.
+   - `environment` and `depends_on` normalize list↔map and merge by key.
+   - `volumes` deduplicate by normalized container target path (child replaces matching target).
+   - Tagged/exclusive unions (`readiness`, `phases[*].enter`/`exit`, `placement`, `failure_policy`) perform **variant-aware replacement**: matching variants merge recursively; switching variant/selector replaces the entire block cleanly.
+   - Replace-lists (`command`, `entrypoint`, `slurm.complete_on`, `slurm.metrics.collectors`) replace wholesale; other lists append base-first with deduplication.
+   - Relative host paths anchor to the **first** `-f` file's directory.
+5. **Secret Resolution & `${VAR}` Interpolation:** Resolve top-level `secrets:` (`file:` or `env:`) into the secret-tagged interpolation map (precedence: process env > `.env` > `secrets:`), then interpolate eligible string leaves while recording redaction spans.
+6. **Strict Typed Deserialization:** Validate allowed root/service key whitelists (with v1→v2 migration hints) and deserialize into Rust structs with `#[serde(deny_unknown_fields)]`.
+7. **Semantic Validation & Lowering:** Enforce cross-field invariants (e.g., `gpus` vs `gres`, `parallelism` geometry, `complete_on` vs `assert.exit_code`, `SpecDuration` bounds, service name regex, portable ERE regexes) and lower `script:` into `["/bin/sh", "-lc", <body>]`.
+8. **Resource Profile & Settings Defaults:** Apply `.hpc-compose/settings.toml` defaults (`[resource_profiles.<name>]`, `cache_dir`, `runtime_root`) strictly as lower-precedence fallbacks beneath explicit spec values.
 
 ## Unsupported Compose keys
 
 These common Docker Compose keys are rejected with explicit migration-hint messages (linking to [Migrating from Docker Compose](docker-compose-migration.md)):
 
-- `build` (use `image:` + `x-runtime.prepare`)
+- `build` (use `image:` + `prepare`)
 - `ports`, `expose`, `links`, `hostname`, `container_name`, `extra_hosts`
 - `networks`, `network_mode`
-- Compose `restart` (use `services.<name>.x-slurm.failure_policy`)
+- Compose `restart` (use `services.<name>.slurm.failure_policy`)
 - `deploy`, `mem_limit`, `cpus`, `shm_size`, `ulimits`, `devices`
 - `user`, `privileged`, `cap_add`, `cap_drop`, `security_opt`
 - `profiles`, `configs`, `logging`, `labels`, `tty`, `stdin_open`, `stop_signal`, `stop_grace_period`
 
 Any other unknown key at the top level or service level is also rejected.
 
-Separately, `services.<name>.x-slurm.partition`, `.qos`, and `.account` are rejected — not for Compose-compatibility reasons, but because a single hpc-compose allocation runs in one partition/account/qos and these cannot be routed per service. Set them at the top-level [`x-slurm`](#x-slurm), or see [Heterogeneous Jobs](roadmap.md#heterogeneous-jobs) for why heterogeneous allocations are currently out of scope.
+Separately, `services.<name>.slurm.partition`, `.qos`, and `.account` are rejected — not for Compose-compatibility reasons, but because a single hpc-compose allocation runs in one partition/account/qos and these cannot be routed per service. Set them at the top-level [`slurm`](#slurm), or see [Heterogeneous Jobs](roadmap.md#heterogeneous-jobs) for why heterogeneous allocations are currently out of scope.
 
 ## Related Docs
 

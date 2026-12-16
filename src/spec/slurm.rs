@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer, Serialize, de};
 
@@ -20,11 +22,11 @@ use super::storage::{
     ScratchConfig, ServiceScratchConfig, StageInConfig, StageOutConfig,
 };
 use super::validation::{
-    gres_requests_gpu, parse_slurm_time_limit, validate_gpu_gres, validate_gpus_gres_conflict,
-    validate_gpus_per_node_gres, validate_hint_cpu_bind, validate_positive_u32,
-    validate_sbatch_safe_string, validate_sbatch_safe_strings, validate_shell_hook_script,
-    validate_slurm_array_spec, validate_slurm_job_id, validate_slurm_log_pattern,
-    validate_slurm_memory_size, validate_slurm_time_format,
+    SpecDuration, gres_requests_gpu, parse_slurm_time_limit, validate_gpu_gres,
+    validate_gpus_gres_conflict, validate_gpus_per_node_gres, validate_hint_cpu_bind,
+    validate_positive_u32, validate_sbatch_safe_string, validate_sbatch_safe_strings,
+    validate_shell_hook_script, validate_slurm_array_spec, validate_slurm_job_id,
+    validate_slurm_log_pattern, validate_slurm_memory_size, validate_slurm_time_format,
 };
 use crate::domain::parse_node_index_ranges;
 use crate::spec_error::SpecError;
@@ -102,7 +104,7 @@ pub struct ResourceProfile {
 pub(crate) const DEFAULT_TEARDOWN_GRACE_SECONDS: u64 = 15;
 const MAX_TEARDOWN_GRACE_SECONDS: u64 = 600;
 
-/// Top-level `x-slurm` configuration shared by all services.
+/// Top-level `slurm` configuration shared by all services.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -167,14 +169,14 @@ pub struct SlurmConfig {
     pub chdir: Option<String>,
     #[serde(default)]
     pub array: Option<String>,
-    #[serde(default)]
-    pub after_job: Option<JobDependencySpec>,
-    #[serde(default)]
-    pub dependency: Option<JobDependencyMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency: Option<JobDependencySpec>,
     #[serde(default)]
     pub requeue: Option<bool>,
     #[serde(default)]
     pub signal: Option<SignalConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub cache_dir: Option<String>,
     /// Optional override for enroot's prepare-time temporary extraction scratch
@@ -221,9 +223,9 @@ pub struct SlurmConfig {
     /// Driver services whose joint successful completion ends the allocation cleanly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub complete_on: Option<Vec<String>>,
-    /// Seconds to wait after SIGTERM before escalating live services to SIGKILL during teardown.
+    /// Grace period after SIGTERM before escalating live services to SIGKILL during teardown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub teardown_grace_seconds: Option<u64>,
+    pub teardown_grace: Option<SpecDuration>,
     /// Optional declared semantic lifecycle phases for read-side telemetry attribution and watch progress.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub phases: Vec<PhaseSpec>,
@@ -232,61 +234,63 @@ pub struct SlurmConfig {
     pub extract: Vec<ExtractRuleSpec>,
 }
 
-/// Accepted `x-slurm.after_job` syntaxes.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
-#[serde(untagged)]
-pub enum JobDependencySpec {
-    /// Shorthand job id form, equivalent to `afterany:<id>`.
-    Id(String),
-    /// Mapping form with an explicit condition.
-    Mapping(JobDependency),
+fn is_false_slurm(value: &bool) -> bool {
+    !*value
+}
+
+/// Unified Slurm job dependency configuration (`slurm.dependency`).
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobDependencySpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<JobDependencyCondition>,
+    #[serde(default, skip_serializing_if = "is_false_slurm")]
+    pub singleton: bool,
 }
 
 impl JobDependencySpec {
-    /// Returns the normalized dependency id.
+    /// Returns the normalized dependency condition when `id` is set (defaulting
+    /// to `afterok`).
     #[must_use]
-    pub fn id(&self) -> &str {
-        match self {
-            Self::Id(id) => id,
-            Self::Mapping(dependency) => dependency.id.as_str(),
-        }
+    pub fn resolved_condition(&self) -> Option<JobDependencyCondition> {
+        self.id
+            .as_ref()
+            .map(|_| self.condition.unwrap_or(JobDependencyCondition::AfterOk))
     }
 
-    /// Returns the normalized dependency condition.
+    /// Formats the Slurm `--dependency=...` CLI value.
     #[must_use]
-    pub fn condition(&self) -> JobDependencyCondition {
-        match self {
-            Self::Id(_) => JobDependencyCondition::AfterAny,
-            Self::Mapping(dependency) => dependency.condition.unwrap_or_default(),
+    pub fn cli_value(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(id) = self.id.as_deref() {
+            let condition = self.condition.unwrap_or(JobDependencyCondition::AfterOk);
+            parts.push(format!("{}:{id}", condition.as_str()));
         }
+        if self.singleton {
+            parts.push("singleton".to_string());
+        }
+        (!parts.is_empty()).then(|| parts.join(","))
     }
 
     fn validate(&self, field: &str) -> Result<()> {
-        validate_slurm_job_id(self.id(), field)
+        if self.id.is_none() && !self.singleton {
+            bail!("{field} must set `id`, `singleton: true`, or both");
+        }
+        if self.id.is_none() && self.condition.is_some() {
+            bail!("{field}.condition requires {field}.id");
+        }
+        if let Some(id) = self.id.as_deref() {
+            validate_slurm_job_id(id, field)?;
+        }
+        Ok(())
     }
 
     fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
-        match self {
-            Self::Id(id) => {
-                *id = interpolate_string(id, vars)?;
-                Ok(())
-            }
-            Self::Mapping(dependency) => {
-                dependency.id = interpolate_string(&dependency.id, vars)?;
-                Ok(())
-            }
-        }
+        interpolate_optional_string(&mut self.id, vars)
     }
-}
-
-/// Slurm job dependency mapping form.
-#[allow(missing_docs)]
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct JobDependency {
-    pub id: String,
-    #[serde(default)]
-    pub condition: Option<JobDependencyCondition>,
 }
 
 /// Slurm job dependency condition for id-based dependencies.
@@ -294,13 +298,13 @@ pub struct JobDependency {
     Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema,
 )]
 pub enum JobDependencyCondition {
-    /// Start after the target job terminates in any state.
-    #[default]
-    #[serde(rename = "afterany")]
-    AfterAny,
     /// Start after the target job succeeds.
+    #[default]
     #[serde(rename = "afterok")]
     AfterOk,
+    /// Start after the target job terminates in any state.
+    #[serde(rename = "afterany")]
+    AfterAny,
     /// Start after the target job fails.
     #[serde(rename = "afternotok")]
     AfterNotOk,
@@ -311,38 +315,22 @@ impl JobDependencyCondition {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::AfterAny => "afterany",
             Self::AfterOk => "afterok",
+            Self::AfterAny => "afterany",
             Self::AfterNotOk => "afternotok",
         }
     }
 }
 
-/// Slurm dependency mode that does not require an explicit job id.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum JobDependencyMode {
-    /// Slurm singleton dependency.
-    Singleton,
-}
-
-impl JobDependencyMode {
-    /// Returns the Slurm CLI token.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Singleton => "singleton",
-        }
-    }
-}
-
-/// Per-service `x-slurm` overrides.
+/// Per-service `slurm` overrides.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceSlurmConfig {
     #[serde(skip)]
     pub software_env: SoftwareEnvConfig,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub nodes: Option<u32>,
     #[serde(default)]
@@ -621,7 +609,7 @@ impl<'de> Deserialize<'de> for SignalName {
         };
         resolved.ok_or_else(|| {
             de::Error::custom(format!(
-                "unsupported x-slurm.signal.name '{got}'; use one of {SIGNAL_NAME_WHITELIST}"
+                "unsupported slurm.signal.name '{got}'; use one of {SIGNAL_NAME_WHITELIST}"
             ))
         })
     }
@@ -648,24 +636,28 @@ pub enum SignalShellTarget {
 #[serde(deny_unknown_fields)]
 pub struct SignalConfig {
     pub name: SignalName,
-    pub at_seconds: u64,
+    pub at: SpecDuration,
     #[serde(default)]
     pub shell: SignalShellTarget,
 }
 
 impl SignalConfig {
-    /// Validates the `at_seconds` bound.
+    /// Returns the signal lead time in seconds.
+    #[must_use]
+    pub const fn at_seconds(&self) -> u64 {
+        self.at.as_seconds()
+    }
+
+    /// Validates the `at` bound.
     ///
     /// # Errors
     ///
-    /// Returns an error when `at_seconds` is outside Slurm's supported
+    /// Returns an error when `at` is outside Slurm's supported
     /// `1..=65535` range (`0` is rejected because it defeats the early warning).
     pub fn validate(&self) -> Result<()> {
-        if !(1..=65_535).contains(&self.at_seconds) {
-            return Err(SpecError::SignalDelayOutOfRange {
-                value: self.at_seconds,
-            }
-            .into());
+        let secs = self.at.as_seconds();
+        if !(1..=65_535).contains(&secs) {
+            return Err(SpecError::SignalDelayOutOfRange { value: secs }.into());
         }
         Ok(())
     }
@@ -706,7 +698,7 @@ impl ServiceFailureMode {
     }
 }
 
-/// Raw per-service failure policy declaration under `x-slurm.failure_policy`.
+/// Raw per-service failure policy declaration under `slurm.failure_policy`.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -716,9 +708,9 @@ pub struct ServiceFailurePolicySpec {
     #[serde(default)]
     pub max_restarts: Option<u32>,
     #[serde(default)]
-    pub backoff_seconds: Option<u64>,
+    pub backoff: Option<SpecDuration>,
     #[serde(default)]
-    pub window_seconds: Option<u64>,
+    pub window: Option<SpecDuration>,
     #[serde(default)]
     pub max_restarts_in_window: Option<u32>,
 }
@@ -728,8 +720,8 @@ impl Default for ServiceFailurePolicySpec {
         Self {
             mode: ServiceFailureMode::FailJob,
             max_restarts: None,
-            backoff_seconds: None,
-            window_seconds: None,
+            backoff: None,
+            window: None,
             max_restarts_in_window: None,
         }
     }
@@ -741,7 +733,9 @@ impl Default for ServiceFailurePolicySpec {
 pub struct ServiceFailurePolicy {
     pub mode: ServiceFailureMode,
     pub max_restarts: u32,
+    #[serde(rename = "backoff")]
     pub backoff_seconds: u64,
+    #[serde(rename = "window")]
     pub window_seconds: u64,
     pub max_restarts_in_window: u32,
 }
@@ -835,7 +829,8 @@ impl SlurmConfig {
     pub fn metrics_interval_seconds(&self) -> u64 {
         self.metrics
             .as_ref()
-            .and_then(|metrics| metrics.interval_seconds)
+            .and_then(|metrics| metrics.interval)
+            .map(SpecDuration::as_seconds)
             .unwrap_or(5)
     }
 
@@ -903,7 +898,8 @@ impl SlurmConfig {
     pub fn artifacts_digest_timeout_seconds(&self) -> u64 {
         self.artifacts
             .as_ref()
-            .and_then(|artifacts| artifacts.digest_timeout_seconds)
+            .and_then(|artifacts| artifacts.digest_timeout)
+            .map(SpecDuration::as_seconds)
             .unwrap_or(super::storage::DEFAULT_ARTIFACT_DIGEST_TIMEOUT_SECONDS)
     }
 
@@ -917,7 +913,8 @@ impl SlurmConfig {
     /// Returns the graceful `SIGTERM`→`SIGKILL` teardown grace period in seconds.
     #[must_use]
     pub fn teardown_grace_seconds(&self) -> u64 {
-        self.teardown_grace_seconds
+        self.teardown_grace
+            .map(SpecDuration::as_seconds)
             .unwrap_or(DEFAULT_TEARDOWN_GRACE_SECONDS)
     }
 
@@ -930,23 +927,16 @@ impl SlurmConfig {
     /// Returns normalized email events in stable order.
     #[must_use]
     pub fn notify_email_events(&self) -> Vec<NotifyEvent> {
-        let Some(email) = self
-            .notify
-            .as_ref()
-            .and_then(|notify| notify.email.as_ref())
-        else {
+        let Some(notify) = self.notify.as_ref() else {
             return Vec::new();
         };
-        normalize_notify_events(&email.on)
+        normalize_notify_events(&notify.on)
     }
 
     /// Returns the configured notification email recipient, if any.
     #[must_use]
     pub fn notify_email_recipient(&self) -> Option<&str> {
-        self.notify
-            .as_ref()
-            .and_then(|notify| notify.email.as_ref())
-            .map(|email| email.to.as_str())
+        self.notify.as_ref().map(|notify| notify.to.as_str())
     }
 
     /// Returns the normalized Slurm mail-type value when first-class
@@ -969,24 +959,15 @@ impl SlurmConfig {
     /// Returns the normalized Slurm dependency CLI value, if configured.
     #[must_use]
     pub fn dependency_cli_value(&self) -> Option<String> {
-        let mut parts = Vec::new();
-        if let Some(dependency) = &self.after_job {
-            parts.push(format!(
-                "{}:{}",
-                dependency.condition().as_str(),
-                dependency.id()
-            ));
-        }
-        if let Some(dependency) = self.dependency {
-            parts.push(dependency.as_str().to_string());
-        }
-        (!parts.is_empty()).then(|| parts.join(","))
+        self.dependency
+            .as_ref()
+            .and_then(JobDependencySpec::cli_value)
     }
 
     /// Returns whether this config uses a scheduler-level dependency.
     #[must_use]
     pub fn has_scheduler_dependency(&self) -> bool {
-        self.after_job.is_some() || self.dependency.is_some()
+        self.dependency.is_some()
     }
 
     /// Returns the `--signal` directive value (`[B:]<name>@<sec>`) when a
@@ -1001,7 +982,7 @@ impl SlurmConfig {
             format!(
                 "{prefix}{}@{}",
                 signal.name.as_sbatch_token(),
-                signal.at_seconds
+                signal.at.as_seconds()
             )
         })
     }
@@ -1017,66 +998,66 @@ impl SlurmConfig {
     }
 
     pub(super) fn validate_with_pending_profile(&self, pending: bool) -> Result<()> {
-        validate_sbatch_safe_string(self.resources.as_deref(), "x-slurm.resources")?;
+        validate_sbatch_safe_string(self.resources.as_deref(), "slurm.resources")?;
         if self
             .resources
             .as_deref()
             .is_some_and(|value| value.trim().is_empty())
         {
             return Err(SpecError::EmptyField {
-                field: "x-slurm.resources".into(),
+                field: "slurm.resources".into(),
             }
             .into());
         }
-        validate_positive_u32(self.nodes, "x-slurm.nodes")?;
-        validate_positive_u32(self.ntasks, "x-slurm.ntasks")?;
-        validate_positive_u32(self.ntasks_per_node, "x-slurm.ntasks_per_node")?;
-        validate_positive_u32(self.cpus_per_task, "x-slurm.cpus_per_task")?;
-        validate_positive_u32(self.gpus, "x-slurm.gpus")?;
-        validate_positive_u32(self.gpus_per_node, "x-slurm.gpus_per_node")?;
-        validate_positive_u32(self.gpus_per_task, "x-slurm.gpus_per_task")?;
-        validate_positive_u32(self.cpus_per_gpu, "x-slurm.cpus_per_gpu")?;
+        validate_positive_u32(self.nodes, "slurm.nodes")?;
+        validate_positive_u32(self.ntasks, "slurm.ntasks")?;
+        validate_positive_u32(self.ntasks_per_node, "slurm.ntasks_per_node")?;
+        validate_positive_u32(self.cpus_per_task, "slurm.cpus_per_task")?;
+        validate_positive_u32(self.gpus, "slurm.gpus")?;
+        validate_positive_u32(self.gpus_per_node, "slurm.gpus_per_node")?;
+        validate_positive_u32(self.gpus_per_task, "slurm.gpus_per_task")?;
+        validate_positive_u32(self.cpus_per_gpu, "slurm.cpus_per_gpu")?;
         if self.cpus_per_task.is_some() && self.cpus_per_gpu.is_some() {
-            bail!("x-slurm.cpus_per_task cannot be combined with x-slurm.cpus_per_gpu");
+            bail!("slurm.cpus_per_task cannot be combined with slurm.cpus_per_gpu");
         }
         if self.mem.is_some() && self.mem_per_gpu.is_some() {
-            bail!("x-slurm.mem cannot be combined with x-slurm.mem_per_gpu");
+            bail!("slurm.mem cannot be combined with slurm.mem_per_gpu");
         }
-        validate_sbatch_safe_string(self.job_name.as_deref(), "x-slurm.job_name")?;
-        validate_sbatch_safe_string(self.partition.as_deref(), "x-slurm.partition")?;
-        validate_sbatch_safe_string(self.account.as_deref(), "x-slurm.account")?;
-        validate_sbatch_safe_string(self.qos.as_deref(), "x-slurm.qos")?;
-        validate_sbatch_safe_string(self.reservation.as_deref(), "x-slurm.reservation")?;
-        validate_sbatch_safe_string(self.licenses.as_deref(), "x-slurm.licenses")?;
-        validate_sbatch_safe_string(self.constraint.as_deref(), "x-slurm.constraint")?;
-        validate_sbatch_safe_string(self.time.as_deref(), "x-slurm.time")?;
-        validate_slurm_time_format(self.time.as_deref(), "x-slurm.time")?;
-        validate_sbatch_safe_string(self.mem.as_deref(), "x-slurm.mem")?;
-        validate_sbatch_safe_string(self.gres.as_deref(), "x-slurm.gres")?;
-        validate_sbatch_safe_string(self.mem_per_gpu.as_deref(), "x-slurm.mem_per_gpu")?;
-        validate_slurm_memory_size(self.mem.as_deref(), "x-slurm.mem")?;
-        validate_slurm_memory_size(self.mem_per_gpu.as_deref(), "x-slurm.mem_per_gpu")?;
-        validate_gpu_gres(self.gres.as_deref(), "x-slurm.gres")?;
-        validate_sbatch_safe_string(self.gpu_bind.as_deref(), "x-slurm.gpu_bind")?;
-        validate_sbatch_safe_string(self.cpu_bind.as_deref(), "x-slurm.cpu_bind")?;
-        validate_sbatch_safe_string(self.mem_bind.as_deref(), "x-slurm.mem_bind")?;
-        validate_sbatch_safe_string(self.distribution.as_deref(), "x-slurm.distribution")?;
-        validate_sbatch_safe_string(self.hint.as_deref(), "x-slurm.hint")?;
-        validate_hint_cpu_bind(self.hint.as_deref(), self.cpu_bind.as_deref(), "x-slurm")?;
-        validate_sbatch_safe_string(self.output.as_deref(), "x-slurm.output")?;
-        validate_sbatch_safe_string(self.error.as_deref(), "x-slurm.error")?;
-        validate_slurm_log_pattern(self.output.as_deref(), "x-slurm.output")?;
-        validate_slurm_log_pattern(self.error.as_deref(), "x-slurm.error")?;
-        validate_sbatch_safe_string(self.chdir.as_deref(), "x-slurm.chdir")?;
+        validate_sbatch_safe_string(self.job_name.as_deref(), "slurm.job_name")?;
+        validate_sbatch_safe_string(self.partition.as_deref(), "slurm.partition")?;
+        validate_sbatch_safe_string(self.account.as_deref(), "slurm.account")?;
+        validate_sbatch_safe_string(self.qos.as_deref(), "slurm.qos")?;
+        validate_sbatch_safe_string(self.reservation.as_deref(), "slurm.reservation")?;
+        validate_sbatch_safe_string(self.licenses.as_deref(), "slurm.licenses")?;
+        validate_sbatch_safe_string(self.constraint.as_deref(), "slurm.constraint")?;
+        validate_sbatch_safe_string(self.time.as_deref(), "slurm.time")?;
+        validate_slurm_time_format(self.time.as_deref(), "slurm.time")?;
+        validate_sbatch_safe_string(self.mem.as_deref(), "slurm.mem")?;
+        validate_sbatch_safe_string(self.gres.as_deref(), "slurm.gres")?;
+        validate_sbatch_safe_string(self.mem_per_gpu.as_deref(), "slurm.mem_per_gpu")?;
+        validate_slurm_memory_size(self.mem.as_deref(), "slurm.mem")?;
+        validate_slurm_memory_size(self.mem_per_gpu.as_deref(), "slurm.mem_per_gpu")?;
+        validate_gpu_gres(self.gres.as_deref(), "slurm.gres")?;
+        validate_sbatch_safe_string(self.gpu_bind.as_deref(), "slurm.gpu_bind")?;
+        validate_sbatch_safe_string(self.cpu_bind.as_deref(), "slurm.cpu_bind")?;
+        validate_sbatch_safe_string(self.mem_bind.as_deref(), "slurm.mem_bind")?;
+        validate_sbatch_safe_string(self.distribution.as_deref(), "slurm.distribution")?;
+        validate_sbatch_safe_string(self.hint.as_deref(), "slurm.hint")?;
+        validate_hint_cpu_bind(self.hint.as_deref(), self.cpu_bind.as_deref(), "slurm")?;
+        validate_sbatch_safe_string(self.output.as_deref(), "slurm.output")?;
+        validate_sbatch_safe_string(self.error.as_deref(), "slurm.error")?;
+        validate_slurm_log_pattern(self.output.as_deref(), "slurm.output")?;
+        validate_slurm_log_pattern(self.error.as_deref(), "slurm.error")?;
+        validate_sbatch_safe_string(self.chdir.as_deref(), "slurm.chdir")?;
         // The runtime root becomes the default #SBATCH --output directory.
-        validate_sbatch_safe_string(self.runtime_root.as_deref(), "x-slurm.runtime_root")?;
-        validate_slurm_array_spec(self.array.as_deref(), "x-slurm.array")?;
-        if let Some(after_job) = &self.after_job {
-            after_job.validate("x-slurm.after_job")?;
+        validate_sbatch_safe_string(self.runtime_root.as_deref(), "slurm.runtime_root")?;
+        validate_slurm_array_spec(self.array.as_deref(), "slurm.array")?;
+        if let Some(dependency) = &self.dependency {
+            dependency.validate("slurm.dependency")?;
         }
         validate_sbatch_safe_strings(
             self.submit_args.iter().map(String::as_str),
-            "x-slurm.submit_args",
+            "slurm.submit_args",
         )?;
         validate_submit_arg_conflicts(&SubmitArgConflictContext {
             submit_args: &self.submit_args,
@@ -1085,15 +1066,10 @@ impl SlurmConfig {
             has_gpus_per_task: self.gpus_per_task.is_some(),
             has_ntasks_per_node: self.ntasks_per_node.is_some(),
             has_hint: self.hint.is_some(),
-            has_after_job: self.after_job.is_some(),
-            has_email_notify: self
-                .notify
-                .as_ref()
-                .and_then(|notify| notify.email.as_ref())
-                .is_some(),
+            has_email_notify: self.notify.is_some(),
         })?;
-        validate_gpus_gres_conflict(self.gpus, self.gres.as_deref(), "x-slurm")?;
-        validate_gpus_per_node_gres(self.gpus_per_node, self.gres.as_deref(), "x-slurm")?;
+        validate_gpus_gres_conflict(self.gpus, self.gres.as_deref(), "slurm")?;
+        validate_gpus_per_node_gres(self.gpus_per_node, self.gres.as_deref(), "slurm")?;
         if let Some(scratch) = &self.scratch {
             scratch.validate()?;
         }
@@ -1132,7 +1108,7 @@ impl SlurmConfig {
             } else {
                 self.gpus_per_node
             },
-            "x-slurm",
+            "slurm",
         )?;
         if let Some(signal) = &self.signal {
             signal.validate()?;
@@ -1140,27 +1116,27 @@ impl SlurmConfig {
         if let Some(complete_on) = &self.complete_on {
             if complete_on.is_empty() {
                 bail!(
-                    "x-slurm.complete_on must list at least one driver service when specified (omit the key to wait for all services)"
+                    "slurm.complete_on must list at least one driver service when specified (omit the key to wait for all services)"
                 );
             }
             let mut seen = std::collections::BTreeSet::new();
             for (index, service) in complete_on.iter().enumerate() {
                 if service.trim().is_empty() {
                     return Err(SpecError::EmptyField {
-                        field: format!("x-slurm.complete_on[{index}]"),
+                        field: format!("slurm.complete_on[{index}]"),
                     }
                     .into());
                 }
                 if !seen.insert(service.as_str()) {
-                    bail!("x-slurm.complete_on contains duplicate service '{service}'");
+                    bail!("slurm.complete_on contains duplicate service '{service}'");
                 }
             }
         }
-        if let Some(grace) = self.teardown_grace_seconds
+        if let Some(grace) = self.teardown_grace.map(SpecDuration::as_seconds)
             && !(1..=MAX_TEARDOWN_GRACE_SECONDS).contains(&grace)
         {
             bail!(
-                "x-slurm.teardown_grace_seconds must be between 1 and {MAX_TEARDOWN_GRACE_SECONDS} seconds, got {grace}"
+                "slurm.teardown_grace must be between 1 and {MAX_TEARDOWN_GRACE_SECONDS} seconds, got {grace}s"
             );
         }
         validate_phases(&self.phases)?;
@@ -1190,8 +1166,11 @@ impl SlurmConfig {
         interpolate_optional_string(&mut self.error, vars)?;
         interpolate_optional_string(&mut self.chdir, vars)?;
         interpolate_optional_string(&mut self.array, vars)?;
-        if let Some(after_job) = &mut self.after_job {
-            after_job.interpolate(vars)?;
+        if let Some(dependency) = &mut self.dependency {
+            dependency.interpolate(vars)?;
+        }
+        for value in self.env.values_mut() {
+            *value = interpolate_string(value, vars)?;
         }
         interpolate_optional_string(&mut self.cache_dir, vars)?;
         interpolate_optional_string(&mut self.enroot_temp_dir, vars)?;
@@ -1246,83 +1225,80 @@ impl ServiceSlurmConfig {
     ///
     /// Returns an error when service-level node or task counts are invalid.
     pub fn validate(&self, service_name: &str) -> Result<()> {
-        validate_positive_u32(
-            self.nodes,
-            &format!("service '{service_name}' x-slurm.nodes"),
-        )?;
+        validate_positive_u32(self.nodes, &format!("service '{service_name}' slurm.nodes"))?;
         validate_positive_u32(
             self.ntasks,
-            &format!("service '{service_name}' x-slurm.ntasks"),
+            &format!("service '{service_name}' slurm.ntasks"),
         )?;
         validate_positive_u32(
             self.ntasks_per_node,
-            &format!("service '{service_name}' x-slurm.ntasks_per_node"),
+            &format!("service '{service_name}' slurm.ntasks_per_node"),
         )?;
         validate_positive_u32(
             self.cpus_per_task,
-            &format!("service '{service_name}' x-slurm.cpus_per_task"),
+            &format!("service '{service_name}' slurm.cpus_per_task"),
         )?;
-        validate_positive_u32(self.gpus, &format!("service '{service_name}' x-slurm.gpus"))?;
+        validate_positive_u32(self.gpus, &format!("service '{service_name}' slurm.gpus"))?;
         validate_positive_u32(
             self.gpus_per_node,
-            &format!("service '{service_name}' x-slurm.gpus_per_node"),
+            &format!("service '{service_name}' slurm.gpus_per_node"),
         )?;
         validate_positive_u32(
             self.gpus_per_task,
-            &format!("service '{service_name}' x-slurm.gpus_per_task"),
+            &format!("service '{service_name}' slurm.gpus_per_task"),
         )?;
         validate_positive_u32(
             self.cpus_per_gpu,
-            &format!("service '{service_name}' x-slurm.cpus_per_gpu"),
+            &format!("service '{service_name}' slurm.cpus_per_gpu"),
         )?;
         if self.cpus_per_task.is_some() && self.cpus_per_gpu.is_some() {
             bail!(
-                "service '{service_name}' x-slurm.cpus_per_task cannot be combined with x-slurm.cpus_per_gpu"
+                "service '{service_name}' slurm.cpus_per_task cannot be combined with slurm.cpus_per_gpu"
             );
         }
         validate_sbatch_safe_string(
             self.mem_per_gpu.as_deref(),
-            &format!("service '{service_name}' x-slurm.mem_per_gpu"),
+            &format!("service '{service_name}' slurm.mem_per_gpu"),
         )?;
         validate_slurm_memory_size(
             self.mem_per_gpu.as_deref(),
-            &format!("services.{service_name}.x-slurm.mem_per_gpu"),
+            &format!("services.{service_name}.slurm.mem_per_gpu"),
         )?;
         validate_sbatch_safe_string(
             self.gpu_bind.as_deref(),
-            &format!("service '{service_name}' x-slurm.gpu_bind"),
+            &format!("service '{service_name}' slurm.gpu_bind"),
         )?;
         validate_sbatch_safe_string(
             self.cpu_bind.as_deref(),
-            &format!("service '{service_name}' x-slurm.cpu_bind"),
+            &format!("service '{service_name}' slurm.cpu_bind"),
         )?;
         validate_sbatch_safe_string(
             self.mem_bind.as_deref(),
-            &format!("service '{service_name}' x-slurm.mem_bind"),
+            &format!("service '{service_name}' slurm.mem_bind"),
         )?;
         validate_sbatch_safe_string(
             self.distribution.as_deref(),
-            &format!("service '{service_name}' x-slurm.distribution"),
+            &format!("service '{service_name}' slurm.distribution"),
         )?;
         validate_sbatch_safe_string(
             self.hint.as_deref(),
-            &format!("service '{service_name}' x-slurm.hint"),
+            &format!("service '{service_name}' slurm.hint"),
         )?;
         validate_hint_cpu_bind(
             self.hint.as_deref(),
             self.cpu_bind.as_deref(),
-            &format!("service '{service_name}' x-slurm"),
+            &format!("service '{service_name}' slurm"),
         )?;
         // Match the top-level gres/submit_args treatment: a newline or null byte
         // (e.g. injected via ${VAR} interpolation) must not reach the rendered
         // `#SBATCH --gres=` directive or `srun` invocation.
         validate_sbatch_safe_string(
             self.gres.as_deref(),
-            &format!("service '{service_name}' x-slurm.gres"),
+            &format!("service '{service_name}' slurm.gres"),
         )?;
         validate_sbatch_safe_strings(
             self.extra_srun_args.iter().map(String::as_str),
-            &format!("service '{service_name}' x-slurm.extra_srun_args"),
+            &format!("service '{service_name}' slurm.extra_srun_args"),
         )?;
         validate_extra_srun_arg_conflicts(
             &ExtraSrunArgConflictContext {
@@ -1338,36 +1314,35 @@ impl ServiceSlurmConfig {
         validate_gpus_gres_conflict(
             self.gpus,
             self.gres.as_deref(),
-            &format!("service '{service_name}' x-slurm"),
+            &format!("service '{service_name}' slurm"),
         )?;
         validate_gpus_per_node_gres(
             self.gpus_per_node,
             self.gres.as_deref(),
-            &format!("service '{service_name}' x-slurm"),
+            &format!("service '{service_name}' slurm"),
         )?;
         validate_gpu_gres(
             self.gres.as_deref(),
-            &format!("services.{service_name}.x-slurm.gres"),
+            &format!("services.{service_name}.slurm.gres"),
         )?;
         if let Some(placement) = &self.placement {
             placement.validate(service_name)?;
         }
         if let Some(limit) = &self.time_limit {
-            parse_slurm_time_limit(limit).with_context(|| {
-                format!("service '{service_name}' x-slurm.time_limit is invalid")
-            })?;
+            parse_slurm_time_limit(limit)
+                .with_context(|| format!("service '{service_name}' slurm.time_limit is invalid"))?;
         }
         if let Some(mpi) = &self.mpi {
             mpi.validate(service_name)?;
         }
         if let Some(prologue) = &self.prologue {
-            prologue.validate(&format!("service '{service_name}' x-slurm.prologue"))?;
+            prologue.validate(&format!("service '{service_name}' slurm.prologue"))?;
         }
         if let Some(epilogue) = &self.epilogue {
-            epilogue.validate(&format!("service '{service_name}' x-slurm.epilogue"))?;
+            epilogue.validate(&format!("service '{service_name}' slurm.epilogue"))?;
         }
         for (index, hook) in self.hooks.iter().enumerate() {
-            hook.validate(&format!("service '{service_name}' x-slurm.hooks[{index}]"))?;
+            hook.validate(&format!("service '{service_name}' slurm.hooks[{index}]"))?;
         }
         // When a service omits explicit `nodes` but specifies `placement`, its
         // effective node count depends on placement resolution; validate axis
@@ -1382,7 +1357,7 @@ impl ServiceSlurmConfig {
             } else {
                 self.gpus_per_node
             },
-            &format!("service '{service_name}' x-slurm"),
+            &format!("service '{service_name}' slurm"),
         )?;
         Ok(())
     }
@@ -1417,12 +1392,12 @@ impl ServiceSlurmConfig {
         match policy.mode {
             ServiceFailureMode::FailJob | ServiceFailureMode::Ignore => {
                 if policy.max_restarts.is_some()
-                    || policy.backoff_seconds.is_some()
-                    || policy.window_seconds.is_some()
+                    || policy.backoff.is_some()
+                    || policy.window.is_some()
                     || policy.max_restarts_in_window.is_some()
                 {
                     bail!(
-                        "service '{service_name}' sets x-slurm.failure_policy.max_restarts/backoff_seconds/window_seconds/max_restarts_in_window, but those fields are only valid when mode is restart_on_failure"
+                        "service '{service_name}' sets slurm.failure_policy.max_restarts/backoff/window/max_restarts_in_window, but those fields are only valid when mode is restart_on_failure"
                     );
                 }
                 Ok(ServiceFailurePolicy {
@@ -1435,27 +1410,33 @@ impl ServiceSlurmConfig {
             }
             ServiceFailureMode::RestartOnFailure => {
                 let max_restarts = policy.max_restarts.unwrap_or(DEFAULT_MAX_RESTARTS);
-                let backoff_seconds = policy.backoff_seconds.unwrap_or(DEFAULT_BACKOFF_SECONDS);
-                let window_seconds = policy.window_seconds.unwrap_or(DEFAULT_WINDOW_SECONDS);
+                let backoff_seconds = policy
+                    .backoff
+                    .map(SpecDuration::as_seconds)
+                    .unwrap_or(DEFAULT_BACKOFF_SECONDS);
+                let window_seconds = policy
+                    .window
+                    .map(SpecDuration::as_seconds)
+                    .unwrap_or(DEFAULT_WINDOW_SECONDS);
                 let max_restarts_in_window = policy.max_restarts_in_window.unwrap_or(max_restarts);
                 if max_restarts == 0 {
                     bail!(
-                        "service '{service_name}' sets x-slurm.failure_policy.max_restarts to 0; use a value of at least 1"
+                        "service '{service_name}' sets slurm.failure_policy.max_restarts to 0; use a value of at least 1"
                     );
                 }
                 if backoff_seconds == 0 {
                     bail!(
-                        "service '{service_name}' sets x-slurm.failure_policy.backoff_seconds to 0; use a value of at least 1"
+                        "service '{service_name}' sets slurm.failure_policy.backoff to 0; use a value of at least 1 second"
                     );
                 }
                 if window_seconds == 0 {
                     bail!(
-                        "service '{service_name}' sets x-slurm.failure_policy.window_seconds to 0; use a value of at least 1"
+                        "service '{service_name}' sets slurm.failure_policy.window to 0; use a value of at least 1 second"
                     );
                 }
                 if max_restarts_in_window == 0 {
                     bail!(
-                        "service '{service_name}' sets x-slurm.failure_policy.max_restarts_in_window to 0; use a value of at least 1"
+                        "service '{service_name}' sets slurm.failure_policy.max_restarts_in_window to 0; use a value of at least 1"
                     );
                 }
                 Ok(ServiceFailurePolicy {
@@ -1470,6 +1451,9 @@ impl ServiceSlurmConfig {
     }
 
     pub(super) fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
+        for value in self.env.values_mut() {
+            *value = interpolate_string(value, vars)?;
+        }
         if let Some(placement) = &mut self.placement {
             placement.interpolate(vars)?;
         }
@@ -1521,38 +1505,38 @@ impl ServicePlacementSpec {
             + usize::from(self.share_with.is_some());
         if selector_count != 1 {
             bail!(
-                "service '{service_name}' x-slurm.placement must set exactly one of node_range, node_count, node_percent, or share_with"
+                "service '{service_name}' slurm.placement must set exactly one of node_range, node_count, node_percent, or share_with"
             );
         }
 
         validate_node_index_expr(
             self.node_range.as_deref(),
-            &format!("service '{service_name}' x-slurm.placement.node_range"),
+            &format!("service '{service_name}' slurm.placement.node_range"),
         )?;
         validate_node_index_expr(
             self.exclude.as_deref(),
-            &format!("service '{service_name}' x-slurm.placement.exclude"),
+            &format!("service '{service_name}' slurm.placement.exclude"),
         )?;
 
         if let Some(count) = self.node_count
             && count == 0
         {
-            bail!("service '{service_name}' x-slurm.placement.node_count must be at least 1");
+            bail!("service '{service_name}' slurm.placement.node_count must be at least 1");
         }
         if let Some(percent) = self.node_percent
             && !(1..=100).contains(&percent)
         {
             bail!(
-                "service '{service_name}' x-slurm.placement.node_percent must be between 1 and 100"
+                "service '{service_name}' slurm.placement.node_percent must be between 1 and 100"
             );
         }
         if let Some(target) = self.share_with.as_deref() {
             if target.trim().is_empty() {
-                bail!("service '{service_name}' x-slurm.placement.share_with must not be empty");
+                bail!("service '{service_name}' slurm.placement.share_with must not be empty");
             }
             if self.start_index.is_some() || self.exclude.is_some() {
                 bail!(
-                    "service '{service_name}' x-slurm.placement.share_with cannot be combined with start_index or exclude"
+                    "service '{service_name}' slurm.placement.share_with cannot be combined with start_index or exclude"
                 );
             }
         } else if self.start_index.is_some()
@@ -1560,7 +1544,7 @@ impl ServicePlacementSpec {
             && self.node_percent.is_none()
         {
             bail!(
-                "service '{service_name}' x-slurm.placement.start_index is only valid with node_count or node_percent"
+                "service '{service_name}' slurm.placement.start_index is only valid with node_count or node_percent"
             );
         }
         Ok(())

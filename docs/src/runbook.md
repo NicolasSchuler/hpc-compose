@@ -38,7 +38,7 @@ file with `--settings-file` or select a profile with `--profile production`.
 Use the same settings for later commands. CLI flags take precedence over
 the selected profile, then shared defaults, then built-in defaults.
 
-The profiles referenced by `x-slurm.resources` supply Slurm requests.
+The profiles referenced by `slurm.resources` supply Slurm requests.
 [Cluster profiles](cluster-profiles.md) describe site capabilities. They
 are advisory and cannot allocate an account, provision storage, load a module
 or silently change the spec.
@@ -73,7 +73,7 @@ launches of that file from preparing and submitting concurrently.
 | Keep or close the final interactive display | `--hold-on-exit never`, `failure` or `always` |
 
 For arrays, use `--detach` and include `%A_%a` or equivalent task identifiers
-in output names. `x-slurm.after_job` and `x-slurm.dependency` express
+in output names. `slurm.dependency` and `slurm.dependency` express
 dependencies between Slurm jobs. Arrays and scheduler dependencies require
 a Slurm submission.
 
@@ -101,12 +101,12 @@ tracked job state. Review `.hpcignore` before syncing.
 Remote staging uses `rsync` and can delete remote-only files. In the
 development build, a preview lists proposed deletions and asks for
 confirmation. A non-interactive deletion needs `--yes`. The CLI protects a
-relative `x-slurm.artifacts.export_dir` inside the project from deletion.
+relative `slurm.artifacts.export_dir` inside the project from deletion.
 **0.2.4 lacks both protections.** Keep permanent data elsewhere.
 
 Arrange site permissions and [workspace storage](workspaces.md) first.
 Check that paths needed for preparation and preflight are already usable.
-`x-slurm.setup` runs inside the allocation, after those checks.
+`slurm.setup` runs inside the allocation, after those checks.
 
 ### Remote binary and connection
 
@@ -199,7 +199,7 @@ hpc-compose prepare -f compose.yaml
 **Trace a field.** See where the time limit appears in the batch script.
 
 ```bash
-hpc-compose --offline explain --field x-slurm.time -f compose.yaml
+hpc-compose --offline explain --field slurm.time -f compose.yaml
 ```
 
 **Write an annotated script.** Choose a private output path. The file may
@@ -224,7 +224,7 @@ Read any warnings in `verification.checks`. Follow the
 
 ## Resume and recover artifacts
 
-Keep the live checkpoint in `x-slurm.resume.path`. [Export results](export-results.md)
+Keep the live checkpoint in `slurm.resume.path`. [Export results](export-results.md)
 separately. Before restarting, compare settings with the last attempt.
 This command submits nothing.
 

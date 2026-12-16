@@ -512,7 +512,7 @@ fn up_seals_submitted_script_records_image_digests_and_tracks_lineage() {
 
     let compose = root.join("compose.yaml");
     let spec_v1 = format!(
-        "name: lineage-demo\nx-slurm:\n  cache_dir: {}\n  resume:\n    path: {}\nservices:\n  app:\n    image: {}\n    command: [echo, run-1]\n",
+        "name: lineage-demo\nslurm:\n  cache_dir: {}\n  resume:\n    path: {}\nservices:\n  app:\n    image: {}\n    command: [echo, run-1]\n",
         cache_dir.display(),
         resume_dir.display(),
         local_img.display(),
@@ -1593,4 +1593,512 @@ fn offline_diff_renders_local_html_and_svg_reports_without_slurm() {
                 .contains("<!DOCTYPE html>")
     );
     assert!(svg_out.is_file() && fs::read_to_string(&svg_out).unwrap().contains("<svg"));
+}
+
+#[test]
+fn cli_jobs_export_artifacts_and_cache_sign_verify_and_adversarial_rejection() {
+    use ssh_key::{LineEnding, PrivateKey, private::Ed25519Keypair};
+
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let root = tmp.path();
+
+    // Generate two Ed25519 keypairs (trusted author + untrusted attacker).
+    let kp = Ed25519Keypair::from_seed(&[11u8; 32]);
+    let author_key = PrivateKey::new(kp.into(), "author@hpc.example").expect("author key");
+    let author_priv = root.join("author_ed25519");
+    let author_pub = root.join("author_ed25519.pub");
+    fs::write(
+        &author_priv,
+        author_key.to_openssh(LineEnding::LF).expect("priv"),
+    )
+    .expect("write priv");
+    let author_pub_text = author_key.public_key().to_openssh().expect("pub");
+    fs::write(&author_pub, format!("{author_pub_text}\n")).expect("write pub");
+
+    let other_kp = Ed25519Keypair::from_seed(&[22u8; 32]);
+    let other_key = PrivateKey::new(other_kp.into(), "other@hpc.example").expect("other key");
+    let other_pub = root.join("other_ed25519.pub");
+    fs::write(
+        &other_pub,
+        format!(
+            "{}\n",
+            other_key.public_key().to_openssh().expect("other pub")
+        ),
+    )
+    .expect("write other pub");
+
+    let allowed_signers = root.join("allowed_signers");
+    fs::write(
+        &allowed_signers,
+        format!(
+            "author@hpc.example namespaces=\"hpc-compose:bundle:v1,hpc-compose:tarball:v1,hpc-compose:artifact:v1,hpc-compose:container:v1\" {author_pub_text}\n"
+        ),
+    )
+    .expect("write allowed_signers");
+
+    // Create a minimal tracked run with artifacts.
+    let cache_dir = root.join("cache");
+    let compose = root.join("compose.yaml");
+    fs::write(
+        &compose,
+        format!(
+            r#"name: sign-demo
+slurm:
+  cache_dir: {}
+  artifacts:
+    export_dir: ./exports
+    paths:
+      - results/out.txt
+services:
+  app:
+    image: alpine:3.20
+    command: ["sh", "-c", "echo ok"]
+"#,
+            cache_dir.display()
+        ),
+    )
+    .expect("compose");
+
+    let fake_dir = root.join("bin");
+    fs::create_dir_all(&fake_dir).expect("bin");
+    let sbatch = fake_dir.join("sbatch");
+    write_script(&sbatch, "#!/bin/sh\necho 'Submitted batch job 9501'\n");
+    let enroot = fake_dir.join("enroot");
+    write_script(
+        &enroot,
+        r#"#!/bin/sh
+if [ "$1" = "import" ]; then
+  while [ $# -gt 0 ]; do
+    if [ "$1" = "-o" ]; then printf 'sqsh' > "$2"; exit 0; fi
+    shift
+  done
+fi
+exit 0
+"#,
+    );
+    let up = run_cli(
+        root,
+        &[
+            "up",
+            "-f",
+            compose.to_str().unwrap(),
+            "--detach",
+            "--no-preflight",
+            "--enroot-bin",
+            enroot.to_str().unwrap(),
+            "--sbatch-bin",
+            sbatch.to_str().unwrap(),
+        ],
+    );
+    assert_success(&up);
+
+    let jdir = root.join(".hpc-compose/9501");
+    fs::create_dir_all(jdir.join("metrics")).expect("metrics");
+    fs::create_dir_all(jdir.join("artifacts/files/results")).expect("artifacts");
+    fs::write(
+        jdir.join("artifacts/files/results/out.txt"),
+        "experiment=42\n",
+    )
+    .expect("out.txt");
+    fs::write(
+        jdir.join("artifacts/manifest.json"),
+        serde_json::json!({
+            "schema_version": 2,
+            "job_id": "9501",
+            "collect_policy": "always",
+            "collected_at": "2026-12-16T00:00:00Z",
+            "job_outcome": "completed",
+            "declared_source_patterns": ["results/out.txt"],
+            "matched_source_paths": ["results/out.txt"],
+            "copied_relative_paths": ["results/out.txt"],
+            "warnings": [],
+            "bundles": {
+                "default": {
+                    "declared_source_patterns": ["results/out.txt"],
+                    "matched_source_paths": ["results/out.txt"],
+                    "copied_relative_paths": ["results/out.txt"],
+                    "warnings": []
+                }
+            },
+            "file_digests": {}
+        })
+        .to_string(),
+    )
+    .expect("manifest");
+    fs::write(
+        jdir.join("state.json"),
+        serde_json::json!({
+            "job_status": "completed",
+            "lifecycle": "terminal",
+            "job_started_at": 1_765_000_000u64,
+            "job_finished_at": 1_765_000_060u64,
+            "job_exit_code": 0,
+            "services": []
+        })
+        .to_string(),
+    )
+    .expect("state");
+
+    // 1. Unsigned export + verify without policy -> clean pass, zero nagging.
+    let unsigned_dir = root.join("bundle-unsigned");
+    let exp_unsigned = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose.to_str().unwrap(),
+            "--job-id",
+            "9501",
+            "--out",
+            unsigned_dir.to_str().unwrap(),
+        ],
+    );
+    assert_success(&exp_unsigned);
+    let ver_unsigned = run_cli(
+        root,
+        &["jobs", "export", "--verify", unsigned_dir.to_str().unwrap()],
+    );
+    assert_success(&ver_unsigned);
+    assert!(
+        !stdout_text(&ver_unsigned).contains("PRESENT BUT UNVERIFIED"),
+        "unsigned bundle without policy must not nag: {}",
+        stdout_text(&ver_unsigned)
+    );
+
+    // Unsigned bundle WITH --verify-key must fail closed.
+    let ver_unsigned_strict = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "--verify",
+            unsigned_dir.to_str().unwrap(),
+            "--verify-key",
+            author_pub.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        !ver_unsigned_strict.status.success(),
+        "unsigned bundle must fail closed when --verify-key is supplied"
+    );
+
+    // 2. Signed export (dir + tarball) + verify with --verify-key and --allowed-signers.
+    let signed_dir = root.join("bundle-signed");
+    let exp_signed = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose.to_str().unwrap(),
+            "--job-id",
+            "9501",
+            "--out",
+            signed_dir.to_str().unwrap(),
+            "--tarball",
+            "--sign",
+            "--sign-key",
+            author_priv.to_str().unwrap(),
+        ],
+    );
+    assert_success(&exp_signed);
+    let exp_stdout = stdout_text(&exp_signed);
+    assert!(
+        exp_stdout.contains("--verify") && exp_stdout.contains("--verify-key"),
+        "export --sign should print copy-paste verify command: {exp_stdout}"
+    );
+    let tarball = root.join("bundle-signed.tar.gz");
+    assert!(tarball.is_file(), "tarball must exist");
+    assert!(
+        root.join("bundle-signed.tar.gz.sha256.sshsig").is_file(),
+        "tarball sidecar sig must exist"
+    );
+
+    // Verify signed dir without policy -> passes integrity, reports PRESENT BUT UNVERIFIED.
+    let ver_no_policy = run_cli(
+        root,
+        &["jobs", "export", "--verify", signed_dir.to_str().unwrap()],
+    );
+    assert_success(&ver_no_policy);
+    assert!(
+        stdout_text(&ver_no_policy).contains("PRESENT BUT UNVERIFIED"),
+        "signed bundle without policy must report PRESENT BUT UNVERIFIED: {}",
+        stdout_text(&ver_no_policy)
+    );
+
+    // Verify signed dir with --verify-key & --allowed-signers -> passes.
+    let ver_key_ok = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "--verify",
+            signed_dir.to_str().unwrap(),
+            "--verify-key",
+            author_pub.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&ver_key_ok);
+    let ver_json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&ver_key_ok)).expect("verify json");
+    assert_eq!(ver_json["verify"]["trust"]["signature_status"], "verified");
+
+    let ver_signers_ok = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "--verify",
+            signed_dir.to_str().unwrap(),
+            "--allowed-signers",
+            allowed_signers.to_str().unwrap(),
+        ],
+    );
+    assert_success(&ver_signers_ok);
+
+    // Verify signed tarball directly!
+    let ver_tarball_ok = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "--verify",
+            tarball.to_str().unwrap(),
+            "--verify-key",
+            author_pub.to_str().unwrap(),
+        ],
+    );
+    assert_success(&ver_tarball_ok);
+
+    // Wrong key must fail closed.
+    let ver_wrong_key = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "--verify",
+            signed_dir.to_str().unwrap(),
+            "--verify-key",
+            other_pub.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        !ver_wrong_key.status.success(),
+        "wrong key must fail closed"
+    );
+
+    // OpenSSH `ssh-keygen -Y verify` interoperability check when available on PATH.
+    let sig_file = fs::read_dir(signed_dir.join("SIGNATURES"))
+        .expect("SIGNATURES dir")
+        .map(|e| e.unwrap().path())
+        .next()
+        .expect("author sig");
+    if let Ok(help) = std::process::Command::new("ssh-keygen").arg("-Y").output() {
+        let help_txt = format!(
+            "{}{}",
+            String::from_utf8_lossy(&help.stdout),
+            String::from_utf8_lossy(&help.stderr)
+        );
+        if help_txt.contains("verify") {
+            let sums_file = fs::File::open(signed_dir.join("SHA256SUMS")).expect("SHA256SUMS");
+            let interop = std::process::Command::new("ssh-keygen")
+                .args([
+                    "-Y",
+                    "verify",
+                    "-f",
+                    allowed_signers.to_str().unwrap(),
+                    "-I",
+                    "author@hpc.example",
+                    "-n",
+                    "hpc-compose:bundle:v1",
+                    "-s",
+                    sig_file.to_str().unwrap(),
+                ])
+                .stdin(sums_file)
+                .output()
+                .expect("run ssh-keygen -Y verify");
+            assert!(
+                interop.status.success(),
+                "ssh-keygen -Y verify must accept pure-Rust SSHSIG: {}",
+                String::from_utf8_lossy(&interop.stderr)
+            );
+        }
+    }
+
+    // 3. Adversarial bundle checks:
+    // 3a. Unlisted extra file injected into bundle directory.
+    let extra_file = signed_dir.join("injected.txt");
+    fs::write(&extra_file, "rogue").expect("write extra");
+    let extra_err = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "--verify",
+            signed_dir.to_str().unwrap(),
+            "--verify-key",
+            author_pub.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        !extra_err.status.success(),
+        "unlisted file must fail verify"
+    );
+    fs::remove_file(&extra_file).expect("rm extra");
+
+    // 3b. Symlink trap inside SIGNATURES/.
+    #[cfg(unix)]
+    {
+        let link = signed_dir.join("SIGNATURES/02-trap.sshsig");
+        std::os::unix::fs::symlink(&sig_file, &link).expect("symlink");
+        let sym_err = run_cli(
+            root,
+            &[
+                "jobs",
+                "export",
+                "--verify",
+                signed_dir.to_str().unwrap(),
+                "--verify-key",
+                author_pub.to_str().unwrap(),
+            ],
+        );
+        assert!(
+            !sym_err.status.success(),
+            "symlink in SIGNATURES/ must fail closed"
+        );
+        fs::remove_file(&link).expect("rm symlink");
+    }
+
+    // 3c. Oversized >64 KiB .sshsig DoS guard.
+    let huge = signed_dir.join("SIGNATURES/03-huge.sshsig");
+    fs::write(&huge, vec![b'X'; 65 * 1024]).expect("write huge");
+    let huge_err = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "--verify",
+            signed_dir.to_str().unwrap(),
+            "--verify-key",
+            author_pub.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        !huge_err.status.success(),
+        "oversized .sshsig must fail closed"
+    );
+    fs::remove_file(&huge).expect("rm huge");
+
+    // 3d. Tampered payload file breaks SHA256SUMS + verification.
+    let receipt_path = signed_dir.join("bundle-receipt.json");
+    let orig_receipt = fs::read(&receipt_path).expect("read receipt");
+    fs::write(&receipt_path, b"{\"tampered\":true}\n").expect("tamper receipt");
+    let tamper_err = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "--verify",
+            signed_dir.to_str().unwrap(),
+            "--verify-key",
+            author_pub.to_str().unwrap(),
+        ],
+    );
+    assert!(!tamper_err.status.success(), "tampered payload must fail");
+    fs::write(&receipt_path, orig_receipt).expect("restore receipt");
+
+    // 4. Standalone `artifacts --sign` + `--verify` + wrong-namespace replay into bundle SIGNATURES/.
+    let art_sign = run_cli(
+        root,
+        &[
+            "artifacts",
+            "-f",
+            compose.to_str().unwrap(),
+            "--job-id",
+            "9501",
+            "--sign",
+            "--sign-key",
+            author_priv.to_str().unwrap(),
+        ],
+    );
+    assert_success(&art_sign);
+    let art_ver = run_cli(
+        root,
+        &[
+            "artifacts",
+            "--verify",
+            root.join("exports").to_str().unwrap(),
+            "--verify-key",
+            author_pub.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&art_ver);
+    let art_json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&art_ver)).expect("artifacts verify json");
+    assert_eq!(art_json["verified"], true);
+
+    // Cross-namespace replay: copy artifact sig (hpc-compose:artifact:v1) into bundle SIGNATURES/ -> must fail!
+    let art_sig_dir = root.join("exports/_hpc-compose/bundles/default.sigs");
+    let art_sig = fs::read_dir(&art_sig_dir)
+        .expect("artifact sigs")
+        .map(|e| e.unwrap().path())
+        .next()
+        .expect("artifact sig file");
+    let saved_bundle_sig = fs::read(&sig_file).expect("read bundle sig");
+    fs::copy(&art_sig, &sig_file).expect("replay artifact sig into bundle");
+    let replay_err = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "--verify",
+            signed_dir.to_str().unwrap(),
+            "--verify-key",
+            author_pub.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        !replay_err.status.success(),
+        "wrong-namespace signature replay must fail closed"
+    );
+    fs::write(&sig_file, saved_bundle_sig).expect("restore bundle sig");
+
+    // 5. `cache sign` creates detached `<image>.sshsig` in hpc-compose:container:v1 namespace.
+    let img = root.join("model-base.sqsh");
+    fs::write(&img, b"container-bytes").expect("write img");
+    let cache_sign = run_cli(
+        root,
+        &[
+            "cache",
+            "sign",
+            img.to_str().unwrap(),
+            "--sign-key",
+            author_priv.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&cache_sign);
+    let cs_json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&cache_sign)).expect("cache sign json");
+    assert_eq!(cs_json["namespace"], "hpc-compose:container:v1");
+    assert!(root.join("model-base.sqsh.sshsig").is_file());
+
+    // 6. Missing signing key fails clearly.
+    let missing_key = run_cli(
+        root,
+        &[
+            "cache",
+            "sign",
+            img.to_str().unwrap(),
+            "--sign-key",
+            root.join("no-such-key").to_str().unwrap(),
+        ],
+    );
+    assert!(!missing_key.status.success(), "missing key must fail");
 }

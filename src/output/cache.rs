@@ -48,6 +48,16 @@ pub(crate) struct CachePruneReport {
     pub(crate) removed_paths: Vec<PathBuf>,
 }
 
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub(crate) struct CacheSignReport {
+    pub(crate) schema_version: u32,
+    pub(crate) image_path: PathBuf,
+    pub(crate) signature_path: PathBuf,
+    pub(crate) fingerprint: String,
+    pub(crate) namespace: String,
+    pub(crate) verify_hint: String,
+}
+
 pub(crate) fn print_cache_inspect(report: &CacheInspectReport) -> Result<()> {
     write_cache_inspect(&mut io::stdout(), &StyleContext::stdout(), report)
 }
@@ -240,4 +250,18 @@ pub(crate) fn print_prune_result(cache_dir: &Path, removed: &[PathBuf]) {
             term::styled_dim(&path.display().to_string())
         );
     }
+}
+
+pub(crate) fn print_cache_sign_result(report: &CacheSignReport) {
+    println!(
+        "{}",
+        term::styled_label("signed image", &report.image_path.display().to_string())
+    );
+    println!(
+        "{}",
+        term::styled_label("signature", &report.signature_path.display().to_string())
+    );
+    println!("{}", term::styled_label("key", &report.fingerprint));
+    println!("{}", term::styled_label("namespace", &report.namespace));
+    println!("{}", term::styled_label("verify", &report.verify_hint));
 }

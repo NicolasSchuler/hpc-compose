@@ -266,7 +266,7 @@ impl Drop for StagedSubmitScript {
 /// Pre-creates the default batch-log directory host-side before sbatch. Slurm
 /// opens `--output` before the script body runs, so when the renderer emits the
 /// default `<runtime_root>/logs/hpc-compose-%j.out` (i.e. the user did not pin
-/// `x-slurm.output`), its job-id-free parent must already exist. User-pinned
+/// `slurm.output`), its job-id-free parent must already exist. User-pinned
 /// outputs may point anywhere and are the user's responsibility.
 fn ensure_default_batch_log_dir(submit_dir: &Path, plan: &RuntimePlan) -> Result<()> {
     if plan.slurm.output.is_some() {
@@ -294,10 +294,10 @@ pub(super) fn enrich_sbatch_failure(stderr: &str) -> String {
         || lower.contains("invalid partition");
     if association_issue {
         format!(
-            "{stderr}\n  hint: the account, partition, or QOS in x-slurm is not a valid \
+            "{stderr}\n  hint: the account, partition, or QOS in slurm is not a valid \
              combination for you on this cluster. List what you are allowed to use:\n    \
              sacctmgr -nP show assoc user=$USER format=Account,Partition,QOS\n    sshare -U\n    \
-             sinfo -s\n  then set x-slurm.account / x-slurm.partition / x-slurm.qos (or your \
+             sinfo -s\n  then set slurm.account / slurm.partition / slurm.qos (or your \
              site's settings) to a valid combination."
         )
     } else {

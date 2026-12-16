@@ -217,7 +217,7 @@ fn doctor_fabric_smoke_renders_json_and_strips_real_workflow() {
 name: fabric-smoke
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: "{}"
   setup:
     - echo real setup should not run
@@ -231,7 +231,7 @@ x-slurm:
 services:
   trainer:
     command: echo real trainer should not run
-    x-slurm:
+    slurm:
       ntasks: 2
       gpus_per_node: 2
       mpi:
@@ -312,12 +312,12 @@ fn doctor_fabric_smoke_submit_records_passed_and_skipped_checks() {
 name: fabric-smoke-host
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: "{}"
 services:
   trainer:
     command: /bin/true
-    x-slurm:
+    slurm:
       ntasks: 2
       gpus_per_node: 1
       mpi:
@@ -441,12 +441,12 @@ fn doctor_fabric_smoke_explicit_nccl_fails_when_tool_is_missing() {
 name: fabric-smoke-fail
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: "{}"
 services:
   trainer:
     command: /bin/true
-    x-slurm:
+    slurm:
       ntasks: 2
       mpi:
         type: pmix
@@ -563,7 +563,7 @@ fn doctor_mpi_smoke_renders_and_requires_explicit_submit() {
         &format!(
             r#"
 name: mpi-smoke
-x-slurm:
+slurm:
   cache_dir: "{}"
   setup:
     - echo real setup should not run
@@ -594,7 +594,7 @@ services:
   mpi:
     image: debian:bookworm-slim
     command: /bin/true
-    x-slurm:
+    slurm:
       ntasks: 2
       mpi:
         type: pmix_v4
@@ -675,12 +675,12 @@ fn doctor_mpi_smoke_submit_runs_fake_slurm_probe() {
 name: mpi-smoke-host
 runtime:
   backend: host
-x-slurm:
+slurm:
   cache_dir: "{}"
 services:
   mpi:
     command: /bin/true
-    x-slurm:
+    slurm:
       ntasks: 2
       mpi:
         type: pmix

@@ -83,7 +83,7 @@ pub(super) fn lint_task_geometry(runtime_plan: &RuntimePlan, findings: &mut Vec<
         runtime_plan.slurm.ntasks,
         runtime_plan.slurm.ntasks_per_node,
         None,
-        "x-slurm",
+        "slurm",
         findings,
     );
     for service in &runtime_plan.ordered_services {
@@ -92,7 +92,7 @@ pub(super) fn lint_task_geometry(runtime_plan: &RuntimePlan, findings: &mut Vec<
             service.placement.ntasks,
             service.placement.ntasks_per_node,
             Some(&service.name),
-            &format!("services.{}.x-slurm", service.name),
+            &format!("services.{}.slurm", service.name),
             findings,
         );
     }
@@ -822,7 +822,7 @@ fn report_excess(
         resource.code(),
         message,
         Some(launching.name.clone()),
-        Some(format!("services.{}.x-slurm.{field}", launching.name)),
+        Some(format!("services.{}.slurm.{field}", launching.name)),
         "Reduce simultaneous step requests, select disjoint node placements where appropriate, or increase the explicit allocation request. Use service_completed_successfully for one-shot services only when sequential execution fits the intended workflow.",
     ));
 }
@@ -856,11 +856,11 @@ fn check_openmp(
         || service.slurm.cpus_per_gpu.is_some()
     {
         let field = if raw_options_are_opaque(&runtime.slurm.submit_args, &[]) {
-            "x-slurm.submit_args".to_string()
+            "slurm.submit_args".to_string()
         } else if service.slurm.cpus_per_gpu.is_some() {
-            format!("services.{}.x-slurm.cpus_per_gpu", service.name)
+            format!("services.{}.slurm.cpus_per_gpu", service.name)
         } else {
-            format!("services.{}.x-slurm.extra_srun_args", service.name)
+            format!("services.{}.slurm.extra_srun_args", service.name)
         };
         limitations.record_at(
             Reason::OpenmpOverride,
@@ -897,8 +897,8 @@ fn openmp_origin(runtime: &RuntimePlan, service: &RuntimeService) -> (String, &'
         .contains_key("OMP_NUM_THREADS")
     {
         (
-            format!("services.{}.x-env.env.OMP_NUM_THREADS", service.name),
-            "service x-env.env",
+            format!("services.{}.slurm.env.OMP_NUM_THREADS", service.name),
+            "service slurm.env",
         )
     } else if runtime
         .slurm
@@ -906,7 +906,7 @@ fn openmp_origin(runtime: &RuntimePlan, service: &RuntimeService) -> (String, &'
         .env
         .contains_key("OMP_NUM_THREADS")
     {
-        ("x-env.env.OMP_NUM_THREADS".to_string(), "global x-env.env")
+        ("slurm.env.OMP_NUM_THREADS".to_string(), "global slurm.env")
     } else if service
         .slurm
         .mpi
@@ -917,10 +917,10 @@ fn openmp_origin(runtime: &RuntimePlan, service: &RuntimeService) -> (String, &'
     {
         (
             format!(
-                "services.{}.x-slurm.mpi.host_mpi.env.OMP_NUM_THREADS",
+                "services.{}.slurm.mpi.host_mpi.env.OMP_NUM_THREADS",
                 service.name
             ),
-            "service x-slurm.mpi.host_mpi.env",
+            "service slurm.mpi.host_mpi.env",
         )
     } else if service
         .environment
@@ -933,7 +933,7 @@ fn openmp_origin(runtime: &RuntimePlan, service: &RuntimeService) -> (String, &'
         )
     } else {
         (
-            format!("services.{}.x-slurm.cpus_per_task", service.name),
+            format!("services.{}.slurm.cpus_per_task", service.name),
             "cluster profile distributed.env",
         )
     }
@@ -952,11 +952,12 @@ fn check_sleep_readiness(
             .ordered_services
             .iter()
             .find(|candidate| candidate.name == dependency.name);
-        let Some(ReadinessSpec::Sleep { seconds }) =
+        let Some(ReadinessSpec::Sleep { duration }) =
             upstream.and_then(|upstream| upstream.readiness.as_ref())
         else {
             continue;
         };
+        let seconds = duration.as_seconds();
         findings.push(LintFinding::warning(
             "HPC013",
             format!("Fixed-delay readiness: service '{}' waits for service '{}' with service_healthy, but its sleep readiness only delays {seconds} second(s) and does not check readiness.", service.name, dependency.name),

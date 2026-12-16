@@ -1,6 +1,6 @@
 name: jupyter
 
-x-slurm:
+slurm:
   job_name: jupyter
   time: "08:00:00"
   mem: 16G

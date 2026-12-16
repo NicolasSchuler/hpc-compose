@@ -354,7 +354,7 @@ Validated locally:
 - the `restart_on_failure` supervisor draining to COMPLETED through real restarts
 - `cancel` driving a running job to the CANCELLED terminal state while preserving tracked metadata/logs, and `down` performing tracked-state teardown
 - artifact teardown collection resolved by `pull`/`artifacts` against a real manifest
-- scheduler inter-job dependencies (`after_job` holds a consumer until the producer ends)
+- scheduler inter-job dependencies (`dependency` holds a consumer until the producer ends)
 - `failure_policy: ignore` and `depends_on: service_completed_successfully` ordering
 - tracked-state readers over a real run (`debug`, `jobs`, `clean`)
 - the host-backend resume dir resolving to a real on-node path

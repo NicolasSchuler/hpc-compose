@@ -1,11 +1,27 @@
 name: snakemake-bridge
-
 runtime:
   backend: host
-
-x-slurm:
+services:
+  snakemake:
+    slurm:
+      ntasks: 1
+    environment:
+      SNAKEMAKE_FILE: Snakefile
+      SNAKEMAKE_ARGS: ''
+    script: |
+      # Write under HPC_COMPOSE_JOB_DIR (the portable per-job scratch path) so
+      # this spec runs on both the container and host backends; the artifacts
+      # below are declared with the equivalent /hpc-compose/job/** convention.
+      mkdir -p "$HPC_COMPOSE_JOB_DIR/snakemake-work" "$HPC_COMPOSE_JOB_DIR/reports"
+      snakemake \
+        --snakefile "${SNAKEMAKE_FILE:-Snakefile}" \
+        --cores "${SNAKEMAKE_CORES:-${SLURM_CPUS_PER_TASK:-1}}" \
+        --directory "${SNAKEMAKE_WORKDIR:-$HPC_COMPOSE_JOB_DIR/snakemake-work}" \
+        --printshellcmds \
+        ${SNAKEMAKE_ARGS:-}
+slurm:
   job_name: snakemake-bridge
-  time: "02:00:00"
+  time: 02:00:00
   nodes: 1
   cpus_per_task: 8
   mem: 16G
@@ -13,28 +29,6 @@ x-slurm:
   artifacts:
     export_dir: ./results/${SLURM_JOB_ID}
     paths:
-      - /hpc-compose/job/snakemake-work/**
-      - /hpc-compose/job/reports/**
-      - /hpc-compose/job/logs/**
-
-services:
-  snakemake:
-    command:
-      - /bin/sh
-      - -lc
-      - |
-        # Write under HPC_COMPOSE_JOB_DIR (the portable per-job scratch path) so
-        # this spec runs on both the container and host backends; the artifacts
-        # below are declared with the equivalent /hpc-compose/job/** convention.
-        mkdir -p "$$HPC_COMPOSE_JOB_DIR/snakemake-work" "$$HPC_COMPOSE_JOB_DIR/reports"
-        snakemake \
-          --snakefile "$${SNAKEMAKE_FILE:-Snakefile}" \
-          --cores "$${SNAKEMAKE_CORES:-$${SLURM_CPUS_PER_TASK:-1}}" \
-          --directory "$${SNAKEMAKE_WORKDIR:-$$HPC_COMPOSE_JOB_DIR/snakemake-work}" \
-          --printshellcmds \
-          $${SNAKEMAKE_ARGS:-}
-    environment:
-      SNAKEMAKE_FILE: Snakefile
-      SNAKEMAKE_ARGS: ""
-    x-slurm:
-      ntasks: 1
+    - /hpc-compose/job/snakemake-work/**
+    - /hpc-compose/job/reports/**
+    - /hpc-compose/job/logs/**
