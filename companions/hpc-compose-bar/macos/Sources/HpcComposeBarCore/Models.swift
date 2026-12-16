@@ -43,6 +43,51 @@ public enum Freshness: String, Codable, Sendable, CaseIterable {
     public var isHollow: Bool { self != .live }
 }
 
+/// Telemetry- and phase-reactive companion pet state (`PetState` in `snapshot.rs`).
+public enum PetState: String, Codable, Sendable, CaseIterable {
+    case sleeping
+    case loading
+    case working
+    case sprinting
+    case sweating
+    case dozing
+    case celebrating
+    case alert
+
+    /// Two-frame (or static single-frame) pose loop shown while motion is allowed.
+    public var frames: [PetPose] {
+        switch self {
+        case .sleeping: return [.sleepingZ]
+        case .loading: return [.loadingA, .loadingB]
+        case .working: return [.workingA, .workingB]
+        case .sprinting: return [.sprintingA, .sprintingB]
+        case .sweating: return [.sweating, .rest]
+        case .dozing: return [.dozing, .sleepingZ]
+        case .celebrating: return [.celebrateHop, .rest]
+        case .alert: return [.alertBounce, .rest]
+        }
+    }
+
+    /// Primary static pose for menu bar / tray rendering (`PetPose::for_state` in `icons.rs`).
+    public var primaryPose: PetPose {
+        frames[0]
+    }
+
+    /// Short human-readable status note for tooltips and VoiceOver (`PetState::status_note`).
+    public var statusNote: String {
+        switch self {
+        case .sleeping: return "sleeping (idle)"
+        case .loading: return "loading (startup / model load)"
+        case .working: return "working (running)"
+        case .sprinting: return "sprinting (high GPU compute)"
+        case .sweating: return "sweating (near power or VRAM limit)"
+        case .dozing: return "dozing (idle GPU watchdog)"
+        case .celebrating: return "celebrating (completed)"
+        case .alert: return "alert (needs attention)"
+        }
+    }
+}
+
 public struct PostMortemEventRow: Codable, Sendable, Identifiable, Equatable {
     public var id: UInt64 { seq }
     public let seq: UInt64

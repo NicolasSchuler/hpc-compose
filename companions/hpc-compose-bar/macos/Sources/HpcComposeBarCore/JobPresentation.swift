@@ -190,6 +190,146 @@ public extension JobCardSnapshot {
     var isAcknowledgedFailure: Bool { hasFailedOutcome && attention != .actionRequired }
 }
 
+// MARK: Telemetry- and phase-reactive companion pet state
+
+private func jobIsIdleWatchdogWarning(_ job: JobCardSnapshot) -> Bool {
+    guard !job.terminal else { return false }
+    if let kinds = job.reasonKinds, kinds.contains(where: { kind in
+        switch kind.lowercased() {
+        case "undeclared_idle", "gpu_idle", "idle_watchdog", "idle_gpu":
+            return true
+        default:
+            return false
+        }
+    }) {
+        return true
+    }
+    if let tel = job.telemetry, tel.patternFindings.contains(where: { finding in
+        switch finding.id.lowercased() {
+        case "undeclared_idle", "gpu_idle", "idle_watchdog", "sustained_idle":
+            return true
+        default:
+            return false
+        }
+    }) {
+        return true
+    }
+    return (job.reasons ?? []).contains { reason in
+        let lower = reason.lowercased()
+        return lower.contains("undeclared idle")
+            || lower.contains("idle watchdog")
+            || lower.contains("gpu idle")
+    }
+}
+
+private func jobIsAlert(_ job: JobCardSnapshot) -> Bool {
+    let unseen = !job.terminal || job.seen != true
+    if unseen && job.attention == .actionRequired {
+        return true
+    }
+    if job.terminal && job.seen != true && job.hasFailedOutcome {
+        return true
+    }
+    if !job.terminal && job.attention == .degraded && !jobIsIdleWatchdogWarning(job) {
+        return true
+    }
+    if !job.terminal, let uptime = job.telemetry?.telemetryUptimePct, uptime < 50.0 {
+        return true
+    }
+    return false
+}
+
+private func jobIsSweating(
+    _ job: JobCardSnapshot,
+    nowUnix: UInt64,
+    staleAfterSeconds: UInt64?
+) -> Bool {
+    guard !job.terminal, let tel = job.telemetry else { return false }
+    if job.readingsAge(nowUnix: nowUnix, staleAfterSeconds: staleAfterSeconds).gpuExpired {
+        return false
+    }
+    if let power = tel.powerW, let limit = tel.powerLimitW, limit > 0.0, power / limit >= 0.90 {
+        return true
+    }
+    if let used = tel.vramUsedGib, let total = tel.vramTotalGib, total > 0.0, used / total >= 0.90 {
+        return true
+    }
+    return tel.patternFindings.contains { finding in
+        let id = finding.id.lowercased()
+        return id.contains("thermal")
+            || id.contains("power_cap")
+            || id.contains("power_throttle")
+            || id.contains("vram_pressure")
+    }
+}
+
+private func jobIsLoading(_ job: JobCardSnapshot) -> Bool {
+    guard !job.terminal else { return false }
+    if job.lifecycle == .queued {
+        return true
+    }
+    if let phase = job.activePhase?.lowercased() {
+        let needles = ["load", "startup", "init", "stage", "staging", "warmup", "warm_up", "boot", "download"]
+        if needles.contains(where: { phase.contains($0) }) {
+            return true
+        }
+    }
+    if let kinds = job.reasonKinds, kinds.contains(where: { kind in
+        switch kind.lowercased() {
+        case "expect_idle", "declared_idle", "starting":
+            return true
+        default:
+            return false
+        }
+    }) {
+        return true
+    }
+    let services = job.services ?? []
+    return !services.isEmpty && services.contains { !$0.isSettled }
+}
+
+private func jobIsSprinting(
+    _ job: JobCardSnapshot,
+    nowUnix: UInt64,
+    staleAfterSeconds: UInt64?
+) -> Bool {
+    guard !job.terminal else { return false }
+    let gpuExpired = job.readingsAge(nowUnix: nowUnix, staleAfterSeconds: staleAfterSeconds).gpuExpired
+    let telUtil = gpuExpired ? nil : job.telemetry?.gpuUtilPct
+    let gpuUtil = telUtil ?? job.gpuUtilPct
+    return (gpuUtil ?? 0.0) >= 75.0
+}
+
+/// Derives the single fleet-level `PetState` deterministically from `snapshot`
+/// at `nowUnix` using the fixed priority order (`derive_pet_state` in `snapshot.rs`):
+/// `alert > dozing > sweating > loading > sprinting > working > celebrating > sleeping`.
+public func derivePetState(snapshot: BarSnapshot, nowUnix: UInt64) -> PetState {
+    if snapshot.worstAttention == .actionRequired || snapshot.jobs.contains(where: jobIsAlert) {
+        return .alert
+    }
+    let active = snapshot.jobs.filter { !$0.terminal }
+    let staleAfter = snapshot.telemetryStaleAfterSeconds
+    if active.contains(where: jobIsIdleWatchdogWarning) {
+        return .dozing
+    }
+    if active.contains(where: { jobIsSweating($0, nowUnix: nowUnix, staleAfterSeconds: staleAfter) }) {
+        return .sweating
+    }
+    if active.contains(where: jobIsLoading) {
+        return .loading
+    }
+    if active.contains(where: { jobIsSprinting($0, nowUnix: nowUnix, staleAfterSeconds: staleAfter) }) {
+        return .sprinting
+    }
+    if !active.isEmpty {
+        return .working
+    }
+    if snapshot.worstAttention == .completed {
+        return .celebrating
+    }
+    return .sleeping
+}
+
 // MARK: Age of the telemetry readings
 
 /// When a telemetry collector last produced a reading.

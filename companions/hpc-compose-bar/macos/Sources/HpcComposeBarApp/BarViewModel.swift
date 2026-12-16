@@ -236,24 +236,6 @@ func coalescedJobToasts(_ transitions: [AlertTransition], jobs: [JobCardSnapshot
     }
 }
 
-/// What the in-popover companion is doing, from the fleet's worst state.
-enum PetMood: Equatable {
-    case working
-    case alert
-    case celebrating
-    case sleeping
-
-    /// Two-frame loop (0.6 s per frame) shown while motion is allowed.
-    var frames: [PetPose] {
-        switch self {
-        case .working: return [.workingA, .workingB]
-        case .alert: return [.alertBounce, .rest]
-        case .celebrating: return [.celebrateHop, .rest]
-        case .sleeping: return [.sleepingZ]
-        }
-    }
-}
-
 @MainActor
 final class BarViewModel: ObservableObject {
     enum Mode {
@@ -892,13 +874,16 @@ final class BarViewModel: ObservableObject {
         ) ?? session.freshness
     }
 
-    var petMood: PetMood {
-        switch snapshot?.worstAttention ?? .none {
-        case .actionRequired: return .alert
-        case .degraded, .healthy, .progressing: return .working
-        case .completed: return .celebrating
-        case .none: return .sleeping
-        }
+    var petState: PetState {
+        _ = clockTick
+        guard let snapshot else { return .sleeping }
+        return derivePetState(snapshot: snapshot, nowUnix: unixTimestamp())
+    }
+
+    var monitoredPetState: PetState {
+        _ = clockTick
+        guard let monitoredSnapshot else { return .sleeping }
+        return derivePetState(snapshot: monitoredSnapshot, nowUnix: unixTimestamp())
     }
 
     /// Alerts first (failures, then degradations), then active, then finished

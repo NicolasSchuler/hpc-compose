@@ -109,6 +109,12 @@ fn poses() -> String {
             PetPose::AlertBounce => ("Alert", ActionRequired),
             PetPose::CelebrateHop => ("Hop", Completed),
             PetPose::SleepingZ => ("Sleep", Idle),
+            PetPose::LoadingA => ("LoadA", Progressing),
+            PetPose::LoadingB => ("LoadB", Progressing),
+            PetPose::SprintingA => ("RunA", Healthy),
+            PetPose::SprintingB => ("RunB", Healthy),
+            PetPose::Sweating => ("Sweat", Healthy),
+            PetPose::Dozing => ("Doze", Idle),
         };
         let x = 46 + i * 78;
         let icon = render_pet_pose_svg(state, Freshness::Live, pose, None);

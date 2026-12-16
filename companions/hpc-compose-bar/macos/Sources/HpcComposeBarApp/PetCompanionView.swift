@@ -20,22 +20,23 @@ struct PetCompanionButton: View {
 
     var body: some View {
         let hovered = hovering || vm.previewPetHover
-        let mood = vm.petMood
-        // Quiet during failures and for single-frame moods (such as sleeping),
+        let state = vm.petState
+        // Quiet during failures and for single-frame states (such as sleeping),
         // so nothing wakes up or moves unnecessarily.
         let animate = vm.isPopoverShown && vm.motionAllowed && !hovered && !celebrating
-            && mood != .alert && mood.frames.count > 1
+            && state != .alert && state.frames.count > 1
         let glance = vm.fleetGlance(of: vm.snapshot)
         let attention = vm.snapshot?.worstAttention ?? .none
         let freshness = vm.effectiveFreshness
         let tilt = hovered && (vm.motionAllowed || vm.mode == .preview)
+        let description = "\(state.statusNote) · \(glance.bubble)"
 
         Button(action: tapped) {
             TimelineView(.animation(minimumInterval: 0.6, paused: !animate)) { context in
                 let frame = animate ? Int(context.date.timeIntervalSinceReferenceDate / 0.6) : 0
                 let pose: PetPose = hovered
                     ? .hoverPerk
-                    : (celebrating ? .celebrateHop : mood.frames[frame % mood.frames.count])
+                    : (celebrating ? .celebrateHop : state.frames[frame % state.frames.count])
                 Image(nsImage: MenuBarIconRenderer.render(
                     attention: attention,
                     freshness: freshness,
@@ -46,7 +47,7 @@ struct PetCompanionButton: View {
                 .resizable()
                 .interpolation(.high)
                 .frame(width: 22, height: 22)
-                .foregroundStyle(tint(mood: mood, attention: attention, freshness: freshness))
+                .foregroundStyle(tint(state: state, attention: attention, freshness: freshness))
             }
             .frame(width: PopoverLayout.petButtonWidth, height: 26)
             .rotationEffect(.degrees(tilt ? -10 : 0))
@@ -60,18 +61,20 @@ struct PetCompanionButton: View {
                 hovering = inside
             }
         }
-        .help(glance.bubble)
+        .help(description)
         .accessibilityLabel("Batch the lynx")
-        .accessibilityValue(glance.bubble)
+        .accessibilityValue(description)
     }
 
     /// The sign-in blue while a cluster needs a sign-in; otherwise the
-    /// colour of the pet's mood.
-    private func tint(mood: PetMood, attention: VisualAttention, freshness: Freshness) -> Color {
+    /// CVD-safe semantic token matching the pet's live state.
+    private func tint(state: PetState, attention: VisualAttention, freshness: Freshness) -> Color {
         if freshness == .authRequired { return pal.authGlyph }
-        switch mood {
+        switch state {
         case .alert: return pal.actionFill
-        case .working: return attention == .degraded ? pal.degradedFill : pal.healthyFill
+        case .sweating, .dozing: return pal.degradedFill
+        case .loading: return pal.authGlyph
+        case .sprinting, .working: return attention == .degraded ? pal.degradedFill : pal.healthyFill
         case .celebrating: return pal.healthyFill
         case .sleeping: return pal.textSecondary
         }

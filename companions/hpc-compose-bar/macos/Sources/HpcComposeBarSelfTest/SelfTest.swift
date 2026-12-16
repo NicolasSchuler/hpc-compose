@@ -234,7 +234,8 @@ func writeIconSheet(to url: URL, scale: Int, dark: Bool) throws {
     })
     let margin = 2 * scale
     let cell = 18 * scale + 2 * margin
-    let width = cell * 7
+    let cols = rows.map(\.count).max() ?? 7
+    let width = cell * cols
     let height = cell * rows.count
     guard let ctx = CGContext(
         data: nil,
@@ -1289,6 +1290,45 @@ struct SelfTest {
                 check(poses[i] != poses[j], "poses \(PetPose.allCases[i]) and \(PetPose.allCases[j]) differ")
             }
         }
+        check(PetPose.allCases.count == 13, "expected 13 expressive pet poses")
+        check(alpha(icon(.progressing, .live, pet: true, pose: .loadingA), scale: 2, 9.0, 1.5) > opaque,
+              "loading pose carries overhead barbell")
+        check(alpha(icon(.healthy, .live, pet: true, pose: .sprintingA), scale: 2, 1.25, 3.0) > opaque,
+              "sprinting pose carries speed ticks")
+        check(alpha(icon(.degraded, .live, pet: true, pose: .sweating), scale: 2, 16.0, 2.5) > opaque,
+              "sweating pose carries brow droplet")
+        check(alpha(icon(.degraded, .live, pet: true, pose: .dozing), scale: 2, 15.0, 0.75) > opaque,
+              "dozing pose carries side z")
+
+        // Verify all 8 reactive PetState derivations and strict priority order match snapshot.rs.
+        let petNow: UInt64 = 1_765_100_000
+        func petSnap(worst: String, jobsJSON: String) throws -> BarSnapshot {
+            let json = """
+            {"schema_version":1,"generated_at_unix":\(petNow),"poll_interval_seconds":30,"worst_attention":"\(worst)","fleet_freshness":"live","counts":{"action_required":0,"degraded":0,"progressing":0,"healthy":0,"completed_unseen":0,"auth_required_clusters":0},"sessions":[],"jobs":[\(jobsJSON)],"transitions":[]}
+            """
+            return try JSONDecoder().decode(BarSnapshot.self, from: Data(json.utf8))
+        }
+        func jobJSON(_ id: String, state: String = "RUNNING", terminal: Bool = false, attention: String = "healthy", extra: String = "") -> String {
+            let tail = extra.isEmpty ? "" : ",\(extra)"
+            return """
+            {"job_id":"\(id)","display_name":"job-\(id)","project_alias":"p","project_root":"/work/p","scheduler_state":"\(state)","terminal":\(terminal),"attention":"\(attention)","freshness":"live","headline":"ok","observed_at_unix":\(petNow),"observed_nodes":1,"expected_nodes":1,"supports_allocation_conclusions":true\(tail)}
+            """
+        }
+        check(derivePetState(snapshot: try petSnap(worst: "none", jobsJSON: ""), nowUnix: petNow) == .sleeping, "idle -> sleeping")
+        let doneJob = jobJSON("100", state: "COMPLETED", terminal: true, attention: "completed")
+        check(derivePetState(snapshot: try petSnap(worst: "completed", jobsJSON: doneJob), nowUnix: petNow) == .celebrating, "completed -> celebrating")
+        let workingJob = jobJSON("101", extra: "\"gpu_util_pct\":45.0")
+        check(derivePetState(snapshot: try petSnap(worst: "healthy", jobsJSON: workingJob), nowUnix: petNow) == .working, "moderate GPU -> working")
+        let sprintJob = jobJSON("102", extra: "\"telemetry\":{\"gpu_util_pct\":92.0,\"gpu_sampled_at_unix\":\(petNow)}")
+        check(derivePetState(snapshot: try petSnap(worst: "healthy", jobsJSON: "\(workingJob),\(sprintJob)"), nowUnix: petNow) == .sprinting, "high GPU -> sprinting")
+        let loadingJob = jobJSON("103", attention: "progressing", extra: "\"active_phase\":\"model_load\"")
+        check(derivePetState(snapshot: try petSnap(worst: "progressing", jobsJSON: "\(sprintJob),\(loadingJob)"), nowUnix: petNow) == .loading, "loading beats sprinting")
+        let sweatingJob = jobJSON("104", extra: "\"telemetry\":{\"gpu_util_pct\":88.0,\"power_w\":650.0,\"power_limit_w\":700.0,\"gpu_sampled_at_unix\":\(petNow)}")
+        check(derivePetState(snapshot: try petSnap(worst: "healthy", jobsJSON: "\(loadingJob),\(sweatingJob)"), nowUnix: petNow) == .sweating, "sweating beats loading")
+        let dozingJob = jobJSON("105", attention: "degraded", extra: "\"reason_kinds\":[\"undeclared_idle\"]")
+        check(derivePetState(snapshot: try petSnap(worst: "degraded", jobsJSON: "\(sweatingJob),\(dozingJob)"), nowUnix: petNow) == .dozing, "dozing beats sweating")
+        let alertCovJob = jobJSON("106", extra: "\"telemetry\":{\"telemetry_uptime_pct\":32.0}")
+        check(derivePetState(snapshot: try petSnap(worst: "degraded", jobsJSON: "\(dozingJob),\(alertCovJob)"), nowUnix: petNow) == .alert, "alert coverage beats dozing")
 
         if let path = value(of: "--icon-sheet") {
             let scale = value(of: "--icon-scale").flatMap(Int.init) ?? 4

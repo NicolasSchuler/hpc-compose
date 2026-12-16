@@ -198,6 +198,14 @@ pub fn tray_menu_model(snap: &BarSnapshot, now_unix: u64) -> Vec<TrayMenuEntry> 
 /// markup).
 #[must_use]
 pub fn tray_tool_tip(snap: &BarSnapshot, now_unix: u64) -> (String, String) {
+    tray_tool_tip_with_pet(snap, now_unix, false)
+}
+
+/// Tooltip title and description, optionally appending Batch the lynx's
+/// telemetry-/phase-reactive [`crate::snapshot::PetState`] when `pet` is
+/// enabled.
+#[must_use]
+pub fn tray_tool_tip_with_pet(snap: &BarSnapshot, now_unix: u64, pet: bool) -> (String, String) {
     let fresh = effective_freshness(snap, now_unix);
     let title = if snap.demo {
         "hpc-compose · example data".to_string()
@@ -212,8 +220,14 @@ pub fn tray_tool_tip(snap: &BarSnapshot, now_unix: u64) -> (String, String) {
         .monitoring_state
         .map(|_| format!("{} · ", monitoring_summary(snap, fresh)))
         .unwrap_or_default();
+    let pet_note = if pet {
+        let pet_state = crate::snapshot::derive_pet_state(snap, now_unix);
+        format!(" · Batch: {}", pet_state.status_note())
+    } else {
+        String::new()
+    };
     let description = format!(
-        "{state}{} job(s), {} cluster(s)",
+        "{state}{} job(s), {} cluster(s){pet_note}",
         snap.jobs.len(),
         snap.sessions.len()
     );

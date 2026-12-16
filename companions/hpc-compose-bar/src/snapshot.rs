@@ -739,6 +739,231 @@ pub fn is_queued_scheduler_state(state: &str) -> bool {
     matches!(scheduler_state_word(state), "PENDING" | "CONFIGURING")
 }
 
+/// Telemetry- and phase-reactive companion pet state derived deterministically
+/// from a [`BarSnapshot`] (mirrored 1:1 by `PetState` in macOS Swift
+/// `HpcComposeBarCore`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PetState {
+    #[default]
+    Sleeping,
+    Loading,
+    Working,
+    Sprinting,
+    Sweating,
+    Dozing,
+    Celebrating,
+    Alert,
+}
+
+impl PetState {
+    pub const ALL: [Self; 8] = [
+        Self::Sleeping,
+        Self::Loading,
+        Self::Working,
+        Self::Sprinting,
+        Self::Sweating,
+        Self::Dozing,
+        Self::Celebrating,
+        Self::Alert,
+    ];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sleeping => "sleeping",
+            Self::Loading => "loading",
+            Self::Working => "working",
+            Self::Sprinting => "sprinting",
+            Self::Sweating => "sweating",
+            Self::Dozing => "dozing",
+            Self::Celebrating => "celebrating",
+            Self::Alert => "alert",
+        }
+    }
+
+    /// Short human-readable status note for tray tooltips and accessibility.
+    #[must_use]
+    pub const fn status_note(self) -> &'static str {
+        match self {
+            Self::Sleeping => "sleeping (idle)",
+            Self::Loading => "loading (startup / model load)",
+            Self::Working => "working (running)",
+            Self::Sprinting => "sprinting (high GPU compute)",
+            Self::Sweating => "sweating (near power or VRAM limit)",
+            Self::Dozing => "dozing (idle GPU watchdog)",
+            Self::Celebrating => "celebrating (completed)",
+            Self::Alert => "alert (needs attention)",
+        }
+    }
+}
+
+fn job_is_idle_watchdog_warning(job: &JobCardSnapshot) -> bool {
+    if job.terminal {
+        return false;
+    }
+    if job.reason_kinds.iter().any(|k| {
+        matches!(
+            k.to_ascii_lowercase().as_str(),
+            "undeclared_idle" | "gpu_idle" | "idle_watchdog" | "idle_gpu"
+        )
+    }) {
+        return true;
+    }
+    if let Some(tel) = &job.telemetry
+        && tel.pattern_findings.iter().any(|f| {
+            matches!(
+                f.id.to_ascii_lowercase().as_str(),
+                "undeclared_idle" | "gpu_idle" | "idle_watchdog" | "sustained_idle"
+            )
+        })
+    {
+        return true;
+    }
+    job.reasons.iter().any(|r| {
+        let lower = r.to_ascii_lowercase();
+        lower.contains("undeclared idle")
+            || lower.contains("idle watchdog")
+            || lower.contains("gpu idle")
+    })
+}
+
+fn job_is_alert(job: &JobCardSnapshot) -> bool {
+    let unseen = !job.terminal || !job.seen;
+    if unseen && job.attention == VisualAttention::ActionRequired {
+        return true;
+    }
+    if job.terminal && !job.seen && job.ended_in_failure() {
+        return true;
+    }
+    if !job.terminal
+        && job.attention == VisualAttention::Degraded
+        && !job_is_idle_watchdog_warning(job)
+    {
+        return true;
+    }
+    if !job.terminal
+        && job
+            .telemetry
+            .as_ref()
+            .and_then(|t| t.telemetry_uptime_pct)
+            .is_some_and(|uptime| uptime < 50.0)
+    {
+        return true;
+    }
+    false
+}
+
+fn job_is_sweating(job: &JobCardSnapshot, now_unix: u64) -> bool {
+    if job.terminal {
+        return false;
+    }
+    let Some(tel) = &job.telemetry else {
+        return false;
+    };
+    if tel.is_reading_stale(Collector::Gpu, now_unix) {
+        return false;
+    }
+    if let (Some(power), Some(limit)) = (tel.power_w, tel.power_limit_w)
+        && limit > 0.0
+        && power / limit >= 0.90
+    {
+        return true;
+    }
+    if let (Some(used), Some(total)) = (tel.vram_used_gib, tel.vram_total_gib)
+        && total > 0.0
+        && used / total >= 0.90
+    {
+        return true;
+    }
+    tel.pattern_findings.iter().any(|f| {
+        let id = f.id.to_ascii_lowercase();
+        id.contains("thermal")
+            || id.contains("power_cap")
+            || id.contains("power_throttle")
+            || id.contains("vram_pressure")
+    })
+}
+
+fn job_is_loading(job: &JobCardSnapshot) -> bool {
+    if job.terminal {
+        return false;
+    }
+    if job.is_queued() {
+        return true;
+    }
+    if let Some(phase) = &job.active_phase {
+        let lower = phase.to_ascii_lowercase();
+        if [
+            "load", "startup", "init", "stage", "staging", "warmup", "warm_up", "boot", "download",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+        {
+            return true;
+        }
+    }
+    if job.reason_kinds.iter().any(|k| {
+        matches!(
+            k.to_ascii_lowercase().as_str(),
+            "expect_idle" | "declared_idle" | "starting"
+        )
+    }) {
+        return true;
+    }
+    !job.services.is_empty() && job.services.iter().any(|s| !s.is_settled())
+}
+
+fn job_is_sprinting(job: &JobCardSnapshot, now_unix: u64) -> bool {
+    if job.terminal {
+        return false;
+    }
+    let gpu_util = job
+        .telemetry
+        .as_ref()
+        .and_then(|t| {
+            if t.is_reading_stale(Collector::Gpu, now_unix) {
+                None
+            } else {
+                t.gpu_util_pct
+            }
+        })
+        .or(job.gpu_util_pct);
+    gpu_util.is_some_and(|pct| pct >= 75.0)
+}
+
+/// Derives the single fleet-level [`PetState`] deterministically from
+/// `snapshot` at `now_unix` using the fixed priority order:
+/// `Alert > Dozing > Sweating > Loading > Sprinting > Working > Celebrating > Sleeping`.
+#[must_use]
+pub fn derive_pet_state(snapshot: &BarSnapshot, now_unix: u64) -> PetState {
+    if snapshot.worst_attention == VisualAttention::ActionRequired
+        || snapshot.jobs.iter().any(job_is_alert)
+    {
+        return PetState::Alert;
+    }
+    let active: Vec<&JobCardSnapshot> = snapshot.jobs.iter().filter(|j| !j.terminal).collect();
+    if active.iter().any(|j| job_is_idle_watchdog_warning(j)) {
+        return PetState::Dozing;
+    }
+    if active.iter().any(|j| job_is_sweating(j, now_unix)) {
+        return PetState::Sweating;
+    }
+    if active.iter().any(|j| job_is_loading(j)) {
+        return PetState::Loading;
+    }
+    if active.iter().any(|j| job_is_sprinting(j, now_unix)) {
+        return PetState::Sprinting;
+    }
+    if !active.is_empty() {
+        return PetState::Working;
+    }
+    if snapshot.worst_attention == VisualAttention::Completed {
+        return PetState::Celebrating;
+    }
+    PetState::Sleeping
+}
+
 /// Sets `array_summary` on every task of a job array with more than one
 /// task card on its cluster: `array 501 · 10 tasks: 1 failed, 9 completed`,
 /// failures first, so any one task's card tells how its siblings ended.
@@ -4556,6 +4781,137 @@ mod tests {
         assert_eq!(
             effective_item_freshness(&snap, Freshness::Live, 1_010),
             Freshness::Offline
+        );
+    }
+
+    #[test]
+    fn derive_pet_state_covers_all_eight_states_with_strict_priority() {
+        let now = 1_765_100_000;
+        let base_snap = |jobs: Vec<JobCardSnapshot>, worst: VisualAttention| {
+            let mut snap = empty_offline_snapshot(now);
+            snap.fleet_freshness = Freshness::Live;
+            snap.worst_attention = worst;
+            snap.jobs = jobs;
+            snap
+        };
+        let running_job = |id: &str| JobCardSnapshot {
+            job_id: id.to_string(),
+            display_name: format!("job-{id}"),
+            scheduler_state: "RUNNING".to_string(),
+            terminal: false,
+            attention: VisualAttention::Healthy,
+            freshness: Freshness::Live,
+            observed_at_unix: Some(now),
+            ..JobCardSnapshot::default()
+        };
+
+        // 1. Sleeping (idle / no active jobs)
+        assert_eq!(
+            derive_pet_state(&base_snap(vec![], VisualAttention::None), now),
+            PetState::Sleeping
+        );
+
+        // 2. Celebrating (unseen completed job, no active jobs)
+        let mut done = running_job("100");
+        done.terminal = true;
+        done.scheduler_state = "COMPLETED".to_string();
+        done.attention = VisualAttention::Completed;
+        assert_eq!(
+            derive_pet_state(&base_snap(vec![done], VisualAttention::Completed), now),
+            PetState::Celebrating
+        );
+
+        // 3. Working (running nominal with moderate GPU util)
+        let mut nominal = running_job("101");
+        nominal.gpu_util_pct = Some(45.0);
+        assert_eq!(
+            derive_pet_state(
+                &base_snap(vec![nominal.clone()], VisualAttention::Healthy),
+                now
+            ),
+            PetState::Working
+        );
+
+        // 4. Sprinting (high GPU compute >= 75%)
+        let mut sprint = running_job("102");
+        sprint.telemetry = Some(TelemetryBrief {
+            gpu_util_pct: Some(92.0),
+            gpu_sampled_at_unix: Some(now),
+            ..TelemetryBrief::default()
+        });
+        assert_eq!(
+            derive_pet_state(
+                &base_snap(
+                    vec![nominal.clone(), sprint.clone()],
+                    VisualAttention::Healthy
+                ),
+                now
+            ),
+            PetState::Sprinting
+        );
+
+        // 5. Loading (model_load phase beats sprinting)
+        let mut loading = running_job("103");
+        loading.active_phase = Some("model_load".to_string());
+        loading.attention = VisualAttention::Progressing;
+        assert_eq!(
+            derive_pet_state(
+                &base_snap(
+                    vec![sprint.clone(), loading.clone()],
+                    VisualAttention::Progressing
+                ),
+                now
+            ),
+            PetState::Loading
+        );
+
+        // 6. Sweating (power >= 90% limit beats loading)
+        let mut sweating = running_job("104");
+        sweating.telemetry = Some(TelemetryBrief {
+            gpu_util_pct: Some(88.0),
+            power_w: Some(650.0),
+            power_limit_w: Some(700.0),
+            gpu_sampled_at_unix: Some(now),
+            ..TelemetryBrief::default()
+        });
+        assert_eq!(
+            derive_pet_state(
+                &base_snap(
+                    vec![loading.clone(), sweating.clone()],
+                    VisualAttention::Healthy
+                ),
+                now
+            ),
+            PetState::Sweating
+        );
+
+        // 7. Dozing (undeclared_idle watchdog warning beats sweating)
+        let mut dozing = running_job("105");
+        dozing.attention = VisualAttention::Degraded;
+        dozing.reason_kinds = vec!["undeclared_idle".to_string()];
+        assert_eq!(
+            derive_pet_state(
+                &base_snap(
+                    vec![sweating.clone(), dozing.clone()],
+                    VisualAttention::Degraded
+                ),
+                now
+            ),
+            PetState::Dozing
+        );
+
+        // 8. Alert (failed / degraded telemetry coverage beats dozing)
+        let mut alert_cov = running_job("106");
+        alert_cov.telemetry = Some(TelemetryBrief {
+            telemetry_uptime_pct: Some(32.0),
+            ..TelemetryBrief::default()
+        });
+        assert_eq!(
+            derive_pet_state(
+                &base_snap(vec![dozing, alert_cov], VisualAttention::Degraded),
+                now
+            ),
+            PetState::Alert
         );
     }
 }

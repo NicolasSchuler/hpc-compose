@@ -28,7 +28,7 @@
 //!   (completed), an outlined square (action required, cleanly distinct from
 //!   both the ring and the triangle at 1x), or the `▲` outline (degraded).
 
-use crate::snapshot::{Freshness, VisualAttention};
+use crate::snapshot::{Freshness, PetState, VisualAttention};
 
 /// Optional one-shot transition blink frame (`None` = static at rest, 0 timers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,10 +58,22 @@ pub enum PetPose {
     CelebrateHop,
     /// Peaceful closed eyes, relaxed ears, and a floating `z`.
     SleepingZ,
+    /// Weight-lifting crouch with overhead barbell (`model_load` / startup).
+    LoadingA,
+    /// Weight-lifting press with raised barbell.
+    LoadingB,
+    /// Forward lean with left speed ticks (high GPU compute).
+    SprintingA,
+    /// Alternate stride with shifted speed ticks.
+    SprintingB,
+    /// Strained brow with right-side sweat droplet (near VRAM/power limit).
+    Sweating,
+    /// Droopy ears, half-lidded eyes, and a small side `z` (idle watchdog).
+    Dozing,
 }
 
 impl PetPose {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 13] = [
         Self::Rest,
         Self::WorkingA,
         Self::WorkingB,
@@ -69,6 +81,12 @@ impl PetPose {
         Self::AlertBounce,
         Self::CelebrateHop,
         Self::SleepingZ,
+        Self::LoadingA,
+        Self::LoadingB,
+        Self::SprintingA,
+        Self::SprintingB,
+        Self::Sweating,
+        Self::Dozing,
     ];
 
     #[must_use]
@@ -81,6 +99,12 @@ impl PetPose {
             Self::AlertBounce => "alert-bounce",
             Self::CelebrateHop => "celebrate-hop",
             Self::SleepingZ => "sleeping-z",
+            Self::LoadingA => "loading-a",
+            Self::LoadingB => "loading-b",
+            Self::SprintingA => "sprinting-a",
+            Self::SprintingB => "sprinting-b",
+            Self::Sweating => "sweating",
+            Self::Dozing => "dozing",
         }
     }
 
@@ -94,7 +118,86 @@ impl PetPose {
             Self::AlertBounce => ((0.7, 5.0), (17.3, 5.0), 0.5, 0.0),
             Self::CelebrateHop => ((1.2, 1.6), (16.8, 1.6), -1.0, 0.0),
             Self::SleepingZ => ((2.0, 2.5), (16.0, 2.5), 0.0, 0.0),
+            Self::LoadingA => ((1.8, 2.2), (16.2, 2.2), 1.6, 0.0),
+            Self::LoadingB => ((1.5, 1.8), (16.5, 1.8), 1.1, 0.0),
+            Self::SprintingA => ((0.4, 2.2), (15.4, 1.4), 0.2, 0.9),
+            Self::SprintingB => ((0.8, 1.8), (15.8, 2.0), -0.3, 1.1),
+            Self::Sweating => ((1.0, 3.2), (17.0, 3.2), 0.4, -0.3),
+            Self::Dozing => ((0.6, 3.8), (16.4, 3.4), 0.6, 0.0),
         }
+    }
+
+    /// Primary static pose representing a [`PetState`].
+    #[must_use]
+    pub const fn for_state(state: PetState) -> Self {
+        match state {
+            PetState::Sleeping => Self::SleepingZ,
+            PetState::Loading => Self::LoadingA,
+            PetState::Working => Self::WorkingA,
+            PetState::Sprinting => Self::SprintingA,
+            PetState::Sweating => Self::Sweating,
+            PetState::Dozing => Self::Dozing,
+            PetState::Celebrating => Self::CelebrateHop,
+            PetState::Alert => Self::AlertBounce,
+        }
+    }
+}
+
+/// Constant 5-cell text twin for a telemetry-/phase-reactive [`PetState`]
+/// (`tmux` / SwiftBar / Waybar).
+#[must_use]
+pub fn pet_state_text_twin(state: PetState, freshness: Freshness, ascii: bool) -> &'static str {
+    let nose_idx = match freshness {
+        Freshness::Live => 0,
+        Freshness::Stale | Freshness::Offline => 1,
+        Freshness::AuthRequired => {
+            if ascii {
+                3
+            } else {
+                2
+            }
+        }
+    };
+    match (state, nose_idx) {
+        (PetState::Sleeping, 0) => "(-.-)",
+        (PetState::Sleeping, 1) => "(-?-)",
+        (PetState::Sleeping, 2) => "(-⚿-)",
+        (PetState::Sleeping, _) => "(-K-)",
+
+        (PetState::Loading, 0) => "(o.-)",
+        (PetState::Loading, 1) => "(o?-)",
+        (PetState::Loading, 2) => "(o⚿-)",
+        (PetState::Loading, _) => "(oK-)",
+
+        (PetState::Working, 0) => "(o.o)",
+        (PetState::Working, 1) => "(o?o)",
+        (PetState::Working, 2) => "(o⚿o)",
+        (PetState::Working, _) => "(oKo)",
+
+        (PetState::Sprinting, 0) => "(>.>)",
+        (PetState::Sprinting, 1) => "(>?>)",
+        (PetState::Sprinting, 2) => "(>⚿>)",
+        (PetState::Sprinting, _) => "(>K>)",
+
+        (PetState::Sweating, 0) => "(@.@)",
+        (PetState::Sweating, 1) => "(@?@)",
+        (PetState::Sweating, 2) => "(@⚿@)",
+        (PetState::Sweating, _) => "(@K@)",
+
+        (PetState::Dozing, 0) => "(u.z)",
+        (PetState::Dozing, 1) => "(u?z)",
+        (PetState::Dozing, 2) => "(u⚿z)",
+        (PetState::Dozing, _) => "(uKz)",
+
+        (PetState::Celebrating, 0) => "(^.^)",
+        (PetState::Celebrating, 1) => "(^?^)",
+        (PetState::Celebrating, 2) => "(^⚿^)",
+        (PetState::Celebrating, _) => "(^K^)",
+
+        (PetState::Alert, 0) => "(O.O)",
+        (PetState::Alert, 1) => "(O?O)",
+        (PetState::Alert, 2) => "(O⚿O)",
+        (PetState::Alert, _) => "(OKO)",
     }
 }
 
@@ -316,6 +419,10 @@ pub fn render_pet_pose_svg(
         (_, PetPose::AlertBounce) => ('O', 'O'),
         (_, PetPose::CelebrateHop) if attention != VisualAttention::ActionRequired => ('^', '^'),
         (_, PetPose::SleepingZ) => ('u', 'u'),
+        (_, PetPose::LoadingA | PetPose::LoadingB) => ('o', '-'),
+        (_, PetPose::SprintingA | PetPose::SprintingB) => ('B', 'B'),
+        (_, PetPose::Sweating) => ('O', 'o'),
+        (_, PetPose::Dozing) => ('u', '-'),
         _ => lynx_eyes(attention),
     };
     let squashed = matches!(blink, Some(BlinkFrame::SquashOld | BlinkFrame::SquashNew));
@@ -455,6 +562,34 @@ pub fn render_pet_pose_svg(
             r#"  <rect x="6" y="17.1" width="6" height="0.8" rx="0.4" fill="currentColor"/>
 "#,
         ),
+        PetPose::LoadingA => content.push_str(
+            r#"  <rect x="3.0" y="1.1" width="12.0" height="0.9" rx="0.45" fill="currentColor"/>
+  <rect x="2.6" y="0.4" width="1.5" height="2.3" rx="0.5" fill="currentColor"/>
+  <rect x="13.9" y="0.4" width="1.5" height="2.3" rx="0.5" fill="currentColor"/>
+"#,
+        ),
+        PetPose::LoadingB => content.push_str(
+            r#"  <rect x="3.0" y="0.6" width="12.0" height="0.9" rx="0.45" fill="currentColor"/>
+  <rect x="2.6" y="0.0" width="1.5" height="2.1" rx="0.5" fill="currentColor"/>
+  <rect x="13.9" y="0.0" width="1.5" height="2.1" rx="0.5" fill="currentColor"/>
+"#,
+        ),
+        PetPose::SprintingA => content.push_str(
+            r#"  <path d="M0.3,3.0H2.3M0.3,5.2H1.9" fill="none" stroke="currentColor" stroke-width="0.9" stroke-linecap="round"/>
+"#,
+        ),
+        PetPose::SprintingB => content.push_str(
+            r#"  <path d="M0.3,2.3H2.4M0.5,4.5H2.1" fill="none" stroke="currentColor" stroke-width="0.9" stroke-linecap="round"/>
+"#,
+        ),
+        PetPose::Sweating => content.push_str(
+            r#"  <path d="M16.1,0.5C16.1,0.5 17.5,2.1 17.5,2.9A1.4,1.4 0 0 1 14.7,2.9C14.7,2.1 16.1,0.5 16.1,0.5Z" fill="currentColor"/>
+"#,
+        ),
+        PetPose::Dozing => content.push_str(
+            r#"  <path d="M13.8,0.8H16.2L13.8,2.9H16.3" fill="none" stroke="currentColor" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round"/>
+"#,
+        ),
         _ => {}
     }
 
@@ -482,6 +617,65 @@ pub fn rasterize_argb32_24(
         draw_pet_bitmap_24(&mut mask, attention, freshness);
     } else {
         draw_stack_bitmap_24(&mut mask, attention, freshness);
+    }
+    bitmap_to_argb32(&mask, ink_rgb)
+}
+
+/// Generates a crisp 24x24 hard-alpha ARGB32 tray icon for Batch the lynx
+/// reacting to a specific [`PetState`] (used by Linux `ksni` when `pet_enabled`
+/// is active).
+#[must_use]
+pub fn rasterize_pet_state_argb32_24(
+    attention: VisualAttention,
+    freshness: Freshness,
+    state: PetState,
+    ink_rgb: [u8; 3],
+) -> Vec<u8> {
+    let effective_attention = match state {
+        PetState::Alert => VisualAttention::ActionRequired,
+        PetState::Celebrating => VisualAttention::Completed,
+        PetState::Sleeping => VisualAttention::None,
+        PetState::Loading => VisualAttention::Progressing,
+        PetState::Sweating | PetState::Dozing => VisualAttention::Degraded,
+        PetState::Working | PetState::Sprinting => attention.worst(VisualAttention::Healthy),
+    };
+    let mut mask = [[false; 24]; 24];
+    draw_pet_bitmap_24(&mut mask, effective_attention, freshness);
+    // Add crisp top-edge state cues in the 24x24 pixel grid so every PetState
+    // is visually distinguishable in the Linux tray.
+    match state {
+        PetState::Loading => {
+            // Overhead barbell bar across the top between the ears.
+            fill_rect(&mut mask, 5, 1, 14, 2, true);
+            fill_rect(&mut mask, 4, 0, 2, 4, true);
+            fill_rect(&mut mask, 18, 0, 2, 4, true);
+        }
+        PetState::Sprinting => {
+            // Two speed streaks along the top-left edge.
+            fill_rect(&mut mask, 0, 4, 3, 1, true);
+            fill_rect(&mut mask, 0, 7, 2, 1, true);
+        }
+        PetState::Sweating => {
+            // Sweat droplet on top-right brow.
+            fill_rect(&mut mask, 20, 0, 2, 2, true);
+            fill_rect(&mut mask, 19, 2, 4, 2, true);
+            fill_rect(&mut mask, 20, 4, 2, 1, true);
+        }
+        PetState::Dozing => {
+            // Small side `z` at top-right.
+            fill_rect(&mut mask, 18, 0, 4, 1, true);
+            mask[1][20] = true;
+            mask[2][19] = true;
+            fill_rect(&mut mask, 18, 3, 4, 1, true);
+        }
+        PetState::Sleeping => {
+            // Centered `z` between the ears.
+            fill_rect(&mut mask, 10, 0, 4, 1, true);
+            mask[1][12] = true;
+            mask[2][11] = true;
+            fill_rect(&mut mask, 10, 3, 4, 1, true);
+        }
+        PetState::Working | PetState::Celebrating | PetState::Alert => {}
     }
     bitmap_to_argb32(&mask, ink_rgb)
 }
@@ -1292,5 +1486,32 @@ mod tests {
             ),
             render_icon_svg(VisualAttention::Healthy, Freshness::Live, true, None)
         );
+    }
+
+    #[test]
+    fn pet_states_have_distinct_24px_tray_bitmaps_and_five_cell_text_twins() {
+        let mut live_bitmaps = std::collections::BTreeSet::new();
+        for state in PetState::ALL {
+            let px = rasterize_pet_state_argb32_24(
+                VisualAttention::Healthy,
+                Freshness::Live,
+                state,
+                [255; 3],
+            );
+            assert_eq!(px.len(), 24 * 24 * 4);
+            assert!(
+                live_bitmaps.insert(px),
+                "24px Linux tray icon for PetState::{state:?} must be distinct"
+            );
+            for f in FRESHES {
+                for ascii in [false, true] {
+                    assert_eq!(
+                        pet_state_text_twin(state, f, ascii).chars().count(),
+                        5,
+                        "text twin for ({state:?}, {f:?}, ascii={ascii}) must stay 5 cells"
+                    );
+                }
+            }
+        }
     }
 }

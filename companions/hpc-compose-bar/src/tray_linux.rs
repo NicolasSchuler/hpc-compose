@@ -14,14 +14,14 @@ use ksni::blocking::TrayMethods;
 use ksni::{Icon, MenuItem, Status, ToolTip, Tray, menu::StandardItem};
 
 use crate::config::BarConfig;
-use crate::icons::{rasterize_argb32_24, upscale_argb32_24_to_48};
+use crate::icons::{rasterize_argb32_24, rasterize_pet_state_argb32_24, upscale_argb32_24_to_48};
 use crate::launcher::{build_handoff_argv, launch_in_terminal};
 use crate::sanitize::escape_pango_markup;
 use crate::snapshot::{
-    BarSnapshot, Freshness, VisualAttention, demo_snapshot, effective_freshness,
+    BarSnapshot, Freshness, VisualAttention, demo_snapshot, derive_pet_state, effective_freshness,
     empty_offline_snapshot, read_snapshot,
 };
-use crate::tray_menu::{TrayHandOff, tray_menu_model, tray_tool_tip};
+use crate::tray_menu::{TrayHandOff, tray_menu_model, tray_tool_tip_with_pet};
 
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -110,7 +110,12 @@ impl HpcComposeTray {
 
     fn build_icons(&self, snap: &BarSnapshot, now: u64) -> Vec<Icon> {
         let fresh = effective_freshness(snap, now);
-        let px24 = rasterize_argb32_24(snap.worst_attention, fresh, self.pet, self.ink_rgb);
+        let px24 = if self.pet {
+            let pet_state = derive_pet_state(snap, now);
+            rasterize_pet_state_argb32_24(snap.worst_attention, fresh, pet_state, self.ink_rgb)
+        } else {
+            rasterize_argb32_24(snap.worst_attention, fresh, false, self.ink_rgb)
+        };
         let px48 = upscale_argb32_24_to_48(&px24);
         vec![
             Icon {
@@ -160,7 +165,7 @@ impl Tray for HpcComposeTray {
     fn tool_tip(&self) -> ToolTip {
         let now = now_unix();
         let snap = self.current_snapshot();
-        let (title, description) = tray_tool_tip(&snap, now);
+        let (title, description) = tray_tool_tip_with_pet(&snap, now, self.pet);
         // StatusNotifierItem hosts (KDE Plasma, Waybar) render tooltip text
         // as markup, so it is escaped.
         ToolTip {

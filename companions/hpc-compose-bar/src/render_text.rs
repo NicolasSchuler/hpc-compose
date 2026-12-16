@@ -5,7 +5,7 @@
 use serde_json::json;
 
 use crate::config::GlanceMode;
-use crate::icons::pet_text_twin;
+use crate::icons::pet_state_text_twin;
 use crate::sanitize::{
     contains_bidi_control, escape_pango_markup, escape_swiftbar_line_start, escape_swiftbar_text,
     is_bidi_control, middle_ellipsis, sanitize_remote_text, validate_job_id, validate_remote_host,
@@ -13,8 +13,8 @@ use crate::sanitize::{
 };
 use crate::snapshot::{
     BarSnapshot, ClusterSessionSnapshot, Freshness, JobCardSnapshot, MonitoringState,
-    ProjectPollState, VisualAttention, effective_freshness, effective_item_freshness,
-    format_insight_window, leading_insight,
+    ProjectPollState, VisualAttention, derive_pet_state, effective_freshness,
+    effective_item_freshness, format_insight_window, leading_insight,
 };
 use crate::tokens::design_tokens;
 
@@ -324,7 +324,8 @@ pub fn render_glance_text(
         mode
     };
     let pet_prefix = if pet {
-        format!("{} ", pet_text_twin(snapshot.worst_attention, fresh, ascii))
+        let pet_state = derive_pet_state(snapshot, now_unix);
+        format!("{} ", pet_state_text_twin(pet_state, fresh, ascii))
     } else {
         String::new()
     };
@@ -438,7 +439,8 @@ pub fn render_tmux(
         design_tokens().typography.figure_space.as_str()
     };
     let pet_prefix = if pet {
-        format!("{} ", pet_text_twin(snapshot.worst_attention, fresh, ascii))
+        let pet_state = derive_pet_state(snapshot, now_unix);
+        format!("{} ", pet_state_text_twin(pet_state, fresh, ascii))
     } else {
         String::new()
     };

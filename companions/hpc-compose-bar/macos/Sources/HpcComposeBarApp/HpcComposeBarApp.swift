@@ -111,12 +111,14 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let snapshot = vm.monitoredSnapshot
         let freshness = vm.monitoredFreshness
         let age = vm.monitoredAge
+        let petActive = vm.menuBarIconStyle == .pet
+        let petState = vm.monitoredPetState
         button.image = MenuBarIconRenderer.render(
             attention: snapshot?.worstAttention ?? .none,
             freshness: freshness,
-            pet: vm.menuBarIconStyle == .pet,
+            pet: petActive,
             blink: vm.blinkFrame,
-            pose: vm.isHoveringStatusIcon ? .hoverPerk : .rest
+            pose: vm.isHoveringStatusIcon ? .hoverPerk : (petActive ? petState.primaryPose : .rest)
         )
         let suffix = menuBarSuffix(
             freshness: freshness,
@@ -135,9 +137,12 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         // Example data written by `poll --demo` is never presented as the
         // user's jobs.
-        let tooltip = snapshot?.demo == true
+        let baseTooltip = snapshot?.demo == true
             ? "hpc-compose · showing example data from poll --demo · refresh to return to your jobs"
             : vm.fleetGlance(of: snapshot).tooltip(freshness: freshness, lastUpdateAge: age)
+        let tooltip = (petActive && snapshot?.demo != true)
+            ? "\(baseTooltip) · \(petState.statusNote)"
+            : baseTooltip
         button.toolTip = tooltip
         button.setAccessibilityValue(tooltip)
     }

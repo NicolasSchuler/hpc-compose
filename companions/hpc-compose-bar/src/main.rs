@@ -95,6 +95,12 @@ enum PoseArg {
     AlertBounce,
     CelebrateHop,
     SleepingZ,
+    LoadingA,
+    LoadingB,
+    SprintingA,
+    SprintingB,
+    Sweating,
+    Dozing,
 }
 
 impl From<PoseArg> for PetPose {
@@ -107,6 +113,12 @@ impl From<PoseArg> for PetPose {
             PoseArg::AlertBounce => Self::AlertBounce,
             PoseArg::CelebrateHop => Self::CelebrateHop,
             PoseArg::SleepingZ => Self::SleepingZ,
+            PoseArg::LoadingA => Self::LoadingA,
+            PoseArg::LoadingB => Self::LoadingB,
+            PoseArg::SprintingA => Self::SprintingA,
+            PoseArg::SprintingB => Self::SprintingB,
+            PoseArg::Sweating => Self::Sweating,
+            PoseArg::Dozing => Self::Dozing,
         }
     }
 }

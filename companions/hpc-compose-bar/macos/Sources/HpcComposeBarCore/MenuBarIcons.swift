@@ -24,6 +24,18 @@ public enum PetPose: String, CaseIterable, Sendable {
     case celebrateHop = "celebrate-hop"
     /// Peaceful closed eyes, relaxed ears, and a floating `z`.
     case sleepingZ = "sleeping-z"
+    /// Weight-lifting barbell held overhead during startup / `model_load` (frame A).
+    case loadingA = "loading-a"
+    /// Weight-lifting barbell pressed slightly higher during startup / `model_load` (frame B).
+    case loadingB = "loading-b"
+    /// Forward-leaning ears, bright eyes, and speed ticks under high GPU compute (frame A).
+    case sprintingA = "sprinting-a"
+    /// Forward-leaning ears, bright eyes, and shifted speed ticks under high GPU compute (frame B).
+    case sprintingB = "sprinting-b"
+    /// Wide/dot asymmetrical eyes with a brow sweat droplet near power/VRAM/thermal limits.
+    case sweating
+    /// Half-closed dozing eyes with a side `z` during an idle-GPU watchdog warning.
+    case dozing
 
     /// Left ear tip, right ear tip, vertical body offset, eye glance offset.
     var geometry: (left: CGPoint, right: CGPoint, dy: CGFloat, eyeDx: CGFloat) {
@@ -35,6 +47,12 @@ public enum PetPose: String, CaseIterable, Sendable {
         case .alertBounce: return (CGPoint(x: 0.7, y: 5), CGPoint(x: 17.3, y: 5), 0.5, 0)
         case .celebrateHop: return (CGPoint(x: 1.2, y: 1.6), CGPoint(x: 16.8, y: 1.6), -1, 0)
         case .sleepingZ: return (CGPoint(x: 2, y: 2.5), CGPoint(x: 16, y: 2.5), 0, 0)
+        case .loadingA: return (CGPoint(x: 1.8, y: 2.2), CGPoint(x: 16.2, y: 2.2), 1.6, 0)
+        case .loadingB: return (CGPoint(x: 1.5, y: 1.8), CGPoint(x: 16.5, y: 1.8), 1.1, 0)
+        case .sprintingA: return (CGPoint(x: 0.4, y: 2.2), CGPoint(x: 15.4, y: 1.4), 0.2, 0.9)
+        case .sprintingB: return (CGPoint(x: 0.8, y: 1.8), CGPoint(x: 15.8, y: 2.0), -0.3, 1.1)
+        case .sweating: return (CGPoint(x: 1.0, y: 3.2), CGPoint(x: 17.0, y: 3.2), 0.4, -0.3)
+        case .dozing: return (CGPoint(x: 0.6, y: 3.8), CGPoint(x: 16.4, y: 3.4), 0.6, 0)
         }
     }
 }
@@ -347,6 +365,10 @@ public enum MenuBarIconRenderer {
             case .alertBounce: return (.wide, .wide)
             case .celebrateHop where attention != .actionRequired: return (.caret, .caret)
             case .sleepingZ: return (.sleepy, .sleepy)
+            case .loadingA, .loadingB: return (.dot, .closed)
+            case .sprintingA, .sprintingB: return (.bright, .bright)
+            case .sweating: return (.wide, .dot)
+            case .dozing: return (.sleepy, .closed)
             case .rest, .workingA, .workingB, .hoverPerk, .celebrateHop:
                 switch attention {
                 case .none: return (.closed, .closed)
@@ -480,6 +502,88 @@ public enum MenuBarIconRenderer {
                 transform: nil
             ))
             ctx.fillPath()
+        case .loadingA:
+            ctx.addPath(CGPath(
+                roundedRect: CGRect(x: 3.0, y: 1.1, width: 12.0, height: 0.9),
+                cornerWidth: 0.45, cornerHeight: 0.45, transform: nil
+            ))
+            ctx.addPath(CGPath(
+                roundedRect: CGRect(x: 2.6, y: 0.4, width: 1.5, height: 2.3),
+                cornerWidth: 0.5, cornerHeight: 0.5, transform: nil
+            ))
+            ctx.addPath(CGPath(
+                roundedRect: CGRect(x: 13.9, y: 0.4, width: 1.5, height: 2.3),
+                cornerWidth: 0.5, cornerHeight: 0.5, transform: nil
+            ))
+            ctx.fillPath()
+        case .loadingB:
+            ctx.addPath(CGPath(
+                roundedRect: CGRect(x: 3.0, y: 0.6, width: 12.0, height: 0.9),
+                cornerWidth: 0.45, cornerHeight: 0.45, transform: nil
+            ))
+            ctx.addPath(CGPath(
+                roundedRect: CGRect(x: 2.6, y: 0.0, width: 1.5, height: 2.1),
+                cornerWidth: 0.5, cornerHeight: 0.5, transform: nil
+            ))
+            ctx.addPath(CGPath(
+                roundedRect: CGRect(x: 13.9, y: 0.0, width: 1.5, height: 2.1),
+                cornerWidth: 0.5, cornerHeight: 0.5, transform: nil
+            ))
+            ctx.fillPath()
+        case .sprintingA:
+            ctx.saveGState()
+            ctx.setLineWidth(0.9)
+            ctx.setLineCap(.round)
+            ctx.move(to: CGPoint(x: 0.3, y: 3.0))
+            ctx.addLine(to: CGPoint(x: 2.3, y: 3.0))
+            ctx.move(to: CGPoint(x: 0.3, y: 5.2))
+            ctx.addLine(to: CGPoint(x: 1.9, y: 5.2))
+            ctx.strokePath()
+            ctx.restoreGState()
+        case .sprintingB:
+            ctx.saveGState()
+            ctx.setLineWidth(0.9)
+            ctx.setLineCap(.round)
+            ctx.move(to: CGPoint(x: 0.3, y: 2.3))
+            ctx.addLine(to: CGPoint(x: 2.4, y: 2.3))
+            ctx.move(to: CGPoint(x: 0.5, y: 4.5))
+            ctx.addLine(to: CGPoint(x: 2.1, y: 4.5))
+            ctx.strokePath()
+            ctx.restoreGState()
+        case .sweating:
+            let drop = CGMutablePath()
+            drop.move(to: CGPoint(x: 16.1, y: 0.5))
+            drop.addCurve(
+                to: CGPoint(x: 17.5, y: 2.9),
+                control1: CGPoint(x: 16.1, y: 0.5),
+                control2: CGPoint(x: 17.5, y: 2.1)
+            )
+            drop.addArc(
+                center: CGPoint(x: 16.1, y: 2.9),
+                radius: 1.4,
+                startAngle: 0,
+                endAngle: .pi,
+                clockwise: false
+            )
+            drop.addCurve(
+                to: CGPoint(x: 16.1, y: 0.5),
+                control1: CGPoint(x: 14.7, y: 2.1),
+                control2: CGPoint(x: 16.1, y: 0.5)
+            )
+            drop.closeSubpath()
+            ctx.addPath(drop)
+            ctx.fillPath()
+        case .dozing:
+            ctx.saveGState()
+            ctx.setLineWidth(0.9)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            ctx.addLines(between: [
+                CGPoint(x: 13.8, y: 0.8), CGPoint(x: 16.2, y: 0.8),
+                CGPoint(x: 13.8, y: 2.9), CGPoint(x: 16.3, y: 2.9),
+            ])
+            ctx.strokePath()
+            ctx.restoreGState()
         default:
             break
         }
