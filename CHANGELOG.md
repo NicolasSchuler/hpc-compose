@@ -7,6 +7,24 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-16
+
+### Added
+
+- **Simplified `version: "2"` YAML spec grammar, formal EBNF specification & `lint --migrate` (`DX-11`, `DX-08`):** Introduced clean top-level and service keys (`slurm`, `runtime`, `env`, `telemetry`, `artifacts`, `phases`, `extract`, `complete_on`, `ready`, `hooks`, `mpi`, `storage`, `mount`, `prepare`) with concise string/mapping shorthands, Draft-07 JSON Schema parity (`schema/hpc-compose.schema.json`), a formal EBNF + 8-stage evaluation semantics reference in `docs/src/spec-reference.md`, `HPC018` legacy-syntax detection, and diff-previewing `hpc-compose lint --migrate [--dry-run]` to upgrade `v0.4.x` (`x-*`) compose files safely.
+- **Overlay-friendly generic service profiler wrapper (`services.<svc>.wrap` & `--wrap`, `RW-12`):** Allows wrapping any service command with fine-grained profilers (`nsys`, `rocprof`, `LIKWID`, `perf`, `Kieker`, etc.) via a single-line string/argv shorthand in an overlay or repeatable `--wrap <[SERVICE=]ARGV>` CLI flag without duplicating base `command:`, preserving shell quoting, `working_dir`, `exec`/signal forwarding, and `complete_on`. Records redaction-safe `ServiceWrapProvenance { label, argv_sha256 }` (basename-only label + SHA-256 of wrapper argv) so `diff`, `diff --jobs`, and `diff --jobs --html` automatically flag profiled vs. unprofiled runs as a confounder without leaking host paths or secrets. Includes `examples/profiler-overlay.yaml`.
+- **1-key cryptographic `SSHSIG` bundle/artifact/image signing (`Provenance Option 2`):** Added pure-Rust `SSHSIG` verification and `allowed_signers` parsing (`src/trust.rs` using `ssh-key`, zero HTTP/async deps, RHEL 8 compatible) plus Layer 2 `src/signing/` with smart SSH key auto-discovery and `ssh-keygen -Y sign` agent/FIDO2 fallback:
+  - `jobs export --sign` / `--verify <DIR_OR_TARBALL> --verify-key <PUB> | --allowed-signers <FILE>` and `artifacts --sign` / `--verify` (fail-closed when a key or policy is supplied, zero nagging on unsigned bundles without a policy, symlink/size/count DoS guards).
+  - `hpc-compose cache sign <IMAGE_PATH>` for detached `.sqsh.sshsig` image signing, with additive `cache-sign.schema.json` output schema (`OUTPUT_SCHEMA_VERSION = 1`).
+  - Opt-in `runtime.verify` (1-line `verify: blessed_base` shorthand or expanded mapping) supporting `@sha256:` pinning (including Enroot `#` URIs), air-gapped `cosign verify` / `apptainer verify --local/--key`, detached `.sqsh.sshsig`, cache-hit SHA-256 re-check under lock, `blessed_only` enforcement, `at_launch` `sha256sum -c` guard, and `HPC019` lint.
+  - Opt-in portable container hardening via `runtime.isolation` (`mount_home: false`, `remap_root: false`) and `services.<svc>.read_only: true`, probed in `preflight` and rendered per backend.
+  - Non-circular `"Provenance & Chain of Custody"` panel in `report.html` showing container verification receipts and copyable offline verification commands (`hpc-compose jobs export --verify` and `ssh-keygen -Y verify`).
+- **Telemetry- & phase-reactive companion pet (`DX-12`, `companions/hpc-compose-bar`):** Added deterministic 8-state `PetState` (`sleeping`, `loading`, `working`, `sprinting`, `sweating`, `dozing`, `celebrating`, `alert`) and 13 pairwise-distinct `PetPose`s (barbell during `model_load`/startup, speed ticks under high GPU compute, brow droplet near power/VRAM/thermal limits, dozing `z` on `undeclared_idle` watchdog warnings) mirrored across Rust (`src/snapshot.rs`, `src/icons.rs`, `tray_linux.rs`, `render_text.rs`) and macOS SwiftUI (`Models.swift`, `JobPresentation.swift`, `MenuBarIcons.swift`, `PetCompanionView.swift`, `HpcComposeBarApp.swift`, `HpcComposeBarSelfTest`), keeping `pet_enabled = false` by default and 100% isolated from core `hpc-compose`.
+
+### Changed
+
+- **Breaking (`version: "2"` compose grammar):** Existing `v0.4.x` specs using `x-slurm` / `x-runtime` / `x-env` keys should run `hpc-compose lint --migrate` (or `lint --migrate --dry-run` to preview the unified diff) to upgrade cleanly to `version: "2"`.
+
 ## [0.4.1] - 2026-12-16
 
 ### Added
