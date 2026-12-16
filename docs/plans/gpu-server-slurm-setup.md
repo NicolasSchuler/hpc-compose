@@ -138,7 +138,7 @@ unset SLURM_DB_PASS
 
 Because `<gpu-host>` has an **Intel Core i9-14900KF** (8 P-cores × 2 + 16 E-cores × 1 = 32 logical CPUs across 24 physical cores), naive `Sockets=1 CoresPerSocket=24 ThreadsPerCore=2` computes `48 != 32` and drains the node.
 
-Run `slurmd -C` to inspect Slurm 26.05's detected hardware line, then configure a **flat 32-CPU pool** (`CPUs=32`, omitting `Sockets`/`CoresPerSocket`/`ThreadsPerCore`) with `SelectTypeParameters=CR_CPU_Memory`:
+Run `slurmd -C` to inspect Slurm 26.05's detected hardware line. On `<gpu-host>` we configure the **16 P-core threads** (`CPUs=16 Boards=1 SocketsPerBoard=1 CoresPerSocket=8 ThreadsPerCore=2`) in `slurm.conf` below so Slurm allocations avoid hybrid P/E-core scheduling jitter (with `SelectTypeParameters=CR_CPU_Memory`). Before running measured GPU campaigns, also enable GPU persistence mode (`nvidia-smi -pm 1`) so per-tick `nvidia-smi` forks do not re-initialize NVML, and check `pacman -Ql slurm-llnl | grep acct_gather_energy` if evaluating Slurm's optional `acct_gather_energy/gpu` plugin:
 
 ```bash
 slurmd -C

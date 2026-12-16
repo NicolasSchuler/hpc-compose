@@ -3,6 +3,7 @@
   "@type": "SoftwareSourceCode",
   "name": "hpc-compose",
   "version": "0.4.1",
+  "identifier": "https://doi.org/10.5281/zenodo.25294788",
   "description": "Compose-like specs for single-allocation Slurm jobs across HPC runtime backends with schema-stable run provenance, self-verifying artifact bundles, and degradation-aware multi-node telemetry.",
   "license": "https://spdx.org/licenses/MIT",
   "codeRepository": "https://github.com/NicolasSchuler/hpc-compose",
@@ -29,8 +30,32 @@
   "author": [
     {
       "@type": "Person",
+      "@id": "https://orcid.org/0009-0009-6688-9416",
       "givenName": "Nicolas",
       "familyName": "Schuler",
+      "email": "nicolas.schuler@kit.edu",
+      "affiliation": {
+        "@type": "Organization",
+        "name": "Karlsruhe Institute of Technology (KIT)"
+      }
+    },
+    {
+      "@type": "Person",
+      "@id": "https://orcid.org/0000-0002-8765-604X",
+      "givenName": "Vincenzo",
+      "familyName": "Scotti",
+      "email": "vincenzo.scotti@kit.edu",
+      "affiliation": {
+        "@type": "Organization",
+        "name": "Karlsruhe Institute of Technology (KIT)"
+      }
+    },
+    {
+      "@type": "Person",
+      "@id": "https://orcid.org/0000-0003-3154-2438",
+      "givenName": "Raffaela",
+      "familyName": "Mirandola",
+      "email": "raffaela.mirandola@kit.edu",
       "affiliation": {
         "@type": "Organization",
         "name": "Karlsruhe Institute of Technology (KIT)"
