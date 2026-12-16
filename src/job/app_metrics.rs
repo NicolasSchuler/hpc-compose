@@ -725,11 +725,13 @@ fn downsample_preserving_extrema(points: Vec<AppMetricPoint>) -> (Vec<AppMetricP
 }
 
 fn round4(v: f64) -> f64 {
-    (v * 10_000.0).round() / 10_000.0
+    let r = (v * 10_000.0).round() / 10_000.0;
+    if r == 0.0 { 0.0 } else { r }
 }
 
 fn round6(v: f64) -> f64 {
-    (v * 1_000_000.0).round() / 1_000_000.0
+    let r = (v * 1_000_000.0).round() / 1_000_000.0;
+    if r == 0.0 { 0.0 } else { r }
 }
 
 #[cfg(test)]

@@ -428,6 +428,7 @@ fn sample_watch_model() -> WatchModel {
         band_mode: BandMode::Auto,
         readonly: false,
         archive_mode: false,
+        replay_badge: None,
         pending_confirm_service: None,
         hint_context,
         filter: None,
@@ -9483,4 +9484,37 @@ fn ctrl_u_only_clears_in_search_modes() {
     );
     assert_eq!(map_key_event(ctrl_u, InputMode::CopyMenu), None);
     assert_eq!(map_key_event(ctrl_u, InputMode::JobPicker), None);
+}
+
+#[test]
+fn archive_replay_header_and_footer_render_cleanly() {
+    let mut model = sample_watch_model();
+    model.archive_mode = true;
+    model.readonly = true;
+    model.replay_badge = Some(super::replay::ReplayBadge {
+        playing: true,
+        speed: 10.0,
+        elapsed_seconds: 120,
+        total_seconds: 600,
+        cursor_index: 24,
+        total_ticks: 120,
+    });
+    let wide_lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
+    assert!(
+        wide_lines[0].contains("REPLAY") && wide_lines[0].contains("10x"),
+        "wide header should show REPLAY badge and speed: {}",
+        wide_lines[0]
+    );
+    let footer = wide_lines.last().cloned().unwrap_or_default();
+    assert!(
+        footer.contains("Space") && footer.contains("speed"),
+        "replay footer should show playback controls: {footer}"
+    );
+    model.replay_badge.as_mut().expect("badge").playing = false;
+    let paused_lines = canonical_frame_lines(&render_watch_frame(&model, 80, 24));
+    assert!(
+        paused_lines[0].contains("PAUSED"),
+        "paused header should show PAUSED badge: {}",
+        paused_lines[0]
+    );
 }

@@ -10,12 +10,16 @@ use anyhow::{Context, Result};
 
 use crate::job::{RunBundleExportOptions, SubmissionRecord, export_run_bundle};
 
+pub(crate) mod badge;
 pub(crate) mod comparison;
 pub(crate) mod html;
 #[cfg(test)]
 mod reads_tests;
+pub(crate) mod receipt;
 pub(crate) mod series;
 pub(crate) mod svg;
+
+pub(crate) use badge::render_bundle_badge_svg;
 
 #[cfg(test)]
 thread_local! {
@@ -133,6 +137,18 @@ pub(crate) struct ReportOutputs<'a> {
     pub(crate) command: &'a str,
 }
 
+/// Optional visual/summary artifacts produced from one redacted single-run model.
+pub(crate) struct SingleRunArtifactOutputs<'a> {
+    pub(crate) html: Option<&'a Path>,
+    pub(crate) svg: Option<&'a Path>,
+    pub(crate) badge: Option<&'a Path>,
+    pub(crate) receipt_svg: Option<&'a Path>,
+    pub(crate) receipt_text: bool,
+    pub(crate) co2_g_per_kwh: Option<f64>,
+    pub(crate) command: &'a str,
+}
+
+#[cfg(test)]
 pub(crate) fn write_single_run(
     record: &SubmissionRecord,
     archive_root: Option<&Path>,
@@ -141,6 +157,35 @@ pub(crate) fn write_single_run(
     window: Option<(u64, u64)>,
     outputs: ReportOutputs<'_>,
 ) -> Result<()> {
+    let _ = write_single_run_artifacts(
+        record,
+        archive_root,
+        known_secrets,
+        include_annotations,
+        window,
+        SingleRunArtifactOutputs {
+            html: outputs.html,
+            svg: outputs.svg,
+            badge: None,
+            receipt_svg: None,
+            receipt_text: false,
+            co2_g_per_kwh: None,
+            command: outputs.command,
+        },
+    )?;
+    Ok(())
+}
+
+/// Loads one redacted single-run model and renders any requested offline
+/// artifacts (`--html`, `--svg`, `--badge`, `--receipt-svg`, `--receipt`).
+pub(crate) fn write_single_run_artifacts(
+    record: &SubmissionRecord,
+    archive_root: Option<&Path>,
+    known_secrets: BTreeSet<String>,
+    include_annotations: bool,
+    window: Option<(u64, u64)>,
+    outputs: SingleRunArtifactOutputs<'_>,
+) -> Result<Option<String>> {
     let model = load_single_run_model_redacted_in_window(
         record,
         archive_root,
@@ -157,7 +202,17 @@ pub(crate) fn write_single_run(
         let svg = svg::render_single_run_svg(&model, &format!("{command} --svg <FILE>"));
         write_output_file(path, svg.as_bytes())?;
     }
-    Ok(())
+    if let Some(path) = outputs.badge {
+        let badge = badge::render_run_badge_svg(&model);
+        write_output_file(path, badge.as_bytes())?;
+    }
+    if let Some(path) = outputs.receipt_svg {
+        let receipt_svg = receipt::render_receipt_svg(&model, outputs.co2_g_per_kwh);
+        write_output_file(path, receipt_svg.as_bytes())?;
+    }
+    Ok(outputs
+        .receipt_text
+        .then(|| receipt::render_receipt_text(&model, outputs.co2_g_per_kwh)))
 }
 
 /// The command a single-run report states as the one that renders it. An
@@ -303,6 +358,7 @@ fn load_single_run_model_redacted_in_window(
             known_secrets,
             archive_boundary: None,
             report_generator: None,
+            badge_generator: None,
         },
     )?;
     let mut model = series::load_single_run_model_from_archive_with_options_in_window(
@@ -373,6 +429,7 @@ fn load_comparison_model_redacted(
             known_secrets,
             archive_boundary: None,
             report_generator: None,
+            badge_generator: None,
         },
     )?;
     comparison::load_comparison_model_from_archive(
@@ -388,7 +445,8 @@ fn write_output_file(path: &Path, bytes: &[u8]) -> Result<()> {
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create directory {}", parent.display()))?;
     }
-    fs::write(path, bytes).with_context(|| format!("failed to write {}", path.display()))
+    crate::secure_io::write_atomic(path, bytes, false)
+        .with_context(|| format!("failed to write {}", path.display()))
 }
 
 /// Synthetic tracked-job archives for report unit tests.

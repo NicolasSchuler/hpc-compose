@@ -29,8 +29,9 @@ use hpc_compose::cache::CacheEntryManifest;
 use hpc_compose::diagnostics::{GroupedReport, Notice};
 use hpc_compose::job::{
     ArtifactExportReport, CleanupReport, FreshnessLevel, JobDiffReport, JobEventsReport,
-    JobInventoryEntry, JobInventoryScan, JobMatrixReport, MetricsProbeReport, PsSnapshot,
-    RunBundleExportReport, RunBundleVerifyReport, SpecDiffReport, StatsSnapshot, StatusSnapshot,
+    JobInventoryEntry, JobInventoryScan, JobMatrixReport, JobTrendsReport, MetricsProbeReport,
+    PsSnapshot, RunBundleExportReport, RunBundleVerifyReport, SpecDiffReport, StatsSnapshot,
+    StatusSnapshot,
 };
 use hpc_compose::prepare::PrepareSummary;
 use hpc_compose::runtime_plan::RuntimePlan;
@@ -310,6 +311,84 @@ flatten_envelope!(
     PreflightOutput,
     GroupedReport
 );
+/// High-level state reported by `hpc-compose prompt --format json`.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PromptStateKind {
+    Idle,
+    Queued,
+    Running,
+    Degraded,
+    Failed,
+    Completed,
+    AuthRequired,
+}
+
+/// Read-only local shell-prompt payload (`hpc-compose prompt --format json`).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub(crate) struct PromptOutput {
+    pub(crate) schema_version: u32,
+    pub(crate) active: bool,
+    pub(crate) state: PromptStateKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cluster: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) scheduler_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) gpu_util_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cpu_util_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) elapsed_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) active_phase: Option<String>,
+    #[serde(default)]
+    pub(crate) extra_jobs: usize,
+    #[serde(default)]
+    pub(crate) stale: bool,
+    #[serde(default)]
+    pub(crate) failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rendered: Option<String>,
+}
+
+impl PromptOutput {
+    pub(crate) const SCHEMA_VERSION: u32 = 1;
+
+    pub(crate) fn idle() -> Self {
+        Self {
+            schema_version: Self::SCHEMA_VERSION,
+            active: false,
+            state: PromptStateKind::Idle,
+            source: None,
+            job_id: None,
+            display_name: None,
+            cluster: None,
+            scheduler_state: None,
+            gpu_util_pct: None,
+            cpu_util_pct: None,
+            elapsed_seconds: None,
+            active_phase: None,
+            extra_jobs: 0,
+            stale: false,
+            failed: false,
+            rendered: None,
+        }
+    }
+}
+
+flatten_envelope!(
+    /// `jobs trends` local experiment trend ledger (`--format json`).
+    JobTrendsOutput,
+    JobTrendsReport
+);
+
 flatten_envelope!(
     /// `doctor` grouped environment diagnostics (`--format json`).
     DoctorOutput,
@@ -343,6 +422,7 @@ macro_rules! output_schemas {
 output_schemas! {
     "jobs-list" => JobListOutput,
     "jobs-export" => JobsExportOutput,
+    "jobs-trends" => JobTrendsOutput,
     "status" => StatusOutput,
     "ps" => PsOutput,
     "stats" => StatsOutput,
@@ -392,6 +472,7 @@ output_schemas! {
     "workspace-release" => super::WorkspaceReleaseOutput,
     "vars" => InterpolationVarsOutput,
     "events" => EventsOutput,
+    "prompt" => PromptOutput,
     "remote-status" => RemoteStatusOutput,
     "remote-login" => RemoteLoginOutput,
     "remote-logout" => RemoteLogoutOutput,

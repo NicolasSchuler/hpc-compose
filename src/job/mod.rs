@@ -43,6 +43,7 @@ mod stats;
 mod status;
 mod telemetry;
 mod telemetry_summary;
+mod trends;
 mod verify;
 mod watchdog;
 
@@ -84,8 +85,9 @@ pub mod repository {
         load_submission_record, load_submission_record_from_archive_root,
         load_submission_record_optional, load_submission_records_from_archive_root,
         log_dir_for_record, metadata_root_for, persist_submission_record, remove_submission_record,
-        runtime_job_root_for_record, scan_job_inventory, scan_job_records, state_path_for_record,
-        write_submission_record, write_submission_record_with_script_bytes,
+        runtime_job_root_for_record, scan_job_inventory, scan_job_records,
+        scan_submission_records_from_archive_root, state_path_for_record, write_submission_record,
+        write_submission_record_with_script_bytes,
     };
     pub(crate) use super::record::{
         find_submission_record_by_id, load_latest_submission_record, protected_image_paths,
@@ -96,7 +98,9 @@ pub mod repository {
 /// Observe live or recorded job state, scheduler evidence, events and logs.
 pub mod observations {
     pub use super::accounting::{AccountingRow, AccountingSnapshot, AccountingSummary};
-    pub use super::events::{JobEvent, JobEventsQuery, JobEventsReport, load_job_events_bounded};
+    pub use super::events::{
+        JobEvent, JobEventsQuery, JobEventsReport, KNOWN_EVENT_KINDS, load_job_events_bounded,
+    };
     pub use super::logs::parse_compact_duration_for_flag;
     pub use super::logs::{
         LogPrintOptions, NoopQueueWaitReporter, QueueWaitReporter, QueueWaitUpdate, WatchOutcome,
@@ -106,6 +110,7 @@ pub mod observations {
     };
     pub(crate) use super::logs::{
         poll_interval as logs_poll_interval, print_logs_with_archive_mode, tail_lines,
+        watch_submission_with_notify,
     };
     pub(crate) use super::observation::JobObservation;
     pub(crate) use super::polling::{
@@ -209,6 +214,10 @@ pub mod diagnosis {
         build_spec_diff_report, build_spec_diff_report_with_options, remote_comparison_yaml,
     };
     pub use super::history::submission_history_advice;
+    pub use super::trends::{
+        JobTrendAppMetric, JobTrendEntry, JobTrendSparkline, JobTrendsOptions, JobTrendsReport,
+        MAX_TREND_RUNS, build_job_trends_report,
+    };
     pub(crate) use super::verify::build_status_snapshot_with_verification;
     pub use super::verify::build_status_verification_report;
     pub use super::watchdog::{

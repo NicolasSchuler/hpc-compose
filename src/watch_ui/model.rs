@@ -4,6 +4,7 @@ use super::input::{BandMode, InputMode, LogViewMode, PaneFocus, TelemetryWindow,
 use super::jobs::ListedJob;
 use super::liveness::LivenessBadge;
 use super::preferences::{QuitAction, ServiceSort};
+use super::replay::ReplayBadge;
 use super::sampler::DEFAULT_SAMPLER_INTERVAL_SECONDS;
 use super::telemetry::{FinishedRun, LiveRunStats, TelemetryTickSample, WatchTelemetry};
 use crate::insight::files::JobFilesInventory;
@@ -120,6 +121,7 @@ pub(super) struct WatchModel {
     pub(super) band_mode: BandMode,
     pub(super) readonly: bool,
     pub(super) archive_mode: bool,
+    pub(super) replay_badge: Option<ReplayBadge>,
     pub(super) pending_confirm_service: Option<String>,
     pub(super) hint_context: HintContext,
     pub(super) filter: Option<String>,
@@ -189,6 +191,7 @@ pub(super) struct WatchFrameModel<'a> {
     pub(super) band_mode: BandMode,
     pub(super) readonly: bool,
     pub(super) archive_mode: bool,
+    pub(super) replay_badge: Option<ReplayBadge>,
     pub(super) pending_confirm_service: Option<&'a str>,
     pub(super) hint_context: &'a HintContext,
     pub(super) filter: Option<&'a str>,
@@ -258,6 +261,7 @@ impl<'a> From<&'a WatchModel> for WatchFrameModel<'a> {
             band_mode: model.band_mode,
             readonly: model.readonly,
             archive_mode: model.archive_mode,
+            replay_badge: model.replay_badge.clone(),
             pending_confirm_service: model.pending_confirm_service.as_deref(),
             hint_context: &model.hint_context,
             filter: model.filter.as_deref(),

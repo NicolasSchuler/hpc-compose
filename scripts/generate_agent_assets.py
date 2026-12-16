@@ -26,7 +26,7 @@ DOCS_SOURCE = ROOT / "docs/src"
 MAX_LLMS_BYTES = 12 * 1024
 # Keep long references under Optional and standalone resources under Browse on demand.
 MAX_ESSENTIAL_CONTEXT_BYTES = 160 * 1024
-MAX_FULL_CONTEXT_BYTES = 448 * 1024
+MAX_FULL_CONTEXT_BYTES = 512 * 1024
 INCLUDE_RE = re.compile(r"\{\{#include\s+([^}\s]+)\s*\}\}")
 LINK_RE = re.compile(r"(?P<label>\[[^\]]+\])\((?P<url>[^)\s]+)\)")
 # Match destinations independently so [![alt](image)](full-size) resolves both URLs.

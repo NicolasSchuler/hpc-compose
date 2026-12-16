@@ -504,8 +504,64 @@ pub fn watch_submission(
     options: &SchedulerOptions,
     lines: usize,
 ) -> Result<WatchOutcome> {
+    watch_submission_with_notify(
+        record,
+        service,
+        options,
+        lines,
+        crate::term::TerminalNotificationMode::Off,
+        false,
+    )
+}
+
+fn runtime_state_notify_signals(record: &SubmissionRecord) -> (bool, Option<String>) {
+    let Ok(Some(state)) = super::runtime_state::try_load_runtime_state(record) else {
+        return (false, None);
+    };
+    let has_probed = state
+        .services
+        .iter()
+        .any(|s| s.readiness_configured == Some(true));
+    let all_ready = has_probed
+        && state
+            .services
+            .iter()
+            .filter(|s| s.readiness_configured == Some(true))
+            .all(|s| s.healthy == Some(true));
+    let alert = state
+        .services
+        .iter()
+        .find(|s| {
+            (s.stop_reason.is_none()
+                && (s.last_exit_code.is_some_and(|c| c != 0)
+                    || s.first_failure_exit_code.is_some_and(|c| c != 0)))
+                || s.assertions.as_ref().is_some_and(|a| {
+                    a.status == Some(super::runtime_state::AssertionStatus::Failed)
+                })
+        })
+        .map(|s| format!("service {} failed", s.service_name));
+    (all_ready, alert)
+}
+
+/// Streams tracked logs and scheduler state changes until the job finishes,
+/// optionally emitting sanitized OSC / BEL terminal notifications on transitions.
+pub(crate) fn watch_submission_with_notify(
+    record: &SubmissionRecord,
+    service: Option<&str>,
+    options: &SchedulerOptions,
+    lines: usize,
+    notify: crate::term::TerminalNotificationMode,
+    assume_new_submission: bool,
+) -> Result<WatchOutcome> {
     if record.backend == SubmissionBackend::Local {
-        return watch_local_submission(record, service, options, lines);
+        return watch_local_submission(
+            record,
+            service,
+            options,
+            lines,
+            notify,
+            assume_new_submission,
+        );
     }
 
     let selected = selected_service_logs(record, service)?;
@@ -519,6 +575,11 @@ pub fn watch_submission(
     let mut last_visible_at: Option<u64> = None;
     let mut last_progress_minute: Option<u64> = None;
     let mut last_queue_diagnostics = None;
+    let mut notifier = if assume_new_submission {
+        crate::term::JobTransitionNotifier::for_new_submission(notify, &record.job_id)
+    } else {
+        crate::term::JobTransitionNotifier::new(notify, &record.job_id)
+    };
     // The most recent (always non-terminal) status, reported when Ctrl-C
     // arrives between polls so detaching never waits on another scheduler RPC.
     let mut last_status: Option<SchedulerStatus> = None;
@@ -556,6 +617,18 @@ pub fn watch_submission(
             stdout.flush().ok();
             last_state = Some(state_key);
         }
+        let (all_ready, alert) = if notify.is_enabled() {
+            runtime_state_notify_signals(record)
+        } else {
+            (false, None)
+        };
+        notifier.notify_on_change(
+            &status.state,
+            status.terminal,
+            status.failed,
+            all_ready,
+            alert.as_deref(),
+        );
         if queue_diagnostics != last_queue_diagnostics {
             write_queue_diagnostics(&mut stdout, queue_diagnostics.as_ref())?;
             stdout
@@ -650,6 +723,8 @@ fn watch_local_submission(
     service: Option<&str>,
     options: &SchedulerOptions,
     lines: usize,
+    notify: crate::term::TerminalNotificationMode,
+    assume_new_submission: bool,
 ) -> Result<WatchOutcome> {
     let selected = selected_service_logs(record, service)?;
     let prefixer = LogPrefixer::for_stdout(&selected);
@@ -661,6 +736,11 @@ fn watch_local_submission(
     let mut last_state: Option<String> = None;
     let mut last_progress_minute: Option<u64> = None;
     let mut last_status: Option<SchedulerStatus> = None;
+    let mut notifier = if assume_new_submission {
+        crate::term::JobTransitionNotifier::for_new_submission(notify, &record.job_id)
+    } else {
+        crate::term::JobTransitionNotifier::new(notify, &record.job_id)
+    };
 
     loop {
         let _ = drain_log_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
@@ -687,6 +767,33 @@ fn watch_local_submission(
             stdout.flush().ok();
             last_state = Some(snapshot.scheduler.state.clone());
         }
+        let all_ready = !snapshot.services.is_empty()
+            && snapshot
+                .services
+                .iter()
+                .any(|s| s.readiness_configured == Some(true))
+            && snapshot
+                .services
+                .iter()
+                .filter(|s| s.readiness_configured == Some(true))
+                .all(|s| s.healthy == Some(true));
+        let alert = snapshot
+            .services
+            .iter()
+            .find(|s| {
+                s.status
+                    .as_deref()
+                    .is_some_and(|st| st.eq_ignore_ascii_case("failed"))
+                    || (s.stop_reason.is_none() && s.last_exit_code.is_some_and(|c| c != 0))
+            })
+            .map(|s| format!("service {} failed", s.service_name));
+        notifier.notify_on_change(
+            &snapshot.scheduler.state,
+            snapshot.scheduler.terminal,
+            snapshot.scheduler.failed,
+            all_ready,
+            alert.as_deref(),
+        );
         if let Some(progress) = walltime_progress(
             &snapshot.record,
             &snapshot.scheduler,

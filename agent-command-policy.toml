@@ -206,6 +206,12 @@ authorization_tier = "scoped-local-mutation"
 add_effects = ["local-write"]
 description = "Writes a deterministic comparison SVG figure to the given path."
 
+[[commands.overrides]]
+flags = ["--open"]
+authorization_tier = "explicit-runtime-or-external-mutation"
+add_effects = ["local-write", "executes-user-code"]
+description = "Writes a standalone offline comparison HTML report (to --html or a private temp file) and launches the default local browser."
+
 [[commands]]
 path = "doctor"
 authorization_tier = "automatic-read-only"
@@ -376,6 +382,12 @@ add_effects = ["scheduler-read"]
 description = "Batch-probes scheduler state, attention level, freshness, and brief telemetry for listed jobs."
 
 [[commands]]
+path = "jobs trends"
+authorization_tier = "automatic-read-only"
+effects = ["local-read"]
+summary = "Render a chronological experiment trend ledger with sparklines, redacted config deltas, and application metrics across recent tracked runs or an offline archive."
+
+[[commands]]
 path = "lint"
 authorization_tier = "automatic-read-only"
 effects = ["local-read"]
@@ -468,6 +480,12 @@ path = "prepare"
 authorization_tier = "explicit-runtime-or-external-mutation"
 effects = ["local-read", "local-write", "executes-user-code", "network-or-ssh", "sensitive-output"]
 summary = "Import images and execute prepare commands on the submission host."
+
+[[commands]]
+path = "prompt"
+authorization_tier = "automatic-read-only"
+effects = ["local-read"]
+summary = "Print a compact local-only shell prompt segment (Starship, zsh, fish, tmux) from .hpc-compose/ or cached hpc-compose-bar snapshot.json without contacting SSH or Slurm."
 
 [[commands]]
 path = "ps"
@@ -622,6 +640,24 @@ authorization_tier = "scoped-local-mutation"
 add_effects = ["local-write"]
 description = "Writes a deterministic SVG figure to the given path."
 
+[[commands.overrides]]
+flags = ["--open"]
+authorization_tier = "explicit-runtime-or-external-mutation"
+add_effects = ["local-write", "executes-user-code"]
+description = "Writes a standalone offline HTML report (to --html or a private temp file) and launches the default local browser."
+
+[[commands.overrides]]
+flags = ["--receipt-svg"]
+authorization_tier = "scoped-local-mutation"
+add_effects = ["local-write"]
+description = "Writes a deterministic thermal-printer SVG run receipt card to the given path."
+
+[[commands.overrides]]
+flags = ["--badge"]
+authorization_tier = "scoped-local-mutation"
+add_effects = ["local-write"]
+description = "Writes a Shields-style offline SVG summary badge to the given path."
+
 [[commands]]
 path = "status"
 authorization_tier = "automatic-read-only"
@@ -696,6 +732,13 @@ summary = "Continuously display scheduler state and logs for a tracked run or of
 flags = ["--remote"]
 add_effects = ["network-or-ssh"]
 description = "Delegates the watch over SSH (line mode by default, or interactive PTY TUI with --watch-mode tui)."
+
+[[commands.overrides]]
+flags = ["--export-cast"]
+authorization_tier = "scoped-local-mutation"
+add_effects = ["local-write"]
+remove_effects = ["scheduler-read", "polls"]
+description = "Synthesizes a deterministic offline asciinema v2 (.cast) screencast from --archive-root without contacting Slurm or polling."
 
 [[commands]]
 path = "workspace"

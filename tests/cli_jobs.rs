@@ -696,3 +696,901 @@ fn up_seals_submitted_script_records_image_digests_and_tracks_lineage() {
         "clean --all should keep latest job 7003.sbatch"
     );
 }
+
+#[test]
+fn stats_receipt_badge_open_and_jobs_export_badge_work_end_to_end() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let cache_root = safe_cache_dir();
+    let compose = write_prepare_compose(root, cache_root.path());
+
+    for (job_id, gpu_util, submitted_at) in [
+        ("8801", 82.0_f64, 1_700_000_000_u64),
+        ("8802", 91.0, 1_700_001_000),
+    ] {
+        write_record(&compose, root, job_id, submitted_at);
+        let job_dir = root.join(".hpc-compose").join(job_id);
+        let metrics_dir = job_dir.join("metrics");
+        fs::create_dir_all(&metrics_dir).expect("metrics dir");
+        fs::write(
+            job_dir.join("state.json"),
+            serde_json::json!({
+                "job_status": "completed",
+                "lifecycle": "terminal",
+                "job_started_at": submitted_at + 10,
+                "job_finished_at": submitted_at + 130,
+                "job_exit_code": 0,
+                "services": [{
+                    "service_name": "app",
+                    "started_at": submitted_at + 10,
+                    "finished_at": submitted_at + 130,
+                    "last_exit_code": 0,
+                    "completed_successfully": true,
+                    "readiness_configured": false
+                }]
+            })
+            .to_string(),
+        )
+        .expect("state");
+        fs::write(
+            job_dir.join("host.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "node_count": 1,
+                "gpus": [{"vendor": "nvidia", "name": "NVIDIA RTX 4090", "memory_total_mib": 24564}]
+            })
+            .to_string(),
+        )
+        .expect("host.json");
+        fs::write(
+            metrics_dir.join("meta.json"),
+            serde_json::json!({"interval_seconds": 5, "collectors": ["gpu"]}).to_string(),
+        )
+        .expect("meta.json");
+        let mut gpu_lines = String::new();
+        let mut cov_lines = String::new();
+        for step in 0..=24 {
+            let ts = submitted_at + 10 + step * 5;
+            gpu_lines.push_str(&format!(
+                "{{\"ts\":{ts},\"node\":\"n1\",\"index\":\"0\",\"name\":\"NVIDIA RTX 4090\",\"utilization_gpu\":{gpu_util},\"memory_used_mib\":12000,\"memory_total_mib\":24564,\"power_draw_w\":300.0,\"power_limit_w\":450.0}}\n"
+            ));
+            cov_lines.push_str(&format!(
+                "{{\"ts\":{ts},\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}}\n"
+            ));
+        }
+        fs::write(metrics_dir.join("gpu.jsonl"), gpu_lines).expect("gpu.jsonl");
+        fs::write(metrics_dir.join("coverage.jsonl"), cov_lines).expect("coverage.jsonl");
+    }
+
+    // 1. stats --receipt --receipt-svg --co2-g-per-kwh --badge
+    let receipt_svg = root.join("out/receipt.svg");
+    let badge_svg = root.join("out/badge.svg");
+    let stats_out = run_cli(
+        root,
+        &[
+            "stats",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "8801",
+            "--receipt",
+            "--receipt-svg",
+            receipt_svg.to_str().expect("receipt_svg"),
+            "--co2-g-per-kwh",
+            "400",
+            "--badge",
+            badge_svg.to_str().expect("badge_svg"),
+        ],
+    );
+    assert_success(&stats_out);
+    let receipt_stdout = stdout_text(&stats_out);
+    assert!(
+        receipt_stdout.contains("HPC-COMPOSE · RUN RECEIPT"),
+        "{receipt_stdout}"
+    );
+    assert!(receipt_stdout.contains("EST. CO2"), "{receipt_stdout}");
+    assert!(
+        receipt_stdout.contains("NVIDIA RTX 4090"),
+        "{receipt_stdout}"
+    );
+    let receipt_svg_str = fs::read_to_string(&receipt_svg).expect("read receipt svg");
+    assert!(receipt_svg_str.starts_with("<svg ") && receipt_svg_str.contains("SHA256 "));
+    let badge_svg_str = fs::read_to_string(&badge_svg).expect("read badge svg");
+    assert!(badge_svg_str.starts_with("<svg ") && badge_svg_str.contains("job 8801"));
+
+    // Reject negative --co2-g-per-kwh with usage exit code 2.
+    let bad_co2 = run_cli(
+        root,
+        &[
+            "stats",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "8801",
+            "--receipt",
+            "--co2-g-per-kwh=-5",
+        ],
+    );
+    assert_eq!(bad_co2.status.code(), Some(2));
+
+    // 2. stats --open & diff --open with fake HPC_COMPOSE_BROWSER_BIN
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let marker = root.join("opened-urls.log");
+        let fake_browser = root.join("fake-browser.sh");
+        fs::write(
+            &fake_browser,
+            format!("#!/bin/sh\necho \"$1\" >> \"{}\"\n", marker.display()),
+        )
+        .expect("fake browser");
+        let mut perms = fs::metadata(&fake_browser).expect("meta").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_browser, perms).expect("chmod");
+
+        let open_stats = run_cli_with_env(
+            root,
+            &[
+                "stats",
+                "-f",
+                compose.to_str().expect("compose"),
+                "--job-id",
+                "8801",
+                "--open",
+            ],
+            &[(
+                "HPC_COMPOSE_BROWSER_BIN",
+                fake_browser.to_str().expect("bin"),
+            )],
+        );
+        assert_success(&open_stats);
+
+        let open_diff = run_cli_with_env(
+            root,
+            &[
+                "diff",
+                "-f",
+                compose.to_str().expect("compose"),
+                "8801",
+                "8802",
+                "--open",
+            ],
+            &[(
+                "HPC_COMPOSE_BROWSER_BIN",
+                fake_browser.to_str().expect("bin"),
+            )],
+        );
+        assert_success(&open_diff);
+
+        let opened = fs::read_to_string(&marker).expect("opened marker");
+        let lines: Vec<&str> = opened.lines().collect();
+        assert_eq!(lines.len(), 2, "expected 2 browser launches: {opened}");
+        for path in lines {
+            let html = fs::read_to_string(path).expect("opened html exists");
+            assert!(
+                html.contains("default-src 'none'"),
+                "must be offline CSP report"
+            );
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    // 3. jobs export --jobs 8801,8802 --badge --ro-crate + --verify
+    let bundle_dir = root.join("exported-bundle");
+    let export_out = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--jobs",
+            "8801,8802",
+            "--out",
+            bundle_dir.to_str().expect("bundle_dir"),
+            "--badge",
+            "--ro-crate",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&export_out);
+    let export_json: Value = serde_json::from_str(&stdout_text(&export_out)).expect("export json");
+    assert_eq!(export_json["export"]["receipt"]["badge_included"], true);
+    assert!(export_json["export"]["receipt"]["badge_svg_sha256"].is_string());
+    assert!(bundle_dir.join("badge.svg").is_file());
+    let ro_crate = fs::read_to_string(bundle_dir.join("ro-crate-metadata.json")).expect("ro-crate");
+    assert!(ro_crate.contains("badge.svg"));
+
+    let verify_out = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "--verify",
+            bundle_dir.to_str().expect("bundle_dir"),
+        ],
+    );
+    assert_success(&verify_out);
+
+    // Provenance statement records badge inclusion and RO-Crate uses image/svg+xml.
+    let prov = fs::read_to_string(bundle_dir.join("provenance-statement.json"))
+        .expect("provenance-statement.json");
+    let prov_json: Value = serde_json::from_str(&prov).expect("prov json");
+    assert_eq!(
+        prov_json["predicate"]["buildDefinition"]["externalParameters"]["badge"],
+        true
+    );
+    assert!(
+        ro_crate.contains("image/svg+xml"),
+        "RO-Crate must label badge.svg as image/svg+xml: {ro_crate}"
+    );
+
+    // Offline stats --receipt works locally without scheduler binaries.
+    let offline_receipt = run_cli(
+        root,
+        &[
+            "--offline",
+            "stats",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "8801",
+            "--receipt",
+        ],
+    );
+    assert_success(&offline_receipt);
+    assert!(stdout_text(&offline_receipt).contains("HPC-COMPOSE · RUN RECEIPT"));
+
+    // Stripping badge_svg_sha256 while badge_included=true fails verification.
+    let receipt_path = bundle_dir.join("bundle-receipt.json");
+    let orig_receipt = fs::read_to_string(&receipt_path).expect("read receipt");
+    let mut tampered_receipt: Value = serde_json::from_str(&orig_receipt).expect("parse receipt");
+    tampered_receipt
+        .as_object_mut()
+        .expect("object")
+        .remove("badge_svg_sha256");
+    fs::write(
+        &receipt_path,
+        serde_json::to_string_pretty(&tampered_receipt).expect("serialize"),
+    )
+    .expect("write tampered receipt");
+    let tampered_verify = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "--verify",
+            bundle_dir.to_str().expect("bundle_dir"),
+        ],
+    );
+    assert!(
+        !tampered_verify.status.success(),
+        "verify must reject bundle-receipt.json with badge_included=true and missing badge_svg_sha256"
+    );
+
+    // Restore receipt, tamper badge.svg bytes -> verify must fail.
+    fs::write(&receipt_path, &orig_receipt).expect("restore receipt");
+    fs::write(bundle_dir.join("badge.svg"), "<svg>tampered</svg>").expect("tamper badge");
+    let badge_tamper_verify = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "--verify",
+            bundle_dir.to_str().expect("bundle_dir"),
+        ],
+    );
+    assert!(
+        !badge_tamper_verify.status.success(),
+        "verify must reject modified badge.svg"
+    );
+}
+
+#[test]
+fn prompt_cli_reads_local_and_bar_cache_fast_and_stays_silent_when_idle() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let empty_bar = root.join("no-bar");
+
+    // 1. Empty workspace with no bar cache -> exit 0, empty stdout.
+    let idle = run_cli_with_env(
+        root,
+        &["prompt"],
+        &[(
+            "HPC_COMPOSE_BAR_STATE_DIR",
+            empty_bar.to_str().expect("bar"),
+        )],
+    );
+    assert_success(&idle);
+    assert!(
+        stdout_text(&idle).is_empty(),
+        "idle prompt must emit 0 bytes"
+    );
+
+    // 2. Local active tracked job -> prints GPU utilization segment without Slurm binaries.
+    let cache_root = safe_cache_dir();
+    let compose = write_prepare_compose(root, cache_root.path());
+    write_record(&compose, root, "8901", 1_700_000_000);
+    let job_dir = root.join(".hpc-compose/8901");
+    fs::create_dir_all(job_dir.join("metrics")).expect("metrics");
+    fs::write(
+        job_dir.join("state.json"),
+        serde_json::json!({
+            "job_status": "running",
+            "lifecycle": "running",
+            "job_started_at": 1_700_000_010u64,
+            "services": []
+        })
+        .to_string(),
+    )
+    .expect("state");
+    fs::write(
+        job_dir.join("metrics/gpu.jsonl"),
+        "{\"ts\":1700000100,\"utilization_gpu\":84.0}\n",
+    )
+    .expect("gpu.jsonl");
+
+    let local_text = run_cli_with_env(
+        root,
+        &["prompt", "--source", "local"],
+        &[(
+            "HPC_COMPOSE_BAR_STATE_DIR",
+            empty_bar.to_str().expect("bar"),
+        )],
+    );
+    assert_success(&local_text);
+    let seg = stdout_text(&local_text);
+    assert!(seg.contains("#8901") && seg.contains("84% GPU"), "{seg}");
+
+    let local_json = run_cli_with_env(
+        root,
+        &["prompt", "--source", "local", "--format", "json"],
+        &[(
+            "HPC_COMPOSE_BAR_STATE_DIR",
+            empty_bar.to_str().expect("bar"),
+        )],
+    );
+    assert_success(&local_json);
+    let parsed: Value = serde_json::from_str(&stdout_text(&local_json)).expect("prompt json");
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["active"], true);
+    assert_eq!(parsed["job_id"], "8901");
+
+    let tmux_out = run_cli_with_env(
+        root,
+        &["prompt", "--source", "local", "--format", "tmux", "--ascii"],
+        &[(
+            "HPC_COMPOSE_BAR_STATE_DIR",
+            empty_bar.to_str().expect("bar"),
+        )],
+    );
+    assert_success(&tmux_out);
+    assert!(stdout_text(&tmux_out).starts_with("#[fg=green]* ##8901"));
+}
+
+#[cfg(unix)]
+#[test]
+fn watch_line_mode_notify_emits_sanitized_osc_sequence() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let cache_root = safe_cache_dir();
+    let compose = write_prepare_compose(root, cache_root.path());
+    write_record(&compose, root, "8955", 1_700_000_000);
+
+    let squeue_state = root.join("squeue.state");
+    fs::write(&squeue_state, "RUNNING\n").expect("squeue state");
+    let inner_squeue = write_fake_squeue(root, &squeue_state);
+    let sacct_state = root.join("sacct.state");
+    fs::write(&sacct_state, "COMPLETED\n").expect("sacct state");
+    let fake_sacct = write_fake_sacct(root, &sacct_state);
+
+    let fake_squeue = root.join("fake-squeue-step");
+    fs::write(
+        &fake_squeue,
+        format!(
+            "#!/bin/sh\n\"{}\" \"$@\"\nstatus=$?\nrm -f \"{}\"\nexit $status\n",
+            inner_squeue.display(),
+            squeue_state.display()
+        ),
+    )
+    .expect("squeue wrapper");
+    let mut perms = fs::metadata(&fake_squeue).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_squeue, perms).expect("chmod");
+
+    let out = run_cli_with_env(
+        root,
+        &[
+            "watch",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "8955",
+            "--watch-mode",
+            "line",
+            "--notify=osc",
+            "--squeue-bin",
+            fake_squeue.to_str().expect("squeue"),
+            "--sacct-bin",
+            fake_sacct.to_str().expect("sacct"),
+        ],
+        &[
+            ("HPC_COMPOSE_FORCE_NOTIFY", "1"),
+            ("HPC_COMPOSE_INTERNAL_POLL_MS", "20"),
+            ("TERM_PROGRAM", "iTerm.app"),
+        ],
+    );
+    assert_success(&out);
+    let err_bytes = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err_bytes.contains("\x1b]9;") && err_bytes.contains("8955"),
+        "expected sanitized OSC 9 notification on stderr: {err_bytes:?}"
+    );
+}
+
+#[test]
+fn jobs_trends_summarizes_local_and_archive_runs_in_text_csv_and_json() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    fs::create_dir_all(root.join(".git")).expect("git root");
+    let cache_root = safe_cache_dir();
+    let compose = write_prepare_compose(root, cache_root.path());
+    let plan = runtime_plan(&compose);
+
+    for (job_id, submitted_at, tp_size, gpu_util, loss, tok_s) in [
+        ("9201", 1_700_000_000u64, "1", 72.0f64, 1.85f64, 410.0f64),
+        ("9202", 1_700_000_600u64, "2", 89.0f64, 1.42f64, 790.0f64),
+    ] {
+        let mut record = build_submission_record_with_options(
+            &compose,
+            root,
+            &root.join(format!("{job_id}.sbatch")),
+            &plan,
+            job_id,
+            &SubmissionRecordBuildOptions {
+                config_snapshot_yaml: Some(format!(
+                    "services:\n  app:\n    environment:\n      TP_SIZE: \"{tp_size}\"\n      API_TOKEN: \"<redacted>\"\n"
+                )),
+                ..SubmissionRecordBuildOptions::default()
+            },
+        )
+        .expect("record");
+        record.submitted_at = submitted_at;
+        write_submission_record(&record).expect("write record");
+
+        let job_dir = root.join(".hpc-compose").join(job_id);
+        fs::create_dir_all(job_dir.join("metrics")).expect("metrics dir");
+        fs::write(
+            job_dir.join("state.json"),
+            serde_json::json!({
+                "job_status": "completed",
+                "lifecycle": "terminal",
+                "job_started_at": submitted_at + 10,
+                "job_finished_at": submitted_at + 130,
+                "job_exit_code": 0,
+                "services": []
+            })
+            .to_string(),
+        )
+        .expect("state");
+        fs::write(
+            job_dir.join("metrics/meta.json"),
+            r#"{"interval_seconds":5,"collectors":["gpu"]}"#,
+        )
+        .expect("meta");
+        let mut gpu = String::new();
+        let mut cov = String::new();
+        for step in 0..=24 {
+            let ts = submitted_at + 10 + step * 5;
+            gpu.push_str(&format!(
+                "{{\"ts\":{ts},\"node\":\"n0\",\"index\":\"0\",\"utilization_gpu\":{gpu_util},\"memory_used_mib\":12400,\"memory_total_mib\":24564,\"power_draw_w\":250.0}}\n"
+            ));
+            cov.push_str(&format!(
+                "{{\"ts\":{ts},\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}}\n"
+            ));
+        }
+        fs::write(job_dir.join("metrics/gpu.jsonl"), gpu).expect("gpu.jsonl");
+        fs::write(job_dir.join("metrics/coverage.jsonl"), cov).expect("coverage.jsonl");
+        fs::write(
+            job_dir.join("app_metrics.jsonl"),
+            format!(
+                "{{\"ts\":{},\"metric\":\"loss\",\"value\":{loss},\"direction\":\"lower_is_better\"}}\n{{\"ts\":{},\"metric\":\"tok_s\",\"value\":{tok_s},\"unit\":\"tok/s\",\"direction\":\"higher_is_better\"}}\n",
+                submitted_at + 100,
+                submitted_at + 100
+            ),
+        )
+        .expect("app_metrics.jsonl");
+    }
+
+    let text = run_cli(root, &["--offline", "jobs", "trends"]);
+    assert_success(&text);
+    let text_out = stdout_text(&text);
+    assert!(
+        text_out.contains("9201") && text_out.contains("9202"),
+        "{text_out}"
+    );
+    assert!(
+        text_out.contains("TP_SIZE=1->2") || text_out.contains("TP_SIZE=1→2"),
+        "expected config delta in text trends: {text_out}"
+    );
+    assert!(
+        text_out.contains("loss") && text_out.contains("tok_s"),
+        "{text_out}"
+    );
+
+    let json = run_cli(root, &["--offline", "jobs", "trends", "--format", "json"]);
+    assert_success(&json);
+    let parsed: Value = serde_json::from_str(&stdout_text(&json)).expect("trends json");
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["runs"].as_array().map(Vec::len), Some(2));
+    assert_eq!(parsed["runs"][0]["job_id"], "9201");
+    assert_eq!(parsed["runs"][1]["job_id"], "9202");
+    assert!(
+        parsed["runs"][1]["config_changes_vs_prev"]
+            .as_array()
+            .expect("config changes")
+            .iter()
+            .any(|d| d.as_str().is_some_and(|s| s.contains("TP_SIZE"))),
+        "expected TP_SIZE config delta: {parsed}"
+    );
+    assert_eq!(parsed["runs"][1]["app_metrics"]["loss"]["last"], 1.42);
+    assert_eq!(parsed["runs"][1]["app_metrics"]["tok_s"]["last"], 790.0);
+
+    let csv = run_cli(root, &["--offline", "jobs", "trends", "--format", "csv"]);
+    assert_success(&csv);
+    let csv_out = stdout_text(&csv);
+    let csv_lines: Vec<&str> = csv_out.lines().collect();
+    assert_eq!(csv_lines.len(), 3, "expected header + 2 rows: {csv_out}");
+    assert!(csv_lines[0].starts_with("job_id,submitted_at,"));
+    assert!(csv_lines[1].starts_with("9201,"));
+    assert!(csv_lines[2].starts_with("9202,"));
+
+    let bundle_dir = root.join("trend-bundle");
+    let export = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "--jobs",
+            "9201,9202",
+            "--out",
+            bundle_dir.to_str().expect("bundle"),
+        ],
+    );
+    assert_success(&export);
+
+    let archive_json = run_cli(
+        root,
+        &[
+            "--offline",
+            "jobs",
+            "trends",
+            "--archive-root",
+            bundle_dir.to_str().expect("bundle"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&archive_json);
+    let archive_parsed: Value =
+        serde_json::from_str(&stdout_text(&archive_json)).expect("archive trends json");
+    assert_eq!(archive_parsed["runs"].as_array().map(Vec::len), Some(2));
+    assert_eq!(archive_parsed["runs"][0]["job_id"], "9201");
+    assert_eq!(archive_parsed["runs"][1]["job_id"], "9202");
+
+    let bad_limit = run_cli(root, &["jobs", "trends", "--limit", "0"]);
+    assert_eq!(bad_limit.status.code(), Some(2));
+    let huge_limit = run_cli(root, &["jobs", "trends", "--limit", "201"]);
+    assert_eq!(huge_limit.status.code(), Some(2));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let outside = tempfile::tempdir().expect("outside");
+        let outside_jobs = outside.path().join("jobs");
+        fs::create_dir_all(&outside_jobs).expect("outside jobs");
+        fs::copy(
+            bundle_dir.join(".hpc-compose/jobs/9201.json"),
+            outside_jobs.join("9201.json"),
+        )
+        .expect("copy record");
+
+        let escape_archive = root.join("escape-archive");
+        fs::create_dir_all(escape_archive.join(".hpc-compose")).expect("escape meta");
+        symlink(&outside_jobs, escape_archive.join(".hpc-compose/jobs")).expect("symlink jobs");
+        let escaped = run_cli(
+            root,
+            &[
+                "--offline",
+                "jobs",
+                "trends",
+                "--archive-root",
+                escape_archive.to_str().expect("escape"),
+                "--format",
+                "json",
+            ],
+        );
+        assert!(
+            !escaped.status.success(),
+            "symlinked archive jobs dir outside archive_root must be rejected"
+        );
+        let err = stderr_text(&escaped);
+        assert!(
+            err.contains("archive_record_skipped") && err.contains("escapes archive root"),
+            "expected structured archive escape warning on stderr: {err}"
+        );
+    }
+}
+
+#[test]
+fn watch_export_cast_writes_deterministic_asciinema_v2_from_archive() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let cache_root = safe_cache_dir();
+    let compose = write_prepare_compose(root, cache_root.path());
+    write_record(&compose, root, "9301", 1_700_000_000);
+
+    let job_dir = root.join(".hpc-compose/9301");
+    fs::create_dir_all(job_dir.join("metrics")).expect("metrics");
+    fs::write(
+        job_dir.join("state.json"),
+        serde_json::json!({
+            "job_status": "completed",
+            "lifecycle": "terminal",
+            "job_started_at": 1_700_000_010u64,
+            "job_finished_at": 1_700_000_130u64,
+            "job_exit_code": 0,
+            "services": []
+        })
+        .to_string(),
+    )
+    .expect("state");
+    fs::write(
+        job_dir.join("metrics/meta.json"),
+        r#"{"interval_seconds":10,"collectors":["gpu"]}"#,
+    )
+    .expect("meta");
+    fs::write(
+        job_dir.join("metrics/gpu.jsonl"),
+        concat!(
+            "{\"ts\":1700000020,\"node\":\"n0\",\"index\":\"0\",\"utilization_gpu\":45.0,\"memory_used_mib\":8000,\"memory_total_mib\":24564,\"power_draw_w\":180.0}\n",
+            "{\"ts\":1700000050,\"node\":\"n0\",\"index\":\"0\",\"utilization_gpu\":92.0,\"memory_used_mib\":16000,\"memory_total_mib\":24564,\"power_draw_w\":310.0}\n",
+            "{\"ts\":1700000090,\"node\":\"n0\",\"index\":\"0\",\"utilization_gpu\":88.0,\"memory_used_mib\":15800,\"memory_total_mib\":24564,\"power_draw_w\":295.0}\n",
+            "{\"ts\":1700000120,\"node\":\"n0\",\"index\":\"0\",\"utilization_gpu\":15.0,\"memory_used_mib\":4000,\"memory_total_mib\":24564,\"power_draw_w\":110.0}\n"
+        ),
+    )
+    .expect("gpu.jsonl");
+    fs::write(
+        job_dir.join("metrics/coverage.jsonl"),
+        concat!(
+            "{\"ts\":1700000020,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}\n",
+            "{\"ts\":1700000050,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}\n",
+            "{\"ts\":1700000090,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}\n",
+            "{\"ts\":1700000120,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}\n"
+        ),
+    )
+    .expect("coverage.jsonl");
+
+    let bundle_dir = root.join("cast-bundle");
+    let export = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "--job-id",
+            "9301",
+            "--out",
+            bundle_dir.to_str().expect("bundle"),
+        ],
+    );
+    assert_success(&export);
+
+    let cast_a = root.join("out/run-a.cast");
+    let cast_b = root.join("out/run-b.cast");
+    let run_a = run_cli(
+        root,
+        &[
+            "--offline",
+            "watch",
+            "--archive-root",
+            bundle_dir.to_str().expect("bundle"),
+            "--export-cast",
+            cast_a.to_str().expect("cast a"),
+            "--cast-speed",
+            "20",
+            "--cast-cols",
+            "100",
+            "--cast-rows",
+            "28",
+        ],
+    );
+    assert_success(&run_a);
+    let summary_out = stdout_text(&run_a);
+    assert!(
+        summary_out.contains("Wrote asciinema v2 cast to") && summary_out.contains("100x28"),
+        "{summary_out}"
+    );
+
+    let run_b = run_cli(
+        root,
+        &[
+            "--offline",
+            "watch",
+            "--archive-root",
+            bundle_dir.to_str().expect("bundle"),
+            "--export-cast",
+            cast_b.to_str().expect("cast b"),
+            "--cast-speed",
+            "20",
+            "--cast-cols",
+            "100",
+            "--cast-rows",
+            "28",
+        ],
+    );
+    assert_success(&run_b);
+
+    let bytes_a = fs::read(&cast_a).expect("read cast a");
+    let bytes_b = fs::read(&cast_b).expect("read cast b");
+    assert_eq!(
+        bytes_a, bytes_b,
+        "exported .cast must be byte-deterministic"
+    );
+
+    let text = String::from_utf8(bytes_a).expect("utf-8 cast");
+    let mut lines = text.lines();
+    let header: Value =
+        serde_json::from_str(lines.next().expect("header line")).expect("header json");
+    assert_eq!(header["version"], 2);
+    assert_eq!(header["width"], 100);
+    assert_eq!(header["height"], 28);
+
+    let mut prev_t = -1.0_f64;
+    let mut event_count = 0usize;
+    for line in lines {
+        let ev: Value = serde_json::from_str(line).expect("event json");
+        let arr = ev.as_array().expect("event tuple");
+        assert_eq!(arr.len(), 3);
+        let t = arr[0].as_f64().expect("timestamp");
+        assert!(t >= prev_t, "timestamps must be monotonic: {t} < {prev_t}");
+        prev_t = t;
+        assert_eq!(arr[1].as_str(), Some("o"));
+        event_count += 1;
+    }
+    assert!(event_count >= 4, "expected replay + final frames");
+
+    let bad_speed = run_cli(
+        root,
+        &[
+            "watch",
+            "--archive-root",
+            bundle_dir.to_str().expect("bundle"),
+            "--export-cast",
+            cast_a.to_str().expect("cast"),
+            "--cast-speed",
+            "0",
+        ],
+    );
+    assert_eq!(bad_speed.status.code(), Some(2));
+
+    let tiny_speed = run_cli(
+        root,
+        &[
+            "watch",
+            "--archive-root",
+            bundle_dir.to_str().expect("bundle"),
+            "--export-cast",
+            cast_a.to_str().expect("cast"),
+            "--cast-speed",
+            "1e-308",
+        ],
+    );
+    assert_eq!(tiny_speed.status.code(), Some(2));
+
+    let huge_speed = run_cli(
+        root,
+        &[
+            "watch",
+            "--archive-root",
+            bundle_dir.to_str().expect("bundle"),
+            "--export-cast",
+            cast_a.to_str().expect("cast"),
+            "--cast-speed",
+            "1001",
+        ],
+    );
+    assert_eq!(huge_speed.status.code(), Some(2));
+
+    let bad_cols = run_cli(
+        root,
+        &[
+            "watch",
+            "--archive-root",
+            bundle_dir.to_str().expect("bundle"),
+            "--export-cast",
+            cast_a.to_str().expect("cast"),
+            "--cast-cols",
+            "10",
+        ],
+    );
+    assert_eq!(bad_cols.status.code(), Some(2));
+}
+
+#[test]
+fn offline_diff_renders_local_html_and_svg_reports_without_slurm() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let cache_root = safe_cache_dir();
+    let compose = write_prepare_compose(root, cache_root.path());
+    write_record(&compose, root, "9401", 1_700_000_000);
+    write_record(&compose, root, "9402", 1_700_001_000);
+
+    for (jid, t0, util) in [
+        ("9401", 1_700_000_010u64, 70.0),
+        ("9402", 1_700_001_010u64, 88.0),
+    ] {
+        let jdir = root.join(format!(".hpc-compose/{jid}"));
+        fs::create_dir_all(jdir.join("metrics")).expect("metrics");
+        fs::write(
+            jdir.join("state.json"),
+            serde_json::json!({
+                "job_status": "completed",
+                "lifecycle": "terminal",
+                "job_started_at": t0,
+                "job_finished_at": t0 + 60,
+                "job_exit_code": 0,
+                "services": []
+            })
+            .to_string(),
+        )
+        .expect("state");
+        fs::write(
+            jdir.join("metrics/meta.json"),
+            r#"{"interval_seconds":10,"collectors":["gpu"]}"#,
+        )
+        .expect("meta");
+        fs::write(
+            jdir.join("metrics/gpu.jsonl"),
+            format!(
+                "{{\"ts\":{},\"node\":\"n0\",\"index\":\"0\",\"utilization_gpu\":{util},\"memory_used_mib\":8000,\"memory_total_mib\":24564,\"power_draw_w\":200.0}}\n{{\"ts\":{},\"node\":\"n0\",\"index\":\"0\",\"utilization_gpu\":{util},\"memory_used_mib\":8000,\"memory_total_mib\":24564,\"power_draw_w\":200.0}}\n",
+                t0 + 10,
+                t0 + 50
+            ),
+        )
+        .expect("gpu.jsonl");
+    }
+
+    let html_out = root.join("diff-offline.html");
+    let svg_out = root.join("diff-offline.svg");
+    let out = run_cli(
+        root,
+        &[
+            "--offline",
+            "diff",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--jobs",
+            "9401,9402",
+            "--html",
+            html_out.to_str().expect("html"),
+            "--svg",
+            svg_out.to_str().expect("svg"),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "expected --offline diff --html/--svg to succeed locally: stdout={} stderr={}",
+        stdout_text(&out),
+        stderr_text(&out)
+    );
+    assert!(
+        html_out.is_file()
+            && fs::read_to_string(&html_out)
+                .unwrap()
+                .contains("<!DOCTYPE html>")
+    );
+    assert!(svg_out.is_file() && fs::read_to_string(&svg_out).unwrap().contains("<svg"));
+}

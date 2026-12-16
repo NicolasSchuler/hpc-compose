@@ -23,6 +23,30 @@ use super::record::{
     is_regular_file_within_boundary, runtime_job_root_for_record,
 };
 
+/// Canonical `events.jsonl` event kinds emitted by the in-allocation
+/// supervisor across the `job.*`, `service.*`, and `phase.*` namespaces.
+pub const KNOWN_EVENT_KINDS: &[&str] = &[
+    "job.started",
+    "job.requeued",
+    "job.graceful_stop_requested",
+    "job.complete_on_triggered",
+    "job.signal_forwarded",
+    "job.signal_received",
+    "job.stage_out_failed",
+    "job.finished",
+    "service.started",
+    "service.ready",
+    "service.readiness_failed",
+    "service.restart_requested",
+    "service.backoff",
+    "service.restarted",
+    "service.exited",
+    "phase.entered",
+    "phase.exited",
+    "phase.overrun",
+    "phase.too_short",
+];
+
 /// One append-only supervisor lifecycle event from `events.jsonl`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub struct JobEvent {
@@ -99,6 +123,43 @@ pub struct JobEvent {
     /// Whether the attempt started as a resume (`job.started`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_resume: Option<bool>,
+}
+
+impl JobEvent {
+    /// Returns `true` when this event represents an error or failure
+    /// (unintentional nonzero service exit, failed job finish, readiness
+    /// timeout, watchdog termination, or stage-out failure).
+    #[must_use]
+    pub fn is_failure(&self) -> bool {
+        if self.kind.contains("fail")
+            || self.kind.contains("error")
+            || self.kind.contains("watchdog")
+        {
+            return true;
+        }
+        if self.kind == "service.exited" {
+            return self.exit_code.is_some_and(|code| code != 0) && self.stop_reason.is_none();
+        }
+        if self.kind == "job.finished" {
+            let nonzero = self.exit_code.is_some_and(|code| code != 0);
+            let bad_status = self
+                .job_status
+                .as_deref()
+                .is_some_and(|status| !status.eq_ignore_ascii_case("COMPLETED"));
+            return nonzero || bad_status;
+        }
+        false
+    }
+
+    /// Returns `true` when this event represents a non-fatal warning
+    /// (`phase.overrun`, `phase.too_short`, or `service.backoff`).
+    #[must_use]
+    pub fn is_warning(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "phase.overrun" | "phase.too_short" | "service.backoff"
+        )
+    }
 }
 
 /// Filter options for reading `events.jsonl`.
@@ -510,5 +571,85 @@ mod tests {
             load_latest_event_cursor_bounded(&mixed_rec, None),
             Some(EventCursor { attempt: 1, seq: 2 })
         );
+    }
+
+    #[test]
+    fn known_event_kinds_cover_every_rendered_supervisor_event() {
+        let render_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/render");
+        let mut discovered = std::collections::BTreeSet::new();
+        let mut stack = vec![render_dir];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).expect("read render dir").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if path.file_name().is_some_and(|n| n == "tests") {
+                        continue;
+                    }
+                    stack.push(path);
+                    continue;
+                }
+                if path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n == "tests.rs")
+                {
+                    continue;
+                }
+                let Ok(text) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                for marker in [
+                    "append_event \"",
+                    "append_phase_event \"",
+                    "append_phase_event \\\"",
+                ] {
+                    let mut rest = text.as_str();
+                    while let Some(idx) = rest.find(marker) {
+                        rest = &rest[idx + marker.len()..];
+                        let end = rest.find(['"', '\\']).unwrap_or(0);
+                        let kind = &rest[..end];
+                        if kind.contains('.') {
+                            discovered.insert(kind.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let known: std::collections::BTreeSet<&str> = KNOWN_EVENT_KINDS.iter().copied().collect();
+        assert_eq!(known.len(), KNOWN_EVENT_KINDS.len(), "duplicate kind");
+        for kind in &discovered {
+            assert!(
+                known.contains(kind.as_str()),
+                "rendered supervisor emits unregistered event kind `{kind}`"
+            );
+        }
+        assert!(
+            discovered.len() >= 15,
+            "expected to discover supervisor event kinds, got {discovered:?}"
+        );
+
+        let failed_exit = JobEvent {
+            seq: 1,
+            ts_unix: 100,
+            attempt: 0,
+            kind: "service.exited".into(),
+            service: Some("eval".into()),
+            exit_code: Some(1),
+            stop_reason: None,
+            ..serde_json::from_str("{\"seq\":1,\"ts_unix\":100,\"kind\":\"service.exited\"}")
+                .expect("base event")
+        };
+        assert!(failed_exit.is_failure());
+        let stopped_exit = JobEvent {
+            stop_reason: Some("completed_trigger".into()),
+            ..failed_exit.clone()
+        };
+        assert!(!stopped_exit.is_failure());
+        let watchdog_ev = JobEvent {
+            kind: "service.watchdog_triggered".into(),
+            exit_code: None,
+            ..stopped_exit
+        };
+        assert!(watchdog_ev.is_failure());
     }
 }

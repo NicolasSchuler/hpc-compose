@@ -11,7 +11,7 @@ use hpc_compose::job::repository::{
     build_submission_record_with_backend, state_path_for_record, write_submission_record,
 };
 use hpc_compose::job::{
-    observations::{SchedulerOptions, wait_for_job_start, watch_submission},
+    observations::{SchedulerOptions, wait_for_job_start, watch_submission_with_notify},
     repository::{
         RequestedWalltime, SubmissionBackend, SubmissionKind, SubmissionRecord,
         SubmissionRecordBuildOptions, build_submission_record_with_backend_and_options,
@@ -64,6 +64,7 @@ mod inspect;
 mod lifecycle;
 mod local;
 mod lock;
+pub(crate) mod prompt;
 pub(crate) mod pull;
 pub(crate) mod reach;
 mod remote;
@@ -114,6 +115,7 @@ pub(crate) struct LaunchOptions {
     pub dry_run: bool,
     pub print_endpoints: bool,
     pub quiet: bool,
+    pub notify: hpc_compose::cli::TerminalNotificationMode,
     pub parent_job: Option<String>,
     pub relation: hpc_compose::job::repository::LineageRelation,
 }
@@ -131,6 +133,7 @@ pub(crate) struct UpOptions {
     pub watch_queue: bool,
     pub print_endpoints: bool,
     pub quiet: bool,
+    pub notify: hpc_compose::cli::TerminalNotificationMode,
     pub parent_job: Option<String>,
     pub relation: hpc_compose::job::repository::LineageRelation,
 }
@@ -193,8 +196,19 @@ fn watch_with_fallback(
     // Ctrl-C detaches from the job (exit 130 via `output::finish_watch`)
     // instead of killing the process mid-render; nested guards are fine.
     let _interrupt_guard = InterruptGuard::install();
+    let notify = prefs.notify;
+    let assume_new_submission = prefs.assume_new_submission;
     match mode {
-        WatchMode::Line => return watch_submission(record, service, options, lines),
+        WatchMode::Line => {
+            return watch_submission_with_notify(
+                record,
+                service,
+                options,
+                lines,
+                notify,
+                assume_new_submission,
+            );
+        }
         WatchMode::Tui => {
             return match watch_ui::run_watch_ui(
                 record,
@@ -228,7 +242,14 @@ fn watch_with_fallback(
         hpc_compose::diagnostics::warn(
             "watch UI disabled by HPC_COMPOSE_DISABLE_WATCH_UI; falling back to line mode",
         );
-        return watch_submission(record, service, options, lines);
+        return watch_submission_with_notify(
+            record,
+            service,
+            options,
+            lines,
+            notify,
+            assume_new_submission,
+        );
     }
     if watch_ui::can_use_watch_ui() {
         match watch_ui::run_watch_ui(record, options, service, lines, hold_on_exit, prefs) {
@@ -249,7 +270,14 @@ fn watch_with_fallback(
             }
         }
     }
-    watch_submission(record, service, options, lines)
+    watch_submission_with_notify(
+        record,
+        service,
+        options,
+        lines,
+        notify,
+        assume_new_submission,
+    )
 }
 
 fn latest_record_path(record: &SubmissionRecord) -> PathBuf {
@@ -1135,6 +1163,7 @@ fn maybe_watch_slurm_submission(
     queue_warn_after_seconds: Option<u64>,
     watch_mode: WatchMode,
     hold_on_exit: HoldOnExit,
+    notify: hpc_compose::cli::TerminalNotificationMode,
     emit_progress: bool,
     watch_step: Option<StepIndex>,
 ) -> Result<()> {
@@ -1174,6 +1203,9 @@ fn maybe_watch_slurm_submission(
             ));
         }
     }
+    let mut watch_prefs = watch_ui::WatchPrefs::from_context(context);
+    watch_prefs.notify = notify;
+    watch_prefs.assume_new_submission = true;
     output::finish_watch(
         record,
         watch_with_fallback(
@@ -1183,7 +1215,7 @@ fn maybe_watch_slurm_submission(
             100,
             watch_mode,
             hold_on_exit,
-            watch_ui::WatchPrefs::from_context(context),
+            watch_prefs,
         )?,
         &output::command_context_args(context, &record.compose_file),
     )
@@ -1409,6 +1441,7 @@ pub(crate) fn launch(
         dry_run,
         print_endpoints,
         quiet,
+        notify,
         parent_job,
         relation,
     } = options;
@@ -1753,6 +1786,9 @@ pub(crate) fn launch(
         }
 
         if watch {
+            let mut watch_prefs = watch_ui::WatchPrefs::from_context(&context);
+            watch_prefs.notify = notify;
+            watch_prefs.assume_new_submission = true;
             output::finish_watch(
                 &record,
                 watch_with_fallback(
@@ -1765,7 +1801,7 @@ pub(crate) fn launch(
                     100,
                     watch_mode,
                     hold_on_exit,
-                    watch_ui::WatchPrefs::from_context(&context),
+                    watch_prefs,
                 )?,
                 &output::command_context_args(&context, &record.compose_file),
             )?;
@@ -1811,6 +1847,7 @@ pub(crate) fn launch(
         queue_warn_after_seconds,
         watch_mode,
         hold_on_exit,
+        notify,
         !quiet,
         stepper.step("watch"),
     )
@@ -1837,6 +1874,7 @@ pub(crate) fn up(
         watch_queue,
         print_endpoints,
         quiet,
+        notify,
         parent_job,
         relation,
     } = options;
@@ -1858,6 +1896,7 @@ pub(crate) fn up(
             dry_run,
             print_endpoints,
             quiet,
+            notify,
             parent_job,
             relation,
         },

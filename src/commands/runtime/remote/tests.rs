@@ -9,7 +9,8 @@ use super::capture::{
 use super::capture::{prepare_followup_ssh_opts, run_remote_host_command_capture_with_options};
 use super::command::{
     FollowupAdjustments, FollowupEnvDefaults, RemoteUpOptions, build_remote_command,
-    forwarded_global_flags, forwarded_up_flags, rewrite_followup_args,
+    build_remote_command_many_with_env, forwarded_global_flags, forwarded_up_flags,
+    rewrite_followup_args,
 };
 use super::followup::{RemoteFollowupTarget, remote_followup_to};
 #[cfg(unix)]
@@ -69,6 +70,7 @@ fn remote_options() -> RemoteUpOptions {
         print_endpoints: false,
         watch_mode: WatchMode::Auto,
         hold_on_exit: HoldOnExit::Failure,
+        notify: None,
         quiet: false,
         install_mode: RemoteInstallMode::Auto,
         metrics_overrides: MetricsOverrides::default(),
@@ -449,6 +451,7 @@ fn forwarded_flags_preserve_behavioral_up_options() {
         print_endpoints: true,
         watch_mode: WatchMode::Line,
         hold_on_exit: HoldOnExit::Always,
+        notify: None,
         quiet: false,
         install_mode: RemoteInstallMode::Auto,
         metrics_overrides: MetricsOverrides::default(),
@@ -494,6 +497,7 @@ fn remote_opts_with_metrics(metrics: MetricsOverrides) -> RemoteUpOptions {
         print_endpoints: false,
         watch_mode: WatchMode::Line,
         hold_on_exit: HoldOnExit::Always,
+        notify: None,
         quiet: false,
         install_mode: RemoteInstallMode::Auto,
         metrics_overrides: metrics,
@@ -2537,6 +2541,7 @@ fn remote_jobs_export_cleans_local_and_remote_staging_on_rsync_spawn_failure() {
             include_annotations: false,
             ro_crate: false,
             report: false,
+            badge: false,
             verify: None,
             archive_root: None,
             format: Some(OutputFormat::Json),
@@ -2739,5 +2744,48 @@ fn mux_only_capture_respects_caller_timeout_for_local_control_check() {
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "mux-only capture must bound local control check by caller timeout"
+    );
+}
+
+#[test]
+fn forwarded_up_flags_and_remote_command_with_env_preserve_notify_hints() {
+    let opts = RemoteUpOptions {
+        notify: Some(crate::cli::TerminalNotificationMode::Osc),
+        ..remote_options()
+    };
+    let flags = forwarded_up_flags(opts).expect("flags");
+    assert!(
+        flags.contains(&"--notify=osc".to_string()),
+        "expected --notify=osc in forwarded flags: {flags:?}"
+    );
+
+    // Detach and dry-run must never forward --notify (remote clap conflict).
+    for (detach, dry_run) in [(true, false), (false, true)] {
+        let suppressed = forwarded_up_flags(RemoteUpOptions {
+            detach,
+            dry_run,
+            notify: Some(crate::cli::TerminalNotificationMode::Auto),
+            ..remote_options()
+        })
+        .expect("suppressed flags");
+        assert!(
+            !suppressed.iter().any(|f| f.starts_with("--notify")),
+            "detach={detach} dry_run={dry_run} must not emit --notify: {suppressed:?}"
+        );
+    }
+
+    let cmd = build_remote_command_many_with_env(
+        "/usr/local/bin/hpc-compose",
+        ".hpc-compose-remote/app-123456",
+        &["compose.yaml".to_string()],
+        &[],
+        &flags,
+        Some("env HPC_COMPOSE_FORCE_NOTIFY=1 HPC_COMPOSE_NOTIFY_DIALECT=osc9"),
+    );
+    assert!(
+        cmd.contains(
+            "&& env HPC_COMPOSE_FORCE_NOTIFY=1 HPC_COMPOSE_NOTIFY_DIALECT=osc9 '/usr/local/bin/hpc-compose' up"
+        ),
+        "expected portable env notify prefix immediately before remote binary: {cmd}"
     );
 }

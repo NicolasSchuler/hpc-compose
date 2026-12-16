@@ -598,9 +598,7 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
         false,
         false,
         None,
-        None,
-        None,
-        false,
+        StatsRenderOptions::default(),
     )
     .expect("stats should degrade when scheduler commands are unavailable");
 
@@ -1430,9 +1428,7 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
         false,
         false,
         None,
-        None,
-        None,
-        false,
+        StatsRenderOptions::default(),
     )
     .expect("stats");
     ps(
@@ -2199,6 +2195,7 @@ fn jobs_export_verify_error_mentions_include_annotations_and_job_list_quoting_is
             include_annotations: true,
             ro_crate: false,
             report: false,
+            badge: false,
             verify: Some(PathBuf::from("/tmp/some-bundle")),
             archive_root: None,
             format: None,

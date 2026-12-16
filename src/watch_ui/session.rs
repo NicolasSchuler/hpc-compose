@@ -15,6 +15,7 @@ use super::logs::{
 };
 use super::model::{LogAnchor, LogViewport, STOPS_JOB_HINT, WatchFrameModel, frame_is_usable};
 use super::preferences::{QuitAction, ServiceSort, WatchPrefs};
+use super::replay::ArchiveReplayState;
 use super::sampler::SamplerTail;
 use super::selection::{
     effective_services, first_failed_service_name, initial_selected_index, preserve_selected_index,
@@ -228,6 +229,12 @@ pub(super) struct WatchSession<'r> {
     tail_has_data: bool,
     /// Shared derivation of the finished or archived run, loaded once.
     finished_run: Option<FinishedRun>,
+    /// Unsliced base telemetry snapshot retained for archive DVR replay.
+    base_telemetry: Option<WatchTelemetry>,
+    /// Interactive archive DVR playback controller (`watch --archive-root --replay`).
+    replay: Option<ArchiveReplayState>,
+    /// True once the user started DVR replay (`--replay` or replay keys).
+    replay_active: bool,
     /// Pattern findings of the live history.
     live_findings: Vec<PatternFinding>,
     /// The history grew since the live findings were computed.
@@ -315,9 +322,9 @@ impl<'r> WatchSession<'r> {
             initial:
                 WatchObservation {
                     mut snapshot,
-                    telemetry: initial_telemetry,
+                    telemetry: mut initial_telemetry,
                     finished_run,
-                    archive_time,
+                    mut archive_time,
                     state_error,
                 },
             initial_service,
@@ -392,6 +399,28 @@ impl<'r> WatchSession<'r> {
             telemetry_history.push(tick);
         }
         live_run_stats.refresh();
+        let base_telemetry = initial_telemetry.clone();
+        let replay_active = archive_mode && prefs.archive_replay && finished_run.is_some();
+        let replay = if archive_mode {
+            finished_run.as_ref().map(|run| {
+                ArchiveReplayState::new(
+                    run.ticks.clone(),
+                    run.t0_unix,
+                    run.t_end_unix,
+                    prefs.archive_replay,
+                )
+            })
+        } else {
+            None
+        };
+        if replay_active && let Some(state) = replay.as_ref() {
+            let (hist, rec, stats, tel) = state.materialize(base_telemetry.as_ref());
+            telemetry_history = hist;
+            telemetry_recent = rec;
+            live_run_stats = stats;
+            initial_telemetry = tel;
+            archive_time = Some(state.cursor_unix());
+        }
         let gpu_requested = spec_requests_gpu(record);
         Ok(Self {
             record,
@@ -419,6 +448,9 @@ impl<'r> WatchSession<'r> {
             sampler_tail,
             tail_has_data,
             finished_run,
+            base_telemetry,
+            replay,
+            replay_active,
             live_findings: Vec::new(),
             live_findings_stale: true,
             live_findings_at: None,
@@ -768,6 +800,64 @@ impl<'r> WatchSession<'r> {
         changed
     }
 
+    pub(super) fn advance_replay(&mut self, dt: Duration) -> bool {
+        if !self.replay_active {
+            return false;
+        }
+        let changed = self.replay.as_mut().is_some_and(|state| state.advance(dt));
+        if changed {
+            self.sync_replay_projection();
+        }
+        changed
+    }
+
+    fn sync_replay_projection(&mut self) {
+        if let Some(state) = self.replay.as_ref() {
+            let (hist, rec, stats, tel) = state.materialize(self.base_telemetry.as_ref());
+            self.telemetry_history = hist;
+            self.telemetry_recent = rec;
+            self.live_run_stats = stats;
+            self.telemetry = tel;
+            self.archive_time = Some(state.cursor_unix());
+        }
+    }
+
+    /// Returns `(t0_unix, t_end_unix)` of the replay timeline, when available.
+    #[must_use]
+    pub(super) fn replay_bounds(&self) -> Option<(u64, u64)> {
+        self.replay.as_ref().map(ArchiveReplayState::bounds)
+    }
+
+    /// Keyframe timestamps across the archived run for deterministic `.cast` export.
+    #[must_use]
+    pub(super) fn replay_keyframe_timestamps(&self, max_frames: usize) -> Vec<u64> {
+        self.replay
+            .as_ref()
+            .map(|r| r.keyframe_timestamps(max_frames))
+            .unwrap_or_default()
+    }
+
+    /// Seeks the archive replay state directly to `ts_unix` for headless `.cast` export.
+    pub(super) fn seek_replay_to_unix(&mut self, ts_unix: u64, speed: f64) {
+        if let Some(state) = self.replay.as_mut() {
+            self.replay_active = true;
+            state.seek_to_unix(ts_unix, speed);
+            self.sync_replay_projection();
+        }
+    }
+
+    /// Restores the full finished-run summary projection for the closing `.cast` frame.
+    pub(super) fn finish_replay_to_final_summary(&mut self) {
+        self.replay_active = false;
+        if let Some(run) = self.finished_run.as_ref() {
+            let (hist, rec) = finished_run_history(run);
+            self.telemetry_history = hist;
+            self.telemetry_recent = rec;
+            self.archive_time = Some(run.t_end_unix);
+        }
+        self.telemetry = self.base_telemetry.clone();
+    }
+
     pub(super) fn badge(&self, now: Instant) -> LivenessBadge {
         let label = match self.record.backend {
             SubmissionBackend::Local => "state",
@@ -974,10 +1064,27 @@ impl<'r> WatchSession<'r> {
         }
     }
 
+    /// Returns a brief one-line alert string when a service fails or a critical
+    /// live telemetry pattern triggers, suitable for terminal notifications.
+    pub(super) fn notification_alert(&self) -> Option<String> {
+        if let Some(failed) = first_failed_service_name(&self.snapshot.services) {
+            return Some(format!("service {failed} failed"));
+        }
+        self.live_findings
+            .iter()
+            .find(|finding| finding.severity == crate::insight::patterns::PatternSeverity::Critical)
+            .map(|finding| format!("{}: {}", finding.title, finding.short_summary))
+    }
+
     /// Replayed measurements and walltime stay at the same recorded instant.
     pub(super) fn observation_time(&self) -> u64 {
         self.archive_time
             .unwrap_or_else(crate::time_util::unix_timestamp_now)
+    }
+
+    /// Recorded archive timestamp, if any (never falls back to wall clock).
+    pub(super) fn archive_time(&self) -> Option<u64> {
+        self.archive_time
     }
 
     pub(super) fn frame_model<'a>(
@@ -1030,11 +1137,14 @@ impl<'r> WatchSession<'r> {
             telemetry: self.telemetry.as_ref(),
             telemetry_history: &self.telemetry_history,
             telemetry_recent: &self.telemetry_recent,
-            live_run_stats: (self.finished_run.is_none() && !self.archive_mode)
+            live_run_stats: ((self.finished_run.is_none() && !self.archive_mode)
+                || self.replay_active)
                 .then_some(&self.live_run_stats),
             telemetry_window: self.telemetry_window,
             telemetry_max_node_gap_s,
-            finished: self.finished_run.as_ref(),
+            finished: (!self.replay_active)
+                .then_some(self.finished_run.as_ref())
+                .flatten(),
             live_findings: &self.live_findings,
             gpu_requested: self.gpu_requested,
             show_help: self.show_help,
@@ -1042,6 +1152,10 @@ impl<'r> WatchSession<'r> {
             band_mode: self.band_mode,
             readonly: self.readonly,
             archive_mode: self.archive_mode,
+            replay_badge: self
+                .replay_active
+                .then(|| self.replay.as_ref().map(ArchiveReplayState::badge))
+                .flatten(),
             pending_confirm_service: self.pending_confirm_service.as_deref(),
             hint_context: &self.hint_context,
             filter: self.filter.as_deref(),
@@ -1526,10 +1640,49 @@ impl<'r> WatchSession<'r> {
                 return InputEffect::SetMouse(self.mouse_enabled);
             }
             WatchKey::TogglePause => {
-                if self.follow_logs {
+                if self.archive_mode
+                    && let Some(replay) = self.replay.as_mut()
+                {
+                    self.replay_active = true;
+                    let playing = replay.toggle_play();
+                    let badge = replay.badge();
+                    self.sync_replay_projection();
+                    self.set_notice(format!(
+                        "replay {}: {}",
+                        if playing { "playing" } else { "paused" },
+                        badge.summary_text()
+                    ));
+                } else if self.follow_logs {
                     self.follow_logs = false;
                 } else {
                     self.reset_log_view();
+                }
+            }
+            WatchKey::ReplayBack | WatchKey::ReplayForward => {
+                if self.archive_mode
+                    && let Some(replay) = self.replay.as_mut()
+                {
+                    self.replay_active = true;
+                    let delta = if key == WatchKey::ReplayBack { -1 } else { 1 };
+                    replay.step(delta);
+                    let badge = replay.badge();
+                    self.sync_replay_projection();
+                    self.set_notice(format!("replay scrub: {}", badge.summary_text()));
+                }
+            }
+            WatchKey::ReplayFaster | WatchKey::ReplaySlower => {
+                if self.archive_mode
+                    && let Some(replay) = self.replay.as_mut()
+                {
+                    self.replay_active = true;
+                    let delta = if key == WatchKey::ReplayFaster { 1 } else { -1 };
+                    let speed = replay.adjust_speed(delta);
+                    let badge = replay.badge();
+                    self.sync_replay_projection();
+                    self.set_notice(format!(
+                        "replay speed: {speed:.0}x ({})",
+                        badge.summary_text()
+                    ));
                 }
             }
             WatchKey::ToggleAllLogs => {

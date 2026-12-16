@@ -42,6 +42,7 @@ pub(crate) mod layout;
 pub(crate) mod runtime;
 pub(crate) mod spec;
 pub(crate) mod table;
+pub(crate) mod trends;
 mod workspace;
 
 pub(crate) use layout::format_age_seconds;
@@ -55,6 +56,7 @@ use table::{Cell, Column, Shrink, Table};
 use cache::{CacheArtifactInspect, CacheInspectService, print_cache_inspect, print_prune_result};
 pub(crate) use cache::{CacheInspectReport, CachePruneReport, source_image_display};
 pub(crate) use common::{resolve_output_format, resolve_stats_output_format};
+pub(crate) use trends::{job_trends_csv, print_job_trends_report};
 pub(crate) use workspace::{
     WorkspaceAllocateOutput, WorkspaceExtendOutput, WorkspaceReleaseOutput, WorkspaceStatusOutput,
 };

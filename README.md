@@ -93,7 +93,7 @@ GitHub’s **Cite this repository** menu uses [`CITATION.cff`](CITATION.cff).
 @software{schuler_hpc_compose_2026,
   author = {Schuler, Nicolas},
   title = {hpc-compose},
-  version = {0.4.0},
+  version = {0.4.1},
   year = {2026},
   publisher = {Karlsruhe Institute of Technology (KIT)},
   url = {https://github.com/NicolasSchuler/hpc-compose}

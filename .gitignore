@@ -31,3 +31,6 @@ lcov.info
 # Isolated Stage 5 companion build directories
 /companions/*/target
 /companions/*/*/.build
+
+# Local ICPE 2027 paper workspace (managed separately from the Rust crate)
+/paper/

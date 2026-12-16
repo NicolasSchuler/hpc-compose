@@ -256,6 +256,50 @@ fn unique_temp_path(path: &Path, attempt: u32) -> PathBuf {
     }
 }
 
+/// Creates a unique, owner-only (`0o700` on Unix) temporary directory beneath
+/// [`std::env::temp_dir`] using atomic `mkdir` semantics so pre-planted
+/// symlinks or directories cannot be reused by another user.
+pub(crate) fn create_private_temp_dir(prefix: &str) -> io::Result<PathBuf> {
+    let base = std::env::temp_dir();
+    let pid = std::process::id();
+    let mut last_err = None;
+    for attempt in 0..32u32 {
+        let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let candidate = base.join(format!("{prefix}{pid}-{n}-{nanos}-{attempt}"));
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&candidate) {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&candidate, fs::Permissions::from_mode(0o700))?;
+                }
+                return Ok(candidate);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                last_err = Some(err);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not create a unique private temporary directory",
+        )
+    }))
+}
+
 /// Advisory-lock mode for [`with_flock`].
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]

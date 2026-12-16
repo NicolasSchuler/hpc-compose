@@ -18,6 +18,7 @@
 
 mod actions;
 mod app;
+mod cast;
 mod charts;
 mod display;
 mod footer;
@@ -32,6 +33,7 @@ mod logs;
 mod model;
 mod overlays;
 mod preferences;
+mod replay;
 mod sampler;
 mod selection;
 mod services;
@@ -43,6 +45,7 @@ mod widgets;
 mod worker;
 
 pub(crate) use app::{run_watch_archive_ui, run_watch_ui};
+pub(crate) use cast::{CastExportOptions, export_watch_archive_cast};
 pub(crate) use preferences::{QuitAction, WatchPrefs};
 pub(crate) use terminal::{
     WatchTerminatedBySignal, can_use_watch_ui, exit_for_terminal_signal, is_post_entry_watch_error,

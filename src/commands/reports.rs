@@ -18,6 +18,11 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
             window,
             html,
             svg,
+            open,
+            receipt,
+            receipt_svg,
+            co2_g_per_kwh,
+            badge,
             include_annotations,
             sstat_bin,
             squeue_bin,
@@ -50,9 +55,16 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                     summary,
                     by_phase,
                     window,
-                    html,
-                    svg,
-                    include_annotations,
+                    runtime::StatsRenderOptions {
+                        html_out: html,
+                        svg_out: svg,
+                        open,
+                        receipt,
+                        receipt_svg_out: receipt_svg,
+                        co2_g_per_kwh,
+                        badge_out: badge,
+                        include_annotations,
+                    },
                 )
             }
         }
@@ -64,6 +76,7 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
             factor,
             html,
             svg,
+            open,
             against_spec,
             job_id,
             archive_root,
@@ -112,6 +125,7 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                     factor,
                     html,
                     svg,
+                    open,
                     format,
                 );
             }
@@ -127,6 +141,7 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                     factor,
                     html,
                     svg,
+                    open,
                     format,
                 )
             }
@@ -210,6 +225,7 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                 include_annotations,
                 ro_crate,
                 report,
+                badge,
                 verify,
                 archive_root,
                 remote,
@@ -233,6 +249,7 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                             include_annotations,
                             ro_crate,
                             report,
+                            badge,
                             verify,
                             archive_root,
                             format,
@@ -270,6 +287,7 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                             include_annotations,
                             ro_crate,
                             report,
+                            badge,
                             verify,
                             archive_root,
                             format,
@@ -289,12 +307,38 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                             include_annotations,
                             ro_crate,
                             report,
+                            badge,
                             verify,
                             archive_root,
                             format,
                         },
                     )
                 }
+            }
+            JobsCommands::Trends {
+                limit,
+                metrics,
+                all_kinds,
+                archive_root,
+                format,
+            } => {
+                if !(1..=hpc_compose::job::diagnosis::MAX_TREND_RUNS).contains(&limit) {
+                    return usage_error(format!(
+                        "jobs trends --limit must be between 1 and {}",
+                        hpc_compose::job::diagnosis::MAX_TREND_RUNS
+                    ));
+                }
+                let context = if archive_root.is_some() {
+                    None
+                } else {
+                    Some(resolve_command_context(
+                        options,
+                        file,
+                        BinaryOverrides::default(),
+                        None,
+                    )?)
+                };
+                runtime::jobs_trends(context, limit, metrics, all_kinds, archive_root, format)
             }
         },
     }

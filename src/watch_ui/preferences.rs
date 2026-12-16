@@ -3,7 +3,7 @@
 use crate::job::observations::{JobState, SchedulerStatus};
 use crate::job::repository::SubmissionRecord;
 use crate::output::HintContext;
-use crate::term::StyleContext;
+use crate::term::{StyleContext, TerminalNotificationMode};
 use hpc_compose::cli::WatchGlyphMode;
 use std::ffi::OsStr;
 use std::path::PathBuf;
@@ -77,6 +77,13 @@ pub(crate) struct WatchPrefs {
     pub(crate) readonly: bool,
     /// Offline archive replay mode (`watch --archive-root`).
     pub(crate) archive_mode: bool,
+    /// Start DVR-style playback automatically from `t = 0` in archive mode (`watch --archive-root --replay`).
+    pub(crate) archive_replay: bool,
+    /// Terminal transition notification transport (`--notify`, `HPC_COMPOSE_NOTIFY`).
+    pub(crate) notify: TerminalNotificationMode,
+    /// `true` when attached immediately after `up` submission so fast-finishing
+    /// jobs still trigger a completion/failure notification on the first poll.
+    pub(crate) assume_new_submission: bool,
     /// Glyph mode (`auto`, `utf8`, `ascii`).
     pub(crate) glyphs: WatchGlyphMode,
     /// Optional command-hint overrides (`--hint-remote`, `--hint-file`, `--hint-profile`, `--archive-root`).
@@ -98,6 +105,9 @@ impl Default for WatchPrefs {
             quit_action: QuitAction::Detach,
             readonly: false,
             archive_mode: false,
+            archive_replay: false,
+            notify: TerminalNotificationMode::Off,
+            assume_new_submission: false,
             glyphs: WatchGlyphMode::Auto,
             hint_remote: None,
             hint_files: Vec::new(),
@@ -131,6 +141,9 @@ impl WatchPrefs {
             quit_action: QuitAction::Detach,
             readonly: false,
             archive_mode: false,
+            archive_replay: false,
+            notify: TerminalNotificationMode::resolve(None),
+            assume_new_submission: false,
             glyphs: WatchGlyphMode::Auto,
             hint_remote: None,
             hint_files: Vec::new(),

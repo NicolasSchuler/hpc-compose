@@ -11,12 +11,14 @@ only the durable strategic direction and non-goals.
 - make the supported Compose subset easier to discover from examples and docs
 - keep `validate`, `inspect`, `config`, and `render` as the fast path for authoring confidence
 - keep refining shipped examples and core authoring feedback before adding more surface area
+- in `v0.5.0`, re-assess the entire YAML spec system and writing style for usability — auditing excessive nesting, verbose or redundant blocks, and overcomplicated rules/definitions before adding new fields (such as a minimal one-line generic profiler `wrap` seam; see `DX-11` and `RW-12` in the [backlog](backlog.md))
 
 ## Runtime Visibility
 
 - make tracked jobs easier to reconnect to and reason about
 - keep improving `status`, `ps`, `watch`, `stats`, and artifact export for real cluster debugging
 - prefer inspectable generated state over hidden orchestration behavior
+- evolve companion visuals (such as phase- and telemetry-reactive states for the opt-in `hpc-compose-bar` pet; see `DX-12` in the [backlog](backlog.md)) strictly outside core over public JSON contracts
 
 ## Cluster Compatibility
 

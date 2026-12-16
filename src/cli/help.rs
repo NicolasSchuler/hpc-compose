@@ -31,6 +31,7 @@ pub(super) const WORKFLOW_GROUPS: &[(&str, &str, &[&str])] = &[
             "doctor",
             "debug",
             "watch",
+            "prompt",
             "status",
             "events",
             "logs",
@@ -398,6 +399,8 @@ Examples:
   hpc-compose watch -f compose.yaml --hold-on-exit always
   hpc-compose watch -f compose.yaml --readonly --glyphs ascii
   hpc-compose watch --archive-root ./bundle --job-id 12345
+  hpc-compose watch --archive-root ./bundle --job-id 12345 --replay
+  hpc-compose watch --archive-root ./bundle --job-id 12345 --export-cast demo.cast
   hpc-compose watch --remote -f compose.yaml
   hpc-compose watch --remote -f compose.yaml --watch-mode tui
 
@@ -576,6 +579,19 @@ Examples:
   hpc-compose events --service server --limit 20
   hpc-compose events --archive-root ./bundle --format json";
 
+pub(super) const PROMPT_HELP: &str = "\
+Examples:
+  hpc-compose prompt
+  hpc-compose prompt --format starship
+  hpc-compose prompt --format tmux
+  hpc-compose prompt --show-completed --format json
+
+Starship (~/.config/starship.toml):
+  [custom.hpc_compose]
+  command = \"hpc-compose prompt --format starship\"
+  when = \"true\"
+  format = \"[$output]($style) \"";
+
 pub(super) const REMOTE_HELP: &str = "\
 Examples:
   hpc-compose remote status
@@ -589,6 +605,13 @@ Examples:
   hpc-compose jobs export --job-id 123456 --out ./run-123456 --tarball
   hpc-compose jobs export --jobs 123456,123457 --out ./comparison-bundle --include-logs
   hpc-compose jobs export --verify ./artifact-bundle";
+
+pub(super) const JOBS_TRENDS_HELP: &str = "\
+Examples:
+  hpc-compose jobs trends
+  hpc-compose jobs trends --limit 20 --metric tokens_per_sec --metric val_loss
+  hpc-compose jobs trends --archive-root ./bundle --format csv
+  hpc-compose jobs trends --format json";
 
 pub(super) const CLEAN_HELP: &str = "\
 Examples:
@@ -713,7 +736,7 @@ mod tests {
     /// bump the budget intentionally in the same change that adds a command.
     #[test]
     fn top_level_command_count_stays_within_budget() {
-        const MAX_TOP_LEVEL_COMMANDS: usize = 39;
+        const MAX_TOP_LEVEL_COMMANDS: usize = 40;
         let count = real_top_level_commands().len();
         assert!(
             count <= MAX_TOP_LEVEL_COMMANDS,

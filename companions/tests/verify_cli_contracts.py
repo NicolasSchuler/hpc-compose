@@ -79,7 +79,7 @@ def write_job(project, job, backend, gpu=None, canary_suffix=None, events=None):
                 f"      LABEL: {tag}\n"
             ),
             provenance={
-                "tool_version": "0.4.0",
+                "tool_version": "0.4.1",
                 "git": {
                     "sha": "1111111" if canary_suffix == "-a" else "2222222",
                     "dirty": False,

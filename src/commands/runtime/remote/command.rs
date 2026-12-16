@@ -25,6 +25,7 @@ pub(crate) struct RemoteUpOptions {
     pub print_endpoints: bool,
     pub watch_mode: WatchMode,
     pub hold_on_exit: HoldOnExit,
+    pub notify: Option<hpc_compose::cli::TerminalNotificationMode>,
     pub quiet: bool,
     pub install_mode: RemoteInstallMode,
     pub metrics_overrides: MetricsOverrides,
@@ -151,6 +152,12 @@ pub(super) fn forwarded_up_flags(options: RemoteUpOptions) -> Result<Vec<String>
         flags.push("--hold-on-exit".to_string());
         flags.push(hold_on_exit_arg(options.hold_on_exit).to_string());
     }
+    if !options.detach
+        && !options.dry_run
+        && let Some(notify) = options.notify
+    {
+        flags.push(format!("--notify={}", notify.as_cli_str()));
+    }
     if options.prepare_verbose {
         flags.push("--prepare-verbose".to_string());
     }
@@ -219,6 +226,7 @@ pub(super) fn build_remote_command(
 
 /// Multi-file variant of [`build_remote_command`] that forwards every staged
 /// `-f <rel>` compose file in overlay order.
+#[cfg(test)]
 pub(super) fn build_remote_command_many(
     remote_bin: &str,
     stage: &str,
@@ -226,13 +234,30 @@ pub(super) fn build_remote_command_many(
     global_flags: &[String],
     up_flags: &[String],
 ) -> String {
+    build_remote_command_many_with_env(remote_bin, stage, spec_rels, global_flags, up_flags, None)
+}
+
+/// Like [`build_remote_command_many`], optionally prepending trusted POSIX
+/// `KEY=VAL` env assignments (such as local notification dialect/TTY hints)
+/// immediately before `remote_bin`.
+pub(super) fn build_remote_command_many_with_env(
+    remote_bin: &str,
+    stage: &str,
+    spec_rels: &[String],
+    global_flags: &[String],
+    up_flags: &[String],
+    env_prefix: Option<&str>,
+) -> String {
     let mut parts = vec![
         "cd".to_string(),
         "--".to_string(),
         shell_quote::quote(stage),
         "&&".to_string(),
-        shell_quote::quote(remote_bin),
     ];
+    if let Some(prefix) = env_prefix.filter(|p| !p.trim().is_empty()) {
+        parts.push(prefix.to_string());
+    }
+    parts.push(shell_quote::quote(remote_bin));
     parts.extend(global_flags.iter().cloned());
     parts.push("up".to_string());
     for spec_rel in spec_rels {
@@ -275,6 +300,8 @@ pub(crate) struct FollowupAdjustments {
     pub(crate) mux_only: bool,
     /// Optional laptop-local hint/glyph/color context for `watch --remote --watch-mode tui`.
     pub(crate) watch_tui: Option<WatchRemoteForwarding>,
+    /// Resolved local notification mode to forward (with laptop TTY/OSC/tmux hints).
+    pub(crate) notify_mode: Option<hpc_compose::cli::TerminalNotificationMode>,
     /// Extra internal flags appended before any trailing `--` payload
     /// (for example `pull --remote` forwarding the laptop's SSH destination and
     /// effective ControlMaster/extra options).

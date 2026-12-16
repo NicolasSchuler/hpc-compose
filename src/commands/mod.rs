@@ -306,21 +306,52 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
             .remote
             .is_some()
             .then_some("remote follow-up over SSH"),
-        Commands::Reports(ReportsCommand::Stats { archive_root, .. }) => archive_root
-            .is_none()
-            .then_some("Slurm scheduler/accounting statistics queries"),
-        Commands::Reports(ReportsCommand::Diff {
-            against_spec,
+        Commands::Reports(ReportsCommand::Stats {
             archive_root,
             remote,
+            html,
+            svg,
+            open,
+            receipt,
+            receipt_svg,
+            badge,
             ..
         }) => {
             if remote.remote.is_some() {
                 Some("remote follow-up over SSH")
-            } else if !*against_spec && archive_root.is_none() {
-                Some("tracked-job scheduler comparison queries")
-            } else {
+            } else if archive_root.is_some()
+                || html.is_some()
+                || svg.is_some()
+                || *open
+                || *receipt
+                || receipt_svg.is_some()
+                || badge.is_some()
+            {
                 None
+            } else {
+                Some("Slurm scheduler/accounting statistics queries")
+            }
+        }
+        Commands::Reports(ReportsCommand::Diff {
+            against_spec,
+            archive_root,
+            remote,
+            html,
+            svg,
+            open,
+            ..
+        }) => {
+            if remote.remote.is_some() {
+                Some("remote follow-up over SSH")
+            } else if *against_spec
+                || archive_root.is_some()
+                || html.is_some()
+                || svg.is_some()
+                || *open
+            {
+                None
+            } else {
+                Some("tracked-job scheduler comparison queries")
             }
         }
         Commands::Lifecycle(LifecycleCommand::Artifacts { remote, .. }) => remote
@@ -421,6 +452,7 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         | Commands::Authoring(AuthoringCommand::Schema { .. })
         | Commands::Authoring(AuthoringCommand::Plan { .. })
         | Commands::Observation(ObservationCommand::MetricsProbe { .. })
+        | Commands::Observation(ObservationCommand::Prompt { .. })
         | Commands::Lifecycle(LifecycleCommand::Cache { .. })
         | Commands::Lifecycle(LifecycleCommand::Clean { .. })
         | Commands::Authoring(AuthoringCommand::Context { .. })

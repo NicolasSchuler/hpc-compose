@@ -58,6 +58,7 @@ const PROVENANCE_STATEMENT_FILE_NAME: &str = "provenance-statement.json";
 const CHECKSUMS_FILE_NAME: &str = "SHA256SUMS";
 const RO_CRATE_FILE_NAME: &str = "ro-crate-metadata.json";
 const REPORT_FILE_NAME: &str = "report.html";
+const BADGE_FILE_NAME: &str = "badge.svg";
 const IN_TOTO_STATEMENT_V1_TYPE: &str = "https://in-toto.io/Statement/v1";
 const SLSA_PROVENANCE_V1_PREDICATE_TYPE: &str = "https://slsa.dev/provenance/v1";
 const HPC_COMPOSE_SLURM_RUN_BUILD_TYPE: &str = "https://hpc-compose.dev/slurm-run/v1";
@@ -103,6 +104,9 @@ pub struct RunBundleExportOptions {
     /// Optional pre-seal HTML report generator invoked on the staged bundle
     /// directory before `SHA256SUMS` sealing (`jobs export --report`).
     pub report_generator: Option<BundleReportGenerator>,
+    /// Optional pre-seal SVG summary badge generator invoked on the staged
+    /// bundle directory before `SHA256SUMS` sealing (`jobs export --badge`).
+    pub badge_generator: Option<BundleReportGenerator>,
 }
 
 /// Explicit omission recorded in `bundle-receipt.json` and `redaction-report.json`.
@@ -204,6 +208,12 @@ pub struct RunBundleReceipt {
     /// SHA-256 of the exported `report.html`, when generated inside the bundle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_html_sha256: Option<String>,
+    /// `true` when offline SVG summary badge `badge.svg` was generated and sealed inside the bundle.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub badge_included: bool,
+    /// SHA-256 of the exported `badge.svg`, when generated inside the bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge_svg_sha256: Option<String>,
     /// `true` when `provenance-statement.json` (in-toto Statement v1 / SLSA Provenance v1) was generated.
     #[serde(default, skip_serializing_if = "is_false")]
     pub provenance_statement_included: bool,
@@ -248,6 +258,9 @@ pub struct RunBundleExportReport {
     /// Path to `report.html` when `--report` was enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_path: Option<PathBuf>,
+    /// Path to `badge.svg` when `--badge` was enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge_path: Option<PathBuf>,
     /// Path to `<out_dir>.tar.gz` when `--tarball` was enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tarball_path: Option<PathBuf>,
@@ -432,6 +445,9 @@ pub fn export_run_bundle(
             staged.report_path = options
                 .report_generator
                 .map(|_| out_dir.join(REPORT_FILE_NAME));
+            staged.badge_path = options
+                .badge_generator
+                .map(|_| out_dir.join(BADGE_FILE_NAME));
             if let Some((tarball_name, tarball_path, sha_path, tmp_tar, sha)) = staged_tarball {
                 if let Err(err) = publish_file_no_clobber(&tmp_tar, &tarball_path) {
                     let _ = fs::remove_file(&tmp_tar);
@@ -535,14 +551,24 @@ fn export_into_staging(
     // Self-check offline --archive-root replay on the staged bundle before sealing.
     verify_archive_replay_in_dir(staging_dir, &receipt_jobs)?;
 
+    let job_ids: Vec<String> = receipt_jobs.iter().map(|j| j.job_id.clone()).collect();
     let (report_included, report_html_sha256) = if let Some(gen_fn) = options.report_generator {
-        let job_ids: Vec<String> = receipt_jobs.iter().map(|j| j.job_id.clone()).collect();
         let html_bytes = gen_fn(staging_dir, &job_ids)
             .context("failed to render offline report.html for exported bundle")?;
         let report_path = staging_dir.join(REPORT_FILE_NAME);
         secure_io::write_atomic(&report_path, &html_bytes, false)
             .with_context(|| format!("failed to write {}", report_path.display()))?;
         (true, Some(sha256_bytes(&html_bytes)))
+    } else {
+        (false, None)
+    };
+    let (badge_included, badge_svg_sha256) = if let Some(gen_fn) = options.badge_generator {
+        let badge_bytes = gen_fn(staging_dir, &job_ids)
+            .context("failed to render offline badge.svg for exported bundle")?;
+        let badge_path = staging_dir.join(BADGE_FILE_NAME);
+        secure_io::write_atomic(&badge_path, &badge_bytes, false)
+            .with_context(|| format!("failed to write {}", badge_path.display()))?;
+        (true, Some(sha256_bytes(&badge_bytes)))
     } else {
         (false, None)
     };
@@ -559,6 +585,8 @@ fn export_into_staging(
         ro_crate_included: options.ro_crate,
         report_included,
         report_html_sha256,
+        badge_included,
+        badge_svg_sha256,
         provenance_statement_included: true,
     };
 
@@ -640,6 +668,7 @@ fn export_into_staging(
             .ro_crate
             .then(|| staging_dir.join(RO_CRATE_FILE_NAME)),
         report_path: report_included.then(|| staging_dir.join(REPORT_FILE_NAME)),
+        badge_path: badge_included.then(|| staging_dir.join(BADGE_FILE_NAME)),
         tarball_path: None,
         tarball_sha256: None,
         file_count: file_digests.len(),
@@ -2686,6 +2715,28 @@ pub fn verify_run_bundle(bundle_dir: &Path) -> Result<RunBundleVerifyReport> {
         );
     }
 
+    // Verify optional badge.svg receipt binding symmetrically.
+    if let Some(badge_sha) = receipt.badge_svg_sha256.as_deref() {
+        if !receipt.badge_included {
+            bail!(
+                "{} records badge_svg_sha256 while badge_included=false",
+                RECEIPT_FILE_NAME
+            );
+        }
+        verify_receipt_binding(&expected_digests, BADGE_FILE_NAME, badge_sha)?;
+    } else if receipt.badge_included {
+        bail!(
+            "{} declares badge_included=true, but badge_svg_sha256 is missing",
+            RECEIPT_FILE_NAME
+        );
+    } else if expected_digests.contains_key(BADGE_FILE_NAME) {
+        bail!(
+            "bundle contains {} without badge_included=true in {}",
+            BADGE_FILE_NAME,
+            RECEIPT_FILE_NAME
+        );
+    }
+
     // Verify receipt per-job SHA-256 bindings match SHA256SUMS.
     for job in &receipt.jobs {
         let rec_rel = format!(
@@ -3342,6 +3393,7 @@ fn build_provenance_statement(
         RECEIPT_FILE_NAME,
         REDACTION_REPORT_FILE_NAME,
         REPORT_FILE_NAME,
+        BADGE_FILE_NAME,
     ] {
         if let Some(sha) = pre_statement_digests.get(name) {
             byproducts.push(serde_json::json!({
@@ -3442,7 +3494,8 @@ fn build_provenance_statement(
                     "include_artifacts": options.include_artifacts,
                     "include_annotations": options.include_annotations,
                     "ro_crate": options.ro_crate,
-                    "report": receipt.report_included
+                    "report": receipt.report_included,
+                    "badge": receipt.badge_included
                 },
                 "internalParameters": {
                     "bundle_receipt_schema_version": receipt.schema_version,
@@ -3476,6 +3529,8 @@ fn file_encoding_format(rel_path: &str) -> &'static str {
         "application/json"
     } else if rel_path.ends_with(".html") {
         "text/html"
+    } else if rel_path.ends_with(".svg") {
+        "image/svg+xml"
     } else if rel_path.ends_with(".yaml") || rel_path.ends_with(".yml") {
         "application/yaml"
     } else if rel_path.ends_with(".log")
@@ -3719,6 +3774,9 @@ fn build_ro_crate_metadata(
         }
         if receipt.report_included && file_digests.contains_key(REPORT_FILE_NAME) {
             results.push(serde_json::json!({ "@id": REPORT_FILE_NAME }));
+        }
+        if receipt.badge_included && file_digests.contains_key(BADGE_FILE_NAME) {
+            results.push(serde_json::json!({ "@id": BADGE_FILE_NAME }));
         }
 
         let mut action = serde_json::Map::new();
@@ -3985,6 +4043,8 @@ services:
                 ro_crate_included: false,
                 report_included: false,
                 report_html_sha256: None,
+                badge_included: false,
+                badge_svg_sha256: None,
                 provenance_statement_included: false,
             },
             redaction: RedactionSummary::default(),
@@ -4188,6 +4248,7 @@ services:
                 known_secrets: BTreeSet::from(["replacement-credential".to_string()]),
                 archive_boundary: Some(root.to_owned()),
                 report_generator: None,
+                badge_generator: None,
             };
             let report = export_run_bundle(std::slice::from_ref(&record), &options).unwrap();
             let job = &report.receipt.jobs[0];
@@ -4226,6 +4287,7 @@ services:
                 known_secrets: BTreeSet::from(["supersecret-token-xyz".to_string()]),
                 archive_boundary: None,
                 report_generator: None,
+                badge_generator: None,
             },
         )
         .expect("export rich bundle");
@@ -4324,6 +4386,7 @@ services:
                 known_secrets: BTreeSet::from(["supersecret-token-xyz".to_string()]),
                 archive_boundary: Some(root.clone()),
                 report_generator: None,
+                badge_generator: None,
             },
         )
         .expect("export bundle-a");
@@ -4394,6 +4457,7 @@ services:
                     known_secrets: BTreeSet::new(),
                     archive_boundary: Some(root.clone()),
                     report_generator: None,
+                    badge_generator: None,
                 },
             )
             .expect("tarball export")
@@ -4438,6 +4502,7 @@ services:
                 known_secrets: BTreeSet::new(),
                 archive_boundary: Some(root.clone()),
                 report_generator: None,
+                badge_generator: None,
             },
         )
         .expect_err("must refuse to clobber existing tarball");
@@ -4463,6 +4528,7 @@ services:
                 known_secrets: BTreeSet::new(),
                 archive_boundary: Some(root.clone()),
                 report_generator: None,
+                badge_generator: None,
             },
         )
         .expect("export with mismatched script digest");
@@ -4491,6 +4557,7 @@ services:
                 known_secrets: BTreeSet::new(),
                 archive_boundary: Some(root.clone()),
                 report_generator: None,
+                badge_generator: None,
             },
         )
         .expect("export verify_dir");
@@ -4553,6 +4620,7 @@ services:
                     known_secrets: BTreeSet::new(),
                     archive_boundary: Some(root),
                     report_generator: None,
+                    badge_generator: None,
                 },
             )
             .expect("export never follows the private script");
@@ -4605,6 +4673,7 @@ services:
                 known_secrets: BTreeSet::new(),
                 archive_boundary: None,
                 report_generator: None,
+                badge_generator: None,
             },
         )
         .expect("export bundle with events");
@@ -4691,6 +4760,7 @@ services:
                 known_secrets: BTreeSet::from([secret.to_string()]),
                 archive_boundary: None,
                 report_generator: None,
+                badge_generator: None,
             },
         )
         .expect("export bundle");
@@ -4788,6 +4858,7 @@ services:
                 known_secrets: BTreeSet::new(),
                 archive_boundary: Some(root),
                 report_generator: None,
+                badge_generator: None,
             },
         )
         .expect("resumed job bundle export should succeed");
@@ -4838,6 +4909,7 @@ services:
                 known_secrets: BTreeSet::new(),
                 archive_boundary: Some(root),
                 report_generator: None,
+                badge_generator: None,
             },
         )
         .expect("export with app metrics");
@@ -4920,6 +4992,7 @@ services:
                 known_secrets: BTreeSet::new(),
                 archive_boundary: Some(root),
                 report_generator: Some(|_, _| Ok(b"<!doctype html><html></html>".to_vec())),
+                badge_generator: None,
             },
         )
         .expect("export bundle with ro-crate + provenance");
@@ -5086,6 +5159,7 @@ services:
                 known_secrets: BTreeSet::new(),
                 archive_boundary: Some(root),
                 report_generator: None,
+                badge_generator: None,
             },
         )
         .expect("export with artifacts");
@@ -5228,6 +5302,7 @@ services:
                 known_secrets: BTreeSet::new(),
                 archive_boundary: Some(root),
                 report_generator: None,
+                badge_generator: None,
             },
         )
         .expect("export bundle");
@@ -5312,6 +5387,7 @@ services:
                 known_secrets: BTreeSet::new(),
                 archive_boundary: Some(root),
                 report_generator: None,
+                badge_generator: None,
             },
         )
         .expect("export failed job with missing payload dir");

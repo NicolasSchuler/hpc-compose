@@ -8,7 +8,7 @@ Apply the highest matching authorization tier. `sensitive-output` is an independ
 
 May run automatically when its independent sensitive-output guard is also satisfied.
 
-`cache`, `cache inspect`, `cache list`, `completions`, `config`, `context`, `debug`, `diff`, `doctor`, `doctor fabric-smoke`, `doctor mpi-smoke`, `doctor phases`, `doctor readiness`, `events`, `explain`, `inspect`, `jobs`, `jobs list`, `lint`, `logs`, `plan`, `ps`, `pull`, `reach`, `remote`, `remote status`, `render`, `schema`, `stats`, `status`, `validate`, `watch`, `workspace`.
+`cache`, `cache inspect`, `cache list`, `completions`, `config`, `context`, `debug`, `diff`, `doctor`, `doctor fabric-smoke`, `doctor mpi-smoke`, `doctor phases`, `doctor readiness`, `events`, `explain`, `inspect`, `jobs`, `jobs list`, `jobs trends`, `lint`, `logs`, `plan`, `prompt`, `ps`, `pull`, `reach`, `remote`, `remote status`, `render`, `schema`, `stats`, `status`, `validate`, `watch`, `workspace`.
 
 ## 2. `scoped-local-mutation`
 
@@ -56,6 +56,7 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `diff` | `--remote` | unchanged | adds `network-or-ssh` | Delegates pairwise/matrix diff over SSH, or fetches the remote snapshot read-only for laptop-side --against-spec comparison. |
 | `diff` | `--html` | `scoped-local-mutation` | adds `local-write` | Writes a standalone offline comparison HTML report to the given path. |
 | `diff` | `--svg` | `scoped-local-mutation` | adds `local-write` | Writes a deterministic comparison SVG figure to the given path. |
+| `diff` | `--open` | `explicit-runtime-or-external-mutation` | adds `local-write`, `executes-user-code` | Writes a standalone offline comparison HTML report (to --html or a private temp file) and launches the default local browser. |
 | `doctor cluster-report` | `--diff` | `automatic-read-only` | removes `local-write` | Compares live probed capabilities against a checked-in cluster profile without writing. |
 | `doctor cluster-report` | `--check` | `automatic-read-only` | removes `local-write` | Compares live probed capabilities against a checked-in cluster profile without writing and exits non-zero on drift. |
 | `doctor cluster-report` | `--remote` | `explicit-runtime-or-external-mutation` | adds `network-or-ssh` | Probes cluster capabilities from the configured login node over SSH. |
@@ -95,6 +96,9 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `stats` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
 | `stats` | `--html` | `scoped-local-mutation` | adds `local-write` | Writes a standalone offline HTML report to the given path. |
 | `stats` | `--svg` | `scoped-local-mutation` | adds `local-write` | Writes a deterministic SVG figure to the given path. |
+| `stats` | `--open` | `explicit-runtime-or-external-mutation` | adds `local-write`, `executes-user-code` | Writes a standalone offline HTML report (to --html or a private temp file) and launches the default local browser. |
+| `stats` | `--receipt-svg` | `scoped-local-mutation` | adds `local-write` | Writes a deterministic thermal-printer SVG run receipt card to the given path. |
+| `stats` | `--badge` | `scoped-local-mutation` | adds `local-write` | Writes a Shields-style offline SVG summary badge to the given path. |
 | `status` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
 | `test` | `--submit` | `explicit-quota` | adds `scheduler-read`, `scheduler-submit` | Submits the finite smoke test to Slurm. |
 | `test` | `--preemption` | `explicit-destructive` | adds `scheduler-read`, `scheduler-submit`, `scheduler-cancel` | Submits, signals, requeues, and observes a synthetic preemption drill. |
@@ -103,6 +107,7 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `up` | `--resume-diff-only` | `automatic-read-only` | removes `local-write`, `executes-user-code`, `network-or-ssh`, `scheduler-read`, `scheduler-submit`, `scheduler-cancel`, `polls` | Prints only the resume-sensitive diff and exits. |
 | `up` | `--local` | `explicit-runtime-or-external-mutation` | removes `scheduler-read`, `scheduler-submit`, `scheduler-cancel` | Runs workload code through the local launcher instead of Slurm. |
 | `watch` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the watch over SSH (line mode by default, or interactive PTY TUI with --watch-mode tui). |
+| `watch` | `--export-cast` | `scoped-local-mutation` | adds `local-write`; removes `scheduler-read`, `polls` | Synthesizes a deterministic offline asciinema v2 (.cast) screencast from --archive-root without contacting Slurm or polling. |
 
 ## Sensitive-output rule
 

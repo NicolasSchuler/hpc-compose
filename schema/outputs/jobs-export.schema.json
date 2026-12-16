@@ -256,6 +256,13 @@
     "RunBundleExportReport": {
       "description": "Result returned by [`export_run_bundle`].",
       "properties": {
+        "badge_path": {
+          "description": "Path to `badge.svg` when `--badge` was enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "checksums_path": {
           "description": "Path to `SHA256SUMS`.",
           "type": "string"
@@ -336,6 +343,17 @@
     "RunBundleReceipt": {
       "description": "Top-level `bundle-receipt.json` sealing a publish-safe run bundle.",
       "properties": {
+        "badge_included": {
+          "description": "`true` when offline SVG summary badge `badge.svg` was generated and sealed inside the bundle.",
+          "type": "boolean"
+        },
+        "badge_svg_sha256": {
+          "description": "SHA-256 of the exported `badge.svg`, when generated inside the bundle.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "export_policy_version": {
           "description": "Allowlist and redaction policy version.",
           "format": "uint32",

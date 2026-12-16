@@ -157,6 +157,15 @@ pub(super) fn liveness_text(badge: &LivenessBadge, g: &Glyphs) -> String {
 pub(super) fn data_state_badge(m: &WatchFrameModel<'_>, g: &Glyphs) -> String {
     let style = &m.style;
     if m.archive_mode {
+        if let Some(replay) = m.replay_badge.as_ref() {
+            let icon = if replay.playing { g.replay } else { "||" };
+            let label = if replay.playing { "REPLAY" } else { "PAUSED" };
+            return style.info(&format!(
+                "{icon} {label} {} {}",
+                g.dot,
+                replay.summary_text()
+            ));
+        }
         return style.info(&format!("{} ARCHIVE {} offline replay", g.replay, g.dot));
     }
     let delayed =

@@ -27,7 +27,7 @@ use crate::job::observations::{
     load_runtime_state_bounded, walltime_progress,
 };
 use crate::job::repository::SubmissionRecord;
-use crate::term::StyleContext;
+use crate::term::{JobTransitionNotifier, StyleContext};
 use anyhow::{Result, bail};
 use hpc_compose::cli::HoldOnExit;
 use std::time::{Duration, Instant};
@@ -383,14 +383,60 @@ fn run_watch_session<'a>(
     // the per-second clock. Idle wake-ups skip formatting entirely.
     let mut dirty = true;
     let mut last_tail = Instant::now();
+    let mut last_replay_tick = Instant::now();
     let mut last_walltime: Option<WalltimeProgress> = None;
     let mut last_badge: Option<LivenessBadge> = None;
     let mut last_now = 0u64;
     let mut last_render_size: Option<(usize, usize)> = None;
+    let notify_mode = if session.archive_mode {
+        crate::term::TerminalNotificationMode::Off
+    } else {
+        session.prefs.notify
+    };
+    let mut notifier = if session.prefs.assume_new_submission {
+        JobTransitionNotifier::for_new_submission(notify_mode, &record.job_id)
+    } else {
+        JobTransitionNotifier::new(notify_mode, &record.job_id)
+    };
+    let seed_ready = !session.snapshot.services.is_empty()
+        && session
+            .snapshot
+            .services
+            .iter()
+            .any(|s| s.readiness_configured == Some(true))
+        && session
+            .snapshot
+            .services
+            .iter()
+            .filter(|s| s.readiness_configured == Some(true))
+            .all(|s| s.healthy == Some(true));
+    let seed_alert = session.notification_alert();
+    if session.prefs.assume_new_submission {
+        notifier.notify_on_change(
+            &session.snapshot.scheduler.state,
+            session.snapshot.scheduler.terminal,
+            session.snapshot.scheduler.failed,
+            seed_ready,
+            seed_alert.as_deref(),
+        );
+    } else {
+        let _ = notifier.observe(
+            &session.snapshot.scheduler.state,
+            session.snapshot.scheduler.terminal,
+            session.snapshot.scheduler.failed,
+            seed_ready,
+            seed_alert.as_deref(),
+        );
+    }
 
     let outcome = loop {
         if let Some(signum) = pending_terminal_signal() {
             return Err(anyhow::Error::new(WatchTerminatedBySignal { signum }));
+        }
+        let replay_dt = last_replay_tick.elapsed();
+        if replay_dt >= Duration::from_millis(80) {
+            last_replay_tick = Instant::now();
+            dirty |= session.advance_replay(replay_dt);
         }
         if let Some(worker) = &worker {
             let had_status_error = session.status_error.is_some();
@@ -400,6 +446,26 @@ fn run_watch_session<'a>(
                 // (or anything else that reached the terminal) survives.
                 renderer.invalidate();
             }
+            let all_ready = !session.snapshot.services.is_empty()
+                && session
+                    .snapshot
+                    .services
+                    .iter()
+                    .any(|s| s.readiness_configured == Some(true))
+                && session
+                    .snapshot
+                    .services
+                    .iter()
+                    .filter(|s| s.readiness_configured == Some(true))
+                    .all(|s| s.healthy == Some(true));
+            let alert = session.notification_alert();
+            notifier.notify_on_change(
+                &session.snapshot.scheduler.state,
+                session.snapshot.scheduler.terminal,
+                session.snapshot.scheduler.failed,
+                all_ready,
+                alert.as_deref(),
+            );
         }
         if last_tail.elapsed() >= LOG_TAIL_INTERVAL {
             last_tail = Instant::now();

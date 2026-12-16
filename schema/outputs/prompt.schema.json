@@ -1,0 +1,118 @@
+{
+  "$defs": {
+    "PromptStateKind": {
+      "description": "High-level state reported by `hpc-compose prompt --format json`.",
+      "enum": [
+        "idle",
+        "queued",
+        "running",
+        "degraded",
+        "failed",
+        "completed",
+        "auth_required"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/prompt.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Read-only local shell-prompt payload (`hpc-compose prompt --format json`).",
+  "properties": {
+    "active": {
+      "type": "boolean"
+    },
+    "active_phase": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cluster": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cpu_util_pct": {
+      "format": "double",
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "display_name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "elapsed_seconds": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "extra_jobs": {
+      "default": 0,
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "failed": {
+      "default": false,
+      "type": "boolean"
+    },
+    "gpu_util_pct": {
+      "format": "double",
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "job_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rendered": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "scheduler_state": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "source": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "stale": {
+      "default": false,
+      "type": "boolean"
+    },
+    "state": {
+      "$ref": "#/$defs/PromptStateKind"
+    }
+  },
+  "required": [
+    "schema_version",
+    "active",
+    "state"
+  ],
+  "title": "PromptOutput",
+  "type": "object"
+}

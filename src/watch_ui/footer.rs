@@ -263,6 +263,24 @@ fn footer_keys(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
         ),
         ("COPY", copy_caps),
     ];
+    if m.replay_badge.is_some() {
+        let step_keys = if style.unicode() {
+            "\u{2190}/\u{2192}"
+        } else {
+            "[/]"
+        };
+        groups.insert(
+            0,
+            (
+                "REPLAY",
+                vec![
+                    ("Space", "play/pause"),
+                    (step_keys, "step"),
+                    ("+/-", "speed"),
+                ],
+            ),
+        );
+    }
     if !m.readonly
         && !m.archive_mode
         && !m.snapshot.scheduler.terminal

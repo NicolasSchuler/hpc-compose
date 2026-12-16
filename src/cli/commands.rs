@@ -781,6 +781,18 @@ pub enum SubmissionCommand {
         #[arg(
             long,
             value_enum,
+            value_name = "MODE",
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "auto",
+            conflicts_with_all = ["detach", "dry_run"],
+            help_heading = WATCH_HEADING,
+            help = "Emit terminal notifications (OSC 777/9 + bell) on job transitions (auto|osc|bell|off; env: HPC_COMPOSE_NOTIFY)"
+        )]
+        notify: Option<super::TerminalNotificationMode>,
+        #[arg(
+            long,
+            value_enum,
             value_name = "FORMAT",
             requires = "up_output_mode",
             help_heading = OUTPUT_HEADING,
@@ -1684,6 +1696,62 @@ pub enum ObservationCommand {
             help = "Glyph set for the watch TUI (auto detects UTF-8 locale, ascii forces 7-bit ASCII)"
         )]
         glyphs: super::WatchGlyphMode,
+        #[arg(
+            long,
+            requires = "archive_root",
+            conflicts_with = "remote",
+            help_heading = WATCH_HEADING,
+            help = "Play back an archived run as a timeline DVR (Space play/pause, Left/Right step, +/- speed)"
+        )]
+        replay: bool,
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "archive_root",
+            conflicts_with_all = ["remote", "replay"],
+            help_heading = WATCH_HEADING,
+            help = "Export an offline, byte-deterministic asciinema v2 (.cast) screencast from --archive-root"
+        )]
+        export_cast: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "MULTIPLIER",
+            requires = "export_cast",
+            default_value_t = 15.0,
+            help_heading = WATCH_HEADING,
+            help = "Playback speed multiplier for --export-cast relative to recorded wall time (0.05..=1000, e.g. 15)"
+        )]
+        cast_speed: f64,
+        #[arg(
+            long,
+            value_name = "COLS",
+            requires = "export_cast",
+            default_value_t = 120,
+            help_heading = WATCH_HEADING,
+            help = "Virtual terminal width in columns for --export-cast (40..=300)"
+        )]
+        cast_cols: u16,
+        #[arg(
+            long,
+            value_name = "ROWS",
+            requires = "export_cast",
+            default_value_t = 30,
+            help_heading = WATCH_HEADING,
+            help = "Virtual terminal height in rows for --export-cast (12..=120)"
+        )]
+        cast_rows: u16,
+        #[arg(
+            long,
+            value_enum,
+            value_name = "MODE",
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "auto",
+            conflicts_with = "archive_root",
+            help_heading = WATCH_HEADING,
+            help = "Emit terminal notifications (OSC 777/9 + bell) on job transitions (auto|osc|bell|off; env: HPC_COMPOSE_NOTIFY)"
+        )]
+        notify: Option<super::TerminalNotificationMode>,
         #[arg(long = "hint-remote", hide = true)]
         hint_remote: Option<String>,
         #[arg(long = "hint-file", hide = true)]
@@ -1706,6 +1774,56 @@ pub enum ObservationCommand {
             help = "Path to the sacct executable"
         )]
         sacct_bin: String,
+    },
+    #[command(
+        display_order = 212,
+        about = "Print a fast, local-only shell prompt segment (Starship, zsh, fish, tmux)",
+        long_about = "Emit a compact one-line status segment for shell prompts (Starship, zsh, fish, tmux) using strictly local files: `.hpc-compose/` tracked state and/or `hpc-compose-bar`'s cached `snapshot.json`. Never forks `squeue`/`sacct` or opens SSH connections, and prints nothing (exit 0) when idle.",
+        after_help = PROMPT_HELP
+    )]
+    Prompt {
+        #[arg(
+            long,
+            value_enum,
+            value_name = "FORMAT",
+            default_value = "text",
+            help_heading = OUTPUT_HEADING,
+            help = "Prompt output format (text, starship, tmux, json)"
+        )]
+        format: super::PromptFormat,
+        #[arg(
+            long,
+            value_enum,
+            value_name = "SOURCE",
+            default_value = "auto",
+            help_heading = TARGET_HEADING,
+            help = "Local state source to read without contacting Slurm or SSH (auto, local, bar)"
+        )]
+        source: super::PromptSource,
+        #[arg(
+            long,
+            value_name = "DIR",
+            help_heading = TARGET_HEADING,
+            help = "Override hpc-compose-bar state directory containing snapshot.json (env: HPC_COMPOSE_BAR_STATE_DIR)"
+        )]
+        bar_state_dir: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "Also render cleanly completed jobs (hidden by default so idle prompts stay quiet)"
+        )]
+        show_completed: bool,
+        #[arg(
+            long,
+            help = "Use 7-bit ASCII status glyphs instead of Unicode symbols"
+        )]
+        ascii: bool,
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            default_value_t = 1800,
+            help = "Hide cached snapshots or pending records older than this many seconds (0 disables expiry)"
+        )]
+        max_age_seconds: u64,
     },
     #[command(
         display_order = 200,
@@ -1846,7 +1964,9 @@ pub enum ReportsCommand {
         display_order = 250,
         about = "Show tracked runtime metrics and step stats",
         long_about = "Read tracked metrics and Slurm step statistics for a submitted job. Prefer machine-readable formats when integrating with dashboards or scripts.",
-        after_help = STATS_HELP
+        after_help = STATS_HELP,
+        group = clap::ArgGroup::new("stats_html_target").args(["html", "open"]).multiple(true),
+        group = clap::ArgGroup::new("stats_receipt_target").args(["receipt", "receipt_svg"]).multiple(true),
     )]
     Stats {
         #[arg(
@@ -1907,7 +2027,46 @@ pub enum ReportsCommand {
         svg: Option<PathBuf>,
         #[arg(
             long,
-            requires = "html",
+            conflicts_with = "remote",
+            help_heading = OUTPUT_HEADING,
+            help = "Render an offline HTML report (to --html or a private temp file) and open it in the default browser"
+        )]
+        open: bool,
+        #[arg(
+            long,
+            conflicts_with = "remote",
+            help_heading = OUTPUT_HEADING,
+            help = "Print a compact terminal GPU run receipt summarizing runtime, coverage, utilization, energy, and digests"
+        )]
+        receipt: bool,
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with = "remote",
+            help_heading = OUTPUT_HEADING,
+            help = "Write a deterministic thermal-printer SVG run receipt card to FILE"
+        )]
+        receipt_svg: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "G_PER_KWH",
+            requires = "stats_receipt_target",
+            conflicts_with = "remote",
+            help_heading = OUTPUT_HEADING,
+            help = "Optional grid carbon intensity (gCO2/kWh) for opt-in CO2 estimate on --receipt / --receipt-svg"
+        )]
+        co2_g_per_kwh: Option<f64>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with = "remote",
+            help_heading = OUTPUT_HEADING,
+            help = "Write a Shields-style offline SVG summary badge for this run to FILE"
+        )]
+        badge: Option<PathBuf>,
+        #[arg(
+            long,
+            requires = "stats_html_target",
             conflicts_with = "remote",
             help_heading = OUTPUT_HEADING,
             help = "Add a panel of the local, non-authoritative annotations.jsonl notes (redacted) to the HTML report (omitted by default)"
@@ -1986,6 +2145,13 @@ pub enum ReportsCommand {
             help = "Write a deterministic publication-grade comparison SVG figure to FILE"
         )]
         svg: Option<PathBuf>,
+        #[arg(
+            long,
+            conflicts_with_all = ["against_spec", "remote"],
+            help_heading = OUTPUT_HEADING,
+            help = "Render an offline HTML comparison report (to --html or a private temp file) and open it in the default browser"
+        )]
+        open: bool,
         #[arg(
             long,
             conflicts_with_all = ["job_id_1", "job_id_2", "jobs"],
@@ -2998,6 +3164,12 @@ pub enum JobsCommands {
         report: bool,
         #[arg(
             long,
+            conflicts_with = "verify",
+            help = "Also generate and seal a Shields-style offline SVG summary badge (badge.svg) inside the bundle before SHA256SUMS"
+        )]
+        badge: bool,
+        #[arg(
+            long,
             value_name = "DIR",
             help = "Verify an existing exported bundle offline (checksums, receipt digests, and --archive-root replay)"
         )]
@@ -3012,6 +3184,46 @@ pub enum JobsCommands {
         remote: RemoteArgs,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
         format: Option<OutputFormat>,
+    },
+    #[command(
+        about = "Show local experiment trends and sparklines across recent runs",
+        long_about = "Summarize the most recent tracked runs for the active compose context (or an unpacked --archive-root directory) in chronological order with Unicode/ASCII sparklines, git commit SHAs, config changes vs. the previous run, GPU/CPU telemetry, and application metrics (`x-slurm.extract` / `$HPC_COMPOSE_APP_METRICS_FILE`). Strictly local and read-only: never contacts Slurm or SSH.",
+        after_help = JOBS_TRENDS_HELP
+    )]
+    Trends {
+        #[arg(
+            long,
+            value_name = "N",
+            default_value_t = 12,
+            help = "Maximum number of most recent runs to display (1..=200, oldest -> newest)"
+        )]
+        limit: usize,
+        #[arg(
+            long = "metric",
+            value_name = "NAME",
+            help = "Application metric name to include (repeat for multiple; defaults to top 4 observed metrics)"
+        )]
+        metrics: Vec<String>,
+        #[arg(
+            long,
+            help = "Include one-off `run` and `notebook` submissions alongside main compose runs"
+        )]
+        all_kinds: bool,
+        #[arg(
+            long,
+            value_name = "DIR",
+            help_heading = TARGET_HEADING,
+            help = "Read tracked runs offline from an unpacked --archive-root directory"
+        )]
+        archive_root: Option<PathBuf>,
+        #[arg(
+            long,
+            value_enum,
+            value_name = "FORMAT",
+            help_heading = OUTPUT_HEADING,
+            help = "Output format (text, json, or csv)"
+        )]
+        format: Option<CsvOutputFormat>,
     },
 }
 

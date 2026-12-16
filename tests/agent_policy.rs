@@ -268,6 +268,9 @@ fn effect_sensitive_flags_are_classified_or_covered_by_the_base() {
         ("--out", "local-write"),
         ("--html", "local-write"),
         ("--svg", "local-write"),
+        ("--receipt-svg", "local-write"),
+        ("--badge", "local-write"),
+        ("--export-cast", "local-write"),
         ("--script-out", "local-write"),
         ("--fix", "local-write"),
         ("--submit", "scheduler-submit"),
@@ -275,7 +278,6 @@ fn effect_sensitive_flags_are_classified_or_covered_by_the_base() {
         ("--preflight", "local-write"),
         ("--fs-probes", "scheduler-submit"),
         ("--run", "executes-user-code"),
-        ("--open", "network-or-ssh"),
         ("--remote", "network-or-ssh"),
         ("--show-values", "sensitive-output"),
         ("--show-script", "sensitive-output"),
@@ -285,6 +287,22 @@ fn effect_sensitive_flags_are_classified_or_covered_by_the_base() {
 
     for command in &policy.commands {
         let flags = long_flags(command_at_path(&cli, &command.path));
+        if flags.contains("--open") {
+            let expected = if command.path == "reach" {
+                "network-or-ssh"
+            } else {
+                "executes-user-code"
+            };
+            assert!(
+                command.effects.iter().any(|item| item == expected)
+                    || command.overrides.iter().any(|override_| {
+                        override_.flags.iter().any(|item| item == "--open")
+                            && override_.add_effects.iter().any(|item| item == expected)
+                    }),
+                "{} exposes effect-sensitive --open without base or override effect {expected}",
+                command.path
+            );
+        }
         for (flag, effect) in cases {
             if !flags.contains(flag) || command.effects.iter().any(|item| item == effect) {
                 continue;

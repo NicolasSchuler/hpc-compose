@@ -27,8 +27,8 @@ Add new variants along these seams without rewriting core orchestration:
 
 - **Runtime & container backends:** [`RuntimeBackend`](src/spec/compose.rs) (`Pyxis`, `Apptainer`, `Singularity`, `Host`), [`ContainerPrepareBackend`](src/prepare/backend.rs) (`PyxisBackend`, SIF backend), and backend-dispatched rendering in [`src/render/command.rs`](src/render/command.rs).
 - **Render targets:** [`RenderTarget`](src/render/options.rs) (`Sbatch`, `ActiveAllocation`) over structured `RenderedScript` sections, plus [`src/render/local.rs`](src/render/local.rs) embedding `RenderedScript::to_embedded_body()`.
-- **Telemetry collectors & run insights:** [`MetricsCollector`](src/spec/observability.rs) (`Gpu`, `Slurm`, `Cpu`) -> `job::{telemetry,sampler_protocol,measurement}` -> single-source derivations in [`src/insight/run_telemetry.rs`](src/insight/run_telemetry.rs) shared by `watch_ui`, `report`, and `jobs list`.
-- **Reporting & versioned CLI output:** [`output::contract`](src/output/contract.rs) flatten envelopes (`schema_version = 1`, schemas pinned in `schema/outputs/`) and [`src/report/`](src/report/mod.rs) (`html`, `svg`, `comparison`).
+- **Telemetry collectors & run insights:** [`MetricsCollector`](src/spec/observability.rs) (`Gpu`, `Slurm`, `Cpu`) -> `job::{telemetry,sampler_protocol,measurement,trends}` -> single-source derivations in [`src/insight/run_telemetry.rs`](src/insight/run_telemetry.rs) shared by `watch_ui` (including offline `replay` and `cast` export), `report`, and `jobs list`.
+- **Reporting & versioned CLI output:** [`output::contract`](src/output/contract.rs) flatten envelopes (`schema_version = 1`, schemas pinned in `schema/outputs/`) and [`src/report/`](src/report/mod.rs) (`html`, `svg`, `comparison`, `receipt`, `badge`).
 - **I/O & probe injection seams:** `PrepareReporter`, `FsProbeReporter`, `QueueWaitReporter`, `WatchEventSource`, and `runtime_plan::build_runtime_plan_with_fingerprinter`.
 - **Companion tools:** Separate binaries under [`companions/`](companions/README.md) that talk to `hpc-compose` exclusively via CLI `--format json` contracts, never by importing library internals.
 

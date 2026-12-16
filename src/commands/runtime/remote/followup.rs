@@ -612,6 +612,9 @@ pub(crate) fn remote_jobs_export(
     if options.report {
         export_args.push("--report".to_string());
     }
+    if options.badge {
+        export_args.push("--badge".to_string());
+    }
     export_args.push("--format".to_string());
     export_args.push("json".to_string());
     export_args.push("--out".to_string());
@@ -720,6 +723,7 @@ pub(crate) fn remote_jobs_export(
             .ro_crate
             .then(|| local_out.join("ro-crate-metadata.json")),
         report_path: options.report.then(|| local_out.join("report.html")),
+        badge_path: options.badge.then(|| local_out.join("badge.svg")),
         tarball_path,
         tarball_sha256,
         file_count: verified.files_verified,
@@ -746,6 +750,9 @@ pub(crate) fn remote_jobs_export(
             }
             if let Some(html_report) = &report.report_path {
                 println!("  report:     {}", html_report.display());
+            }
+            if let Some(badge) = &report.badge_path {
+                println!("  badge:      {}", badge.display());
             }
             if let Some(tarball) = &report.tarball_path {
                 println!(
@@ -869,14 +876,29 @@ pub(crate) fn remote_followup_to(
             prepend_no_color = true;
         }
     }
+    let notify_env_prefix = adjust
+        .notify_mode
+        .and_then(crate::term::remote_notify_env_prefix);
+    if let Some(mode) = adjust.notify_mode
+        && !raw
+            .iter()
+            .any(|arg| arg == "--notify" || arg.starts_with("--notify="))
+    {
+        adjust
+            .extra_args
+            .push(format!("--notify={}", mode.as_cli_str()));
+    }
     let interactive_tty = adjust.tty;
     let mut parts = vec![
         "cd".to_string(),
         "--".to_string(),
         shell_quote::quote(stage),
         "&&".to_string(),
-        shell_quote::quote(&remote_bin),
     ];
+    if let Some(prefix) = notify_env_prefix {
+        parts.push(prefix);
+    }
+    parts.push(shell_quote::quote(&remote_bin));
     if prepend_no_color {
         parts.push("--color".to_string());
         parts.push("never".to_string());

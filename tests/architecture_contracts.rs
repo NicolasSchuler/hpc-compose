@@ -1286,7 +1286,7 @@ fn job_submodules_form_strict_acyclic_dag() {
     assert_no_edges(&graph, "stats", &["status", "verify"]);
 
     let top_level_consumers = [
-        "bundle", "cleanup", "diff", "history", "logs", "stats", "verify",
+        "bundle", "cleanup", "diff", "history", "logs", "stats", "trends", "verify",
     ];
     for source in graph.keys() {
         assert_no_edges(&graph, source, &top_level_consumers);

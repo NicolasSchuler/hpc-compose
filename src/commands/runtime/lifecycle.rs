@@ -604,6 +604,7 @@ pub(crate) struct JobsExportCliOptions {
     pub(crate) include_annotations: bool,
     pub(crate) ro_crate: bool,
     pub(crate) report: bool,
+    pub(crate) badge: bool,
     pub(crate) verify: Option<PathBuf>,
     pub(crate) archive_root: Option<PathBuf>,
     pub(crate) format: Option<OutputFormat>,
@@ -623,10 +624,11 @@ pub(crate) fn jobs_export(
             || options.include_annotations
             || options.ro_crate
             || options.report
+            || options.badge
             || options.archive_root.is_some()
         {
             return crate::commands::usage_error(
-                "jobs export --verify cannot be combined with export flags (--out, --job-id, --jobs, --tarball, --include-logs, --include-artifacts, --include-annotations, --ro-crate, --report, --archive-root)",
+                "jobs export --verify cannot be combined with export flags (--out, --job-id, --jobs, --tarball, --include-logs, --include-artifacts, --include-annotations, --ro-crate, --report, --badge, --archive-root)",
             );
         }
         let report = verify_run_bundle(&verify_dir)?;
@@ -714,6 +716,9 @@ pub(crate) fn jobs_export(
             report_generator: options
                 .report
                 .then_some(crate::report::render_bundle_report_html),
+            badge_generator: options
+                .badge
+                .then_some(crate::report::render_bundle_badge_svg),
         },
     )?;
 
@@ -737,6 +742,9 @@ pub(crate) fn jobs_export(
             if let Some(html_report) = &report.report_path {
                 println!("  report:     {}", html_report.display());
             }
+            if let Some(badge) = &report.badge_path {
+                println!("  badge:      {}", badge.display());
+            }
             if let Some(tarball) = &report.tarball_path {
                 println!(
                     "  tarball:    {} (sha256: {})",
@@ -756,6 +764,54 @@ pub(crate) fn jobs_export(
                     report
                 ))
                 .context("failed to serialize jobs export output")?
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn jobs_trends(
+    context: Option<ResolvedContext>,
+    limit: usize,
+    metrics: Vec<String>,
+    include_all_kinds: bool,
+    archive_root: Option<PathBuf>,
+    format: Option<hpc_compose::cli::CsvOutputFormat>,
+) -> Result<()> {
+    let (records, archive_boundary) = if let Some(root) = archive_root.as_deref() {
+        let canonical = std::fs::canonicalize(root)
+            .with_context(|| format!("failed to canonicalize archive root {}", root.display()))?;
+        let records =
+            hpc_compose::job::repository::scan_submission_records_from_archive_root(&canonical)?;
+        (records, Some(canonical))
+    } else {
+        let ctx = context
+            .as_ref()
+            .context("internal error: missing context for local jobs trends")?;
+        let records = hpc_compose::job::repository::scan_job_records(&ctx.compose_file.value)?;
+        (records, None)
+    };
+    let report = hpc_compose::job::diagnosis::build_job_trends_report(
+        &records,
+        &hpc_compose::job::diagnosis::JobTrendsOptions {
+            limit,
+            metrics,
+            include_all_kinds,
+            archive_boundary,
+        },
+    );
+    match output::resolve_diff_matrix_format(format) {
+        hpc_compose::cli::CsvOutputFormat::Text => {
+            output::print_job_trends_report(&report).context("failed to write jobs trends")?;
+        }
+        hpc_compose::cli::CsvOutputFormat::Csv => {
+            print!("{}", output::job_trends_csv(&report));
+        }
+        hpc_compose::cli::CsvOutputFormat::Json => {
+            println!(
+                "{}",
+                crate::output::to_pretty_json(&output::contract::JobTrendsOutput::new(report))
+                    .context("failed to serialize jobs trends output")?
             );
         }
     }

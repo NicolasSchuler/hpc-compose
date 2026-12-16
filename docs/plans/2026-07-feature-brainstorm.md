@@ -1,7 +1,7 @@
 # Product Backlog
 
-- **Last reviewed:** 2026-12-07
-- **Current release baseline:** hpc-compose v0.4.0
+- **Last reviewed:** 2026-12-16
+- **Current release baseline:** hpc-compose v0.4.1
 - **Source of truth:** this file; the manual publishes it through an include
 - **Scope:** product candidates and explicit decisions beyond the short strategic roadmap
 
@@ -34,6 +34,7 @@ Clap path, tests, manpage, and user docs must agree.
 | RW-09 | Record content-addressed provenance for staged datasets, models, and prepared container images. | `shipped` | [Artifacts and Resume provenance docs](https://nicolasschuler.github.io/hpc-compose/artifacts-and-resume.html), [runtime tests](https://github.com/NicolasSchuler/hpc-compose/blob/main/tests/cli_runtime.rs), [`prepare` manpage](https://github.com/NicolasSchuler/hpc-compose/blob/main/man/man1/hpc-compose-prepare.1) | Keep static planning offline; digest capture runs during `prepare` and `up` cache publication. |
 | RW-10 | Generalize sweep early termination to ASHA-style rung pruning. | `superseded` | Removed `sweep` command group pre-1.0. | Reopen only if sweep orchestration returns outside core. |
 | RW-11 | Export a tracked run in a publish-safe, `--archive-root`-replayable bundle with opt-in Workflow Run RO-Crate metadata. | `shipped` | [Artifacts and Resume run-bundle docs](https://nicolasschuler.github.io/hpc-compose/artifacts-and-resume.html), [CLI reference](https://nicolasschuler.github.io/hpc-compose/cli-reference.html#tracked-runtime), [archive replay tests](https://github.com/NicolasSchuler/hpc-compose/blob/main/tests/archive_replay.rs), [`jobs` manpage](https://github.com/NicolasSchuler/hpc-compose/blob/main/man/man1/hpc-compose-jobs.1) | Keep raw diagnostics, hostnames, GPU UUIDs, accounts, and secrets strictly excluded or deterministically pseudonymized. |
+| RW-12 | Add a generic, overlay-friendly service command wrapper (`wrap` / `--wrap`) for plugging in fine-grained profilers (`nsys`, `rocprof`, `LIKWID`, `perf`, `Kieker`) without copying base `command:`. | `candidate` | [Files and Directories overlay docs](https://nicolasschuler.github.io/hpc-compose/files-and-directories.html), [Runtime Observability](https://nicolasschuler.github.io/hpc-compose/runtime-observability.html) | Target `v0.5.0`: keep it a single-line string/argv shorthand (auto-deriving the redaction-safe tool label from `argv[0]` and hashing full argv so `diff` flags profiled vs. unprofiled runs without leaking paths/secrets), reusing `epilogue`, `$HPC_COMPOSE_APP_METRICS_FILE`, and `x-slurm.artifacts` instead of adding per-profiler YAML blocks. |
 
 ## Cluster Citizenship
 
@@ -80,6 +81,8 @@ Clap path, tests, manpage, and user docs must agree.
 | DX-08 | Migrate older spec versions with a diff-previewing `lint --migrate`. | `candidate` | [`lint --fix` foundation](https://nicolasschuler.github.io/hpc-compose/cli-reference.html#lint-rules) | Introduce a spec-version contract and at least one real migration before adding the command. |
 | DX-09 | Search version-matched embedded documentation offline. | `superseded` | Pruned pre-1.0 (archived at `archive/slr-2026`); use published mdBook pages and `--help`. | Reopen only if offline login-node docs search becomes necessary beyond CLI help and `llms-ctx`. |
 | DX-10 | Compare the current effective spec against a tracked run before submission. | `shipped` | [`diff --against-spec` docs](https://nicolasschuler.github.io/hpc-compose/cli-reference.html#tracked-runtime), [runtime tests](https://github.com/NicolasSchuler/hpc-compose/blob/main/tests/cli_runtime.rs), [manpage](https://github.com/NicolasSchuler/hpc-compose/blob/main/man/man1/hpc-compose-diff.1) | Preserve secret redaction and self-contained snapshots. |
+| DX-11 | Re-assess the entire YAML spec system and authoring style for usability, excessive nesting, overcomplicated rules/definitions, and shorthand consistency. | `candidate` | [Spec Reference](https://nicolasschuler.github.io/hpc-compose/spec-reference.html), [Examples](https://nicolasschuler.github.io/hpc-compose/examples.html) | Target `v0.5.0` before expanding spec surface area further: audit real-world specs for deep nesting (e.g., `services.<name>.x-slurm.*`), verbose/redundant blocks, and overcomplicated validation or merge rules; pair any simplifications with an explicit migration path (`DX-08`) and updated schema/docs. |
+| DX-12 | Make the opt-in menu-bar companion pet (`hpc-compose-bar`, `pet_enabled`) react visually to `hpc-compose` phases and telemetry states (weight-lifting during `model_load`, sprinting at high GPU compute, sweating near power/VRAM limits, dozing during `undeclared_idle`, celebrating on `COMPLETED`). | `candidate` | [Runtime Observability](https://nicolasschuler.github.io/hpc-compose/runtime-observability.html) | Keep `pet_enabled = false` by default and strictly isolated inside `companions/hpc-compose-bar` consuming public CLI JSON; design cohesive pixel/vector states for macOS SwiftUI and Linux tray before implementing. |
 
 ## Cross-Cutting and Long-Horizon Items
 
@@ -93,6 +96,7 @@ Clap path, tests, manpage, and user docs must agree.
 | MOON-04 | Hot-swap laptop edits inside a held allocation. | `candidate` | [`alloc` and development modes](https://nicolasschuler.github.io/hpc-compose/development-workflow.html) | Prove robust one-OTP synchronization and an idle-allocation guard before combining the workflows. |
 | MOON-05 | Add CPU/GPU power postures and power-capped runs. | `candidate` | [`stats` and `x-slurm` allocation controls](https://nicolasschuler.github.io/hpc-compose/runtime-observability.html) | Separate unprivileged Slurm CPU controls from site-admin GPU controls and require capability evidence. |
 | MOON-06 | Estimate queue what-if outcomes across resource geometries. | `candidate` | [cluster profile discovery](https://nicolasschuler.github.io/hpc-compose/cluster-profiles.html) | Start with measured personal-history quantiles; never label an estimate a scheduler simulation. |
+| MOON-07 | Combine split-leaf Merkle trees (verifiable selective redaction) with Slurm Prolog/Epilog-witnessed append-only transparency logs (Rekor/Sigsum/C2SP) for anti-backdating and anti-cherry-picking run provenance. | `candidate` | [Artifacts and Resume run-bundle docs](https://nicolasschuler.github.io/hpc-compose/artifacts-and-resume.html) | Keep core `hpc-compose` unprivileged and zero-egress; prototype split public/private pseudonymized leaves, RFC 6962 domain-separated Merkle proofs, and an opt-in admin Slurm Prolog/Epilog witness post-ICPE (see `docs/plans/provenance-and-signing-design.md` Section 10). |
 
 ## Review Rules
 

@@ -92,6 +92,8 @@ wait_for_service_healthy() {
         continue
       fi
       echo "Dependency '$dependency' exited with status $status before it became healthy for service '$target'" >&2
+    else
+      append_event "service.readiness_failed" "$dependency" ""
     fi
     return 1
   done
@@ -158,6 +160,7 @@ wait_for_service_readiness() {
       echo "Service '$service' exited with status $status before becoming healthy" >&2
       return 1
     fi
+    append_event "service.readiness_failed" "$service" ""
     if [[ "${SERVICE_FAILURE_POLICY_MODE[index]:-fail_job}" == "ignore" ]]; then
       SERVICE_READINESS_SETTLED[index]="1"
       echo "Service '$service' timed out waiting for readiness; continuing because failure_policy is ignore" >&2

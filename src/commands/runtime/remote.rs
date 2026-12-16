@@ -28,7 +28,7 @@ pub(crate) use capture::{
     run_remote_host_command_capture_with_options,
 };
 pub(crate) use command::{FollowupAdjustments, RemoteUpOptions, WatchRemoteForwarding};
-use command::{build_remote_command_many, forwarded_global_flags, forwarded_up_flags};
+use command::{forwarded_global_flags, forwarded_up_flags};
 pub(crate) use followup::{
     RemoteFollowupTarget, maybe_remote_followup, print_comparison_input, remote_diff_against_spec,
     remote_followup, remote_followup_to, remote_jobs_export, run_remote_followup_capture,
@@ -116,6 +116,10 @@ pub(crate) fn remote_up(
     let install_mode = resolve_install_mode(options.install_mode, install_env.as_deref());
     let dry_run = options.dry_run;
     let assume_yes = options.yes;
+    let notify_env_prefix = (!options.detach && !options.dry_run)
+        .then_some(options.notify)
+        .flatten()
+        .and_then(crate::term::remote_notify_env_prefix);
     let up_flags = forwarded_up_flags(options.clone())?;
     let stage = remote_stage_path_with_base(&project_dir, context.remote_dir.as_deref());
     ensure_control_master_dir()?;
@@ -269,8 +273,14 @@ pub(crate) fn remote_up(
     }
 
     // 3. Delegate to the login node's hpc-compose, streaming output back.
-    let remote_command =
-        build_remote_command_many(&remote_bin, &stage, &spec_rels, &global_flags, &up_flags);
+    let remote_command = command::build_remote_command_many_with_env(
+        &remote_bin,
+        &stage,
+        &spec_rels,
+        &global_flags,
+        &up_flags,
+        notify_env_prefix.as_deref(),
+    );
     remote_step(4, &format!("Running up on {host}"));
     if show_progress {
         eprintln!(

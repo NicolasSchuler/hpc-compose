@@ -7,6 +7,24 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-16
+
+### Added
+
+- **Archive DVR replay (`watch --archive-root <DIR> --replay`):** Play back recorded run telemetry in the terminal TUI with `Space` (play/pause), `←`/`→` or `[`/`]` (step backward/forward), and `+`/`-` (speed `1x`–`60x`), with a live header `REPLAY` / `PAUSED` progress badge and replay footer keycaps.
+- **Zero-daemon SSH terminal notifications (`up --notify`, `watch --notify` / `HPC_COMPOSE_NOTIFY`):** Sanitized `OSC 777` / `OSC 9` (with `tmux` DCS passthrough) and terminal bell notifications on edge transitions (`PENDING` → `RUNNING`, all services ready, service failure / critical telemetry alert, `COMPLETED` / `FAILED`) in both TUI and line modes, with remote SSH dialect/TTY forwarding for `up --remote` and `watch --remote`.
+- **One-command browser open (`stats --open`, `diff --open`):** Renders an offline zero-CDN HTML report (to `--html <FILE>` or a unique owner-only `0o700` temp directory) and launches the platform browser (`open`, `xdg-open`, `rundll32 url.dll,FileProtocolHandler`; overridable via `HPC_COMPOSE_BROWSER_BIN`).
+- **Thermal-printer GPU Run Receipt (`stats --receipt`, `stats --receipt-svg <FILE>`, `--co2-g-per-kwh <G>`):** Compact terminal receipt and deterministic Swiss thermal-paper SVG card with honest `≥` lower-bound energy/idle badges, optional opt-in CO2 estimate, and dataset SHA-256 barcode.
+- **Offline README & artifact SVG badges (`stats --badge <FILE>`, `jobs export --badge`):** Shields.io-style zero-CDN SVG badges using checked-in Okabe-Ito WCAG AA tokens, also sealable inside `jobs export` bundles (`badge.svg` bound in `bundle-receipt.json`, `provenance-statement.json`, `ro-crate-metadata.json` with `image/svg+xml`, and `SHA256SUMS`, verified by `jobs export --verify`).
+- **Ultra-fast local shell prompt segment (`hpc-compose prompt`):** Strictly local, zero-SSH, zero-Slurm-fork status segment for Starship, zsh, fish, and tmux (`--format text|starship|tmux|json`, `--source auto|local|bar`, `--bar-state-dir`, `--show-completed`, `--ascii`, `--max-age-seconds`), reading `.hpc-compose/` and/or `hpc-compose-bar`'s cached `snapshot.json` and remaining silent (exit 0) when idle.
+- **Zero-cloud local experiment trends (`hpc-compose jobs trends`):** Chronological offline experiment ledger across recent tracked runs or `--archive-root <DIR>` with Unicode/ASCII sparklines (explicit `·`/`?` gap placeholders, never plotting missing values as zero), git commit SHAs + dirty markers, allowlisted/redacted config deltas vs. the immediately preceding run, wall time, GPU/CPU telemetry, honest `≥` lower-bound energy indicators, and `x-slurm.extract` / `$HPC_COMPOSE_APP_METRICS_FILE` application metrics (`--limit 1..=200`, `--metric`, `--all-kinds`, `--archive-root`, `--format text|json|csv`).
+- **Deterministic offline asciinema v2 screencast export (`watch --archive-root <DIR> --export-cast <FILE.cast>`):** Synthesizes a byte-deterministic asciinema v2 NDJSON recording directly from an unpacked archive using the watch TUI frame renderer and timeline replay (`--cast-speed 0.05..=1000`, `--cast-cols`, `--cast-rows`), completely immune to dropped SSH connections and redacted by construction when exported from a publish-safe bundle.
+
+### Fixed
+
+- **Canonical `events.jsonl` event catalog & HTML classification parity:** Added `KNOWN_EVENT_KINDS` (19 canonical `job.*`, `service.*`, and `phase.*` event kinds) guarded by a render-script coverage test, emitted `service.readiness_failed` on readiness probe timeouts in the rendered supervisor, fixed `report/html.rs` and `JobEvent::is_failure` event classification for nonzero `service.exited`, failed `job.finished`, `watchdog`, `service.backoff`, and `phase.too_short`, and updated the event catalog in `docs/src/runtime-observability.md`.
+- **Offline stats artifacts, signed-zero normalization & prompt telemetry parsing:** Allowed `--offline stats` with local artifact flags (`--receipt`, `--receipt-svg`, `--badge`, `--html`, `--svg`, `--open`), normalized IEEE-754 `-0.0` durations/deltas across phase rollups and trend sparklines, exposed `x-slurm.job_name` in public config diffs, and parsed production RFC 3339 `sampled_at` / string-encoded `utilization_gpu` rows in `hpc-compose prompt`.
+
 ## [0.4.0] - 2026-12-15
 
 ### Added

@@ -111,6 +111,57 @@ fn plot_left(model: &SingleRunReportModel, show_lanes: bool) -> f64 {
     (label_w + LABEL_GUTTER).max(PAD_LEFT)
 }
 
+/// Strips a delimiter-terminated shared prefix (such as `s3-lmeval-` or `s1b-`)
+/// from a group of level labels when at least one label exceeds `budget` chars,
+/// returning the shortened labels and the stripped prefix (if any).
+fn shorten_level_labels(labels: &[&str], budget: usize) -> (Vec<String>, Option<String>) {
+    if labels.len() < 2 || labels.iter().all(|l| l.chars().count() <= budget) {
+        return (labels.iter().map(|s| (*s).to_string()).collect(), None);
+    }
+    let first = labels[0];
+    let mut common_bytes = first.len();
+    for label in &labels[1..] {
+        common_bytes = first
+            .char_indices()
+            .zip(label.char_indices())
+            .take_while(|((_, a), (_, b))| a == b)
+            .last()
+            .map_or(0, |((idx, ch), _)| idx + ch.len_utf8())
+            .min(common_bytes);
+    }
+    let prefix_candidate = &first[..common_bytes];
+    let cut = prefix_candidate
+        .rfind(['-', '_', '/', ':', '.'])
+        .map(|pos| pos + 1)
+        .unwrap_or(0);
+    if cut >= 2 && labels.iter().all(|l| l.len() > cut) {
+        let prefix = first[..cut].to_string();
+        let shortened = labels.iter().map(|l| l[cut..].to_string()).collect();
+        return (shortened, Some(prefix));
+    }
+    (labels.iter().map(|s| (*s).to_string()).collect(), None)
+}
+
+/// Computes whether the comparison strip-plot x-axis needs angled labels and
+/// compact `n=k` formatting for `groups` inside `panel_w`, plus the bottom
+/// footer height below the baseline.
+fn level_panel_axis_layout(
+    groups: &[LevelGroup<'_>],
+    panel_w: f64,
+) -> (Vec<String>, Option<String>, bool, bool, f64) {
+    let column_w = panel_w / groups.len().max(1) as f64;
+    let horiz_budget = ((column_w - 4.0) / MONO_CHAR_W).floor().max(0.0) as usize;
+    let raw: Vec<&str> = groups.iter().map(|g| g.label.as_str()).collect();
+    let (short_labels, stripped_prefix) = shorten_level_labels(&raw, horiz_budget);
+    let angled = groups.len() >= 4
+        || short_labels
+            .iter()
+            .any(|l| l.chars().count() > horiz_budget.max(4));
+    let compact_n = column_w < 44.0;
+    let footer_h = if angled { 88.0 } else { 56.0 };
+    (short_labels, stripped_prefix, angled, compact_n, footer_h)
+}
+
 /// Shortens `s` to `max_chars` by replacing its middle with an ellipsis, so
 /// the start and the end that tell two names apart both stay readable.
 fn middle_ellipsis(s: &str, max_chars: usize) -> String {
@@ -1309,19 +1360,27 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
     let caption = level_panel_caption(model, &groups);
 
     let grouped = !model.overlay.group_means.is_empty();
+    let compact_factor_labels = factor_short.is_some_and(|f| {
+        model
+            .overlay
+            .factor_levels
+            .iter()
+            .any(|level| f.chars().count() + 1 + level.chars().count() > 16)
+    });
+    let format_series_label = |level: &str| -> String {
+        if compact_factor_labels {
+            level.to_string()
+        } else {
+            format!("{}={level}", factor_short.unwrap_or("level"))
+        }
+    };
     let mut legend: Vec<(String, usize, bool)> = if grouped {
         model
             .overlay
             .factor_levels
             .iter()
             .enumerate()
-            .map(|(idx, level)| {
-                (
-                    format!("{}={level}", factor_short.unwrap_or("level")),
-                    idx,
-                    true,
-                )
-            })
+            .map(|(idx, level)| (format_series_label(level), idx, true))
             .collect()
     } else {
         model
@@ -1335,7 +1394,7 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
         legend.push(("not counted".to_string(), 0, false));
     }
     let legend_max_x = if grouped {
-        SVG_WIDTH - PAD_RIGHT - 150.0
+        SVG_WIDTH - PAD_RIGHT - 196.0
     } else {
         SVG_WIDTH - PAD_RIGHT
     };
@@ -1343,7 +1402,7 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
     let mut lx = PAD_LEFT;
     let mut legend_row = 0usize;
     for (label, _, _) in &legend {
-        let advance = (label.chars().count().min(22) as f64 * 6.6 + 34.0).max(80.0);
+        let advance = (label.chars().count().min(26) as f64 * 6.6 + 34.0).max(80.0);
         if lx > PAD_LEFT && lx + advance > legend_max_x {
             legend_row += 1;
             lx = PAD_LEFT;
@@ -1353,6 +1412,9 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
     }
     let legend_rows = legend_row + 1;
 
+    let panel_w = (PLOT_W - 2.0 * LEVEL_PANEL_GAP) / LEVEL_PANEL_METRICS.len() as f64;
+    let (_, _, _, _, level_footer_h) = level_panel_axis_layout(&groups, panel_w);
+
     let headline_lines = wrap_words(&model.verdict.headline, SUBTITLE_MAX_CHARS, 3);
     let meta_y = 40.0 + 13.0 * headline_lines.len() as f64;
     let legend_y = meta_y + 20.0;
@@ -1361,7 +1423,7 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
     let ov_axis_y = ov_y + ov_h + 16.0;
     let level_y = ov_axis_y + 44.0;
     let level_axis_y = level_y + LEVEL_PANEL_H;
-    let caption_y = level_axis_y + 56.0;
+    let caption_y = level_axis_y + level_footer_h;
     let mut notes: Vec<String> = model
         .overlay
         .overlap_notes
@@ -1452,7 +1514,7 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
             svg,
             r#"  <text x="{tx:.1}" y="{row_y:.1}" class="axis">{lbl}</text>"#,
             tx = item_x + 20.0,
-            lbl = xml_escape(&truncate_label(label, 22)),
+            lbl = xml_escape(&truncate_label(label, 26)),
         );
     }
     if grouped {
@@ -1576,11 +1638,7 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
                 r#"  <circle cx="{ex:.1}" cy="{ey:.1}" r="3" fill="{c}"/>"#,
                 c = series_tok.light,
             );
-            end_labels.push((
-                ex,
-                ey,
-                format!("{}={}", factor_short.unwrap_or("level"), mean.factor_level),
-            ));
+            end_labels.push((ex, ey, format_series_label(&mean.factor_level)));
         }
     }
     draw_end_labels(&mut svg, pal, end_labels, ov_y, ov_h);
@@ -1598,7 +1656,6 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
 
     // Three level panels on one row: the same levels, colors and zero-based
     // axes in each, so the three metrics read as one comparison.
-    let panel_w = (PLOT_W - 2.0 * LEVEL_PANEL_GAP) / LEVEL_PANEL_METRICS.len() as f64;
     for (idx, metric) in LEVEL_PANEL_METRICS.iter().enumerate() {
         draw_level_panel(
             &mut svg,
@@ -1971,46 +2028,88 @@ fn draw_level_rows(
 }
 
 /// Names each level-mean line next to its last point, after it where there is
-/// room and before it otherwise, moving labels apart that would overlap.
+/// room and before it otherwise, moving labels apart that would overlap in 2D.
 fn draw_end_labels(
     svg: &mut String,
     pal: &ThemePalette,
-    mut labels: Vec<(f64, f64, String)>,
+    labels: Vec<(f64, f64, String)>,
     plot_y: f64,
     plot_h: f64,
 ) {
-    labels.sort_by(|a, b| a.1.total_cmp(&b.1));
+    struct PlacedEndLabel {
+        tx: f64,
+        anchor: &'static str,
+        x_lo: f64,
+        x_hi: f64,
+        ty: f64,
+        text: String,
+    }
+
     let min_y = plot_y + 9.0;
-    let max_y = plot_y + plot_h - 2.0;
-    let mut ys: Vec<f64> = Vec::with_capacity(labels.len());
-    for &(_, ey, _) in &labels {
-        let mut ty = (ey + 3.5).clamp(min_y, max_y);
-        if let Some(&prev) = ys.last()
-            && ty - prev < 11.0
-        {
-            ty = prev + 11.0;
+    let max_y = (plot_y + plot_h - 2.0).max(min_y);
+    let min_gap = 13.5;
+
+    let mut placed: Vec<PlacedEndLabel> = labels
+        .into_iter()
+        .filter(|(ex, ey, _)| ex.is_finite() && ey.is_finite())
+        .map(|(ex, ey, raw)| {
+            let text = truncate_label(&raw, 20);
+            let width = text.chars().count() as f64 * MONO_CHAR_W;
+            let (tx, anchor, x_lo, x_hi) = if ex + 6.0 + width <= SVG_WIDTH - 2.0 {
+                let tx = ex + 6.0;
+                (tx, "start", tx - 2.0, tx + width + 2.0)
+            } else {
+                let tx = ex - 6.0;
+                (tx, "end", tx - width - 2.0, tx + 2.0)
+            };
+            PlacedEndLabel {
+                tx,
+                anchor,
+                x_lo,
+                x_hi,
+                ty: (ey + 3.5).clamp(min_y, max_y),
+                text,
+            }
+        })
+        .collect();
+
+    placed.sort_by(|a, b| {
+        a.ty.total_cmp(&b.ty)
+            .then_with(|| a.x_lo.total_cmp(&b.x_lo))
+    });
+
+    // Forward pass: push overlapping neighbors downward.
+    for i in 0..placed.len() {
+        for j in 0..i {
+            let x_overlap = placed[i].x_lo < placed[j].x_hi && placed[j].x_lo < placed[i].x_hi;
+            if x_overlap && placed[i].ty - placed[j].ty < min_gap {
+                placed[i].ty = placed[j].ty + min_gap;
+            }
         }
-        ys.push(ty);
     }
-    if let Some(last) = ys.last_mut() {
-        *last = last.min(max_y);
+    // Clamp bottom and backward pass: pull overlapping neighbors upward so every
+    // label stays cleanly inside [min_y, max_y] without colliding.
+    for item in &mut placed {
+        item.ty = item.ty.min(max_y);
     }
-    for i in (0..ys.len().saturating_sub(1)).rev() {
-        ys[i] = ys[i].min(ys[i + 1] - 11.0).max(min_y);
+    for i in (0..placed.len()).rev() {
+        for j in (i + 1)..placed.len() {
+            let x_overlap = placed[i].x_lo < placed[j].x_hi && placed[j].x_lo < placed[i].x_hi;
+            if x_overlap && placed[j].ty - placed[i].ty < min_gap {
+                placed[i].ty = (placed[j].ty - min_gap).max(min_y);
+            }
+        }
     }
-    for ((ex, _, text), ty) in labels.into_iter().zip(ys) {
-        let text = truncate_label(&text, 18);
-        let width = text.chars().count() as f64 * MONO_CHAR_W;
-        let (tx, anchor) = if ex + 6.0 + width <= SVG_WIDTH - 2.0 {
-            (ex + 6.0, "start")
-        } else {
-            (ex - 6.0, "end")
-        };
+
+    for item in placed {
         let _ = writeln!(
             svg,
             r#"  <text x="{tx:.1}" y="{ty:.1}" text-anchor="{anchor}" class="axis" stroke="{bg}" stroke-width="3" stroke-linejoin="round" paint-order="stroke">{t}</text>"#,
+            tx = item.tx,
+            ty = item.ty,
+            anchor = item.anchor,
             bg = pal.neutrals.surface_card,
-            t = xml_escape(&text),
+            t = xml_escape(&item.text),
         );
     }
 }
@@ -2381,6 +2480,8 @@ fn draw_level_panel(
     }
 
     let column_w = width / groups.len().max(1) as f64;
+    let (display_labels, stripped_prefix, angled, compact_n, _) =
+        level_panel_axis_layout(groups, width);
     for (col, group) in groups.iter().enumerate() {
         let cx = left + column_w * (col as f64 + 0.5);
         let series_tok =
@@ -2467,29 +2568,58 @@ fn draw_level_panel(
                 );
             }
         }
-        let _ = writeln!(
-            svg,
-            r#"  <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" class="axis">{lbl}</text>"#,
-            ty = y + LEVEL_PANEL_H + 14.0,
-            lbl = xml_escape(&middle_ellipsis(
-                &group.label,
-                ((column_w / MONO_CHAR_W) as usize).clamp(4, 22)
-            )),
-        );
         let displayed_n = agg.map_or_else(|| group.counted(), |a| a.included_count);
-        let _ = writeln!(
-            svg,
-            r#"  <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" class="axis-sub">n = {displayed_n}</text>"#,
-            ty = y + LEVEL_PANEL_H + 26.0,
-        );
+        let short_label = display_labels
+            .get(col)
+            .map(String::as_str)
+            .unwrap_or(group.label.as_str());
+        if angled {
+            let n_text = if compact_n {
+                format!("n={displayed_n}")
+            } else {
+                format!("n = {displayed_n}")
+            };
+            let n_style = if compact_n { r#" font-size="8.5""# } else { "" };
+            let _ = writeln!(
+                svg,
+                r#"  <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" class="axis-sub"{n_style}>{n_text}</text>"#,
+                ty = y + LEVEL_PANEL_H + 11.0,
+            );
+            let ax = cx + 2.0;
+            let ay = y + LEVEL_PANEL_H + 23.0;
+            let _ = writeln!(
+                svg,
+                r#"  <text x="{ax:.1}" y="{ay:.1}" text-anchor="end" transform="rotate(-32 {ax:.1} {ay:.1})" class="axis">{lbl}</text>"#,
+                lbl = xml_escape(&middle_ellipsis(short_label, 14)),
+            );
+        } else {
+            let _ = writeln!(
+                svg,
+                r#"  <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" class="axis">{lbl}</text>"#,
+                ty = y + LEVEL_PANEL_H + 14.0,
+                lbl = xml_escape(&middle_ellipsis(
+                    short_label,
+                    ((column_w / MONO_CHAR_W) as usize).clamp(4, 22)
+                )),
+            );
+            let _ = writeln!(
+                svg,
+                r#"  <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" class="axis-sub">n = {displayed_n}</text>"#,
+                ty = y + LEVEL_PANEL_H + 26.0,
+            );
+        }
     }
     if let Some(factor) = model.factor_name.as_deref() {
+        let axis_caption = match stripped_prefix.as_deref() {
+            Some(prefix) => format!("{factor} ({prefix}*)"),
+            None => factor.to_string(),
+        };
         let _ = writeln!(
             svg,
             r#"  <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" class="axis-sub">{lbl}</text>"#,
             cx = left + width * 0.5,
-            ty = y + LEVEL_PANEL_H + 39.0,
-            lbl = xml_escape(&middle_ellipsis(factor, (width / 6.2) as usize)),
+            ty = y + LEVEL_PANEL_H + if angled { 72.0 } else { 39.0 },
+            lbl = xml_escape(&middle_ellipsis(&axis_caption, (width / 6.0) as usize)),
         );
     }
 }
@@ -4629,5 +4759,72 @@ mod tests {
                 "right label {text:?} (left≈{approx_left:.1}) overlaps plot_right={max_grid_x:.1}"
             );
         }
+    }
+
+    #[test]
+    fn shorten_level_labels_strips_shared_prefix_and_end_labels_resolve_2d_overlaps() {
+        let (s3, pref3) =
+            shorten_level_labels(&["s3-lmeval-4000", "s3-lmeval-500", "s3-lmeval-full"], 8);
+        assert_eq!(s3, vec!["4000", "500", "full"]);
+        assert_eq!(pref3.as_deref(), Some("s3-lmeval-"));
+
+        let (s1b, pref1b) = shorten_level_labels(
+            &[
+                "s1b-bursty-1s",
+                "s1b-bursty-30s",
+                "s1b-steady-1s",
+                "s1b-steady-30s",
+            ],
+            4,
+        );
+        assert_eq!(
+            s1b,
+            vec!["bursty-1s", "bursty-30s", "steady-1s", "steady-30s"]
+        );
+        assert_eq!(pref1b.as_deref(), Some("s1b-"));
+
+        // Short numeric labels stay unchanged when they already fit.
+        let (nums, pref_num) = shorten_level_labels(&["1", "2"], 8);
+        assert_eq!(nums, vec!["1", "2"]);
+        assert_eq!(pref_num, None);
+
+        // Horizontally disjoint end-labels stay at their true y; overlapping
+        // ones separate by at least 13.5 units.
+        let pal = &design_tokens().palettes.light;
+        let mut svg = String::new();
+        draw_end_labels(
+            &mut svg,
+            pal,
+            vec![
+                (200.0, 150.0, "steady-5s".to_string()),
+                (640.0, 220.0, "bursty-1s".to_string()),
+                (640.0, 220.0, "bursty-5s".to_string()),
+            ],
+            100.0,
+            132.0,
+        );
+        assert!(svg.contains(">steady-5s</text>"), "{svg}");
+        assert!(svg.contains(">bursty-1s</text>"), "{svg}");
+        assert!(svg.contains(">bursty-5s</text>"), "{svg}");
+        let mut bursty_ys: Vec<f64> = svg
+            .lines()
+            .filter(|l| l.contains(">bursty-"))
+            .map(|l| {
+                l.split("y=\"")
+                    .nth(1)
+                    .unwrap()
+                    .split('"')
+                    .next()
+                    .unwrap()
+                    .parse::<f64>()
+                    .unwrap()
+            })
+            .collect();
+        bursty_ys.sort_by(f64::total_cmp);
+        assert_eq!(bursty_ys.len(), 2);
+        assert!(
+            bursty_ys[1] - bursty_ys[0] >= 13.5 - 1e-6,
+            "horizontally overlapping end labels must separate by >=13.5: {bursty_ys:?}"
+        );
     }
 }

@@ -6,7 +6,10 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::measurement::MeasuredRun;
-use super::model::{SubmissionBackend, SubmissionKind, SubmissionRecord};
+use super::model::{
+    RESOURCE_FIELDS, SERVICE_RESOURCE_FIELDS, SubmissionBackend, SubmissionKind, SubmissionRecord,
+    public_config_value,
+};
 use super::phases::PhaseTelemetryReport;
 use super::provenance::JobProvenance;
 use super::runtime_state::FirstFailure;
@@ -342,48 +345,6 @@ pub struct JobMatrixRow {
     pub path: String,
     pub values: Vec<Option<String>>,
 }
-
-const RESOURCE_FIELDS: &[&[&str]] = &[
-    &["runtime", "backend"],
-    &["x-slurm", "resources"],
-    &["x-slurm", "partition"],
-    &["x-slurm", "account"],
-    &["x-slurm", "qos"],
-    &["x-slurm", "reservation"],
-    &["x-slurm", "licenses"],
-    &["x-slurm", "time"],
-    &["x-slurm", "nodes"],
-    &["x-slurm", "ntasks"],
-    &["x-slurm", "ntasks_per_node"],
-    &["x-slurm", "cpus_per_task"],
-    &["x-slurm", "mem"],
-    &["x-slurm", "gres"],
-    &["x-slurm", "gpus"],
-    &["x-slurm", "gpus_per_node"],
-    &["x-slurm", "gpus_per_task"],
-    &["x-slurm", "cpus_per_gpu"],
-    &["x-slurm", "mem_per_gpu"],
-    &["x-slurm", "constraint"],
-    &["x-slurm", "requeue"],
-    &["x-slurm", "signal"],
-];
-
-const SERVICE_RESOURCE_FIELDS: &[&[&str]] = &[
-    &["image"],
-    &["command"],
-    &["x-slurm", "nodes"],
-    &["x-slurm", "ntasks"],
-    &["x-slurm", "ntasks_per_node"],
-    &["x-slurm", "cpus_per_task"],
-    &["x-slurm", "mem"],
-    &["x-slurm", "gres"],
-    &["x-slurm", "gpus"],
-    &["x-slurm", "gpus_per_node"],
-    &["x-slurm", "gpus_per_task"],
-    &["x-slurm", "cpus_per_gpu"],
-    &["x-slurm", "mem_per_gpu"],
-    &["x-slurm", "placement"],
-];
 
 /// Batches the raw scheduler probe over the Slurm-backed records in `records`
 /// (one squeue + one gated sacct total). Local records probe no scheduler, so
@@ -2072,27 +2033,6 @@ fn config_changes(left: &Value, right: &Value) -> Vec<JobDiffChange> {
     changes
 }
 
-/// Expose resource settings and numeric experiment controls. A legacy record
-/// may hold a credential in an unremarkable field such as environment.LABEL.
-fn public_config_value(path: &[&str], value: &str) -> bool {
-    match path {
-        ["services", _, "environment", key] => super::model::public_numeric_setting(key, value),
-        ["services", _, "image"] => super::model::public_image_reference(value),
-        ["services", _, "command"] => false,
-        ["services", _, "x-slurm" | "slurm", "placement", ..] => true,
-        ["services", _, tail @ ..] => SERVICE_RESOURCE_FIELDS.contains(&tail),
-        ["name"] | ["runtime", "gpu"] => true,
-        [
-            "x-slurm" | "slurm",
-            "metrics" | "watchdog" | "signal",
-            _,
-            ..,
-        ] => true,
-        ["slurm", key] => RESOURCE_FIELDS.contains(&["x-slurm", key].as_slice()),
-        _ => RESOURCE_FIELDS.contains(&path),
-    }
-}
-
 /// Prepare an effective configuration for the private SSH comparison protocol.
 /// Both peers project the same values. Keep the cache path for cross-host
 /// normalization and compare private leaves by digest so a legacy command or
@@ -2394,6 +2334,11 @@ mod tests {
             assert_eq!(row.values[0], row.values[2]);
         }
         assert!(public_config_value(&["slurm", "mem"], "64G"));
+        assert!(public_config_value(
+            &["x-slurm", "job_name"],
+            "s3-lmeval-40"
+        ));
+        assert!(public_config_value(&["slurm", "job_name"], "s3-lmeval-40"));
         assert!(!public_config_value(
             &["services", "app", "environment", "TP_SIZE"],
             "private-canary"

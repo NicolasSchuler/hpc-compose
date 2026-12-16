@@ -433,8 +433,13 @@ code{font-family:var(--font-mono);font-size:.95em}
 .kpi-sub{display:flex;align-items:flex-start;gap:6px;font-size:11.5px;line-height:16px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
 .kpi-sub .dot{margin-top:5px}
 .delta-means{display:grid;grid-template-columns:minmax(0,max-content) max-content max-content;align-content:start;gap:1px 12px;font:500 12px/18px var(--font-mono);font-variant-numeric:tabular-nums;color:var(--text-primary)}
-.delta-means .lvl{color:var(--text-secondary);overflow-wrap:anywhere}
+.delta-means .lvl{color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:16ch}
 .delta-means .n{color:var(--text-secondary);white-space:nowrap}
+.lvl-cell{display:flex;flex-direction:column;gap:1px;align-items:flex-end}
+.lvl-delta{font-weight:600;color:var(--text-primary);white-space:nowrap}
+.lvl-ci{font-size:11px;color:var(--text-secondary);white-space:nowrap}
+.lvl-warn{color:var(--warn-label,var(--text-secondary));margin-left:4px;font-weight:600}
+.lvl-footnote{margin:8px 0 0;font-size:11.5px;color:var(--text-secondary)}
 .card{background:var(--surface-card);border:1px solid var(--border-hairline);border-radius:8px;padding:18px 20px;margin-bottom:16px;overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--border-control) transparent}
 .card-fold{padding:0;overflow:visible;background:transparent}
 .card-fold:has(>.card-details[open]){background:var(--surface-card)}
@@ -1002,6 +1007,15 @@ function maxOf(values, floor) {
 function truncate(s, n) {
   const text = String(s == null ? "" : s);
   return text.length > n ? text.slice(0, n - 1) + "…" : text;
+}
+
+function middleEllipsis(s, n) {
+  const text = String(s == null ? "" : s);
+  if (n < 3 || text.length <= n) return text;
+  const keep = n - 1;
+  const head = Math.ceil(keep / 2);
+  const tail = keep - head;
+  return text.slice(0, head) + "…" + text.slice(text.length - tail);
 }
 
 function niceTimeStep(span, target) {
@@ -3451,8 +3465,10 @@ function phaseDisplayName(name, startupIncomplete) {
 // and phase overruns always keep their own marker.
 function eventKind(ev) {
   const k = String(ev.kind || "");
-  if (k === "phase.overrun") return "overrun";
+  if (k === "phase.overrun" || k === "phase.too_short" || k === "service.backoff") return "overrun";
   if (k.indexOf("fail") >= 0 || k.indexOf("watchdog") >= 0 || k.indexOf("error") >= 0) return "failure";
+  if (k === "service.exited" && ev.exit_code != null && ev.exit_code !== 0 && !ev.stop_reason) return "failure";
+  if (k === "job.finished" && ((ev.exit_code != null && ev.exit_code !== 0) || (ev.job_status && String(ev.job_status).toUpperCase() !== "COMPLETED"))) return "failure";
   return "ordinary";
 }
 
@@ -6173,6 +6189,8 @@ function renderComparison(model) {
   const countedNow = () => selection.filter(Boolean).length;
   const countedDefault = defaultSelection.filter(Boolean).length;
   const levelLabel = lv => factorName + "=" + lv;
+  const compactFactorLabels = levels.some(lv => levelLabel(lv).length > 16);
+  const shortLevelLabel = lv => compactFactorLabels ? String(lv) : levelLabel(lv);
   const defaultGroups = factorGroups(runs, defaultSelection);
   const defaultReference = defaultGroups.baseline == null ? null : defaultGroups.levels[defaultGroups.baseline];
   // The level compared with the reference in the verdict and the tiles;
@@ -6457,7 +6475,9 @@ function renderComparison(model) {
         const baseLb = hasPerLevel ? !!c.base_lower_bound : !!c.lower_bound;
         const treatLb = hasPerLevel ? !!c.treat_lower_bound : !!c.lower_bound;
         for (const row of [[c.baseline_level, c.mean_base, c.n_base, baseLb], [c.treatment_level, c.mean_treat, c.n_treat, treatLb]]) {
-          means.appendChild(el("span", "lvl", levelLabel(row[0])));
+          const lvlEl = el("span", "lvl", shortLevelLabel(row[0]));
+          lvlEl.title = levelLabel(row[0]);
+          means.appendChild(lvlEl);
           const value = el("span", null, metricText(id, row[1], row[3]));
           value.title = (row[3] ? "lower bound: " : "") + fixedText(row[1], 2) + " " + c.unit;
           means.appendChild(value);
@@ -6497,13 +6517,25 @@ function renderComparison(model) {
   const levelsCard = el("section", "card hidden");
   levelsCard.setAttribute("aria-label", "Every level against the reference");
   main.appendChild(levelsCard);
-  function contrastCell(c) {
-    if (!c) return [ND];
+  function contrastCellTd(c) {
+    const td = el("td", "num");
+    if (!c) {
+      td.textContent = ND;
+      return td;
+    }
     const change = c.unit === "%" ? signedText(c.mean_treat - c.mean_base, 1) + " pp"
       : (c.delta_pct != null ? signedText(c.delta_pct, 1) + " %" : signedText(c.mean_treat - c.mean_base, 2) + " " + c.unit);
-    const parts = [(c.lower_bound ? "observed " : "") + change, intervalPhrase(c) || "one pair of runs"];
-    if (c.confounded) parts.push("▲ another setting differs");
-    return [parts.join(" · "), "num"];
+    const wrap = el("div", "lvl-cell");
+    const top = el("span", "lvl-delta", (c.lower_bound ? "observed " : "") + change);
+    if (c.confounded) {
+      const warn = el("span", "lvl-warn", "▲");
+      warn.title = "Another setting or provenance attribute also differs between these two groups.";
+      top.appendChild(warn);
+    }
+    wrap.appendChild(top);
+    wrap.appendChild(el("span", "lvl-ci", intervalPhrase(c) || "one pair of runs"));
+    td.appendChild(wrap);
+    return td;
   }
   function rebuildLevels() {
     const pair = shownPair();
@@ -6516,15 +6548,37 @@ function renderComparison(model) {
     levelsCard.appendChild(head);
     const contrasts = analysis.contrasts || [];
     const metricsShown = verdictMetrics.filter(id => specs.some(s => s.metric === id));
-    const headers = [factorName, "Runs"].concat(metricsShown.map(id => (specs.find(s => s.metric === id) || {}).label || id));
-    const rowsOut = pair.treatments.map(t => {
+    const tbl = el("table", "cmp-table");
+    const thead = el("thead");
+    const hr = el("tr");
+    for (const h of [factorName, "Runs"].concat(metricsShown.map(id => (specs.find(s => s.metric === id) || {}).label || id))) {
+      hr.appendChild(el("th", null, h));
+    }
+    thead.appendChild(hr);
+    tbl.appendChild(thead);
+    const tbody = el("tbody");
+    let anyConfounded = false;
+    for (const t of pair.treatments) {
+      const tr = el("tr");
       const any = contrasts.find(c => c.treatment_level === t) || {};
-      return [[levelLabel(t) + (t === pair.treatment ? " (shown above)" : ""), "mono"], [any.n_treat != null ? any.n_treat + " vs " + any.n_base : ND, "num"]]
-        .concat(metricsShown.map(id => contrastCell(contrasts.find(c => c.metric === id && c.treatment_level === t))));
-    });
+      const nameTd = el("td", "mono", shortLevelLabel(t) + (t === pair.treatment ? " (shown above)" : ""));
+      nameTd.title = levelLabel(t);
+      tr.appendChild(nameTd);
+      tr.appendChild(el("td", "num", any.n_treat != null ? any.n_treat + " vs " + any.n_base : ND));
+      for (const id of metricsShown) {
+        const c = contrasts.find(x => x.metric === id && x.treatment_level === t);
+        if (c && c.confounded) anyConfounded = true;
+        tr.appendChild(contrastCellTd(c));
+      }
+      tbody.appendChild(tr);
+    }
+    tbl.appendChild(tbody);
     const scroller = el("div", "table-scroll");
-    scroller.appendChild(plainTable(headers, rowsOut));
+    scroller.appendChild(tbl);
     levelsCard.appendChild(scroller);
+    if (anyConfounded) {
+      levelsCard.appendChild(el("p", "lvl-footnote", "▲ Another setting or provenance attribute also differs between this level and the reference (see \"What differs between the runs\" below)."));
+    }
   }
 
   // Per-run results by factor level: primary metrics immediately visible,
@@ -6552,7 +6606,7 @@ function renderComparison(model) {
     const rows = [];
     if (levels.length) {
       const reference = shownPair().reference;
-      levels.forEach((lv, i) => rows.push({ label: levelLabel(lv), colorIdx: i % 6, idxs: indexes(r => r.factor_value === lv), summary: summaryOf("factor=" + lv), reference: lv === reference }));
+      levels.forEach((lv, i) => rows.push({ label: shortLevelLabel(lv), fullLabel: levelLabel(lv), colorIdx: i % 6, idxs: indexes(r => r.factor_value === lv), summary: summaryOf("factor=" + lv), reference: lv === reference }));
       const other = indexes(r => r.factor_value == null || levels.indexOf(r.factor_value) < 0);
       if (other.length) rows.push({ label: "no " + factorName, colorIdx: null, idxs: other, summary: null });
     } else {
@@ -6625,7 +6679,7 @@ function renderComparison(model) {
     let tickDigits = whole(tk.step) ? 0 : (whole(tk.step * 10) ? 1 : 2);
     // Two ticks never read the same.
     while (tickDigits < 6 && new Set(tk.ticks.map(t => t.toFixed(tickDigits))).size < tk.ticks.length) tickDigits++;
-    const LBL = 140, RCOL = 118, TOP = 6, RH = 30, AX = 20;
+    const LBL = 152, RCOL = 118, TOP = 6, RH = 30, AX = 20;
     const plotR = W - RCOL - 8;
     const H = TOP + rows.length * RH + AX;
     const x = v => LBL + ((v - lo) / (hi - lo)) * (plotR - LBL);
@@ -6641,9 +6695,11 @@ function renderComparison(model) {
       if (row.all) svg.appendChild(svgEl("line", { x1: 0, x2: W, y1: cy - RH / 2, y2: cy - RH / 2 }, "cdp-sep"));
       const fillCls = row.colorIdx == null ? "cdp-all" : ("sf" + row.colorIdx);
       const strokeCls = row.colorIdx == null ? "cdp-all" : ("ss" + row.colorIdx);
-      // A job ID is never cut short; a long level value is, and its full text is the tooltip.
-      const label = svgText(4, cy - 1, row.job ? row.label : truncate(row.label, 20), "cdp-label");
-      if (!row.job && row.label.length > 20) addTooltip(label, row.label);
+      // A job ID is never cut short; a long level value keeps both prefix and suffix, with full text in tooltip.
+      const dispLabel = row.job ? row.label : middleEllipsis(row.label, 22);
+      const label = svgText(4, cy - 1, dispLabel, "cdp-label");
+      const tipLabel = row.fullLabel || row.label;
+      if (!row.job && (dispLabel !== tipLabel)) addTooltip(label, tipLabel);
       svg.appendChild(label);
       const here = row.all ? runs.map((r, idx) => idx) : row.idxs;
       const s = row.summary;
@@ -6991,7 +7047,7 @@ function renderComparison(model) {
       data.push(values);
       const chip = el("span", "series-chip");
       chip.appendChild(el("span", "series-line thick lc" + idx + (SERIES_DASHES[idx].length ? " dashed" : "")));
-      chip.appendChild(document.createTextNode(levelLabel(g.factor_level) + " · mean of " + n + (n === 1 ? " run" : " runs")));
+      chip.appendChild(document.createTextNode(shortLevelLabel(g.factor_level) + " · mean of " + n + (n === 1 ? " run" : " runs")));
       seriesBar.appendChild(chip);
     }
     if (means.length) {

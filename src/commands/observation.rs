@@ -170,6 +170,12 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             hold_on_exit,
             readonly,
             glyphs,
+            replay,
+            export_cast,
+            cast_speed,
+            cast_cols,
+            cast_rows,
+            notify,
             hint_remote,
             hint_file,
             hint_profile,
@@ -192,6 +198,8 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
                 file,
                 &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
             )?;
+            let resolved_notify = hpc_compose::cli::TerminalNotificationMode::resolve(notify);
+            let notify_mode = resolved_notify.is_enabled().then_some(resolved_notify);
             let watch_adjust = if remote_tui {
                 let local_files = context
                     .effective_compose_files()
@@ -213,6 +221,7 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
                 runtime::FollowupAdjustments {
                     force_line_watch: false,
                     tty: true,
+                    notify_mode,
                     watch_tui: Some(runtime::WatchRemoteForwarding {
                         remote_hint: remote
                             .remote
@@ -231,6 +240,7 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             } else {
                 runtime::FollowupAdjustments {
                     force_line_watch: true,
+                    notify_mode,
                     ..runtime::FollowupAdjustments::default()
                 }
             };
@@ -254,12 +264,38 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
                     archive_root,
                     readonly,
                     glyphs,
+                    replay,
+                    export_cast,
+                    cast: crate::watch_ui::CastExportOptions {
+                        speed: cast_speed,
+                        cols: cast_cols,
+                        rows: cast_rows,
+                    },
+                    notify: hpc_compose::cli::TerminalNotificationMode::resolve(notify),
                     hint_remote,
                     hint_files: hint_file,
                     hint_profile,
                 },
             )
         }
+        ObservationCommand::Prompt {
+            format,
+            source,
+            bar_state_dir,
+            show_completed,
+            ascii,
+            max_age_seconds,
+        } => runtime::prompt::prompt(runtime::prompt::PromptOptions {
+            compose_file: (!options.file_from_env)
+                .then(|| file.into_iter().next())
+                .flatten(),
+            format,
+            source,
+            bar_state_dir,
+            show_completed,
+            ascii,
+            max_age_seconds,
+        }),
         ObservationCommand::Debug {
             job_id,
             archive_root,

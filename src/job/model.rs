@@ -76,6 +76,71 @@ pub struct SubmissionRecord {
     pub cluster_profile: Option<String>,
 }
 
+/// Top-level resource fields shared by `diff` and `jobs trends`.
+pub(super) const RESOURCE_FIELDS: &[&[&str]] = &[
+    &["runtime", "backend"],
+    &["x-slurm", "resources"],
+    &["x-slurm", "partition"],
+    &["x-slurm", "account"],
+    &["x-slurm", "qos"],
+    &["x-slurm", "reservation"],
+    &["x-slurm", "licenses"],
+    &["x-slurm", "time"],
+    &["x-slurm", "nodes"],
+    &["x-slurm", "ntasks"],
+    &["x-slurm", "ntasks_per_node"],
+    &["x-slurm", "cpus_per_task"],
+    &["x-slurm", "mem"],
+    &["x-slurm", "gres"],
+    &["x-slurm", "gpus"],
+    &["x-slurm", "gpus_per_node"],
+    &["x-slurm", "gpus_per_task"],
+    &["x-slurm", "cpus_per_gpu"],
+    &["x-slurm", "mem_per_gpu"],
+    &["x-slurm", "constraint"],
+    &["x-slurm", "requeue"],
+    &["x-slurm", "signal"],
+];
+
+/// Per-service resource fields shared by `diff` and `jobs trends`.
+pub(super) const SERVICE_RESOURCE_FIELDS: &[&[&str]] = &[
+    &["image"],
+    &["command"],
+    &["x-slurm", "nodes"],
+    &["x-slurm", "ntasks"],
+    &["x-slurm", "ntasks_per_node"],
+    &["x-slurm", "cpus_per_task"],
+    &["x-slurm", "mem"],
+    &["x-slurm", "gres"],
+    &["x-slurm", "gpus"],
+    &["x-slurm", "gpus_per_node"],
+    &["x-slurm", "gpus_per_task"],
+    &["x-slurm", "cpus_per_gpu"],
+    &["x-slurm", "mem_per_gpu"],
+    &["x-slurm", "placement"],
+];
+
+/// Expose resource settings and numeric experiment controls while keeping
+/// credentials, commands, local paths, and freeform environment strings private.
+pub(super) fn public_config_value(path: &[&str], value: &str) -> bool {
+    match path {
+        ["services", _, "environment", key] => public_numeric_setting(key, value),
+        ["services", _, "image"] => public_image_reference(value),
+        ["services", _, "command"] => false,
+        ["services", _, "x-slurm" | "slurm", "placement", ..] => true,
+        ["services", _, tail @ ..] => SERVICE_RESOURCE_FIELDS.contains(&tail),
+        ["name"] | ["runtime", "gpu"] | ["x-slurm" | "slurm", "job_name"] => true,
+        [
+            "x-slurm" | "slurm",
+            "metrics" | "watchdog" | "signal",
+            _,
+            ..,
+        ] => true,
+        ["slurm", key] => RESOURCE_FIELDS.contains(&["x-slurm", key].as_slice()),
+        _ => RESOURCE_FIELDS.contains(&path),
+    }
+}
+
 /// Numeric tuning parameters that can be compared across archived runs.
 /// Legacy snapshots do not mark which values originated from secrets.
 pub(super) fn public_numeric_setting(name: &str, value: &str) -> bool {

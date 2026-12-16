@@ -13,7 +13,7 @@ use clap::{Arg, ColorChoice, CommandFactory, FromArgMatches, ValueEnum};
 mod commands;
 mod help;
 
-pub use crate::term::ColorPolicy;
+pub use crate::term::{ColorPolicy, TerminalNotificationMode};
 pub use commands::{
     AccessCommand, AuthoringCommand, CacheCommands, Cli, Commands, CompletionValueKind,
     DoctorCommands, JobsCommands, LifecycleCommand, LineageRelationArg, NotebookCommands,
@@ -77,6 +77,32 @@ pub enum WatchMode {
     Auto,
     Tui,
     Line,
+}
+
+/// Output format for `hpc-compose prompt`.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, ValueEnum)]
+pub enum PromptFormat {
+    /// Plain single-line UTF-8 text (empty stdout when idle).
+    #[default]
+    Text,
+    /// ANSI-colored compact segment for Starship (`[custom.hpc_compose]`), zsh, or fish.
+    Starship,
+    /// `tmux` status-line segment (`#[fg=...]...#[default]`).
+    Tmux,
+    /// Machine-readable JSON payload (`PromptOutput`, schema version 1).
+    Json,
+}
+
+/// Local data source for `hpc-compose prompt` (never contacts SSH or Slurm).
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, ValueEnum)]
+pub enum PromptSource {
+    /// Prefer local `.hpc-compose/` when active/alerting, else fall back to `hpc-compose-bar` cache.
+    #[default]
+    Auto,
+    /// Read only local `.hpc-compose/` tracking files under the current directory tree.
+    Local,
+    /// Read only `hpc-compose-bar`'s cached `snapshot.json`.
+    Bar,
 }
 
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq, ValueEnum)]

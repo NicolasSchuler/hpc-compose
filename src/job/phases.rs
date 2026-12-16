@@ -1626,7 +1626,7 @@ fn evaluate_candidate(
     let duration_s: f64 = intervals
         .iter()
         .map(|&(s, e)| e.saturating_sub(s) as f64)
-        .sum();
+        .fold(0.0, |acc, dt| acc + dt);
 
     let sub_interval = cand.kind != "builtin_queue"
         && !cand.force_unobserved
@@ -3265,5 +3265,13 @@ x-slurm:
             "open run with empty services must conserve with run summary: {:?}",
             report.conservation
         );
+    }
+
+    #[test]
+    fn zero_second_phase_duration_normalizes_negative_zero() {
+        assert!(!round2(-0.0).is_sign_negative());
+        assert!(!round4(-0.0).is_sign_negative());
+        let json = serde_json::to_string(&round2(-0.0)).expect("json");
+        assert_eq!(json, "0.0");
     }
 }

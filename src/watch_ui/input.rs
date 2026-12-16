@@ -64,6 +64,14 @@ pub(super) enum WatchKey {
     /// `t`: cycle the telemetry charts through whole run, last 15 minutes,
     /// and last 5 minutes.
     CycleTelemetryWindow,
+    /// `←` / `[`: step archive DVR replay cursor backward one tick.
+    ReplayBack,
+    /// `→` / `]`: step archive DVR replay cursor forward one tick.
+    ReplayForward,
+    /// `+` / `=`: increase archive DVR replay playback speed.
+    ReplayFaster,
+    /// `-`: decrease archive DVR replay playback speed.
+    ReplaySlower,
 }
 
 /// Time span the telemetry charts show; `t` cycles through them.
@@ -373,6 +381,10 @@ pub(super) fn map_key_event(key: KeyEvent, mode: InputMode) -> Option<WatchInput
         KeyCode::Char('J') => WatchKey::JobPicker,
         KeyCode::Char('D') => WatchKey::ToggleDag,
         KeyCode::Char('F') => WatchKey::ToggleFiles,
+        KeyCode::Left | KeyCode::Char('[') => WatchKey::ReplayBack,
+        KeyCode::Right | KeyCode::Char(']') => WatchKey::ReplayForward,
+        KeyCode::Char('+') | KeyCode::Char('=') => WatchKey::ReplayFaster,
+        KeyCode::Char('-') => WatchKey::ReplaySlower,
         KeyCode::Char(digit @ '1'..='9') => WatchKey::SelectNumber((digit as u8) - b'0'),
         KeyCode::Enter => WatchKey::ShowDetail,
         KeyCode::Esc => WatchKey::Escape,

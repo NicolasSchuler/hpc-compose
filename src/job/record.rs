@@ -924,6 +924,121 @@ pub fn load_submission_records_from_archive_root(
     Ok(records)
 }
 
+/// Scans all archived submission records stored under an unpacked read-only
+/// archive root (`.hpc-compose/jobs/*.json`, `jobs/*.json`, or `<subdir>/record.json`,
+/// falling back to the single primary archive record), rebasing all paths strictly
+/// beneath `archive_root`.
+pub fn scan_submission_records_from_archive_root(
+    archive_root: &Path,
+) -> Result<Vec<SubmissionRecord>> {
+    let canonical_root = canonical_archive_root(archive_root)?;
+    let meta_jobs = canonical_root
+        .join(tracked_paths::METADATA_DIR_NAME)
+        .join(tracked_paths::JOBS_DIR_NAME);
+    let direct_jobs = canonical_root.join(tracked_paths::JOBS_DIR_NAME);
+    let mut records = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    for jobs_dir in [meta_jobs, direct_jobs] {
+        if !jobs_dir.exists() {
+            continue;
+        }
+        let bounded_dir = match ensure_within_archive_root(&canonical_root, &jobs_dir) {
+            Ok(dir) if dir.is_dir() => dir,
+            Ok(_) => continue,
+            Err(err) => {
+                crate::diagnostics::warn_with_code(
+                    "archive_record_skipped",
+                    format!(
+                        "skipping archive jobs directory {}: {err}",
+                        jobs_dir.display()
+                    ),
+                );
+                continue;
+            }
+        };
+        let Ok(entries) = fs::read_dir(&bounded_dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|entry| entry.path()))
+            .filter(|p| p.extension().and_then(|ext| ext.to_str()) == Some("json"))
+            .collect();
+        paths.sort();
+        for path in paths {
+            let (record_path, record) =
+                match read_validated_archive_record(&canonical_root, &path, None) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        crate::diagnostics::warn_with_code(
+                            "archive_record_skipped",
+                            format!("skipping archived record {}: {err}", path.display()),
+                        );
+                        continue;
+                    }
+                };
+            if !seen.insert(record.job_id.clone()) {
+                continue;
+            }
+            match rebase_archive_record(&canonical_root, &record_path, record) {
+                Ok(rebased) => records.push(rebased),
+                Err(err) => crate::diagnostics::warn_with_code(
+                    "archive_record_skipped",
+                    format!("skipping archived record {}: {err}", record_path.display()),
+                ),
+            }
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir(&canonical_root) {
+        let mut subdirs: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        subdirs.sort();
+        for subdir in subdirs {
+            let candidate = subdir.join("record.json");
+            if !candidate.exists() {
+                continue;
+            }
+            if ensure_within_archive_root(&canonical_root, &subdir).is_err() {
+                crate::diagnostics::warn_with_code(
+                    "archive_record_skipped",
+                    format!(
+                        "skipping archive subdirectory {} outside archive root",
+                        subdir.display()
+                    ),
+                );
+                continue;
+            }
+            let (record_path, record) =
+                match read_validated_archive_record(&canonical_root, &candidate, None) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        crate::diagnostics::warn_with_code(
+                            "archive_record_skipped",
+                            format!("skipping archived record {}: {err}", candidate.display()),
+                        );
+                        continue;
+                    }
+                };
+            if !seen.insert(record.job_id.clone()) {
+                continue;
+            }
+            match rebase_archive_record(&canonical_root, &record_path, record) {
+                Ok(rebased) => records.push(rebased),
+                Err(err) => crate::diagnostics::warn_with_code(
+                    "archive_record_skipped",
+                    format!("skipping archived record {}: {err}", record_path.display()),
+                ),
+            }
+        }
+    }
+
+    if records.is_empty() {
+        let single = load_submission_record_from_archive_root(&canonical_root, None)?;
+        records.push(single);
+    }
+    Ok(records)
+}
+
 fn canonical_archive_root(archive_root: &Path) -> Result<PathBuf> {
     ensure!(
         archive_root.exists(),

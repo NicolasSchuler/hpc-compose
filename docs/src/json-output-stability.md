@@ -84,11 +84,13 @@ command name:
 | `diff --against-spec` | `diff-spec` |
 | `notebook --dry-run` | `notebook-dry-run` |
 | `jobs export` / `jobs export --verify` | `jobs-export` |
+| `jobs trends` | `jobs-trends` |
+| `prompt` | `prompt` |
 | `doctor cluster-report` / `mpi-smoke` / `fabric-smoke` / `readiness` | `doctor-cluster-report` / `doctor-mpi-smoke` / `doctor-fabric-smoke` / `doctor-readiness` |
 | stderr warnings & errors (`--format json`) | `diagnostic-notice` |
 
 Non-JSON tabular/streaming outputs (`stats --format csv`, `stats --format jsonl`,
-and `diff --jobs --format csv`) do not carry a `schema_version` envelope or JSON
+`diff --jobs --format csv`, and `jobs trends --format csv`) do not carry a `schema_version` envelope or JSON
 Schema; their columns/fields are documented in [Monitor a Run](runtime-observability.md)
 and evolve additively (new columns or fields may be appended).
 

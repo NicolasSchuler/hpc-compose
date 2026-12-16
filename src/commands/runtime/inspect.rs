@@ -158,6 +158,121 @@ fn parse_stats_window(raw: &str) -> Result<(u64, u64)> {
     Ok((start, end))
 }
 
+/// Environment override for launching an offline HTML report in tests or custom
+/// environments (`stats --open`, `diff --open`).
+const BROWSER_BIN_ENV: &str = "HPC_COMPOSE_BROWSER_BIN";
+
+/// Options controlling offline artifact rendering and browser launch for `stats`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StatsRenderOptions {
+    pub(crate) html_out: Option<PathBuf>,
+    pub(crate) svg_out: Option<PathBuf>,
+    pub(crate) open: bool,
+    pub(crate) receipt: bool,
+    pub(crate) receipt_svg_out: Option<PathBuf>,
+    pub(crate) co2_g_per_kwh: Option<f64>,
+    pub(crate) badge_out: Option<PathBuf>,
+    pub(crate) include_annotations: bool,
+}
+
+impl StatsRenderOptions {
+    fn wants_artifacts(&self) -> bool {
+        self.html_out.is_some()
+            || self.svg_out.is_some()
+            || self.open
+            || self.receipt
+            || self.receipt_svg_out.is_some()
+            || self.badge_out.is_some()
+    }
+}
+
+fn validate_co2_intensity(co2: Option<f64>) -> Result<Option<f64>> {
+    if let Some(value) = co2
+        && (!value.is_finite() || value < 0.0)
+    {
+        return Err(crate::exit::UsageError::new(format!(
+            "invalid --co2-g-per-kwh '{value}'; expected a non-negative finite number"
+        ))
+        .into());
+    }
+    Ok(co2)
+}
+
+fn private_open_html_path(kind: &str, tag: &str) -> Result<PathBuf> {
+    // Unique owner-only (0o700 on Unix) directory avoids multi-user collisions
+    // and pre-created symlink attacks in shared `/tmp`.
+    let dir = crate::secure_io::create_private_temp_dir("hpc-compose-open-")
+        .context("failed to create private browser preview directory")?;
+    let safe_tag: String = tag
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .take(48)
+        .collect();
+    let pid = std::process::id();
+    let ts = crate::time_util::unix_timestamp_millis();
+    Ok(dir.join(format!("hpc-compose-{kind}-{safe_tag}-{pid}-{ts}.html")))
+}
+
+fn open_html_in_browser(path: &std::path::Path) -> Result<()> {
+    // Resolve to an absolute path so filenames starting with `-` can never be
+    // parsed as options by `open`, `xdg-open`, or `HPC_COMPOSE_BROWSER_BIN`.
+    let abs_path = hpc_compose::path_util::absolute_path_cwd(path)?;
+    if let Some(bin) = std::env::var_os(BROWSER_BIN_ENV).filter(|v| !v.is_empty()) {
+        let status = std::process::Command::new(&bin)
+            .arg(&abs_path)
+            .status()
+            .with_context(|| {
+                format!(
+                    "failed to launch {BROWSER_BIN_ENV} ({}) for {}",
+                    std::path::Path::new(&bin).display(),
+                    abs_path.display()
+                )
+            })?;
+        if !status.success() {
+            bail!(
+                "{BROWSER_BIN_ENV} exited with status {status} while opening {}",
+                abs_path.display()
+            );
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(&abs_path);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler").arg(&abs_path);
+        c
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(&abs_path);
+        c
+    };
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .with_context(|| {
+            format!(
+                "failed to open {} in the default browser (open the file directly or set {BROWSER_BIN_ENV})",
+                abs_path.display()
+            )
+        })?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn stats(
     context: ResolvedContext,
@@ -168,10 +283,9 @@ pub(crate) fn stats(
     summary: bool,
     by_phase: bool,
     window: Option<String>,
-    html_out: Option<PathBuf>,
-    svg_out: Option<PathBuf>,
-    include_annotations: bool,
+    render: StatsRenderOptions,
 ) -> Result<()> {
+    let co2_g_per_kwh = validate_co2_intensity(render.co2_g_per_kwh)?;
     let parsed_window = window.as_deref().map(parse_stats_window).transpose()?;
     let record = if let Some(root) = archive_root.as_deref() {
         Some(load_submission_record_from_archive_root(
@@ -181,15 +295,20 @@ pub(crate) fn stats(
     } else {
         observation_record(&context, job_id.as_deref())?
     };
-    // Report rendering reads local evidence from the selected record. It does
-    // not consume a live stats snapshot or require a reachable scheduler.
-    if html_out.is_some() || svg_out.is_some() {
+    // Report/receipt/badge rendering reads local evidence from the selected
+    // record. It does not consume a live stats snapshot or require a scheduler.
+    if render.wants_artifacts() {
         let rec = record.as_ref().with_context(|| {
             format!(
-                "job {} has no tracked submission record for offline HTML/SVG export",
+                "job {} has no tracked submission record for offline report/receipt/badge export",
                 job_id.as_deref().unwrap_or_default()
             )
         })?;
+        let effective_html_out = match (render.html_out.as_ref(), render.open) {
+            (Some(path), _) => Some(path.clone()),
+            (None, true) => Some(private_open_html_path("stats", &rec.job_id)?),
+            (None, false) => None,
+        };
         let known_secrets = super::lifecycle::collect_publish_secrets(
             Some(&context),
             std::slice::from_ref(rec),
@@ -197,23 +316,42 @@ pub(crate) fn stats(
         );
         let quoted_job_id = crate::shell_quote::quote_if_needed_for_display(&rec.job_id);
         let cli_base = format!("hpc-compose stats --job-id {quoted_job_id} --summary --by-phase");
-        crate::report::write_single_run(
+        let receipt_text = crate::report::write_single_run_artifacts(
             rec,
             archive_root.as_deref(),
             known_secrets,
-            include_annotations,
+            render.include_annotations,
             parsed_window,
-            crate::report::ReportOutputs {
-                html: html_out.as_deref(),
-                svg: svg_out.as_deref(),
+            crate::report::SingleRunArtifactOutputs {
+                html: effective_html_out.as_deref(),
+                svg: render.svg_out.as_deref(),
+                badge: render.badge_out.as_deref(),
+                receipt_svg: render.receipt_svg_out.as_deref(),
+                receipt_text: render.receipt,
+                co2_g_per_kwh,
                 command: &cli_base,
             },
         )?;
-        if let Some(path) = html_out.as_deref() {
-            println!("Wrote offline HTML report to {}", path.display());
+        if let Some(text) = receipt_text {
+            print!("{text}");
         }
-        if let Some(path) = svg_out.as_deref() {
+        if let Some(path) = effective_html_out.as_deref() {
+            if render.html_out.is_some() {
+                println!("Wrote offline HTML report to {}", path.display());
+            }
+            if render.open {
+                open_html_in_browser(path)?;
+                println!("Opened offline HTML report: {}", path.display());
+            }
+        }
+        if let Some(path) = render.svg_out.as_deref() {
             println!("Wrote deterministic SVG figure to {}", path.display());
+        }
+        if let Some(path) = render.receipt_svg_out.as_deref() {
+            println!("Wrote thermal-printer SVG receipt to {}", path.display());
+        }
+        if let Some(path) = render.badge_out.as_deref() {
+            println!("Wrote offline SVG summary badge to {}", path.display());
         }
         return Ok(());
     }
@@ -320,6 +458,7 @@ pub(crate) fn diff(
     factor: Option<String>,
     html_out: Option<PathBuf>,
     svg_out: Option<PathBuf>,
+    open: bool,
     format: Option<OutputFormat>,
 ) -> Result<()> {
     let (Some(job_id_1), Some(job_id_2)) = (job_id_1, job_id_2) else {
@@ -328,7 +467,7 @@ pub(crate) fn diff(
         )
         .into());
     };
-    if html_out.is_some() || svg_out.is_some() {
+    if html_out.is_some() || svg_out.is_some() || open {
         return diff_matrix(
             context,
             vec![job_id_1, job_id_2],
@@ -337,6 +476,7 @@ pub(crate) fn diff(
             factor,
             html_out,
             svg_out,
+            open,
             None,
         );
     }
@@ -458,6 +598,7 @@ pub(crate) fn diff_matrix(
     factor: Option<String>,
     html_out: Option<PathBuf>,
     svg_out: Option<PathBuf>,
+    open: bool,
     format: Option<CsvOutputFormat>,
 ) -> Result<()> {
     let options = SchedulerOptions {
@@ -482,13 +623,18 @@ pub(crate) fn diff_matrix(
             records.len()
         );
     }
-    if html_out.is_some() || svg_out.is_some() {
+    if html_out.is_some() || svg_out.is_some() || open {
+        let joined_jobs = jobs.join(",");
+        let effective_html_out = match (html_out.as_ref(), open) {
+            (Some(path), _) => Some(path.clone()),
+            (None, true) => Some(private_open_html_path("diff", &joined_jobs)?),
+            (None, false) => None,
+        };
         let known_secrets = super::lifecycle::collect_publish_secrets(
             Some(&context),
             &records,
             archive_root.is_some(),
         );
-        let joined_jobs = jobs.join(",");
         let cli_base = format!(
             "hpc-compose diff --jobs {} --by-phase",
             quote_job_list_for_display(&joined_jobs)
@@ -499,13 +645,19 @@ pub(crate) fn diff_matrix(
             known_secrets,
             factor.as_deref(),
             crate::report::ReportOutputs {
-                html: html_out.as_deref(),
+                html: effective_html_out.as_deref(),
                 svg: svg_out.as_deref(),
                 command: &cli_base,
             },
         )?;
-        if let Some(path) = html_out.as_deref() {
-            println!("Wrote offline comparison HTML report to {}", path.display());
+        if let Some(path) = effective_html_out.as_deref() {
+            if html_out.is_some() {
+                println!("Wrote offline comparison HTML report to {}", path.display());
+            }
+            if open {
+                open_html_in_browser(path)?;
+                println!("Opened offline comparison HTML report: {}", path.display());
+            }
         }
         if let Some(path) = svg_out.as_deref() {
             println!(
@@ -637,6 +789,10 @@ pub(crate) struct WatchCommandOptions {
     pub(crate) archive_root: Option<PathBuf>,
     pub(crate) readonly: bool,
     pub(crate) glyphs: hpc_compose::cli::WatchGlyphMode,
+    pub(crate) replay: bool,
+    pub(crate) export_cast: Option<PathBuf>,
+    pub(crate) cast: watch_ui::CastExportOptions,
+    pub(crate) notify: hpc_compose::cli::TerminalNotificationMode,
     pub(crate) hint_remote: Option<String>,
     pub(crate) hint_files: Vec<String>,
     pub(crate) hint_profile: Option<String>,
@@ -654,6 +810,8 @@ pub(crate) fn watch(
     let mut watch_prefs = watch_ui::WatchPrefs::from_context(&context);
     watch_prefs.readonly = options.readonly || options.archive_root.is_some();
     watch_prefs.archive_mode = options.archive_root.is_some();
+    watch_prefs.archive_replay = options.replay && options.archive_root.is_some();
+    watch_prefs.notify = options.notify;
     watch_prefs.glyphs = options.glyphs;
     watch_prefs.hint_remote = options.hint_remote;
     watch_prefs.hint_files = options.hint_files;
@@ -661,14 +819,39 @@ pub(crate) fn watch(
     watch_prefs.archive_root = options.archive_root.clone();
 
     if let Some(archive_root) = options.archive_root.as_deref() {
+        if options.export_cast.is_some() {
+            options.cast.validate()?;
+        }
         let canonical = std::fs::canonicalize(archive_root).with_context(|| {
             format!(
                 "failed to canonicalize archive root {}",
                 archive_root.display()
             )
         })?;
+        watch_prefs.archive_root = Some(canonical.clone());
         let scheduler_options = SchedulerOptions::default();
         let record = load_submission_record_from_archive_root(&canonical, job_id.as_deref())?;
+        if let Some(out_path) = options.export_cast.as_deref() {
+            let summary = watch_ui::export_watch_archive_cast(
+                record,
+                service.as_deref(),
+                lines,
+                watch_prefs,
+                options.cast,
+                out_path,
+            )?;
+            println!(
+                "Wrote asciinema v2 cast to {} ({} frames, {:.1}s at {}x, {}x{}, {} bytes)",
+                out_path.display(),
+                summary.frames,
+                summary.duration_seconds,
+                summary.speed_label(),
+                summary.cols,
+                summary.rows,
+                summary.bytes,
+            );
+            return Ok(());
+        }
         let use_tui = match watch_mode {
             WatchMode::Line => false,
             WatchMode::Tui => true,

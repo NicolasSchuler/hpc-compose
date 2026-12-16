@@ -18,7 +18,7 @@ Evaluating this architecture critically against the existing ACM/ICPE badging wo
 | **Option 2 — Simple 1-Key Signing & Container Verify *(Documented Roadmap)*** | `v0.5.0` | • Everything in Option 1, plus:<br>• 1-flag `jobs export --sign` / `--verify --verify-key <pub>` and `artifacts --sign` / `--verify` using pure-Rust `ssh-key` (`SSHSIG`, RHEL 8 compatible, smart SSH key auto-discovery)<br>• Opt-in `runtime.verify` (`@sha256:` pinning, air-gapped `cosign verify` / `apptainer verify --local/--key`, detached `.sqsh` `SSHSIG`, cache-hit SHA-256 re-check)<br>• Opt-in portable container hardening (`read_only`, `mount_home: false`, `remap_root: false`) | Serves regulated/air-gapped HPC enclaves, automated lab CI runners, and non-Zenodo bundle handoffs with minimal UX ceremony. |
 | **Option 3 — Multi-Role Trust Anchors & `/run/secrets` *(Documented Roadmap)*** | Post-ICPE / Enterprise | • Everything in Options 1–2, plus:<br>• Multi-party append-only `SIGNATURES/` + witness `--cosign` (`Role A` / `Role B` / `Role C` 5-namespace RBAC, distinct-key quorum)<br>• Layered `/etc/hpc-compose/trust.toml` & `--trust-root <name>` cluster/conference trust anchors + Tier-3 isolated eval-runner / `Epilog` attestation guide (and future TEE integration)<br>• Compose-standard `services.<svc>.secrets` → `/run/secrets/<name>:ro` (`0700`/`0600` cluster staging & optional multi-node `/dev/shm` tmpfs fan-out) | Full separation-of-duties (Five Safes / clinical TREs / conference eval servers) and zero-`.sbatch` / zero-`environ` secret mounts. |
 
-The sections below retain the **complete technical specification for all three options** so Options 2 and 3 can be implemented directly without re-deriving the security analysis or threat model.
+The sections below retain the **complete technical specification for all three options** so Options 2 and 3 can be implemented directly without re-deriving the security analysis or threat model, plus **Section 10**, which documents a post-ICPE research extension combining split-leaf Merkle trees (verifiable selective redaction) with Slurm-witnessed append-only transparency logs.
 
 ---
 
@@ -605,3 +605,84 @@ Each phase leaves `just check` 100% green and is independently shippable:
 - Add Compose-standard `services.<svc>.read_only`, `runtime.isolation` (`mount_home`, `remap_root`) + Pyxis `srun --help` preflight probes + `read_only`-without-scratch lint warning + `shell --service` parity.
 - Add Compose-standard `services.<svc>.secrets` → `/run/secrets/<name>:ro` (`0700`/`0600` cluster-side `file:` staging, optional multi-node `/dev/shm` fan-out, teardown cleanup, requeue safety, preflight `0600` & `up --remote` rsync warnings).
 - Run live end-to-end verification on `ssh gpu` across **both Pyxis/Enroot `4.2.0` and Apptainer `1.6.0`**: signed `.sqsh` + signed `.sif` + `read_only: true` + `/run/secrets/token` + `jobs export --ro-crate --report --tarball --attestation --sign` + witness `--cosign` + independent `ssh-keygen -Y verify` + headless Chrome visual inspection of rendered reports.
+
+---
+
+## 10. Post-ICPE Research Extension: Verifiable Selective Redaction (Split-Leaf Merkle Trees) & Slurm-Witnessed Append-Only Transparency Logs
+
+### 10.1 Motivation: Two Unsolved Tensions in Scientific HPC Reproducibility
+
+Standard post-hoc bundle signing (Options 2–3) and archival DOIs (Zenodo) leave two realistic integrity gaps in empirical HPC/AI research:
+
+1. **The Redaction vs. Authenticity Paradox:** Shared HPC centers forbid publishing raw hostnames, internal usernames, account codes, network topology, `.env` secrets, or raw logs. Because redacting a run changes file bytes and SHA-256 digests, any cluster-side signature computed over raw run files breaks on export — whereas signing *after* redaction on a laptop cannot distinguish legitimate secret stripping from quietly editing telemetry values (e.g., halving reported GPU energy).
+2. **Silent Cherry-Picking & Post-Hoc Backdating ("File Drawer" Problem):** Signing a bundle only at paper-submission time snapshots whichever runs the author chose to keep. It cannot prove *when* a run executed, whether its spec and container were fixed *before* observing results, or whether 15 noisy/unfavorable runs in the same campaign were quietly deleted.
+
+### 10.2 Why Merkle Transparency Logs Instead of a Cryptocurrency Blockchain
+
+Public blockchains (Ethereum, smart contracts, proof-of-stake tokens) introduce gas fees, wallets, non-deterministic network dependencies, and reviewer skepticism while offering **no security advantage** over **Certificate-Transparency-style append-only Merkle logs** (e.g., **Sigstore Rekor**, **Sigsum**, or **C2SP `tlog-tiles` / RFC 6962**):
+
+- Zero transaction fees, zero wallets, native compatibility with `in-toto` / SLSA / `cosign`.
+- Produces compact, **offline-verifiable Merkle inclusion proofs** and Signed Tree Heads (STHs), preserving `hpc-compose`'s zero-egress verification model for air-gapped reviewers.
+- Can be operated by a university, HPC center, conference artifact evaluation committee, or public transparency log (with independent witness cosigners preventing split-view equivocation).
+
+### 10.3 Architecture: Three-Step Lock-and-Key Flow
+
+This extension pairs a **split-leaf Merkle tree** over each run's outputs with a lightweight (~50-line) cluster-side **Slurm Prolog/Epilog witness** installed by a cluster administrator or conference evaluation cluster.
+
+#### Step 1 — Pre-Registration at Job Start (`Slurm Prolog` -> Transparency Log)
+
+When Slurm allocates the node and before user code executes, the cluster witness hashes the exact inputs Slurm is launching:
+
+- `script_sha256` (exact `.sbatch` spooled by `slurmctld`)
+- Container artifact digests (`.sqsh`/`.sif` SHA-256) and `@sha256:` image references
+- Node-observed hardware facts (`GPU model`, driver version, allocation geometry, Slurm job ID, UTC timestamp)
+- Optional `campaign_id` grouping related study replicates
+
+The witness signs this start commitment with the cluster key and appends `(campaign_id, seq, job_id, start_commitment_sha256, ts_utc)` to the append-only transparency log. Once logged, the run's start inputs and existence cannot be retroactively altered or erased.
+
+#### Step 2 — Split-Leaf Merkle Tree at Job Completion (`Slurm Epilog` -> Transparency Log)
+
+Instead of hashing the raw job directory as one monolithic blob, telemetry and provenance are partitioned into **public pseudonymized leaves** and **private identity/secret leaves** before computing the Merkle root:
+
+```text
+                    [ Signed Merkle Root R ]   <-- cluster witness signature + transparency log entry
+                     /                    \
+         [ Public Subtree ]            [ Private Subtree ]
+          /      |       \              /               \
+  gpu_anon    phases  artifacts   host_map.json      diagnostics/ + raw logs
+(node-01,     events   manifest   (cn0412->node-01,  (IPs, paths, env,
+ gpu-01)      stats    digests     GPU-xxx->gpu-01,   gpu_processes.jsonl)
+                                   account/user)
+```
+
+- **Public Subtree:** Contains scientific measurements (`gpu_anon.jsonl`, `cpu_anon.jsonl`, `slurm_anon.jsonl`, `coverage.jsonl`, `events_anon.jsonl`, `app_metrics.jsonl`, `artifacts/manifest.json`, redacted `config_snapshot_yaml`, `script_sha256`, `host_public.json`) already keyed by deterministic run-local pseudonyms (`node-01`, `gpu-01`).
+- **Private Subtree:** Contains the private identity map (`host_map.json` linking real hostnames, GPU UUIDs, Slurm accounts, and usernames to pseudonyms), raw service/batch logs, `metrics/diagnostics/`, `gpu_processes.jsonl`, and any non-exportable scratch metadata.
+- **Domain-Separated Merkle Hashing (RFC 6962):** Leaf hashes use `SHA-256(0x00 || canonical_path || 0x00 || file_bytes)` and interior nodes use `SHA-256(0x01 || left_hash || right_hash)` to prevent second-preimage and leaf/interior confusion attacks.
+- The `Slurm Epilog` witness computes Merkle root `R`, signs `(job_id, start_commitment_sha256, R, slurm_exit_state, end_ts_utc)`, and appends the completion entry to the transparency log, saving the log's Merkle inclusion proof and Signed Tree Head alongside the job metadata.
+
+#### Step 3 — Verifiable Selective Redaction (`jobs export` & Offline `--verify`)
+
+When exporting a run for publication or artifact evaluation:
+
+1. `hpc-compose jobs export` **drops the entire Private Subtree** so zero hostnames, GPU UUIDs, accounts, raw logs, or secrets leave the cluster.
+2. In place of the dropped subtree, the bundle stores a compact `merkle-proof.json` carrying the **opaque 32-byte sibling digest** `H(Private Subtree)` (plus `tlog-inclusion.json` with the transparency-log inclusion proof and Signed Tree Head).
+3. Offline on a reviewer's machine (`hpc-compose jobs export --verify`, zero network required):
+   - Re-hashes every exported file in the Public Subtree using the domain-separated leaf rule.
+   - Combines the computed Public Subtree root with the opaque 32-byte `H(Private Subtree)` sibling hash to reconstruct the **exact original Merkle root `R`**.
+   - Verifies the cluster witness signature over `R` against the configured cluster trust anchor (`/etc/hpc-compose/trust.toml` or `--trust-root`).
+   - Verifies the Merkle inclusion proof linking the start and completion commitments to the transparency log's Signed Tree Head (confirming exact timestamps, valid key window, and campaign sequence continuity).
+
+### 10.4 Security Properties & Honest Threat-Model Boundaries
+
+| Property | What It Guarantees | Honest Limit / Non-Claim |
+| :--- | :--- | :--- |
+| **Verifiable redaction** | Proves exported telemetry, phases, energy inputs, and artifact digests came byte-for-byte from a witnessed cluster job even after private files were removed. | Requires pseudonymized telemetry to be emitted into separate leaves at runtime/epilog; rewriting bytes inside a leaf after sealing breaks that leaf's hash. |
+| **Anti-cherry-picking** | Within a witnessed `campaign_id` or institutional allocation, gaps or unclosed start commitments in the append-only log reveal omitted or failed runs. | Cannot stop a determined adversary from tuning secretly on a separate unwitnessed machine before launching an official witnessed campaign. |
+| **Anti-backdating & key-rotation resilience** | Transparency log inclusion proves the commitment existed before timestamp `T` and before a key was rotated or revoked. | Still requires trusting the log's append-only property (mitigated by independent witness cosigning of Signed Tree Heads, e.g., Sigsum/C2SP witnesses). |
+| **Oracle boundary (malicious user code)** | Binds exact container digests, `script_sha256`, and node-observed GPU/Slurm hardware telemetry to the witnessed run. | **Does not prevent malicious application logic inside the container** (e.g., a script hardcoding a fake accuracy number). Code authenticity relies on publishing inspectable pinned code/containers or independent re-execution; witnessing makes discrepancies between claimed workload and observed GPU behavior much harder to fake. |
+| **Deployment privilege boundary** | Core `hpc-compose` stays 100% unprivileged; offline verification stays zero-egress. | Tamper-resistant witnessing requires a cluster admin (or conference evaluation cluster) to deploy the `Slurm Prolog`/`Epilog` hook. Author-only transparency logging still provides timestamping and Merkle redaction, but not resistance against a malicious author. |
+
+### 10.5 Roadmap & Research Positioning
+
+- **Not in `v0.4.0` (ICPE 2027 Tool Artifact):** Keep `v0.4.0` strictly unprivileged and focused on Option 1 + empirical evaluation.
+- **Follow-up research track (post-ICPE / Option 3+):** Bridging HPC observability, privacy-preserving Merkle selective redaction, and SLSA/Rekor/Sigsum transparency logs via a minimal Slurm Prolog/Epilog witness is a standalone systems/security research contribution (well suited to an SC, EuroSys, or ICPE main-track paper) and tracked as long-horizon backlog candidate `MOON-07` in [`2026-07-feature-brainstorm.md`](2026-07-feature-brainstorm.md).
