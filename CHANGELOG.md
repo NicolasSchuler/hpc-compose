@@ -7,6 +7,18 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-17
+
+### Added
+
+- **New manual chapters for interactive allocations, spec grammar, and telemetry methodology:** Added `docs/src/interactive.md`, `docs/src/spec-grammar.md`, and `docs/src/telemetry-methodology.md`, indexed in `SUMMARY.md` and `llms.txt`.
+- **Benchmark campaign harness and pilot preflight (`scripts/benchmark/`):** Added the five-point pilot pre-check (`pilot_preflight.sh`), seeded randomized-block campaign runner (`run_campaign.py`), open-loop/GPU/RAPL load generators (`load_generators.py`), RO-Crate 0.5 + redaction canary/tamper auditor (`verify_integrity.py`), statistical analyzer and SVG phase chart generator (`analyze_campaign.py`, `plot_phase_breakdown.py`), and extended NVML/blackout scoring in `scripts/eval_baselines.py`.
+
+### Changed
+
+- **Spec v2 terminology alignment across CLI help, schemas, manpages, docs, and examples:** Replaced remaining legacy `x-slurm` / `x-runtime` / `healthcheck` / `interval_seconds` references in CLI help, rustdoc, output/settings schemas, manpages, examples, and the user manual, and added `lint --migrate` (and `--dry-run` with `--migrate`) to the agent command policy.
+- **CI and dev-cluster build optimizations:** Switched CI and release workflows to `dtolnay/rust-toolchain` + `Swatinem/rust-cache` with explicit job-scoped keys, added `dorny/paths-filter` (`some-with-excludes`) path gating, and removed unused docs/examples layers from `dev-cluster/Dockerfile`.
+
 ## [0.5.1] - 2026-12-17
 
 ### Added
