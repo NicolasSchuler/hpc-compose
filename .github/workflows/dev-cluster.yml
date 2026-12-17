@@ -43,7 +43,7 @@ jobs:
           driver-opts: image=mirror.gcr.io/moby/buildkit:v0.29.0
 
       - name: Build dev-cluster image (cached cargo build layer)
-        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
           context: .
           file: dev-cluster/Dockerfile
