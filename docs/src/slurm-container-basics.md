@@ -1,14 +1,14 @@
-# Slurm and Container Basics
+# Slurm and container basics
 
 This page is for users who know shell scripts, Python jobs, or Docker images, but are new to Slurm and HPC container runtimes.
 
 It is not a Slurm administration guide. The goal is to explain the vocabulary you will see in generated `hpc-compose` scripts and in cluster error messages.
 
-## The Short Mental Model
+## The short mental model
 
-The important point is that `hpc-compose` does not replace Slurm. It writes one inspectable Slurm batch script and uses Slurm to run the planned services inside one allocation. For the full spec->sbatch->srun pipeline, see [Execution Model](execution-model.md).
+The important point is that `hpc-compose` does not replace Slurm. It writes one inspectable Slurm batch script and uses Slurm to run the planned services inside one allocation. For the full spec-to-`sbatch`-to-`srun` pipeline, see [How it works](execution-model.md).
 
-## Slurm Terms In Plain Language
+## Slurm terms in plain language
 
 | Term | Meaning for `hpc-compose` users |
 | --- | --- |
@@ -20,12 +20,12 @@ The important point is that `hpc-compose` does not replace Slurm. It writes one 
 | Batch script | A shell script submitted with `sbatch`. It contains `#SBATCH` directives and normal shell commands. |
 | Job step | A launched process group inside the allocation. `hpc-compose` launches services as `srun` steps. |
 | Task | Usually one process or rank. More `ntasks` means more processes, not more CPU threads per process. |
-| `cpus_per_task` | CPU threads requested for each task. This is common for threaded Python, OpenMP, or data-loader-heavy jobs. |
-| `gres` | Slurm's generic resource request field, commonly used for GPUs. |
+| `cpus_per_task` | CPU threads requested for each task. Common for multithreaded Python, C/C++ (OpenMP), or data-loader-heavy jobs. |
+| `gres` | Slurm's generic resource request field, commonly used for GPUs (for example `gpu:1`). |
 
 If you only remember one distinction: `sbatch` gets the allocation; `srun` starts work inside it.
 
-## A Minimal `sbatch` Script
+## A minimal `sbatch` script
 
 Save this example as `hello.sbatch`. It uses the site's default partition
 and assumes Python is available on the compute node. If your site requires
@@ -54,7 +54,7 @@ sbatch hello.sbatch
 
 `sbatch` returns a job id. The job may wait in the queue before it starts, and Slurm normally writes batch output to a file such as `slurm-<job-id>.out` unless the script or site policy sets another output path.
 
-## Where `hpc-compose` Fits
+## Where `hpc-compose` fits
 
 For the container version, save this as `compose.yaml`. It also uses the
 site's default partition. Add `slurm.partition` and `slurm.account`
@@ -92,9 +92,9 @@ hpc-compose up -f compose.yaml
 
 `up` runs preflight checks, prepares missing runtime artifacts, renders the batch script, calls `sbatch`, records tracked job metadata, and follows scheduler/log output.
 
-## How YAML Maps To Slurm
+## How YAML maps to Slurm
 
-`hpc-compose` translates top-level and service `slurm` fields into `#SBATCH` directives and `srun` arguments. For the exact field-by-field mapping and the full command surface (`sbatch`, `srun`, `render`, `up`, tracked follow-ups), see [Spec Reference](spec-reference.md) and [CLI Reference](cli-reference.md). Prefer first-class fields when they exist; use raw `submit_args` or `extra_srun_args` only for site-specific options that `hpc-compose` does not model directly.
+`hpc-compose` translates top-level and service `slurm` fields into `#SBATCH` directives and `srun` arguments. For the exact field-by-field mapping and the full list of commands, see [YAML fields](spec-reference.md) and [CLI commands](cli-reference.md). Prefer built-in YAML fields when they exist; use raw `submit_args` or `extra_srun_args` only for site-specific Slurm flags that `hpc-compose` does not model directly.
 
 For a complete script preview, use a private terminal. The script can
 contain [resolved secrets](secrets.md#secrets-at-rest).
@@ -109,19 +109,19 @@ If a job was submitted but failed before service logs appeared, inspect Slurm st
 hpc-compose debug -f compose.yaml
 ```
 
-## Pyxis And Enroot Basics
+## Pyxis and Enroot basics
 
-Slurm itself is the scheduler. Container support depends on what the cluster installed. The default `runtime.backend: pyxis` path uses the Pyxis Slurm plugin plus the Enroot unprivileged runtime, and `hpc-compose` maps each service into a generated `srun --container-*` launch.
+Slurm itself is the scheduler. Container support depends on what the cluster installed. The default `runtime.backend: pyxis` path uses the [Pyxis](glossary.md#pyxis) Slurm plugin plus [Enroot](glossary.md#enroot) (a rootless container tool that needs no Docker daemon), and `hpc-compose` turns each service into a generated `srun --container-*` step.
 
-For the Pyxis support check, the Enroot/Apptainer/Singularity/host tooling differences, and how to choose a backend, see [Runtime Backends](runtime-backends.md).
+For how to check whether your cluster has Pyxis, Apptainer, Singularity, or host-only software, see [Choose a runtime](runtime-backends.md).
 
-## Why Shared Storage Matters
+## Why shared storage matters
 
-`hpc-compose prepare` can run before the Slurm job starts, but services run later on compute nodes, so the resolved runtime cache must be visible from both places. For why the cache must live on shared storage and the operational cache configuration, see [Execution Model](execution-model.md) and [Cache Management](cache-management.md).
+`hpc-compose prepare` downloads and packs container images on the login node before the Slurm job starts, while services run later on compute nodes. Because those are different machines, the cache directory must live on shared storage visible from both places. See [How it works](execution-model.md) and [Manage storage](cache-management.md).
 
 The same rule applies to host paths mounted through `volumes`: the compute node must be able to read the path when the service starts.
 
-## Small Checks That Explain A Lot
+## Small checks that explain a lot
 
 Inside a smoke test, check the host, job ID and operating system.
 
@@ -134,18 +134,18 @@ cat /etc/os-release
 
 Inside a container, `cat /etc/os-release` should describe the container image. Outside the container, it describes the host. That simple distinction helps diagnose whether a command is running where you expect.
 
-## Common Beginner Mistakes
+## Common beginner mistakes
 
 | Symptom | Likely misunderstanding | Next step |
 | --- | --- | --- |
-| `plan` looks fine but `up` fails immediately | Static validation cannot check the cluster. | On the login node, `hpc-compose debug -f compose.yaml --preflight` can create the cache directory and write a test file there. |
-| `srun` does not accept `--container-image` | Pyxis is not available or not loaded in Slurm. | Read [Runtime Backends](runtime-backends.md) and use the site-supported backend. |
-| Cache warnings mention local paths | The cache path is not shared between login and compute nodes. | Configure `slurm.cache_dir` or `[profiles.<name>.cache]` (`dir = "..."`) in `.hpc-compose/settings.toml` with shared storage. |
+| `plan` looks fine but `up` fails immediately | Static validation cannot check the cluster. | On the login node, run `hpc-compose preflight -f compose.yaml` (or `hpc-compose debug -f compose.yaml --preflight`) to verify tools, runtime, and cache access. |
+| `srun` does not accept `--container-image` | Pyxis is not available or not loaded in Slurm. | Read [Choose a runtime](runtime-backends.md) and switch to Apptainer, Singularity, or `host`. |
+| Cache warnings mention local paths | The cache path is not shared between login and compute nodes. | Set `slurm.cache_dir` in `compose.yaml` (or configure a shared path in a [settings profile](files-and-directories.md#cache-directory)). |
 | A GPU job waits longer than expected | The request may be larger than available idle resources. | Check site queue policy and start with the smallest useful request. |
 | More CPUs were requested but only one process appears | `cpus_per_task` adds threads per task; it does not create more tasks. | Use `ntasks` for more processes/ranks, and make the application use them. |
-| Docker Compose `ports` or service DNS do not work | This is one Slurm allocation, not a Docker Compose network. | See the networking stance in [Execution Model](execution-model.md). |
+| Docker Compose `ports` or service DNS do not work | This is one Slurm allocation, not a Docker Compose network. | Services on one node talk over `127.0.0.1`; see [Adapt Docker Compose](docker-compose-migration.md). |
 
-## Further Reading
+## Further reading
 
 - [Slurm Quick Start User Guide](https://slurm.schedmd.com/quickstart.html)
 - [Slurm `sbatch` reference](https://slurm.schedmd.com/sbatch.html)
@@ -157,6 +157,6 @@ Inside a container, `cat /etc/os-release` should describe the container image. O
 ## Read Next
 
 - [Why hpc-compose](why-hpc-compose.md)
-- [Runtime Backends](runtime-backends.md)
-- [Execution Model](execution-model.md)
-- [Slurm Capability Scope](slurm-capability-scope.md)
+- [Choose a runtime](runtime-backends.md)
+- [How it works](execution-model.md)
+- [Supported Slurm features](slurm-capability-scope.md)

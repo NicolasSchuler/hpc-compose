@@ -22,7 +22,7 @@
 A worker can fail if it connects while Redis is still starting. You can
 check what the worker waits for before running either service.
 
-[Install the CLI](docs/src/installation.md) (0.2.1 or later) on Linux or macOS
+[Install the CLI](docs/src/installation.md) (0.5.0 or later) on Linux or macOS
 (for example with `brew install NicolasSchuler/tap/hpc-compose`).
 Save the [Redis example](https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/examples/app-redis-worker.yaml)
 as `compose.yaml` in an empty folder and run the preview there.
@@ -79,7 +79,7 @@ custom networks, check the [migration guide](docs/src/docker-compose-migration.m
 ## Project
 
 [Get help](docs/src/faq.md) · [Manual for this checkout](docs/src/SUMMARY.md) ·
-[llms.txt](llms.txt) · [llm.txt](llm.txt) ·
+[llms.txt](llms.txt) ·
 [Releases](https://github.com/NicolasSchuler/hpc-compose/releases) ·
 [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) ·
 [MIT license](LICENSE) · [Brand assets](docs/src/brand-assets.md)

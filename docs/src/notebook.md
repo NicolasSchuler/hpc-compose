@@ -1,4 +1,4 @@
-# Run a Notebook or IDE Session
+# Start a notebook or IDE
 
 Start JupyterLab or VS Code on a compute node and connect from your
 laptop. `hpc-compose notebook` submits one Slurm job and prints a private
@@ -14,30 +14,32 @@ the browser. Save the job ID so you can [stop the session](#managing-the-session
 
 ## Quickstart
 
-**Each command submits a separate one-GPU job.** Choose one server.
-Check the site's account, partition, GPU limits and shared cache first.
-To preview the launcher without submitting, add `--dry-run` before
-running your chosen command. Keep the generated script private.
+Run these commands on your cluster login node (if you want to launch a notebook from your laptop, put a notebook service in `compose.yaml` and submit with `up --remote`, then connect with `reach --remote` below).
 
-For JupyterLab, mount a writable project directory from shared storage.
+Check your site's account, partition, GPU limits, and shared cache first. Add `--dry-run` to preview the generated launcher without submitting.
+
+**CPU-only JupyterLab** (good for exploring data without waiting in a GPU queue):
+
+```bash
+hpc-compose notebook --kind jupyter --cpus-per-task 2 --mem 8G \
+  --volume ./project:/workspace --working-dir /workspace
+```
+
+**GPU JupyterLab** (submits a one-GPU job):
 
 ```bash
 hpc-compose notebook --kind jupyter --gpus 1 \
   --volume ./project:/workspace --working-dir /workspace
 ```
 
-For a VS Code tunnel, set `VSCODE_IMAGE` to an image containing the
-`code` CLI. Check your site's tunnel policy before starting it.
+**VS Code tunnel** (replace `myrepo/vscode-dev:latest` with an image containing the `code` CLI; check your site's tunnel policy first):
 
 ```bash
 hpc-compose notebook --kind vscode --gpus 1 \
-  --image "${VSCODE_IMAGE:?Set VSCODE_IMAGE to an image with the code CLI}"
+  --image myrepo/vscode-dev:latest
 ```
 
-On `main`, the first step for Jupyter on Slurm is an SSH command to run
-on your laptop. Use the actual host names, port and job ID from your
-terminal. On 0.2.4 the text output is shorter and shows a URL and tunnel
-hint. The following is example output from `main`.
+For Jupyter on Slurm, `notebook` prints two things: an **SSH tunnel command** (`ssh -L`, which forwards a local port on your laptop through the login node to the compute node where Jupyter is listening) and the local browser URL. It also saves a generated compose file (`hpc-compose-notebook-jupyter.yaml`, or `hpc-compose-notebook-vscode.yaml` for VS Code) so follow-up commands know how to find your session:
 
 ```text
 Notebook ready
@@ -51,62 +53,33 @@ Notebook ready
   Stop:   hpc-compose cancel -f '/path/hpc-compose-notebook-jupyter.yaml' --job-id 123456
 ```
 
-On `main`, the `Status` and `Stop` commands carry `--job-id`, so they
+The `Status` and `Stop` commands carry `--job-id`, so they
 target this session even after another submission. If the hint contains
 `<compute-node>`, look up the actual node with `status` before opening
 the tunnel. For `--local` or VS Code, open the printed URL directly.
 `--format json` reports `url`, `tunnel_hint`, `compute_node`, `login_host`,
 `job_id` and `next_commands`. Treat the URL as a credential in both formats.
 
-The printed command already carries the SSH connection-multiplexing options (the
-same ones `reach` and `pull` emit), so a login node that requires
-an OTP/2FA prompts only on the first connection of your session.
+The printed tunnel command reuses one SSH connection, so a login node that
+asks for a one-time password asks only once. See
+[If your login node asks for a one-time password](remote-submission.md#one-time-password)
+to set this up for all your SSH commands.
 
-### Login nodes that require an OTP / 2FA
+### Notebooks started from your own `compose.yaml`
 
-If your login node demands a one-time password on every SSH session, keep SSH
-connection multiplexing enabled so you authenticate **once** and every later
-tunnel (and `rsync`/`scp`) reuses the master connection. The printed Jupyter
-tunnel command already includes these options; the equivalent persistent
-`~/.ssh/config` form is:
-
-```text
-# ~/.ssh/config
-Host <login-node>
-    ControlMaster auto
-    ControlPath ~/.ssh/cm-%r@%h:%p
-    ControlPersist 10m
-```
-
-For a manual connection, replace `<login-node>` above with your SSH alias.
-Set `LOGIN_NODE` to that alias and `COMPUTE_NODE` to the host running
-your notebook. Authenticate once to start the master.
-
-```sh
-ssh -fN "${LOGIN_NODE:?Set LOGIN_NODE to your login host}"
-```
-
-Open the forward on your laptop. This assumes port 8888 at both ends.
-Press Ctrl-C to close the tunnel. The job continues running.
-
-```sh
-ssh -N -L "8888:${COMPUTE_NODE:?Set COMPUTE_NODE}:8888" \
-  "${LOGIN_NODE:?Set LOGIN_NODE}"
-```
-
-For a notebook launched with `up` from your own `compose.yaml`, use
-`reach` where the tracked files are available. The [Jupyter example](example-source.md#jupyter)
-names the service `notebook` and checks a log message, so pass the port
-explicitly. This prints the tunnel command without starting it.
+For a notebook service you launched with `up`, ask `reach` for the tunnel
+command. The [Jupyter example](example-source.md#jupyter) names the service
+`notebook` and checks a log message rather than a port, so pass the port.
+This prints the command without opening the tunnel.
 
 ```sh
 hpc-compose reach notebook -f compose.yaml --port 8888
 ```
 
-Run the printed SSH command on your laptop. On `main`, if you
+Run the printed SSH command on your laptop. If you
 [submitted remotely](remote-submission.md) with `login_host` configured,
-you can also open the tunnel from your laptop in the original project.
-This contacts the login node over SSH. Press Ctrl-C to close the tunnel.
+you can open the tunnel directly from your laptop project. Press Ctrl-C to
+close the tunnel. The job keeps running.
 
 ```sh
 hpc-compose reach notebook -f compose.yaml --remote --port 8888 --open
@@ -122,44 +95,41 @@ The printed URL points at `127.0.0.1` directly.
 hpc-compose notebook --kind jupyter --local --volume ./src:/workspace
 ```
 
-Local mode requires a Linux host with Pyxis-compatible Enroot tooling or Apptainer, like the rest of the local-development command layer.
+Local mode needs a Linux host with [Enroot](glossary.md#enroot) or
+Apptainer installed, like the other local development commands.
 
 ## Managing the session
 
-Use the job ID in the submission summary. Set `NOTEBOOK_ID` to that ID
-and run these commands from the original directory. For VS Code, change
-the file argument to `hpc-compose-notebook-vscode.yaml`. Use the same
-profile as the launch.
+Run these commands from the same folder where you started the notebook, replacing `123456` with your printed job ID (for VS Code, use `hpc-compose-notebook-vscode.yaml` instead of `hpc-compose-notebook-jupyter.yaml`):
 
 ```bash
-hpc-compose status -f hpc-compose-notebook-jupyter.yaml \
-  --job-id "${NOTEBOOK_ID:?Set NOTEBOOK_ID to your job ID}"
+hpc-compose status -f hpc-compose-notebook-jupyter.yaml --job-id 123456
 ```
 
-If the server is slow to start, follow its log in a private terminal.
-It can contain the access URL.
+If the server is slow to start, follow its log in a private terminal (it can contain the access URL):
 
 ```bash
-hpc-compose logs -f hpc-compose-notebook-jupyter.yaml \
-  --job-id "${NOTEBOOK_ID:?Set NOTEBOOK_ID to your job ID}" --follow
+hpc-compose logs -f hpc-compose-notebook-jupyter.yaml --job-id 123456 --follow
 ```
 
-**Stop the notebook and release its allocation.** Check the ID first.
-An explicit ID can skip confirmation. Save your work and any logs you
-need. On 0.2.4 `cancel` removes the logs and tracked state. On `main`
-it keeps them. Unsaved session state is lost in either case.
+**Stop the notebook and free its compute node.** Save your work first; unsaved notebook state is lost. `cancel` stops the job while keeping its logs ([`cancel` or `down`?](runbook.md#cancel-or-down)):
 
 ```bash
-hpc-compose cancel -f hpc-compose-notebook-jupyter.yaml \
-  --job-id "${NOTEBOOK_ID:?Set NOTEBOOK_ID to your job ID}"
+hpc-compose cancel -f hpc-compose-notebook-jupyter.yaml --job-id 123456
 ```
 
-By default `notebook` detaches after printing the URL (the job keeps running). Pass `--follow` to stream logs in the foreground instead; it uses line mode so the connection steps stay in the terminal scrollback, and it repeats a one-line `notebook: <url>` reminder before the log stream starts.
+By default `notebook` returns after printing the URL, and the job keeps
+running. Add `--follow` to keep streaming the server log in your terminal
+instead. It repeats the URL in a `notebook: <url>` line before the log starts.
 
-## Promote a Notebook to Batch
+<a name="promote-a-notebook-to-batch"></a>
 
-After prototyping interactively, convert a tracked notebook session plus an
-`.ipynb` into a normal batch compose spec:
+## Turn a notebook into a batch job
+
+When your notebook works, turn it into a normal `compose.yaml` that runs it
+non-interactively from top to bottom using
+[Papermill](https://papermill.readthedocs.io/) (a tool that executes Jupyter
+notebooks as batch scripts with parameters).
 
 ```bash
 hpc-compose notebook promote notebooks/train.ipynb \
@@ -168,47 +138,59 @@ hpc-compose notebook promote notebooks/train.ipynb \
   --output train-batch.yaml
 ```
 
-`notebook promote` is a static authoring command. It reads the latest tracked
-notebook session from `.hpc-compose/latest-notebook.json` by default, writes a
-compose file, and does not submit, contact Slurm, SSH, run preflight/prepare, or
-execute Papermill. The promoted service runs `python -m papermill` against the
-notebook, and `--param NAME=DEFAULT` exposes Papermill parameters through
-compose interpolation such as `${NAME:-DEFAULT}`.
+- **What it reads.** The latest notebook session in this folder
+  (`.hpc-compose/latest-notebook.json`) and the `.ipynb` file.
+- **What it writes.** One compose file, `train-batch.yaml`. It submits
+  nothing and contacts neither Slurm nor SSH.
+- **Packages.** Pass `--requirements requirements.txt` or repeat
+  `--prepare-command`. They are installed once into the image, under
+  `prepare.commands`. Promotion warns about `%pip install`,
+  `!pip install`, `conda install` or `mamba install` cells, because those
+  would reinstall packages on every run.
+- **Parameters.** Each `--param NAME=DEFAULT` becomes a variable you can
+  set at submit time, for example `SEED=2 hpc-compose up -f train-batch.yaml`.
+- **Older sessions.** If the session record lacks some settings,
+  promotion rebuilds them from what it has plus `--image`, `--volume` and
+  `--working-dir`, and prints a warning. Read the generated file before
+  submitting it.
 
-Dependencies should be declared explicitly. Pass `--requirements
-requirements.txt` or repeated `--prepare-command` flags to render package setup
-under `prepare.commands`; this keeps slower-changing dependencies in
-the prepared runtime image instead of hiding them in interactive notebook cells.
-Promotion scans the notebook for obvious `%pip install`, `!pip install`,
-`conda install`, or `mamba install` cells and warns when it finds them.
+Then check and submit it like any other job.
 
-Existing notebook records may not contain a full submit-time config snapshot.
-When that metadata is missing, promotion reconstructs the spec from persisted
-record fields plus explicit overrides such as `--image`, `--volume`, and
-`--working-dir`, then prints a warning so you can inspect the generated YAML
-before launching it.
+```bash
+hpc-compose validate -f train-batch.yaml
+```
 
-## Security
+## Keep the session private
 
-The printed Jupyter URL includes an access token. Anyone who can reach the
-server and has that URL can use the session. Keep it out of shared logs,
-screenshots and issue reports. Supplying your own `--token` can expose it
-in shell history and process listings.
+- **The Jupyter URL is a password.** It contains an access token. Anyone
+  who can reach the server with that URL can use your session. Keep it out
+  of shared logs, screenshots and issue reports.
+- **Avoid `--token` on the command line.** A token you type there can end
+  up in shell history and process listings. Let hpc-compose generate one.
+- **VS Code asks you to sign in once.** The first `code tunnel` run asks
+  you to log in with GitHub. hpc-compose accepts the VS Code server license
+  for you.
 
-For VS Code, `code tunnel` performs GitHub device-flow authentication the first time; `--accept-server-license-terms` is passed automatically.
+## Tips
 
-## Authoring notes
-
-- **Images and users.** `jupyter/scipy-notebook` runs as the non-root `jovyan` user. Bind-mounted host directories must be writable by that user (typically uid 1000). Use `--working-dir` to point at your mounted workspace and adjust ownership on the host if needed.
-- **VS Code images.** There is no universal default `code` image; supply one with `--image` that contains the VS Code CLI.
-- **Readiness.** `hpc-compose` waits for a log pattern (`/lab?token=` for Jupyter, `vscode.dev/tunnel/` for VS Code) before printing the URL. Use `--timeout` (default `10m`) to bound the wait; first-run image pulls happen during `prepare`, before the readiness clock starts.
-- **Declarative counterpart.** The separate `examples/jupyter.yaml` file
-  uses a placeholder token. Set `JUPYTER_TOKEN` to a fresh private value
+- **File permissions.** `jupyter/scipy-notebook` runs as the user `jovyan`
+  (usually user ID 1000), not as you. Mounted folders must be writable by
+  that user. Use `--working-dir` to start in your mounted folder.
+- **VS Code image.** There is no default image with the VS Code `code`
+  command. Pass one with `--image`.
+- **Waiting for the URL.** hpc-compose waits until the server log shows its
+  URL (`/lab?token=` for Jupyter, `vscode.dev/tunnel/` for VS Code). It gives
+  up after `--timeout` (default `10m`). Image downloads happen before this
+  clock starts.
+- **Declarative version.** `examples/jupyter.yaml` describes the same kind
+  of server as a compose file. Set `JUPYTER_TOKEN` to a fresh private value
   and `CACHE_DIR` to shared storage before submitting it with `up`.
 
 ## Related Docs
 
-- [Use Secrets](secrets.md)
-- [Development Workflow](development-workflow.md)
-- [Examples](examples.md)
-- [CLI Reference](cli-reference.md)
+- [Use secrets](secrets.md)
+- [Work interactively](interactive.md)
+- [Submit remotely](remote-submission.md)
+- [Develop locally](development-workflow.md)
+- [Choose an example](examples.md)
+- [CLI commands](cli-reference.md)

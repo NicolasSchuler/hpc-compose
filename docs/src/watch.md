@@ -3,9 +3,19 @@
 Slurm says your job is running. Is Redis ready yet? Has the worker
 started? Watch shows the state of each service alongside its logs.
 
-> **Before you start** · Open the project folder on the host where you
-> submitted the job. Watch reads the tracked run and may query Slurm.
-> Opening the view won’t submit another job.
+> **Before you start** · Run this from your project folder on the login node
+> (or add `--remote` from a laptop if you [submitted remotely](remote-submission.md);
+> `watch --remote` defaults to line mode, or pass `--watch-mode tui` for the
+> interactive view). Watch never submits a new job.
+
+## Choose your monitoring view
+
+| Need | Best option |
+| --- | --- |
+| Live service states, readiness checks, and logs in one screen | `hpc-compose watch -f compose.yaml` (interactive [TUI](glossary.md#tui)) |
+| Plain scrolling output for logs, SSH, or screen readers | `hpc-compose watch -f compose.yaml --watch-mode line` |
+| Recent lines from one service (or side-by-side `tmux` panes) | `hpc-compose logs -f compose.yaml --service <name>` (or `logs --tmux`) |
+| Always-visible desktop icon or shell prompt status | [Menu bar and status line](menu-bar-companion.md) (`hpc-compose-bar` / `hpc-compose prompt`) |
 
 ## 1. Open the latest job
 
@@ -17,9 +27,17 @@ Check the job ID at the top. To follow an older job, use `hpc-compose jobs list`
 to find its ID, then add `--job-id 12345` to the Watch command, replacing
 `12345` with that ID.
 
-**Press `q` to leave Watch.** The job keeps running. The keys `r` and `c`
-can change a running job on versions that support those actions. To disable
-them, add `--readonly` if listed in `hpc-compose watch --help`.
+**Press `q` to leave Watch.** The job keeps running.
+
+Two keys change the running job. Each asks you to confirm first.
+
+- **`r`** restarts the selected service. The job and other services keep
+  running. See [Restart a service](interactive.md#restart-a-service).
+- **`c`** stops the whole job gently, like
+  [`cancel --graceful`](runbook.md#cancel-or-down). Logs and records are
+  kept.
+
+To turn these keys off, add `--readonly`.
 
 <details>
 <summary>Prefer plain text or a screen reader?</summary>
@@ -40,7 +58,7 @@ read the service rows. A worker can still be waiting for a dependency.
 
 [![Watch shows Redis ready on port 6379, the worker running and the Redis log confirming it accepts connections.](images/watch.png)](images/watch.png)
 
-*The Redis example in the development build, using synthetic data.
+*The Redis example, using synthetic data.
 [Open the full-size view](images/watch.png).*
 
 Here, the check mark beside `tcp:6379` means Redis accepted a connection.
@@ -54,7 +72,7 @@ shows a dash. Select the worker to see whether its first request succeeded.
   followed by increasing numbers.
 - Press **Space** to pause or resume scrolling. The application keeps
   running while you read.
-- Press **?** for the keys available in your version.
+- Press **?** to list all keys.
 
 If Watch has already closed, read the last 50 lines from the same
 project. Replace `worker` with your service name.
@@ -65,10 +83,14 @@ hpc-compose logs -f compose.yaml --service worker --lines 50
 
 If the log is empty, check whether the service ever started. A missing
 prerequisite can prevent the worker from producing any output.
-Review logs for private data before sharing them.
+Review logs for private data before sharing them. To watch several services side
+by side in `tmux`, run `hpc-compose logs -f compose.yaml --tmux` (see
+[Develop locally](development-workflow.md#inspect-logs-in-tmux)).
 
 ## Read Next
 
 - [Troubleshoot a run](troubleshooting.md)
-- [Compare two runs](compare-runs.md)
-- [Watch controls, refresh intervals and metrics](runtime-observability.md#watch-ui)
+- [Menu bar and status line](menu-bar-companion.md)
+- [Work interactively](interactive.md)
+- [Compare runs](compare-runs.md)
+- [Watch controls, refresh intervals, and metrics](runtime-observability.md#watch-ui)

@@ -86,3 +86,8 @@ to enable Batch, interpret the eyes and export individual icons.
 [Download the 1200 × 630 PNG](social-preview.png) for a repository or link preview.
 
 ![Batch beside the hpc-compose wordmark and the line “Run multiple services in one Slurm job.”](social-preview.png)
+
+## Related Docs
+
+- [Menu bar and status line](menu-bar-companion.md)
+- [Install the CLI](installation.md)

@@ -1,25 +1,27 @@
 # Install the CLI
 
-Install hpc-compose on Linux or macOS to write and preview jobs. To submit
-a job, you’ll also need the CLI on a [supported Linux Slurm host](support-matrix.md).
+Install `hpc-compose` on your **Linux cluster login node** to submit jobs, and optionally on your **laptop** (macOS or Linux) to preview jobs offline or submit remotely. You do not need root (`sudo`) access or an installation on compute nodes.
 
-Use the installer below for a personal installation. You can also use
-[Homebrew](#homebrew), [Linux packages](#linux-packages)
-or [build from source](#build-from-source) for development features.
+## Choose your install method
 
-## Install the latest release
+| Environment | Recommended method |
+| --- | --- |
+| **Linux cluster login node** (no `sudo` needed) | [One-line installer](#install-on-linux-or-macos-recommended) into `~/.local/bin` |
+| **macOS or Linux with Homebrew** | [Homebrew](#homebrew) (`brew install NicolasSchuler/tap/hpc-compose`) |
+| **Windows laptop** | Use [WSL2](https://learn.microsoft.com/en-us/windows/wsl/) (then follow the Linux steps) or SSH into a Linux login node. See [Supported platforms](support-matrix.md). |
+| **Cluster admin / pinned release / offline mirror** | [Pin a release](#pin-a-release-for-a-cluster), [Linux packages](#linux-packages), or [Install from an internal mirror](#install-from-an-internal-mirror) |
 
-The [installer](https://github.com/NicolasSchuler/hpc-compose/blob/main/install.sh)
-downloads the latest published release for your machine, checks its SHA-256
-checksum and installs the binary in `~/.local/bin`. It also installs the
-manual pages when the archive includes them.
+## Install on Linux or macOS (recommended)
+
+<a name="install-the-latest-release"></a>
+
+The [installer](https://github.com/NicolasSchuler/hpc-compose/blob/main/install.sh) downloads the latest published release for your machine, verifies its SHA-256 checksum, and installs the binary into `~/.local/bin` (along with Unix manual pages when included).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/install.sh | sh
 ```
 
-Put the installation directory first for this shell and check which
-executable runs.
+Add `~/.local/bin` to your `PATH` for the current terminal and confirm which binary runs:
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -27,55 +29,72 @@ command -v hpc-compose
 hpc-compose --version
 ```
 
-Look for the path to `.local/bin/hpc-compose` under your home directory,
-followed by `hpc-compose` and a version number. If the first line fixes a
-missing command, add that line to your shell startup file.
+You should see a path ending in `.local/bin/hpc-compose` and a version number (`0.5.0` or later). To make that `PATH` setting permanent for future terminals, append the export line to your shell startup file:
 
-With **0.2.1 or later**, [preview a job offline](offline-preview.md).
-If you’re already on a login node, try [your first cluster job](quickstart.md).
+- **Bash** (default on most Linux login nodes): `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc`
+- **Zsh** (default on macOS): `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc`
+
+Next: [preview a job offline](offline-preview.md) on any machine, or run [your first cluster job](quickstart.md) on a login node.
+
+> **Upgrading from an older 0.4.x spec?** Files that use `x-slurm` keys can be upgraded automatically with `hpc-compose lint --migrate --dry-run`.
+
+<a name="homebrew-on-macos"></a>
+
+## Homebrew
+
+On macOS or Linux (`arm64` and `x86_64`), install from the [`NicolasSchuler/homebrew-tap`](https://github.com/NicolasSchuler/homebrew-tap) tap:
+
+```bash
+brew install NicolasSchuler/tap/hpc-compose
+hpc-compose --version
+```
+
+You can inspect the formula version before installing (the tap can lag briefly behind a new GitHub release):
+
+```bash
+brew tap NicolasSchuler/tap
+brew info NicolasSchuler/tap/hpc-compose
+```
+
+For the walkthroughs in this manual, make sure you have version `0.5.0` or later. If the tap is older, use the [one-line installer](#install-on-linux-or-macos-recommended).
+
+On macOS you can write, validate, and [preview jobs offline](offline-preview.md), or [submit remotely](remote-submission.md) to a Linux Slurm login node.
 
 ## Match the manual to your version
 
-This manual describes the development branch (`main`). The installer above
-runs a script from that branch and installs a released binary. The two
-versions can differ.
+This manual describes `hpc-compose` `0.5.0` and later.
 
-- Check `hpc-compose --version` on each machine. If a guide mentions an
-  unfamiliar flag, check the command’s help. For example, 0.2.4 supports
-  comparing two jobs, while the HTML report in [Compare runs](compare-runs.md)
-  needs a build that lists `--html` in `hpc-compose diff --help`.
-- For the matching manual source, find the corresponding
-  [release](https://github.com/NicolasSchuler/hpc-compose/releases), open
-  its tag and browse `docs/src/SUMMARY.md`.
-- If you see `unexpected argument '--offline'`, check `command -v hpc-compose`.
-  An older copy may appear first on your `PATH`. Check this separately on
-  your laptop and login node.
+- Check `hpc-compose --version` on both your laptop and your login node. If a guide mentions an unfamiliar flag, check `hpc-compose <command> --help` (for example `hpc-compose diff --help`).
+- To read the manual for an older release, open its tag on [GitHub Releases](https://github.com/NicolasSchuler/hpc-compose/releases) and browse `docs/src/SUMMARY.md`.
+- If you see `unexpected argument '--offline'`, run `command -v hpc-compose` — an older binary may appear earlier on your `PATH`.
 
-## Pin a release for a cluster
+---
 
-Choose an exact tag from [GitHub Releases](https://github.com/NicolasSchuler/hpc-compose/releases).
-The following examples use `v0.2.4`. Substitute your chosen tag in each one.
-This command pins both the installer and the downloaded binary.
+## Cluster administrators, pinning & verification
+
+The options below are optional. Most individual users can skip straight to [Preview a job offline](offline-preview.md) or [Your first cluster job](quickstart.md).
+
+### Pin a release for a cluster
+
+Choose an exact tag from [GitHub Releases](https://github.com/NicolasSchuler/hpc-compose/releases) (substitute your chosen tag for `v0.5.1`). This pins both the installer script and the downloaded binary:
 
 ```bash
-RELEASE_TAG=v0.2.4
+RELEASE_TAG=v0.5.1
 curl -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${RELEASE_TAG}/install.sh" \
   | env HPC_COMPOSE_VERSION="${RELEASE_TAG}" sh
 ```
 
-### Change the install location
+#### Change the install location
 
-For a system-wide installation, an administrator can review the installer
-from the chosen tag and select a shared binary directory. Run this from
-the directory containing that reviewed `install.sh`.
+For a system-wide installation, review `install.sh` from the chosen tag first, then install into a shared directory:
 
 ```bash
-RELEASE_TAG=v0.2.4
+RELEASE_TAG=v0.5.1
 sudo env HPC_COMPOSE_INSTALL_DIR=/usr/local/bin \
   HPC_COMPOSE_VERSION="$RELEASE_TAG" sh ./install.sh
 ```
 
-The installer accepts these environment variables.
+Supported installer environment variables:
 
 - `HPC_COMPOSE_INSTALL_DIR`: binary destination directory (default `~/.local/bin`).
 - `HPC_COMPOSE_MAN_DIR`: manpage root (default `<prefix>/share/man` when `HPC_COMPOSE_INSTALL_DIR` ends in `/bin`, otherwise `~/.local/share/man`).
@@ -83,14 +102,12 @@ The installer accepts these environment variables.
 - `HPC_COMPOSE_REPO`: alternate GitHub repository in `owner/name` form (default `NicolasSchuler/hpc-compose`).
 - `HPC_COMPOSE_BASE_URL`: alternate base URL serving release assets directly (requires `HPC_COMPOSE_VERSION`).
 
-## Download an archive
+### Download an archive manually
 
-Pick the archive for your platform on the release page. For Linux
-`x86_64`, open an empty directory, adjust the tag and download the archive
-with its checksum. Extract it only after the checksum passes.
+Pick the archive for your platform on the release page. For Linux `x86_64`, download the archive and its checksum into an empty directory, verify the checksum, and extract:
 
 ```bash
-RELEASE_TAG=v0.2.4
+RELEASE_TAG=v0.5.1
 ASSET="hpc-compose-${RELEASE_TAG}-x86_64-unknown-linux-musl.tar.gz"
 BASE="https://github.com/NicolasSchuler/hpc-compose/releases/download/${RELEASE_TAG}"
 curl -fLO "${BASE}/${ASSET}" &&
@@ -100,112 +117,56 @@ curl -fLO "${BASE}/${ASSET}" &&
   ./hpc-compose --version
 ```
 
-Linux `x86_64` releases use a musl target to avoid common cluster glibc mismatches. Unix release archives also contain `share/man/man1/`. See [CLI Reference](cli-reference.md#manual-pages) for browsing the installed man pages.
+Linux `x86_64` releases are statically linked (musl) so they run across clusters with older system C libraries (`glibc`). Unix release archives also contain `share/man/man1/` (see [Manual Pages](cli-reference.md#manual-pages)).
 
-On Windows, use WSL or a remote Linux environment to follow this guide.
-The Windows ZIP is provided for inspection. See the [support matrix](support-matrix.md).
+### Linux packages
 
-## Linux packages
-
-If your release includes a native package, download it first. On Debian or Ubuntu, use the matching `.deb` file.
+Where a release includes native packages, download the matching `.deb` (Debian/Ubuntu) or `.rpm` (RHEL/Fedora/AlmaLinux) file first:
 
 ```bash
-RELEASE_TAG=v0.2.4
-
+RELEASE_TAG=v0.5.1
 sudo apt install "./hpc-compose-${RELEASE_TAG}-x86_64-unknown-linux-musl.deb"
 ```
 
-On an RPM-based system, use the matching `.rpm` file.
-
 ```bash
-RELEASE_TAG=v0.2.4
+RELEASE_TAG=v0.5.1
 sudo dnf install "./hpc-compose-${RELEASE_TAG}-x86_64-unknown-linux-musl.rpm"
 ```
 
-Package availability does not change runtime support policy. Linux cluster workflows still need Slurm client tools, the selected runtime backend, and shared storage for the resolved cache directory.
+Linux cluster runs still require Slurm client tools, a supported runtime backend, and shared storage for the cache directory.
 
-<a name="homebrew-on-macos"></a>
+### Verify a release
 
-## Homebrew
-
-Install `hpc-compose` on macOS or Linux (`arm64` and `x86_64`) from the
-[`NicolasSchuler/homebrew-tap`](https://github.com/NicolasSchuler/homebrew-tap)
-tap:
+Use the GitHub CLI (`gh`) for cryptographic build attestation verification:
 
 ```bash
-brew install NicolasSchuler/tap/hpc-compose
-hpc-compose --version
-```
-
-You can also add the tap first to inspect the formula version before installing.
-The tap can lag briefly behind a GitHub release until its formula update lands.
-
-```bash
-brew tap NicolasSchuler/tap
-brew info NicolasSchuler/tap/hpc-compose
-```
-
-For the walkthroughs, choose version 0.2.1 or later. If the tap is older,
-use the [release installer](#install-the-latest-release).
-
-On macOS you can write, check and [preview a job](offline-preview.md).
-For Slurm execution, use a Linux login node or
-[submit remotely](remote-submission.md).
-
-## Verify a release
-
-Use GitHub-native verification as the primary trust path for published binaries.
-
-1. Verify the release tag you chose.
-
-```bash
-RELEASE_TAG=v0.2.4
-gh release verify "$RELEASE_TAG" -R NicolasSchuler/hpc-compose
-```
-
-2. Verify a downloaded asset.
-
-```bash
-RELEASE_TAG=v0.2.4
+RELEASE_TAG=v0.5.1
 ASSET="hpc-compose-${RELEASE_TAG}-x86_64-unknown-linux-musl.tar.gz"
 
+gh release verify "$RELEASE_TAG" -R NicolasSchuler/hpc-compose
 gh release download "$RELEASE_TAG" -R NicolasSchuler/hpc-compose -p "$ASSET"
 gh release verify-asset "$RELEASE_TAG" "./$ASSET" -R NicolasSchuler/hpc-compose
-```
-
-3. Use the same shell and asset to verify the attestation.
-
-```bash
 gh attestation verify "./$ASSET" \
   --repo NicolasSchuler/hpc-compose \
   --signer-workflow NicolasSchuler/hpc-compose/.github/workflows/release.yml
 ```
 
-Published releases also ship `SHA256SUMS` and per-asset `.sha256` files. Those checksums are primarily for installer compatibility, mirroring, and corruption checks; attestations are the stronger authenticity signal.
+Published releases also ship `SHA256SUMS` and per-asset `.sha256` files for checksum verification and internal mirrors; attestations provide the stronger authenticity check.
 
-## Install from an internal mirror
+### Install from an internal mirror
 
-For internal mirrors, preserve release filenames exactly, including:
-
-- platform archives or native packages
-- `SHA256SUMS`
-- each per-asset `.sha256` sidecar
-
-Then point the installer at the mirrored base URL and pin the matching version:
+Preserve release filenames exactly on your mirror — platform archives or native packages, `SHA256SUMS`, and each per-asset `.sha256` sidecar — then pass both `HPC_COMPOSE_BASE_URL` and `HPC_COMPOSE_VERSION`:
 
 ```bash
-RELEASE_TAG=v0.2.4
+RELEASE_TAG=v0.5.1
 curl -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${RELEASE_TAG}/install.sh" \
   | env HPC_COMPOSE_BASE_URL="https://mirror.example.org/hpc-compose/${RELEASE_TAG}" \
         HPC_COMPOSE_VERSION="$RELEASE_TAG" sh
 ```
 
-`HPC_COMPOSE_VERSION` is required when `HPC_COMPOSE_BASE_URL` is set so the installer, mirrored assets, and checksum files stay aligned.
+### Build from source
 
-## Build from source
-
-Building the CLI or either companion from source requires Rust 1.100.1 or newer.
-If you install a prebuilt binary, you can skip installing Rust.
+Building the CLI or either companion from source requires Rust 1.100.1 or newer. If you install a prebuilt binary above, you do not need Rust.
 
 ```bash
 git clone https://github.com/NicolasSchuler/hpc-compose.git
@@ -214,34 +175,19 @@ cargo build --release --locked
 ./target/release/hpc-compose --version
 ```
 
-From the checkout, use the path to the new binary to avoid running a
-different version already on your `PATH`. The two checks work offline.
+Run an offline check against the newly built binary:
 
 ```bash
 target/release/hpc-compose --offline validate -f examples/minimal-batch.yaml --quiet
 target/release/hpc-compose --offline plan -f examples/minimal-batch.yaml --quiet
 ```
 
-To point the binary at a shared cache when you run a job, set `slurm.cache_dir` in the spec or configure `[profiles.<name>.cache]` (`dir = "..."`) in `.hpc-compose/settings.toml`. (`--cache-dir` is only accepted by `cache list` and `cache prune`.)
-
-## Build the manual locally
-
-See **Preview the manual** in the [contributor guide](https://github.com/NicolasSchuler/hpc-compose/blob/main/CONTRIBUTING.md)
-to build the manual and agent files from a checkout. For the Rust API
-reference, run `cargo doc --no-deps`.
-
-Regenerate checked-in manpages from a checkout with:
-
-```bash
-cargo run --locked --features manpage-bin --bin gen-manpages
-cargo test --locked --test project_contracts release_metadata::
-man -l man/man1/hpc-compose.1
-```
+To build this manual locally or regenerate checked-in man pages from a source checkout, see [CONTRIBUTING.md](https://github.com/NicolasSchuler/hpc-compose/blob/main/CONTRIBUTING.md).
 
 ## Related Docs
 
-- [Support Matrix](support-matrix.md)
+- [Supported platforms](support-matrix.md)
 - [Preview a job offline](offline-preview.md)
 - [Your first cluster job](quickstart.md)
 - [Why hpc-compose](why-hpc-compose.md)
-- [Runtime Backends](runtime-backends.md)
+- [Choose a runtime](runtime-backends.md)

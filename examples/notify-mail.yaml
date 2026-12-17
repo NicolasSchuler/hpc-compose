@@ -2,13 +2,13 @@ name: notify-mail
 
 # Email notifications for the job's lifecycle.
 #
-# `x-slurm.notify.email` renders `#SBATCH --mail-user` plus a `--mail-type`
+# `slurm.notify.to` renders `#SBATCH --mail-user` plus a `--mail-type`
 # derived from the `on:` list, so Slurm itself sends the mail — nothing runs
 # inside your container. The events map to Slurm mail types:
 #   start -> BEGIN, end -> END, fail -> FAIL, requeue -> REQUEUE,
 #   invalid_depend -> INVALID_DEPEND, stage_out -> STAGE_OUT,
 #   time_limit -> TIME_LIMIT, time_limit_90/_80/_50 -> TIME_LIMIT_90/_80/_50,
-#   array_tasks -> ARRAY_TASKS (one mail per array task; needs x-slurm.array),
+#   array_tasks -> ARRAY_TASKS (one mail per array task; needs slurm.array),
 #   all -> ALL.
 # `time_limit_90` mails you when the run reaches 90% of its wall clock — enough
 # warning to checkpoint or extend before Slurm kills it. Events are emitted in a

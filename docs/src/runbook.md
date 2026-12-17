@@ -1,8 +1,6 @@
-# Submit and manage a job
+# Submit a job
 
-After [your first cluster job](quickstart.md), use this guide to choose
-checks for a new workload, submit it once and return to it later. If
-you’re working from a laptop, start with [Submit remotely](remote-submission.md).
+After [your first cluster job](quickstart.md), use this guide for day-to-day job submissions on a Linux login node. If you are submitting from a laptop, start with [Submit remotely](remote-submission.md).
 
 <a name="before-each-meaningful-run"></a>
 
@@ -10,200 +8,104 @@ you’re working from a laptop, start with [Submit remotely](remote-submission.m
 
 | What changed? | What to check |
 | --- | --- |
-| YAML or variables | `validate --strict-env`, `lint`, then `plan --format json` |
-| Services, placement, commands or mounts | `inspect --format json` for service details and `explain` for script lines |
-| Base image or preparation commands | [Prepare separately](#isolate-preparation-or-rendering) to isolate import or build errors |
-| Backend, modules, account, partition, GPU request or shared path | `preflight --strict` on the login node |
-| Checkpoint or settings for a restart | [Review resume changes](#resume-and-recover-artifacts) |
-| Longer or more expensive job | [Production checklist](production-readiness.md) |
+| YAML or variables | `validate --strict-env`, `lint`, then `plan --tree` |
+| Services, placement, commands, or mounts | `inspect` for normalized service details, and `explain` to trace script lines |
+| Base image or `prepare.commands` | [Prepare separately](#isolate-preparation-or-rendering) to isolate build errors |
+| Backend, environment modules, account, [partition](glossary.md#partition), GPU request, or shared path | `preflight --strict` on the login node |
+| Checkpoints or settings before resuming | [Review resume changes](#resume-and-recover-artifacts) |
+| Long, multi-node, or publication run | [Production checklist](production-readiness.md) |
 
-Preflight can query Slurm, create the cache directory and write a temporary
-test file. The optional [compute-node probe](production-readiness.md#shared-storage)
-uses an allocation and needs separate approval.
+`preflight` may query Slurm, create the cache directory, and write a temporary test file, without submitting a job. The optional [compute-node filesystem probe](production-readiness.md#shared-storage) (`--fs-probes`) submits a tiny test job and uses compute quota.
 
-Keep `plan --verbose`, `plan --show-script`, rendered scripts and output from
-`--show-values` private. They can contain credentials. Prefer the default
-redacted output and `explain` when diagnosing a field.
+Keep `plan --verbose`, `plan --show-script`, rendered scripts, and `--show-values` output private — they can contain credentials. Use the default redacted output and `explain` when sharing diagnostics.
 
-## Resolve the active context
+## Check your active settings
 
-Check which file, profile, cache and remote destination the CLI will use.
+Confirm which compose file, profile, cache directory, and remote host `hpc-compose` will use:
 
 ```bash
-hpc-compose context --format json
+hpc-compose context
 ```
 
-hpc-compose searches upward for `.hpc-compose/settings.toml`. Override the
-file with `--settings-file` or select a profile with `--profile production`.
-Use the same settings for later commands. CLI flags take precedence over
-the selected profile, then shared defaults, then built-in defaults.
+*(Add `--format json` if you are scripting checks.)*
 
-The profiles referenced by `slurm.resources` supply Slurm requests.
-[Cluster profiles](cluster-profiles.md) describe site capabilities. They
-are advisory and cannot allocate an account, provision storage, load a module
-or silently change the spec.
+`hpc-compose` searches upward for `.hpc-compose/settings.toml`. Select a different file with `--settings-file` or switch profiles with `--profile production`. CLI flags override the selected profile, which overrides shared defaults.
+
+> **Three kinds of "profile":** A [settings profile](glossary.md#profile) (`--profile` in `settings.toml`) selects CLI defaults like login host and cache path; a [resource profile](glossary.md#resource-profile) (`slurm.resources`) supplies reusable Slurm resource presets; a [cluster profile](glossary.md#cluster-profile) (`.hpc-compose/cluster.toml`) is an advisory record of your site's partitions, runtimes, and policies.
 
 <a name="normal-run-use-up"></a>
 
 ## Submit on a login node
 
-**This submits to Slurm and can use compute quota.** Confirm the account,
-partition, time limit and resource request. The first run may download
-images and write to the shared cache.
+**This submits to Slurm and can consume compute quota.** Confirm the account, partition, time limit, and resource request first. The first run may take a few minutes to download and prepare container images into your shared cache.
 
 ```bash
 hpc-compose up -f compose.yaml
 ```
 
-`up` runs preflight, prepares missing images, renders one script and submits
-it through `sbatch`. Save the job ID as soon as it appears. The CLI records
-the job and follows its state and logs. A lock on the spec prevents two
-launches of that file from preparing and submitting concurrently.
+`up` runs preflight checks, prepares missing images, writes the batch script, submits it via `sbatch`, tracks the job ID, and streams service status and logs. A lock file prevents two simultaneous `up` commands on the same spec from racing.
 
 | To do this | Add this option to `up` |
 | --- | --- |
-| Submit and return | `--detach`, optionally with `--format json` for one result object |
-| Write a static preview without submitting | `--dry-run` writes a local script without probing the host or preparing images |
-| Choose the script path | `--script-out <path>` in a private directory |
-| Refresh imported or prepared images | `--force-rebuild` can download and rebuild large images |
-| Reuse an existing prepared image | `--skip-prepare` requires a populated cache |
-| Skip host and cluster checks | `--no-preflight` keeps static checks only. Record why the host checks can be skipped. |
-| See queue progress | `--watch-queue` with optional `--queue-warn-after 15m` |
-| Use plain text for CI or a screen reader | `--watch-mode line` |
-| Keep or close the final interactive display | `--hold-on-exit never`, `failure` or `always` |
+| Submit and return immediately | `--detach` (add `--format json` for machine-readable output) |
+| Preview allocation and script without submitting | `--dry-run` (writes a local script; never contacts Slurm) |
+| Save the rendered batch script to a specific path | `--script-out <path>` (use a private directory) |
+| Rebuild cached container images | `--force-rebuild` |
+| Reuse an existing prepared cache without checking | `--skip-prepare` (requires an already-populated cache) |
+| Skip host/cluster checks (static checks still run) | `--no-preflight` |
+| Watch queue wait before the TUI opens | `--watch-queue` (optional `--queue-warn-after 15m`) |
+| Use plain scrolling output (CI or screen readers) | `--watch-mode line` |
+| Keep or close the TUI after the job finishes | `--hold-on-exit never`, `failure`, or `always` |
 
-For arrays, use `--detach` and include `%A_%a` or equivalent task identifiers
-in output names. `slurm.dependency` and `slurm.dependency` express
-dependencies between Slurm jobs. Arrays and scheduler dependencies require
-a Slurm submission.
+**Job arrays and dependencies:** For a parameter sweep (`slurm.array`), submit with `--detach` and include Slurm's `%A_%a` (job ID and task ID) in custom output names so tasks do not overwrite each other. Use `slurm.dependency` to wait for another job ID (for example `afterok:12345`) or `singleton` so only one job with the same name runs at a time.
 
 <a name="5b-submit-from-your-laptop-with-up---remote"></a>
 
 ## Submit from a laptop
 
-Follow [Submit remotely](remote-submission.md) to check the project,
-review what can be overwritten and submit once. These are alternative
-ways to select the destination for that command.
+Use `up --remote` to sync your project over SSH and submit on your cluster login node. Follow [Submit remotely](remote-submission.md) for the full setup, `.hpcignore` rules, single-OTP [ControlMaster](glossary.md#controlmaster) login, and deletion previews.
 
-| Destination option | How the login node is selected |
+Quick destination reference:
+
+| Option | Login node selected |
 | --- | --- |
-| `--remote` | `login_host` from the active settings |
-| `--remote=login01` | SSH alias or host, with the user from `HPC_COMPOSE_REMOTE_USER`, `login_user` or SSH config, in that order |
+| `--remote` | `login_host` from your active settings profile |
+| `--remote=login01` | SSH host or `~/.ssh/config` alias (user from `HPC_COMPOSE_REMOTE_USER`, `login_user`, or SSH config) |
 | `--remote=alice@login01` | Explicit user and host |
 
-### Remote setup and staging boundary
-
-Keep `.hpc-compose/settings.toml` at the project root. That makes the
-[remote copy](files-and-directories.md#repo-staging-vs-cluster-workspace-provisioning)
-include the whole project, settings and cluster profile while excluding
-tracked job state. Review `.hpcignore` before syncing.
-
-Remote staging uses `rsync` and can delete remote-only files. In the
-development build, a preview lists proposed deletions and asks for
-confirmation. A non-interactive deletion needs `--yes`. The CLI protects a
-relative `slurm.artifacts.export_dir` inside the project from deletion.
-**0.2.4 lacks both protections.** Keep permanent data elsewhere.
-
-Arrange site permissions and [workspace storage](workspaces.md) first.
-Check that paths needed for preparation and preflight are already usable.
-`slurm.setup` runs inside the allocation, after those checks.
-
-### Remote binary and connection
-
-`HPC_COMPOSE_REMOTE_INSTALL` overrides `--remote-install`. The CLI checks
-the login node for hpc-compose before transferring the project.
-
-| Mode | Effect on the login node |
-| --- | --- |
-| `never` | Stop if the CLI is missing or too old. Use this on restricted hosts. |
-| `auto` (default) | Install into `~/.local/bin` if missing or too old |
-| `force` | Reinstall even when a compatible version is present |
-
-Automatic installation contacts the release source. The development CLI
-requests its matching release tag unless built with uncommitted changes,
-in which case it requests the latest release. The 0.2.4 installer path
-requests the latest release. For an unpublished build, install a matching
-Linux binary manually and choose `never`.
-
-Put ports, identities and jump hosts in `~/.ssh/config`. The CLI reuses an
-SSH ControlMaster for [OTP logins](notebook.md#login-nodes-that-require-an-otp--2fa).
-`HPC_COMPOSE_REMOTE_SSH_OPTS` supplies temporary SSH options. The development
-build also supports per-profile `remote_dir`, `ssh_opts` and `cluster_profile`
-alongside `login_host`. Use `jobs list --all-profiles` to query configured
-clusters.
-
-Without `--detach`, remote submission streams text. See the
-[option constraints](cli-reference.md#up-options).
-
-### Reconnect from the laptop
-
-[Check remote status and logs](remote-submission.md#3-reconnect-over-ssh)
-using the same project, profile and destination. Follow-up commands use the
-existing remote copy. Add the same `--remote=login01` option to `stats` or
-`pull` to inspect measurements or print a transfer command. In the
-development build, the service actions below also support this option.
+Follow-up commands (`status`, `ps`, `logs`, `stats`, `pull`, `reach`, `restart`, `shell --service`, `cancel`, `down`) accept the same `--remote` option and reuse your active SSH connection.
 
 ## Monitor and reconnect
 
-Check the latest tracked job for this file. To inspect an earlier one, find
-the ID with `hpc-compose jobs list` and add `--job-id` to the command.
+Check the latest tracked job for this compose file (or find older job IDs with `hpc-compose jobs list` and pass `--job-id`):
 
 ```bash
-hpc-compose status --format json -f compose.yaml
+hpc-compose status -f compose.yaml
 ```
 
-A job can be pending while the scheduler waits for capacity. Once it
-starts, [watch services and logs](watch.md). Use `watch --watch-mode line`
-for continuous plain text. For one snapshot, use `ps` for services,
-`logs --lines 100` for recent output or `stats --format json` for metrics.
+If the job is `PENDING`, Slurm is waiting for free resources. Once it starts, [watch services and logs](watch.md) interactively (or use `watch --watch-mode line` for plain text). For point-in-time snapshots, run `ps` (service states), `logs --lines 100` (recent output), or `stats --summary` (CPU/GPU usage).
 
-In the development build, `TELEMETRY DEGRADED` means some nodes or samples
-are missing now. `TELEMETRY GAPS` means the collector has recovered after an
-interruption. Treat energy and idle GPU time after gaps as lower bounds.
-If the whole allocation was never observed, the summary leaves those
-values unstated. Check [coverage](compare-runs.md) before resizing a job.
+If `watch` or `stats` shows `TELEMETRY DEGRADED` (some nodes or samples are currently missing) or `TELEMETRY GAPS` (the metrics sampler recovered after an interruption), treat reported GPU energy and idle GPU time as lower bounds (`≥`). See [Monitoring and reports](runtime-observability.md) for details.
 
-<details>
-<summary>Restart a service or open a shell in the development build</summary>
+## Restart a service or open a shell
 
-Check the job ID and service name first. Replace the sample values.
-Each command changes a running allocation.
-
-**Stop and restart a service.** Wait for the supervisor to acknowledge
-the request.
-
-```bash
-hpc-compose restart worker --wait \
-  --job-id 12345 -f compose.yaml
-```
-
-**Open a shell on a compute node.** This starts a sibling Slurm step
-alongside the running service.
-
-```bash
-hpc-compose shell --service api \
-  --job-id 12345 -f compose.yaml
-```
-
-</details>
+While a job is running, `hpc-compose restart <service>` restarts one service inside the allocation without ending the job, and `hpc-compose shell --service <service>` opens an interactive shell beside it on the compute node. To hold an interactive allocation before writing a batch job, use `alloc` and `run`. See [Work interactively](interactive.md).
 
 ## Isolate preparation or rendering
 
-**Prepare images.** This can contact registries and write cache files
-without submitting a job. Add `--force-rebuild` only to refresh the images.
+**Prepare images without submitting:** Downloads and builds cached images on the login node (add `--force-rebuild` only when refreshing base images or dependencies):
 
 ```bash
 hpc-compose prepare -f compose.yaml
 ```
 
-**Trace a field.** See where the time limit appears in the batch script.
+**Trace a YAML field to the batch script:**
 
 ```bash
 hpc-compose --offline explain --field slurm.time -f compose.yaml
 ```
 
-**Write an annotated script.** Choose a private output path. The file may
-contain resolved secrets. Its comments explain the YAML behind each section.
+**Write an annotated preview script** (in a private folder — rendered scripts can contain resolved secrets):
 
 ```bash
 hpc-compose --offline render --annotate \
@@ -212,61 +114,64 @@ hpc-compose --offline render --annotate \
 
 ## Diagnose a failed tracked run
 
-Compare scheduler state with runtime records, logs and artifact collection.
+Cross-check Slurm state, runtime records, logs, and artifact manifests:
 
 ```bash
-hpc-compose status --verify --format json -f compose.yaml
+hpc-compose status --verify -f compose.yaml
 ```
 
-Read any warnings in `verification.checks`. Follow the
-[symptom guide](troubleshooting.md) or work through a
-[failure from validation to recovery](failure-recovery.md).
+For a single joined failure report with a likely cause and suggested next command, run `hpc-compose debug -f compose.yaml`. Then follow [Troubleshoot a run](troubleshooting.md) or [Walkthrough: debug a failed job](failure-recovery.md).
 
 ## Resume and recover artifacts
 
-Keep the live checkpoint in `slurm.resume.path`. [Export results](export-results.md)
-separately. Before restarting, compare settings with the last attempt.
-This command submits nothing.
+Keep live training checkpoints in `slurm.resume.path`, and [export finished results](export-results.md) separately. Before resuming a job after editing `compose.yaml`, check whether resume-sensitive settings changed (this does not submit a job):
 
 ```bash
 hpc-compose up --resume-diff-only -f compose.yaml
 ```
 
-Review each difference before [allowing resume changes](artifacts-and-resume.md#useful-commands).
-A preemption drill (`test --preemption`) uses a separate allocation to check
-signals, checkpointing, requeue and the next attempt.
+Review every difference before passing `--allow-resume-changes` (see [Save and resume](artifacts-and-resume.md#useful-commands)). To test [preemption](glossary.md#preemption) warning signals, checkpoint saving, and automatic Slurm requeue end to end, run `hpc-compose test --preemption` (uses a separate short allocation).
 
-## Clean up deliberately
+<a name="cancel-or-down"></a>
 
-[Preview cleanup](cache-management.md#clean-up-old-tracked-runs) and verify
-the backups of your results and checkpoints. Stopping a job, deleting its
-records, pruning the cache and releasing a workspace are separate decisions.
+## Stop a job: `cancel` or `down`
 
-**Check your version first.** On 0.2.4, both `cancel` and `down` remove
-tracked state. The following examples require the development build.
-Without a job ID they prompt for the newest tracked job, which can include
-a notebook or one-off run. Check its identity before confirming.
+Both commands stop a running job, but they differ in what they keep:
 
-Choose one action. `--graceful` requests bounded shutdown via
-`<job>/control/stop.request` so the supervisor can flush metrics and
-collect artifacts before exiting.
+| | `cancel` | `down` |
+| --- | --- | --- |
+| Stops the job | Yes | Yes |
+| Keeps logs and job records | Yes | No, deletes them |
+| Exports results to `export_dir` | No | Yes, first (skip with `--no-export`) |
+| `logs`, `status`, and `debug` still work afterward | Yes | No |
+| Use it when | You may inspect or debug the run later | You are completely done with the run |
 
-**Stop and keep the records.** Preserve logs and runtime files for diagnosis.
+When unsure, use `cancel` — you can always run `down` or `clean` later.
+
+- **Stop gently (`--graceful`):** Gives services up to 30 seconds (change with `--timeout`) to flush metrics, save checkpoints, and collect artifacts before exiting.
+- **Select the job explicitly:** Without `--job-id`, both commands target the newest tracked job (including notebooks and one-off runs) and prompt before acting. Pass `--job-id <job-id>` to be explicit.
+
+Stop the job and keep all logs and records:
 
 ```bash
 hpc-compose cancel --graceful -f compose.yaml
 ```
 
-**Stop and remove the records.** This deletes job metadata, logs and runtime
-files. It exports configured artifacts first if a manifest exists.
+Stop the job, export declared artifacts, and delete tracked records:
 
 ```bash
 hpc-compose down --graceful -f compose.yaml
 ```
 
+## Clean up deliberately
+
+Stopping a job, deleting old records (`clean`), pruning cached images (`cache prune`), and releasing a cluster workspace (`workspace release`) are separate actions. Verify your exported results and checkpoints first, then follow [Manage storage](cache-management.md).
+
 ## Related Docs
 
+- [Submit remotely](remote-submission.md)
 - [Production checklist](production-readiness.md)
-- [Command families](command-families.md)
-- [Runtime and metrics reference](runtime-observability.md)
-- [Save checkpoints and resume](artifacts-and-resume.md)
+- [Work interactively](interactive.md)
+- [Watch services and logs](watch.md)
+- [Save and resume](artifacts-and-resume.md)
+- [Manage storage](cache-management.md)

@@ -1,45 +1,46 @@
-# Roadmap and Non-Goals
+# Roadmap
 
-This roadmap is intentionally short. `hpc-compose` is not trying to become a general-purpose orchestrator.
+This roadmap is intentionally short. `hpc-compose` focuses on turning one Compose-style spec into one inspectable Slurm job — not on becoming a general-purpose cluster orchestrator.
 
-The [living product backlog](backlog.md) records item-level `shipped`,
-`candidate`, `rejected`, and `superseded` state with evidence. This page owns
-only the durable strategic direction and non-goals.
+For a summary of shipped capabilities and candidate ideas, see [Feature status and backlog](backlog.md).
 
-## Authoring Ergonomics
+## Authoring ergonomics
 
-- make the supported Compose subset easier to discover from examples and docs
-- keep `validate`, `inspect`, `config`, and `render` as the fast path for authoring confidence
-- keep refining shipped examples and core authoring feedback before adding more surface area
-- keep the `v0.5.0` `version: "2"` YAML grammar, `lint --migrate` (`DX-08`), and one-line profiler `wrap` seam (`RW-12`) concise and aligned with the Draft-07 schema and formal EBNF spec (see `DX-11`, `DX-08`, and `RW-12` in the [backlog](backlog.md))
+- Make the supported Compose subset easy to discover through plain-English guides and starter examples.
+- Keep `validate`, `lint`, `plan`, `inspect`, `config`, and `explain` fast and trustworthy offline before touching Slurm.
+- Keep the `version: "2"` YAML grammar, `lint --migrate` upgrade path, and `wrap` profiler hook concise and aligned with the Draft-07 JSON Schema and [Spec grammar](spec-grammar.md).
 
-## Runtime Visibility
+## Runtime visibility
 
-- make tracked jobs easier to reconnect to and reason about
-- keep improving `status`, `ps`, `watch`, `stats`, and artifact export for real cluster debugging
-- prefer inspectable generated state over hidden orchestration behavior
-- evolve companion visuals (such as the `v0.5.0` phase- and telemetry-reactive states for the opt-in `hpc-compose-bar` pet; see `DX-12` in the [backlog](backlog.md)) strictly outside core over public JSON contracts
+- Make tracked jobs effortless to reconnect to, diagnose, and compare across runs.
+- Keep improving `status`, `ps`, `watch`, `stats`, `diff`, and artifact export for real cluster debugging.
+- Prefer inspectable generated scripts and plain text/JSONL state on disk over hidden orchestration.
+- Evolve optional companions (`hpc-compose-bar` and `hpc-compose-mcp`) strictly outside the core CLI over documented public JSON contracts.
 
-## Cluster Compatibility
+## Cluster compatibility
 
-- expand confidence on more Linux cluster environments before broadening scope
-- keep support policy explicit through the support matrix
-- improve docs and examples around shared storage, Pyxis, and Enroot expectations
+- Broaden real-cluster verification across Linux HPC sites (Pyxis/Enroot, Apptainer, Singularity, host software, NVIDIA/AMD GPUs, and MPI).
+- Keep platform and feature boundaries transparent in [Supported platforms](support-matrix.md).
+- Continue expanding practical storage, workspace, and site-onboarding guides.
 
-If your workflow falls outside this roadmap, that is useful feedback. Open an [adoption feedback issue](https://github.com/NicolasSchuler/hpc-compose/issues/new?template=adoption-feedback.yml) with your cluster type, workload type, and main friction point.
+## Non-goals
 
-## Heterogeneous Jobs
+- **No cluster daemon or controller:** `hpc-compose` generates plain Slurm batch scripts and reads tracked files on disk.
+- **No Docker image builds or custom overlay networks:** Use base images plus `prepare.commands`, and Slurm host/allocation networking.
+- **No dynamic cross-job scheduling or bin packing:** Each `hpc-compose up` submits one self-contained Slurm allocation.
 
-`hpc-compose` submits **one** `sbatch` allocation and runs each service as an `srun` step inside it. Partition, account, and QOS are job-level attributes fixed at submission for that single allocation, so they cannot be routed per service. Setting `services.<name>.slurm.partition`, `.qos`, or `.account` is therefore a validation error today — set those fields at the top-level `slurm` block, which applies to the whole allocation.
+## Heterogeneous jobs
 
-Slurm's native mechanism for running components in different partitions, accounts, or QOS within one submission is a **heterogeneous job** (hetjob): `#SBATCH hetjob`-separated components launched with `srun --het-group=…`, each with its own partition/account/qos/nodes/gres. Supporting hetjobs would let a spec bind services to distinct allocation components (for example, a GPU trainer in a `gpu` partition alongside a CPU data loader in a `cpu` partition).
+`hpc-compose` submits **one** `sbatch` allocation and runs each service as an `srun` step inside it. Partition, account, and QOS are fixed at submission for that single allocation, so `services.<name>.slurm.partition`, `.qos`, and `.account` are rejected — set them at the top-level `slurm` block instead.
 
-This is currently **out of scope** for single-allocation `hpc-compose` and tracked only as a long-horizon backlog candidate (`MOON-01`, revisitable only if a concrete design pass warrants reshaping the single-allocation planner, `#SBATCH` header renderer, and placement/MPI model). Until then, per-service partition/account/qos routing is intentionally rejected rather than silently ignored.
+Slurm's mechanism for combining different partitions, accounts, or QOS in one submission is a **heterogeneous job** (`#SBATCH hetjob` with `srun --het-group=…`). Supporting heterogeneous jobs would require reshaping the single-allocation planner, batch-script renderer, and placement/MPI model, so it remains out of scope today.
+
+If your workflow falls outside this roadmap, open an [adoption feedback issue](https://github.com/NicolasSchuler/hpc-compose/issues/new?template=adoption-feedback.yml) describing your cluster, workload, and friction points.
 
 ## Related Docs
 
-- [Full Example Specs](example-source.md)
-- [Living Product Backlog](backlog.md)
+- [Feature status and backlog](backlog.md)
+- [Supported Slurm features](slurm-capability-scope.md)
+- [Supported platforms](support-matrix.md)
 - [Glossary](glossary.md)
-- [Support Matrix](support-matrix.md)
-- [Architecture for Contributors](architecture.md)
+- [Architecture](architecture.md)

@@ -1,119 +1,94 @@
-# Manage Cluster Workspaces
+# Cluster workspaces
 
-Many HPC sites (for example KIT's HoreKa and HAICORE) manage scratch storage
-with the [hpc-workspace](https://github.com/holgerBerger/hpc-workspace) tools:
-`ws_allocate <name> [days]` creates an expiring directory, `ws_find <name>`
-prints its path, `ws_extend <name> <days>` renews it, `ws_release <name>`
-frees it, and `ws_list` shows workspaces with their remaining lifetime.
-Without tooling, you hand-run these commands and paste the resulting path into
-your cache configuration — and a forgotten `ws_extend` silently expires the
-directory that holds your cache, datasets, and checkpoints.
+Many HPC sites (such as KIT's HoreKa and HAICORE) manage large shared scratch directories with the [hpc-workspace](https://github.com/holgerBerger/hpc-workspace) tools (`ws_allocate`, `ws_find`, `ws_extend`, `ws_release`, `ws_list`). Workspaces give you fast shared storage for container caches, datasets, and checkpoints, but they expire automatically if you forget to extend them.
 
-The `workspace` command group makes that lifecycle a first-class part of
-hpc-compose. Configure the workspace name once in settings, then let
-`hpc-compose workspace ...` drive the site tools for you.
+Check whether your cluster provides `hpc-workspace` on the login node:
 
-> **Current scope.** These commands run the `ws_*` tools locally — on the
-> login node, or on a dev machine with fake tools. Deeper submit-time
-> integration (up/preflight expiry checks, auto-allocate/auto-extend at submit
-> time, and `--remote` support from a laptop) is planned as a follow-up; the
-> `auto_allocate`, `auto_extend`, `warn_days_left`, and `queue_buffer_days`
-> settings below are reserved for that future integration.
+```bash
+command -v ws_allocate ws_find ws_list
+```
 
-## Configure the workspace
+If those commands are installed, `hpc-compose workspace` lets you manage your project's workspace from the same CLI.
 
-Add a `workspace` block to `.hpc-compose/settings.toml`, either under a
-profile or under the shared defaults (a profile block overrides
-`defaults.workspace` per field):
+> **Current scope:** `hpc-compose workspace` runs the `ws_*` tools locally on your login node. Automatic expiry warnings during `up`/`preflight` and `--remote` support from a laptop are planned follow-ups; the commented `auto_*` and `warn_*` fields below are reserved for that phase.
+
+## 1. Configure a workspace name
+
+Add a `workspace` block to `.hpc-compose/settings.toml` under a profile (or under `[defaults.workspace]`):
 
 ```toml
 version = 1
 default_profile = "haicore"
 
 [profiles.haicore.workspace]
-name = "hpc-compose-cache"   # passed to ws_allocate / ws_find / ...
-duration_days = 30           # ws_allocate / ws_extend default
+name = "hpc-compose-cache"   # passed to ws_allocate / ws_find
+duration_days = 30           # default lifetime for allocate / extend
 
-# Reserved for the submit-time integration phase:
+# Reserved for future submit-time integration:
 # auto_allocate = true
 # auto_extend = true
 # warn_days_left = 7
 # queue_buffer_days = 2
 ```
 
-Only `name` (and optionally `duration_days`) matters for the commands on this
-page. The workspace *path* is never stored in `settings.toml` or
-`cluster.toml`; resolved facts land in the per-profile state file described
-below.
+Only `name` (and optionally `duration_days`) is used today. The resolved filesystem path is stored separately in `.hpc-compose/workspace-state.toml`, not in `settings.toml`.
 
-## The four commands
+<a name="the-four-commands"></a>
+
+## 2. Allocate, check, extend, or release
 
 | Command | What it does |
 | --- | --- |
-| `workspace status` | Read-only: `ws_find` + `ws_list`, refreshes the state file, prints name, path, remaining lifetime, and available extensions. |
-| `workspace allocate [--duration-days <N>]` | Idempotent: reports an existing workspace as already allocated; otherwise runs `ws_allocate`, confirms with `ws_find`, and records the result. |
-| `workspace extend [--days <N>]` | Runs `ws_extend` and refreshes the recorded expiry and remaining extensions. |
-| `workspace release [--yes]` | Destructive: prompts for confirmation and refuses while tracked jobs keep cache or runtime state under the workspace. |
+| `workspace status` | Read-only: finds the workspace, refreshes `.hpc-compose/workspace-state.toml`, and shows its path, remaining lifetime, and remaining extensions. |
+| `workspace allocate [--duration-days <N>]` | Safe to re-run: if the workspace already exists, reports it unchanged; otherwise runs `ws_allocate` and records its path. |
+| `workspace extend [--days <N>]` | Runs `ws_extend` and updates the recorded expiry date and remaining extensions. |
+| `workspace release [--yes]` | Destructive: deletes the workspace after prompting (refuses while tracked jobs still reference cache or runtime state inside it). |
 
-Check the workspace first. This only reads the `ws_*` tools and refreshes the
-state file:
+Check your workspace status first:
 
 ```bash
 hpc-compose workspace status
 ```
 
-**Creates an expiring directory.** Allocate the workspace if it does not exist
-yet; an existing workspace is reported and left unchanged:
+Create the workspace if it does not exist yet:
 
 ```bash
 hpc-compose workspace allocate
 ```
 
-**Uses one of the site's limited extensions.** Renew the workspace for 30 more
-days:
+## 3. Point your cache at the workspace
+
+After `workspace allocate` (or `workspace status`) prints the workspace path — for example `/hkfs/work/workspace/scratch/ab1234-hpc-compose-cache` — point your shared cache at a subfolder inside it:
+
+- **In `compose.yaml`:** `slurm.cache_dir: /hkfs/work/workspace/scratch/ab1234-hpc-compose-cache/cache` (or `export CACHE_DIR=...` if your spec uses `${CACHE_DIR}`), **or**
+- **In `.hpc-compose/settings.toml`:** set `dir = "..."` under `[profiles.haicore.cache]`.
+
+See [Manage storage](cache-management.md) for how `cache_dir` is used and pruned.
+
+## Extend or release a workspace
+
+Renew the workspace before it expires (note that sites limit how many extensions you get):
 
 ```bash
-hpc-compose workspace extend \
-  --days 30
+hpc-compose workspace extend --days 30
 ```
 
-**Frees the workspace and everything stored in it**, including any cache,
-datasets, and checkpoints under its path. `release` names the workspace and
-path and asks before running `ws_release`:
+**Deletes everything inside the workspace** (caches, datasets, and checkpoints). Confirm no needed files remain, clean up tracked jobs that reference it (`down` or `clean`), and release:
 
 ```bash
 hpc-compose workspace release
 ```
 
-In a non-interactive shell `release` refuses without `--yes`; add it only after
-`workspace status` confirmed the name and path.
+In non-interactive scripts, `release` refuses without `--yes` (run `workspace status` first to verify the exact path).
 
-All four accept `--format json` (see
-[JSON Output Stability](json-output-stability.md)) and the global
-`--profile <name>` selector. The `ws_*` executables resolve from `PATH` by
-default and can be overridden per invocation with `--ws-find-bin`,
-`--ws-allocate-bin`, `--ws-extend-bin`, `--ws-release-bin`, and
-`--ws-list-bin` — the same pattern as the Slurm `--sbatch-bin` overrides.
+All four commands accept `--profile <name>`, `--format json`, and `--ws-*-bin` executable overrides (for example `--ws-find-bin`).
 
-Notes on behavior:
+## Notes on behavior and state
 
-* `allocate` always checks `ws_find` first and only runs `ws_allocate` for a
-  missing workspace. Re-allocating an existing workspace errors on some
-  hpc-workspace versions and silently extends on others, so hpc-compose never
-  relies on either behavior.
-* `status` treats `ws_list` as best-effort: expiry is computed from the
-  `remaining time` field relative to now (locale-formatted expiration dates
-  are carried as display text, not parsed), and a missing or unparsable
-  field degrades to "unknown" instead of failing.
-* `release` scans the tracked job records for the active compose context and
-  refuses to free the workspace while any record's cache or runtime root lies
-  under it — run `hpc-compose down --job-id <id>` or `hpc-compose clean`
-  first.
-
-## The state file
-
-Resolved facts are persisted per profile in
-`.hpc-compose/workspace-state.toml`, next to `settings.toml`:
+- **`allocate` never accidentally extends:** It checks `ws_find` first and only calls `ws_allocate` when missing.
+- **Best-effort expiry display:** `status` reads `ws_list`'s remaining time directly and falls back to `"unknown"` if a site formats dates unexpectedly.
+- **Safety check on `release`:** `release` refuses if any tracked job record for the active compose file still points its cache or runtime root into that workspace.
+- **State file:** Resolved details are cached in `.hpc-compose/workspace-state.toml`:
 
 ```toml
 version = 1
@@ -126,15 +101,10 @@ extensions_remaining = 3
 last_checked = 1783240000
 ```
 
-Every `workspace` command refreshes this file from the `ws_*` tools; the
-submit-time integration phase reads it to warn before a workspace expires
-under a queued job. It is safe to delete — the next `workspace status`
-rebuilds it.
+This file is safe to delete — the next `hpc-compose workspace status` rebuilds it automatically.
 
 ## Related Docs
 
-* [HAICORE@KIT Guide](haicore-guide.md) — the site this workflow was built
-  around, including which paths belong in a workspace.
-* [Manage the Cache and Clean Up](cache-management.md) — what lives under
-  `cache_dir` inside the workspace.
-* [CLI Reference](cli-reference.md) — the full command surface.
+- [Manage storage](cache-management.md)
+- [HAICORE at KIT](haicore-guide.md)
+- [CLI commands](cli-reference.md#workspace-lifecycle)

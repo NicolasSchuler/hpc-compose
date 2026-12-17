@@ -9,11 +9,13 @@ changed between the two runs before drawing a conclusion.
 ## 1. Compare two jobs
 
 Open the folder containing `compose.yaml`. Replace the example IDs with
-yours, putting the earlier run first.
+yours, putting the earlier run first (add `--remote` if you submitted from a laptop):
 
 ```bash
 hpc-compose diff 12345 12346 -f compose.yaml
 ```
+
+To compare **three or more runs** (or generate an HTML/CSV matrix), switch from positional IDs to `--jobs 12345,12346,12347`.
 
 Look under **Outcome**, **Resources** and **Config**. The comparison
 shows differences. If both jobs failed in the same way, you might see
@@ -46,15 +48,15 @@ If a run has no saved configuration, you can still compare recorded
 outcomes. You won’t be able to tell from this comparison whether its
 settings changed.
 
-## 3. Save an offline report
+## 3. Save an HTML report (live or offline)
 
-**Optional · Development build.** Check `hpc-compose diff --help` for
-`--html` and `--archive-root`. These flags are unavailable in 0.2.4.
+`--html comparison.html` works directly on tracked jobs on your login node:
 
-With an [unpacked archive](runtime-observability.md#offline-archive-replay---archive-root),
-use `--jobs` and the archived IDs. Replace `./archive` with the directory
-containing `.hpc-compose/`. Choose a fresh output filename. This command
-writes an HTML file locally without contacting Slurm.
+```bash
+hpc-compose diff --jobs 12345,12346 -f compose.yaml --html comparison.html
+```
+
+To generate the same report **offline** on a laptop without Slurm, first create a portable archive with `hpc-compose jobs export --jobs 12345,12346 --out ./archive` (see [Save and resume](artifacts-and-resume.md#provenance-lineage-and-publish-safe-run-bundles)), then pass `--archive-root ./archive`:
 
 ```bash
 hpc-compose --offline diff --jobs 12345,12346 \
@@ -63,11 +65,11 @@ hpc-compose --offline diff --jobs 12345,12346 \
 
 Open `comparison.html` in a browser. Find the **ref.** label under the
 baseline, then check which runs counted and how much of each run the
-sampler observed under **Telemetry uptime**.
+metrics sampler observed under [**Telemetry uptime**](glossary.md#telemetry-uptime).
 
 [![Synthetic comparison with TP_SIZE=1 as the reference. Both jobs completed with 100% telemetry uptime.](images/comparison.png)](images/comparison.png)
 
-*One synthetic run per setting. [Open the full-size report excerpt](images/comparison.png).*
+*One synthetic run per setting (here `TP_SIZE` is the model's tensor-parallelism setting). [Open the full-size report excerpt](images/comparison.png).*
 
 Here, the run with `TP_SIZE=2` took 3 minutes 45 seconds, compared with
 5 minutes for `TP_SIZE=1`. That’s 75 seconds faster in this pair. Repeat

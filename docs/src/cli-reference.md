@@ -1,14 +1,12 @@
 # CLI Reference
 
-Use this page to look up commands and flags on the development branch.
+Use this page to look up commands and flags.
 For a walkthrough, start with the [offline preview](offline-preview.md),
 [your first cluster job](quickstart.md) or the [runbook](runbook.md).
 The [YAML reference](spec-reference.md) explains the fields in `compose.yaml`.
 
 > **Check your version before submitting or stopping a job.** Run
 > `hpc-compose --version` and [find the matching manual](installation.md#match-the-manual-to-your-version).
-> In 0.2.4, `cancel` removes tracked state and `up --remote` can delete
-> files in the remote copy without asking. Both behaviors differ on `main`.
 
 ## Command Index
 
@@ -19,9 +17,10 @@ Jump to the section that documents each command group:
 | `context`, `completions` | [Authoring and Setup](#authoring-and-setup) |
 | `--profile`, `--settings-file`, `context`, `validate --strict-env`, `lint`, `schema` | [Settings-aware commands](#settings-aware-commands) |
 | `plan`, `validate`, `lint`, `config`, `schema`, `inspect`, `preflight`, `doctor`, `prepare`, `render`, `explain`, `up`, `test`, `dev`, `alloc`, `run`, `shell`, `notebook` | [Plan and Run](#plan-and-run) |
-| `lint` finding codes (`HPC001`–`HPC017`, `HPC900`) | [Lint Rules](lint-rules.md) |
-| `debug`, `status`, `ps`, `watch`, `prompt`, `logs`, `stats`, `diff`, `artifacts`, `reach`, `pull`, `restart`, `cancel`, `down`, `jobs`, `clean` | [Tracked Runtime](#tracked-runtime) |
-| `cache list`, `cache inspect`, `cache prune` | [Cache Maintenance](#cache-maintenance) |
+| `lint` finding codes (`HPC001`–`HPC019`, `HPC900`) | [Lint Rules](lint-rules.md) |
+| `debug`, `status`, `ps`, `watch`, `events`, `prompt`, `logs`, `stats`, `diff`, `artifacts`, `reach`, `pull`, `restart`, `cancel`, `down`, `jobs`, `clean` | [Tracked Runtime](#tracked-runtime) |
+| `remote status`, `remote login`, `remote logout` | [Remote ControlMaster Sessions](#remote-controlmaster-sessions) |
+| `cache list`, `cache inspect`, `cache prune`, `cache sign` | [Cache Maintenance](#cache-maintenance) |
 | `workspace status`, `workspace allocate`, `workspace extend`, `workspace release` | [Workspace Lifecycle](#workspace-lifecycle) |
 | `--<tool>-bin` overrides | [Tool overrides](#tool-overrides) |
 
@@ -47,7 +46,7 @@ Global flags work before or after the subcommand (`hpc-compose -f job.yaml up` a
 | `--settings-file <PATH>` | Use an explicit settings file | Bypasses upward discovery of `.hpc-compose/settings.toml`. Environment default: `HPC_COMPOSE_SETTINGS_FILE`. |
 | `-f`, `--file <FILE>` | Select one or more compose files (repeat `-f` for overlays) | Repeat `-f base.yaml -f site.yaml` to merge overlays left-to-right (Docker Compose semantics, including `!reset` and `!override` YAML tags; the first file anchors `.env`, relative mounts, and `.hpc-compose/`). When omitted, `hpc-compose` uses the active context `compose_files`/`compose_file`, then `./compose.yaml`, then `./compose.yml`. Environment default: `HPC_COMPOSE_FILE` (split on the platform path separator — `:` on Unix, `;` on Windows; an explicit `-f` wins). `notebook` and `run --image` synthesize their own spec: they reject `-f` but ignore `HPC_COMPOSE_FILE`. |
 | `--color auto\|always\|never` | Control ANSI color output | Use `--color never` for logs, CI captures, or assistive tooling that should receive plain text. |
-| `-q`, `--quiet` | Suppress non-essential progress labels and follow-up hints | On `main`, `up --detach` then prints only the job ID. Use `--format json` for scripts that also run on 0.2.4. |
+| `-q`, `--quiet` | Suppress non-essential progress labels and follow-up hints | `up --detach` then prints only the job ID. |
 | `-v`, `--verbose` / `--debug` | Show detail sections and diagnostics | `plan`, `inspect`, `preflight`, `lint`, and `ps` show their detailed views with either flag. |
 | `--offline` | Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels | Static authoring commands still work. External/scheduler paths fail before tool invocation; explicit dry-run previews such as `up --dry-run`, `up --remote --dry-run`, and `notebook --dry-run` remain local previews. Environment default: `HPC_COMPOSE_OFFLINE=1` (also `true`, `yes`, `on`). |
 | `-y`, `--yes` | Confirm a destructive action without prompting | Accepted by `up` (remote sync deletions), `cancel`, `down`, `clean`, `cache prune` and `workspace release`. When a confirmation is required, a non-interactive shell must provide `--yes`. Review the exact target first. |
@@ -124,7 +123,7 @@ In text mode, a failure prints `error: <message>` followed by one indented `caus
 
 | Command | Use it for | Notes |
 | --- | --- | --- |
-| `plan` | Validate and preview the static runtime plan | Recommended before every first run. `--show-script` prints the generated launcher to stdout without writing a file (add `--annotate` to interleave provenance comments mapping script lines back to spec fields); `--tree` prints the service dependency tree; `--explain` adds actionable cache, resume, preflight, and next-command hints. |
+| `plan` | Validate and preview the static runtime plan | Recommended before every first run. `--show-script` prints the generated launcher to stdout without writing a file (add `--annotate` to interleave provenance comments mapping script lines back to spec fields); `--tree` prints the service dependency tree; `--explain` adds actionable cache, resume, preflight, and next-command hints; `--strict-env` fails when interpolation falls back to defaults. |
 | `validate` | Check YAML shape and field validation | Add `--strict-env` when interpolation fallbacks should fail. |
 | `lint` | Run stricter opinionated static checks | Flags risky-but-valid specs such as weak dependency readiness, unusual memory/CPU ratios, ignored services that can write shared paths, node-local cache or volume paths, and implicit `depends_on` conditions. Warnings fail by default; add `--allow-warnings` to make warning-only results successful. Auto-fixable findings are marked `[fixable]`, and text output ends with a totals line such as `lint: 2 warnings (1 fixable with --fix)`. Pass `--fix` to apply them in place; `--fix --dry-run` prints a unified diff (`--- a/compose.yaml` / `+++ b/compose.yaml`, paths relative to the current directory) that applies with `git apply`. |
 | `config` | Show the fully interpolated effective config | Use `--format json` when you need stable machine-readable snapshots or resume diffs. `config --variables` reports only interpolation variables referenced by the compose file and redacts sensitive-looking names unless `--show-values` is passed. |
@@ -136,6 +135,7 @@ In text mode, a failure prints `error: <message>` followed by one indented `caus
 | `doctor readiness` | Explain or run one service readiness probe from the current host | Does not start services or submit jobs. Use `--run` only against an already reachable endpoint, tracked log, tunnel, or login-node-visible service. |
 | `doctor mpi-smoke` | Render or run a small MPI probe for one service | Reports requested/advertised MPI types, MPI profile metadata, discovered MPI installs, host MPI binds/env, and rendered `srun`; add `--submit` to consume a Slurm allocation. |
 | `doctor fabric-smoke` | Render or run MPI/NCCL/UCX/OFI smoke probes for one MPI service | Use `--checks auto` or a comma-separated list such as `mpi,nccl`; render-only by default, `--submit` consumes a Slurm allocation. |
+| `doctor phases` | Test `slurm.phases` log triggers offline against a saved log file | Use `--log-file <PATH>` (and optional `--service <NAME>` or `--format json`) to verify phase entry/exit regexes without submitting a job. |
 | `prepare` | Import images and build prepared runtime artifacts | Use `--force-rebuild` when the base image or prepare inputs changed. |
 | `render` | Write the generated launcher script without submitting | Good for reviewing the final batch script. `--annotate` interleaves provenance comments (`# <- slurm.mem`) mapping script lines back to spec fields; annotations are preview-only and never appear in submitted scripts. |
 | `explain` | Map spec fields to generated script lines and back | Static-safe. `--field slurm.time` lists the script lines a field produced (prefix matching allowed), `--line N` names the field behind a line, bare `explain` prints the full provenance map. When multi-file `-f` overlays are active, each entry also reports the winning `source_file`. Line numbers match the `render` / `plan --show-script` preview, not a submitted `.sbatch`; echoed lines are secret-redacted. |
@@ -279,7 +279,7 @@ For other launch modes see [local development and smoke tests](#development-work
 
 ### Lint rules
 
-`hpc-compose lint` emits stable `HPC` finding codes after validation and planning succeed. Warning-level findings fail the command by default; pass `--allow-warnings` to downgrade them to advisory so a warning-only run still succeeds. [Lint Rules](lint-rules.md) lists every rule (`HPC001`–`HPC017` and `HPC900`) with its trigger, recommendation, and the commands that report it.
+`hpc-compose lint` emits stable `HPC` finding codes after validation and planning succeed. Warning-level findings fail the command by default; pass `--allow-warnings` to downgrade them to advisory so a warning-only run still succeeds. [Lint Rules](lint-rules.md) lists every rule (`HPC001`–`HPC019` and `HPC900`) with its trigger, recommendation, and the commands that report it.
 
 #### What static resource checks establish
 
@@ -365,22 +365,27 @@ Preview the diff without modifying `compose.yaml`.
 hpc-compose lint -f compose.yaml --fix --dry-run
 ```
 
-#### Migrating v1 specs to v2 (`lint --migrate`)
-
-`hpc-compose lint --migrate` upgrades legacy v1 compose specs (`version: "1"`, `x-slurm`, `x-env`, `x-runtime.prepare`, `x-enroot.prepare`, `healthcheck`, `after_job`, `notify.email`, `*_seconds`) to spec v2 in place while preserving comments wherever possible and verifying byte-identical `.sbatch` output before writing. Preview the diff first with `--dry-run`:
-
-```bash
-hpc-compose lint -f compose.yaml --migrate --dry-run
-hpc-compose lint -f compose.yaml --migrate
-```
-
 After reviewing the diff, apply the changes **in place**.
 
 ```bash
 hpc-compose lint -f compose.yaml --fix
 ```
 
-The rewriter edits only the located `depends_on` block; comments, blank lines, and author formatting elsewhere are preserved byte-for-byte. A safety gate re-parses and re-plans the file after each run; if anything fails to reload the original file is restored. Path findings (`HPC004`, `HPC005`) are intentionally not auto-fixed because the correct replacement is cluster-specific. Resource, thread, readiness, and submission-environment findings (`HPC008`, `HPC010`–`HPC014`) also have no automatic fix: changing these declarations requires a workload-specific decision.
+The rewriter edits only the located `depends_on` block; comments, blank lines, and author formatting elsewhere are preserved byte-for-byte. A safety gate re-parses and re-plans the file after each run; if anything fails to reload the original file is restored. Path findings (`HPC004`, `HPC005`) are intentionally not auto-fixed because the correct replacement is cluster-specific. Image-pinning, resource, thread, readiness, secret, buffering, and submission-environment findings (`HPC007`–`HPC019`) also have no automatic fix because changing those declarations requires a workload-specific decision.
+
+#### Migrating v1 specs to v2 (`lint --migrate`)
+
+`hpc-compose lint --migrate` upgrades legacy v1 compose specs (`version: "1"`, `x-slurm`, `x-env`, `x-runtime.prepare`, `x-enroot.prepare`, `healthcheck`, `after_job`, `notify.email`, `*_seconds`) to spec v2 in place while preserving comments wherever possible and verifying byte-identical `.sbatch` output before writing. Preview the diff first with `--dry-run`:
+
+```bash
+hpc-compose lint -f compose.yaml --migrate --dry-run
+```
+
+Then apply the migration in place:
+
+```bash
+hpc-compose lint -f compose.yaml --migrate
+```
 
 ### Editor Schema
 
@@ -399,6 +404,7 @@ Useful workflow flags:
 - `--watch-queue` waits in line-oriented queue output until the Slurm job reaches `RUNNING`, then opens the normal watch view.
 - `--queue-warn-after <DURATION>` warns once when `--watch-queue` stays `PENDING` longer than the threshold; the default is `10m`, and `0` disables the warning.
 - `--watch-mode auto|tui|line` selects the live output mode.
+- `--notify[=auto|osc|bell|off]` (or `HPC_COMPOSE_NOTIFY`) sends terminal notifications (OSC 777/9 or bell) on job state transitions without a background daemon.
 - `--hold-on-exit never|failure|always` controls whether the TUI stays open after the job reaches a terminal scheduler state.
 - `--allow-resume-changes` acknowledges an intentional change to resume-coupled config between tracked runs.
 - `--resume-diff-only` prints the resume-sensitive config diff without submitting.
@@ -409,18 +415,18 @@ Useful workflow flags:
   on the login node. The default `auto` installs if the CLI is missing or
   older than your local version. `force` always reinstalls. `never` only
   probes and reports a manual install command if needed. The environment
-  override is `HPC_COMPOSE_REMOTE_INSTALL`. On `main`, the installer requests
-  the matching local release, or the latest release for a dirty development
-  build. Version 0.2.4 requests the latest release. Check the
+  override is `HPC_COMPOSE_REMOTE_INSTALL`. The installer requests the
+  matching local release, or the latest release for a dirty development
+  build. Check the
   [remote submission guide](remote-submission.md) before syncing any files.
 - `--force-rebuild` refreshes imported and prepared artifacts before launch.
 - `--prepare-verbose` streams the raw image-prepare tool output (enroot/apptainer) live instead of summarized phase lines; with `--remote` it enables verbose prepare on the login node.
-- `--metrics-interval <SECONDS>` enables runtime metrics sampling and overrides `slurm.metrics.interval_seconds` for this run; `--no-metrics` disables metrics sampling for this run.
+- `--metrics-interval <SECONDS>` enables runtime metrics sampling and overrides `slurm.metrics.interval` for this run; `--no-metrics` disables metrics sampling for this run.
 - `--wrap <[SERVICE=]ARGV>` (repeatable, also accepted by `render`, `plan`, `inspect`, `run`, and `test`) wraps all services or one named `SERVICE` with a profiler/launcher argv (e.g. `--wrap "nsys profile --trace=cuda,nvtx"` or `--wrap "train=perf stat --"`), overriding YAML `services.<svc>.wrap` without duplicating base commands.
 - `--skip-prepare` reuses an already-prepared image cache and builds nothing. On a first run (or after cache eviction) the image is not prepared yet, so preflight reports it as not-yet-prepared; run `up`/`prepare` once without `--skip-prepare` first. See [Troubleshooting](troubleshooting.md#common-symptoms).
 - `--keep-failed-prep` leaves the failed Enroot rootfs behind for inspection.
 - Array jobs (`slurm.array`) require `--detach` because live watch/log fan-out is not array-aware yet.
-- Scheduler dependencies from `slurm.dependency` and `slurm.dependency` are passed as `sbatch --dependency=...`.
+- Scheduler dependencies from `slurm.dependency` are passed as `sbatch --dependency=...`.
 
 #### Tool overrides
 
@@ -475,7 +481,7 @@ Current constraints:
 - no `services.<name>.slurm.extra_srun_args`
 - no `services.<name>.slurm.mpi`
 - no `slurm.array`
-- no scheduler dependencies from `slurm.dependency` or `slurm.dependency`
+- no scheduler dependencies from `slurm.dependency`
 - `slurm.reservation`, `slurm.licenses`, and reservation-related `slurm.submit_args` are ignored
 - `slurm.error` is ignored, and local batch stderr is written into the tracked local batch log
 
@@ -553,10 +559,11 @@ Useful `dev` options:
 
 | Option | Use it for |
 | --- | --- |
-| `--watch-paths <PATH>` | Add an explicit watch root when mounted source directories cannot be inferred. |
+| `--watch-paths <PATH>` (alias `--watch-path`) | Add an explicit watch root when mounted source directories cannot be inferred. |
 | `--debounce-ms <N>` | Coalesce rapid file changes before requesting a restart. |
 | `--keep-running` | Leave the local supervisor alive when the watch loop exits. |
 | `--tui` | Open the live watch TUI while file-watching restarts services in the background. |
+| `--script-out <PATH>` | Keep a copy of the generated local launcher script. |
 
 ### `run` and `shell`
 
@@ -581,8 +588,7 @@ example assumes a `cpu-small` resource profile in settings.
 hpc-compose run --image docker://python:3.12 --resources cpu-small -- python -V
 ```
 
-Use `--time`, `--mem`, `--cpus-per-task`, `--gpus`, `--partition` and
-`--env KEY=VALUE` to set individual options before `--`. Adding `--local`
+Use `--time`, `--mem`, `--cpus-per-task`, `--gpus`, `--partition`, `--env KEY=VALUE`, `--wrap <[SERVICE=]ARGV>`, and `--script-out <PATH>` to set individual options before `--`. Adding `--local`
 runs the workload on this Linux host. Two other options require `--image`.
 
 - `--dataset <PATH>` binds an existing shared-filesystem path read-only into the container and exposes its in-container location as `HPC_COMPOSE_DATASET_DIR`. The path is filesystem-based only; remote or registry schemes such as `hf://` are rejected, and a non-existent path fails before any submission. Copy datasets onto the shared filesystem first.
@@ -623,7 +629,7 @@ the individual options `--time`, `--mem`, `--cpus-per-task`, `--gpus` and
 hpc-compose shell --image docker://ubuntu:24.04
 ```
 
-**Shell alongside a running service (on `main`).** Open a step inside the allocation
+**Shell alongside a running service.** Open a step inside the allocation
 of `app`. Use `--job-id` to select a specific job. Both shell modes accept
 `--env KEY=VALUE` and an optional command after `--`.
 
@@ -662,7 +668,8 @@ hpc-compose notebook promote notebooks/train.ipynb \
 ```
 
 Promotion is static authoring: it reads `.hpc-compose/latest-notebook.json` (or
-`--record PATH`), writes a compose file, and does not contact Slurm, SSH, run
+`--record PATH`), writes a compose file (pass `--force` to overwrite an existing
+output file), and does not contact Slurm, SSH, run
 preflight/prepare, or execute the notebook. Use `--requirements` or repeated
 `--prepare-command` flags to declare packages needed by the batch run; they are
 rendered under `prepare.commands`. Existing notebook records without a
@@ -702,14 +709,13 @@ hpc-compose status -f compose.yaml --format json
 ```
 
 **Submits a Slurm job.** For scripts, request JSON and read the `job_id`
-field. On `main`, `--quiet up --detach` in text mode prints just the ID.
-Version 0.2.4 also prints submission details in text mode.
+field. In text mode, `--quiet up --detach` prints just the ID.
 
 ```bash
 hpc-compose up --detach --format json -f compose.yaml
 ```
 
-On `main`, command results go to stdout while progress, warnings, notices
+Command results go to stdout while progress, warnings, notices
 and the raw `sbatch` reply go to stderr. See the [color settings](#color-environment-variables)
 for how to suppress escape codes. Status glyphs fall back to ASCII
 (`+`, `x`, `!`, `*`) when the locale is not UTF-8 or `TERM=dumb`.
@@ -734,27 +740,28 @@ drift. Update the CLI on both hosts before using remote spec comparison.
 | Command | Use it for | Notes |
 | --- | --- | --- |
 | `debug` | Diagnose the latest tracked run | Starts with a likely cause, a fix and the next command, then shows scheduler and service state, batch and service log tails and missing-log hints. Logs can reveal sensitive values. Adding `--preflight` reruns prerequisite checks and can write to the cache. |
-| `status` | Summarize scheduler state, the top-level batch log, per-service outcomes, and failure-policy state | Prefer `--format json` for automation. Add `--array` to include merged `squeue --array` and `sacct --array` task rows, and the indices of tasks that did not complete as an `slurm.array` value for rerunning only those (`rerun_array` in JSON). Add `--verify` to cross-check scheduler state, tracked runtime files, logs, checkpoint history, and artifact metadata for contradictions; it reports findings and suggested next commands but does not repair state. |
+| `status` | Summarize scheduler state, the top-level batch log, per-service outcomes, and failure-policy state | Prefer `--format json` for automation. Add `--array` to include merged `squeue --array` and `sacct --array` task rows, and the indices of tasks that did not complete as a `slurm.array` value for rerunning only those (`rerun_array` in JSON). Add `--verify` to cross-check scheduler state, tracked runtime files, logs, checkpoint history, and artifact metadata for contradictions; it reports findings and suggested next commands but does not repair state. |
 | `ps` | Show a stable per-service runtime snapshot | Useful when you want a point-in-time view instead of the live TUI. Like `status`, it adds the likely cause, fix, and next command when the job failed or is pending for a known reason. |
-| `watch` | Reconnect to the live watch UI, replay an archived run, or export an offline screencast | Falls back to line-oriented output on non-interactive terminals. Pass `--notify[=auto\|osc\|bell\|off]` (or `HPC_COMPOSE_NOTIFY`) for zero-daemon OSC 777/9 + bell notifications on job transitions (also available on `up --notify`). With `--archive-root <DIR> --replay`, plays back the recorded timeline as a DVR (`Space` play/pause, `←`/`→` or `[`/`]` step, `+`/`-` speed). With `--archive-root <DIR> --export-cast <FILE.cast>`, synthesizes a byte-deterministic offline asciinema v2 screencast (`--cast-speed`, `--cast-cols`, `--cast-rows`) without live SSH or Slurm access. The final summary names the failed service, likely cause, and fix. |
+| `watch` | Reconnect to the live watch UI, replay an archived run, or export an offline screencast | Falls back to line-oriented output on non-interactive terminals. Pass `--readonly` to disable mutating shortcuts (restart/cancel) in the TUI, `--glyphs <auto\|utf8\|ascii>` to control box-drawing characters, and `--notify[=auto\|osc\|bell\|off]` (or `HPC_COMPOSE_NOTIFY`) for zero-daemon OSC 777/9 + bell notifications on job transitions (also available on `up --notify`). With `--archive-root <DIR> --replay`, plays back the recorded timeline as a DVR (`Space` play/pause, `←`/`→` or `[`/`]` step, `+`/`-` speed). With `--archive-root <DIR> --export-cast <FILE.cast>`, synthesizes a byte-deterministic offline asciinema v2 screencast (`--cast-speed`, `--cast-cols`, `--cast-rows`) without live SSH or Slurm access. The final summary names the failed service, likely cause, and fix. |
+| `events` | Print the structured lifecycle event stream for a tracked or archived job | Reads `events.jsonl` (never starts services). Filter with `--since <SEQ_OR_DURATION>`, `--service <NAME>`, `--kind <KIND>`, `--attempt <N>`, and `--limit <N>`. Supports `--job-id`, `--remote[=<HOST>]`, `--archive-root <DIR>`, and `--format text\|json\|jsonl`. |
 | `prompt` | Print a fast, local-only shell prompt segment (Starship, zsh, fish, tmux) | Reads only local `.hpc-compose/` tracking files and/or `hpc-compose-bar`'s cached `snapshot.json` (never forks `squeue`/`sacct` or opens SSH). Exits 0 with empty stdout when idle (`--show-completed` includes finished runs). Supports `--format text\|starship\|tmux\|json`, `--source auto\|local\|bar`, `--bar-state-dir <DIR>` (`HPC_COMPOSE_BAR_STATE_DIR`), `--ascii`, and `--max-age-seconds <N>`. |
 | `reach` | Print the SSH tunnel to reach a tracked service from a laptop | Resolves the compute node from tracked status and the port from the service's TCP/HTTP readiness, then prints an `ssh -L` command (with `ControlMaster` multiplexing so an OTP login node prompts once) or runs it in the foreground with `--open`, printing the local URL to open first. Add `--remote[=<HOST>]` to resolve the compute node on the login node and build or open the tunnel directly on your laptop (preserving `HPC_COMPOSE_REMOTE_SSH_OPTS` and `ControlMaster`). Warns if the service's readiness check targets loopback (`127.0.0.1`/`localhost`) since login-node forwarding requires listening on `0.0.0.0` or the compute node interface. Pass `--port` for services without TCP/HTTP readiness; `--format json` emits `{service, job_id, compute_node, login_host, local_port, remote_port, url, ssh_command, loopback_warning?}`. |
 | `logs` | Print tracked service logs or open a tmux dashboard | Add `--lines <N>`, `--follow`, `--grep <pattern>`, or coarse `--since <duration>` as needed; use `--tmux` (with optional `--session <NAME>`, `--no-attach`, `--tmux-bin <PATH>`, and `--service <SERVICE>`) to tail tracked service logs in local tmux panes, each titled with its service and job on the pane border (at most six panes per window; more services open windows `logs-2`, `logs-3`, ...). Session targets use tmux exact matching (`=NAME`), and inside an existing tmux client the dashboard is opened with `switch-client` instead of a nested attach. An existing session is reused only when hpc-compose opened it for the same job, services, and `--lines` with every pane still open; otherwise the command refuses and leaves it untouched. `--no-attach` prints the session name plus attach, detach, and kill commands. |
-| `stats` | Report tracked runtime metrics, step stats, optional accounting, and run-level summaries | Supports `--accounting`, `--summary` (time-weighted CPU/GPU utilization rollups, GPU energy totals, phase timings, telemetry uptime, and always-on `host.json` facts; totals carry their evidence class, `≥` for a lower bound), `--by-phase` (per-phase table with telemetry uptime, idle GPU time, energy, and a conservation check), `--window <start_unix>..<end_unix>` (clip the summary to a time window), `--html <FILE>` / `--svg <FILE>` (offline HTML report and SVG figure, see [Offline HTML/SVG Reports](runtime-observability.md#n-way-comparison-matrix--offline-htmlsvg-reports)), `--open` (render to `--html` or a private temp file and open in the default browser; `HPC_COMPOSE_BROWSER_BIN` overrides the launcher), `--receipt` / `--receipt-svg <FILE>` (compact terminal or thermal-printer SVG GPU run receipt, with optional opt-in `--co2-g-per-kwh <G>`), `--badge <FILE>` (Shields-style offline SVG summary badge), `--archive-root <DIR>`, `--format json`, `--format jsonl`, and `--format csv`. |
+| `stats` | Report tracked runtime metrics, step stats, optional accounting, and run-level summaries | Supports `--accounting`, `--summary` (time-weighted CPU/GPU utilization rollups, GPU energy totals, phase timings, telemetry uptime, and always-on `host.json` facts; totals carry their evidence class, `≥` for a lower bound), `--by-phase` (per-phase table with telemetry uptime, idle GPU time, energy, and a conservation check), `--window <start_unix>..<end_unix>` (clip the summary to a time window), `--include-annotations` (overlay recorded run annotations), `--html <FILE>` / `--svg <FILE>` (offline HTML report and SVG figure, see [Offline HTML/SVG Reports](runtime-observability.md#n-way-comparison-matrix--offline-htmlsvg-reports)), `--open` (render to `--html` or a private temp file and open in the default browser; `HPC_COMPOSE_BROWSER_BIN` overrides the launcher), `--receipt` / `--receipt-svg <FILE>` (compact terminal or thermal-printer SVG GPU run receipt, with optional opt-in `--co2-g-per-kwh <G>`), `--badge <FILE>` (Shields-style offline SVG summary badge), `--archive-root <DIR>`, `--format json`, `--format jsonl`, and `--format csv`. |
 | `diff` | Compare two tracked job submissions, an N-way matrix of several runs, or the current spec against a past run | Pairwise: two positional job ids, compact text by default, `--format json` for full detail. N-way matrix: `--jobs a,b,c` compares an explicit list, showing one column per run, one row per differing config/resource/outcome field, plus measured telemetry rows (`metrics` section: `queue_wait_s`, `time_to_ready_s`, `wall_s`, `gpu_util_mean_pct`, `gpu_mem_peak_mib`, `idle_gpu_s`, `gpu_energy_j`, `gpu_energy_wh`, `observed_s`, `uncovered_s`) when telemetry is present; pick `--format text\|csv\|json` (CSV emits `section,field,<job_id>...` for spreadsheets; matrix-only). With `--jobs`, `--by-phase` adds phase-aligned rows, `--factor <PATH>` names the setting under study, `--html <FILE>` / `--svg <FILE>` write the comparison report and figure, and `--open` launches the offline comparison report in the default browser; the verdict gives a 95 % confidence interval from 3 counted runs per level (the observed range with 2). Pre-submit: `--against-spec` compares the current compose file's effective config (interpolated and profile-merged) against the snapshot recorded on a tracked run (`--job-id <ID>`, default: the latest tracked run); `--fail-on-change` exits non-zero when anything differs. Supports `--archive-root <DIR>` for read-only offline replay. |
 | `artifacts` | Export or verify tracked artifact bundles after a run | Use `--bundle <name>`, `--tarball`, `--sign` (`--sign-key`), `--verify <DIR>` (`--verify-key` / `--allowed-signers`), and `--remote[=<HOST>]` when needed. `--sign` writes detached OpenSSH `SSHSIG` signatures (`_hpc-compose/bundles/<name>.sigs/01-author-<fp16>.sshsig`, namespace `hpc-compose:artifact:v1`). |
 | `pull` | Print the `rsync` command to copy a tracked job's artifacts to a laptop | Resolves the artifact payload directory (or the populated `export_dir` including tarballs and `.sha256` sidecars with `--exported`) from tracked state and prints an `rsync` line (with `ControlMaster` multiplexing so an OTP login node prompts once); `--into <DIR>` sets the local destination, `--remote[=<HOST>]` preserves the laptop's SSH destination and effective `HPC_COMPOSE_REMOTE_SSH_OPTS`/`ControlMaster` options, and `--format json` emits `{job_id, exported?, bundles, login_host, cluster_path, into, files, bytes, suggested_command, ssh_multiplex_hint}`. Read-only: copies nothing and opens no connection (other than resolving metadata over SSH when `--remote` is passed). |
-| `cancel` | Stop the latest tracked job or an explicit job ID | On `main` this keeps metadata, logs and the runtime directory. **In 0.2.4 it removes tracked state.** With `--graceful` on `main`, the supervisor receives `<job>/control/stop.request` so it can finish cleanup, artifact collection and stage-out. Otherwise a Slurm cancellation calls `scancel`. [Check the version and job first](#stop-a-job-or-remove-tracked-state). |
+| `cancel` | Stop the latest tracked job or an explicit job ID | Keeps metadata, logs and the runtime directory. With `--graceful`, the supervisor receives `<job>/control/stop.request` so it can finish cleanup, artifact collection and stage-out. Otherwise a Slurm cancellation calls `scancel`. [Check the version and job first](#stop-a-job-or-remove-tracked-state). |
 | `restart` | Restart one or more running services inside an active allocation | Non-TUI counterpart to `watch`'s `r restart`: writes a file-based restart request under `<job>/control/restart/` (zero login-node daemon) so the in-allocation supervisor stops and relaunches the named `SERVICE`s (or `--all`). Pass `--wait` (with optional `--timeout`, default `30s`) to wait for the supervisor's acknowledgement file, or `--remote[=<HOST>]` to delegate over ControlMaster SSH. |
 | `down` | Stop a tracked job, export artifacts, and remove tracked state | Destructive: deletes tracked metadata, logs, and the runtime root after exporting artifacts (skip with `--no-export`). Add `--graceful` to request file-based in-allocation shutdown (`stop.request`) and wait for supervisor `cleanup()` / artifact collection before auto-exporting and reaping metadata. Use `--purge-cache` for [verified generated images](files-and-directories.md#cleanup-scope) when the tracked snapshot identifies them. The prompt lists what will be deleted and its size. |
-| `jobs` / `jobs list` | Scan the current repo tree or remote profiles for tracked runs | Start here when you need to rediscover an older run. Bare `jobs` is the same as `jobs list`. Pass `--lineage` to display parent-child resume/rerun edges, `--remote[=<HOST>]` to inspect one remote cluster, or `--all-profiles` to query every configured remote profile in `.hpc-compose/settings.toml` with explicit per-profile `ok` / `unreachable` / `version_skew` status. `--with-status` probes the scheduler once for all listed jobs and adds `attention`, `freshness`, and compact telemetry and per-service briefs (see [Lifecycle Events](runtime-observability.md#lifecycle-events-attention--zero-packet-2fa-polling)); `--mux-only` fails closed instead of opening a new SSH connection. |
+| `jobs` / `jobs list` | Scan the current repo tree or remote profiles for tracked runs | Start here when you need to rediscover an older run. Bare `jobs` is the same as `jobs list`. Pass `--lineage` to display parent-child resume/rerun edges, `--disk-usage` to include per-job tracked storage sizes, `--remote[=<HOST>]` to inspect one remote cluster, or `--all-profiles` to query every configured remote profile in `.hpc-compose/settings.toml` with explicit per-profile `ok` / `unreachable` / `version_skew` status. `--with-status` probes the scheduler once for all listed jobs and adds `attention`, `freshness`, and compact telemetry and per-service briefs (see [Lifecycle Events](json-output-stability.md#lifecycle-events-attention-and-2fa-polling)); `--mux-only` fails closed instead of opening a new SSH connection. |
 | `jobs export` | Export tracked job(s) into a publish-safe, `--archive-root`-replayable bundle | Requires `--out <DIR>` (unless `--verify <DIR_OR_TARBALL>`). Select via `--job-id` or `--jobs a,b`. Includes a redacted `SubmissionRecord`, `host.json`, `state.json`, `events.jsonl`, and `metrics/` while [omitting all submitted launchers (retaining only the recorded `script_sha256` digest in `bundle-receipt.json`) and notebook logs](secrets.md#comparing-and-sharing-runs) as well as `metrics/diagnostics/**`, `gpu_processes.jsonl`, `phases/`, `annotations.jsonl`, `control/`, and `.env`; seals `bundle-receipt.json`, `redaction-report.json`, `provenance-statement.json` (in-toto Statement v1 / SLSA Provenance v1), `SHA256SUMS`, optional `--report` (`report.html`, with a non-circular Provenance & Chain of Custody panel), `--badge` (`badge.svg`), `--ro-crate` (Workflow Run RO-Crate 0.5), and `--tarball`, and self-checks `--archive-root` replay. Add `--sign` (optional `--sign-key`, otherwise smart SSH key discovery from `[defaults.trust].signing_key`, `HPC_COMPOSE_SIGNING_KEY`, `git config user.signingkey`, `ssh-agent`, or `~/.ssh/id_ed25519`) to write detached OpenSSH `SSHSIG` signatures under `SIGNATURES/` (`hpc-compose:bundle:v1`) and `<out>.tar.gz.sha256.sshsig` (`hpc-compose:tarball:v1`). Opt in to `--include-logs` / `--include-artifacts` / `--include-annotations` (notebook logs remain omitted), or verify offline via `--verify <DIR_OR_TARBALL>` (with optional `--verify-key <PUB>` or `--allowed-signers <FILE>` — fails closed when a key/policy is given and prints `PRESENT BUT UNVERIFIED` if signatures exist without a policy). |
 | `jobs trends` | Plot a local chronological experiment ledger with sparklines and config deltas | Strictly local and read-only (never calls Slurm or SSH; works under `--offline`). Scans recent tracked runs (or `--archive-root <DIR>`) for wall time, GPU/CPU telemetry (with honest `≥` lower-bound energy indicators), `slurm.extract` / `$HPC_COMPOSE_APP_METRICS_FILE` application metrics, git commit SHAs, and redacted config deltas vs. the immediately preceding run. Supports `--limit <N>` (default `12`), repeatable `--metric <NAME>`, `--all-kinds`, `--archive-root <DIR>`, and `--format text\|json\|csv`. |
-| `clean` | Remove old tracked job directories for one compose context | Use `--dry-run` first when you are unsure. Add `--deep` to also report/reap orphaned per-job enroot runtime dirs under the active cache. |
+| `clean` | Remove old tracked job directories for one compose context | Use `--dry-run` first when you are unsure. Pass `--all` to remove all finished tracked jobs for the context regardless of age, or `--age <DAYS>` to limit by age. Add `--deep` to also report/reap orphaned per-job enroot runtime dirs under the active cache. |
 
 Without `--job-id`, live `status`, `ps`, `stats` and single-run reports select the latest main submission for the first Compose file. `cancel` and `down` select its newest submission of any kind, including notebooks and one-off runs. An explicit job ID can select any kind. The confirmation prompt and action use the same job. If the identity of a running local supervisor cannot be verified, cancellation stops and keeps its tracked state.
 
-Add `--remote[=<HOST>]` to `status`, `ps`, `stats`, `logs`, `diff`, `artifacts`, `pull`, `reach`, `restart`, `shell --service`, `watch`, `debug`, `cancel`, `down`, `jobs list`, `jobs export`, or `doctor cluster-report` to operate on the login node over SSH. With no value it uses the configured `login_host` from the active `--profile` or `[defaults]` (respecting per-profile `remote_dir` and `ssh_opts`); pass `user@host` to override. `diff --remote --against-spec` fetches the remote run's redacted config snapshot read-only over SSH (never rsyncing or clobbering the stage) and compares it against your local laptop edits. `reach --remote` resolves the compute node remotely and prints or opens the foreground `ssh -L` tunnel locally on your laptop. `shell --service --remote` allocates an interactive PTY (`ssh -t`) over the active ControlMaster socket. `pull --remote` forwards your laptop's SSH destination and `HPC_COMPOSE_REMOTE_SSH_OPTS` so the emitted `rsync` command works verbatim over the active single-OTP ControlMaster. `watch --remote` defaults to line mode over SSH; pass `--watch-mode tui` on an interactive terminal to open the alternate-screen TUI over an SSH PTY (`ssh -t`, preserving laptop-local command hints and glyph/color preferences). `cancel --remote` and `down --remote` ask for confirmation on your laptop, then forward `--yes`. `HPC_COMPOSE_PROFILE` and `HPC_COMPOSE_SETTINGS_FILE` do not cross SSH, so they are forwarded as `--profile` and `--settings-file`.
+Add `--remote[=<HOST>]` to `status`, `ps`, `stats`, `logs`, `events`, `diff`, `artifacts`, `pull`, `reach`, `restart`, `shell --service`, `watch`, `debug`, `cancel`, `down`, `jobs list`, `jobs export`, or `doctor cluster-report` to operate on the login node over SSH. With no value it uses the configured `login_host` from the active `--profile` or `[defaults]` (respecting per-profile `remote_dir` and `ssh_opts`); pass `user@host` to override. `diff --remote --against-spec` fetches the remote run's redacted config snapshot read-only over SSH (never rsyncing or clobbering the stage) and compares it against your local laptop edits. `reach --remote` resolves the compute node remotely and prints or opens the foreground `ssh -L` tunnel locally on your laptop. `shell --service --remote` allocates an interactive PTY (`ssh -t`) over the active ControlMaster socket. `pull --remote` forwards your laptop's SSH destination and `HPC_COMPOSE_REMOTE_SSH_OPTS` so the emitted `rsync` command works verbatim over the active single-OTP ControlMaster. `watch --remote` defaults to line mode over SSH; pass `--watch-mode tui` on an interactive terminal to open the alternate-screen TUI over an SSH PTY (`ssh -t`, preserving laptop-local command hints and glyph/color preferences). `cancel --remote` and `down --remote` ask for confirmation on your laptop, then forward `--yes`. `HPC_COMPOSE_PROFILE` and `HPC_COMPOSE_SETTINGS_FILE` do not cross SSH, so they are forwarded as `--profile` and `--settings-file`.
 
 `logs` also takes the service positionally (`hpc-compose logs app --follow` is the same as `--service app`). In `hpc-compose`, `-f` always selects the compose file; use `--follow` to stream logs. `reach --local-port <PORT>` binds a different laptop-side port when the service port is already in use locally.
 
@@ -785,7 +792,7 @@ hpc-compose ps -f compose.yaml
 Use your job IDs in place of these examples. For full walkthroughs, see
 [watch a job](watch.md) and [compare runs](compare-runs.md).
 
-**Remote profiles (on `main`).** This contacts the configured clusters using existing
+**Remote profiles.** This contacts the configured clusters using existing
 SSH connections. `--mux-only` prevents opening a new connection.
 
 ```bash
@@ -806,7 +813,7 @@ the cache directory and write a temporary test file. It submits no job.
 hpc-compose debug -f compose.yaml --preflight
 ```
 
-On `main`, read the events and diagnostics from an
+Read the events and diagnostics from an
 [exported bundle](artifacts-and-resume.md#provenance-lineage-and-publish-safe-run-bundles)
 offline. Review log excerpts before sharing them.
 
@@ -839,10 +846,8 @@ and profile for both steps.
 
 ### Stop a job or remove tracked state
 
-Check `hpc-compose --version` and confirm which job you intend to stop.
-**In 0.2.4, both `cancel` and `down` remove tracked state, including logs.**
-Preserve anything you need first. The following graceful stop options are
-available on `main`.
+Confirm which job you intend to stop. `cancel` keeps tracked state and logs;
+`down` removes them, so preserve anything you need first.
 
 **Stop and keep records.** Request a graceful stop and allow up to 60
 seconds for teardown.
@@ -862,7 +867,7 @@ hpc-compose down --graceful \
 ```
 
 Without `--job-id`, `cancel` and `down` name the latest tracked job and ask
-before acting. A tracked `--job-id` can skip the prompt. On `main`, remote
+before acting. A tracked `--job-id` can skip the prompt. Remote
 stops, unknown IDs and `down --purge-cache` still require confirmation.
 
 **Preview cleanup.** Check which records and per-job directories are older
@@ -897,10 +902,9 @@ Manage the local SSH ControlMaster session reused by `--remote` without unexpect
 
 ## Cache Maintenance
 
-> **Check the CLI version before pruning.** The previews below require
-> `main`. Version 0.2.4 has no `cache prune --dry-run`. If the preview
-> flag is rejected, stop and inspect the cache with `cache list`.
-> Omitting the flag requests deletion.
+> **Preview before pruning.** `cache prune --dry-run` lists the exact
+> entries and total size without deleting anything. Omitting the flag
+> requests deletion.
 
 | Command | Use it for | Notes |
 | --- | --- | --- |

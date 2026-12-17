@@ -44,21 +44,21 @@ ssh "${HAICORE_USER:?Set HAICORE_USER to your FeLS username}@haicore.scc.kit.edu
 
 | Kind | Published value | hpc-compose mapping | Evidence / limit |
 | --- | --- | --- | --- |
-| Account | assigned project/account | `x-slurm.account` | The batch page documents `--account=<group-name>` and says it may be needed when more than one group is assigned; it does not publish a universal account value. |
-| QOS | not confirmed | `omit x-slurm.qos unless the site or your project gives a value` | No HAICORE-specific QOS name was published on the primary pages reviewed. |
+| Account | assigned project/account | `slurm.account` | The batch page documents `--account=<group-name>` and says it may be needed when more than one group is assigned; it does not publish a universal account value. |
+| QOS | not confirmed | `omit slurm.qos unless the site or your project gives a value` | No HAICORE-specific QOS name was published on the primary pages reviewed. |
 
 ### Partitions
 
 | Partition | Access | Published legacy limits | hpc-compose mapping |
 | --- | --- | --- | --- |
-| `normal` | legacy default for users with access | up to 1 node, 72 hours, and 4 full GPUs per job | `x-slurm.partition: normal` |
-| `advanced` | special privilege requested through support | legacy page lists up to 10 nodes and 72 hours | `x-slurm.partition: advanced` |
+| `normal` | legacy default for users with access | up to 1 node, 72 hours, and 4 full GPUs per job | `slurm.partition: normal` |
+| `advanced` | special privilege requested through support | legacy page lists up to 10 nodes and 72 hours | `slurm.partition: advanced` |
 
 ### GPU GRES
 
 | Resource | Request | Notes |
 | --- | --- | --- |
-| full A100 | `gpu:full:N` | The legacy batch page documents `gpu:full:N` (`x-slurm.gres: gpu:full:1`); newer/migrated HAICORE partitions (for example `account=kastel`, `partition=normal`) use `gpu:1` instead. Confirm with `scontrol` or `sinfo` on your target login host. |
+| full A100 | `gpu:full:N` | The legacy batch page documents `gpu:full:N` (`slurm.gres: gpu:full:1`); newer/migrated HAICORE partitions (for example `account=kastel`, `partition=normal`) use `gpu:1` instead. Confirm with `scontrol` or `sinfo` on your target login host. |
 | MIG 1g.5gb | `gpu:1g.5gb:N` | Confirm the profile is still offered before submission. |
 | MIG 2g.10gb | `gpu:2g.10gb:N` | Confirm the profile is still offered before submission. |
 | MIG 4g.20gb | `gpu:4g.20gb:N` | Confirm the profile is still offered before submission. |
@@ -69,7 +69,7 @@ ssh "${HAICORE_USER:?Set HAICORE_USER to your FeLS username}@haicore.scc.kit.edu
 | --- | --- | --- | --- |
 | Pyxis / Enroot | `runtime.backend: pyxis` | `srun --help` must list `--container-image`; re-check the current site-required mounts. | Documented on the legacy container page. |
 | Apptainer | `runtime.backend: apptainer` | Run `command -v apptainer` on the login node and verify it inside a small allocation. | Documented as supported; Singularity was replaced by Apptainer in the legacy environment. |
-| Host modules | `runtime.backend: host plus x-env.modules (and optional x-slurm.setup)` | Use `module spider`, `module show`, and a finite allocation-backed smoke test. | Available for software provided through modules; exact names are site state. |
+| Host modules | `runtime.backend: host plus modules (and optional slurm.setup)` | Use `module spider`, `module show`, and a finite allocation-backed smoke test. | Available for software provided through modules; exact names are site state. |
 
 ### Module discovery
 
@@ -89,7 +89,7 @@ slurm:
 ```
 
 - Look up a specific package with `module spider NAME`. Replace `category/name/version` with the exact installed module name and check it with `module show` before using this setup fragment.
-- Prefer declarative `x-env.modules` (with optional `purge: true` and `load: [...]`) so `hpc-compose` initializes the site module system and checks module availability during preflight. Use `x-slurm.setup` only for extra shell steps.
+- Prefer declarative `modules` (with optional `purge: true` and `load: [...]`) so `hpc-compose` initializes the site module system and checks module availability during preflight. Use `slurm.setup` only for extra shell steps.
 - The HoreKa 2 transition page says the software environment moves to EasyBuild and module names differ; discover names on the actual target login node instead of copying legacy examples.
 - Do not leave a noisy `module avail` in production job scripts.
 
@@ -99,7 +99,7 @@ slurm:
 | --- | --- | --- | --- | --- |
 | `$HOME` | global | permanent | small configuration, source, and credentials under site policy | large caches, datasets, or high-volume run output |
 | `workspace` | global | limited; legacy page says initially up to 60 days with at most 3 extensions | cache, recomputable data, run state, and checkpoint staging | the only copy of durable results; workspace data is not backed up |
-| `$TMPDIR` | one node | job walltime | node-local temporary extraction or scratch inside a job | x-slurm.cache_dir or cross-node handoff |
+| `$TMPDIR` | one node | job walltime | node-local temporary extraction or scratch inside a job | slurm.cache_dir or cross-node handoff |
 | `BeeOND` | nodes in one job | job walltime | temporary multi-node high-throughput data | persistent cache, resume source, or data not copied out before job end |
 | `LSDF` | login and compute nodes for users with access | site-managed | durable or shared project data when your account is entitled | assuming access without checking the site-specific environment and constraint |
 
@@ -153,7 +153,7 @@ Cluster profiles are **advisory policy snapshots**: `doctor cluster-report`
 helps `validate` and `preflight` identify likely mismatches, but it does not
 grant access, reserve storage, load modules, or rewrite the spec. The shipped
 `workspace` commands can drive a configured site's `ws_*` lifecycle. Commands
-under `x-slurm.setup` run **inside the allocation**, after Slurm starts the job.
+under `slurm.setup` run **inside the allocation**, after Slurm starts the job.
 
 Neither `hpc-compose up` nor `hpc-compose up --remote` provisions accounts,
 allocates a workspace, creates host storage directories, or copies durable data
@@ -162,10 +162,10 @@ the cluster resources referenced by the staged spec.
 
 ## Cache and Temporary Storage Policy
 
-- **Shared cache:** Put `x-slurm.cache_dir` on a globally visible workspace or other approved shared filesystem. Do not use `$TMPDIR`, `/tmp`, BeeOND, or another job-local path.
-- **Node-local temporary data:** For Enroot extraction scratch, prefer a node-local path such as `/tmp/${USER}-hpc-compose-enroot` through `x-slurm.enroot_temp_dir`; keep the final image cache on shared storage.
+- **Shared cache:** Put `slurm.cache_dir` on a globally visible workspace or other approved shared filesystem. Do not use `$TMPDIR`, `/tmp`, BeeOND, or another job-local path.
+- **Node-local temporary data:** For Enroot extraction scratch, prefer a node-local path such as `/tmp/${USER}-hpc-compose-enroot` through `slurm.enroot_temp_dir`; keep the final image cache on shared storage.
 - **Durability:** Treat workspace expiry as an operational deadline. Keep canonical checkpoints and exported results in an approved durable location, and rehearse copying them out before expiry or job teardown.
-- **BeeOND:** Request BeeOND with `x-slurm.constraint: BEEOND` only for job-local shared scratch and copy results to global storage before the allocation exits.
+- **BeeOND:** Request BeeOND with `slurm.constraint: BEEOND` only for job-local shared scratch and copy results to global storage before the allocation exits.
 
 ## Smoke Probes
 
@@ -183,7 +183,7 @@ save it as `site-adapted-cuda-probe.yaml`.
 hpc-compose --offline validate -f compose.yaml
 hpc-compose --offline lint --allow-warnings -f compose.yaml
 hpc-compose --offline plan -f compose.yaml --quiet
-hpc-compose --offline explain -f compose.yaml --field x-slurm
+hpc-compose --offline explain -f compose.yaml --field slurm
 ```
 
 Expected signal: a valid spec, understood lint findings, the intended service order and the expected partition, account and GRES in the generated `#SBATCH` directives.
@@ -247,7 +247,7 @@ Expected signal: requested MPI/NCCL probes complete on the actual runtime path.
 - Legacy `normal` is documented as single-node; do not submit a multi-node spec there. `advanced` needs explicit privilege.
 - The legacy page documents 5000 GPU-hours per user per year and at most 3 concurrently running jobs. These are quota facts, not reservations; re-check them during the migration.
 - A full GPU request is `gpu:full:N` on the legacy batch page, while migrated HAICORE partitions (`partition=normal`) use `gpu:N` (e.g. `gpu:1`) where `gpu:full` does not exist. Confirm the exact GRES spelling with `scontrol` or your target system page before submitting.
-- No HAICORE-specific QOS name was confirmed. Omit `x-slurm.qos` rather than guessing.
+- No HAICORE-specific QOS name was confirmed. Omit `slurm.qos` rather than guessing.
 - The login pages and batch pages disagree on the number of login nodes behind the service. Use the documented endpoint and treat host count as an implementation detail.
 - The migration page describes x86 and ARM login/compute targets, new partitions, project-based HAICORE access, and data movement. Those future/transition facts are not silently substituted into this legacy guide.
 - Queue and idle-resource observations are advisory. They neither reserve resources nor guarantee that a job starts immediately.
@@ -260,7 +260,7 @@ Expected signal: requested MPI/NCCL probes complete on the actual runtime path.
 | Partition, account, or GRES rejected | legacy/new-system mismatch, missing advanced privilege, wrong account, or stale GPU spelling | migration page, `scontrol show partition`, rendered SBATCH directives, and support |
 | `--container-image` is unknown | Pyxis is unavailable on this target or the environment changed | `srun --help`, current container page, or switch only to a backend the site confirms |
 | Cache or bind path fails preflight | workspace expired, directory was never created, or the path is node-local | `workspace status`, `ws_find`, `test -w`, then `preflight --fs-probes` |
-| Enroot import fails near squashfs creation with `Stale file handle` | extraction scratch may be on shared storage | move only `x-slurm.enroot_temp_dir` to node-local temporary storage; keep final cache shared |
+| Enroot import fails near squashfs creation with `Stale file handle` | extraction scratch may be on shared storage | move only `slurm.enroot_temp_dir` to node-local temporary storage; keep final cache shared |
 | Data disappears after the job or workspace expiry | BeeOND/TMPDIR was treated as durable or workspace copy-out was not completed | artifact export, canonical checkpoint path, workspace expiry, and durable destination |
 
 ## Escalate to Site Support

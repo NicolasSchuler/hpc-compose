@@ -86,6 +86,51 @@ fn collect_public_command_paths(
     }
 }
 
+fn collect_rendered_help(
+    command: &mut clap::Command,
+    path: String,
+    out: &mut Vec<(String, String)>,
+) {
+    out.push((path.clone(), command.render_help().to_string()));
+    out.push((path.clone(), command.render_long_help().to_string()));
+    for subcommand in command.get_subcommands_mut() {
+        let child = format!("{path} {}", subcommand.get_name());
+        collect_rendered_help(subcommand, child, out);
+    }
+}
+
+#[test]
+fn cli_help_uses_only_current_spec_key_names() {
+    let mut command = build_cli_command_for_test();
+    command.build();
+    let mut rendered = Vec::new();
+    collect_rendered_help(&mut command, "hpc-compose".to_string(), &mut rendered);
+    assert!(rendered.len() > 40, "expected help for every command");
+    let legacy_keys = [
+        "x-slurm",
+        "x-env",
+        "x-runtime",
+        "x-enroot",
+        "after_job",
+        "notify.email",
+        "metrics.interval_seconds",
+    ];
+    let offenders = rendered
+        .iter()
+        .flat_map(|(path, help)| {
+            legacy_keys
+                .iter()
+                .filter(|key| help.contains(*key))
+                .map(move |key| format!("`{path} --help` mentions legacy spec key `{key}`"))
+        })
+        .collect::<BTreeSet<_>>();
+    assert!(
+        offenders.is_empty(),
+        "CLI help must use spec v2 key names (slurm, modules/spack, prepare):\n{}",
+        offenders.into_iter().collect::<Vec<_>>().join("\n")
+    );
+}
+
 fn collect_global_long_flags(command: &clap::Command) -> Vec<String> {
     let mut flags = command
         .get_arguments()
@@ -274,10 +319,22 @@ fn onboarding_previews_services_offline_and_submits_only_the_minimal_job() {
         );
     }
     // An inherited HPC_COMPOSE_FILE could otherwise submit a different job.
-    let commands = quickstart
-        .lines()
-        .filter(|line| line.starts_with("hpc-compose "))
-        .collect::<Vec<_>>();
+    let mut in_bash = false;
+    let mut commands = Vec::new();
+    for line in quickstart.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```bash") {
+            in_bash = true;
+            continue;
+        }
+        if in_bash && trimmed.starts_with("```") {
+            in_bash = false;
+            continue;
+        }
+        if in_bash && line.starts_with("hpc-compose ") {
+            commands.push(line);
+        }
+    }
     assert_eq!(
         commands,
         [
@@ -285,17 +342,17 @@ fn onboarding_previews_services_offline_and_submits_only_the_minimal_job() {
             "hpc-compose --offline validate -f compose.yaml --strict-env --quiet",
             "hpc-compose --offline lint -f compose.yaml --allow-warnings --quiet",
             "hpc-compose --offline plan -f compose.yaml --quiet",
-            "hpc-compose --offline plan -f compose.yaml --format json",
             "hpc-compose preflight -f compose.yaml --strict",
-            "hpc-compose up -f compose.yaml --detach --format json",
+            "hpc-compose up --dry-run -f compose.yaml",
+            "hpc-compose up -f compose.yaml",
+            "hpc-compose up --detach -f compose.yaml",
             "hpc-compose status -f compose.yaml",
             "hpc-compose ps -f compose.yaml",
             "hpc-compose logs -f compose.yaml --service app --lines 100",
+            "hpc-compose cancel -f compose.yaml",
+            "hpc-compose down -f compose.yaml",
         ],
-        "first-job commands should select the saved file and submit exactly once"
-    );
-    assert!(
-        quickstart.contains("```bash\nhpc-compose up -f compose.yaml --detach --format json\n```")
+        "first-job commands should select the saved file and submit explicitly"
     );
     for expected in [
         "`pyxis`",
@@ -734,12 +791,18 @@ fn living_backlog_has_one_source_and_auditable_rows() {
     let source = fs::read_to_string(repo_root().join("docs/plans/2026-07-feature-brainstorm.md"))
         .expect("read living backlog");
     let published =
-        fs::read_to_string(repo_root().join("docs/src/backlog.md")).expect("read backlog include");
+        fs::read_to_string(repo_root().join("docs/src/backlog.md")).expect("read backlog summary");
 
     assert!(
-        published.starts_with("{{#include ../plans/2026-07-feature-brainstorm.md}}"),
-        "manual backlog should include, not duplicate, the living source"
+        published.contains("docs/plans/2026-07-feature-brainstorm.md"),
+        "public backlog summary should point maintainers to the internal living planning log"
     );
+    for opaque_id in ["RW-01", "DX-08", "MOON-01", "post-ICPE"] {
+        assert!(
+            !published.contains(opaque_id),
+            "public backlog summary should not expose internal planning ID '{opaque_id}'"
+        );
+    }
     for required in ["**Last reviewed:**", "**Current release baseline:**"] {
         assert!(
             source.contains(required),

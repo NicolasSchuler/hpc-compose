@@ -1,10 +1,14 @@
 # Your first cluster job
 
-Submit one small CPU job to check your Slurm setup. When it finishes, look
-for `[app] Hello from Slurm!` in the log.
+Submit one small CPU job to check your [Slurm](glossary.md#slurm) setup.
+When it finishes, look for `[app] Hello from Slurm!` in the log.
 
-> Steps 1 and 2 work offline. Step 3 needs a Linux login node. Step 4
-> submits a job and can use compute quota.
+> **New to Slurm?** · Read [Slurm and container basics](slurm-container-basics.md),
+> a 5-minute introduction.
+>
+> Steps 1 and 2 work offline, for example on a laptop. Step 3 needs a Linux
+> [login node](glossary.md#login-node). Step 4 submits a job and can use
+> [compute quota](glossary.md#quota). Step 5 checks the result.
 
 ## 1. Check the CLI version
 
@@ -12,14 +16,15 @@ for `[app] Hello from Slurm!` in the log.
 hpc-compose --version
 ```
 
-This guide uses `--offline`, available from version 0.2.1. If your CLI is
-older or the command is missing, [check the installation guide](installation.md).
+This guide needs version 0.5.0 or later. If your CLI is older or the
+command is missing, [check the installation guide](installation.md).
 
 ## 2. Preview the job offline
 
 Save [minimal-batch.yaml](https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/examples/minimal-batch.yaml)
 as `compose.yaml` in a **new folder**, separate from the Redis preview.
-The file defines one service named `app` and sets a ten-minute time limit.
+The file defines one service named `app` and sets a ten-minute
+[time limit](glossary.md#time-limit).
 
 <details>
 <summary>View the complete YAML</summary>
@@ -41,9 +46,7 @@ services:
 
 </details>
 
-In that folder, check for missing variables, review resource warnings and
-preview the job. The `-f compose.yaml` flag selects this file even if you
-have set `HPC_COMPOSE_FILE` for another project.
+In that folder, check the file for syntax errors or missing variables (`--strict-env`), review lint advice (`--allow-warnings` lets warning-only results pass), and preview the job (`--quiet` hides extra tips):
 
 ```bash
 hpc-compose --offline validate -f compose.yaml --strict-env --quiet
@@ -51,23 +54,23 @@ hpc-compose --offline lint -f compose.yaml --allow-warnings --quiet
 hpc-compose --offline plan -f compose.yaml --quiet
 ```
 
-Look for `spec is valid` and resolve any errors. On older versions, skip
-any **Next** suggestions. Check that the plan shows `minimal-batch`, one
-node, the `app` service and the default `pyxis` runtime.
-If your cluster uses Apptainer, Singularity or host software,
-[choose the matching runtime](runtime-backends.md) and check the plan again.
-For the [host runtime](runtime-backends.md#host-runtime-notes), remove
-`image` and make sure the command can run on a compute node.
+Look for `spec is valid` and fix any errors. Check that the plan shows
+`minimal-batch`, one node, the `app` service and the default `pyxis`
+runtime. If your cluster uses Apptainer, Singularity or software installed
+on the cluster, [choose the matching runtime](runtime-backends.md) and check
+the plan again. For the [host runtime](runtime-backends.md#host-runtime-notes),
+remove `image` and make sure the command can run on a
+[compute node](glossary.md#compute-node).
 
 <details>
 <summary>What if lint reports limitations?</summary>
 
 A limitation means the CLI couldn’t check a comparison, for example because
-the file omits a resource request. Run
-`hpc-compose --offline lint -f compose.yaml --format json` to see the
-`findings` and, on releases that provide them, `limitations`. Resolve errors
-before continuing. If validation reports a missing variable, set it in your
-shell and repeat the checks. The unmodified example needs no variables.
+the file omits a resource request. It isn’t an error. Run
+`hpc-compose --offline lint -f compose.yaml --verbose` to see every finding and
+limitation in plain text. Fix errors before continuing. If validation
+reports a missing variable, set it in your shell and repeat the checks.
+The unmodified example needs no variables.
 
 </details>
 
@@ -79,69 +82,109 @@ If you don’t have cluster access yet, stop here. Try
 
 **On the Linux login node**, open the project folder containing `compose.yaml`.
 If you started on a laptop, copy the file to a new folder there and check
-the CLI version again. Keep the project and cache on storage that the login
-and compute nodes can both access.
+the CLI version again.
 
 ### Choose shared storage
 
-Ask your site for a writable cache directory. Insert this line under
-`slurm`, aligned with `cpus_per_task`. Replace the example path with
-your directory. This is also where you resolve a cache warning (`HPC004`)
-from the offline check.
+hpc-compose stores prepared container images in a
+[cache directory](glossary.md#cache-directory). The login node fills it and
+the compute nodes read it, so it must be on storage that both can see.
 
-```yaml
-  cache_dir: /cluster/shared/your-project/hpc-compose-cache
-```
+By default the cache is under your home directory. `hpc-compose preflight`
+warns `cache directory defaults under HOME`, and `plan --explain` warns that
+the cache directory `appears to be under HOME`. Lint reports
+[`HPC004`](lint-rules.md) only when the cache is on a node-local path such as `/tmp`.
 
-Use a directory your account can write to. Avoid node-local paths such as
+Ask your site for a writable shared directory and add it under `slurm:` as
+`cache_dir` (see the complete file below). Avoid node-local paths such as
 `/tmp`, `/dev/shm` and `$TMPDIR`. If you already use a
 [settings profile](files-and-directories.md#cache-directory), you can set
 the cache there instead. An explicit `slurm.cache_dir` takes precedence.
 
-Set your site’s account and partition if required. Check the final settings
-before contacting Slurm.
+### Set account and partition
 
-```bash
-hpc-compose --offline plan -f compose.yaml --format json
+Many clusters require an [account](glossary.md#account) (who pays for the
+compute time) and a [partition](glossary.md#partition) (which group of
+nodes runs the job). Ask your site which values to use. Omit both lines if
+your cluster has defaults.
+
+After these changes, your `compose.yaml` looks like this. Replace the
+example values with your own.
+
+```yaml
+name: minimal-batch
+
+slurm:
+  job_name: minimal-batch
+  time: "00:10:00"
+  mem: 4G
+  cpus_per_task: 2
+  account: my-project   # ask your site; omit if your cluster has a default
+  partition: cpu        # ask your site; omit if your cluster has a default
+  cache_dir: /cluster/shared/your-project/hpc-compose-cache
+
+services:
+  app:
+    image: python:3.11-slim
+    command: python -c "print('Hello from Slurm!')"
 ```
-
-In `runtime_plan`, check that `name` is `minimal-batch`, `cache_dir` is the
-shared path and `runtime.backend` is the runtime you chose. Under `slurm`,
-verify the account, partition, time limit, memory and CPU request. An
-unspecified account or partition can use a site default.
 
 ### Run preflight
 
-Preflight checks local prerequisites and may query Slurm. It can create
-the cache directory and write a temporary test file. It won’t submit a job.
+Preflight checks that the tools, runtime and cache work on this login node.
+It may ask Slurm about your setup, create the cache directory and write a
+temporary test file. It won’t submit a job.
 
 ```bash
 hpc-compose preflight -f compose.yaml --strict
 ```
 
-With `--strict`, warnings also stop the check. If it fails, resolve
-the first reported problem and repeat the check.
-See [troubleshooting](troubleshooting.md) for missing tools, runtime support
+With `--strict`, warnings also stop the check. If it fails, fix the first
+reported problem and repeat the check. See
+[troubleshooting](troubleshooting.md) for missing tools, runtime support
 and storage errors.
-
-A login-node check alone cannot establish that compute nodes see the same
-files. The optional [compute-node storage probe](production-readiness.md#shared-storage)
-uses a separate allocation. Leave it out of this first run.
 
 ## 4. Submit one job
 
-**This step can use compute quota.** Confirm the account, partition, time
-limit and CPU request. The first run may spend several minutes downloading
-and preparing the Python image before submission.
+First preview the submission. This doesn’t contact Slurm or use quota.
 
 ```bash
-hpc-compose up -f compose.yaml --detach --format json
+hpc-compose up --dry-run -f compose.yaml
 ```
 
-Save the Slurm job ID. You can close the terminal after submission and
-return to this folder later. If Slurm accepted the job but the CLI reports
-`tracking_persisted: false`, check the job ID with the scheduler before
-trying again. The job can still run even if local tracking failed.
+Check the partition, time limit, memory, cache and runtime in the summary.
+The preview also writes the batch script to `hpc-compose.sbatch`. Open it to
+see the `#SBATCH` lines, including your account.
+
+**The next step can use compute quota.** Submit the job:
+
+```bash
+hpc-compose up -f compose.yaml
+```
+
+`up` prepares the image, submits the job, then watches it and streams the
+service logs to your terminal. The first run may spend several minutes
+downloading and preparing the Python image before submission. Note the
+Slurm [job ID](glossary.md#job) that `up` prints.
+
+Press `q` (or `Ctrl-C` in line mode) to stop watching. The job keeps
+running, and you can come back to it later from this folder.
+
+<details>
+<summary>Prefer to submit and return right away?</summary>
+
+Add `--detach`. `up` submits the job, prints the job ID and returns
+without watching.
+
+```bash
+hpc-compose up --detach -f compose.yaml
+```
+
+If Slurm accepted the job but the CLI reports that it couldn’t save its
+tracking files, check the job ID with `squeue --me` before submitting again.
+The job can still run.
+
+</details>
 
 If Slurm rejects the request, check the account and partition in its error
 message. For a preparation error, recheck the runtime and cache in step 3.
@@ -155,8 +198,9 @@ hpc-compose status -f compose.yaml
 hpc-compose ps -f compose.yaml
 ```
 
-If the job is `PENDING`, check the queue reason and wait. A `RUNNING` job
-may still be starting the service. Neither state calls for a second submission.
+If the job is `PENDING`, it is waiting in the queue. `status` shows the
+reason, so wait rather than submitting again. A `RUNNING` job may still be
+starting the service.
 
 Once the job finishes, read the last lines of the service log.
 
@@ -176,9 +220,30 @@ log is missing, check `hpc-compose jobs list` for the expected job ID and
 follow [the recovery guide](failure-recovery.md). Review logs for sensitive
 values before sharing them.
 
+## Stop a job
+
+This example stops on its own. For a job that keeps running, such as the
+Redis worker, you have two choices.
+
+To stop the job but keep its logs and state, use `cancel`. Afterwards,
+`logs`, `status` and `debug` still work.
+
+```bash
+hpc-compose cancel -f compose.yaml
+```
+
+To stop the job and clean up, use `down`. It exports any declared
+artifacts, then **deletes** the job’s logs and tracked state.
+
+```bash
+hpc-compose down -f compose.yaml
+```
+
+Both commands ask for confirmation before stopping the latest job.
+
 ## Read Next
 
-- [Choose an example for your workload](examples.md)
+- [Choose an example](examples.md)
 - [Watch services and logs](watch.md)
-- [Submit and monitor subsequent jobs](runbook.md)
-- [Prepare for longer or more expensive jobs](production-readiness.md)
+- [Submit a job](runbook.md)
+- [Production checklist](production-readiness.md)

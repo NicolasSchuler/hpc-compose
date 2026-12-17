@@ -1,8 +1,16 @@
-# Develop and Smoke-Test Locally
+# Develop locally
 
-`test` and `dev` are the local-development command layer. They reuse the same prepare, render, local supervisor, runtime state, and tracking paths as `up`, so a run started by one command remains visible to `status`, `ps`, `logs`, `stats`, `watch`, and `debug`.
+`test`, `dev`, and `logs --tmux` let you iterate quickly on a spec before (or alongside) real cluster runs. They reuse the same prepare, render, runtime-state, and tracking directories as `up`, so `status`, `ps`, `logs`, `stats`, `watch`, and `debug` work identically.
 
-## Smoke-Test Specs
+## Which option works on my machine?
+
+| Machine | Recommended local loop | Notes |
+| --- | --- | --- |
+| **Linux workstation with Enroot or Apptainer** | `hpc-compose dev` and `hpc-compose test --local` | Runs single-node container specs locally without Slurm (`pyxis` or `apptainer` backend only). |
+| **macOS laptop (or Linux with Docker, from a source checkout)** | `hpc-compose --offline plan`, or the [Local Slurm cluster](local-slurm-dev-cluster.md) | Real `dev` / `--local` container execution requires Linux; the Docker dev cluster exercises `sbatch` with `runtime.backend: host`. |
+| **Cluster login node** | `hpc-compose test --submit` | Runs a short 1-minute smoke job on the real scheduler (uses compute quota). |
+
+## Smoke-test specs
 
 Use `test` for finite specs that start, satisfy readiness checks and exit.
 Choose one mode. For a local Linux test, run the bundled example from the
@@ -22,8 +30,8 @@ hpc-compose test --submit --time 00:01:00 --timeout 180s -f compose.smoke.yaml
 
 `test` requires exactly one execution mode:
 
-- `--local` runs the rendered local supervisor on the current host.
-- `--submit` calls `sbatch`; it defaults to `--time 00:01:00` and `--timeout 180s`. This is a real-scheduler operation that consumes an allocation, so it needs explicit user approval before running.
+- `--local` runs the rendered local supervisor on the current Linux host (no Slurm needed).
+- `--submit` calls `sbatch`; it defaults to `--time 00:01:00` and `--timeout 180s` (consumes a short Slurm allocation).
 - `--preemption` submits a resume-configured smoke spec, sends the configured early-warning signal, requeues the job via `scontrol requeue`, and verifies attempt-two completion.
 
 A smoke test passes only when every service:
@@ -79,10 +87,12 @@ File changes write restart requests into the tracked run's dev control directory
 
 By default, Ctrl-C stops the local supervisor. Add `--keep-running` when you want to leave the tracked local run alive after exiting the watch loop.
 
-## Tmux Dashboard
+<a name="inspect-logs-in-tmux"></a>
 
-The tmux dashboard requires `main`. On 0.2.4, follow a single service
-with `hpc-compose logs -f compose.yaml --service app --follow`.
+## Inspect logs in tmux
+
+`logs --tmux` works for both local runs and real Slurm cluster jobs. To follow a single service without tmux, use
+`hpc-compose logs -f compose.yaml --service app --follow`.
 Run the dashboard where tracked logs are accessible. Append
 `--job-id <job-id>` with your job ID to select an earlier run.
 
@@ -134,9 +144,9 @@ Ctrl-C exits the file watcher and leaves the workload running.
 hpc-compose dev -f examples/dev-python-app.yaml --keep-running
 ```
 
-After leaving the watcher on `main`, open the dashboard in the background. Stop
-the workload separately when finished. Review [which records your version
-keeps](cli-reference.md#stop-a-job-or-remove-tracked-state) first.
+After leaving the watcher, open the dashboard in the background. Stop
+the workload separately when finished. Review [which records each stop
+command keeps](cli-reference.md#stop-a-job-or-remove-tracked-state) first.
 
 ```bash
 hpc-compose logs --tmux -f examples/dev-python-app.yaml --no-attach
@@ -160,9 +170,10 @@ hpc-compose test --submit --dev-cluster -f dev-cluster/specs/_extra/test-pass.ya
 
 ## Related Docs
 
-- [Operate a Real Cluster Run](runbook.md)
-- [Local Slurm Dev Cluster](local-slurm-dev-cluster.md)
-- [Monitor a Run](runtime-observability.md)
-- [Troubleshoot a Failed Run](troubleshooting.md)
-- [Manage the Cache and Clean Up](cache-management.md)
-- [CLI Reference](cli-reference.md)
+- [Submit a job](runbook.md)
+- [Local Slurm cluster](local-slurm-dev-cluster.md)
+- [Watch services and logs](watch.md)
+- [Monitoring and reports](runtime-observability.md)
+- [Troubleshoot a run](troubleshooting.md)
+- [Manage storage](cache-management.md)
+- [CLI commands](cli-reference.md)

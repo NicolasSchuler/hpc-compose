@@ -1,6 +1,8 @@
-# Wire Up CI
+# Continuous integration
 
-`hpc-compose` ships fast, authoring-time commands (`validate`, `lint`) that are well-suited to pre-commit hooks and CI. This page covers three drop-in integrations: a [pre-commit](https://pre-commit.com) hook, a reusable GitHub Actions workflow, and a GitLab CI snippet.
+Because CI runners (GitHub Actions, GitLab CI) do not have Slurm or cluster access, running `hpc-compose validate` and `hpc-compose lint` in CI catches YAML typos, unsupported Compose keys, hardcoded secrets, and resource mismatches automatically on every pull request — offline and in seconds.
+
+This page covers three drop-in setups: a [pre-commit](https://pre-commit.com) hook, a reusable GitHub Actions workflow, and a GitLab CI job.
 
 All integrations require the `hpc-compose` binary to be installed first. The latest installer is:
 
@@ -12,7 +14,7 @@ For pinned tags, checksum verification, and other install variants, see [Install
 
 ## Pre-commit
 
-The repository ships a `.pre-commit-hooks.yaml` defining two local hooks that run `hpc-compose validate` and `hpc-compose lint` against `compose.yaml`. Because `hpc-compose` is not distributed via `pip`, the hooks use `language: system` and require the binary to already be on `PATH`.
+The repository ships a `.pre-commit-hooks.yaml` defining two local hooks that run `hpc-compose validate` and `hpc-compose lint` against `compose.yaml`. Because `hpc-compose` is a standalone binary (not a Python `pip` package), pre-commit runs it using your already-installed `hpc-compose` on `PATH` (`language: system`).
 
 Add this repo to your `.pre-commit-config.yaml`:
 
@@ -103,25 +105,19 @@ hpc-compose-lint:
 
 ## Strict vs. warnings
 
-`validate` always fails on structural spec errors. `lint` emits advisory findings (`HPC001`–`HPC013`, `HPC015`–`HPC017`, `HPC900`); by default these fail the command, so add `--allow-warnings` for advisory-only runs. A common setup is:
+`validate` always fails on structural spec errors. `lint` emits advisory findings (see [Lint rules](lint-rules.md)); by default these fail the command, so add `--allow-warnings` for advisory-only runs. A common setup is:
 
 - **pre-commit / local:** `lint --allow-warnings` (fast feedback, advisory).
 - **CI (merge gate):** `lint` without `--allow-warnings`, or `strict: true` (enforce).
 
-Lint JSON includes a separate `limitations` array for comparisons that the
-available declarations cannot establish. Limitations do not fail lint and are
-not passed checks; review them even when `findings` is empty. Use
-`hpc-compose -v lint -f compose.yaml` for the detailed text report. Submission
-environment overrides (`HPC014`) are checked by preflight and submission, so a
-host-independent CI lint cannot clear that boundary for the eventual login node.
+`hpc-compose -v lint -f compose.yaml` also lists any **limitations** — checks that could not run because a resource field was omitted from the spec (limitations are informational and do not fail CI). Because CI runs away from your cluster, login-node environment checks such as `SBATCH_*` overrides ([`HPC014`](lint-rules.md)) only run later during `preflight` or `up`.
 
-To branch on *why* a command failed — an invalid spec, an unreachable cluster, or lint findings — read its exit code. `validate` exits `2` on an invalid spec, `lint` exits `4` on findings, and the environment checks exit `3` when the cluster is unreachable. See [Exit Codes](exit-codes.md) for the full catalog and CI scripting patterns.
-
-See [Lint Rules](lint-rules.md) for the full lint rule table and [Troubleshooting](troubleshooting.md) for related workflows.
+To branch on *why* a command failed in CI, inspect its exit code: `validate` exits `2` on an invalid spec, `lint` exits `4` on findings, and environment checks exit `3` when a cluster is unreachable. See [Exit codes](exit-codes.md) and [Lint rules](lint-rules.md).
 
 ## Related Docs
 
-- [Run a Notebook or IDE Session](notebook.md)
-- [Use Secrets](secrets.md)
-- [Installation](installation.md)
-- [Spec Reference](spec-reference.md)
+- [Lint rules](lint-rules.md)
+- [Exit codes](exit-codes.md)
+- [Use secrets](secrets.md)
+- [Install the CLI](installation.md)
+- [YAML fields](spec-reference.md)

@@ -1,14 +1,19 @@
 # Full example files
 
-Each file comes from the [examples directory](https://github.com/NicolasSchuler/hpc-compose/tree/main/examples).
-Use the [examples guide](examples.md) to choose one and check its requirements.
-If you are reading the Markdown on GitHub, follow the directory link to see
-the YAML. The built manual includes the files below.
+Every YAML file below comes from the [examples directory](https://github.com/NicolasSchuler/hpc-compose/tree/main/examples). Start with [Choose an example](examples.md) if you want help picking one by hardware, runtime, or workload.
 
-Some examples use `${CACHE_DIR:-/cluster/shared/hpc-compose-cache}`. Set
-`CACHE_DIR` to an approved shared directory before running those examples.
-Others use your [configured cache](files-and-directories.md#cache-directory).
-Check the path from the login and compute nodes.
+- **Shared cache placeholder:** Many examples use `${CACHE_DIR:-/cluster/shared/hpc-compose-cache}`, which uses your `CACHE_DIR` environment variable if set (or falls back to the placeholder path). Set `export CACHE_DIR=/path/to/your/shared-cache` before submitting.
+- **Companion files:** Examples that mount local folders (such as `dev-python-app`, `llama-uv-worker`, `vllm-uv-worker`, `llm-curl-workflow`, or `secrets-hf-token`) require those companion files next to the YAML. Clone the repository or copy the matching folder alongside the file.
+
+## Jump by category
+
+- **Starters:** [Minimal Batch](#minimal-batch) · [Static Checks](#static-checks) · [App Redis Worker](#app-redis-worker) · [LLM Curl Workflow Workdir](#llm-curl-workflow-workdir) · [Training Resume](#training-resume)
+- **Dev & dependencies:** [Dev Python App](#dev-python-app) · [Dev Python Smoke](#dev-python-smoke) · [Env File](#env-file) · [Jupyter](#jupyter) · [Healthcheck Compat](#healthcheck-compat) · [Restart Policy](#restart-policy) · [Secrets HF Token](#secrets-hf-token)
+- **Model serving & eval:** [LLM Curl Workflow](#llm-curl-workflow) · [Llama App](#llama-app) · [Llama UV Worker](#llama-uv-worker) · [HF Stage Model](#hf-stage-model) · [vLLM OpenAI](#vllm-openai) · [vLLM UV Worker](#vllm-uv-worker) · [Eval Harness](#eval-harness)
+- **Training & checkpoints:** [Cuda Probe](#cuda-probe) · [Fairseq Preprocess](#fairseq-preprocess) · [Training Checkpoints](#training-checkpoints) · [Training TensorBoard](#training-tensorboard) · [Preemptible Checkpoint](#preemptible-checkpoint)
+- **Distributed & MPI:** [MPI Hello](#mpi-hello) · [MPI PMIx v4 Host MPI](#mpi-pmix-v4-host-mpi) · [Multi-Node MPI](#multi-node-mpi) · [Multi-Node Partitioned](#multi-node-partitioned) · [NCCL Tests](#nccl-tests) · [Multi-Node Torchrun](#multi-node-torchrun) · [Multi-Node DeepSpeed](#multi-node-deepspeed) · [Multi-Node Accelerate](#multi-node-accelerate) · [Multi-Node Horovod](#multi-node-horovod) · [Multi-Node JAX](#multi-node-jax)
+- **Schedulers & worker pools:** [Ray Symmetric](#ray-symmetric) · [Ray Head Workers](#ray-head-workers) · [Dask Scheduler Workers](#dask-scheduler-workers) · [Spark Standalone](#spark-standalone) · [Flux Nested](#flux-nested)
+- **Data pipelines & Slurm options:** [Postgres ETL](#postgres-etl) · [Nextflow Bridge](#nextflow-bridge) · [Snakemake Bridge](#snakemake-bridge) · [Multi-Stage Pipeline](#multi-stage-pipeline) · [Pipeline DAG](#pipeline-dag) · [Array Sweep Lite](#array-sweep-lite) · [Deps And Assert](#deps-and-assert) · [Notify Mail](#notify-mail) · [Reservation Licenses](#reservation-licenses) · [Profiler Overlay](#profiler-overlay)
 
 ## App Redis Worker
 
@@ -401,3 +406,10 @@ Source: `examples/profiler-overlay.yaml`
 ```yaml
 {{#include ../../examples/profiler-overlay.yaml}}
 ```
+
+## Related Docs
+
+- [Choose an example](examples.md)
+- [Plan your workflow](task-guide.md)
+- [Your first cluster job](quickstart.md)
+- [YAML fields](spec-reference.md)

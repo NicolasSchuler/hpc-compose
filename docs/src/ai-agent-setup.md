@@ -40,7 +40,7 @@ to see how `readiness` and `depends_on` work together. You can use these files
 without cloning the repository.
 
 Save your reviewed draft as `compose.yaml` in a new folder. From that folder,
-run this check with [hpc-compose 0.2.1 or later](installation.md).
+run this check with [hpc-compose 0.5.0 or later](installation.md).
 
 ```bash
 hpc-compose --offline plan \
@@ -167,11 +167,18 @@ moving beyond these checks.
 
 If your editor or coding agent supports the Model Context Protocol (MCP) over
 `stdio` (Claude Code, Codex, VS Code, or Antigravity), you can install the
-isolated read-only companion crate from source:
+read-only companion server. It isn’t part of the release installers, so
+build it with Rust’s `cargo`. You don’t need to clone the repository;
+`cargo` downloads the source itself.
 
 ```bash
-cargo install --locked --path companions/hpc-compose-mcp
+cargo install --locked \
+  --git https://github.com/NicolasSchuler/hpc-compose hpc-compose-mcp
 ```
+
+From a source checkout, `cargo install --locked --path companions/hpc-compose-mcp`
+does the same. Use the same version as your `hpc-compose` CLI; add
+`--tag v0.5.1` (your version) to the `--git` command to pin it.
 
 It exposes 8 bounded read-only tools (`fleet`, `status`, `stats`, `compare`,
 `drift`, `events`, plus opt-in `log_window` and `extract`), enforces
@@ -206,8 +213,9 @@ Pass `--allow-log-windows` (or `HPC_COMPOSE_MCP_ALLOW_LOGS=1`) only when you
 explicitly want secret-scrubbed local/archive log windows and regex series
 extraction (`log_window` and `extract` operate on local or `--archive-root`
 files, not over SSH). The companion also ships an offline
-`hpc-compose-mcp benchmark` subcommand exercising its Numbers-by-Reference
-verifier without any live API key.
+`hpc-compose-mcp benchmark` subcommand that tests its **Numbers-by-Reference**
+verifier (checking that every numeric claim in an AI summary traces back to a
+real tool receipt without any live API key).
 
 ### Find the right documentation
 
@@ -224,7 +232,8 @@ for topics outside those selections.
 
 ## Related Docs
 
-- [Command safety for agents](agent-command-safety.md)
-- [Choose a command](command-families.md)
-- [CLI reference](cli-reference.md)
-- [JSON output stability](json-output-stability.md)
+- [Command safety](agent-command-safety.md)
+- [Commands by task](command-families.md)
+- [CLI commands](cli-reference.md)
+- [JSON output](json-output-stability.md)
+- [Menu bar and status line](menu-bar-companion.md)

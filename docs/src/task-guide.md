@@ -1,85 +1,50 @@
 # Plan your workflow
 
-Start with the software available on your cluster, then choose how your work
-fits into one Slurm allocation. If you already know the runtime and want to
-try a small job, go straight to [your first cluster job](quickstart.md).
+Start with the software your cluster provides, then pick the simplest shape that fits your job inside one Slurm [allocation](glossary.md#allocation).
+
+> **New to Slurm or containers?** Read [Slurm and container basics](slurm-container-basics.md) first, or try [your first cluster job](quickstart.md) with a tiny CPU example.
 
 ## 1. Choose the runtime backend
 
-Use the runtime your cluster supports for your software and interconnect.
+Run `hpc-compose doctor` on your login node to see which runtimes are available, then set `runtime.backend` in `compose.yaml`:
 
-- **Pyxis and Enroot** are the default. Check that `srun --help` lists
-  `--container-image` and that the submission host has Enroot. Enroot alone
-  does not establish Pyxis support.
-- **Apptainer** and **Singularity** run containers through their own tools.
-  Check that the selected tool exists on both the login and compute nodes.
-  Verify the image format and bind mounts with a small allocation.
-- **Host software** works for installed applications or site modules. Remove
-  the container image and check that the command and required modules work
-  inside the allocation. See [host runtime notes](runtime-backends.md#host-runtime-notes).
+- **Pyxis and Enroot (`pyxis`, default):** Use this when `srun --help` lists `--container-image` and `enroot` is installed on the login node. Enroot alone is not enough without Pyxis in Slurm.
+- **Apptainer or Singularity (`apptainer` / `singularity`):** Use this when your cluster standardizes on `.sif` containers. Make sure the tool is installed on both login and compute nodes.
+- **Host software (`host`):** Use this when your job relies on preinstalled software, Conda/venv, Spack, or `module load` rather than containers. Omit `image:` and check that your command and modules work on compute nodes. See [Host runtime notes](runtime-backends.md#host-runtime-notes).
 
-Choose `runtime.backend` in the YAML. The [runtime guide](runtime-backends.md)
-covers the tools, image formats and settings for each option.
+For detection commands and minimal YAML snippets for each backend, see [Choose a runtime](runtime-backends.md).
 
-## 2. Choose the topology
+## 2. Choose the node layout (topology)
 
-**One node.** Start with [one command](example-source.md#minimal-batch) or
-[several cooperating services](examples.md#app-redis-workeryaml). Use a
-readiness check when one service needs another to accept connections.
+- **One node (start here):** Run [one service](example-source.md#minimal-batch) or [several cooperating services](examples.md#app-redis-workeryaml) on the same machine. Services on one node talk over `127.0.0.1`; add a [readiness](glossary.md#readiness) check when one service must wait for another.
+- **Several nodes (distributed training or MPI):** Use a distributed launcher such as [PyTorch `torchrun`](example-source.md#multi-node-torchrun) or [MPI](example-source.md#multi-node-mpi). `hpc-compose` provides the node list and rank metadata. See [Distributed workloads](examples.md#distributed-workloads) for DeepSpeed, Accelerate, Horovod, JAX, Ray, Dask, and Spark.
+- **Specific services on specific nodes:** If you know the layout in advance, assign explicit [node indices](example-source.md#multi-node-partitioned) with `slurm.placement`. All services still live in one Slurm allocation.
 
-**Several nodes.** Use a distributed launcher such as
-[torchrun](example-source.md#multi-node-torchrun) or
-[MPI](example-source.md#multi-node-mpi). hpc-compose provides the node and
-rank information. For DeepSpeed, Accelerate, Horovod, JAX, Ray, Dask and
-Spark, see the [framework examples](examples.md).
+Before running a multi-node MPI or GPU-interconnect job on a new cluster, check the setup with `hpc-compose doctor mpi-smoke` or `hpc-compose doctor fabric-smoke` (preview only by default; adding `--submit` requests a short Slurm allocation).
 
-**Different services on different nodes.** If the mapping is known in
-advance, assign explicit [node indices](example-source.md#multi-node-partitioned)
-with `slurm.placement`. The mapping stays fixed within the allocation.
-Independent scheduling of services across arbitrary nodes is outside this model.
+## 3. Choose how you want to run
 
-For an unfamiliar MPI or network setup, preview `doctor mpi-smoke` or
-`doctor fabric-smoke` first. Adding `--submit` requests an allocation.
+- **Normal batch job (`up`):** Submit a job, watch its progress, and collect logs/outputs. Use `hpc-compose test --submit` for a short automated smoke test.
+- **Interactive debugging ([`alloc`, `run`, `shell`](interactive.md)):** Hold a live allocation for quick iterations. Remember that an open allocation uses compute quota even while idle.
+- **Notebook or IDE ([`notebook`](notebook.md)):** Start a tracked JupyterLab or VS Code server on a compute node. Once your notebook works, convert it into a reproducible batch spec with `hpc-compose notebook promote`.
+- **Local iteration ([`dev`](development-workflow.md)):** On a Linux machine with Pyxis/Enroot or Apptainer, hot-reload single-node specs locally before moving to the cluster.
 
-## 3. Choose batch, interactive, or notebook execution
+## 4. One job or a parameter sweep?
 
-- **Batch** runs a finite workload with `up`. For a finite test, use
-  `test --submit`. Both submit to Slurm.
-- **Interactive** work uses `alloc`, then `run SERVICE -- ...` inside the held
-  allocation. The allocation consumes quota even when idle.
-- **JupyterLab or VS Code** runs as a [tracked notebook session](notebook.md).
-  Decide when to stop the job. Use `notebook promote` to turn a working
-  session into a batch spec.
-- **Local development** lets you iterate on a supported Linux host with
-  [`dev` and `logs --tmux`](development-workflow.md). Check the cluster
-  separately before relying on its runtime or interconnect.
+For a single configuration, submit a normal job. To run many independent copies of the same script with different inputs or seeds, use a Slurm job array (`slurm.array`) and read `SLURM_ARRAY_TASK_ID` inside your script. Preview the range first — each array task consumes its own compute quota.
 
-## 4. Choose one run or an array
+## 5. Decide where you run `hpc-compose`
 
-For one configuration, use an ordinary job. For many independent variations
-of the same script, consider a Slurm array. Set `slurm.array` and use
-`SLURM_ARRAY_TASK_ID` to select the input for each task. Preview the range
-before submitting. Each task can consume a separate allocation.
-
-## 5. Choose where the command runs
-
-On a **login node**, check the plan, run preflight and submit the job.
-Leave sustained computation to the compute nodes.
-
-From a **laptop**, [remote submission](runbook.md) with `up --remote` stages
-the repository and delegates to a configured login host over SSH. The
-[cluster profile](cluster-profiles.md) describes the site. Your account,
-workspace and shared storage must already exist.
-
-On a **local Linux machine**, `up --local`, `test --local` and `dev` execute
-workload code on that machine. To exercise a real scheduler from a checkout,
-try the [local Slurm cluster](local-slurm-dev-cluster.md). Its simulated
-hardware and host runtime cannot establish production performance.
+- **On a cluster login node:** Run `validate`, `lint`, `plan`, `preflight`, and `up` directly. Keep actual computation on compute nodes.
+- **From your laptop:** Use [remote submission](remote-submission.md) (`up --remote`) to sync your project over SSH and submit on the login node with single-OTP [ControlMaster](glossary.md#controlmaster) reuse. Your cluster account and shared cache directory must already exist.
+- **On a local Linux machine:** Use `up --local`, `test --local`, or `dev` (supports `pyxis` and `apptainer` backends on a single host; not `host` or `singularity`). To try a throwaway Slurm scheduler in Docker from a source checkout, see [Local Slurm cluster](local-slurm-dev-cluster.md).
 
 ## Related Docs
 
-- [Try the first cluster job](quickstart.md)
+- [Choose a runtime](runtime-backends.md)
 - [Choose an example](examples.md)
-- [Adapt a Docker Compose file](docker-compose-migration.md)
-- [How the execution model works](execution-model.md)
-- [Check supported Slurm features](slurm-capability-scope.md)
+- [Your first cluster job](quickstart.md)
+- [Adapt Docker Compose](docker-compose-migration.md)
+- [How it works](execution-model.md)
+- [Supported Slurm features](slurm-capability-scope.md)
+- [Glossary](glossary.md)

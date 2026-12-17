@@ -1,10 +1,12 @@
-# Architecture for Contributors
+# Architecture
 
 For the concise 1-page architectural contract (module DAG, extension axes, non-extension boundaries, and core invariants), see `ARCHITECTURE.md` at the repository root.
 
 The library crate owns the core staged pipeline. The binary entrypoint only collects arguments, handles the hidden completion endpoint, invokes the library CLI parser and dispatcher, renders terminal errors, and selects the process exit code. `src/cli/` defines the Clap command tree, `src/commands/` owns dispatch and command orchestration, and crate-private presentation lives under `src/output/`. Reusable parsing, planning, runtime-plan derivation, prepare, render, tracking, cache, and context logic stay in library modules.
 
 ## Module map
+
+### Core authoring, planning, and validation
 
 - `cli` defines six typed command families. Clap exposes their commands at the top level. `Invocation` captures the original operating system arguments up to the workload boundary, expands clustered file flags and keeps the remaining payload separate. Early color handling, explicit overrides and remote delegation all use this boundary.
 - `spec`: thin public facade over an acyclic submodule DAG: layer-0 leaves (`validation`, `interpolate`, `raw_options`), domain modules (`env`, `healthcheck`, `storage`, `observability`, `mpi`, `slurm`, `service`, `compose`), and top-level loaders/projections (`parse`, `load`, `effective`). `spec` owns YAML schema shape, authoring `extends` resolution, interpolation, single-scope semantic validation, and idempotent service normalization (`ComposeSpec::validate`)
@@ -20,6 +22,9 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 - `shell_quote`: privately own byte-stable executable and display shell-quoting policies
 - `diagnostics`: own flat and grouped diagnostic reports, contextual-warning classification, and compatibility-stable notice types without depending on `lint`, `cluster`, or `preflight`
 - `diagnostics::presentation`: privately own report text styling, generic CLI error adaptation, per-thread notice formatting and stderr emission, and tracing setup
+
+### Host probing, preparation, and script rendering
+
 - `preflight`: layered acyclic submodule DAG (layer-0 `mpi`, `policy`, `registry`, `shared_fs_probe` → `options` → `tools` → `storage`) checking login-node prerequisites and cluster policy issues without pulling in `lint` or `submission_environment`
 - `preflight::shared_fs_probe`: privately own active shared-filesystem target selection, Slurm submission/cancellation, probe scripts, deadlines, and result parsing
 - `process_probe::PipeReader` captures probe and SSH output while the child runs. A timeout gives stdout and stderr one shared drain deadline. A descendant holding a pipe open cannot make the caller wait for EOF. Bytes already captured remain available for recovery.
@@ -29,6 +34,9 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 - `prepare`: layered acyclic submodules unifying Pyxis/Enroot and SIF preparation through the `ContainerPrepareBackend` strategy, isolated transaction staging/locking, and explicit `PrepareOptions::{verbose, gpu_hook}` overrides
 - `prepare::stream`: privately own prepare-specific subprocess draining, bounded lossy output decoding and stderr tails, shared `run_container_command` dispatch, and streamed failure classification
 - `render`: layered acyclic submodules generating structured `RenderedScript` sections (`shebang`, `header_comments`, `sbatch_directives`, `body`, `spans`) and target-specific script serialization (`RenderTarget::Sbatch`, `RenderTarget::ActiveAllocation`); `render::local` embeds `RenderedScript::to_embedded_body()` into the local launcher wrapper
+
+### Tracked jobs, storage, and workspaces
+
 - The `job` facade groups application imports under `repository`, `observations`, `measurements`, `diagnosis`, `lifecycle` and `archives`. Its implementation modules use direct sibling imports. Flat exports remain available to library callers.
 - `job::model` separates the persisted `SubmissionRecord` from `PublicSubmission`. Adding a field to a private record cannot automatically add it to a status response or schema.
 - `job::record` owns primary-file and submission-kind selection, explicit job lookup and inventory. Workspace release and cache purge require a complete scan of the project. The job layer supplies protected image paths and `cache::prune` decides which approved artifacts still qualify for deletion.
@@ -55,9 +63,12 @@ The library crate owns the core staged pipeline. The binary entrypoint only coll
 - `workspace`: privately own `hpc-workspace` (`ws_*`) lifecycle integration and persisted per-profile state
 - `schema`: own the checked-in Compose/settings JSON Schema flow
 - `manpages`: own generated section-1 manpage rendering and checks
+
+### Command orchestration, watch UI, reports, and presentation
+
 - `commands::load`: provide `LoadRequest`, single-pass `load_submission_inputs`, `prepare_options`, and compose-parent cluster-profile discovery shared across command families
 - `commands/spec`: own spec-rooted schema, validation, planning, rendering, explanation, inspection, config/context, prepare, and preflight handlers
-- `commands/runtime`: submission, tracked-run, and local-development commands (`up`, `run`, `alloc`, `shell`, `restart`, `debug`, `status`, `ps`, `watch`, `stats`, `logs`, `artifacts`, `down`, `cancel`, `clean`, `dev`, `test`, `notebook`, `pull`, `reach`) organized into focused submodules including `local`, `lock`, `smoke_test`, and `tmux`
+- `commands/runtime`: submission, tracked-run, and local-development commands (`up`, `run`, `alloc`, `shell`, `restart`, `debug`, `status`, `ps`, `watch`, `events`, `stats`, `logs`, `diff`, `jobs`, `prompt`, `remote`, `artifacts`, `down`, `cancel`, `clean`, `dev`, `test`, `notebook`, `notebook_promote`, `pull`, `reach`) organized into focused submodules including `local`, `lock`, `smoke_test`, and `tmux`
 - `commands/cache`: cache inspection and pruning; private `commands::cache::inspect_report` owns fallible cache-inspect filesystem queries and report assembly
 - `commands/doctor`, `commands/workspace`: the `doctor` and `workspace` command families
 - `commands/completions`: dynamic and static shell completion generation
@@ -105,6 +116,7 @@ The library returns `anyhow::Error` with typed error carriers down-cast by `exit
 - `exit::UsageError` → exit `2` (semantic CLI flag/argument misuse discovered after Clap parsing)
 - `exit::EnvironmentError` → exit `3` (preflight blockers, failed readiness probes, missing container/runtime prepare binaries in `prepare`, and unreachable `--remote` targets)
 - `exit::LintFindingsError` → exit `4` (opinionated lint findings failing the configured gate)
+- `interrupt::InterruptedError` → exit `130` (clean Ctrl-C / `SIGINT` stop with cleanup and phase report)
 - `exit::ExitCodeError` → verbatim child exit status pass-through for direct-execution commands (`run`, `alloc`, `shell`, `notebook`, `reach`)
 - Uncategorized `anyhow::Error` → exit `1` (generic I/O or external tool failure)
 
@@ -120,14 +132,16 @@ The library returns `anyhow::Error` with typed error carriers down-cast by `exit
 
 ## Contributor commands
 
+See [CONTRIBUTING.md](https://github.com/NicolasSchuler/hpc-compose/blob/main/CONTRIBUTING.md) for the full quality-gate workflow (`just check`, `just companions-check`, `just docs-check`, `just examples-check`, `just ci`). Focused raw commands:
+
 ```bash
-cargo nextest run --workspace --locked
-cargo test --test cli_runtime cli_runtime::
-cargo test --test project_contracts release_metadata::
-cargo test --test cli_authoring cli_spec::
+just check
+cargo test --locked --test cli_runtime cli_runtime::
+cargo test --locked --test project_contracts release_metadata::
+cargo test --locked --test cli_authoring cli_spec::
 cargo doc --no-deps
 mdbook build docs
-cargo run --features manpage-bin --bin gen-manpages -- --check
+cargo run --locked --features manpage-bin --bin gen-manpages -- --check
 ```
 
 Local tests need Python 3.11+ (for `tomllib`) and Node.js: the browser-parity tests run the HTML report's JavaScript in Node and compare its numbers with the CLI's (CI installs Node 20). Without Node those tests fail with a message naming `HPC_COMPOSE_SKIP_NODE_TESTS=1`, which skips them and prints one line per skipped test; `just test-linux` sets it because its toolchain image has no Node.
@@ -150,6 +164,7 @@ The full suite uses three explicit integration-test binaries defined in `tests/h
 
 ## Related Docs
 
-- [Execution Model](execution-model.md)
-- [Spec Reference](spec-reference.md)
+- [How it works](execution-model.md)
+- [YAML fields](spec-reference.md)
 - [Roadmap](roadmap.md)
+- [Feature status and backlog](backlog.md)

@@ -11,7 +11,7 @@ These capabilities are modeled, validated, and intentionally supported by the pl
 | Allocation model | One Slurm allocation per application |
 | Submission flow | `plan`, `validate`, `config`, `inspect`, `preflight`, `prepare`, `render`, `explain`, `up`, `test`, `dev`, `alloc`, `run`, `shell` (`--image` and `--service`), `notebook`, `doctor` (including `cluster-report --diff/--check`), `debug` |
 | Tracked job workflow | `jobs list` (including `--lineage`, `--all-profiles`), `jobs export`, `status`, `ps`, `watch`, `stats`, `logs`, `diff`, `reach`, `pull`, `restart`, `down` (`--graceful`), `cancel` (`--graceful`), `artifacts`, `clean`, `--archive-root` offline replay, cache inspection/pruning |
-| Top-level Slurm fields | `job_name`, `partition`, `account`, `qos`, `reservation`, `licenses`, `time`, `nodes`, `ntasks`, `ntasks_per_node`, `cpus_per_task`, `mem`, `gres`, `gpus`, GPU/CPU binding fields, `constraint`, `output`, `error`, `chdir`, `array`, `dependency`, `dependency`, `requeue`, `signal`, `complete_on`, `teardown_grace`, `parallelism`, `cache_dir`, `enroot_temp_dir`, `runtime_root`, `cleanup`, `metrics`, `watchdog`, `artifacts`, `resume`, `notify` |
+| Top-level Slurm fields | `job_name`, `partition`, `account`, `qos`, `reservation`, `licenses`, `time`, `nodes`, `ntasks`, `ntasks_per_node`, `cpus_per_task`, `mem`, `gres`, `gpus`, GPU/CPU binding fields, `constraint`, `output`, `error`, `chdir`, `array`, `dependency` (job id and/or `singleton`), `requeue`, `signal`, `complete_on`, `teardown_grace`, `parallelism`, `cache_dir`, `enroot_temp_dir`, `runtime_root`, `cleanup`, `metrics`, `watchdog`, `artifacts`, `resume`, `notify` |
 | Service step fields | `nodes`, `placement`, `ntasks`, `ntasks_per_node`, `cpus_per_task`, `gres`, `gpus`, GPU/CPU binding fields, `parallelism`, `time_limit`, `failure_policy`, `mpi` |
 | Multi-node model | Single-node jobs, full-allocation distributed steps, and explicit node-index partitioning within one allocation |
 | Runtime orchestration | `depends_on`, readiness checks, one-shot completion dependencies, service failure policies, primary-node helper placement, explicit co-location through `placement.share_with` |
@@ -44,7 +44,7 @@ These capabilities are intentionally outside the product seam.
 | Generic `scontrol` mutation | Out of scope |
 | Broad cluster inspection tools such as a full `sinfo` / `sprio` / `sreport` frontend | Out of scope |
 | Background submit daemons or reservations | Out of scope |
-| Dynamic scheduling or bin packing across nodes | Not supported; use explicit `slurm.placement` selectors |
+| Dynamic scheduling or bin packing across nodes | Not supported; use explicit `services.<name>.slurm.placement` selectors |
 | Heterogeneous jobs | Not supported |
 | Slurm arrays | Supported only through `slurm.array` for detached Slurm submissions. Local mode and live watch do not fan out array tasks. |
 | Compose `build`, `ports`, custom networks, `restart` policy, `deploy` | Not supported |

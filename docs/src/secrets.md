@@ -1,59 +1,76 @@
-# Use Secrets
+# Use secrets
 
-Reference credentials by name in your YAML. `hpc-compose` resolves their
-values from files or environment variables. Diagnostic commands redact
-secrets by default, but **rendered scripts and tracked files can contain
-the actual values**. Keep those files private.
+Keep tokens, passwords, and API keys out of `compose.yaml` and Git. Declare them under `secrets:` so `hpc-compose` reads them from a private file or environment variable and hides them in diagnostic commands.
 
-## Declaring secrets
+> **Important:** Diagnostic output (`config`, `context`, `inspect`) redacts secrets by default, **but rendered batch scripts and tracked job files contain the real values** so your job can run. Keep project directories and rendered scripts private.
 
-Add a top-level `secrets:` block mapping a secret name to exactly one source:
+## Safe 4-step setup
+
+1. **Store the secret in a private file and ignore it in Git:**
+
+   ```bash
+   mkdir -p secrets
+   printf '%s\n' "hf_your_real_token" > secrets/hf-token.txt
+   chmod 600 secrets/hf-token.txt
+   echo "secrets/" >> .gitignore
+   ```
+
+2. **Declare the secret at the top level of `compose.yaml`:**
+
+   ```yaml
+   secrets:
+     hf_token:
+       file: ./secrets/hf-token.txt   # reads file contents, trimming outer whitespace
+     db_password:
+       env: DB_PASSWORD               # reads from shell env, .env, or settings env_files
+   ```
+
+   Each secret must specify **exactly one** of `file:` (relative to `compose.yaml`) or `env:`.
+
+3. **Pass it to a service via `environment:`** (add `:?message` to fail fast if the file or variable is empty):
+
+   ```yaml
+   services:
+     trainer:
+       image: pytorch/pytorch:2.12.1-cuda13.2-cudnn9-runtime
+       environment:
+         HF_TOKEN: ${hf_token:?put a token in ./secrets/hf-token.txt}
+         DB_PASSWORD: ${db_password}
+       command: python -m train
+   ```
+
+4. **Check offline that the secret is loaded and redacted:**
+
+   ```bash
+   hpc-compose --offline config -f compose.yaml
+   ```
+
+   You should see `<redacted>` instead of your real values:
+
+   ```text
+       environment:
+         DB_PASSWORD: <redacted>
+         HF_TOKEN: <redacted>
+   ```
+
+## Referencing secret env vars inside commands
+
+How you reference `$HF_TOKEN` inside a service depends on how you write the command:
+
+- **`script:` or single-line string `command:` (easiest):** Use `$HF_TOKEN` directly — these run inside the container shell and are not expanded on the login node (see `examples/secrets-hf-token.yaml`).
+- **List (exec-form) `command:` or `entrypoint:`:** Items are expanded on the login node *before* submission. Double the dollar sign (`$$HF_TOKEN`) so the container expands the variable at runtime instead of baking a login-node value into the script:
 
 ```yaml
-secrets:
-  hf_token:
-    file: ./secrets/hf.txt       # value = file contents (trimmed)
-  db_password:
-    env: DB_PASSWORD             # value = named environment variable
+# Wrong (expands on login node before the job starts):
+command: ["/bin/sh", "-lc", "test -n \"$HF_TOKEN\""]
+
+# Right (passes $HF_TOKEN through to the container):
+command: ["/bin/sh", "-lc", "test -n \"$$HF_TOKEN\""]
 ```
-
-- `file:` reads the value from a file relative to the compose file directory.
-- `env:` reads the value from the named variable in the resolved environment (process env, `.env`, or settings `env_files`).
-- Each secret must set **exactly one** of `file` or `env`.
-
-## Using secrets
-
-Reference a secret anywhere interpolation works — most commonly in a service `environment:` block:
-
-```yaml
-services:
-  trainer:
-    image: pytorch/pytorch:2.12.1-cuda13.2-cudnn9-runtime
-    environment:
-      HF_TOKEN: ${hf_token}
-      DB_PASSWORD: ${db_password}
-    command: python -m train
-```
-
-The resolved value flows through the normal `environment:` render path (`--container-env=` + the launcher env array) into the container. No new mount machinery is required.
-
-> **Important (exec-form commands and `$$` escaping):** Exec-form `command:` and `entrypoint:` list items are interpolated on the **submit host** before the script is rendered (unlike string-form `command:`, which is passed literally to `/bin/sh -lc`). If an exec-form shell snippet references an environment variable injected at runtime — such as `HF_TOKEN` — double the dollar sign (`$$HF_TOKEN`) so the submit host does not try to expand `$HF_TOKEN` from your local shell or bake a host value into the script and `config` output. See `examples/secrets-hf-token.yaml`.
 
 ## Redaction
 
-A value resolved through `secrets:` is tagged as a secret source. By
-default `config` redacts it regardless of its name.
-
-In the output from `hpc-compose config -f compose.yaml`, the example
-above shows both values hidden.
-
-```text
-    environment:
-      DB_PASSWORD: <redacted>
-      HF_TOKEN: <redacted>
-```
-
-Name-based redaction also still applies to any sensitive-named value, even when it was not declared as a secret. A name triggers redaction when (after upper-casing) it **contains** any of these substrings:
+Values declared under `secrets:` are always redacted in `config`, `context`, and `inspect`, regardless of their variable name. Any other variable whose name (case-insensitively) contains one of these substrings is also redacted automatically:
 
 ```text
 SECRET   TOKEN     PASSWORD   PASSWD
@@ -61,57 +78,45 @@ API_KEY  ACCESS_KEY  PRIVATE_KEY  CREDENTIAL
 AUTH     COOKIE    SESSION    BEARER
 ```
 
-Matching is case-insensitive, so `SESSION_DIR`, `AUTH_MODE` and
-`MY_API_KEY_PATH` also match. From the project directory with
-`compose.yaml` selected, check the source of each variable and the
-settings in use with redaction enabled.
+Check where each variable came from without printing its value:
 
 ```bash
 hpc-compose config -f compose.yaml --variables
 hpc-compose context
 ```
 
-Look for `secret` in the source column. If you need the resolved value,
-`config --show-values` or `context --show-values` reveals it. Use these
-options only in a private terminal, away from logs, screen sharing and CI.
-`inspect` has no `--show-values` option.
+Look for `secret` in the source column. If you genuinely need to inspect resolved values in a private terminal (never in CI logs or screen shares), pass `--show-values` to `config` or `context`. `inspect` never prints unredacted values.
 
-A bundle written by `hpc-compose jobs export` hides secrets by name and by value. The value of a credential-named key (the list above) is always replaced with `<redacted>`. A value is also hidden under any key, as a whole value and, from 4 characters on, inside longer text, when it was declared through `secrets:` (at any length) or when it belongs to a credential-named variable from `.env`, settings, profiles, or the process environment and is at least 8 characters long. Shorter values of credential-named variables are not hidden by value: login-node variables such as `XDG_SESSION_ID=3` or `XDG_SESSION_TYPE=tty` match the name list without holding credentials, and hiding their values would blank every `"3"` or `"tty"` in the exported spec and records.
+<a name="secrets-at-rest"></a>
 
-## Secrets at rest
+## Keeping secrets safe on disk
 
-Redaction only governs *diagnostic* output. The rendered Slurm script and the persisted job state can carry **resolved** secret values, because the environment is materialized so the job can run. These files are written owner-only (mode `0600`); even so, keep secret-bearing compose specs, rendered scripts, and tracked state under a non-group-readable directory (for example a private cache or scratch path), and avoid committing them to shared or version-controlled locations.
-
-Treat the URL printed by `notebook`, including its JSON output, as a
-credential. Tokens can appear in the private launcher, connection
-instructions, logs and older records, including those from 0.2.4.
-On `main`, new tracking records omit notebook and one-off commands.
-Public job observations on `main` omit launch arguments, the configuration
-snapshot, image references, staged input URIs and Git branch names even
-for old records. This leaves existing records and cache sidecars unchanged.
-Keep the original files private.
-
-## Comparing and sharing runs
-
-`diff` compares the original configuration before hiding private values. You can still see which field changed. In a multi-run comparison, labels such as `<redacted 1>` group matching values **within that row only**. Resource requests, ordinary image names and selected numeric environment values remain available for comparisons. The numeric settings are positive integer `TP_SIZE`, `BATCH_SIZE` and `OMP_NUM_THREADS`, and finite nonnegative `LEARNING_RATE`. Use these names only for performance settings. Other environment values and the contents of execution commands are private.
-
-`jobs export` omits all submitted launchers and notebook logs, even with `--include-logs`. The receipt gives the reason and retains the original script digest when recorded. A main job's exported configuration contains replay metadata, including resources, phases, dependencies and the selected numeric settings. It omits commands, other environment values, hooks and preparation instructions. This allows offline analysis after a credential has rotated. Keep your original private specification to rerun the workload.
-
-Logs, artifacts and annotations can contain arbitrary application output. Scrubbing can only recognize known values and patterns. Inspect opt-in payloads and reports before sharing, particularly after credential rotation.
+- **Keep scripts and job folders private:** `hpc-compose` writes generated scripts and tracked job records with owner-only permissions (`0600` — readable only by your Unix user). Still, keep projects that use secrets out of world-readable shared folders and Git repositories. See [Files and directories](files-and-directories.md) for where these files live.
+- **Treat notebook URLs as passwords:** The URL printed by `hpc-compose notebook` (including `--format json`) contains a live login token. Keep it private.
+- **Don't hardcode tokens in YAML:** `hpc-compose lint` flags literal secrets in `compose.yaml` with rule [`HPC017`](lint-rules.md).
 
 ## Resolution order
 
-Secrets are resolved after process environment variables and declared with the `secret` source. Declaring a secret is authoritative for its name; an explicit declaration overrides a same-named variable from a lower-precedence source. For `env:` sources, the named variable is read from the full resolved environment (including `.env` and settings `env_files`).
+Secrets are resolved after process environment variables and take precedence over lower-priority defaults for their declared name. For `env:` secrets, `hpc-compose` reads the named variable from the resolved environment (process environment, `.env`, and settings `env_files`).
 
-## What is not included
+## Advanced: redaction, exports, and scope
 
-hpc-compose ships local `file:` and `env:` sources only. Backend integrations (HashiCorp Vault, AWS Secrets Manager, GCP Secret Manager) are intentionally deferred — they would require either shelling out to the `vault`/`gcloud` CLIs or adding a client crate, which conflicts with the project's minimal-dependency stance. You can bridge to them today by writing the fetched value into a file or exporting it as an environment variable, then referencing it through `secrets:`.
+### Comparing and sharing runs
 
-File-mount injection to `/run/secrets/<name>` (Docker Compose semantics) is also deferred; env-var injection through `environment:` covers the common case.
+- **[Comparing runs](compare-runs.md) (`diff`):** Compares the real values internally so you can see *whether* a field changed, then hides secret values in the output. In multi-run tables, labels like `<redacted 1>` group identical hidden values within that row only. Resource requests, ordinary image names, and four performance environment variables (`TP_SIZE`, `BATCH_SIZE`, `OMP_NUM_THREADS`, `LEARNING_RATE`) remain visible for comparison — use those names only for numeric performance settings.
+- **[Exporting publish-safe bundles](export-results.md) (`jobs export`):** Redacts secrets both by variable name and by secret value (4+ characters for declared `secrets:`, 8+ characters for credential-named environment variables, so short login-node values like `XDG_SESSION_ID=3` or `tty` are not blanked across the bundle). Exported bundles always omit submitted launcher scripts and notebook logs (even with `--include-logs`), keeping only replay metadata and the script SHA-256 digest.
+- **Inspect opt-in outputs before sharing:** Application logs, exported artifacts, and run annotations can contain arbitrary text your code printed. Review them before publishing, especially after rotating a credential.
+- **Public job observations:** New tracked records omit notebook and one-off commands, and public status/stats views omit launch arguments, full config snapshots, image references, staged input URIs, and Git branch names.
+
+### External secret managers and `/run/secrets`
+
+`hpc-compose` currently supports local `file:` and `env:` sources only. If your organization uses HashiCorp Vault, AWS Secrets Manager, or Google Cloud Secret Manager, fetch the secret into a `chmod 600` file or shell environment variable before running `hpc-compose`, then reference it under `secrets:`. Docker Compose-style `/run/secrets/<name>` file mounts are not implemented; pass secrets through `environment:` instead.
 
 ## Related Docs
 
-- [Run a Notebook or IDE Session](notebook.md)
-- [Wire Up CI](ci-integration.md)
-- [Spec Reference](spec-reference.md)
-- [Troubleshooting](troubleshooting.md)
+- [Files and directories](files-and-directories.md)
+- [Compare runs](compare-runs.md)
+- [Export results](export-results.md)
+- [Start a notebook or IDE](notebook.md)
+- [YAML fields](spec-reference.md#secrets)
+- [Troubleshoot a run](troubleshooting.md)

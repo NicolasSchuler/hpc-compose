@@ -44,7 +44,7 @@ Cluster profiles are **advisory policy snapshots**: `doctor cluster-report`
 helps `validate` and `preflight` identify likely mismatches, but it does not
 grant access, reserve storage, load modules, or rewrite the spec. The shipped
 `workspace` commands can drive a configured site's `ws_*` lifecycle. Commands
-under `x-slurm.setup` run **inside the allocation**, after Slurm starts the job.
+under `slurm.setup` run **inside the allocation**, after Slurm starts the job.
 
 Neither `hpc-compose up` nor `hpc-compose up --remote` provisions accounts,
 allocates a workspace, creates host storage directories, or copies durable data

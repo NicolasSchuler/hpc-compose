@@ -1,4 +1,4 @@
-# Menu Bar and Status Line Companion
+# Menu bar and status line
 
 `hpc-compose-bar` keeps an eye on tracked jobs while you work elsewhere. It
 polls the projects you register, writes one `snapshot.json`, and shows it as a
@@ -6,19 +6,15 @@ macOS menu bar app, a Linux tray icon, or a status line in tmux, SwiftBar, or
 Waybar. Every action it offers launches or copies an ordinary `hpc-compose`
 command, so the CLI stays the source of truth.
 
-The companion ships in the source tree under `companions/hpc-compose-bar/`; it
-is not part of the release installers.
+> **Build note:** `hpc-compose-bar` ships in the repository under `companions/hpc-compose-bar/` and is built from a Rust source checkout (plus Swift on macOS); it is not yet bundled in the release installers.
 
-You can keep the GPU waveform or [choose Batch the lynx](#choose-batch-the-lynx)
-to see job status and connection problems at a glance.
-
-## Supported Platforms
+## Supported platforms
 
 | Surface | Platform | How it runs |
 | --- | --- | --- |
-| Menu bar app (`HpcComposeBar.app`) | macOS with Swift | Native popover with job cards and notification banners; calls the `hpc-compose-bar` CLI. |
-| Tray icon (`hpc-compose-bar tray`) | Linux with a StatusNotifierItem host | D-Bus tray adapter. |
-| Status line (`hpc-compose-bar render tmux\|swiftbar\|waybar`) | Any host with the CLI | Renders the last snapshot; never touches the network. A Waybar style is in `contrib/waybar.css`. |
+| Menu bar app (`HpcComposeBar.app`) | macOS (Swift) | Native popover with job cards and notifications; calls `hpc-compose-bar`. |
+| System tray icon (`hpc-compose-bar tray`) | Linux desktop (tray-enabled panel) | System tray icon via D-Bus (`StatusNotifierItem`). |
+| Status line (`hpc-compose-bar render tmux\|swiftbar\|waybar`) | Linux or macOS | Prints a one-line status string from the last snapshot without touching the network. |
 
 ## Set Up
 
@@ -61,10 +57,20 @@ session and never opens a login prompt:
 hpc-compose-bar poll --manual --json
 ```
 
-The macOS app keeps polling on its own (every 30 seconds by default,
-`poll_interval_seconds` in `~/.config/hpc-compose-bar/config.toml`). The Linux
-tray and the status lines only display the last snapshot, so run
-`hpc-compose-bar poll` periodically for them, for example from a user timer.
+The macOS app polls automatically (every 30 seconds by default). You can customize polling or enable the Batch lynx icon in `~/.config/hpc-compose-bar/config.toml`:
+
+```toml
+poll_interval_seconds = 30
+pet_enabled = false
+```
+
+On Linux, the tray and status lines display the last saved snapshot, so run `hpc-compose-bar poll` periodically (for example with a `systemd --user` timer or `cron`), and display it in `~/.tmux.conf` with:
+
+```text
+set -g status-right '#(hpc-compose-bar render tmux)'
+```
+
+*(If you just want a quick shell prompt segment for Starship, Zsh, Fish, or tmux without building `hpc-compose-bar`, `hpc-compose prompt` is built into the main CLI.)*
 
 ## Choose Batch the lynx
 
@@ -190,10 +196,9 @@ Close that shell, or unset the variable, to return to real data.
 
 ## What the Actions Do
 
-Use the companion with its matching development CLI. **In hpc-compose
-0.2.4, `cancel` removes tracked state, including logs.** Check
-[which records your version keeps](cli-reference.md#stop-a-job-or-remove-tracked-state)
-before stopping a job.
+Use the companion with a CLI of the same version. `cancel` stops a job and
+keeps its logs; `down` stops it and deletes its records. See
+[`cancel` or `down`?](runbook.md#cancel-or-down)
 
 Each card action hands an `hpc-compose` command to your terminal or clipboard
 for the exact job, profile, and remote host of that card, run in the card's
@@ -206,7 +211,7 @@ the job.
 | Command handed off | What it does | Changes the job? |
 | --- | --- | --- |
 | `watch`, `status`, `logs`, `debug` | Show the job | No |
-| `shell --service <name>` | Opens an interactive step next to the service of a running Slurm job | No, but runs inside the allocation |
+| `shell --service <name>` | Opens an interactive [job step](glossary.md#job-step) next to the service of a running Slurm job | No, but runs inside the allocation |
 | `remote login` | One SSH login so polling can resume, run in the directory of a project on that cluster | No |
 | `restart` | Stops and relaunches services in the running job | Yes |
 | `cancel --graceful` (Request graceful stop) | Stops a running job's services and keeps its records | Yes |
@@ -251,12 +256,12 @@ how old the data is (`5m old`) or that nothing could be read (`offline`).
 | "hpc-compose-bar CLI not found" (macOS app) | The app cannot find the CLI. | Install it on `PATH` (`~/.cargo/bin`, `/opt/homebrew/bin`, and `/usr/local/bin` are searched) or set `HPC_COMPOSE_BAR_BIN`. |
 | Waiting for the first poll | Nothing has been polled into this state directory. | Run `hpc-compose-bar poll --manual`, or try `poll --demo`. |
 
-`companions/README.md` in the repository describes card keys,
-acknowledgement, and rerun checks in detail.
+See [`companions/README.md`](https://github.com/NicolasSchuler/hpc-compose/blob/main/companions/README.md) in the repository for card keys, acknowledgement rules, and rerun checks in detail.
 
 ## Related Docs
 
-- [Batch the lynx and brand assets](brand-assets.md)
-- [Monitor a Run](runtime-observability.md)
-- [Operate a Real Cluster Run](runbook.md)
-- [CLI Reference](cli-reference.md#remote-controlmaster-sessions)
+- [Brand assets](brand-assets.md)
+- [Watch services and logs](watch.md)
+- [Monitoring and reports](runtime-observability.md)
+- [Submit a job](runbook.md)
+- [CLI commands](cli-reference.md#remote-controlmaster-sessions)

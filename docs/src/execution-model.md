@@ -1,4 +1,4 @@
-# Execution Model
+# How it works
 
 This page explains the few runtime rules that matter most when a Compose mental model meets Slurm and HPC runtime backends.
 
@@ -25,7 +25,7 @@ The main consequence is simple: image preparation and validation happen before t
 For `restart_on_failure`, the batch script enforces two limits during one live execution:
 
 - a lifetime cap through `max_restarts`
-- a rolling-window cap through `max_restarts_in_window` within `window_seconds`
+- a rolling-window cap through `max_restarts_in_window` within `window`
 
 If a service omits the rolling-window fields, `hpc-compose` still enables crash-loop protection with `window: 60` and `max_restarts_in_window: <resolved max_restarts>`.
 
@@ -42,7 +42,7 @@ The supervisor records each launch, exit and restart in `events.jsonl`. A retrie
 When a job finishes, fails, or receives `SIGTERM`/`SIGINT` (or a file-based `<job>/control/stop.request` from `cancel --graceful` / `down --graceful`), the in-allocation supervisor runs bounded teardown:
 
 - **`slurm.complete_on`:** names one or more driver services. Once all driver services exit `0`, the supervisor stops remaining live companion services (for example an inference server) cleanly with `stop_reason: "completed_trigger"`, without marking them as failed.
-- **`slurm.teardown_grace_seconds`** (default `15`, range `1`–`600`): seconds the supervisor waits after sending `SIGTERM` to each live service before escalating remaining processes to `SIGKILL`.
+- **`slurm.teardown_grace`** (default `15` seconds, range `1`–`600` seconds; accepts seconds or a string such as `30s` or `2m`): how long the supervisor waits after sending `SIGTERM` to each live service before escalating remaining processes to `SIGKILL`.
 - **`stop_reason` values** recorded per service in `state.json`: `"completed_trigger"` (`complete_on` finished), `"graceful_stop"` (`control/stop.request`), or `"cleanup"` (supervisor shutdown/signal teardown). Services carrying a `stop_reason` are never reported as failed by `status`, `ps`, `watch`, `debug`, or `diff`.
 - **Cleanup sequence.** The supervisor stops metrics sampling, drains the services, checks assertions, collects configured artifacts and runs `stage_out`. It writes the terminal state and `job.finished` event before applying scratch and runtime cache cleanup policies and writing `<job>/control/stopped`.
 
@@ -77,13 +77,13 @@ The cache must live on storage shared between login and compute nodes because `p
 
 - Single-node services share the host network on one node.
 - In a multi-node job, helper services stay on the allocation's primary node by default.
-- A distributed service may span the full allocation, or services may use `slurm.placement` to select explicit allocation node subsets.
+- A distributed service may span the full allocation, or services may use `services.<name>.slurm.placement` to select explicit allocation node subsets.
 - Partitioned services should use service-scoped metadata such as `HPC_COMPOSE_SERVICE_PRIMARY_NODE`, `HPC_COMPOSE_SERVICE_NODE_COUNT`, `HPC_COMPOSE_SERVICE_NODELIST`, and `HPC_COMPOSE_SERVICE_NODELIST_FILE`.
 - `ports`, custom Docker networks, and service-name DNS are not part of the model.
 - Use `depends_on` plus `readiness` when a dependent service must wait for real availability rather than process start.
 - Use `depends_on` with `condition: service_completed_successfully` when a dependent service should wait for a one-shot stage to exit successfully.
 
-Use `127.0.0.1` only when both sides are intentionally on the same node. For multi-node distributed or partitioned runs, derive rendezvous addresses from allocation or service metadata files and environment variables instead of relying on localhost.
+Use `127.0.0.1` only when both sides are intentionally on the same node. For multi-node distributed or partitioned runs, derive [rendezvous addresses](glossary.md#hostfile-rendezvous) (the coordinator host/port where distributed workers connect) from allocation or service metadata files and environment variables instead of relying on localhost.
 
 If a service binds its TCP port before it is actually ready, prefer HTTP or log-based readiness over plain TCP readiness.
 
@@ -148,15 +148,15 @@ absolute runtime paths at submission time. Script fragments echoed by
 
 ## Command vocabulary
 
-- The **normal run** is <code>hpc-compose up -f compose.yaml</code>. See [Quickstart](quickstart.md) for the full end-to-end description.
-- The <strong>tracked follow-up tools</strong> are <code>status</code> for scheduler/log summaries, <code>ps</code> for a stable per-service snapshot, and <code>watch</code> when you want to reconnect to the live TUI later.
-- The <strong>debugging flow</strong> is <code>validate</code>, <code>inspect</code>, <code>preflight</code>, and <code>prepare</code> run separately when you need more visibility.
+- The **normal run** is `hpc-compose up -f compose.yaml`. See [Your first cluster job](quickstart.md) for the full end-to-end walkthrough.
+- The **tracked follow-up tools** are `status` for scheduler/log summaries, `ps` for a point-in-time per-service snapshot, and `watch` when you want to reconnect to the live TUI later.
+- The **debugging flow** is `validate`, `inspect`, `preflight`, and `prepare` run separately when you need step-by-step visibility.
 
-Read [Runtime Backends](runtime-backends.md) before changing `runtime.backend`, [Runbook](runbook.md) for the operational workflow, [Examples](examples.md) for starting points, and [Spec reference](spec-reference.md) for exact field behavior.
+Read [Choose a runtime](runtime-backends.md) before changing `runtime.backend`, [Submit a job](runbook.md) for daily operations, [Choose an example](examples.md) for starting points, and [YAML fields](spec-reference.md) for exact field behavior.
 
 ## Related Docs
 
 - [Why hpc-compose](why-hpc-compose.md)
-- [Runtime Backends](runtime-backends.md)
-- [Slurm Capability Scope](slurm-capability-scope.md)
-- [Spec Reference](spec-reference.md)
+- [Choose a runtime](runtime-backends.md)
+- [Supported Slurm features](slurm-capability-scope.md)
+- [YAML fields](spec-reference.md)

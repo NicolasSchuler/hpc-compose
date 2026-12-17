@@ -2,7 +2,7 @@ name: array-sweep-lite
 
 # Slurm job array: one submission fans out into many independent tasks.
 #
-# `x-slurm.array` is passed straight through to `#SBATCH --array`. Each array
+# `slurm.array` is passed straight through to `#SBATCH --array`. Each array
 # task is a full, independent run of the job with its own SLURM_ARRAY_TASK_ID
 # (Slurm injects it into every task's environment), so the command can pick its
 # own slice of work from that index without any orchestration on your side.
@@ -19,7 +19,7 @@ slurm:
   array: "0-3"
   # `array_tasks` asks Slurm to send one mail per array task instead of a single
   # mail for the whole array. It is a modifier, not a standalone trigger, so it
-  # only makes sense with `x-slurm.array` above — hpc-compose rejects it when
+  # only makes sense with `slurm.array` above — hpc-compose rejects it when
   # `array` is unset.
   notify:
     to: you@example.edu

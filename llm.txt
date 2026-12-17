@@ -34,7 +34,6 @@ For a confirmed `compose.yaml`, use `hpc-compose --offline plan -f compose.yaml 
 - [Compose authoring schema](https://nicolasschuler.github.io/hpc-compose/schema/hpc-compose.schema.json): Look up supported YAML fields and types.
 - [Settings authoring schema](https://nicolasschuler.github.io/hpc-compose/schema/hpc-compose-settings.schema.json): Check project settings and profiles.
 - [Plan output schema](https://nicolasschuler.github.io/hpc-compose/schema/outputs/plan.schema.json): Check the JSON structure of a plan against the installed CLI's `schema --output plan`.
-- [JSON output stability](https://nicolasschuler.github.io/hpc-compose/raw/json-output-stability.md): Interpret versioned command outputs.
 
 ## Operations and recovery
 
@@ -53,10 +52,14 @@ For a confirmed `compose.yaml`, use `hpc-compose --offline plan -f compose.yaml 
 - [Full YAML examples](https://nicolasschuler.github.io/hpc-compose/raw/example-source.md): Read complete examples without a repository checkout.
 - [HAICORE at KIT](https://nicolasschuler.github.io/hpc-compose/raw/haicore-guide.md): Prepare a job for this specific cluster.
 - [Execution model](https://nicolasschuler.github.io/hpc-compose/raw/execution-model.md): Trace validation, planning, preparation and launch.
+- [Interactive allocations](https://nicolasschuler.github.io/hpc-compose/raw/interactive.md): Open one Slurm allocation with `alloc`, then iterate with `run`, `shell`, and `restart`.
+- [Spec grammar and pipeline](https://nicolasschuler.github.io/hpc-compose/raw/spec-grammar.md): Exact EBNF short forms, interpolation scope, and merge rules.
+- [Telemetry methodology](https://nicolasschuler.github.io/hpc-compose/raw/telemetry-methodology.md): Sampler coverage, cgroup GPU attribution, and report statistics.
 
 ## Optional
 
 - [CLI reference](https://nicolasschuler.github.io/hpc-compose/raw/cli-reference.md): Look up commands and flags.
+- [JSON output stability](https://nicolasschuler.github.io/hpc-compose/raw/json-output-stability.md): Interpret versioned command outputs, CSV/JSONL schemas, and lifecycle event contracts.
 - [YAML reference](https://nicolasschuler.github.io/hpc-compose/raw/spec-reference.md): Check the meaning of each supported field.
 - [Logs, metrics and reports](https://nicolasschuler.github.io/hpc-compose/raw/runtime-observability.md): Follow individual services and compare runs offline.
 - [Docker Compose migration](https://nicolasschuler.github.io/hpc-compose/raw/docker-compose-migration.md): Adapt an existing application to the supported Compose subset.

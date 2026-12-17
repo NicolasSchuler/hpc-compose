@@ -1,5 +1,7 @@
 # Local Slurm dev cluster
 
+> **User guide vs. contributor harness:** For the user-facing quickstart and walkthrough, see [Local Slurm cluster](../docs/src/local-slurm-dev-cluster.md). This README documents the repository scripts, automated E2E suites, and per-spec inventory.
+
 Run hpc-compose specs against a **real Slurm scheduler** on your laptop — no
 cluster login required, and no fake-Slurm simulation. The cluster is three
 unprivileged containers from one image (Ubuntu 26.04, Slurm 25.11): a login
@@ -324,7 +326,7 @@ part):
   CANCELLED terminal state (`specs/_extra/long-running.yaml`)
 - artifact teardown collection into the tracked payload dir, then `artifacts`
   export and `pull` resolution against a **real** manifest (`specs/artifacts.yaml`)
-- scheduler-level inter-job dependencies — `slurm.after_job` (afterok) holds a
+- scheduler-level inter-job dependencies — `slurm.dependency` (`afterok`) holds a
   consumer PENDING until the producer terminates, enforced ordering verified from
   accounting (`specs/_extra/dep-producer.yaml` + `dep-consumer.yaml`)
 - `failure_policy: ignore` — a nonzero service exit does NOT fail the job
@@ -526,7 +528,7 @@ unrelated production jobs — removes this run's per-run remote stage dir
 | `specs/_extra/array.yaml` | `sbatch --array` fan-out (driven detached; the generic loop doesn't glob `_extra/`) |
 | `specs/_extra/long-running.yaml` | A long sleep used by the cancel→CANCELLED block |
 | `specs/_extra/dep-producer.yaml` | Producer half of the scheduler inter-job dependency block |
-| `specs/_extra/dep-consumer.yaml` | Consumer half: `after_job` (afterok) held PENDING until the producer terminates |
+| `specs/_extra/dep-consumer.yaml` | Consumer half: `slurm.dependency` (`afterok`) held PENDING until the producer terminates |
 | `specs/_extra/resume.yaml` | Host-backend resume dir: `$HPC_COMPOSE_RESUME_DIR` is a real on-node path, not the container mount |
 | `specs/_extra/watch-tui.yaml` | A ~20s job that stays RUNNING long enough for the pty-driven `watch` TUI block to attach, render, and auto-exit on success |
 | `specs/_extra/test-pass.yaml` | Passing half of the `test --submit` smoke block (service completes → "smoke test passed", exit 0) |

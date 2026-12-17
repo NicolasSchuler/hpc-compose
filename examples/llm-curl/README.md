@@ -52,11 +52,11 @@ If you are using the home-directory variant, replace `examples/llm-curl-workflow
 
 - `llm.log` shows `llama-server` starting and serving the request.
 - `curl_client.log` contains the JSON response from `/v1/chat/completions`.
-- If the job fails before either service starts, check the managed batch log at `.hpc-compose/logs/hpc-compose-<job-id>.out` (or your `x-slurm.output` path).
+- If the job fails before either service starts, check the managed batch log at `.hpc-compose/logs/hpc-compose-<job-id>.out` (or your `slurm.output` path).
 
 ## Clean shutdown with `complete_on`
 
-Both specs set `x-slurm.complete_on: [curl_client]`:
+Both specs set `slurm.complete_on: [curl_client]`:
 
 - `curl_client` runs once `llm` passes its log readiness check,
 - as soon as `curl_client` exits `0`, the supervisor sends `SIGTERM` to `llm` and shuts down cleanly (`stop_reason: "completed_trigger"`) without marking `llm` as failed,
@@ -68,13 +68,13 @@ The example waits for `llama.cpp` to report that the model is ready before launc
 
 - `readiness.type: log`
 - `readiness.pattern: "main: model loaded"`
-- `readiness.timeout_seconds: 300`
+- `readiness.timeout: 5m`
 
 This is intentional. `llama-server` can bind its TCP port before the model is fully ready, which can cause early `503` responses from the client.
 
 ## Adjusting the prompt
 
-Edit the inline JSON body in `curl_client.command` inside:
+Edit the inline JSON body in `curl_client.script` inside:
 
 - [`../llm-curl-workflow.yaml`](../llm-curl-workflow.yaml), or
 - [`../llm-curl-workflow-workdir.yaml`](../llm-curl-workflow-workdir.yaml)
@@ -88,7 +88,7 @@ You can change:
 The home-directory variant:
 
 - uses `$HOME/models:/models`,
-- defaults `x-slurm.cache_dir` to `/cluster/shared/hpc-compose-cache` and still lets you override it with `CACHE_DIR`,
+- defaults `slurm.cache_dir` to `/cluster/shared/hpc-compose-cache` and still lets you override it with `CACHE_DIR`,
 - and is self-contained (all request configuration is inline in the YAML).
 
 Logs land under:

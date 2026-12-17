@@ -47,7 +47,7 @@ Before editing code for any change touching multiple modules, public APIs, or ne
 ## Scope, Config & Commits
 
 - **Scope:** One Slurm allocation per application (single-node, full-allocation distributed steps, explicit node-index partitioning). Do not broaden into dynamic bin-packing across nodes, heterogeneous jobs, cluster administration, or a core daemon/HTTP client/LLM.
-- **Config quirks:** Treat `slurm.cache_dir` as shared storage visible to login and compute nodes (never `/tmp`-style node-local paths). In examples and docs, use `version: "2"` backend-neutral `runtime.prepare` / `services.<svc>.prepare` (upgrade legacy `v0.4.x` `x-*` specs via `hpc-compose lint --migrate`).
+- **Config quirks:** Treat `slurm.cache_dir` as shared storage visible to login and compute nodes (never `/tmp`-style node-local paths). In examples and docs, use `version: "2"` backend-neutral `services.<svc>.prepare` (upgrade legacy `v0.4.x` `x-*` specs via `hpc-compose lint --migrate`).
 - **Commits & PRs:** Short, imperative subjects (e.g., `Fix SBATCH directive ordering in rendered scripts`, `Cut v0.1.46 release`). PRs describe the user-visible effect, list verification commands run, note coordinated doc/example updates, and link any relevant issue.
 
 ## Current Development & Research Status

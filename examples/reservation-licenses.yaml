@@ -2,8 +2,8 @@ name: reservation-licenses
 
 # First-class Slurm reservation and software-license requests.
 #
-# `x-slurm.reservation` renders `#SBATCH --reservation=<name>` and
-# `x-slurm.licenses` renders `#SBATCH --licenses=<name[:count][,...]>`. Prefer
+# `slurm.reservation` renders `#SBATCH --reservation=<name>` and
+# `slurm.licenses` renders `#SBATCH --licenses=<name[:count][,...]>`. Prefer
 # these fields over hand-rolling `submit_args: ["--reservation=...", ...]`: you
 # keep validation, env interpolation, redaction, and resume-diff on the values,
 # and hpc-compose rejects setting the same flag twice via raw `submit_args`.

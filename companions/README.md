@@ -1,4 +1,20 @@
-# Companion behavior
+# Companions
+
+This directory contains two optional companion binaries built on top of `hpc-compose`'s public CLI and JSON contracts (both live outside the core CLI and require Rust 1.100.1+ to build from source):
+
+| Directory | Binary | Purpose | User guide |
+| --- | --- | --- | --- |
+| `hpc-compose-bar/` | `hpc-compose-bar` (+ macOS `HpcComposeBar.app`) | Menu bar app, Linux system tray, and tmux/SwiftBar/Waybar status line for tracked jobs | [Menu bar and status line](../docs/src/menu-bar-companion.md) |
+| `hpc-compose-mcp/` | `hpc-compose-mcp` | Read-only Model Context Protocol (MCP) server for AI assistants | [Use an AI assistant](../docs/src/ai-agent-setup.md#optional-read-only-mcp-server-hpc-compose-mcp) |
+
+Quick local build from the repository root:
+
+```sh
+cargo install --locked --path companions/hpc-compose-bar
+cargo install --locked --path companions/hpc-compose-mcp
+```
+
+## Shared contract behavior
 
 The Bar poller and the MCP server accept Slurm job IDs, Slurm array tasks such
 as `501_2`, and local IDs such as `local-1730000000-26501`.

@@ -27,13 +27,17 @@ just ci
 
 The `just` recipes mirror the main CI gates (except the container-backed `dev-cluster` suites). They require **Python 3.11+** (needed for `tomllib` in `cargo test` and `just docs-check`), **Node.js** (the browser-parity tests of the HTML reports run in it; `HPC_COMPOSE_SKIP_NODE_TESTS=1` skips them with one line per test), plus the same external QA tools used in CI (`actionlint`, `mdbook`, `lychee`, `pa11y-ci`, `typos`, `markdownlint-cli2`, `shellcheck`, `cargo-deny`, `cargo-llvm-cov`, `cargo-nextest`, and `cargo-sweep`) to be installed locally. `just bootstrap` installs everything cargo/npm-installable — the pinned docs tools (via `just bootstrap-docs-tools`: `mdbook`, `lychee`, `typos`, `pa11y-ci`, `markdownlint-cli2`) plus the pinned Cargo subcommands — and prints package-manager hints for `actionlint` and `shellcheck`, the only tools you install through your platform package manager.
 
+For the 1-page module DAG, extension seams, and invariants, see [`ARCHITECTURE.md`](ARCHITECTURE.md); for the full module walkthrough, see [Architecture](docs/src/architecture.md).
+
 Quality gates:
 
 | Gate | Command | Use it for |
 | --- | --- | --- |
 | Fast Rust and workflow check | `just check` | GitHub workflow linting, formatting, Clippy, and Rust tests. |
+| Companions | `just companions-check` | `hpc-compose-bar`, `hpc-compose-mcp`, macOS Swift app self-test, and CLI interface contracts. |
 | Documentation | `just docs-check` | mdBook, rustdoc warnings, manpage drift, spell check, markdown lint, links, and accessibility. |
 | Examples and shell output | `just examples-check` | Shipped spec validation and shellcheck for rendered batch scripts. |
+| Dependency hygiene | `just deps-check` | `cargo deny` advisories/licenses plus optional unused/outdated checks. |
 | Release metadata and coverage | `just release-check` | Release metadata, dependency policy, and coverage thresholds. |
 | Full local CI mirror | `just ci` | All local gates above. |
 
@@ -129,16 +133,13 @@ python3 scripts/update_homebrew_formula.py \
 
 ## Examples
 
-- Validate every shipped example after changes that affect parsing or planning:
+- Validate every shipped example and shellcheck all rendered `.sbatch` scripts after changes affecting parsing, planning, or rendering:
 
 ```bash
-cargo build --locked
-for f in examples/*.yaml; do
-  cargo run -- validate -f "$f"
-done
+just examples-check
 ```
 
-- When adding a new example, document when to use it in `docs/src/examples.md` and `examples/README.md`.
+- When adding a new example, document when to use it in `docs/src/examples.md`, `docs/src/example-source.md`, and `examples/README.md`.
 
 ## Pull requests
 
@@ -155,7 +156,7 @@ done
 - Before tagging, run what a macOS checkout cannot cover on its own: `just test-linux` (the Rust suite on Linux, including the Linux-only `--local` tests) and the real-Slurm suites `just dev-cluster-e2e`, `just dev-cluster-remote-e2e`, and `just dev-cluster-otp-e2e`. The release workflow reruns the three dev-cluster suites on the tagged commit and builds nothing if one fails.
 - Create an annotated `vX.Y.Z` tag. The tag body becomes the curated summary block in the published release notes.
 - Tagging `vX.Y.Z` publishes GitHub release tarballs plus Linux `.deb` and `.rpm` assets.
-- Published releases now include `SHA256SUMS`, per-asset `.sha256` sidecars, and GitHub artifact attestations for the release assets.
+- Published releases include `SHA256SUMS`, per-asset `.sha256` sidecars, and GitHub artifact attestations for the release assets.
 - After the release assets are live, verify the published release and at least one downloaded asset:
 
 ```bash

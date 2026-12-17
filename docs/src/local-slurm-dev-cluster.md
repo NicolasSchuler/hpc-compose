@@ -1,11 +1,15 @@
-# Local Slurm Dev Cluster
+# Local Slurm cluster
 
-The local Slurm dev cluster is source-checkout tooling for running hpc-compose
-against a real throwaway scheduler on a laptop. It starts three unprivileged
-Docker or Podman containers from one image: a login node that also runs the
-controller (`slurmctld`, `slurmdbd`, MariaDB, `sshd`, and the current
-checkout's `hpc-compose` binary) and two compute nodes (`slurmd`). The image is
-Ubuntu 26.04 with Slurm 25.11.
+The local Slurm dev cluster is source-checkout tooling for trying `hpc-compose`
+against a real throwaway Slurm scheduler on your own machine (Linux or macOS).
+It runs three unprivileged Docker containers from one image (Ubuntu 26.04 with
+Slurm 25.11): a `login` node (`slurmctld`, `slurmdbd`, MariaDB, `sshd`, and
+`hpc-compose`) plus two compute nodes (`node1` and `node2`).
+
+> **Two important limits up front:**
+>
+> 1. **Host runtime only (`runtime.backend: host`):** Container backends (Pyxis/Enroot, Apptainer, Singularity) do not run nested inside the dev cluster — use `runtime.backend: host` for local scheduler smoke tests and test your container backend on the real cluster.
+> 2. **Requires rootful Docker (and a source checkout):** Release archives do not include the `dev-cluster/` scripts. Rootless Podman and rootless Docker cannot map the non-root cluster user onto `/workspace`; Docker Desktop / rootful Docker is the tested setup.
 
 Use it when you want a real scheduler smoke test before moving to a shared
 cluster. It is not a dry-run: `scripts/devcluster.sh run ...` calls real
@@ -26,13 +30,10 @@ Slurm, launch, and tracking. Use the dev cluster when you specifically want to e
 
 ## Requirements
 
-- A source checkout of this repository. Release archives install the CLI and
-  manpages, not the dev-cluster wrapper and Dockerfile.
-- Docker or Podman with a compose provider: the `docker compose` plugin, a
-  standalone `docker-compose`, or `podman compose`. The wrapper picks the first
-  one it finds; set `DEVCLUSTER_ENGINE=docker` or `DEVCLUSTER_ENGINE=podman` to
-  choose.
-- No privileged containers and no added capabilities.
+- A source checkout of this repository (release archives install only the CLI and man pages).
+- Rootful **Docker** with `docker compose` (or standalone `docker-compose`). Set `DEVCLUSTER_ENGINE=docker` if multiple container engines are installed.
+- Optional: [`just`](https://github.com/casey/just) if you want to run the maintainer test recipes (`just dev-cluster-*`).
+- No privileged containers and no added Linux capabilities.
 
 ## What the Cluster Looks Like
 
@@ -92,11 +93,12 @@ hpc-compose test --submit --dev-cluster -f dev-cluster/specs/_extra/test-pass.ya
 
 ### Test another project
 
-To use your own project in place of this repository, first finish any running
-jobs. From the hpc-compose checkout, mount your project at `/workspace`.
+To use your own project in place of this repository, finish any running jobs,
+then mount your project directory at `/workspace` from the `hpc-compose` checkout
+(replace `/path/to/your/project` with your folder):
 
 ```bash
-scripts/devcluster.sh up --project "${PROJECT_DIR:?Set PROJECT_DIR to your project directory}"
+scripts/devcluster.sh up --project /path/to/your/project
 ```
 
 Submit the mounted project's `compose.yaml`.
@@ -158,8 +160,7 @@ uses one.
 scripts/devcluster.sh run dev-cluster/specs/simulated-gpu.yaml
 ```
 
-On the current `main` checkout, look for idle GPU time on the unused
-device in the summary.
+Inspect idle GPU time on the unused simulated device in the summary:
 
 ```bash
 scripts/devcluster.sh exec hpc-compose stats -f dev-cluster/specs/simulated-gpu.yaml --summary
@@ -255,131 +256,22 @@ real cluster.
 - The munge key is baked into the image. It is a throwaway credential for a
   cluster that is reachable only from your machine.
 
-## Selectable Local Cases
+## Automated suites for contributors
 
-List the cases supported by the local scheduler.
+If you are contributing to `hpc-compose`, the repository ships end-to-end dev-cluster test suites (`just dev-cluster-e2e`, `just dev-cluster-remote-e2e`, `just dev-cluster-otp-e2e`, and selectable local cases via `just dev-cluster-cases` / `just dev-cluster-case <name>`). See [`dev-cluster/README.md`](https://github.com/NicolasSchuler/hpc-compose/blob/main/dev-cluster/README.md) for the complete contributor harness reference and scope list.
 
-```bash
-just dev-cluster-cases
-```
+## What to still verify on your real cluster
 
-Run one case at a time. This example submits work to test the checkpoint
-and resume cycle.
-
-```bash
-just dev-cluster-case preemption
-```
-
-Replace `preemption` with the case you want to exercise.
-
-| Case | What it checks |
-| --- | --- |
-| `preemption` | Signal, checkpoint, requeue and resume driven by `scontrol requeue` |
-| `partition-preemption` | Slurm preempts `scavenger` work for a higher-priority partition |
-| `node-failure` | A compute node fails under a running job and returns |
-| `fs-probes` | Active shared-filesystem probe |
-| `remote-reads` | Remote reads over SSH to the local login node |
-
-These developer cases run outside CI. The cluster stays up by default.
-Set `DEVCLUSTER_E2E_DOWN=1` to remove it and its volumes after one case. Failed runs
-retain diagnostics under `.tmp/devcluster-cases/` while successful runs clean
-their temporary state.
-
-## Automated Check
-
-This maintainer suite runs jobs on the local scheduler, then removes the
-cluster and its volumes.
-
-```bash
-DEVCLUSTER_E2E_DOWN=1 scripts/devcluster_e2e.sh
-```
-
-The script boots the cluster, runs every spec under `dev-cluster/specs`, asserts
-that each spec has an explicit expected outcome, and verifies scheduler-backed
-commands such as `status`, `ps`, and `logs` where applicable. Dedicated blocks
-cover multi-node placement, a telemetry gap while one node stops answering, the
-simulated GPUs, the site policy with its cluster profile, and a publish-safe
-bundle of a run that is verified and replayed offline. CI runs the same harness
-as a separate `Dev Cluster E2E` job with a cached image build, and the release
-workflow does not publish unless it passes.
-
-### Remote and OTP Harnesses
-
-The login node is also reachable over SSH (`sshd` + `rsync`, host port `2222`).
-Test remote submission to this local cluster with the first harness.
-
-```bash
-just dev-cluster-remote-e2e
-```
-
-The second harness changes login-node authentication and submits a job to
-test one-time passwords.
-
-```bash
-just dev-cluster-otp-e2e
-```
-
-- **Remote submit** (`devcluster_remote_e2e.sh`) drives `hpc-compose up --remote`
-  from the host and proves the thin remote-submit path: the project is staged
-  over `rsync`, a real `sbatch` runs on the login node and tracks to `COMPLETED`, and
-  `up --remote --dry-run` remains a local static preview with no second stage or
-  submission. It injects a throwaway per-run SSH key, so no credentials are
-  baked into the image.
-- **One OTP per session** (`devcluster_otp_e2e.sh`) flips the login node into an
-  OTP/2FA-requiring sshd, then runs a multi-command laptop session
-  (`up --remote`, remote `status`/`stats`/`logs`/`diff`/`pull`/`jobs list`
-  follow-ups, and remote cleanup)
-  and asserts it authenticates **exactly once** — the SSH ControlMaster
-  multiplexing hpc-compose relies on so a real login node prompts only on the
-  first connection.
-
-Both harnesses log in as `researcher@localhost` (root cannot log in) and
-route the ControlMaster socket through a per-run temp dir (nothing is written to
-your `~/.ssh`). The host SSH port is configurable with `DEVCLUSTER_SSH_PORT`
-(default `2222`) if `2222` is already in use.
-
-## Scope
-
-Validated locally:
-
-- `sbatch` submission against a real controller
-- service ordering and readiness gates
-- multi-service composition inside one allocation
-- services placed on different nodes of one allocation, reaching each other over the cluster network
-- CPU telemetry from every node of the allocation, and an honest record when a node stops answering
-- terminal accounting through `sacct`
-- scheduler-facing observability for tracked runs
-- expected failure propagation for negative smoke specs
-- `sbatch --array` fan-out with per-task accounting and `status --array`
-- the `restart_on_failure` supervisor draining to COMPLETED through real restarts
-- `cancel` driving a running job to the CANCELLED terminal state while preserving tracked metadata/logs, and `down` performing tracked-state teardown
-- artifact teardown collection resolved by `pull`/`artifacts` against a real manifest
-- scheduler inter-job dependencies (`dependency` holds a consumer until the producer ends)
-- `failure_policy: ignore` and `depends_on: service_completed_successfully` ordering
-- tracked-state readers over a real run (`debug`, `jobs`, `clean`)
-- the host-backend resume dir resolving to a real on-node path
-- `alloc` + `run` reusing one allocation via `srun`
-- cluster-profile warnings, drift detection, and the hints added to `sbatch` rejections for a wrong partition, account, or QOS
-- `debug` diagnoses for jobs that stay pending or end by walltime or deadline
-- GPU scheduling and the GPU telemetry pipeline, against simulated devices
-- preemption: USR1 checkpoint, requeue, resumed attempt, and history
-- active shared-filesystem visibility, atomic rename, and headroom probes
-- remote `status`, `stats`, `logs`, and `pull` over one staged run
-- `jobs export`, `jobs export --verify`, and offline replay of the exported bundle
-
-Still validate on the real cluster:
-
-- Pyxis/Enroot, Apptainer, or Singularity runtime behavior
-- GPU execution and real GPU measurements
+- Pyxis/Enroot, Apptainer, or Singularity container runtime behavior
+- Real GPU execution, utilization, MIG devices, and AMD ROCm GPUs
 - CPU, memory, and device limits enforced through cgroups
-- site-specific modules, filesystems, and the policy of your own site
-- high-speed interconnects and MPI launch across nodes
-- allocations larger than two nodes
+- Site-specific modules, shared filesystems, and cluster policies
+- High-speed interconnects and multi-node MPI launches
 
 ## Related Docs
 
-- [Quickstart](quickstart.md)
-- [Develop and Smoke-Test Locally](development-workflow.md)
-- [Onboard a Cluster Site](cluster-profiles.md)
-- [Operate a Real Cluster Run](runbook.md)
-- [Troubleshoot a Failed Run](troubleshooting.md)
+- [Your first cluster job](quickstart.md)
+- [Develop locally](development-workflow.md)
+- [Cluster guides](cluster-profiles.md)
+- [Submit a job](runbook.md)
+- [Troubleshoot a run](troubleshooting.md)

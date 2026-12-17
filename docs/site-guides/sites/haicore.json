@@ -84,7 +84,7 @@
     "accounts": [
       {
         "name": "assigned project/account",
-        "hpc_compose": "x-slurm.account",
+        "hpc_compose": "slurm.account",
         "evidence": "The batch page documents `--account=<group-name>` and says it may be needed when more than one group is assigned; it does not publish a universal account value."
       }
     ],
@@ -93,19 +93,19 @@
         "name": "normal",
         "access": "legacy default for users with access",
         "limits": "up to 1 node, 72 hours, and 4 full GPUs per job",
-        "hpc_compose": "x-slurm.partition: normal"
+        "hpc_compose": "slurm.partition: normal"
       },
       {
         "name": "advanced",
         "access": "special privilege requested through support",
         "limits": "legacy page lists up to 10 nodes and 72 hours",
-        "hpc_compose": "x-slurm.partition: advanced"
+        "hpc_compose": "slurm.partition: advanced"
       }
     ],
     "qos": [
       {
         "name": "not confirmed",
-        "hpc_compose": "omit x-slurm.qos unless the site or your project gives a value",
+        "hpc_compose": "omit slurm.qos unless the site or your project gives a value",
         "evidence": "No HAICORE-specific QOS name was published on the primary pages reviewed."
       }
     ],
@@ -113,7 +113,7 @@
       {
         "name": "full A100",
         "request": "gpu:full:N",
-        "notes": "The legacy batch page documents `gpu:full:N` (`x-slurm.gres: gpu:full:1`); newer/migrated HAICORE partitions (for example `account=kastel`, `partition=normal`) use `gpu:1` instead. Confirm with `scontrol` or `sinfo` on your target login host."
+        "notes": "The legacy batch page documents `gpu:full:N` (`slurm.gres: gpu:full:1`); newer/migrated HAICORE partitions (for example `account=kastel`, `partition=normal`) use `gpu:1` instead. Confirm with `scontrol` or `sinfo` on your target login host."
       },
       {
         "name": "MIG 1g.5gb",
@@ -147,7 +147,7 @@
     },
     {
       "name": "Host modules",
-      "hpc_compose": "runtime.backend: host plus x-env.modules (and optional x-slurm.setup)",
+      "hpc_compose": "runtime.backend: host plus modules (and optional slurm.setup)",
       "verification": "Use `module spider`, `module show`, and a finite allocation-backed smoke test.",
       "status": "Available for software provided through modules; exact names are site state."
     }
@@ -164,7 +164,7 @@
     ],
     "notes": [
       "Look up a specific package with `module spider NAME`. Replace `category/name/version` with the exact installed module name and check it with `module show` before using this setup fragment.",
-      "Prefer declarative `x-env.modules` (with optional `purge: true` and `load: [...]`) so `hpc-compose` initializes the site module system and checks module availability during preflight. Use `x-slurm.setup` only for extra shell steps.",
+      "Prefer declarative `modules` (with optional `purge: true` and `load: [...]`) so `hpc-compose` initializes the site module system and checks module availability during preflight. Use `slurm.setup` only for extra shell steps.",
       "The HoreKa 2 transition page says the software environment moves to EasyBuild and module names differ; discover names on the actual target login node instead of copying legacy examples.",
       "Do not leave a noisy `module avail` in production job scripts."
     ]
@@ -189,7 +189,7 @@
       "visibility": "one node",
       "lifetime": "job walltime",
       "hpc_compose_role": "node-local temporary extraction or scratch inside a job",
-      "avoid": "x-slurm.cache_dir or cross-node handoff"
+      "avoid": "slurm.cache_dir or cross-node handoff"
     },
     {
       "name": "BeeOND",
@@ -251,10 +251,10 @@
     }
   ],
   "cache_policy": {
-    "cache": "Put `x-slurm.cache_dir` on a globally visible workspace or other approved shared filesystem. Do not use `$TMPDIR`, `/tmp`, BeeOND, or another job-local path.",
-    "temporary": "For Enroot extraction scratch, prefer a node-local path such as `/tmp/${USER}-hpc-compose-enroot` through `x-slurm.enroot_temp_dir`; keep the final image cache on shared storage.",
+    "cache": "Put `slurm.cache_dir` on a globally visible workspace or other approved shared filesystem. Do not use `$TMPDIR`, `/tmp`, BeeOND, or another job-local path.",
+    "temporary": "For Enroot extraction scratch, prefer a node-local path such as `/tmp/${USER}-hpc-compose-enroot` through `slurm.enroot_temp_dir`; keep the final image cache on shared storage.",
     "durability": "Treat workspace expiry as an operational deadline. Keep canonical checkpoints and exported results in an approved durable location, and rehearse copying them out before expiry or job teardown.",
-    "beeond": "Request BeeOND with `x-slurm.constraint: BEEOND` only for job-local shared scratch and copy results to global storage before the allocation exits."
+    "beeond": "Request BeeOND with `slurm.constraint: BEEOND` only for job-local shared scratch and copy results to global storage before the allocation exits."
   },
   "smoke_probes": [
     {
@@ -264,7 +264,7 @@
         "hpc-compose --offline validate -f compose.yaml",
         "hpc-compose --offline lint --allow-warnings -f compose.yaml",
         "hpc-compose --offline plan -f compose.yaml --quiet",
-        "hpc-compose --offline explain -f compose.yaml --field x-slurm"
+        "hpc-compose --offline explain -f compose.yaml --field slurm"
       ],
       "expected": "a valid spec, understood lint findings, the intended service order and the expected partition, account and GRES in the generated `#SBATCH` directives"
     },
@@ -317,7 +317,7 @@
     "Legacy `normal` is documented as single-node; do not submit a multi-node spec there. `advanced` needs explicit privilege.",
     "The legacy page documents 5000 GPU-hours per user per year and at most 3 concurrently running jobs. These are quota facts, not reservations; re-check them during the migration.",
     "A full GPU request is `gpu:full:N` on the legacy batch page, while migrated HAICORE partitions (`partition=normal`) use `gpu:N` (e.g. `gpu:1`) where `gpu:full` does not exist. Confirm the exact GRES spelling with `scontrol` or your target system page before submitting.",
-    "No HAICORE-specific QOS name was confirmed. Omit `x-slurm.qos` rather than guessing.",
+    "No HAICORE-specific QOS name was confirmed. Omit `slurm.qos` rather than guessing.",
     "The login pages and batch pages disagree on the number of login nodes behind the service. Use the documented endpoint and treat host count as an implementation detail.",
     "The migration page describes x86 and ARM login/compute targets, new partitions, project-based HAICORE access, and data movement. Those future/transition facts are not silently substituted into this legacy guide.",
     "Queue and idle-resource observations are advisory. They neither reserve resources nor guarantee that a job starts immediately."
@@ -346,7 +346,7 @@
     {
       "symptom": "Enroot import fails near squashfs creation with `Stale file handle`",
       "interpretation": "extraction scratch may be on shared storage",
-      "checks": "move only `x-slurm.enroot_temp_dir` to node-local temporary storage; keep final cache shared"
+      "checks": "move only `slurm.enroot_temp_dir` to node-local temporary storage; keep final cache shared"
     },
     {
       "symptom": "Data disappears after the job or workspace expiry",

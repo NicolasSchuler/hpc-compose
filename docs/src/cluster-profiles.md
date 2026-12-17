@@ -1,10 +1,9 @@
-# Onboard a Cluster Site
+# Cluster guides and site onboarding
 
-Cluster profiles let `validate` and `preflight` compare a spec against
-site-specific Slurm, runtime, MPI, storage, and policy hints. They are advisory
-snapshots, not provisioning or authorization records.
+A **cluster profile** (`.hpc-compose/cluster.toml`) records what a Slurm cluster supports — partitions, GPU types, container runtimes, MPI stacks, and optional site policies — so `validate` and `preflight` can warn you early when a job does not fit the site. Cluster profiles are advisory snapshots; they never provision storage or modify your `compose.yaml`.
 
-For HAICORE-specific resource, workspace, and container notes, see [HAICORE Guide](haicore-guide.md).
+- **Available site guides:** [HAICORE at KIT](haicore-guide.md) (see `docs/site-guides/` in the repository to contribute a verified guide for another cluster).
+- **Onboarding your own cluster:** Generate a profile on your login node below.
 
 On the target login node, inspect the detected profile first. This queries
 local tools and prints TOML without replacing a saved profile.
@@ -25,12 +24,12 @@ hpc-compose doctor cluster-report
 
 The profile generator uses available local tools and environment hints:
 
-- `sinfo`, `scontrol`, and `srun --mpi=list`
-- selected runtime binaries
-- shared-path environment hints
-- loaded MPI stack hints from `PATH`, `MPI_HOME`, `MPI_DIR`, `I_MPI_ROOT`, `EBROOTOPENMPI`, and `EBROOTMPICH`
+- Slurm partitions, limits, and MPI types (`sinfo`, `scontrol`, `srun --mpi=list`)
+- Available container runtimes (Pyxis/Enroot, Apptainer, Singularity)
+- Shared-storage environment hints
+- Loaded MPI stacks from `PATH` and standard site variables (`MPI_HOME`, `MPI_DIR`, `I_MPI_ROOT`, EasyBuild `EBROOTOPENMPI`/`EBROOTMPICH`)
 
-`[distributed]` is **not** auto-discovered; it is a hand-maintained section whose defaults (`rdzv_port`, `rdzv_port_base`, `rdzv_port_span`, and `[distributed.env]`) are injected into multi-node distributed services.
+`[distributed]` is **not** auto-discovered; maintain it by hand when you want default rendezvous ports (`rdzv_port`, `rdzv_port_base`, `rdzv_port_span`) or distributed environment variables (`[distributed.env]`, such as `NCCL_DEBUG`) injected into multi-node services.
 
 It does not run `module avail`. Module-only MPI installations can be added manually as `[[mpi_installations]]` entries with `manual = true` so subsequent profile refreshes preserve them and drift checks skip them.
 
@@ -47,7 +46,7 @@ Support teams can edit optional sections such as:
 - `[slurm.defaults]`
 - `[slurm.required]`
 
-Newly generated profiles omit empty table arrays (`filesystems`, `mpi_installations`, `software.modules`). If you are editing an older profile that still contains `filesystems = []`, `mpi_installations = []`, or `modules = []`, delete the `= []` line before appending `[[filesystems]]`, `[[mpi_installations]]`, or `[[software.modules]]` — TOML rejects defining the same key twice. Note also that `doctor cluster-report` refreshes rewrite the file through `toml::to_string_pretty`, so inline `#` comments are not preserved.
+Newly generated profiles omit empty table arrays (`filesystems`, `mpi_installations`, `software.modules`). If you are editing an older profile that still contains `filesystems = []`, `mpi_installations = []`, or `modules = []`, delete the `= []` line before appending `[[filesystems]]`, `[[mpi_installations]]`, or `[[software.modules]]` — TOML rejects defining the same key twice. Note that regenerating a profile rewrites the TOML cleanly and does not preserve inline `#` comments.
 
 Example hand-maintained policy additions:
 
@@ -80,10 +79,6 @@ account = "my-project"
 During `preflight`, `[containers].approved_backends`, `[slurm.defaults]`, and `[slurm.required]` emit advisory warnings when a spec disagrees (`validate` checks capability facts only, not policy packs; `[site]`, `[[software.modules]]`, `[[filesystems]]`, `[gpu]`, and `[network]` are recorded advisory facts). Policy sections never silently add modules, bind mounts, environment variables, or `#SBATCH` directives to user specs.
 
 ## Drift Checks and Multi-Cluster Profiles
-
-The `--diff`, `--check` and `--remote` options here require `main`.
-On 0.2.4, run `hpc-compose doctor cluster-report --out -` on the login
-node and compare the printed TOML to your saved file.
 
 After maintenance or a Slurm upgrade, compare the current login node with
 the saved profile. This checks live capabilities without rewriting the profile.
@@ -125,7 +120,10 @@ login_host = "juwels"
 cluster_profile = ".hpc-compose/juwels.toml"
 ```
 
-Pass `--profile <name>` to bind that cluster's capability profile and remote staging settings — make sure each referenced `cluster_profile` file (such as `.hpc-compose/haicore.toml` and `.hpc-compose/juwels.toml`) exists before running spec commands under that profile (for example with `hpc-compose --profile juwels doctor cluster-report --remote`). Run `hpc-compose jobs list --all-profiles` to inspect tracked jobs across every configured remote profile with explicit `ok` / `unreachable` / `version_skew` status. Note that `doctor cluster-report --remote` runs on the login node directly (without a staged checkout), requires a matching `hpc-compose` binary on that host, and does not accept `--remote-install`.
+- Pass `--profile <name>` to select that cluster's profile and remote settings.
+- Create each referenced `cluster_profile` file before running spec commands under that profile (for example `hpc-compose --profile juwels doctor cluster-report --remote`).
+- Run `hpc-compose jobs list --all-profiles` to inspect tracked jobs across every configured cluster (`ok`, `unreachable`, or `version_skew`).
+- Note that `doctor cluster-report --remote` runs directly on the login node (without staging the repository), requires a matching `hpc-compose` binary there, and does not accept `--remote-install`.
 
 ## Policy, Provisioning, and In-Allocation Setup
 
@@ -135,7 +133,7 @@ Keep these boundaries separate:
 | --- | --- | --- |
 | `.hpc-compose/cluster.toml` | Gives validation/preflight advisory facts and site hints | Grant account/QOS access, allocate storage, or alter the spec |
 | `hpc-compose workspace status/allocate/extend/release` | Drives a configured site's shipped `ws_*` lifecycle and records observed path/expiry | Create cache/checkpoint/artifact subdirectories or move durable data before release |
-| `x-env` (`modules`, `spack`, `env`) | Declaratively loads site modules / Spack views inside the allocation and validates module availability in `preflight` | Provision missing software stacks or install packages |
+| `modules`, `spack`, and `slurm.env` | Declaratively loads site modules / Spack views inside the allocation and validates module availability in `preflight` | Provision missing software stacks or install packages |
 | `slurm.setup` | Runs explicit shell setup commands inside the started allocation | Repair missing submission-host paths or provision resources before `sbatch` |
 
 `hpc-compose up` and `up --remote` deliberately do not provision accounts,
@@ -189,9 +187,9 @@ site.
 
 ## Related Docs
 
-- [HAICORE@KIT Guide](haicore-guide.md)
-- [Local Slurm Dev Cluster](local-slurm-dev-cluster.md)
-- [Operate a Real Cluster Run](runbook.md)
-- [Troubleshoot a Failed Run](troubleshooting.md)
-- [Runtime Backends](runtime-backends.md)
-- [Spec Reference](spec-reference.md#servicesnameslurmmpi)
+- [HAICORE at KIT](haicore-guide.md)
+- [Local Slurm cluster](local-slurm-dev-cluster.md)
+- [Submit a job](runbook.md)
+- [Troubleshoot a run](troubleshooting.md)
+- [Choose a runtime](runtime-backends.md)
+- [YAML fields: MPI](spec-reference.md#servicesnameslurmmpi)

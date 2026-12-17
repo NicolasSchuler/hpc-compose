@@ -4,9 +4,12 @@ If a worker connects while Redis is starting, its first request can fail.
 Use the offline preview to check when the worker can start, then trace
 a time limit from your YAML to the Slurm batch script.
 
-> **Before you start** · Use [hpc-compose 0.2.1 or later](installation.md)
+> **Before you start** · Use [hpc-compose 0.5.0 or later](installation.md)
 > on Linux or macOS. You won’t need a cluster account, a container runtime
 > or any compute quota.
+>
+> **New to Slurm?** · Read [Slurm and container basics](slurm-container-basics.md),
+> a 5-minute introduction.
 
 ## Save the example
 
@@ -61,7 +64,7 @@ hpc-compose --offline plan \
 ```
 
 Look for `spec is valid`, then read the tree from the top. Both services
-share one Slurm allocation.
+share one Slurm [allocation](glossary.md#allocation).
 
 ```text
 spec is valid
@@ -71,7 +74,8 @@ redis cache miss
         └── depends_on: redis [service_healthy]
 ```
 
-A `cache miss` means the image needs preparation before the job runs.
+A [`cache miss`](glossary.md#cache-miss) means the
+[image](glossary.md#image) needs preparation before the job runs.
 It’s normal during this preview. Some terminals use plain lines such as
 `|--` to draw the tree.
 
@@ -87,8 +91,9 @@ From a repository checkout, you can also replace `-f compose.yaml` with
 ## See what the worker waits for
 
 - **Redis** gets up to 30 seconds to accept a TCP connection on `127.0.0.1:6379`.
+  This is its [readiness](glossary.md#readiness) check.
 - **The worker** waits for that check to succeed because its `depends_on`
-  entry specifies `service_healthy`. Once started, it sends `PING` to check
+  entry specifies [`service_healthy`](glossary.md#service-healthy). Once started, it sends `PING` to check
   that Redis can answer a request.
 
 Try changing `service_healthy` to `service_started` in your copy and preview
@@ -97,8 +102,9 @@ before continuing.
 
 ## Find the time limit in the batch script
 
-The YAML requests 15 minutes under `slurm.time`. Ask the CLI which part of
-the script that field controls.
+The YAML requests a 15-minute [time limit](glossary.md#time-limit) under
+`slurm.time`. Ask the CLI which part of the
+[batch script](glossary.md#batch-script) that field controls.
 
 ```bash
 hpc-compose --offline explain \
@@ -111,7 +117,8 @@ job, so both services share the same 15 minutes.
 ## What the preview establishes
 
 The CLI read the file and resolved a plan. It did not download images, open a
-connection to Redis, start a process on a compute node or submit a job.
+connection to Redis, start a process on a [compute node](glossary.md#compute-node)
+or submit a job.
 The example’s shared cache path is a placeholder. Before running a workload,
 choose [a runtime](runtime-backends.md) and storage that your site supports.
 
@@ -124,4 +131,5 @@ worker keeps running until stopped or until the job reaches its time limit.
 - [Choose an example](examples.md)
 - [Plan your workflow](task-guide.md)
 - [YAML fields](spec-reference.md)
-- [Adapt a Docker Compose file](docker-compose-migration.md)
+- [Adapt Docker Compose](docker-compose-migration.md)
+- [Glossary](glossary.md)
