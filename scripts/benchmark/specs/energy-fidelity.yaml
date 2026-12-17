@@ -1,0 +1,47 @@
+version: "2"
+name: benchmark-energy-fidelity
+
+runtime:
+  backend: pyxis
+
+slurm:
+  job_name: bench-fidelity
+  time: "00:15:00"
+  mem: 32G
+  cpus_per_task: 4
+  gpus: 1
+  cache_dir: ${CACHE_DIR:-/var/cache/hpc-compose}
+  metrics:
+    enabled: true
+    interval: 5s
+    collectors: [gpu, slurm, cpu]
+  artifacts:
+    digests: true
+    export_dir: ${EXPORT_DIR:-./results/${SLURM_JOB_ID}}
+    paths:
+      - /hpc-compose/job/results/**
+
+services:
+  driver:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.6.3@sha256:b8374cee0a1acaec8b64525ff77560f30443f67bd0fc1956a3529504a89f823b}
+    environment:
+      LOAD_MODE: ${LOAD_MODE:-steady}
+      DURATION_S: ${DURATION_S:-120}
+      ACTIVE_S: ${ACTIVE_S:-7}
+      IDLE_S: ${IDLE_S:-6}
+      MATRIX_SIZE: ${MATRIX_SIZE:-4096}
+    volumes:
+      - ${BENCHMARK_SCRIPTS_DIR:-..}:/benchmark:ro
+    slurm:
+      gpus: 1
+      cpus_per_task: 4
+    script: |
+      set -eu
+      mkdir -p /hpc-compose/job/results
+      python3 /benchmark/load_generators.py gpu-load \
+        --mode "$LOAD_MODE" \
+        --duration-s "$DURATION_S" \
+        --active-s "$ACTIVE_S" \
+        --idle-s "$IDLE_S" \
+        --matrix-size "$MATRIX_SIZE" \
+        --schedule-out /hpc-compose/job/results/schedule.json

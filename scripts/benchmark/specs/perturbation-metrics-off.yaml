@@ -1,0 +1,8 @@
+version: "2"
+extends: ./perturbation-overhead.yaml
+name: benchmark-perturbation-metrics-off
+
+slurm:
+  job_name: bench-perturbation-off
+  metrics:
+    enabled: false

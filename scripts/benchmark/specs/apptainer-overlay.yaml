@@ -1,0 +1,9 @@
+version: "2"
+extends: ./vllm-phase-eval.yaml
+name: benchmark-vllm-phase-eval-apptainer
+
+runtime:
+  backend: apptainer
+
+slurm:
+  job_name: bench-phase-eval-apptainer

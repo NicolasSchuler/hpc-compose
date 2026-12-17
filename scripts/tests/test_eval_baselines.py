@@ -374,6 +374,94 @@ class EvalBaselinesTests(unittest.TestCase):
         self.assertEqual(ts_cet, ts_utc_iso)
         self.assertEqual(ts_utc_naive, ts_utc_iso)
 
+    def test_gap_aware_watchdog_resets_idle_streak_across_blackout_gap(self):
+        # 6s idle, then 30s blackout gap, then 6s idle -> naive bridges to 42s (>=15s alert),
+        # while gap-aware resets streak across the gap (max continuous idle = 6s < 15s -> no alert).
+        samples = [
+            eval_baselines.GpuSample(ts=0.0, node="n1", device_id="GPU-0", util_gpu_pct=0.0, power_w=25.0),
+            eval_baselines.GpuSample(ts=3.0, node="n1", device_id="GPU-0", util_gpu_pct=0.0, power_w=25.0),
+            eval_baselines.GpuSample(ts=6.0, node="n1", device_id="GPU-0", util_gpu_pct=0.0, power_w=25.0),
+            eval_baselines.GpuSample(ts=36.0, node="n1", device_id="GPU-0", util_gpu_pct=0.0, power_w=25.0),
+            eval_baselines.GpuSample(ts=39.0, node="n1", device_id="GPU-0", util_gpu_pct=0.0, power_w=25.0),
+            eval_baselines.GpuSample(ts=42.0, node="n1", device_id="GPU-0", util_gpu_pct=0.0, power_w=25.0),
+        ]
+        naive = eval_baselines.analyze_manual_naive(samples, watchdog_window_s=15.0)
+        gap_aware = eval_baselines.analyze_manual_gap_aware(
+            samples, expected_interval_s=3.0, watchdog_window_s=15.0
+        )
+        self.assertTrue(naive["idle_alert_triggered"])
+        self.assertFalse(gap_aware["idle_alert_triggered"])
+
+    def test_score_validity_rule_and_nvml_ref_summary(self):
+        # Truth=10000 J with 30s injected gap: naive over-reports & discloses 0s;
+        # gap-aware passes bound & disclosure but has no comparison gate (excluded_by_pipeline=False);
+        # hpc-compose passes all 3 ONLY when observed excluded in report.html run_inclusions.
+        naive_score = eval_baselines.score_validity_rule(
+            truth_energy_j=10000.0,
+            reported={"energy_j": 11500.0, "observed_s": 90.0, "uncovered_s": 0.0},
+            injected_gap_s=30.0,
+            expected_interval_s=1.0,
+            excluded_by_pipeline=False,
+        )
+        self.assertFalse(naive_score["bound_sound"])
+        self.assertFalse(naive_score["disclosure_accurate"])
+        self.assertFalse(naive_score["gated_excluded"])
+
+        gap_score = eval_baselines.score_validity_rule(
+            truth_energy_j=10000.0,
+            reported={"energy_j": 7500.0, "observed_s": 60.0, "uncovered_s": 30.0},
+            injected_gap_s=30.0,
+            expected_interval_s=1.0,
+            excluded_by_pipeline=False,
+        )
+        self.assertTrue(gap_score["bound_sound"])
+        self.assertTrue(gap_score["disclosure_accurate"])
+        self.assertFalse(gap_score["gated_excluded"])
+
+        hpc_unobserved_gate = eval_baselines.score_validity_rule(
+            truth_energy_j=10000.0,
+            reported={"energy_j": 7500.0, "observed_s": 60.0, "uncovered_s": 30.0, "coverage_ratio": 0.6667},
+            injected_gap_s=30.0,
+            expected_interval_s=5.0,
+            excluded_by_pipeline=None,
+        )
+        self.assertFalse(hpc_unobserved_gate["gated_excluded"])
+        self.assertFalse(hpc_unobserved_gate["gate_observed"])
+
+        hpc_score = eval_baselines.score_validity_rule(
+            truth_energy_j=10000.0,
+            reported={"energy_j": 7500.0, "observed_s": 60.0, "uncovered_s": 30.0, "coverage_ratio": 0.6667},
+            injected_gap_s=30.0,
+            expected_interval_s=5.0,
+            excluded_by_pipeline=True,
+        )
+        self.assertTrue(hpc_score["all_passed"])
+        self.assertTrue(hpc_score["gate_observed"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            nvml_file = Path(tmp) / "nvml_ref.jsonl"
+            rows = [
+                {"ts_unix": 1000.0 + i, "gpu_index": 0, "source": "nvml", "total_energy_mj": 500000 + i * 200000}
+                for i in range(6)
+            ]
+            nvml_file.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            # Fractional window [1000.5, 1004.5] is 4.0 s @ 200 W = 800.0 J via edge interpolation.
+            summary = eval_baselines.nvml_ref_summary(nvml_file, start_s=1000.5, end_s=1004.5)
+            self.assertEqual(summary["energy_j"], 800.0)
+            self.assertTrue(summary["edge_interpolated"])
+            self.assertTrue(summary["smooth_1hz"])
+
+            report_html = Path(tmp) / "report.html"
+            report_html.write_text(
+                '<html><script id="hpc-report-data" type="application/json">'
+                '{"run_inclusions":[{"job_id":"301","included_by_default":false,"exclusion_reasons":["uptime < 95%"]}]}'
+                "</script></html>",
+                encoding="utf-8",
+            )
+            inc = eval_baselines.extract_report_inclusions(report_html)
+            self.assertIn("301", inc)
+            self.assertFalse(inc["301"]["included_by_default"])
+
 
 if __name__ == "__main__":
     unittest.main()

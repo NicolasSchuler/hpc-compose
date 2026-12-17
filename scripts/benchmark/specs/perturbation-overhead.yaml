@@ -1,0 +1,94 @@
+version: "2"
+name: benchmark-perturbation-overhead
+
+runtime:
+  backend: pyxis
+
+slurm:
+  job_name: bench-perturbation
+  time: "00:20:00"
+  mem: 48G
+  cpus_per_task: 8
+  gpus: 1
+  cache_dir: ${CACHE_DIR:-/var/cache/hpc-compose}
+  metrics:
+    enabled: true
+    interval: 5s
+    collectors: [gpu, slurm, cpu]
+  watchdog:
+    enabled: true
+    action: warn
+  phases:
+    - name: model_load
+      enter: vllm:started
+      exit: vllm:healthy
+      expect_idle: [gpu]
+      expect: 2m
+    - name: open_loop_serve
+      enter: client:started
+      exit: client:exited
+      expect: 3m
+    - name: teardown
+      enter: client:exited
+      exit: vllm:exited
+  complete_on: [client]
+  artifacts:
+    digests: true
+    export_dir: ${EXPORT_DIR:-./results/${SLURM_JOB_ID}}
+    paths:
+      - /hpc-compose/job/results/**
+
+services:
+  vllm:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.6.3@sha256:b8374cee0a1acaec8b64525ff77560f30443f67bd0fc1956a3529504a89f823b}
+    environment:
+      MODEL_NAME: ${MODEL_NAME:-/models/Qwen2.5-3B-Instruct}
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+    volumes:
+      - ${MODEL_CACHE_DIR:-/var/cache/hpc-compose/models}:/models:ro
+    slurm:
+      gpus: 1
+      cpus_per_task: 6
+    readiness:
+      type: http
+      url: http://127.0.0.1:8000/health
+      timeout: 10m
+    script: |
+      set -eu
+      exec python3 -m vllm.entrypoints.openai.api_server \
+        --model "$MODEL_NAME" \
+        --host 127.0.0.1 \
+        --port 8000 \
+        --max-model-len "${VLLM_MAX_MODEL_LEN:-2048}" \
+        --gpu-memory-utilization "${VLLM_GPU_MEM_UTIL:-0.85}"
+
+  client:
+    image: python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
+    depends_on:
+      vllm:
+        condition: service_healthy
+    environment:
+      OPENAI_BASE_URL: http://127.0.0.1:8000/v1
+      MODEL_NAME: ${MODEL_NAME:-/models/Qwen2.5-3B-Instruct}
+      RATE_RPS: ${RATE_RPS:-1.5}
+      WARMUP_S: ${WARMUP_S:-20}
+      MEASURE_S: ${MEASURE_S:-90}
+      MAX_TOKENS: ${MAX_TOKENS:-64}
+      RUN_SEED: ${RUN_SEED:-2027}
+    volumes:
+      - ${BENCHMARK_SCRIPTS_DIR:-..}:/benchmark:ro
+    slurm:
+      cpus_per_task: 2
+    script: |
+      set -eu
+      mkdir -p /hpc-compose/job/results
+      python3 /benchmark/load_generators.py open-loop \
+        --base-url "$OPENAI_BASE_URL" \
+        --model "$MODEL_NAME" \
+        --rate-rps "$RATE_RPS" \
+        --warmup-s "$WARMUP_S" \
+        --measure-s "$MEASURE_S" \
+        --max-tokens "$MAX_TOKENS" \
+        --seed "$RUN_SEED" \
+        --out-dir /hpc-compose/job/results

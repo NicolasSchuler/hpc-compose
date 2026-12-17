@@ -1,0 +1,164 @@
+version: "2"
+name: benchmark-vllm-phase-eval
+
+runtime:
+  backend: pyxis
+
+slurm:
+  job_name: bench-phase-eval
+  time: "00:30:00"
+  mem: 48G
+  cpus_per_task: 8
+  gpus: 1
+  cache_dir: ${CACHE_DIR:-/var/cache/hpc-compose}
+  metrics:
+    enabled: true
+    interval: 5s
+    collectors: [gpu, slurm, cpu]
+  watchdog:
+    enabled: true
+    action: warn
+  phases:
+    - name: model_load
+      enter: vllm:started
+      exit: vllm:healthy
+      expect_idle: [gpu]
+      expect: 3m
+      warn_after: 10m
+    - name: warmup
+      enter: client:started
+      exit: client:marker
+      min: 8s
+      expect: 20s
+    - name: eval
+      enter: client:marker
+      exit: client:exited
+      min: 10s
+      expect: 10m
+      warn_after: 25m
+    - name: teardown
+      enter: client:exited
+      exit: vllm:exited
+      expect: 30s
+  extract:
+    - name: vllm_gen_tok_s
+      service: vllm
+      pattern: 'Avg generation throughput:\s*(?P<value>[0-9]+(?:\.[0-9]+)?)\s*tokens/s'
+      unit: tok/s
+      direction: higher_is_better
+  complete_on: [client]
+  artifacts:
+    digests: true
+    export_dir: ${EXPORT_DIR:-./results/${SLURM_JOB_ID}}
+    paths:
+      - /hpc-compose/job/results/**
+
+services:
+  vllm:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.6.3@sha256:b8374cee0a1acaec8b64525ff77560f30443f67bd0fc1956a3529504a89f823b}
+    environment:
+      MODEL_NAME: ${MODEL_NAME:-/models/Qwen2.5-3B-Instruct}
+      VLLM_SERVING_MODE: ${VLLM_SERVING_MODE:-cuda_graph}
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+    volumes:
+      - ${MODEL_CACHE_DIR:-/var/cache/hpc-compose/models}:/models:ro
+    slurm:
+      gpus: 1
+      cpus_per_task: 6
+    readiness:
+      type: http
+      url: http://127.0.0.1:8000/health
+      timeout: 10m
+    script: |
+      set -eu
+      extra_args=""
+      if [ "$VLLM_SERVING_MODE" = "enforce_eager" ]; then
+        extra_args="--enforce-eager"
+      fi
+      # shellcheck disable=SC2086
+      exec python3 -m vllm.entrypoints.openai.api_server \
+        --model "$MODEL_NAME" \
+        --host 127.0.0.1 \
+        --port 8000 \
+        --max-model-len "${VLLM_MAX_MODEL_LEN:-2048}" \
+        --gpu-memory-utilization "${VLLM_GPU_MEM_UTIL:-0.85}" \
+        $extra_args
+
+  client:
+    image: python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
+    depends_on:
+      vllm:
+        condition: service_healthy
+    environment:
+      OPENAI_BASE_URL: http://127.0.0.1:8000/v1
+      MODEL_NAME: ${MODEL_NAME:-/models/Qwen2.5-3B-Instruct}
+      TASKS: ${TASKS:-hellaswag}
+      LM_EVAL_LIMIT: ${LM_EVAL_LIMIT:-64}
+      LM_EVAL_CONCURRENT: ${LM_EVAL_CONCURRENT:-8}
+      WARMUP_MIN_S: ${WARMUP_MIN_S:-12}
+      HF_HOME: /hf-cache
+      HF_DATASETS_CACHE: /hf-cache/datasets
+      HF_HUB_OFFLINE: "1"
+      HF_DATASETS_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+    volumes:
+      - ${MODEL_CACHE_DIR:-/var/cache/hpc-compose/models}:/models:ro
+      - ${HF_CACHE_DIR:-/var/cache/hpc-compose/hf}:/hf-cache:ro
+    prepare:
+      commands:
+        - pip install --no-cache-dir lm-eval==0.4.8
+    slurm:
+      cpus_per_task: 2
+    script: |
+      set -eu
+      mkdir -p /hpc-compose/job/results
+
+      # Real warmup phase (> sampler interval) so KV cache and CUDA/JIT kernels warm up cleanly
+      # without triggering sub-interval energy withholding.
+      python3 - "$OPENAI_BASE_URL" "$MODEL_NAME" "$WARMUP_MIN_S" "${HPC_COMPOSE_PHASE_FILE:-}" <<'PY'
+      import json, sys, time, urllib.request
+
+      base_url, model, min_s, phase_file = sys.argv[1].rstrip("/"), sys.argv[2], float(sys.argv[3]), sys.argv[4]
+      t_start = time.monotonic()
+      prompt = "Summarize why phase-attributed GPU telemetry clarifies startup overhead."
+      sent = 0
+      while (time.monotonic() - t_start) < min_s or sent < 4:
+          payload = json.dumps({"model": model, "prompt": prompt, "max_tokens": 32, "temperature": 0.0}).encode("utf-8")
+          req = urllib.request.Request(f"{base_url}/completions", data=payload, headers={"Content-Type": "application/json"}, method="POST")
+          with urllib.request.urlopen(req, timeout=60.0) as resp:
+              resp.read()
+          sent += 1
+      now_unix = int(time.time())
+      if phase_file:
+          with open(phase_file, "a", encoding="utf-8") as fh:
+              fh.write(json.dumps({"phase": "warmup", "event": "exit", "ts_unix": now_unix}) + "\n")
+              fh.write(json.dumps({"phase": "eval", "event": "enter", "ts_unix": now_unix}) + "\n")
+      PY
+
+      t0=$(date -u +%s)
+      lm_eval \
+        --model local-completions \
+        --model_args "base_url=$OPENAI_BASE_URL/completions,model=$MODEL_NAME,tokenizer=$MODEL_NAME,num_concurrent=$LM_EVAL_CONCURRENT" \
+        --tasks "$TASKS" \
+        --limit "$LM_EVAL_LIMIT" \
+        --output_path /hpc-compose/job/results
+      t1=$(date -u +%s)
+      elapsed=$(( t1 > t0 ? t1 - t0 : 1 ))
+      if [ -n "${HPC_COMPOSE_APP_METRICS_FILE:-}" ]; then
+        python3 - "$t1" "$elapsed" "$LM_EVAL_LIMIT" "$HPC_COMPOSE_APP_METRICS_FILE" /hpc-compose/job/results <<'PY'
+      import glob, json, sys
+      ts_unix, elapsed, limit, out_file, res_dir = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5]
+      rows = [{"ts_unix": ts_unix, "service": "client", "name": "eval_samples_per_s", "value": round(limit / elapsed, 4), "unit": "samples/s", "direction": "higher_is_better"}]
+      for path in sorted(glob.glob(f"{res_dir}/**/results*.json", recursive=True)):
+          data = json.loads(open(path, encoding="utf-8").read())
+          for task_metrics in (data.get("results") or {}).values():
+              for k, v in task_metrics.items():
+                  if k.startswith("acc") and isinstance(v, (int, float)):
+                      rows.append({"ts_unix": ts_unix, "service": "client", "name": "lm_eval_acc", "value": round(float(v), 4), "unit": "ratio", "direction": "higher_is_better"})
+                      break
+      with open(out_file, "a", encoding="utf-8") as fh:
+          for row in rows:
+              fh.write(json.dumps(row) + "\n")
+      PY
+      fi

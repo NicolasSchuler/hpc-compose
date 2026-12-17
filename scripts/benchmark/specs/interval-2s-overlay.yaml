@@ -1,0 +1,6 @@
+version: "2"
+
+slurm:
+  metrics:
+    enabled: true
+    interval: 2s
