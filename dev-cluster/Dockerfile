@@ -20,7 +20,7 @@ FROM rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 # Pre-build and cache third-party dependencies in their own Docker layer so
-# edits to src/, docs/, examples/, or schema/ do not recompile ~130 crates.
+# edits to src/ or schema/ do not recompile ~130 crates.
 RUN mkdir -p src/bin \
  && printf 'fn main() {}\n' > src/main.rs \
  && printf 'fn main() {}\n' > src/bin/gen-manpages.rs \
@@ -29,9 +29,6 @@ RUN mkdir -p src/bin \
  && rm -rf src target/release/.fingerprint/hpc-compose-* target/release/deps/hpc_compose* target/release/deps/libhpc_compose* target/release/hpc-compose*
 COPY build.rs ./
 COPY src ./src
-COPY docs/src ./docs/src
-COPY docs/plans/2026-07-feature-brainstorm.md ./docs/plans/2026-07-feature-brainstorm.md
-COPY examples ./examples
 COPY schema ./schema
 RUN cargo build --release --locked --bin hpc-compose
 

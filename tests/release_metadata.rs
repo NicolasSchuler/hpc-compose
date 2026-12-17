@@ -1367,17 +1367,28 @@ fn ci_runs_actionlint_and_uses_explicit_rust_cache_keys() {
         "CI should install verified actionlint and lint GitHub workflows"
     );
 
-    let setup_count = workflow
-        .matches("actions-rust-lang/setup-rust-toolchain@")
-        .count();
-    let cache_key_count = workflow.matches("cache-key: ${{ github.job }}").count();
     assert!(
-        setup_count > 0,
-        "CI should use actions-rust-lang/setup-rust-toolchain"
+        !workflow.contains("actions-rust-lang/setup-rust-toolchain@"),
+        "CI should use dtolnay/rust-toolchain + Swatinem/rust-cache (avoiding setup-rust-toolchain's brew install bash on Intel macOS)"
+    );
+    let toolchain_count = workflow.matches("dtolnay/rust-toolchain@").count();
+    let cache_count = workflow.matches("Swatinem/rust-cache@").count();
+    let shared_key_count = workflow.matches("shared-key: ${{ github.job }}").count();
+    assert!(
+        toolchain_count > 0,
+        "CI should use dtolnay/rust-toolchain to install Rust toolchains"
+    );
+    assert!(
+        cache_count > 0,
+        "CI should use Swatinem/rust-cache for compiling Rust jobs"
     );
     assert_eq!(
-        cache_key_count, setup_count,
-        "every Rust toolchain setup step in CI should define an explicit cache key"
+        shared_key_count, cache_count,
+        "every Swatinem/rust-cache step in CI should define an explicit job-scoped shared-key"
+    );
+    assert!(
+        !workflow.contains("hashFiles('Cargo.lock')"),
+        "CI must not bake hashFiles('Cargo.lock') into rust-cache prefixes, which breaks restore-key fallback on lockfile updates"
     );
 }
 

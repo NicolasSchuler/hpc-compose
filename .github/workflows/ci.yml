@@ -16,6 +16,8 @@ concurrency:
 env:
   # CI jobs are one-shot builds; keep incremental compilation available for
   # developers' focused local commands instead of caching CI-only state.
+  # Keep CARGO_* tool-version pins step-scoped so Swatinem/rust-cache does not
+  # hash unrelated tool version bumps into Rust compilation caches.
   CARGO_INCREMENTAL: "0"
   MDBOOK_VERSION: "0.5.2"
   LYCHEE_VERSION: "0.23.0"
@@ -23,18 +25,90 @@ env:
   ACTIONLINT_VERSION: "1.7.12"
   TYPOS_VERSION: "1.28.4"
   MARKDOWNLINT_CLI2_VERSION: "0.14.0"
-  # Pin the merge-gating cargo subcommands so a cargo-deny binary bump or a
-  # cargo-llvm-cov release that changes region/function counting cannot turn CI
-  # red on an unrelated PR. Bump deliberately (like the docs tools above).
-  CARGO_DENY_VERSION: "0.19.9"
-  CARGO_LLVM_COV_VERSION: "0.8.7"
-  CARGO_NEXTEST_VERSION: "0.9.152"
   # The distribution package lags upstream and reports different findings than
   # a current local install, so CI pins the release it lints with.
   SHELLCHECK_VERSION: "0.12.0"
   SHELLCHECK_SHA256: "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754"
 
 jobs:
+  changes:
+    name: Detect Changed Areas
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      companions: ${{ steps.filter.outputs.companions }}
+      shell: ${{ steps.filter.outputs.shell }}
+      packaging: ${{ steps.filter.outputs.packaging }}
+      dev_cluster: ${{ steps.filter.outputs.dev_cluster }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed paths
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d
+        with:
+          predicate-quantifier: some-with-excludes
+          filters: |
+            code:
+              - '**'
+              - '!docs/src/**'
+              - '!docs/brand/**'
+              - '!docs/plans/**'
+              - '!examples/**'
+              - '!skills/**'
+              - '!llms.txt'
+              - '!llm.txt'
+              - '!AGENTS.md'
+              - '!ARCHITECTURE.md'
+              - '!CONTRIBUTING.md'
+              - '!GOVERNANCE.md'
+              - '!SECURITY.md'
+              - '!CODE_OF_CONDUCT.md'
+              - '!dev-cluster/README.md'
+              - '!.agents/**'
+            companions:
+              - 'companions/**'
+              - 'src/**'
+              - 'build.rs'
+              - 'schema/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'deny.toml'
+              - 'agent-command-policy.json'
+              - '.github/workflows/ci.yml'
+            shell:
+              - '**/*.sh'
+              - 'dev-cluster/simgpu/nvidia-smi'
+              - '.github/workflows/ci.yml'
+            packaging:
+              - 'src/**'
+              - 'build.rs'
+              - 'schema/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'install.sh'
+              - 'Formula/**'
+              - 'man/**'
+              - 'README.md'
+              - '.github/workflows/ci.yml'
+            dev_cluster:
+              - 'src/**'
+              - 'build.rs'
+              - 'schema/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'dev-cluster/**'
+              - '!dev-cluster/README.md'
+              - 'scripts/devcluster*'
+              - '.github/workflows/dev-cluster.yml'
+              - '.github/workflows/ci.yml'
+
   workflow-lint:
     name: Workflow Lint
     runs-on: ubuntu-24.04
@@ -68,12 +142,14 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
 
       - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
-          components: llvm-tools-preview
-          rustflags: ""
-          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: ${{ github.job }}
           cache-bin: false
 
       - name: Set up Node.js
@@ -122,9 +198,9 @@ jobs:
       - name: Check generated manpages
         run: cargo run --locked --features manpage-bin --bin gen-manpages -- --check
 
-      - name: Test documentation and agent contracts
+      - name: Test documentation, release metadata, and agent contracts
         run: |
-          cargo test --locked --test project_contracts -- docs_examples:: agent_policy::
+          cargo test --locked --test project_contracts -- docs_examples:: agent_policy:: release_metadata::
 
       - &install-shellcheck
         name: Install shellcheck
@@ -201,38 +277,41 @@ jobs:
 
   fmt:
     name: Format
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
 
       - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
           components: rustfmt
-          rustflags: ""
-          cache: false
-          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
-          cache-bin: false
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
   clippy:
     name: Clippy
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
 
       - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
           components: clippy
-          rustflags: ""
-          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: ${{ github.job }}
           cache-bin: false
 
       - name: Run clippy
@@ -240,21 +319,26 @@ jobs:
 
   msrv:
     name: MSRV
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
 
       - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: "1.100.1"
-          rustflags: ""
-          cache-workspaces: |
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: ${{ github.job }}
+          workspaces: |
             . -> target
             companions/hpc-compose-bar -> companions/hpc-compose-bar/target
             companions/hpc-compose-mcp -> companions/hpc-compose-mcp/target
-          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'companions/hpc-compose-bar/Cargo.lock', 'companions/hpc-compose-mcp/Cargo.lock') }}
           cache-bin: false
 
       - name: Build with MSRV toolchain
@@ -265,17 +349,24 @@ jobs:
 
   test:
     name: Test
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
 
       - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
-          rustflags: ""
-          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          # Shared with release.yml's verify job so tagged releases reuse main's
+          # compiled Linux test dependencies.
+          shared-key: ${{ github.job }}
           cache-bin: false
 
       # The browser-parity tests run the JavaScript of the HTML report in
@@ -287,6 +378,8 @@ jobs:
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@ddc7029b5ba1e37640598eb3580cdbefa9662f46
+        env:
+          CARGO_NEXTEST_VERSION: "0.9.152"
         with:
           tool: nextest@${{ env.CARGO_NEXTEST_VERSION }}
 
@@ -301,12 +394,16 @@ jobs:
           set -euo pipefail
           install_root="$PWD/.tmp/cargo-install"
           rm -rf "$install_root"
-          cargo install --path . --locked --offline --root "$install_root"
+          # `--debug` checks the same autobins/feature-gated binary surface
+          # without spending ~2 minutes on a redundant thin-LTO release link.
+          cargo install --debug --path . --locked --offline --root "$install_root"
           test -x "$install_root/bin/hpc-compose"
           test ! -e "$install_root/bin/gen-manpages"
 
   shellcheck:
     name: Shellcheck
+    needs: changes
+    if: needs.changes.outputs.shell == 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
@@ -322,21 +419,32 @@ jobs:
 
   macos-authoring:
     name: macOS Authoring (${{ matrix.os }})
+    needs: changes
+    # Always run arm64 on PRs and main; run Intel macOS on pushes to main to
+    # keep x86_64 coverage without paying the 10x Intel runner cost on every PR.
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
+        os: ${{ fromJSON(github.event_name == 'push' && '["macos-15","macos-15-intel"]' || '["macos-15"]') }}
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
 
       - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
-          rustflags: ""
-          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: ${{ github.job }}
+          workspaces: |
+            . -> target
+            companions/hpc-compose-bar -> companions/hpc-compose-bar/target
+            companions/hpc-compose-mcp -> companions/hpc-compose-mcp/target
           cache-bin: false
 
       # Every job that runs tests has Node.js: a browser-parity test fails
@@ -353,10 +461,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo run --locked -- validate -f examples/minimal-batch.yaml
-          cargo run --locked -- render -f examples/minimal-batch.yaml --output "$RUNNER_TEMP/minimal.sbatch"
-          cargo run --locked -- schema > "$RUNNER_TEMP/hpc-compose.schema.json"
+          # `cli_authoring` already compiled `target/debug/hpc-compose`; invoke
+          # it directly instead of `cargo run` to avoid a dev-dep feature rebuild.
+          ./target/debug/hpc-compose validate -f examples/minimal-batch.yaml
+          ./target/debug/hpc-compose render -f examples/minimal-batch.yaml --output "$RUNNER_TEMP/minimal.sbatch"
+          ./target/debug/hpc-compose schema > "$RUNNER_TEMP/hpc-compose.schema.json"
           python3 -m json.tool "$RUNNER_TEMP/hpc-compose.schema.json" >/dev/null
+
+      - name: Cache Swift build artifacts
+        if: matrix.os == 'macos-15'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: companions/hpc-compose-bar/macos/.build
+          key: swift-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('companions/hpc-compose-bar/macos/Package.swift', 'companions/hpc-compose-bar/macos/Sources/**') }}
+          restore-keys: |
+            swift-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Check macOS menu-bar companion
         if: matrix.os == 'macos-15'
@@ -364,24 +483,28 @@ jobs:
         run: |
           set -euo pipefail
           (cd companions/hpc-compose-bar/macos && swift build && swift run hpc-compose-bar-selftest)
-          cargo build --locked --bin hpc-compose
           cargo build --locked --manifest-path companions/hpc-compose-bar/Cargo.toml
           cargo build --locked --manifest-path companions/hpc-compose-mcp/Cargo.toml
           python3 companions/tests/verify_cli_contracts.py
 
   linux-arm64-authoring:
     name: Linux arm64 Authoring
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
 
       - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
-          rustflags: ""
-          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: ${{ github.job }}
           cache-bin: false
 
       # Every job that runs tests has Node.js: a browser-parity test fails
@@ -398,24 +521,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo run --locked -- validate -f examples/minimal-batch.yaml
-          cargo run --locked -- render -f examples/minimal-batch.yaml --output "$RUNNER_TEMP/minimal.sbatch"
-          cargo run --locked -- schema > "$RUNNER_TEMP/hpc-compose.schema.json"
+          ./target/debug/hpc-compose validate -f examples/minimal-batch.yaml
+          ./target/debug/hpc-compose render -f examples/minimal-batch.yaml --output "$RUNNER_TEMP/minimal.sbatch"
+          ./target/debug/hpc-compose schema > "$RUNNER_TEMP/hpc-compose.schema.json"
           python3 -m json.tool "$RUNNER_TEMP/hpc-compose.schema.json" >/dev/null
 
   windows-check:
     name: Windows Compile Check
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-2022
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
 
       - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
-          rustflags: ""
-          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: ${{ github.job }}
           cache-bin: false
 
       # Windows is a published release target (release.yml builds windows-msvc),
@@ -427,22 +555,22 @@ jobs:
 
   cargo-deny:
     name: Cargo Deny
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
 
       - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
-          rustflags: ""
-          cache: false
-          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
-          cache-bin: false
 
       - name: Install cargo-deny
         uses: taiki-e/install-action@ddc7029b5ba1e37640598eb3580cdbefa9662f46
+        env:
+          CARGO_DENY_VERSION: "0.19.9"
         with:
           tool: cargo-deny@${{ env.CARGO_DENY_VERSION }}
 
@@ -451,26 +579,33 @@ jobs:
 
   companions:
     name: Companions
+    needs: changes
+    if: needs.changes.outputs.companions == 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
 
       - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
           components: rustfmt, clippy
-          rustflags: ""
-          cache-workspaces: |
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: ${{ github.job }}
+          workspaces: |
             . -> target
             companions/hpc-compose-bar -> companions/hpc-compose-bar/target
             companions/hpc-compose-mcp -> companions/hpc-compose-mcp/target
-          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'companions/hpc-compose-bar/Cargo.lock', 'companions/hpc-compose-mcp/Cargo.lock') }}
           cache-bin: false
 
       - name: Install cargo-deny
         uses: taiki-e/install-action@ddc7029b5ba1e37640598eb3580cdbefa9662f46
+        env:
+          CARGO_DENY_VERSION: "0.19.9"
         with:
           tool: cargo-deny@${{ env.CARGO_DENY_VERSION }}
 
@@ -508,39 +643,57 @@ jobs:
           cargo deny --manifest-path companions/hpc-compose-bar/Cargo.toml check
           cargo deny --manifest-path companions/hpc-compose-mcp/Cargo.toml check
 
-  installer-smoke:
-    name: Installer Smoke (${{ matrix.os }})
+  packaging-smoke:
+    name: Packaging Smoke (${{ matrix.os }})
+    needs: changes
+    # Builds one fast unoptimized release-layout binary per runner to validate
+    # install.sh (Ubuntu + macOS arm64) and Formula/hpc-compose.rb (macOS arm64
+    # on PRs and main, plus macOS Intel on pushes to main).
+    if: needs.changes.outputs.packaging == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        include: ${{ fromJSON(github.event_name == 'push' && '[{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-musl","run_installer":true,"run_homebrew":false},{"os":"macos-15","target":"aarch64-apple-darwin","run_installer":true,"run_homebrew":true},{"os":"macos-15-intel","target":"x86_64-apple-darwin","run_installer":false,"run_homebrew":true}]' || '[{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-musl","run_installer":true,"run_homebrew":false},{"os":"macos-15","target":"aarch64-apple-darwin","run_installer":true,"run_homebrew":true}]') }}
+    env:
+      # Packaging smoke tests check archive layout, checksums, install.sh, and
+      # Homebrew formula execution; skip thin-LTO/size optimization here.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
 
       - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
-          rustflags: ""
-          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: ${{ github.job }}
           cache-bin: false
 
-      - name: Install Linux musl toolchain
+      - name: Install Linux musl linker
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools
-          rustup target add x86_64-unknown-linux-musl
+
+      - name: Build binary for packaging smoke tests
+        run: cargo build --locked --release --target ${{ matrix.target }}
 
       - name: Run installer smoke test
+        if: matrix.run_installer
         shell: bash
         run: |
           set -euo pipefail
 
           version="v0.0.0-test"
           binary_name="hpc-compose"
+          target="${{ matrix.target }}"
           install_root="$PWD/.tmp/install-root"
           install_dir="$install_root/bin"
           bad_install_root="$PWD/.tmp/install-root-bad"
@@ -550,24 +703,6 @@ jobs:
 
           rm -rf "$install_root" "$bad_install_root" "$stage_dir" "$dist_dir"
           mkdir -p "$install_dir" "$bad_install_dir" "$stage_dir/share/man" "$dist_dir"
-
-          case "$(uname -s):$(uname -m)" in
-            Linux:x86_64|Linux:amd64)
-              target="x86_64-unknown-linux-musl"
-              ;;
-            Darwin:arm64|Darwin:aarch64)
-              target="aarch64-apple-darwin"
-              ;;
-            Darwin:x86_64)
-              target="x86_64-apple-darwin"
-              ;;
-            *)
-              echo "unsupported smoke-test platform" >&2
-              exit 1
-              ;;
-          esac
-
-          cargo build --locked --release --target "$target"
 
           asset="${binary_name}-${version}-${target}.tar.gz"
           cp "target/${target}/release/${binary_name}" "$stage_dir/"
@@ -629,43 +764,13 @@ jobs:
           fi
           grep -q "checksum verification failed" /tmp/install-bad.err
 
-  homebrew-smoke:
-    name: Homebrew Smoke (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-15-intel]
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-
-      - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
-        with:
-          toolchain: stable
-          rustflags: ""
-          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
-          cache-bin: false
-
-      - name: Package checkout artifact for formula smoke test
+      - name: Package checkout artifact for Homebrew formula smoke test
+        if: matrix.run_homebrew
         shell: bash
         run: |
           set -euo pipefail
 
-          case "$(uname -m)" in
-            arm64)
-              target="aarch64-apple-darwin"
-              ;;
-            x86_64)
-              target="x86_64-apple-darwin"
-              ;;
-            *)
-              echo "unsupported Homebrew smoke-test platform" >&2
-              exit 1
-              ;;
-          esac
-
+          target="${{ matrix.target }}"
           version="$(awk '
             BEGIN { in_pkg = 0 }
             $0 == "[package]" { in_pkg = 1; next }
@@ -696,8 +801,6 @@ jobs:
           rm -rf "$asset_dir" "$stage_dir"
           mkdir -p "$asset_dir" "$stage_dir/share/man"
 
-          cargo build --locked --release --target "$target"
-
           cp "target/${target}/release/hpc-compose" "$stage_dir/"
           cp README.md "$stage_dir/"
           cp -R man/man1 "$stage_dir/share/man/"
@@ -712,9 +815,11 @@ jobs:
           printf 'HPC_COMPOSE_HOMEBREW_FORMULA=%s/%s\n' "$tap_name" "$formula_name" >> "$GITHUB_ENV"
 
       - name: Install formula from checkout artifact
+        if: matrix.run_homebrew
         run: brew install --formula "$HPC_COMPOSE_HOMEBREW_FORMULA"
 
       - name: Smoke test installed formula
+        if: matrix.run_homebrew
         shell: bash
         run: |
           set -euo pipefail
@@ -726,18 +831,24 @@ jobs:
 
   coverage:
     name: Coverage
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
 
       - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
-          rustflags: ""
-          cache-workspaces: ". -> target/llvm-cov-target"
-          cache-key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          components: llvm-tools-preview
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: ${{ github.job }}
+          workspaces: ". -> target/llvm-cov-target"
           cache-bin: false
 
       # The browser-parity tests run the JavaScript of the HTML report in
@@ -749,6 +860,9 @@ jobs:
 
       - name: Install cargo-llvm-cov and cargo-nextest
         uses: taiki-e/install-action@ddc7029b5ba1e37640598eb3580cdbefa9662f46
+        env:
+          CARGO_LLVM_COV_VERSION: "0.8.7"
+          CARGO_NEXTEST_VERSION: "0.9.152"
         with:
           tool: cargo-llvm-cov@${{ env.CARGO_LLVM_COV_VERSION }},nextest@${{ env.CARGO_NEXTEST_VERSION }}
 
@@ -791,7 +905,9 @@ jobs:
 
   dev-cluster-e2e:
     name: Dev Cluster E2E
-    # Independent of the fast lint/unit lanes (no `needs:`), so it runs in
-    # parallel and never gates them. The steps live in a reusable workflow so
-    # the release workflow runs the same suites on the tagged commit.
+    needs: changes
+    if: needs.changes.outputs.dev_cluster == 'true'
+    # Independent of the fast lint/unit lanes, so it runs in parallel and never
+    # gates them. The steps live in a reusable workflow so the release workflow
+    # runs the same suites on the tagged commit.
     uses: ./.github/workflows/dev-cluster.yml

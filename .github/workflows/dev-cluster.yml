@@ -36,7 +36,11 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5
+        # Pull BuildKit from Google's GCR mirror rather than Docker Hub so
+        # transient Docker Hub auth/rate-limit errors cannot abort CI or releases.
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:v0.29.0
 
       - name: Build dev-cluster image (cached cargo build layer)
         uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf

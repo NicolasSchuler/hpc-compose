@@ -17,8 +17,8 @@ permissions:
 env:
   CARGO_INCREMENTAL: "0"
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
-  CARGO_DEB_VERSION: "3.6.3"
-  CARGO_GENERATE_RPM_VERSION: "0.20.0"
+  DEB_TOOL_VERSION: "3.6.3"
+  RPM_TOOL_VERSION: "0.20.0"
 
 concurrency:
   # Serialize the complete publish -> formula pipeline across tags. Serializing
@@ -38,10 +38,18 @@ jobs:
           ref: ${{ env.RELEASE_TAG }}
 
       - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
-          rustflags: ""
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: release-verify
+          workspaces: |
+            . -> target
+            companions/hpc-compose-bar -> companions/hpc-compose-bar/target
+            companions/hpc-compose-mcp -> companions/hpc-compose-mcp/target
           cache-bin: false
 
       # The browser-parity tests run the JavaScript of the HTML report in
@@ -50,6 +58,13 @@ jobs:
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
           node-version: "20"
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@ddc7029b5ba1e37640598eb3580cdbefa9662f46
+        env:
+          CARGO_NEXTEST_VERSION: "0.9.152"
+        with:
+          tool: nextest@${{ env.CARGO_NEXTEST_VERSION }}
 
       - name: Verify release tag matches Cargo package versions
         shell: bash
@@ -82,7 +97,9 @@ jobs:
           done
 
       - name: Run test suite
-        run: cargo test --workspace --locked
+        run: |
+          cargo nextest run --workspace --locked --profile ci
+          cargo test --workspace --doc --locked
 
       - name: Run companion test suites
         shell: bash
@@ -141,10 +158,15 @@ jobs:
           ref: ${{ env.RELEASE_TAG }}
 
       - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
-          rustflags: ""
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: release-build-${{ matrix.target }}
           cache-bin: false
 
       - name: Install Linux musl toolchain
@@ -152,13 +174,27 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools pkg-config rpm cpio
-          rustup target add ${{ matrix.target }}
+
+      - name: Cache Linux packaging tools
+        if: endsWith(matrix.target, '-unknown-linux-musl')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/bin/cargo-deb
+            ~/.cargo/bin/cargo-generate-rpm
+          key: release-pkg-tools-${{ runner.os }}-${{ runner.arch }}-deb-${{ env.DEB_TOOL_VERSION }}-rpm-${{ env.RPM_TOOL_VERSION }}
 
       - name: Install Linux packaging tools
         if: endsWith(matrix.target, '-unknown-linux-musl')
+        shell: bash
         run: |
-          cargo install cargo-deb --locked --version "${CARGO_DEB_VERSION}"
-          cargo install cargo-generate-rpm --locked --version "${CARGO_GENERATE_RPM_VERSION}"
+          set -euo pipefail
+          if [ ! -x "$HOME/.cargo/bin/cargo-deb" ]; then
+            cargo install cargo-deb --locked --version "${DEB_TOOL_VERSION}"
+          fi
+          if [ ! -x "$HOME/.cargo/bin/cargo-generate-rpm" ]; then
+            cargo install cargo-generate-rpm --locked --version "${RPM_TOOL_VERSION}"
+          fi
 
       - name: Build release binary
         run: cargo build --locked --release --target ${{ matrix.target }}
