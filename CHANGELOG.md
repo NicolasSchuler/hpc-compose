@@ -7,6 +7,16 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-17
+
+### Added
+
+- **Dedicated Homebrew tap (`NicolasSchuler/homebrew-tap`) with macOS and Linux support:** Published a standard Homebrew tap enabling one-command installation (`brew install NicolasSchuler/tap/hpc-compose`) on macOS (`arm64`, `x86_64`) and Linux (`arm64`, `x86_64` musl), and extended the release workflow and `scripts/update_homebrew_formula.py` to publish formula updates directly to `NicolasSchuler/homebrew-tap`.
+
+### Changed
+
+- Updated installation documentation, `README.md`, `CONTRIBUTING.md`, and `.github/RELEASE_TEMPLATE.md` to use `brew install NicolasSchuler/tap/hpc-compose`.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added

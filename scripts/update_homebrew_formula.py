@@ -12,14 +12,28 @@ TEMPLATE = """class HpcCompose < Formula
   license "MIT"
   version "{version}"
 
-  on_arm do
-    url "https://github.com/NicolasSchuler/hpc-compose/releases/download/v{version}/hpc-compose-v{version}-aarch64-apple-darwin.tar.gz"
-    sha256 "{arm64_sha256}"
+  on_macos do
+    on_arm do
+      url "https://github.com/NicolasSchuler/hpc-compose/releases/download/v{version}/hpc-compose-v{version}-aarch64-apple-darwin.tar.gz"
+      sha256 "{arm64_sha256}"
+    end
+
+    on_intel do
+      url "https://github.com/NicolasSchuler/hpc-compose/releases/download/v{version}/hpc-compose-v{version}-x86_64-apple-darwin.tar.gz"
+      sha256 "{x86_64_sha256}"
+    end
   end
 
-  on_intel do
-    url "https://github.com/NicolasSchuler/hpc-compose/releases/download/v{version}/hpc-compose-v{version}-x86_64-apple-darwin.tar.gz"
-    sha256 "{x86_64_sha256}"
+  on_linux do
+    on_arm do
+      url "https://github.com/NicolasSchuler/hpc-compose/releases/download/v{version}/hpc-compose-v{version}-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "{linux_arm64_sha256}"
+    end
+
+    on_intel do
+      url "https://github.com/NicolasSchuler/hpc-compose/releases/download/v{version}/hpc-compose-v{version}-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "{linux_x86_64_sha256}"
+    end
   end
 
   def install
@@ -47,6 +61,18 @@ def parse_args() -> argparse.Namespace:
         help="SHA-256 of the x86_64 macOS tarball.",
     )
     parser.add_argument(
+        "--linux-arm64-sha256",
+        dest="linux_arm64_sha256",
+        required=True,
+        help="SHA-256 of the arm64 Linux musl tarball.",
+    )
+    parser.add_argument(
+        "--linux-x86-64-sha256",
+        dest="linux_x86_64_sha256",
+        required=True,
+        help="SHA-256 of the x86_64 Linux musl tarball.",
+    )
+    parser.add_argument(
         "--output",
         default="Formula/hpc-compose.rb",
         help="Path to the formula file to write.",
@@ -62,6 +88,8 @@ def main() -> None:
         version=args.version,
         arm64_sha256=args.arm64_sha256,
         x86_64_sha256=args.x86_64_sha256,
+        linux_arm64_sha256=args.linux_arm64_sha256,
+        linux_x86_64_sha256=args.linux_x86_64_sha256,
     )
     output.write_text(rendered, encoding="utf-8")
 

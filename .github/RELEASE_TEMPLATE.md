@@ -12,11 +12,10 @@ curl -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${RELEA
   | env HPC_COMPOSE_VERSION="${RELEASE_TAG}" sh
 ```
 
-Homebrew:
+Homebrew (macOS and Linux):
 
 ```bash
-brew tap NicolasSchuler/hpc-compose https://github.com/NicolasSchuler/hpc-compose
-brew install NicolasSchuler/hpc-compose/hpc-compose
+brew install NicolasSchuler/tap/hpc-compose
 ```
 
 ## Verify

@@ -338,6 +338,18 @@ fn homebrew_formula_tracks_latest_published_release() {
         )),
         "Homebrew formula should reference the x86_64 macOS tarball for its declared version"
     );
+    assert!(
+        formula.contains(&format!(
+            "hpc-compose-v{formula_version}-aarch64-unknown-linux-musl.tar.gz"
+        )),
+        "Homebrew formula should reference the arm64 Linux musl tarball for its declared version"
+    );
+    assert!(
+        formula.contains(&format!(
+            "hpc-compose-v{formula_version}-x86_64-unknown-linux-musl.tar.gz"
+        )),
+        "Homebrew formula should reference the x86_64 Linux musl tarball for its declared version"
+    );
 }
 
 #[test]

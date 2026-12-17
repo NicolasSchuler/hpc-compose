@@ -510,22 +510,70 @@ jobs:
           version="${RELEASE_TAG#v}"
           arm64_asset="hpc-compose-${RELEASE_TAG}-aarch64-apple-darwin.tar.gz"
           x86_64_asset="hpc-compose-${RELEASE_TAG}-x86_64-apple-darwin.tar.gz"
+          linux_arm64_asset="hpc-compose-${RELEASE_TAG}-aarch64-unknown-linux-musl.tar.gz"
+          linux_x86_64_asset="hpc-compose-${RELEASE_TAG}-x86_64-unknown-linux-musl.tar.gz"
           arm64_sha="$(awk -v asset="${arm64_asset}" '$2 == asset { print $1 }' dist/SHA256SUMS)"
           x86_64_sha="$(awk -v asset="${x86_64_asset}" '$2 == asset { print $1 }' dist/SHA256SUMS)"
+          linux_arm64_sha="$(awk -v asset="${linux_arm64_asset}" '$2 == asset { print $1 }' dist/SHA256SUMS)"
+          linux_x86_64_sha="$(awk -v asset="${linux_x86_64_asset}" '$2 == asset { print $1 }' dist/SHA256SUMS)"
 
           [ -n "${arm64_sha}" ] || { echo "missing checksum for ${arm64_asset}" >&2; exit 1; }
           [ -n "${x86_64_sha}" ] || { echo "missing checksum for ${x86_64_asset}" >&2; exit 1; }
+          [ -n "${linux_arm64_sha}" ] || { echo "missing checksum for ${linux_arm64_asset}" >&2; exit 1; }
+          [ -n "${linux_x86_64_sha}" ] || { echo "missing checksum for ${linux_x86_64_asset}" >&2; exit 1; }
 
           python3 scripts/update_homebrew_formula.py \
             --version "${version}" \
             --arm64-sha256 "${arm64_sha}" \
-            --x86-64-sha256 "${x86_64_sha}"
+            --x86-64-sha256 "${x86_64_sha}" \
+            --linux-arm64-sha256 "${linux_arm64_sha}" \
+            --linux-x86-64-sha256 "${linux_x86_64_sha}"
 
           # Canonical offline record of the latest GitHub release with published
           # assets. Keep it in the formula-refresh PR: Cargo.toml may describe
           # unreleased work on main, while this marker must only advance after
           # the release assets and their checksums exist.
           printf '%s\n' "${RELEASE_TAG}" > .github/latest-published-release
+
+      - name: Publish formula to Homebrew tap
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN secret is not configured; skipping NicolasSchuler/homebrew-tap push."
+            exit 0
+          fi
+
+          latest_release_tag="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name')"
+          if [ "${RELEASE_TAG}" != "${latest_release_tag}" ]; then
+            echo "tap publish for ${RELEASE_TAG} was superseded by latest published release ${latest_release_tag}" >&2
+            exit 1
+          fi
+
+          tap_dir="$(mktemp -d)"
+          trap 'rm -rf "${tap_dir}"' EXIT
+
+          auth_header="$(printf 'x-access-token:%s' "${HOMEBREW_TAP_TOKEN}" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" \
+            clone --depth 1 --branch main "https://github.com/NicolasSchuler/homebrew-tap.git" "${tap_dir}"
+          mkdir -p "${tap_dir}/Formula"
+          cp Formula/hpc-compose.rb "${tap_dir}/Formula/hpc-compose.rb"
+
+          if git -C "${tap_dir}" diff --quiet -- Formula/hpc-compose.rb; then
+            echo "NicolasSchuler/homebrew-tap Formula/hpc-compose.rb already up to date"
+            exit 0
+          fi
+
+          git -C "${tap_dir}" config user.name "github-actions[bot]"
+          git -C "${tap_dir}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "${tap_dir}" add Formula/hpc-compose.rb
+          git -C "${tap_dir}" commit -m "Update hpc-compose to ${RELEASE_TAG}"
+          git -C "${tap_dir}" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" \
+            push origin HEAD:refs/heads/main
 
       - name: Open formula refresh pull request
         env:

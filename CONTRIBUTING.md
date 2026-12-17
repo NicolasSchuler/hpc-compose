@@ -113,7 +113,9 @@ Release/distribution helpers:
 python3 scripts/update_homebrew_formula.py \
   --version X.Y.Z \
   --arm64-sha256 <aarch64-apple-darwin tarball sha256> \
-  --x86-64-sha256 <x86_64-apple-darwin tarball sha256>
+  --x86-64-sha256 <x86_64-apple-darwin tarball sha256> \
+  --linux-arm64-sha256 <aarch64-unknown-linux-musl tarball sha256> \
+  --linux-x86-64-sha256 <x86_64-unknown-linux-musl tarball sha256>
 ```
 
 ## Expectations for changes
@@ -164,7 +166,7 @@ gh attestation verify ./hpc-compose-vX.Y.Z-x86_64-unknown-linux-musl.tar.gz \
   --signer-workflow NicolasSchuler/hpc-compose/.github/workflows/release.yml
 ```
 
-- The release workflow opens a follow-up PR to refresh `Formula/hpc-compose.rb` on `main`; merge that PR after verifying the generated checksums.
+- The release workflow pushes the updated formula to [`NicolasSchuler/homebrew-tap`](https://github.com/NicolasSchuler/homebrew-tap) (when the `HOMEBREW_TAP_TOKEN` repository secret is configured) and opens a follow-up PR to refresh `Formula/hpc-compose.rb` on `main`; merge that PR after verifying the generated checksums.
 - Keep the version-pinned installer docs aligned with the published tag and keep the release notes links accurate.
 - Treat package availability as a distribution convenience only. Do not widen the supported runtime matrix unless `docs/src/support-matrix.md` changes too.
 

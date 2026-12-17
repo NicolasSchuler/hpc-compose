@@ -24,7 +24,7 @@ Supporting line:
   - examples page
   - or `why-hpc-compose.md`
 - after publishing, verify the release attestation and one downloaded asset
-- confirm the automatic Homebrew formula PR exists and points at the new macOS tarball checksums
+- confirm `NicolasSchuler/homebrew-tap` and the automatic Homebrew formula PR point at the new macOS and Linux tarball checksums
 - confirm docs and install commands still match the published tag
 
 ## Lightweight Launch Round

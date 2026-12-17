@@ -4,7 +4,7 @@ Install hpc-compose on Linux or macOS to write and preview jobs. To submit
 a job, you’ll also need the CLI on a [supported Linux Slurm host](support-matrix.md).
 
 Use the installer below for a personal installation. You can also use
-[Homebrew on macOS](#homebrew-on-macos), [Linux packages](#linux-packages)
+[Homebrew](#homebrew), [Linux packages](#linux-packages)
 or [build from source](#build-from-source) for development features.
 
 ## Install the latest release
@@ -124,24 +124,29 @@ sudo dnf install "./hpc-compose-${RELEASE_TAG}-x86_64-unknown-linux-musl.rpm"
 
 Package availability does not change runtime support policy. Linux cluster workflows still need Slurm client tools, the selected runtime backend, and shared storage for the resolved cache directory.
 
-## Homebrew on macOS
+<a name="homebrew-on-macos"></a>
 
-Add the tap and check its version. The formula can lag behind a GitHub
-release until the formula update is merged.
+## Homebrew
+
+Install `hpc-compose` on macOS or Linux (`arm64` and `x86_64`) from the
+[`NicolasSchuler/homebrew-tap`](https://github.com/NicolasSchuler/homebrew-tap)
+tap:
 
 ```bash
-brew tap NicolasSchuler/hpc-compose https://github.com/NicolasSchuler/hpc-compose
-brew info NicolasSchuler/hpc-compose/hpc-compose
+brew install NicolasSchuler/tap/hpc-compose
+hpc-compose --version
+```
+
+You can also add the tap first to inspect the formula version before installing.
+The tap can lag briefly behind a GitHub release until its formula update lands.
+
+```bash
+brew tap NicolasSchuler/tap
+brew info NicolasSchuler/tap/hpc-compose
 ```
 
 For the walkthroughs, choose version 0.2.1 or later. If the tap is older,
-use the [release installer](#install-the-latest-release). Otherwise install
-the formula and check the version your shell uses.
-
-```bash
-brew install NicolasSchuler/hpc-compose/hpc-compose
-hpc-compose --version
-```
+use the [release installer](#install-the-latest-release).
 
 On macOS you can write, check and [preview a job](offline-preview.md).
 For Slurm execution, use a Linux login node or
