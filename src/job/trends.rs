@@ -2,7 +2,7 @@
 //!
 //! Reads tracked submissions (from `.hpc-compose/` or `--archive-root`),
 //! computes deterministic telemetry rollups, extracts numeric application
-//! metrics (`$HPC_COMPOSE_APP_METRICS_FILE` / `x-slurm.extract`), diffs
+//! metrics (`$HPC_COMPOSE_APP_METRICS_FILE` / `slurm.extract`), diffs
 //! redacted effective-config snapshots against the previous run, and emits
 //! sparkline trend summaries with honest gap placeholders (`·`) and `≥`
 //! lower-bound energy indicators. Never contacts Slurm or SSH.
@@ -136,7 +136,7 @@ pub struct JobTrendSparkline {
     pub name: String,
     /// Human-readable display label.
     pub label: String,
-    /// `true` when sourced from application-reported metrics (`app_metrics.jsonl` / `x-slurm.extract`).
+    /// `true` when sourced from application-reported metrics (`app_metrics.jsonl` / `slurm.extract`).
     pub app_reported: bool,
     /// Optional unit label (`s`, `%`, `GiB`, `Wh`, `tok/s`, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -558,7 +558,7 @@ impl ArtifactManifest {
 
 /// Returns the tracked artifacts directory for a submission record.
 pub fn artifacts_dir_for_record(record: &SubmissionRecord) -> PathBuf {
-    // Honor an explicit x-slurm.runtime_root override (schema v3+); rebuilding
+    // Honor an explicit slurm.runtime_root override (schema v3+); rebuilding
     // the default root here silently lost all exported artifacts (and the
     // manifest/payload paths derived from this) for override jobs.
     tracked_paths::latest_artifacts_dir(&runtime_job_root_for_record(record))
@@ -612,7 +612,7 @@ fn export_artifacts_impl(
 ) -> Result<ArtifactExportReport> {
     let record = load_submission_record(spec_path, job_id)?;
     let export_dir_template = record.artifact_export_dir.as_deref().context(format!(
-        "tracked submission metadata for job {} does not include x-slurm.artifacts.export_dir; resubmit with artifact tracking enabled",
+        "tracked submission metadata for job {} does not include slurm.artifacts.export_dir; resubmit with artifact tracking enabled",
         record.job_id
     ))?;
 
@@ -1220,7 +1220,7 @@ pub(super) fn validate_payload_source(payload_dir: &Path, source: &Path) -> Resu
     Ok(())
 }
 
-/// Resolves an `x-slurm.artifacts.export_dir` template relative to `compose_file`,
+/// Resolves a `slurm.artifacts.export_dir` template relative to `compose_file`,
 /// substituting `${SLURM_JOB_ID}` with `job_id`.
 pub fn resolve_export_dir(compose_file: &Path, template: &str, job_id: &str) -> PathBuf {
     let rendered = template.replace("${SLURM_JOB_ID}", job_id);

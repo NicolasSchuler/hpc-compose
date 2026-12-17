@@ -11,7 +11,7 @@ pub(super) fn batch_log_path_for_backend(
     job_id: &str,
     backend: SubmissionBackend,
 ) -> PathBuf {
-    // When the user pins x-slurm.output, honor it verbatim (relative -> submit_dir).
+    // When the user pins slurm.output, honor it verbatim (relative -> submit_dir).
     if let Some(raw) = plan.slurm.output.clone() {
         let rendered =
             expand_slurm_filename_pattern(&raw, job_id, &plan.name, current_user_name().as_deref());

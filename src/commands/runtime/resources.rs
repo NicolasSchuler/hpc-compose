@@ -82,7 +82,7 @@ pub(super) fn build_ephemeral_runtime_plan(
     output: Option<&Path>,
 ) -> Result<RuntimePlan> {
     // `--dataset`/`--output` are CLI sugar over existing ComposeSpec fields
-    // (service volumes + x-slurm.artifacts), synthesized in memory here. No new
+    // (service volumes + slurm.artifacts), synthesized in memory here. No new
     // schema fields are introduced.
     let mut env = parse_env_entries(&options.env)?;
     let mut volumes = Vec::new();
@@ -143,7 +143,7 @@ pub(super) fn build_ephemeral_runtime_plan(
 /// --image` and `notebook`. The compose spec is constructed in memory from
 /// *job_name*, the per-service *service_name*, the supplied [`ServiceSpec`],
 /// and resource flags; no compose file is required on disk. *artifacts* is set
-/// on `x-slurm.artifacts` before planning (e.g. `run --output`); `notebook`
+/// on `slurm.artifacts` before planning (e.g. `run --output`); `notebook`
 /// passes `None`.
 pub(crate) fn build_synthetic_service_plan(
     context: &ResolvedContext,

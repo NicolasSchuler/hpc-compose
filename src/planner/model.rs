@@ -30,9 +30,9 @@ pub struct Plan {
 /// Optional inputs used while building a normalized plan.
 #[derive(Debug, Clone, Default)]
 pub struct PlanOptions {
-    /// Cache directory to use when the compose spec omits `x-slurm.cache_dir`.
+    /// Cache directory to use when the compose spec omits `slurm.cache_dir`.
     pub cache_dir_default: Option<PathBuf>,
-    /// Settings-defined Slurm resource profiles addressable through `x-slurm.resources`.
+    /// Settings-defined Slurm resource profiles addressable through `slurm.resources`.
     pub resource_profiles: BTreeMap<String, ResourceProfile>,
     /// Project directory to use when the spec path is synthetic.
     pub project_dir_override: Option<PathBuf>,
@@ -75,7 +75,7 @@ pub struct PlannedService {
     pub placement: ServicePlacement,
     /// Per-service Slurm step resource overrides.
     pub slurm: ServiceSlurmConfig,
-    /// Optional prepared-image build recipe derived from `x-runtime.prepare`.
+    /// Optional prepared-image build recipe derived from `services.<svc>.prepare`.
     pub prepare: Option<PreparedImageSpec>,
 }
 

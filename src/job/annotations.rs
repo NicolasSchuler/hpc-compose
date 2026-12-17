@@ -56,7 +56,7 @@ impl ProvenanceClass {
 pub enum AnnotationKind {
     /// Anomaly triage explanation grounded in Numbers-by-Reference citations.
     Triage,
-    /// Locally self-verified declarative `x-slurm.phases` or `extract:` draft.
+    /// Locally self-verified declarative `slurm.phases` or `extract:` draft.
     DraftSpec,
     /// Operator notification snooze mirrored from `hpc-compose-bar`.
     Snooze,
@@ -68,7 +68,7 @@ pub enum AnnotationKind {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DraftArtifactKind {
-    /// Proposed `x-slurm.phases` YAML fragment verified via `doctor phases`.
+    /// Proposed `slurm.phases` YAML fragment verified via `doctor phases`.
     Phases,
     /// Proposed deterministic `extract:` log-series regex rule.
     Extract,
@@ -120,10 +120,10 @@ pub struct AnnotationCitation {
     pub formatted: String,
 }
 
-/// Drafted declarative `x-slurm.phases` or `extract:` YAML artifact.
+/// Drafted declarative `slurm.phases` or `extract:` YAML artifact.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub struct AnnotationDraftArtifact {
-    /// Whether this draft proposes `x-slurm.phases` or `extract:` rules.
+    /// Whether this draft proposes `slurm.phases` or `extract:` rules.
     pub kind: DraftArtifactKind,
     /// Canonical re-serialized YAML fragment (never unapplied raw model comments).
     pub yaml: String,
@@ -166,7 +166,7 @@ pub struct JobAnnotationRecord {
     /// Disclosure ledger of read-only tool calls sent to produce this entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<AnnotationToolCallReceipt>,
-    /// Optional locally verified declarative YAML draft (`x-slurm.phases` / `extract:`).
+    /// Optional locally verified declarative YAML draft (`slurm.phases` / `extract:`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<AnnotationDraftArtifact>,
     /// Optional snooze expiry Unix timestamp when `kind == AnnotationKind::Snooze`.

@@ -8,7 +8,7 @@ hpc\-compose render [OPTIONS]
 .fi
 .SH DESCRIPTION
 .PP
-Render the sbatch script produced from the normalized plan. Use this to inspect generated SBATCH directives, srun invocations, mounts, and environment forwarding without submitting the job. With \-\-annotate, provenance comments (`# <\- x\-slurm.mem` markers and `# \-\-\- section \-\-\-` banners) map script lines back to the spec fields that produced them; annotations are preview\-only and never appear in submitted scripts.
+Render the sbatch script produced from the normalized plan. Use this to inspect generated SBATCH directives, srun invocations, mounts, and environment forwarding without submitting the job. With \-\-annotate, provenance comments (`# <\- slurm.mem` markers and `# \-\-\- section \-\-\-` banners) map script lines back to the spec fields that produced them; annotations are preview\-only and never appear in submitted scripts.
 .SH OPTIONS
 .TP
 \fB-o\fR, \fB--output\fR \fIOUTPUT\fR

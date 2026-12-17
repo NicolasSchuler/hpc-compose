@@ -94,7 +94,7 @@ impl DevWatchFilter {
     }
 
     /// Also ignores the launched job's runtime root and its batch and service
-    /// logs, which may live outside the runtime root (`x-slurm.output`).
+    /// logs, which may live outside the runtime root (`slurm.output`).
     fn ignore_record(&mut self, record: &SubmissionRecord) {
         self.ignore_path(&runtime_job_root_for_record(record));
         self.ignore_path(&record.batch_log);

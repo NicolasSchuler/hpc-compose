@@ -17,7 +17,7 @@ pub(super) const DIST_ENV_NAMES: &[&str] = &[
 ];
 
 /// Launch-environment names exported for a service declaring
-/// `x-slurm.parallelism`. Kept separate from `DIST_ENV_NAMES` because the
+/// `slurm.parallelism`. Kept separate from `DIST_ENV_NAMES` because the
 /// distributed helper family is gated on `nodes > 1`, whereas tensor/pipeline
 /// sizes are emitted for single-node services too.
 const PARALLELISM_ENV_NAMES: &[&str] = &["HPC_COMPOSE_TP_SIZE", "HPC_COMPOSE_PP_SIZE"];
@@ -68,7 +68,7 @@ pub fn distributed_environment_names_for_service(
 /// Returns the tensor/pipeline parallelism env names a service injects.
 ///
 /// Unlike [`distributed_environment_names_for_service`], this is not gated on
-/// `nodes > 1`: `x-slurm.parallelism` exports `HPC_COMPOSE_TP_SIZE`/
+/// `nodes > 1`: `slurm.parallelism` exports `HPC_COMPOSE_TP_SIZE`/
 /// `HPC_COMPOSE_PP_SIZE` for single-node services too. Returns an empty vector
 /// when the service does not declare parallelism.
 #[must_use]

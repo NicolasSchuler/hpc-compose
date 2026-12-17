@@ -12,7 +12,7 @@ Map the rendered preview script back to the compose spec fields that produced it
 .SH OPTIONS
 .TP
 \fB--field\fR \fISPEC_PATH\fR
-Show the script lines produced by this spec field (prefix match, e.g. x\-slurm.mem or services.app.readiness).
+Show the script lines produced by this spec field (prefix match, e.g. slurm.mem or services.app.readiness).
 .TP
 \fB--line\fR \fIN\fR
 Show the spec field(s) that produced script line N (1\-based, matching render / plan \-\-show\-script line numbers).
@@ -49,7 +49,7 @@ Print help (see a summary with '\-h').
 .SH EXAMPLES
 .nf
 hpc\-compose explain \-f compose.yaml
-hpc\-compose explain \-f compose.yaml \-\-field x\-slurm.time
+hpc\-compose explain \-f compose.yaml \-\-field slurm.time
 hpc\-compose explain \-f compose.yaml \-\-field services.app.readiness
 hpc\-compose explain \-f compose.yaml \-\-line 42
 hpc\-compose explain \-f compose.yaml \-\-format json

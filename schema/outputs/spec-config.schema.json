@@ -2,7 +2,7 @@
   "$defs": {
     "ArtifactBundleSpec": {
       "additionalProperties": false,
-      "description": "Named artifact bundle under `x-slurm.artifacts.bundles`.",
+      "description": "Named artifact bundle under `slurm.artifacts.bundles`.",
       "properties": {
         "paths": {
           "default": [],
@@ -50,7 +50,7 @@
     },
     "CleanupConfig": {
       "additionalProperties": false,
-      "description": "Top-level `x-slurm.cleanup` configuration.",
+      "description": "Top-level `slurm.cleanup` configuration.",
       "properties": {
         "runtime_cache": {
           "$ref": "#/$defs/RuntimeCacheCleanupPolicy",
@@ -1083,7 +1083,7 @@
     },
     "ExtractRuleSpec": {
       "additionalProperties": false,
-      "description": "Declarative read-side application-metric log parser under `x-slurm.extract`.\n\nPatterns are evaluated in Rust's linear-time `regex` engine against the\nservice's log file. Capture the numeric value with a named group\n`(?P<value>...)` (or the first capture group), and optionally `(?P<step>...)`\nand/or `(?P<ts>...)`.",
+      "description": "Declarative read-side application-metric log parser under `slurm.extract`.\n\nPatterns are evaluated in Rust's linear-time `regex` engine against the\nservice's log file. Capture the numeric value with a named group\n`(?P<value>...)` (or the first capture group), and optionally `(?P<step>...)`\nand/or `(?P<ts>...)`.",
       "properties": {
         "direction": {
           "anyOf": [
@@ -1421,7 +1421,7 @@
         },
         {
           "const": "array_tasks",
-          "description": "Send mail once per array task (a modifier; requires `x-slurm.array`).",
+          "description": "Send mail once per array task (a modifier; requires `slurm.array`).",
           "type": "string"
         },
         {
@@ -1812,7 +1812,7 @@
     },
     "ResumeConfig": {
       "additionalProperties": false,
-      "description": "Top-level `x-slurm.resume` configuration.",
+      "description": "Top-level `slurm.resume` configuration.",
       "properties": {
         "path": {
           "type": "string"

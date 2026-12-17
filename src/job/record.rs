@@ -59,7 +59,7 @@ pub struct InventoryServiceBrief {
     pub restarts: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
-    /// True when the service is listed in `x-slurm.complete_on`.
+    /// True when the service is listed in `slurm.complete_on`.
     #[serde(default)]
     pub completes_job: bool,
     /// Mean utilization in percent of the GPUs the sampler attributes to this
@@ -249,7 +249,7 @@ pub struct JobInventoryEntry {
     pub attention: Option<AttentionSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub freshness: Option<FreshnessSummary>,
-    /// `x-slurm.job_name` or the Compose project name (`--with-status` only).
+    /// `slurm.job_name` or the Compose project name (`--with-status` only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     /// Main-track phase currently in progress (`--with-status` only).
@@ -405,7 +405,7 @@ pub fn build_submission_record_with_backend_and_options(
         .collect::<Result<Vec<_>>>()?;
     let submit_dir = absolute_path_cwd(submit_dir)?;
     let script_path = absolute_path_cwd(script_path)?;
-    // Persist only an explicit `x-slurm.runtime_root` override (resolved
+    // Persist only an explicit `slurm.runtime_root` override (resolved
     // absolute); `None` means the default `<submit_dir>/.hpc-compose` layout,
     // which `runtime_job_root_for_record` reconstructs from `submit_dir`.
     let runtime_root = plan

@@ -119,9 +119,9 @@ impl<'de> Deserialize<'de> for ServiceStatus {
 pub enum LifecycleStage {
     /// Supervisor is initializing allocation metadata and runtime links.
     Bootstrapping,
-    /// Global software environment or `x-slurm.setup` commands are executing.
+    /// Global software environment or `slurm.setup` commands are executing.
     Setup,
-    /// `x-slurm.stage_in` transfers are executing.
+    /// `slurm.stage_in` transfers are executing.
     StageIn,
     /// Services are launched and being monitored.
     Running,
@@ -129,7 +129,7 @@ pub enum LifecycleStage {
     Stopping,
     /// Supervisor is collecting declared teardown artifacts.
     CollectingArtifacts,
-    /// Supervisor is running `x-slurm.stage_out` transfers.
+    /// Supervisor is running `slurm.stage_out` transfers.
     StagingOut,
     /// Final terminal `job_status` and `job_exit_code` have been committed.
     Terminal,
@@ -209,7 +209,7 @@ impl<'de> Deserialize<'de> for LifecycleStage {
 pub enum StopReason {
     /// Service stopped during normal supervisor cleanup teardown.
     Cleanup,
-    /// Service stopped because `x-slurm.complete_on` drivers succeeded.
+    /// Service stopped because `slurm.complete_on` drivers succeeded.
     CompletedTrigger,
     /// Service stopped due to an explicit graceful stop control request.
     GracefulStop,

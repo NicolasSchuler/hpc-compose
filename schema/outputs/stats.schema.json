@@ -991,7 +991,7 @@
       "oneOf": [
         {
           "const": "resume",
-          "description": "Resumed from a predecessor's shared `x-slurm.resume` checkpoint directory.",
+          "description": "Resumed from a predecessor's shared `slurm.resume` checkpoint directory.",
           "type": "string"
         },
         {
@@ -1138,7 +1138,7 @@
         },
         {
           "const": "declared",
-          "description": "User-declared semantic phases from `x-slurm.phases` (and `events.jsonl` `phase.*` events).",
+          "description": "User-declared semantic phases from `slurm.phases` (and `events.jsonl` `phase.*` events).",
           "type": "string"
         }
       ]
@@ -1622,7 +1622,7 @@
           "description": "Verification receipt recorded for the base image under `runtime.verify`."
         },
         "prepare_recipe_sha256": {
-          "description": "Lowercase hex SHA-256 of the canonical `x-runtime.prepare` recipe when\nthe runtime image was customized during `prepare`.",
+          "description": "Lowercase hex SHA-256 of the canonical `services.<svc>.prepare` recipe when\nthe runtime image was customized during `prepare`.",
           "type": [
             "string",
             "null"

@@ -64,7 +64,7 @@ pub enum RuntimeCacheCleanupPolicy {
     Always,
 }
 
-/// Top-level `x-slurm.cleanup` configuration.
+/// Top-level `slurm.cleanup` configuration.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -243,7 +243,7 @@ pub struct ArtifactsConfig {
     pub digest_timeout: Option<SpecDuration>,
 }
 
-/// Top-level `x-slurm.resume` configuration.
+/// Top-level `slurm.resume` configuration.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -251,7 +251,7 @@ pub struct ResumeConfig {
     pub path: String,
 }
 
-/// Named artifact bundle under `x-slurm.artifacts.bundles`.
+/// Named artifact bundle under `slurm.artifacts.bundles`.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -340,7 +340,7 @@ impl HfStageSource {
         // reconstructed `repo@revision` URI) so the exact pair the renderer
         // emits is the pair that is checked — a repo containing '@' cannot be
         // re-split into a different repo/revision than what gets downloaded.
-        let field = format!("x-slurm.stage_in[{index}].hf");
+        let field = format!("slurm.stage_in[{index}].hf");
         validate_hf_repo(&self.repo).with_context(|| format!("{field}.repo is invalid"))?;
         validate_hf_revision(&self.revision)
             .with_context(|| format!("{field}.revision is invalid"))?;

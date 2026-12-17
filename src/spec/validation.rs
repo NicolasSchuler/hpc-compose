@@ -372,7 +372,7 @@ pub(super) fn validate_service_assert_artifact_pattern(value: &str, field: &str)
     Ok(())
 }
 
-/// Validates an `x-slurm.output`/`x-slurm.error` filename pattern. Slurm fills
+/// Validates a `slurm.output`/`slurm.error` filename pattern. Slurm fills
 /// `%`-specifiers at runtime, so we replace them with a harmless placeholder
 /// before checking literal path components. Rejects empty / whitespace-only
 /// patterns, embedded NULs, and literal `..` traversal. Relative patterns are

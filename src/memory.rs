@@ -87,7 +87,7 @@ pub(crate) fn parse_memory_bytes(value: &str) -> Option<u64> {
     }
 }
 
-/// Parses a Slurm memory *request* such as `x-slurm.mem`. Unlike accounting
+/// Parses a Slurm memory *request* such as `slurm.mem`. Unlike accounting
 /// values, Slurm reads a number without a unit suffix as megabytes (MiB), the
 /// unit HPC009 warns about, so a bare number is scaled instead of being taken
 /// as a byte count.
@@ -111,7 +111,7 @@ mod tests {
 
     #[test]
     fn slurm_memory_requests_read_bare_numbers_as_megabytes() {
-        // Regression: bare x-slurm.mem values parse as megabytes.
+        // Regression: bare slurm.mem values parse as megabytes.
         assert_eq!(
             parse_slurm_memory_request_bytes("4000"),
             Some(4_000 * 1_024 * 1_024)

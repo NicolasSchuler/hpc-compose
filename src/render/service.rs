@@ -850,7 +850,7 @@ pub struct SiblingShellRequest<'a> {
     pub resume_host_dir: Option<&'a Path>,
     /// Optional job-scoped scratch bind mount `(host_dir, container_path)`.
     pub scratch_mount: Option<(&'a Path, &'a str)>,
-    /// Current tracked attempt number when running under `x-slurm.resume`.
+    /// Current tracked attempt number when running under `slurm.resume`.
     pub attempt: Option<u32>,
     /// Whether this tracked run is a resume-enabled attempt.
     pub is_resume: bool,

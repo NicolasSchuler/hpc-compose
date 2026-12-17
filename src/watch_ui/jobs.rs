@@ -167,7 +167,7 @@ pub(super) fn same_job(left: &SubmissionRecord, right: &SubmissionRecord) -> boo
 #[derive(Debug, Clone)]
 pub(super) struct ListedJob {
     pub(super) record: SubmissionRecord,
-    /// `x-slurm.job_name`, the compose `name`, or the compose file stem.
+    /// `slurm.job_name`, the compose `name`, or the compose file stem.
     pub(super) name: String,
     pub(super) state: ListedJobState,
     /// When the job's `state.json` was last written: other jobs' states are

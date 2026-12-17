@@ -122,7 +122,7 @@
           "type": "array"
         },
         "prepare_recipe_sha256": {
-          "description": "Lowercase hex SHA-256 of the canonical `x-runtime.prepare` recipe\n(root flag, commands, sorted env, mounts), persisted without exposing\nplaintext commands or env values in the shared cache sidecar.",
+          "description": "Lowercase hex SHA-256 of the canonical `services.<svc>.prepare` recipe\n(root flag, commands, sorted env, mounts), persisted without exposing\nplaintext commands or env values in the shared cache sidecar.",
           "type": [
             "string",
             "null"

@@ -24,7 +24,7 @@
           ]
         },
         "rerun_array": {
-          "description": "Indices of tasks that ended without completing, as an `x-slurm.array`\nvalue for rerunning only those tasks.",
+          "description": "Indices of tasks that ended without completing, as a `slurm.array`\nvalue for rerunning only those tasks.",
           "type": [
             "string",
             "null"
@@ -551,7 +551,7 @@
       "oneOf": [
         {
           "const": "resume",
-          "description": "Resumed from a predecessor's shared `x-slurm.resume` checkpoint directory.",
+          "description": "Resumed from a predecessor's shared `slurm.resume` checkpoint directory.",
           "type": "string"
         },
         {
@@ -1191,7 +1191,7 @@
           "description": "Verification receipt recorded for the base image under `runtime.verify`."
         },
         "prepare_recipe_sha256": {
-          "description": "Lowercase hex SHA-256 of the canonical `x-runtime.prepare` recipe when\nthe runtime image was customized during `prepare`.",
+          "description": "Lowercase hex SHA-256 of the canonical `services.<svc>.prepare` recipe when\nthe runtime image was customized during `prepare`.",
           "type": [
             "string",
             "null"

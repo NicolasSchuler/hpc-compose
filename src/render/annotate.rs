@@ -15,7 +15,7 @@
 /// enabled, the comment line itself is part of the span.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvenanceSpan {
-    /// Spec path that produced the lines, e.g. `x-slurm.mem` or
+    /// Spec path that produced the lines, e.g. `slurm.mem` or
     /// `services.app.readiness.tcp`.
     pub source: String,
     /// Human-readable section name for feature-block banners, e.g.

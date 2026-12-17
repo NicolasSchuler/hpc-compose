@@ -24,7 +24,7 @@ pub fn apply_resource_profile_defaults(
     let profile = profiles.get(&name).with_context(|| {
         let candidates = profiles.keys().map(String::as_str).collect::<Vec<_>>();
         format!(
-            "x-slurm.resources references undefined resource profile '{name}'{}",
+            "slurm.resources references undefined resource profile '{name}'{}",
             crate::suggest::suggestion_suffix(&name, &candidates)
         )
     })?;
@@ -236,7 +236,7 @@ pub(crate) fn normalize_runtime_mounts<'a>(
     if let Some(destination) = normalized_scratch.as_deref() {
         if reserved.contains(&destination) {
             bail!(
-                "service '{service_name}' uses reserved runtime mount destination '{destination}' for x-slurm.scratch.mount"
+                "service '{service_name}' uses reserved runtime mount destination '{destination}' for slurm.scratch.mount"
             );
         }
         reserved.push(destination);

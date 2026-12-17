@@ -1158,7 +1158,7 @@ fn build_plan_rejects_service_nodes_mismatch_with_explicit_placement() {
     .expect_err("nodes mismatch");
     assert!(
         err.to_string()
-            .contains("sets x-slurm.nodes=2 but x-slurm.placement resolves to 1 node"),
+            .contains("sets slurm.nodes=2 but slurm.placement resolves to 1 node"),
         "{err:#}"
     );
 }
@@ -1201,7 +1201,7 @@ fn build_plan_rejects_unknown_share_with_target_with_context() {
     .expect_err("unknown share_with target");
     let text = format!("{err:#}");
     assert!(
-        text.contains("service 'sidecar' x-slurm.placement.share_with references 'missing'"),
+        text.contains("service 'sidecar' slurm.placement.share_with references 'missing'"),
         "{text}"
     );
     assert!(text.contains("service 'missing' does not exist"), "{text}");

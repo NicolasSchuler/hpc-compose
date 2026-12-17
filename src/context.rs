@@ -171,7 +171,7 @@ pub struct TrustSettings {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CacheSettings {
-    /// Default cache root directory when `x-slurm.cache_dir` is omitted.
+    /// Default cache root directory when `slurm.cache_dir` is omitted.
     #[serde(default)]
     pub dir: Option<String>,
     /// Directory enroot uses for its temporary extraction scratch
@@ -367,7 +367,7 @@ pub struct Settings {
     /// Named settings profiles keyed by profile name.
     #[serde(default)]
     pub profiles: BTreeMap<String, SettingsProfile>,
-    /// Named Slurm resource profiles referenced from `x-slurm.resources`.
+    /// Named Slurm resource profiles referenced from `slurm.resources`.
     #[serde(default)]
     pub resource_profiles: BTreeMap<String, ResourceProfile>,
     /// Default watch TUI preferences.

@@ -32,7 +32,7 @@ pub struct PrepareOptions {
     pub force_rebuild: bool,
     /// Override for enroot's temporary extraction scratch directory
     /// (`ENROOT_TEMP_PATH`) sourced from settings (`cache.enroot_temp_dir`).
-    /// Lower precedence than the compose `x-slurm.enroot_temp_dir` and the
+    /// Lower precedence than the compose `slurm.enroot_temp_dir` and the
     /// `HPC_COMPOSE_ENROOT_TEMP_DIR` env override. `None` keeps the default.
     pub enroot_temp_dir: Option<String>,
     /// Explicit override for streaming subprocess output verbatim instead of
@@ -193,7 +193,7 @@ pub struct ArtifactStatus {
     /// `prepare`-built runtime image was derived, when applicable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_artifact_sha256: Option<String>,
-    /// Lowercase hex SHA-256 of the canonical `x-runtime.prepare` recipe when
+    /// Lowercase hex SHA-256 of the canonical `services.<svc>.prepare` recipe when
     /// this artifact was customized during `prepare`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepare_recipe_sha256: Option<String>,
@@ -222,7 +222,7 @@ pub struct PrepareSummary {
 /// Resolves enroot's prepare-time temporary scratch directory.
 ///
 /// Precedence (highest first): the `HPC_COMPOSE_ENROOT_TEMP_DIR` env value, the
-/// compose `x-slurm.enroot_temp_dir`, the settings `cache.enroot_temp_dir`, then
+/// compose `slurm.enroot_temp_dir`, the settings `cache.enroot_temp_dir`, then
 /// the historical default `<cache_dir>/enroot/tmp`. Picked values may contain
 /// `~` and `$VAR` references, which are expanded.
 #[must_use]
@@ -279,7 +279,7 @@ pub(super) fn sif_sandbox_root_dir(resolved_temp_dir: &Path, cache_dir: &Path) -
 
 /// Resolves the effective enroot temporary scratch directory for a plan,
 /// applying the `HPC_COMPOSE_ENROOT_TEMP_DIR` env override, the compose
-/// `x-slurm.enroot_temp_dir`, the settings `cache.enroot_temp_dir`, then the
+/// `slurm.enroot_temp_dir`, the settings `cache.enroot_temp_dir`, then the
 /// `<cache_dir>/enroot/tmp` default.
 pub(super) fn resolved_enroot_temp_dir(plan: &RuntimePlan, options: &PrepareOptions) -> PathBuf {
     let env_value = std::env::var(ENROOT_TEMP_DIR_ENV).ok();
@@ -312,7 +312,7 @@ pub(super) fn enroot_env(
             data_dir.display().to_string(),
         ),
         // Temporary extraction scratch. Defaults to `<cache_dir>/enroot/tmp`, but
-        // is overridable (compose `x-slurm.enroot_temp_dir`, settings
+        // is overridable (compose `slurm.enroot_temp_dir`, settings
         // `cache.enroot_temp_dir`, or `HPC_COMPOSE_ENROOT_TEMP_DIR`) so it can be
         // moved to fast node-local storage: shared network filesystems are prone
         // to `Stale file handle` errors during squashfs creation.

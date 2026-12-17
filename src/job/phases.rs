@@ -47,7 +47,7 @@ const DEFAULT_SAMPLER_INTERVAL_SECONDS: u64 = 5;
 pub enum PhaseSourceKind {
     /// Built-in canonical lifecycle partition (`queue`, `boot_to_ready`, `active_run`, `teardown`, `unobserved_tail`).
     CanonicalBuiltin,
-    /// User-declared semantic phases from `x-slurm.phases` (and `events.jsonl` `phase.*` events).
+    /// User-declared semantic phases from `slurm.phases` (and `events.jsonl` `phase.*` events).
     Declared,
 }
 

@@ -699,6 +699,16 @@
         },
         {
           "flags": [
+            "--migrate"
+          ],
+          "authorization_tier": "scoped-local-mutation",
+          "add_effects": [
+            "local-write"
+          ],
+          "description": "Rewrites a legacy v1 spec to spec v2 in place."
+        },
+        {
+          "flags": [
             "--dry-run"
           ],
           "authorization_tier": "automatic-read-only",
@@ -708,7 +718,7 @@
           "add_effects": [
             "sensitive-output"
           ],
-          "description": "With --fix, prints a proposed diff without writing."
+          "description": "With --fix or --migrate, prints a proposed diff without writing."
         }
       ]
     },

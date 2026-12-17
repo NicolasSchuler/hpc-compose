@@ -1794,7 +1794,7 @@ fn write_array_status(
     if let Some(rerun) = &array.rerun_array {
         pairs.push((
             "rerun failed",
-            format!("x-slurm.array: \"{rerun}\" (or sbatch --array={rerun})"),
+            format!("slurm.array: \"{rerun}\" (or sbatch --array={rerun})"),
         ));
     }
     write_kv_block(writer, style, 2, &pairs)?;
@@ -4194,7 +4194,7 @@ pub(crate) fn allocation_summary_rows(plan: &RuntimePlan) -> Vec<(&'static str, 
     rows
 }
 
-/// The value of a raw `x-slurm.submit_args` option given as `--name=value` or
+/// The value of a raw `slurm.submit_args` option given as `--name=value` or
 /// `--name value` (the last occurrence wins, as with sbatch).
 fn raw_submit_arg_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     let mut value = None;

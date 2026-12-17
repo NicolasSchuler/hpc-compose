@@ -258,7 +258,7 @@ pub(crate) struct ExplainOutput {
 /// produced.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(crate) struct ExplainEntry {
-    /// Spec path that produced the lines, e.g. `x-slurm.mem` or
+    /// Spec path that produced the lines, e.g. `slurm.mem` or
     /// `services.app.readiness.tcp`.
     pub(crate) source: String,
     /// Winning compose file that defined or overrode `source` when multi-file

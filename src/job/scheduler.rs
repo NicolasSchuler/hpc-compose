@@ -232,7 +232,7 @@ pub struct ArrayStatusSnapshot {
     pub filtered_task_id: Option<u32>,
     pub tasks: Vec<ArrayTaskStatus>,
     pub state_counts: BTreeMap<String, usize>,
-    /// Indices of tasks that ended without completing, as an `x-slurm.array`
+    /// Indices of tasks that ended without completing, as a `slurm.array`
     /// value for rerunning only those tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rerun_array: Option<String>,
@@ -690,7 +690,7 @@ pub fn build_array_status_snapshot(
     let reason = if available {
         if record.slurm_array.is_none() {
             Some(
-                "tracked record does not include original x-slurm.array metadata; rows are scheduler-observed"
+                "tracked record does not include original slurm.array metadata; rows are scheduler-observed"
                     .to_string(),
             )
         } else {
@@ -703,12 +703,12 @@ pub fn build_array_status_snapshot(
         ))
     } else if record.slurm_array.is_none() {
         Some(
-            "no array task rows found; tracked record does not include original x-slurm.array metadata"
+            "no array task rows found; tracked record does not include original slurm.array metadata"
                 .to_string(),
         )
     } else {
         Some(format!(
-            "no array task rows found for x-slurm.array={}",
+            "no array task rows found for slurm.array={}",
             record.slurm_array.as_deref().unwrap_or("<unknown>")
         ))
     };

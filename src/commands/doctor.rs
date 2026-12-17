@@ -50,7 +50,7 @@ static SMOKE_SCRIPT_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// file was given, the cache directory and container backend it requires.
 pub(crate) struct DoctorTarget<'a> {
     pub binaries: &'a ResolvedBinaries,
-    /// The spec's `x-slurm.cache_dir`; `None` checks the default cache path.
+    /// The spec's `slurm.cache_dir`; `None` checks the default cache path.
     pub cache_dir: Option<&'a Path>,
     /// The spec's container backend; `None` accepts any usable backend.
     pub backend: Option<RuntimeBackend>,
@@ -2126,7 +2126,7 @@ impl Drop for SmokeScriptFile {
     }
 }
 
-/// Redacts `x-slurm.mpi.host_mpi.env` values before they are printed in text
+/// Redacts `services.<svc>.slurm.mpi.host_mpi.env` values before they are printed in text
 /// or JSON doctor output: sensitive-looking keys and values matching a resolved
 /// secret become `<redacted>`, while the declared order is preserved.
 fn redacted_host_mpi_env(
@@ -2500,7 +2500,7 @@ fn check_slurm(items: &mut Vec<Item>, binaries: &ResolvedBinaries) -> bool {
     srun_found
 }
 
-/// Probe results for the container runtimes `x-runtime.backend` can select.
+/// Probe results for the container runtimes `runtime.backend` can select.
 struct ContainerRuntimes {
     enroot: Option<String>,
     /// `None` when `srun` itself is missing, so Pyxis could not be probed.
@@ -2550,14 +2550,14 @@ fn check_container_runtimes(
     let alternatives_fix = |backend: Option<RuntimeBackend>| {
         match backend {
         Some(backend) if !usable.is_empty() => format!(
-            "Load it (for example `module load {}`) or ask your site support, or switch x-runtime.backend to {usable_names}, which is available here.",
+            "Load it (for example `module load {}`) or ask your site support, or switch runtime.backend to {usable_names}, which is available here.",
             backend_module_hint(backend)
         ),
         Some(backend) => format!(
-            "Load it (for example `module load {}`; module names vary by site), check PATH, or ask your site support which container runtime they provide. x-runtime.backend=host runs without containers.",
+            "Load it (for example `module load {}`; module names vary by site), check PATH, or ask your site support which container runtime they provide. runtime.backend=host runs without containers.",
             backend_module_hint(backend)
         ),
-        None => "Load a container runtime (for example `module load apptainer`; module names vary by site), check PATH, or ask your site support which runtime they provide. x-runtime.backend=host runs without containers.".to_string(),
+        None => "Load a container runtime (for example `module load apptainer`; module names vary by site), check PATH, or ask your site support which runtime they provide. runtime.backend=host runs without containers.".to_string(),
     }
     };
     // Severity for a missing piece of `backend`.
@@ -2565,7 +2565,7 @@ fn check_container_runtimes(
         if requested == Some(backend) {
             return Item::error(
                 format!(
-                    "{message}; the compose file selects x-runtime.backend={}",
+                    "{message}; the compose file selects runtime.backend={}",
                     backend.as_str()
                 ),
                 alternatives_fix(Some(backend)),
@@ -2583,17 +2583,17 @@ fn check_container_runtimes(
             None => format!("{usable_names} is available here"),
             Some(RuntimeBackend::Host) => "this compose file runs without containers".to_string(),
             Some(selected) => format!(
-                "the compose file selects x-runtime.backend={}",
+                "the compose file selects runtime.backend={}",
                 selected.as_str()
             ),
         };
         Item::contextual(
             format!(
-                "{message} (only needed for x-runtime.backend={}; {context})",
+                "{message} (only needed for runtime.backend={}; {context})",
                 backend.as_str()
             ),
             format!(
-                "Nothing to do unless you switch to x-runtime.backend={}.",
+                "Nothing to do unless you switch to runtime.backend={}.",
                 backend.as_str()
             ),
         )
@@ -2703,7 +2703,7 @@ fn check_gpu(items: &mut Vec<Item>) {
     ));
 }
 
-/// The cache directory doctor checks: the spec's `x-slurm.cache_dir`, or the
+/// The cache directory doctor checks: the spec's `slurm.cache_dir`, or the
 /// default `$XDG_CACHE_HOME/hpc-compose` (`~/.cache/hpc-compose`).
 fn resolve_doctor_cache_dir(active_cache_dir: Option<&Path>) -> PathBuf {
     active_cache_dir.map(Path::to_path_buf).unwrap_or_else(|| {
@@ -3850,7 +3850,7 @@ slurm:
         assert!(enroot.contextual);
         assert_eq!(
             enroot.message,
-            "enroot not found (only needed for x-runtime.backend=pyxis; apptainer is available here)"
+            "enroot not found (only needed for runtime.backend=pyxis; apptainer is available here)"
         );
         assert!(
             items
@@ -3881,8 +3881,8 @@ slurm:
         assert_eq!(
             errors(&items),
             vec![
-                "enroot not found; the compose file selects x-runtime.backend=pyxis",
-                "Pyxis not available (srun --help does not advertise --container-image); the compose file selects x-runtime.backend=pyxis",
+                "enroot not found; the compose file selects runtime.backend=pyxis",
+                "Pyxis not available (srun --help does not advertise --container-image); the compose file selects runtime.backend=pyxis",
             ]
         );
         let enroot = items
@@ -3892,7 +3892,7 @@ slurm:
         assert_eq!(
             enroot.remediation.as_deref(),
             Some(
-                "Load it (for example `module load enroot`) or ask your site support, or switch x-runtime.backend to apptainer, which is available here."
+                "Load it (for example `module load enroot`) or ask your site support, or switch runtime.backend to apptainer, which is available here."
             )
         );
 
@@ -3904,7 +3904,7 @@ slurm:
         assert!(singularity.contextual);
         assert_eq!(
             singularity.message,
-            "singularity not found (only needed for x-runtime.backend=singularity; the compose file selects x-runtime.backend=pyxis)"
+            "singularity not found (only needed for runtime.backend=singularity; the compose file selects runtime.backend=pyxis)"
         );
 
         let host = runtime_items(&runtimes(false), Some(RuntimeBackend::Host));

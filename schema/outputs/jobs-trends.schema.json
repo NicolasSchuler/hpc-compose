@@ -218,7 +218,7 @@
       "description": "One metric sparkline series across the ordered runs in [`JobTrendsReport`].",
       "properties": {
         "app_reported": {
-          "description": "`true` when sourced from application-reported metrics (`app_metrics.jsonl` / `x-slurm.extract`).",
+          "description": "`true` when sourced from application-reported metrics (`app_metrics.jsonl` / `slurm.extract`).",
           "type": "boolean"
         },
         "delta_vs_prev_pct": {

@@ -38,7 +38,7 @@
       "type": "object"
     },
     "AnnotationDraftArtifact": {
-      "description": "Drafted declarative `x-slurm.phases` or `extract:` YAML artifact.",
+      "description": "Drafted declarative `slurm.phases` or `extract:` YAML artifact.",
       "properties": {
         "cache_key": {
           "anyOf": [
@@ -53,7 +53,7 @@
         },
         "kind": {
           "$ref": "#/$defs/DraftArtifactKind",
-          "description": "Whether this draft proposes `x-slurm.phases` or `extract:` rules."
+          "description": "Whether this draft proposes `slurm.phases` or `extract:` rules."
         },
         "verification_summary": {
           "description": "Concise summary of local verification (match counts, monotonicity, warnings).",
@@ -88,7 +88,7 @@
         },
         {
           "const": "draft_spec",
-          "description": "Locally self-verified declarative `x-slurm.phases` or `extract:` draft.",
+          "description": "Locally self-verified declarative `slurm.phases` or `extract:` draft.",
           "type": "string"
         },
         {
@@ -150,7 +150,7 @@
       "oneOf": [
         {
           "const": "phases",
-          "description": "Proposed `x-slurm.phases` YAML fragment verified via `doctor phases`.",
+          "description": "Proposed `slurm.phases` YAML fragment verified via `doctor phases`.",
           "type": "string"
         },
         {
@@ -234,7 +234,7 @@
           "type": "null"
         }
       ],
-      "description": "Optional locally verified declarative YAML draft (`x-slurm.phases` / `extract:`)."
+      "description": "Optional locally verified declarative YAML draft (`slurm.phases` / `extract:`)."
     },
     "id": {
       "description": "Stable identifier for this annotation record.",

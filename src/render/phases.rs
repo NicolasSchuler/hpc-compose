@@ -1,7 +1,7 @@
-//! Rendered Bash supervisor phase engine for declarative `x-slurm.phases`.
+//! Rendered Bash supervisor phase engine for declarative `slurm.phases`.
 //!
 //! Only emitted when `ScriptFeatures::phases_enabled` is `true`, keeping
-//! scripts without `x-slurm.phases` compact. Emits strictly redacted
+//! scripts without `slurm.phases` compact. Emits strictly redacted
 //! `phase.entered`, `phase.exited`, `phase.overrun`, and `phase.too_short`
 //! events into `events.jsonl` (never storing raw matched log text).
 

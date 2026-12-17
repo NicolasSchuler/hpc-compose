@@ -547,7 +547,7 @@ pub(crate) struct SingleRunReportModel {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) annotations: Vec<VerifiedAnnotationView>,
     /// Application-reported numeric series (from `$HPC_COMPOSE_APP_METRICS_FILE`
-    /// or `x-slurm.extract` rules), tagged strictly as `AppReported` provenance.
+    /// or `slurm.extract` rules), tagged strictly as `AppReported` provenance.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) app_metrics: Vec<AppMetricSeries>,
     /// Non-circular provenance and container/execution chain-of-custody data

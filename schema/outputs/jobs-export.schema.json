@@ -231,7 +231,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ResolvedImageDigest"
           },
-          "description": "Per-service resolved container image digests (including `base_artifact_sha256`\nand `prepare_recipe_sha256` when `x-runtime.prepare` customized a base image).",
+          "description": "Per-service resolved container image digests (including `base_artifact_sha256`\nand `prepare_recipe_sha256` when `services.<svc>.prepare` customized a base image).",
           "type": "object"
         },
         "service_wraps": {
@@ -390,7 +390,7 @@
           "description": "Verification receipt recorded for the base image under `runtime.verify`."
         },
         "prepare_recipe_sha256": {
-          "description": "Lowercase hex SHA-256 of the canonical `x-runtime.prepare` recipe when\nthe runtime image was customized during `prepare`.",
+          "description": "Lowercase hex SHA-256 of the canonical `services.<svc>.prepare` recipe when\nthe runtime image was customized during `prepare`.",
           "type": [
             "string",
             "null"

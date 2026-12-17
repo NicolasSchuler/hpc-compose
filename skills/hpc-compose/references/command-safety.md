@@ -75,7 +75,8 @@ Apply every matching row in policy order. An unchanged tier does not remove an i
 | `jobs list` | `--all-profiles` | unchanged | adds `network-or-ssh` | Queries tracked jobs across all configured remote cluster profiles over SSH. |
 | `jobs list` | `--with-status` | unchanged | adds `scheduler-read` | Batch-probes scheduler state, attention level, freshness, and brief telemetry for listed jobs. |
 | `lint` | `--fix` | `scoped-local-mutation` | adds `local-write` | Applies auto-fixable findings to the spec. |
-| `lint` | `--dry-run` | `automatic-read-only` | adds `sensitive-output`; removes `local-write` | With --fix, prints a proposed diff without writing. |
+| `lint` | `--migrate` | `scoped-local-mutation` | adds `local-write` | Rewrites a legacy v1 spec to spec v2 in place. |
+| `lint` | `--dry-run` | `automatic-read-only` | adds `sensitive-output`; removes `local-write` | With --fix or --migrate, prints a proposed diff without writing. |
 | `logs` | `--follow` | unchanged | adds `polls` | Continues reading appended log data until interrupted. |
 | `logs` | `--remote` | unchanged | adds `network-or-ssh` | Delegates the read over SSH. |
 | `logs` | `--tmux` | `scoped-local-mutation` | adds `local-write`, `polls` | Creates or attaches a local tmux session tailing tracked service logs. |

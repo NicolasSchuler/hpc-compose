@@ -738,15 +738,15 @@ mod tests {
             level: "warning",
             code: None,
             message: "cache dir is not shared".into(),
-            remediation: Some("set x-slurm.cache_dir".into()),
+            remediation: Some("set slurm.cache_dir".into()),
         };
         assert_eq!(
             render_text_notice(&warning, &StyleContext::plain()),
-            "warning: cache dir is not shared\n  help: set x-slurm.cache_dir\n"
+            "warning: cache dir is not shared\n  help: set slurm.cache_dir\n"
         );
         assert_eq!(
             render_text_notice(&warning, &StyleContext::for_test(true, true)),
-            "\u{1b}[33mwarning:\u{1b}[39m cache dir is not shared\n  \u{1b}[2mhelp:\u{1b}[0m set x-slurm.cache_dir\n"
+            "\u{1b}[33mwarning:\u{1b}[39m cache dir is not shared\n  \u{1b}[2mhelp:\u{1b}[0m set slurm.cache_dir\n"
         );
         let error = Notice {
             level: "error",

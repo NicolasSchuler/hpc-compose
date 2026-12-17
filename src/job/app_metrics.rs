@@ -5,7 +5,7 @@
 //!
 //! 1. **Structured JSONL sidecar (`$HPC_COMPOSE_APP_METRICS_FILE` -> `app_metrics.jsonl`):**
 //!    Lines such as `{"ts":1765798005.2,"metric":"train_loss","value":1.42,"step":100}`.
-//! 2. **Declarative `x-slurm.extract` regex rules** evaluated read-side over
+//! 2. **Declarative `slurm.extract` regex rules** evaluated read-side over
 //!    service logs (`logs/<service>.log`).
 //!
 //! Timestamps are handled honestly: log lines carrying an ISO-8601/RFC-3339 or
@@ -33,7 +33,7 @@ use super::record::{
 
 /// Upper bound on bytes read from `app_metrics.jsonl`.
 const MAX_SIDECAR_BYTES: u64 = 8 * 1024 * 1024;
-/// Upper bound on bytes read from a single service log during `x-slurm.extract`.
+/// Upper bound on bytes read from a single service log during `slurm.extract`.
 const MAX_LOG_SCAN_BYTES: u64 = 16 * 1024 * 1024;
 /// Upper bound on raw samples retained per metric before downsampling.
 const MAX_RAW_SAMPLES_PER_METRIC: usize = 50_000;
@@ -50,7 +50,7 @@ const REDACTED_PATTERN: &str = "<redacted>";
 pub(crate) enum AppMetricSource {
     /// Emitted directly by application code to `$HPC_COMPOSE_APP_METRICS_FILE`.
     Sidecar,
-    /// Extracted read-side from a service log via `x-slurm.extract`.
+    /// Extracted read-side from a service log via `slurm.extract`.
     LogExtract,
 }
 
@@ -270,7 +270,7 @@ impl RawSeriesBuilder {
 
 /// Loads all application-reported metrics for a tracked or archived job:
 /// 1. Structured rows from `app_metrics.jsonl` (sidecar or materialized export).
-/// 2. Any unredacted `x-slurm.extract` rules applied read-side to the service log.
+/// 2. Any unredacted `slurm.extract` rules applied read-side to the service log.
 ///
 /// Metrics already present in `app_metrics.jsonl` take precedence over log
 /// extraction so exported bundles never double-count materialized rules.
@@ -292,7 +292,7 @@ pub(crate) fn load_app_metrics_for_record(
 }
 
 /// Collects purely numeric, publish-safe [`AppMetricWireRow`] rows from both
-/// `app_metrics.jsonl` and live `x-slurm.extract` rules so `jobs export` can
+/// `app_metrics.jsonl` and live `slurm.extract` rules so `jobs export` can
 /// materialize extracted series cleanly even when raw logs are omitted.
 pub(crate) fn materialize_wire_rows_for_export(
     record: &SubmissionRecord,
@@ -362,7 +362,7 @@ fn collect_raw_series_for_record(
         parse_sidecar_jsonl(&content, &mut series);
     }
 
-    // 2. Apply any unredacted `x-slurm.extract` rules against service logs for
+    // 2. Apply any unredacted `slurm.extract` rules against service logs for
     // metrics not already present from `app_metrics.jsonl`.
     let rules = parse_extract_rules_from_snapshot(record.config_snapshot_yaml.as_deref());
     if !rules.is_empty() {

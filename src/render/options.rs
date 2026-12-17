@@ -21,7 +21,7 @@ pub struct RenderOptions {
     /// dry-run previews via `inspect`/`render`), `JOB_ROOT` keeps the
     /// portable `${SLURM_SUBMIT_DIR:-$PWD}/.hpc-compose` form.
     pub runtime_root: Option<PathBuf>,
-    /// Interleave provenance comments (`# <- x-slurm.mem` field markers and
+    /// Interleave provenance comments (`# <- slurm.mem` field markers and
     /// `# --- section (field) ---` banners) mapping rendered lines back to the
     /// spec fields that produced them. Preview-only: submission paths must
     /// keep this `false`, and with `false` the rendered script is

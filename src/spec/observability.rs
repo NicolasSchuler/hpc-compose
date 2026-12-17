@@ -47,7 +47,7 @@ pub enum NotifyEvent {
     /// Send mail when the job reaches 50% of its time limit.
     #[serde(rename = "time_limit_50")]
     TimeLimit50,
-    /// Send mail once per array task (a modifier; requires `x-slurm.array`).
+    /// Send mail once per array task (a modifier; requires `slurm.array`).
     ArrayTasks,
     /// Use Slurm's `ALL` shorthand.
     All,
@@ -266,7 +266,7 @@ pub(super) fn notify_event_mail_type(event: NotifyEvent) -> &'static str {
     }
 }
 
-/// Default primary track name for `x-slurm.phases` entries that omit `track`.
+/// Default primary track name for `slurm.phases` entries that omit `track`.
 pub const DEFAULT_PHASE_TRACK: &str = "main";
 
 /// Resource whose idle state is expected during a declared phase.
@@ -585,9 +585,9 @@ pub(super) fn validate_phases(phases: &[PhaseSpec]) -> Result<()> {
     Ok(())
 }
 
-/// Maximum number of declared `x-slurm.extract` log-metric rules per compose file.
+/// Maximum number of declared `slurm.extract` log-metric rules per compose file.
 const MAX_EXTRACT_RULES: usize = 32;
-/// Maximum byte length of a single `x-slurm.extract[*].pattern` regex.
+/// Maximum byte length of a single `slurm.extract[*].pattern` regex.
 const MAX_EXTRACT_PATTERN_LEN: usize = 512;
 
 /// Optimization polarity for an extracted application metric.
@@ -611,7 +611,7 @@ impl MetricDirection {
     }
 }
 
-/// Declarative read-side application-metric log parser under `x-slurm.extract`.
+/// Declarative read-side application-metric log parser under `slurm.extract`.
 ///
 /// Patterns are evaluated in Rust's linear-time `regex` engine against the
 /// service's log file. Capture the numeric value with a named group

@@ -239,13 +239,13 @@ pub enum NotebookCommands {
         #[arg(
             long,
             value_name = "PATH",
-            help = "requirements.txt to mount and install during x-runtime.prepare"
+            help = "requirements.txt to mount and install during services.<svc>.prepare"
         )]
         requirements: Option<PathBuf>,
         #[arg(
             long = "prepare-command",
             value_name = "CMD",
-            help = "Additional x-runtime.prepare command; may be passed multiple times"
+            help = "Additional services.<svc>.prepare.commands entry; may be passed multiple times"
         )]
         prepare_commands: Vec<String>,
         #[arg(
@@ -330,7 +330,7 @@ pub enum AuthoringCommand {
     #[command(
         display_order = 430,
         about = "Render the generated sbatch script",
-        long_about = "Render the sbatch script produced from the normalized plan. Use this to inspect generated SBATCH directives, srun invocations, mounts, and environment forwarding without submitting the job. With --annotate, provenance comments (`# <- x-slurm.mem` markers and `# --- section ---` banners) map script lines back to the spec fields that produced them; annotations are preview-only and never appear in submitted scripts.",
+        long_about = "Render the sbatch script produced from the normalized plan. Use this to inspect generated SBATCH directives, srun invocations, mounts, and environment forwarding without submitting the job. With --annotate, provenance comments (`# <- slurm.mem` markers and `# --- section ---` banners) map script lines back to the spec fields that produced them; annotations are preview-only and never appear in submitted scripts.",
         after_help = RENDER_HELP
     )]
     Render {
@@ -365,7 +365,7 @@ pub enum AuthoringCommand {
         #[arg(
             long,
             value_name = "SPEC_PATH",
-            help = "Show the script lines produced by this spec field (prefix match, e.g. x-slurm.mem or services.app.readiness)"
+            help = "Show the script lines produced by this spec field (prefix match, e.g. slurm.mem or services.app.readiness)"
         )]
         field: Option<String>,
         #[arg(
@@ -543,7 +543,7 @@ pub enum AuthoringCommand {
     #[command(
         display_order = 420,
         about = "Render the fully interpolated effective config",
-        long_about = "Print the normalized effective compose config after interpolation, healthcheck normalization, and default application. Use this to inspect what plan, up, and inspect receive.",
+        long_about = "Print the normalized effective compose config after interpolation, readiness normalization, and default application. Use this to inspect what plan, up, and inspect receive.",
         after_help = CONFIG_HELP
     )]
     Config {
@@ -841,7 +841,7 @@ pub enum SubmissionCommand {
             conflicts_with = "no_metrics",
             help_heading = LAUNCH_HEADING,
             help = "Enable metrics sampling at this interval for this run",
-            long_help = "Enable runtime metrics sampling and override x-slurm.metrics.interval_seconds for this run."
+            long_help = "Enable runtime metrics sampling and override slurm.metrics.interval for this run."
         )]
         metrics_interval: Option<u64>,
         #[arg(
@@ -1096,7 +1096,7 @@ pub enum SubmissionCommand {
     #[command(
         display_order = 115,
         about = "Open an interactive Slurm allocation for iterative service runs",
-        long_about = "Request one Slurm allocation using the compose file's top-level x-slurm settings, prepare images, export HPC_COMPOSE_* allocation metadata, and open a login shell or run the command after --.",
+        long_about = "Request one Slurm allocation using the compose file's top-level slurm settings, prepare images, export HPC_COMPOSE_* allocation metadata, and open a login shell or run the command after --.",
         after_help = ALLOC_HELP
     )]
     Alloc {
@@ -2439,7 +2439,7 @@ pub enum LifecycleCommand {
     #[command(
         display_order = 330,
         about = "Stop a tracked job, export artifacts, and remove tracked state",
-        long_about = "Stop a tracked Slurm job (if still active) by compose context or job id, auto-export collected artifacts to x-slurm.artifacts.export_dir unless --no-export is set, then remove the tracked metadata, logs, and runtime state for that job, and optionally purge its tracked cached image artifacts. Use `cancel` to stop a job while keeping its logs and tracking.",
+        long_about = "Stop a tracked Slurm job (if still active) by compose context or job id, auto-export collected artifacts to slurm.artifacts.export_dir unless --no-export is set, then remove the tracked metadata, logs, and runtime state for that job, and optionally purge its tracked cached image artifacts. Use `cancel` to stop a job while keeping its logs and tracking.",
         after_help = DOWN_HELP
     )]
     Down {
@@ -2456,7 +2456,7 @@ pub enum LifecycleCommand {
         purge_cache: bool,
         #[arg(
             long,
-            help = "Skip auto-exporting tracked artifacts to x-slurm.artifacts.export_dir before reaping runtime state"
+            help = "Skip auto-exporting tracked artifacts to slurm.artifacts.export_dir before reaping runtime state"
         )]
         no_export: bool,
         #[arg(
@@ -2930,7 +2930,7 @@ pub enum DoctorCommands {
         timeout: Option<String>,
     },
     #[command(
-        about = "Dry-run declared x-slurm.phases log triggers locally against a log file",
+        about = "Dry-run declared slurm.phases log triggers locally against a log file",
         after_help = DOCTOR_HELP
     )]
     Phases {
@@ -3309,7 +3309,7 @@ pub enum JobsCommands {
     },
     #[command(
         about = "Show local experiment trends and sparklines across recent runs",
-        long_about = "Summarize the most recent tracked runs for the active compose context (or an unpacked --archive-root directory) in chronological order with Unicode/ASCII sparklines, git commit SHAs, config changes vs. the previous run, GPU/CPU telemetry, and application metrics (`x-slurm.extract` / `$HPC_COMPOSE_APP_METRICS_FILE`). Strictly local and read-only: never contacts Slurm or SSH.",
+        long_about = "Summarize the most recent tracked runs for the active compose context (or an unpacked --archive-root directory) in chronological order with Unicode/ASCII sparklines, git commit SHAs, config changes vs. the previous run, GPU/CPU telemetry, and application metrics (`slurm.extract` / `$HPC_COMPOSE_APP_METRICS_FILE`). Strictly local and read-only: never contacts Slurm or SSH.",
         after_help = JOBS_TRENDS_HELP
     )]
     Trends {

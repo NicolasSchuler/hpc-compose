@@ -26,11 +26,11 @@ const FILES_SECTION: &[(&str, &str)] = &[
     ),
     (
         "<submit-dir>/.hpc-compose/",
-        "Default runtime root: tracked job metadata plus per-job logs, metrics, state.json, and artifact state under <job-id>/. Resolved to an absolute path at submit time and overridable with x-slurm.runtime_root.",
+        "Default runtime root: tracked job metadata plus per-job logs, metrics, state.json, and artifact state under <job-id>/. Resolved to an absolute path at submit time and overridable with slurm.runtime_root.",
     ),
     (
         "~/.cache/hpc-compose",
-        "Default cache root for imported and prepared image artifacts when x-slurm.cache_dir is unset.",
+        "Default cache root for imported and prepared image artifacts when slurm.cache_dir is unset.",
     ),
 ];
 const ENVIRONMENT_SECTION: &[(&str, &str)] = &[

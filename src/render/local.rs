@@ -25,7 +25,7 @@ pub struct LocalRenderOptions {
     pub huggingface_cli_bin: String,
     /// Resolved absolute runtime root (the parent of `<job_id>/`) baked into the
     /// launcher so its `JOB_ROOT` and supervisor directories match the
-    /// submission record under an `x-slurm.runtime_root` override. `None` keeps
+    /// submission record under a `slurm.runtime_root` override. `None` keeps
     /// the default `$SLURM_SUBMIT_DIR/.hpc-compose` layout.
     pub runtime_root: Option<PathBuf>,
 }
@@ -52,7 +52,7 @@ pub fn render_local_script_with_options(
 ) -> Result<String> {
     // Thread the resolved runtime root so the local launcher's baked JOB_ROOT
     // (and the supervisor dirs below) match the submission record exactly,
-    // including under an x-slurm.runtime_root override.
+    // including under a slurm.runtime_root override.
     let rendered = render_structured_script(
         plan,
         &RenderOptions {
@@ -84,7 +84,7 @@ pub fn render_local_script_with_options(
     )
     .expect("String write is infallible");
     // Base of the per-job runtime root, kept in lockstep with the body's baked
-    // JOB_ROOT and the submission record so both an x-slurm.runtime_root override
+    // JOB_ROOT and the submission record so both a slurm.runtime_root override
     // and the default layout resolve the supervisor dirs to the tracked location.
     match options.runtime_root.as_deref() {
         Some(runtime_root) => writeln!(

@@ -107,12 +107,12 @@ fn diagnose_state(key: &str, normalized: &str) -> Option<RunDiagnosis> {
     let diagnosis = match key {
         "OUT_OF_MEMORY" | "OOM" => RunDiagnosis::new(
             "the job exceeded its memory allocation and Slurm killed it",
-            "check peak memory with `hpc-compose stats --accounting`, then raise x-slurm.mem (memory per node, shared by the service steps on it)",
+            "check peak memory with `hpc-compose stats --accounting`, then raise slurm.mem (memory per node, shared by the service steps on it)",
             NextStep::Accounting,
         ),
         "TIMEOUT" => RunDiagnosis::new(
             "the job ran past its walltime limit and Slurm stopped it",
-            "raise x-slurm.time (within the partition limit), or checkpoint with x-slurm.signal and x-slurm.resume",
+            "raise slurm.time (within the partition limit), or checkpoint with slurm.signal and slurm.resume",
             NextStep::Accounting,
         ),
         "CANCELLED" => cancelled_diagnosis(normalized),
@@ -123,7 +123,7 @@ fn diagnose_state(key: &str, normalized: &str) -> Option<RunDiagnosis> {
         ),
         "PREEMPTED" => RunDiagnosis::new(
             "the job was preempted by higher-priority work",
-            "resubmit, or use a higher-priority x-slurm.qos or x-slurm.partition if your site offers one",
+            "resubmit, or use a higher-priority slurm.qos or slurm.partition if your site offers one",
             NextStep::Resubmit,
         ),
         "DEADLINE" => RunDiagnosis::new(
@@ -169,12 +169,12 @@ fn diagnose_exit_code(code: i64) -> Option<RunDiagnosis> {
     let diagnosis = match code {
         137 => RunDiagnosis::new(
             "a service was killed with SIGKILL (exit 137), most often by the out-of-memory killer",
-            "check peak memory with `hpc-compose stats --accounting` and raise x-slurm.mem; if memory was fine, look for a manual or watchdog kill",
+            "check peak memory with `hpc-compose stats --accounting` and raise slurm.mem; if memory was fine, look for a manual or watchdog kill",
             NextStep::Accounting,
         ),
         143 => RunDiagnosis::new(
             "a service was stopped with SIGTERM (exit 143), usually because the job was cancelled, hit its walltime, or another service failed first",
-            "check the other service logs for the first failure and compare the runtime with x-slurm.time",
+            "check the other service logs for the first failure and compare the runtime with slurm.time",
             NextStep::Logs,
         ),
         139 => RunDiagnosis::new(
@@ -214,27 +214,27 @@ fn diagnose_pending_reason(reason: &str) -> Option<RunDiagnosis> {
     let (cause, fix, next_step) = match code {
         "Priority" => (
             "queued behind higher-priority jobs",
-            "nothing to fix; a smaller request (fewer nodes or GPUs, shorter x-slurm.time) can start sooner",
+            "nothing to fix; a smaller request (fewer nodes or GPUs, shorter slurm.time) can start sooner",
             NextStep::Watch,
         ),
         "Resources" => (
             "waiting for enough nodes or resources to free up",
-            "nothing to fix; a smaller request (fewer nodes or GPUs, shorter x-slurm.time) can start sooner",
+            "nothing to fix; a smaller request (fewer nodes or GPUs, shorter slurm.time) can start sooner",
             NextStep::Watch,
         ),
         "ReqNodeNotAvail" => (
             "the requested nodes are unavailable (down, drained, or reserved)",
-            "wait, or relax x-slurm.nodelist/x-slurm.constraint or pick another x-slurm.partition",
+            "wait, or relax slurm.nodelist/slurm.constraint or pick another slurm.partition",
             NextStep::Watch,
         ),
         "PartitionTimeLimit" => (
             "the requested walltime exceeds the partition limit, so the job will never start",
-            "cancel, lower x-slurm.time or choose another x-slurm.partition, then resubmit",
+            "cancel, lower slurm.time or choose another slurm.partition, then resubmit",
             NextStep::Cancel,
         ),
         "PartitionDown" | "PartitionInactive" => (
             "the partition is down or inactive",
-            "wait for the partition to come back, or cancel and resubmit to another x-slurm.partition",
+            "wait for the partition to come back, or cancel and resubmit to another slurm.partition",
             NextStep::Watch,
         ),
         "DependencyNeverSatisfied" => (
@@ -269,17 +269,17 @@ fn diagnose_pending_reason(reason: &str) -> Option<RunDiagnosis> {
         ),
         "BadConstraints" => (
             "no node can satisfy the requested constraints",
-            "cancel, fix x-slurm.constraint to match node features (`sinfo -o %f`), then resubmit",
+            "cancel, fix slurm.constraint to match node features (`sinfo -o %f`), then resubmit",
             NextStep::Cancel,
         ),
         code if code.starts_with("QOSMax") || code.starts_with("QOSGrp") => (
             "a QOS limit is reached",
-            "wait for usage to drop, or shrink the request or choose another x-slurm.qos",
+            "wait for usage to drop, or shrink the request or choose another slurm.qos",
             NextStep::Watch,
         ),
         code if code.starts_with("AssocMax") || code.starts_with("AssocGrp") => (
             "an account limit is reached",
-            "wait for usage to drop, or shrink the request or use another x-slurm.account",
+            "wait for usage to drop, or shrink the request or use another slurm.account",
             NextStep::Watch,
         ),
         _ => return None,
@@ -304,10 +304,10 @@ mod tests {
     fn slurm_failure_states_name_the_spec_fields_to_change() {
         let oom = diagnose("OUT_OF_MEMORY", None, None);
         assert_eq!(oom.next_step, NextStep::Accounting);
-        assert!(oom.fix.contains("x-slurm.mem"), "{oom:?}");
+        assert!(oom.fix.contains("slurm.mem"), "{oom:?}");
         let timeout = diagnose("timeout", Some(143), None);
         assert_eq!(timeout.next_step, NextStep::Accounting);
-        assert!(timeout.fix.contains("x-slurm.time"), "{timeout:?}");
+        assert!(timeout.fix.contains("slurm.time"), "{timeout:?}");
         assert!(timeout.likely_cause.contains("walltime"), "{timeout:?}");
         // Regression: never point at a non-existent service-level mem field.
         assert!(!oom.fix.contains("service's mem"));
@@ -348,7 +348,7 @@ mod tests {
     fn service_exit_codes_explain_signals_and_missing_commands() {
         let oom_kill = diagnose("FAILED", Some(137), None);
         assert!(oom_kill.likely_cause.contains("SIGKILL"), "{oom_kill:?}");
-        assert!(oom_kill.fix.contains("x-slurm.mem"), "{oom_kill:?}");
+        assert!(oom_kill.fix.contains("slurm.mem"), "{oom_kill:?}");
         assert_eq!(oom_kill.next_step, NextStep::Accounting);
         assert!(
             diagnose("FAILED", Some(143), None)
@@ -387,7 +387,7 @@ mod tests {
         assert_eq!(priority.next_step, NextStep::Watch);
         let too_long = diagnose("PENDING", None, Some("PartitionTimeLimit"));
         assert_eq!(too_long.next_step, NextStep::Cancel);
-        assert!(too_long.fix.contains("x-slurm.time"), "{too_long:?}");
+        assert!(too_long.fix.contains("slurm.time"), "{too_long:?}");
         assert!(
             diagnose("PENDING", None, Some("QOSMaxGRESPerUser"))
                 .likely_cause

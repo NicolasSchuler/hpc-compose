@@ -1,7 +1,7 @@
 //! Local attempt-history layout audit used by `status --verify`.
 //!
 //! Reads per-attempt `state.json` files under `.hpc-compose/<job>/attempts/<n>/`
-//! (written when `x-slurm.resume` is configured and the job is requeued) or
+//! (written when `slurm.resume` is configured and the job is requeued) or
 //! falls back to the single latest `state.json` when no attempt directories
 //! exist. Never contacts the scheduler or reads remote cluster state: missing
 //! or unreadable files are surfaced as typed non-fatal audit issues.

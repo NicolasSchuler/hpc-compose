@@ -216,7 +216,7 @@
         },
         {
           "const": "declared",
-          "description": "User-declared semantic phases from `x-slurm.phases` (and `events.jsonl` `phase.*` events).",
+          "description": "User-declared semantic phases from `slurm.phases` (and `events.jsonl` `phase.*` events).",
           "type": "string"
         }
       ]

@@ -33,10 +33,10 @@ Additional runtime mount to include in the promoted service.
 Container working directory.
 .TP
 \fB--requirements\fR \fIPATH\fR
-requirements.txt to mount and install during x\-runtime.prepare.
+requirements.txt to mount and install during services.<svc>.prepare.
 .TP
 \fB--prepare\-command\fR \fICMD\fR
-Additional x\-runtime.prepare command; may be passed multiple times.
+Additional services.<svc>.prepare.commands entry; may be passed multiple times.
 .TP
 \fB--param\fR \fINAME=DEFAULT\fR
 Papermill parameter exposed via ${NAME:\-DEFAULT}; may be passed multiple times.

@@ -24,7 +24,7 @@
           ]
         },
         "source": {
-          "description": "Spec path that produced the lines, e.g. `x-slurm.mem` or\n`services.app.readiness.tcp`.",
+          "description": "Spec path that produced the lines, e.g. `slurm.mem` or\n`services.app.readiness.tcp`.",
           "type": "string"
         },
         "source_file": {

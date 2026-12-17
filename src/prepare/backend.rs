@@ -712,7 +712,7 @@ fn enrich_import_error(err: anyhow::Error, temp_dir: &Path) -> anyhow::Error {
         return err.context(format!(
             "enroot's temporary extraction directory ({}) is on a filesystem that cannot sustain \
              image extraction (stale file handle / squashfs read error). Point it at fast \
-             node-local storage: set x-slurm.enroot_temp_dir (compose), cache.enroot_temp_dir \
+             node-local storage: set slurm.enroot_temp_dir (compose), cache.enroot_temp_dir \
              (settings), or {ENROOT_TEMP_DIR_ENV} to e.g. /tmp/$USER-hpc-compose-enroot. The \
              final image and layer cache stay on the shared cache. Also remove any stale temp \
              dirs left by interrupted imports.",

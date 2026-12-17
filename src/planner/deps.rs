@@ -101,7 +101,7 @@ pub(super) fn validate_dependency_conditions(
             }
             if dependency.failure_policy.mode == ServiceFailureMode::Ignore {
                 bail!(
-                    "service '{service_name}' depends on '{}', but '{}' uses x-slurm.failure_policy.mode=ignore and cannot be depended on",
+                    "service '{service_name}' depends on '{}', but '{}' uses slurm.failure_policy.mode=ignore and cannot be depended on",
                     dep.name,
                     dep.name
                 );

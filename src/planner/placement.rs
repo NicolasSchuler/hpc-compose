@@ -52,7 +52,7 @@ fn validate_service_parallelism(services: &BTreeMap<String, PlannedService>) -> 
                 service.slurm.parallelism.as_ref(),
                 Some(service.placement.nodes),
                 service.slurm.gpus_per_node,
-                &format!("service '{name}' x-slurm"),
+                &format!("service '{name}' slurm"),
             )?;
         }
     }
@@ -78,7 +78,7 @@ fn resolve_service_placement_by_name(
     }
     match marks.get(name).copied() {
         Some(PlacementMark::Visiting) => {
-            bail!("x-slurm.placement.share_with cycle detected around service '{name}'");
+            bail!("slurm.placement.share_with cycle detected around service '{name}'");
         }
         Some(PlacementMark::Visited) => {
             return Ok(resolved
@@ -107,7 +107,7 @@ fn resolve_service_placement_by_name(
                 )
                 .with_context(|| {
                     format!(
-                        "service '{}' x-slurm.placement.share_with references '{target}'",
+                        "service '{}' slurm.placement.share_with references '{target}'",
                         service.name
                     )
                 })?;
@@ -161,7 +161,7 @@ fn resolve_explicit_service_placement(
         && nodes > allocation_nodes
     {
         bail!(
-            "service '{}' requests x-slurm.nodes={}, but the allocation only reserves {} node(s)",
+            "service '{}' requests slurm.nodes={}, but the allocation only reserves {} node(s)",
             service.name,
             nodes,
             allocation_nodes
@@ -175,7 +175,7 @@ fn resolve_explicit_service_placement(
             parse_node_index_expr(
                 expr,
                 allocation_nodes,
-                &format!("service '{}' x-slurm.placement.exclude", service.name),
+                &format!("service '{}' slurm.placement.exclude", service.name),
             )
         })
         .transpose()?
@@ -185,7 +185,7 @@ fn resolve_explicit_service_placement(
         parse_node_index_expr(
             expr,
             allocation_nodes,
-            &format!("service '{}' x-slurm.placement.node_range", service.name),
+            &format!("service '{}' slurm.placement.node_range", service.name),
         )?
         .into_iter()
         .filter(|index| !exclude_set.contains(index))
@@ -216,7 +216,7 @@ fn resolve_explicit_service_placement(
     node_indices.dedup();
     if node_indices.is_empty() {
         bail!(
-            "service '{}' x-slurm.placement resolves to an empty node set",
+            "service '{}' slurm.placement resolves to an empty node set",
             service.name
         );
     }
@@ -257,7 +257,7 @@ fn resolve_legacy_service_placement(
         && nodes > allocation_nodes
     {
         bail!(
-            "service '{}' requests x-slurm.nodes={}, but the allocation only reserves {} node(s)",
+            "service '{}' requests slurm.nodes={}, but the allocation only reserves {} node(s)",
             service.name,
             nodes,
             allocation_nodes
@@ -269,7 +269,7 @@ fn resolve_legacy_service_placement(
             && nodes != 1
         {
             bail!(
-                "service '{}' requests x-slurm.nodes={}, but single-node allocations only support x-slurm.nodes=1",
+                "service '{}' requests slurm.nodes={}, but single-node allocations only support slurm.nodes=1",
                 service.name,
                 nodes
             );
@@ -281,7 +281,7 @@ fn resolve_legacy_service_placement(
             Some(nodes) if nodes == allocation_nodes => true,
             Some(nodes) => {
                 bail!(
-                    "service '{}' requests partial x-slurm.nodes={} without x-slurm.placement; use x-slurm.placement.node_count to choose allocation nodes explicitly",
+                    "service '{}' requests partial slurm.nodes={} without slurm.placement; use slurm.placement.node_count to choose allocation nodes explicitly",
                     service.name,
                     nodes,
                 );
@@ -449,7 +449,7 @@ fn validate_mpi_expected_ranks(services: &BTreeMap<String, PlannedService>) -> R
         let resolved = resolved_rank_count(&service.placement)?;
         if resolved != expected {
             bail!(
-                "service '{}' sets x-slurm.mpi.expected_ranks={}, but resolved Slurm task geometry launches {} rank(s)",
+                "service '{}' sets slurm.mpi.expected_ranks={}, but resolved Slurm task geometry launches {} rank(s)",
                 service.name,
                 expected,
                 resolved
@@ -480,7 +480,7 @@ fn ensure_service_nodes_match(service: &PlannedService, resolved_nodes: u32) -> 
         && nodes != resolved_nodes
     {
         bail!(
-            "service '{}' sets x-slurm.nodes={} but x-slurm.placement resolves to {} node(s)",
+            "service '{}' sets slurm.nodes={} but slurm.placement resolves to {} node(s)",
             service.name,
             nodes,
             resolved_nodes
@@ -506,7 +506,7 @@ fn select_eligible_node_indices(
 ) -> Result<Vec<u32>> {
     if start_index >= allocation_nodes {
         bail!(
-            "service '{service_name}' x-slurm.placement.start_index={} is outside the {} node allocation",
+            "service '{service_name}' slurm.placement.start_index={} is outside the {} node allocation",
             start_index,
             allocation_nodes
         );
@@ -517,7 +517,7 @@ fn select_eligible_node_indices(
         .collect::<Vec<_>>();
     if nodes.len() != count as usize {
         bail!(
-            "service '{service_name}' x-slurm.placement requests {} node(s), but only {} eligible node(s) are available from start_index {}",
+            "service '{service_name}' slurm.placement requests {} node(s), but only {} eligible node(s) are available from start_index {}",
             count,
             nodes.len(),
             start_index
@@ -565,7 +565,7 @@ fn validate_service_placement_overlaps(
                 .collect::<Vec<_>>();
             if !overlap.is_empty() {
                 bail!(
-                    "services '{}' and '{}' overlap on allocation node index/indices {}; set x-slurm.placement.allow_overlap=true or use share_with for intentional co-location",
+                    "services '{}' and '{}' overlap on allocation node index/indices {}; set slurm.placement.allow_overlap=true or use share_with for intentional co-location",
                     left.name,
                     right.name,
                     overlap

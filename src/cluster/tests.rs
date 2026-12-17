@@ -871,7 +871,7 @@ fn cluster_profile_validation_accepts_or_constraints_and_rejects_path_prefixes()
     assert!(
         !warnings
             .iter()
-            .any(|warning| warning.message.contains("x-slurm.qos"))
+            .any(|warning| warning.message.contains("slurm.qos"))
     );
 
     let mut bad_plan = plan;

@@ -238,7 +238,7 @@ Examples:
 pub(super) const EXPLAIN_HELP: &str = "\
 Examples:
   hpc-compose explain -f compose.yaml
-  hpc-compose explain -f compose.yaml --field x-slurm.time
+  hpc-compose explain -f compose.yaml --field slurm.time
   hpc-compose explain -f compose.yaml --field services.app.readiness
   hpc-compose explain -f compose.yaml --line 42
   hpc-compose explain -f compose.yaml --format json
@@ -322,7 +322,7 @@ Examples:
 
 Smoke tests are finite: every service must start, pass configured readiness, and complete successfully.
 --dev-cluster delegates test --submit to the checked-in local Slurm dev cluster from a source checkout.
-Preemption tests submit to Slurm, send the configured x-slurm.signal, requeue the job, and require a resumed attempt with passing service assertions.";
+Preemption tests submit to Slurm, send the configured slurm.signal, requeue the job, and require a resumed attempt with passing service assertions.";
 
 pub(super) const DEV_HELP: &str = "\
 Examples:
@@ -450,7 +450,7 @@ Examples:
   hpc-compose down --remote -f compose.yaml
 
 down is destructive: it stops the job if still active, auto-exports collected
-artifacts to x-slurm.artifacts.export_dir (unless --no-export), and then deletes
+artifacts to slurm.artifacts.export_dir (unless --no-export), and then deletes
 the tracked metadata, logs, and runtime state for that job. Use
 `hpc-compose cancel` to stop a job while keeping its logs and tracking.";
 

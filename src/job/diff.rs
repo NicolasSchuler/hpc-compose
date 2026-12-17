@@ -105,11 +105,11 @@ impl SpecDiffReport {
 /// Options controlling normalization in [`build_spec_diff_report_with_options`].
 #[derive(Debug, Clone, Default)]
 pub struct SpecDiffOptions {
-    /// When `true`, normalizes host-specific default `x-slurm.cache_dir` values
+    /// When `true`, normalizes host-specific default `slurm.cache_dir` values
     /// (paths ending in `/.cache/hpc-compose` or matching a stage-relative path)
     /// so cross-host `diff --remote --against-spec` comparisons do not emit
     /// spurious laptop-vs-cluster `$HOME` diffs when the spec omits
-    /// `x-slurm.cache_dir`.
+    /// `slurm.cache_dir`.
     pub normalize_implicit_cache_dir: bool,
     /// Optional project-relative suffix of the local `cache_dir` (when resolved
     /// under `project_dir`) paired with the remote stage path, allowing relative
@@ -1635,7 +1635,7 @@ fn matrix_resource_rows(configs: &[Option<Value>], rows: &mut Vec<JobMatrixRow>)
 
 /// Config rows enumerate the union of dotted config paths that differ across any
 /// pair of records (excluding paths already surfaced in the `"resources"`
-/// section so changing one resource key such as `x-slurm.gpus` yields a single
+/// section so changing one resource key such as `slurm.gpus` yields a single
 /// candidate factor row), then project each path across all runs.
 fn matrix_config_rows(configs: &[Option<Value>], rows: &mut Vec<JobMatrixRow>) {
     let resource_paths: BTreeSet<String> = rows

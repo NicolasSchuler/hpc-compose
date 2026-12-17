@@ -458,7 +458,7 @@ pub(crate) fn load_run_telemetry(
 /// The stats snapshot is built offline through
 /// [`MeasuredRun`]: with `archive_root`, every
 /// file is confined to the canonical archive root; without it (`None`), live
-/// tracked paths including an external `x-slurm.runtime_root` or symlinked
+/// tracked paths including an external `slurm.runtime_root` or symlinked
 /// `submit_dir` are followed directly.
 pub(crate) fn load_run_telemetry_in_window(
     record: &SubmissionRecord,

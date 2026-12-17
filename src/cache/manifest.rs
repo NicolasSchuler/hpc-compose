@@ -79,7 +79,7 @@ pub struct CacheEntryManifest {
     /// `Prepared` entry was derived, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_content_digest: Option<String>,
-    /// Lowercase hex SHA-256 of the canonical `x-runtime.prepare` recipe
+    /// Lowercase hex SHA-256 of the canonical `services.<svc>.prepare` recipe
     /// (root flag, commands, sorted env, mounts), persisted without exposing
     /// plaintext commands or env values in the shared cache sidecar.
     #[serde(default, skip_serializing_if = "Option::is_none")]

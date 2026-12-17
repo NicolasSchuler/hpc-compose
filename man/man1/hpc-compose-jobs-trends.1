@@ -8,7 +8,7 @@ hpc\-compose jobs trends [OPTIONS]
 .fi
 .SH DESCRIPTION
 .PP
-Summarize the most recent tracked runs for the active compose context (or an unpacked \-\-archive\-root directory) in chronological order with Unicode/ASCII sparklines, git commit SHAs, config changes vs. the previous run, GPU/CPU telemetry, and application metrics (`x\-slurm.extract` / `$HPC_COMPOSE_APP_METRICS_FILE`). Strictly local and read\-only: never contacts Slurm or SSH.
+Summarize the most recent tracked runs for the active compose context (or an unpacked \-\-archive\-root directory) in chronological order with Unicode/ASCII sparklines, git commit SHAs, config changes vs. the previous run, GPU/CPU telemetry, and application metrics (`slurm.extract` / `$HPC_COMPOSE_APP_METRICS_FILE`). Strictly local and read\-only: never contacts Slurm or SSH.
 .SH OPTIONS
 .TP
 \fB--limit\fR \fIN\fR

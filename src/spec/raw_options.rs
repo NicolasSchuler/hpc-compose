@@ -22,12 +22,12 @@ enum OptionValue {
     Unknown,
 }
 
-// Every first-class top-level `x-slurm` field that the renderer turns into an
+// Every first-class top-level `slurm` field that the renderer turns into an
 // sbatch flag, paired with each `sbatch` spelling (long form plus short form
 // where Slurm has one). These flags are planner-owned even when the typed field
 // is omitted: allowing a raw value would desynchronize the validated plan from
 // the rendered scheduler request. `mail-user`/`mail-type` are intentionally
-// absent because they derive from `x-slurm.notify`, which has its own guard.
+// absent because they derive from `slurm.notify`, which has its own guard.
 const FIRST_CLASS_TOP_LEVEL_SLURM_FLAGS: &[(&str, &str)] = &[
     ("job_name", "--job-name"),
     ("job_name", "-J"),
@@ -82,7 +82,7 @@ const FIRST_CLASS_TOP_LEVEL_SLURM_FLAGS: &[(&str, &str)] = &[
     ("hint", "--hint"),
 ];
 
-// Every first-class service-level `x-slurm` field that the renderer turns into
+// Every first-class service-level `slurm` field that the renderer turns into
 // an `srun` flag, paired with each spelling. `time_limit` is intentionally
 // absent: it is advisory and never rendered onto the `srun` command line.
 const FIRST_CLASS_SERVICE_SLURM_FLAGS: &[(&str, &str)] = &[

@@ -226,7 +226,7 @@
           ]
         },
         "display_name": {
-          "description": "`x-slurm.job_name` or the Compose project name (`--with-status` only).",
+          "description": "`slurm.job_name` or the Compose project name (`--with-status` only).",
           "type": [
             "string",
             "null"
@@ -585,7 +585,7 @@
       "properties": {
         "completes_job": {
           "default": false,
-          "description": "True when the service is listed in `x-slurm.complete_on`.",
+          "description": "True when the service is listed in `slurm.complete_on`.",
           "type": "boolean"
         },
         "depends_on": {
@@ -856,7 +856,7 @@
       "oneOf": [
         {
           "const": "resume",
-          "description": "Resumed from a predecessor's shared `x-slurm.resume` checkpoint directory.",
+          "description": "Resumed from a predecessor's shared `slurm.resume` checkpoint directory.",
           "type": "string"
         },
         {

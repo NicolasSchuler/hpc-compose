@@ -412,11 +412,17 @@ add_effects = ["local-write"]
 description = "Applies auto-fixable findings to the spec."
 
 [[commands.overrides]]
+flags = ["--migrate"]
+authorization_tier = "scoped-local-mutation"
+add_effects = ["local-write"]
+description = "Rewrites a legacy v1 spec to spec v2 in place."
+
+[[commands.overrides]]
 flags = ["--dry-run"]
 authorization_tier = "automatic-read-only"
 remove_effects = ["local-write"]
 add_effects = ["sensitive-output"]
-description = "With --fix, prints a proposed diff without writing."
+description = "With --fix or --migrate, prints a proposed diff without writing."
 
 [[commands]]
 path = "logs"

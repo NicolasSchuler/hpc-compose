@@ -59,7 +59,7 @@ impl ClusterProfile {
                 .collect::<Vec<_>>();
             warnings.push(ClusterValidationWarning {
                 message: format!(
-                    "x-slurm.partition='{requested_partition}' is not present in the cluster profile{}",
+                    "slurm.partition='{requested_partition}' is not present in the cluster profile{}",
                     crate::suggest::suggestion_suffix(requested_partition, &candidates)
                 ),
                 remediation: Some(
@@ -90,10 +90,10 @@ impl ClusterProfile {
         {
             warnings.push(ClusterValidationWarning {
                 message: format!(
-                    "x-slurm.time='{requested}' exceeds partition '{requested_partition}' max_time='{max_time}'"
+                    "slurm.time='{requested}' exceeds partition '{requested_partition}' max_time='{max_time}'"
                 ),
                 remediation: Some(
-                    "Reduce x-slurm.time or use a partition with a longer walltime.".to_string(),
+                    "Reduce slurm.time or use a partition with a longer walltime.".to_string(),
                 ),
             });
         }
@@ -112,7 +112,7 @@ impl ClusterProfile {
         {
             warnings.push(ClusterValidationWarning {
                 message: format!(
-                    "x-slurm.constraint='{constraint}' was not found in partition '{requested_partition}' features"
+                    "slurm.constraint='{constraint}' was not found in partition '{requested_partition}' features"
                 ),
                 remediation: Some(
                     "Choose a known partition feature/constraint from the cluster profile."
@@ -139,7 +139,7 @@ impl ClusterProfile {
             );
             warnings.push(ClusterValidationWarning {
                 message: format!(
-                    "x-slurm.qos='{qos}' is not present in the cluster profile{}",
+                    "slurm.qos='{qos}' is not present in the cluster profile{}",
                     crate::suggest::suggestion_suffix(qos, &candidates)
                 ),
                 remediation: Some(
@@ -186,7 +186,7 @@ impl ClusterProfile {
         if !self.path_under_shared_candidate(&cache) {
             warnings.push(ClusterValidationWarning {
                 message: format!(
-                    "x-slurm.cache_dir '{}' is not under a shared path recorded in the cluster profile",
+                    "slurm.cache_dir '{}' is not under a shared path recorded in the cluster profile",
                     plan.cache_dir.display()
                 ),
                 remediation: Some(
@@ -200,7 +200,7 @@ impl ClusterProfile {
         {
             warnings.push(ClusterValidationWarning {
                 message: format!(
-                    "x-slurm.scratch.base '{}' is marked shared but is not under a shared path recorded in the cluster profile",
+                    "slurm.scratch.base '{}' is marked shared but is not under a shared path recorded in the cluster profile",
                     scratch.base
                 ),
                 remediation: Some(

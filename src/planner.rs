@@ -133,7 +133,7 @@ fn build_plan_with_options_inner(
         }
         if !spec.runtime.backend.supports_bind_mounts() && !host_mpi_bind_paths.is_empty() {
             bail!(
-                "service '{name}' uses x-slurm.mpi.host_mpi.bind_paths with runtime.backend=host; host runtime does not apply container bind mounts"
+                "service '{name}' uses slurm.mpi.host_mpi.bind_paths with runtime.backend=host; host runtime does not apply container bind mounts"
             );
         }
         let scratch = spec
@@ -168,12 +168,12 @@ fn build_plan_with_options_inner(
         }
         if !spec.runtime.backend.supports_container_hooks() && service.slurm.has_container_hook() {
             bail!(
-                "service '{name}' uses a container-context x-slurm prologue/epilogue hook with runtime.backend=host"
+                "service '{name}' uses a container-context slurm prologue/epilogue hook with runtime.backend=host"
             );
         }
         if matches!(execution, ExecutionSpec::ImageDefault) && service.slurm.has_container_hook() {
             bail!(
-                "service '{name}' uses a container-context x-slurm prologue/epilogue hook without an explicit command or entrypoint; define one so hpc-compose can wrap it"
+                "service '{name}' uses a container-context slurm prologue/epilogue hook without an explicit command or entrypoint; define one so hpc-compose can wrap it"
             );
         }
         let image = normalize::normalize_image_with_home(
@@ -254,7 +254,7 @@ pub fn cache_path_policy_issue(path: &Path) -> Option<String> {
     crate::path_util::cache_path_policy_issue(path)
 }
 
-/// Returns a user-facing issue when a resolved `x-slurm.runtime_root` override
+/// Returns a user-facing issue when a resolved `slurm.runtime_root` override
 /// points at a node-local path, which would hide per-job logs and state from
 /// compute nodes. Only explicit overrides are policed; the default
 /// `<submit_dir>/.hpc-compose` layout mirrors the submit directory and is

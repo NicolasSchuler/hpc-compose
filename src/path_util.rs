@@ -162,7 +162,7 @@ pub(crate) fn cache_path_policy_issue(path: &Path) -> Option<String> {
     None
 }
 
-/// Returns a user-facing issue when a resolved `x-slurm.runtime_root` override
+/// Returns a user-facing issue when a resolved `slurm.runtime_root` override
 /// points at a node-local path, which would hide per-job logs and state from
 /// compute nodes.
 #[must_use]

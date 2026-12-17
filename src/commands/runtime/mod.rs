@@ -141,7 +141,7 @@ pub(crate) struct UpOptions {
 }
 
 /// Per-run overrides for runtime metrics sampling, from `up --metrics-interval`
-/// / `up --no-metrics`. They override the compose's `x-slurm.metrics` for this
+/// / `up --no-metrics`. They override the compose's `slurm.metrics` for this
 /// invocation only (and, for `up --remote`, are forwarded to the login node).
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct MetricsOverrides {
@@ -582,7 +582,7 @@ pub(crate) fn attach_resolved_artifact_provenance(
 }
 
 /// Resolves parent-child job lineage (`RW-05`) from either an explicit
-/// `--parent-job` / `--relation` override or an existing `x-slurm.resume`
+/// `--parent-job` / `--relation` override or an existing `slurm.resume`
 /// directory's previous job metadata.
 pub(crate) fn resolve_submission_lineage(
     cwd: &Path,

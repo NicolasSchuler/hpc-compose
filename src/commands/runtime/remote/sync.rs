@@ -211,7 +211,7 @@ pub(super) fn remote_deletion_details(
         details.push(format!("... and {hidden} more"));
     }
     details.push(
-        "keep remote-only files by listing them in .hpcignore or declaring x-slurm.artifacts.export_dir"
+        "keep remote-only files by listing them in .hpcignore or declaring slurm.artifacts.export_dir"
             .to_string(),
     );
     details
@@ -221,7 +221,7 @@ pub(super) fn remote_deletion_details(
 /// changing what is transferred) for remote-only outputs that a sync from the
 /// laptop must never wipe:
 ///
-/// - a relative `x-slurm.artifacts.export_dir` under the staged project, where
+/// - a relative `slurm.artifacts.export_dir` under the staged project, where
 ///   `down`/`artifacts` export results on the login node; `${...}` templated
 ///   tails are cut at the first templated component (`./results/${SLURM_JOB_ID}`
 ///   protects `results/`). Every ancestor directory of a nested export dir is
@@ -241,7 +241,7 @@ pub(super) fn remote_protect_filters(
     let input = crate::commands::load::LoadRequest::from_context(context);
     let spec = input.resolve_spec().with_context(|| {
         format!(
-            "failed to load '{}' to find x-slurm.artifacts.export_dir",
+            "failed to load '{}' to find slurm.artifacts.export_dir",
             compose_file.display()
         )
     })?;

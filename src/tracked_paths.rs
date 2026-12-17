@@ -61,12 +61,12 @@ pub(crate) const DATASET_CONTAINER_DIR: &str = "/hpc-compose/dataset";
 /// In-container destination for artifacts collected by `run --output`.
 ///
 /// Exposed in-job as `HPC_COMPOSE_OUTPUT_DIR` and declared as an
-/// `x-slurm.artifacts.paths` entry. It lives *beneath* [`JOB_CONTAINER_DIR`]
+/// `slurm.artifacts.paths` entry. It lives *beneath* [`JOB_CONTAINER_DIR`]
 /// (but is not the reserved `.../artifacts` export tree) because artifact source
 /// paths must resolve under the job container directory.
 pub(crate) const OUTPUT_CONTAINER_DIR: &str = "/hpc-compose/job/output";
 
-/// In-container mount destination for the shared `x-slurm.resume.dir` tree.
+/// In-container mount destination for the shared `slurm.resume.path` tree.
 pub(crate) const RESUME_CONTAINER_DIR: &str = "/hpc-compose/resume";
 
 /// Returns `true` if `path` equals [`JOB_CONTAINER_DIR`] or is nested beneath it.
@@ -143,7 +143,7 @@ pub(crate) fn runtime_root_for(submit_dir: &Path) -> PathBuf {
 }
 
 /// Resolves the per-job runtime root *parent* for a submission: the
-/// `x-slurm.runtime_root` override (resolved against `submit_dir`, absolute
+/// `slurm.runtime_root` override (resolved against `submit_dir`, absolute
 /// values kept as-is) when set, otherwise the default `<submit_dir>/.hpc-compose`
 /// (see [`runtime_root_for`]). This is the single resolution shared by the
 /// renderer (which bakes it into `JOB_ROOT`) and the submission record (which

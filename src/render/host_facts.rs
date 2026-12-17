@@ -2,7 +2,7 @@
 //!
 //! Captures strictly redaction-safe hardware and runtime facts (never GPU
 //! UUIDs/serials, user environment variables, or credentials) regardless of
-//! whether `x-slurm.metrics` is enabled.
+//! whether `slurm.metrics` is enabled.
 
 pub(super) fn render_host_facts_helpers(out: &mut String) {
     out.push_str("write_host_facts() {\n");

@@ -175,7 +175,7 @@ pub struct JobBundleReceiptEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_content_hash: Option<String>,
     /// Per-service resolved container image digests (including `base_artifact_sha256`
-    /// and `prepare_recipe_sha256` when `x-runtime.prepare` customized a base image).
+    /// and `prepare_recipe_sha256` when `services.<svc>.prepare` customized a base image).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub service_images: BTreeMap<String, super::provenance::ResolvedImageDigest>,
     /// Per-service redaction-safe profiler/command wrapper provenance (`label`
@@ -1139,7 +1139,7 @@ fn export_one_job(
     )?;
 
     // 3c2. Export numeric application metrics (`app_metrics.jsonl`, combining sidecar rows
-    // and any live `x-slurm.extract` rules so extracted curves travel safely without raw logs).
+    // and any live `slurm.extract` rules so extracted curves travel safely without raw logs).
     let app_metrics_sha256 = export_app_metrics_file(record, options, &job_dir, redactor)?;
 
     // 3d. Non-authoritative local annotations.jsonl: excluded by default, opt-in via `--include-annotations`.

@@ -328,7 +328,7 @@ pub(crate) fn cancel(
     } else {
         // Export tracked artifacts before remove_submission_record (below) reaps the
         // runtime root and its collected payload. Without this, a job with
-        // x-slurm.artifacts.export_dir configured silently loses its results if the
+        // slurm.artifacts.export_dir configured silently loses its results if the
         // user forgets to run `hpc-compose artifacts` first. --no-export opts out.
         // `cancel` (StopOnly) keeps the runtime root, so there is nothing to rescue.
         if mode == CancelMode::Teardown

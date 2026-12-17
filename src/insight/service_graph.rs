@@ -25,7 +25,7 @@ pub(crate) struct ServiceGraph {
     /// out the layers. Valid specs never set this; it guards hand-edited or
     /// foreign snapshots.
     pub(crate) cycle_broken: bool,
-    /// `x-slurm.job_name`, else the Compose project `name`, when declared.
+    /// `slurm.job_name`, else the Compose project `name`, when declared.
     pub(crate) job_name: Option<String>,
 }
 
@@ -42,7 +42,7 @@ pub(crate) struct ServiceGraphNode {
     /// Readiness probe summary such as `http:8000`, `tcp:6379`, `log`, or `cmd`.
     pub(crate) readiness_label: Option<String>,
     pub(crate) ports: Vec<String>,
-    /// True when the service is listed in `x-slurm.complete_on`, so its exit
+    /// True when the service is listed in `slurm.complete_on`, so its exit
     /// ends the job.
     pub(crate) completes_job: bool,
 }
@@ -522,7 +522,7 @@ fn plural_nodes(count: u64) -> String {
     }
 }
 
-/// GPUs requested by a service: `x-slurm.gpus`, then `gpus_per_node`, then a
+/// GPUs requested by a service: `slurm.gpus`, then `gpus_per_node`, then a
 /// `gres` count (`gpu:4`, `gpu:a100:4`), then a Compose device reservation.
 fn gpu_count(service: &Value) -> Option<u32> {
     let slurm = service.get("slurm").or_else(|| service.get("x-slurm"));

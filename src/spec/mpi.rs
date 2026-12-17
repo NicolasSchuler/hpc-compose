@@ -189,12 +189,11 @@ impl HostMpiConfig {
         for (index, mount) in self.bind_paths.iter().enumerate() {
             validate_mount_syntax(
                 mount,
-                &format!("service '{service_name}' x-slurm.mpi.host_mpi.bind_paths[{index}]"),
+                &format!("service '{service_name}' slurm.mpi.host_mpi.bind_paths[{index}]"),
             )?;
         }
-        self.env.validate_names(&format!(
-            "service '{service_name}' x-slurm.mpi.host_mpi.env"
-        ))?;
+        self.env
+            .validate_names(&format!("service '{service_name}' slurm.mpi.host_mpi.env"))?;
         Ok(())
     }
 
@@ -207,17 +206,17 @@ impl HostMpiConfig {
 
 fn validate_mpi_type_token(value: &str) -> Result<()> {
     if value.is_empty() {
-        bail!("x-slurm.mpi.type must not be empty");
+        bail!("slurm.mpi.type must not be empty");
     }
     if value.starts_with('-') {
-        bail!("x-slurm.mpi.type must not start with '-'");
+        bail!("slurm.mpi.type must not start with '-'");
     }
     if !value
         .bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'+'))
     {
         bail!(
-            "x-slurm.mpi.type must be a safe single CLI token using letters, numbers, '_', '-', '.', or '+'"
+            "slurm.mpi.type must be a safe single CLI token using letters, numbers, '_', '-', '.', or '+'"
         );
     }
     Ok(())

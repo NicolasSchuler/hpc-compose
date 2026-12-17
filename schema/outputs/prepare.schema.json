@@ -50,7 +50,7 @@
           "type": "string"
         },
         "prepare_recipe_sha256": {
-          "description": "Lowercase hex SHA-256 of the canonical `x-runtime.prepare` recipe when\nthis artifact was customized during `prepare`.",
+          "description": "Lowercase hex SHA-256 of the canonical `services.<svc>.prepare` recipe when\nthis artifact was customized during `prepare`.",
           "type": [
             "string",
             "null"

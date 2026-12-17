@@ -8,7 +8,7 @@ hpc\-compose down [OPTIONS]
 .fi
 .SH DESCRIPTION
 .PP
-Stop a tracked Slurm job (if still active) by compose context or job id, auto\-export collected artifacts to x\-slurm.artifacts.export_dir unless \-\-no\-export is set, then remove the tracked metadata, logs, and runtime state for that job, and optionally purge its tracked cached image artifacts. Use `cancel` to stop a job while keeping its logs and tracking.
+Stop a tracked Slurm job (if still active) by compose context or job id, auto\-export collected artifacts to slurm.artifacts.export_dir unless \-\-no\-export is set, then remove the tracked metadata, logs, and runtime state for that job, and optionally purge its tracked cached image artifacts. Use `cancel` to stop a job while keeping its logs and tracking.
 .SH OPTIONS
 .TP
 \fB--job\-id\fR \fIJOB_ID\fR
@@ -21,7 +21,7 @@ Run this command on the login node's staged checkout from a prior `up \-\-remote
 Also purge tracked cached image artifacts for this job.
 .TP
 \fB--no\-export\fR
-Skip auto\-exporting tracked artifacts to x\-slurm.artifacts.export_dir before reaping runtime state.
+Skip auto\-exporting tracked artifacts to slurm.artifacts.export_dir before reaping runtime state.
 .TP
 \fB--graceful\fR
 Request graceful in\-allocation shutdown via the job's shared control file so cleanup and artifact collection finish before auto\-export and metadata removal.

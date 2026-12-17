@@ -30,7 +30,7 @@
       "additionalProperties": {
         "$ref": "#/definitions/resourceProfile"
       },
-      "description": "Reusable Slurm resource defaults referenced from x-slurm.resources in compose files."
+      "description": "Reusable Slurm resource defaults referenced from slurm.resources in compose files."
     },
     "watch": {
       "$ref": "#/definitions/watchSettings"
@@ -251,7 +251,7 @@
         },
         "enroot_temp_dir": {
           "type": "string",
-          "description": "Directory enroot uses for its temporary extraction scratch (ENROOT_TEMP_PATH) during prepare-time image import. Defaults to <cache_dir>/enroot/tmp; point it at fast node-local storage (e.g. /tmp/$USER-hpc-compose-enroot) when the shared cache filesystem causes `Stale file handle` errors. Overridden by the compose x-slurm.enroot_temp_dir and HPC_COMPOSE_ENROOT_TEMP_DIR."
+          "description": "Directory enroot uses for its temporary extraction scratch (ENROOT_TEMP_PATH) during prepare-time image import. Defaults to <cache_dir>/enroot/tmp; point it at fast node-local storage (e.g. /tmp/$USER-hpc-compose-enroot) when the shared cache filesystem causes `Stale file handle` errors. Overridden by the compose slurm.enroot_temp_dir and HPC_COMPOSE_ENROOT_TEMP_DIR."
         }
       }
     },
