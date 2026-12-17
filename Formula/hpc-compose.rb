@@ -2,29 +2,29 @@ class HpcCompose < Formula
   desc "Compose-like specs for single-allocation Slurm jobs across HPC runtime backends"
   homepage "https://github.com/NicolasSchuler/hpc-compose"
   license "MIT"
-  version "0.4.1"
+  version "0.5.2"
 
   on_macos do
     on_arm do
-      url "https://github.com/NicolasSchuler/hpc-compose/releases/download/v0.4.1/hpc-compose-v0.4.1-aarch64-apple-darwin.tar.gz"
-      sha256 "0b5b2df3a045b66c44e414247bf00dc7ef2aa3b6b61659e3ef6edfc66c9db240"
+      url "https://github.com/NicolasSchuler/hpc-compose/releases/download/v0.5.2/hpc-compose-v0.5.2-aarch64-apple-darwin.tar.gz"
+      sha256 "f8b0bab8bc4d26a8f8daff946486cbfb387679ad064fd5fe1ea558bbc81f093d"
     end
 
     on_intel do
-      url "https://github.com/NicolasSchuler/hpc-compose/releases/download/v0.4.1/hpc-compose-v0.4.1-x86_64-apple-darwin.tar.gz"
-      sha256 "e0358ea26f3c30507ac612844c1cbe3ce4d160b93aed836151f91c044551f5c3"
+      url "https://github.com/NicolasSchuler/hpc-compose/releases/download/v0.5.2/hpc-compose-v0.5.2-x86_64-apple-darwin.tar.gz"
+      sha256 "4d07d5a40bb23a1fa87671155d37de164d252231313aaef14c9bd9b38bd6bd0d"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/NicolasSchuler/hpc-compose/releases/download/v0.4.1/hpc-compose-v0.4.1-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "5535df7d0600ab18474df4417fb7f20c5c24aa2298321cb45c75f6b5707af1fc"
+      url "https://github.com/NicolasSchuler/hpc-compose/releases/download/v0.5.2/hpc-compose-v0.5.2-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "e276c496e2ef89b9d08754babcc8d347fbdf8d04f9035205d549fd9c72ef9d0d"
     end
 
     on_intel do
-      url "https://github.com/NicolasSchuler/hpc-compose/releases/download/v0.4.1/hpc-compose-v0.4.1-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "5a5f6a9c029e063bf4b82b2c3273ce226db623b7efe804bcd737f50b7a424b0c"
+      url "https://github.com/NicolasSchuler/hpc-compose/releases/download/v0.5.2/hpc-compose-v0.5.2-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "9216b58c94aaeada40b7752606bb55ffaaf5e7107409c255adc7feee6c911ec2"
     end
   end
 
