@@ -55,14 +55,17 @@ slurm:
 
 services:
   vllm:
-    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.6.3@sha256:b8374cee0a1acaec8b64525ff77560f30443f67bd0fc1956a3529504a89f823b}
+    image: ${VLLM_IMAGE:-docker://vllm/vllm-openai@sha256:c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7}
     environment:
-      MODEL_NAME: ${MODEL_NAME:-/models/Qwen2.5-3B-Instruct}
+      MODEL_NAME: ${MODEL_NAME:-Qwen/Qwen2.5-3B-Instruct}
       VLLM_SERVING_MODE: ${VLLM_SERVING_MODE:-cuda_graph}
+      HF_HOME: /hf-cache
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
+      TOKENIZERS_PARALLELISM: "false"
+      VLLM_NO_USAGE_STATS: "1"
     volumes:
-      - ${MODEL_CACHE_DIR:-/var/cache/hpc-compose/models}:/models:ro
+      - ${HF_CACHE_DIR:-/var/cache/hpc-compose/hf-cache}:/hf-cache
     slurm:
       gpus: 1
       cpus_per_task: 6
@@ -77,37 +80,38 @@ services:
         extra_args="--enforce-eager"
       fi
       # shellcheck disable=SC2086
-      exec python3 -m vllm.entrypoints.openai.api_server \
-        --model "$MODEL_NAME" \
+      exec vllm serve "$MODEL_NAME" \
         --host 127.0.0.1 \
         --port 8000 \
+        --dtype bfloat16 \
         --max-model-len "${VLLM_MAX_MODEL_LEN:-2048}" \
         --gpu-memory-utilization "${VLLM_GPU_MEM_UTIL:-0.85}" \
         $extra_args
 
   client:
-    image: python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
+    image: ${PYTHON_IMAGE:-docker://library/python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016}
     depends_on:
       vllm:
         condition: service_healthy
     environment:
       OPENAI_BASE_URL: http://127.0.0.1:8000/v1
-      MODEL_NAME: ${MODEL_NAME:-/models/Qwen2.5-3B-Instruct}
-      TASKS: ${TASKS:-hellaswag}
-      LM_EVAL_LIMIT: ${LM_EVAL_LIMIT:-64}
-      LM_EVAL_CONCURRENT: ${LM_EVAL_CONCURRENT:-8}
+      MODEL_NAME: ${MODEL_NAME:-Qwen/Qwen2.5-3B-Instruct}
+      TASKS: ${TASKS:-gsm8k}
+      LM_EVAL_LIMIT: ${LM_EVAL_LIMIT:-25}
+      LM_EVAL_CONCURRENT: ${LM_EVAL_CONCURRENT:-1}
       WARMUP_MIN_S: ${WARMUP_MIN_S:-12}
       HF_HOME: /hf-cache
       HF_DATASETS_CACHE: /hf-cache/datasets
       HF_HUB_OFFLINE: "1"
       HF_DATASETS_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
+      TOKENIZERS_PARALLELISM: "false"
     volumes:
-      - ${MODEL_CACHE_DIR:-/var/cache/hpc-compose/models}:/models:ro
-      - ${HF_CACHE_DIR:-/var/cache/hpc-compose/hf}:/hf-cache:ro
+      - ${HF_CACHE_DIR:-/var/cache/hpc-compose/hf-cache}:/hf-cache
     prepare:
       commands:
-        - pip install --no-cache-dir lm-eval==0.4.8
+        - pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu torch
+        - pip install --no-cache-dir "lm-eval[api]==0.4.13" "transformers==5.27.1" "datasets==5.2.0" "sentencepiece==0.2.3"
     slurm:
       cpus_per_task: 2
     script: |
@@ -139,7 +143,7 @@ services:
       t0=$(date -u +%s)
       lm_eval \
         --model local-completions \
-        --model_args "base_url=$OPENAI_BASE_URL/completions,model=$MODEL_NAME,tokenizer=$MODEL_NAME,num_concurrent=$LM_EVAL_CONCURRENT" \
+        --model_args "base_url=$OPENAI_BASE_URL/completions,model=$MODEL_NAME,num_concurrent=$LM_EVAL_CONCURRENT,max_retries=3,tokenized_requests=False" \
         --tasks "$TASKS" \
         --limit "$LM_EVAL_LIMIT" \
         --output_path /hpc-compose/job/results
@@ -153,10 +157,18 @@ services:
       for path in sorted(glob.glob(f"{res_dir}/**/results*.json", recursive=True)):
           data = json.loads(open(path, encoding="utf-8").read())
           for task_metrics in (data.get("results") or {}).values():
-              for k, v in task_metrics.items():
-                  if k.startswith("acc") and isinstance(v, (int, float)):
-                      rows.append({"ts_unix": ts_unix, "service": "client", "name": "lm_eval_acc", "value": round(float(v), 4), "unit": "ratio", "direction": "higher_is_better"})
+              chosen = None
+              for pref in ("exact_match,flexible-extract", "exact_match,strict-match", "exact_match", "acc_norm,none", "acc_norm", "acc,none", "acc"):
+                  if isinstance(task_metrics.get(pref), (int, float)):
+                      chosen = float(task_metrics[pref])
                       break
+              if chosen is None:
+                  for k, v in task_metrics.items():
+                      if (k.startswith("exact_match") or k.startswith("acc")) and isinstance(v, (int, float)):
+                          chosen = float(v)
+                          break
+              if chosen is not None:
+                  rows.append({"ts_unix": ts_unix, "service": "client", "name": "lm_eval_acc", "value": round(chosen, 4), "unit": "ratio", "direction": "higher_is_better"})
       with open(out_file, "a", encoding="utf-8") as fh:
           for row in rows:
               fh.write(json.dumps(row) + "\n")

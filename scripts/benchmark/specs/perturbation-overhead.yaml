@@ -40,13 +40,16 @@ slurm:
 
 services:
   vllm:
-    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.6.3@sha256:b8374cee0a1acaec8b64525ff77560f30443f67bd0fc1956a3529504a89f823b}
+    image: ${VLLM_IMAGE:-docker://vllm/vllm-openai@sha256:c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7}
     environment:
-      MODEL_NAME: ${MODEL_NAME:-/models/Qwen2.5-3B-Instruct}
+      MODEL_NAME: ${MODEL_NAME:-Qwen/Qwen2.5-3B-Instruct}
+      HF_HOME: /hf-cache
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
+      TOKENIZERS_PARALLELISM: "false"
+      VLLM_NO_USAGE_STATS: "1"
     volumes:
-      - ${MODEL_CACHE_DIR:-/var/cache/hpc-compose/models}:/models:ro
+      - ${HF_CACHE_DIR:-/var/cache/hpc-compose/hf-cache}:/hf-cache
     slurm:
       gpus: 1
       cpus_per_task: 6
@@ -56,21 +59,21 @@ services:
       timeout: 10m
     script: |
       set -eu
-      exec python3 -m vllm.entrypoints.openai.api_server \
-        --model "$MODEL_NAME" \
+      exec vllm serve "$MODEL_NAME" \
         --host 127.0.0.1 \
         --port 8000 \
+        --dtype bfloat16 \
         --max-model-len "${VLLM_MAX_MODEL_LEN:-2048}" \
         --gpu-memory-utilization "${VLLM_GPU_MEM_UTIL:-0.85}"
 
   client:
-    image: python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
+    image: ${PYTHON_IMAGE:-docker://library/python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016}
     depends_on:
       vllm:
         condition: service_healthy
     environment:
       OPENAI_BASE_URL: http://127.0.0.1:8000/v1
-      MODEL_NAME: ${MODEL_NAME:-/models/Qwen2.5-3B-Instruct}
+      MODEL_NAME: ${MODEL_NAME:-Qwen/Qwen2.5-3B-Instruct}
       RATE_RPS: ${RATE_RPS:-1.5}
       WARMUP_S: ${WARMUP_S:-20}
       MEASURE_S: ${MEASURE_S:-90}

@@ -260,6 +260,14 @@ if (out_dir / "rapl_probe.json").is_file():
 
 acct_lines = [l.strip() for l in (out_dir / "acct_gather_energy_files.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
 has_acct_gpu = any("acct_gather_energy_gpu" in l for l in acct_lines)
+scontrol_lines = [l.strip() for l in (out_dir / "scontrol_energy.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
+acct_energy_cfg = None
+for line in scontrol_lines:
+    if line.lower().startswith("acctgatherenergytype"):
+        parts = line.split("=", 1)
+        if len(parts) == 2:
+            acct_energy_cfg = parts[1].strip()
+acct_gpu_configured = bool(acct_energy_cfg and "gpu" in acct_energy_cfg.lower())
 
 nvml_sum = {"status": nvml_status}
 if nvml_status == "ok" and (out_dir / "nvml_cadence_summary.json").is_file():
@@ -374,9 +382,18 @@ report = {
             "remediation": None if rapl_probe.get("available") else "Optional: grant read access via udev rule on /sys/class/powercap/intel-rapl:0/energy_uj (runner degrades gracefully if unavailable)",
         },
         "acct_gather_energy_gpu": {
-            "available": has_acct_gpu,
+            "plugin_installed": has_acct_gpu,
+            "configured_in_slurm": acct_gpu_configured,
+            "slurm_config_value": acct_energy_cfg,
+            "available": has_acct_gpu and acct_gpu_configured,
             "files": acct_lines,
-            "decision": "include_in_fidelity" if has_acct_gpu else "omit_missing_acct_gather_energy_gpu_plugin",
+            "decision": (
+                "include_in_fidelity"
+                if (has_acct_gpu and acct_gpu_configured)
+                else "omit_unconfigured_acct_gather_energy_gpu"
+                if has_acct_gpu
+                else "omit_missing_acct_gather_energy_gpu_plugin"
+            ),
         },
         "nvml_1hz_cadence": nvml_sum,
         "sampler_tick_gate": {

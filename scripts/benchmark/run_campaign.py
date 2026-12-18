@@ -194,7 +194,7 @@ def build_trial_schedule(
             order = list(cells)
             rng.shuffle(order)
             for tier, mode in order:
-                limit = ("16" if pilot else "64") if tier == "short" else ("48" if pilot else "256")
+                limit = ("20" if pilot else "25") if tier == "short" else ("40" if pilot else "80")
                 trials.append(
                     {
                         "trial_id": f"phase-eval-b{blk}-{tier}-{mode}",
@@ -212,8 +212,10 @@ def build_trial_schedule(
                         "run_rapl": True,
                         "inject_blackout_s": None,
                         "env": {
+                            "TASKS": "gsm8k",
                             "VLLM_SERVING_MODE": mode,
                             "LM_EVAL_LIMIT": limit,
+                            "LM_EVAL_CONCURRENT": "1",
                             "WARMUP_MIN_S": "12",
                         },
                     }
@@ -242,8 +244,10 @@ def build_trial_schedule(
                         "run_rapl": False,
                         "inject_blackout_s": None,
                         "env": {
+                            "TASKS": "gsm8k",
                             "VLLM_SERVING_MODE": "cuda_graph",
-                            "LM_EVAL_LIMIT": "16" if pilot else "32",
+                            "LM_EVAL_LIMIT": "16" if pilot else "25",
+                            "LM_EVAL_CONCURRENT": "1",
                             "WARMUP_MIN_S": "12",
                         },
                     }

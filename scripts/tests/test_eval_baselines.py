@@ -454,7 +454,7 @@ class EvalBaselinesTests(unittest.TestCase):
             report_html = Path(tmp) / "report.html"
             report_html.write_text(
                 '<html><script id="hpc-report-data" type="application/json">'
-                '{"run_inclusions":[{"job_id":"301","included_by_default":false,"exclusion_reasons":["uptime < 95%"]}]}'
+                '{"mode":"comparison","model":{"run_inclusions":[{"job_id":"301","included_by_default":false,"exclusion_reasons":["uptime < 95%"]}]}}'
                 "</script></html>",
                 encoding="utf-8",
             )

@@ -711,11 +711,12 @@ def render_table1_markdown(t1: dict[str, Any]) -> str:
     ]
     for r in t1["rows"]:
         d = r["p99_delta_pct"]
-        p99_str = (
-            f"{d['delta']:+.1f} ± {d['half_width']:.1f}"
-            if d.get("delta") is not None and d.get("half_width") is not None
-            else "—"
-        )
+        if d.get("delta") is not None and d.get("half_width") is not None:
+            p99_str = f"{d['delta']:+.1f} ± {d['half_width']:.1f}"
+        elif d.get("delta") is not None:
+            p99_str = f"{d['delta']:+.1f}"
+        else:
+            p99_str = "—"
         lines.append(
             f"| `{r['arm']}` | {p99_str} | {_fmt_mean_ci(r['steady_err_pct'])} | "
             f"{_fmt_mean_ci(r['bursty_err_pct'])} | {_fmt_mean_ci(r['sampler_step_rpcs'], decimals=0)} |"
@@ -732,11 +733,12 @@ def render_table1_latex(t1: dict[str, Any]) -> str:
     ]
     for r in t1["rows"]:
         d = r["p99_delta_pct"]
-        p99_str = (
-            f"${d['delta']:+.1f} \\pm {d['half_width']:.1f}$"
-            if d.get("delta") is not None and d.get("half_width") is not None
-            else "---"
-        )
+        if d.get("delta") is not None and d.get("half_width") is not None:
+            p99_str = f"${d['delta']:+.1f} \\pm {d['half_width']:.1f}$"
+        elif d.get("delta") is not None:
+            p99_str = f"${d['delta']:+.1f}$"
+        else:
+            p99_str = "---"
         st = _fmt_mean_ci(r["steady_err_pct"]).replace("±", r"$\pm$").replace("—", "---")
         bu = _fmt_mean_ci(r["bursty_err_pct"]).replace("±", r"$\pm$").replace("—", "---")
         rp = _fmt_mean_ci(r["sampler_step_rpcs"], decimals=0).replace("±", r"$\pm$").replace("—", "---")

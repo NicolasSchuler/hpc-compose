@@ -51,16 +51,22 @@ def load_palette(tokens_path: Path = DEFAULT_TOKENS_PATH) -> dict[str, str]:
     }
 
 
-def _nice_ceil(val: float) -> float:
-    if val <= 0.0:
-        return 10.0
-    exp = math.floor(math.log10(val))
-    base = 10.0 ** exp
-    for mult in (1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0):
-        cand = mult * base
-        if cand >= val * 1.08:
-            return cand
-    return 10.0 * base
+def _nice_axis(val: float) -> tuple[float, int]:
+    """Selects the tightest clean `(y_max, num_intervals)` pair so every tick is an exact round step."""
+    target = max(val * 1.08, 10.0)
+    best: tuple[float, int] | None = None
+    for n_steps in (5, 4):
+        raw_step = target / n_steps
+        exp = math.floor(math.log10(raw_step))
+        base = 10.0 ** exp
+        for mult in (1.0, 2.0, 2.5, 5.0, 6.0, 8.0, 10.0):
+            step = mult * base
+            if step * n_steps >= target - 1e-9 and abs(step - round(step)) < 1e-6:
+                cand = (step * n_steps, n_steps)
+                if best is None or cand[0] < best[0] - 1e-9:
+                    best = cand
+                break
+    return best if best is not None else (math.ceil(target / 4.0) * 4.0, 4)
 
 
 def _short_winner_label(contrast: dict[str, Any] | None, cg_val: float, eg_val: float) -> str:
@@ -108,17 +114,23 @@ def render_phase_breakdown_svg(data: dict[str, Any], *, tokens_path: Path = DEFA
     ]
 
     max_y_raw = 0.0
+    sample_ns: set[int] = set()
     for tier, mode, _ in bars_spec:
         c = cell_map.get((tier, mode))
         if not c:
             continue
+        if c.get("n"):
+            sample_ns.add(int(c["n"]))
         tot = float((c.get("total_wall_s") or {}).get("mean") or 0.0)
         hw = float((c.get("total_wall_s") or {}).get("half_width") or 0.0)
         max_y_raw = max(max_y_raw, tot + hw)
-    y_max = _nice_ceil(max_y_raw if max_y_raw > 0.0 else 100.0)
+    y_max, y_steps = _nice_axis(max_y_raw if max_y_raw > 0.0 else 100.0)
 
     def y_px(sec: float) -> float:
         return plot_bottom - (max(0.0, sec) / y_max) * plot_h
+
+    n_tag = f"n={next(iter(sample_ns))}" if len(sample_ns) == 1 else "per-tier means"
+    subtitle = f"Stacked phase means ± 95% CI ({n_tag}); RTX 4090 vLLM + lm_eval"
 
     bar_w = 46.0
     intra_gap = 12.0
@@ -145,7 +157,7 @@ def render_phase_breakdown_svg(data: dict[str, Any], *, tokens_path: Path = DEFA
         f'  <text x="12" y="17" font-family="{pal["font_sans"]}" font-size="11.5" font-weight="650" '
         f'fill="{pal["text_primary"]}">Phase-Attributed GPU Wall Time &amp; Efficiency</text>',
         f'  <text x="12" y="29" font-family="{pal["font_sans"]}" font-size="8.5" '
-        f'fill="{pal["text_secondary"]}">Stacked phase means (s) with total 95% CI; RTX 4090 vLLM + lm_eval</text>',
+        f'fill="{pal["text_secondary"]}">{html.escape(subtitle)}</text>',
     ]
 
     # Compact 2x3 legend
@@ -162,9 +174,9 @@ def render_phase_breakdown_svg(data: dict[str, Any], *, tokens_path: Path = DEFA
             f'font-size="8.0" fill="{pal["text_primary"]}">{html.escape(label)}</text>'
         )
 
-    # Horizontal gridlines & y-axis ticks (5 ticks: 0..y_max)
-    for step in range(5):
-        val = y_max * step / 4.0
+    # Horizontal gridlines & y-axis ticks
+    for step in range(y_steps + 1):
+        val = y_max * step / float(y_steps)
         yy = y_px(val)
         stroke = pal["text_secondary"] if step == 0 else pal["border"]
         sw = "1.0" if step == 0 else "0.7"
@@ -182,7 +194,9 @@ def render_phase_breakdown_svg(data: dict[str, Any], *, tokens_path: Path = DEFA
         f'GPU Wall Time (s)</text>'
     )
 
-    # Stacked bars + CI whiskers
+    # Stacked bars + data-accurate 95% CI whiskers (only drawn geometrically when >= 3 px tall
+    # so sub-pixel CIs do not merge into a smudge on top of the teardown segment; exact ±CI is
+    # always printed above each bar).
     for (tier, mode, short_lbl), bx in zip(bars_spec, bar_xs):
         cell = cell_map.get((tier, mode))
         cx = bx + bar_w / 2.0
@@ -205,16 +219,29 @@ def render_phase_breakdown_svg(data: dict[str, Any], *, tokens_path: Path = DEFA
             tot_stat = cell.get("total_wall_s") or {}
             tot_m = float(tot_stat.get("mean") or cum)
             tot_hw = float(tot_stat.get("half_width") or 0.0)
-            if tot_hw > 0.0:
-                wy_hi = y_px(tot_m + tot_hw)
-                wy_lo = y_px(max(0.0, tot_m - tot_hw))
+            wy_hi = y_px(tot_m + tot_hw)
+            wy_lo = y_px(max(0.0, tot_m - tot_hw))
+            draw_whisker = tot_hw > 0.0 and (wy_lo - wy_hi) >= 3.0
+            if draw_whisker:
+                # Subtle white halo keeps the lower whisker legible over dark teardown bars.
+                out.append(f'  <line x1="{cx:.1f}" y1="{wy_hi:.1f}" x2="{cx:.1f}" y2="{wy_lo:.1f}" stroke="{pal["bg"]}" stroke-width="2.4"/>')
+                out.append(f'  <line x1="{cx - 4.0:.1f}" y1="{wy_hi:.1f}" x2="{cx + 4.0:.1f}" y2="{wy_hi:.1f}" stroke="{pal["bg"]}" stroke-width="2.4"/>')
+                out.append(f'  <line x1="{cx - 4.0:.1f}" y1="{wy_lo:.1f}" x2="{cx + 4.0:.1f}" y2="{wy_lo:.1f}" stroke="{pal["bg"]}" stroke-width="2.4"/>')
                 out.append(f'  <line x1="{cx:.1f}" y1="{wy_hi:.1f}" x2="{cx:.1f}" y2="{wy_lo:.1f}" stroke="{pal["text_primary"]}" stroke-width="1.1"/>')
                 out.append(f'  <line x1="{cx - 4.0:.1f}" y1="{wy_hi:.1f}" x2="{cx + 4.0:.1f}" y2="{wy_hi:.1f}" stroke="{pal["text_primary"]}" stroke-width="1.1"/>')
                 out.append(f'  <line x1="{cx - 4.0:.1f}" y1="{wy_lo:.1f}" x2="{cx + 4.0:.1f}" y2="{wy_lo:.1f}" stroke="{pal["text_primary"]}" stroke-width="1.1"/>')
-            top_lbl_y = max(plot_top + 6.0, y_px(tot_m + tot_hw) - 3.5)
+            if tot_hw > 0.0:
+                if tot_hw < 10.0:
+                    bar_lbl = f"{tot_m:.1f}±{tot_hw:.1f}s"
+                else:
+                    bar_lbl = f"{tot_m:.0f}±{tot_hw:.0f}s"
+            else:
+                bar_lbl = f"{tot_m:.0f}s"
+            anchor_y = wy_hi if draw_whisker else y_px(tot_m)
+            top_lbl_y = max(plot_top + 6.0, anchor_y - 4.0)
             out.append(
                 f'  <text x="{cx:.1f}" y="{top_lbl_y:.1f}" text-anchor="middle" '
-                f'font-family="{pal["font_mono"]}" font-size="7.8" font-weight="600" fill="{pal["text_primary"]}">{tot_m:.0f}s</text>'
+                f'font-family="{pal["font_mono"]}" font-size="7.1" font-weight="600" fill="{pal["text_primary"]}">{html.escape(bar_lbl)}</text>'
             )
         out.append(
             f'  <text x="{cx:.1f}" y="{plot_bottom + 11.5:.1f}" text-anchor="middle" '
@@ -243,29 +270,45 @@ def render_phase_breakdown_svg(data: dict[str, Any], *, tokens_path: Path = DEFA
         f'font-weight="650" fill="{pal["energy_accent"]}">Whole-job vs. eval-only J/sample (CG vs. Eager; CG = CUDA-graph)</text>'
     )
 
+    def _fmt_j(stat: dict[str, Any] | None) -> str | None:
+        if not isinstance(stat, dict) or stat.get("mean") is None:
+            return None
+        m = float(stat["mean"])
+        hw = stat.get("half_width")
+        if hw is not None and float(hw) > 0.0 and stat.get("interval_kind") == "t_ci95":
+            hw_r = max(1, int(round(float(hw))))
+            return f"{m:.0f}±{hw_r}"
+        return f"{m:.0f}"
+
     def _pair_text(tier: str, title: str) -> str:
         cg = cell_map.get((tier, "cuda_graph")) or {}
         eg = cell_map.get((tier, "enforce_eager")) or {}
-        cg_w = (cg.get("whole_job_j_per_sample") or {}).get("mean")
-        eg_w = (eg.get("whole_job_j_per_sample") or {}).get("mean")
-        cg_e = (cg.get("eval_only_j_per_sample") or {}).get("mean")
-        eg_e = (eg.get("eval_only_j_per_sample") or {}).get("mean")
-        if None in (cg_w, eg_w, cg_e, eg_e):
+        cg_w_stat = cg.get("whole_job_j_per_sample")
+        eg_w_stat = eg.get("whole_job_j_per_sample")
+        cg_e_stat = cg.get("eval_only_j_per_sample")
+        eg_e_stat = eg.get("eval_only_j_per_sample")
+        cg_w_s, eg_w_s = _fmt_j(cg_w_stat), _fmt_j(eg_w_stat)
+        cg_e_s, eg_e_s = _fmt_j(cg_e_stat), _fmt_j(eg_e_stat)
+        if None in (cg_w_s, eg_w_s, cg_e_s, eg_e_s):
             return f"{title}: pending campaign data"
-        win_w = _short_winner_label(rankings.get(f"{tier}_whole_job"), float(cg_w), float(eg_w))
-        win_e = _short_winner_label(rankings.get(f"{tier}_eval_only"), float(cg_e), float(eg_e))
+        win_w = _short_winner_label(rankings.get(f"{tier}_whole_job"), float(cg_w_stat["mean"]), float(eg_w_stat["mean"]))
+        win_e = _short_winner_label(rankings.get(f"{tier}_eval_only"), float(cg_e_stat["mean"]), float(eg_e_stat["mean"]))
         return (
-            f"{title}: all {float(cg_w):.0f} vs {float(eg_w):.0f} ({win_w}) · "
-            f"eval {float(cg_e):.0f} vs {float(eg_e):.0f} ({win_e})"
+            f"{title}: all {cg_w_s} vs {eg_w_s} ({win_w}) · "
+            f"eval {cg_e_s} vs {eg_e_s} ({win_e})"
         )
 
+    line_short = _pair_text("short", "Short")
+    line_long = _pair_text("long", "Long ")
+    max_len = max(len(line_short), len(line_long))
+    callout_font = "6.8" if max_len > 62 else "7.2"
     out.append(
-        f'  <text x="19" y="{box_y + 25.5:.1f}" font-family="{pal["font_mono"]}" font-size="7.5" '
-        f'fill="{pal["text_primary"]}">{html.escape(_pair_text("short", "Short"))}</text>'
+        f'  <text x="19" y="{box_y + 25.5:.1f}" font-family="{pal["font_mono"]}" font-size="{callout_font}" '
+        f'fill="{pal["text_primary"]}">{html.escape(line_short)}</text>'
     )
     out.append(
-        f'  <text x="19" y="{box_y + 38.0:.1f}" font-family="{pal["font_mono"]}" font-size="7.5" '
-        f'fill="{pal["text_primary"]}">{html.escape(_pair_text("long", "Long "))}</text>'
+        f'  <text x="19" y="{box_y + 38.0:.1f}" font-family="{pal["font_mono"]}" font-size="{callout_font}" '
+        f'fill="{pal["text_primary"]}">{html.escape(line_long)}</text>'
     )
     out.append("</svg>\n")
     return "\n".join(out)

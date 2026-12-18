@@ -686,9 +686,9 @@ def nvml_ref_summary(
     }
 
 
-def extract_report_inclusions(report_html_path: Path) -> dict[str, dict[str, Any]]:
+def extract_report_inclusions(report_html_path: Path | str) -> dict[str, dict[str, Any]]:
     """Extracts `run_inclusions` keyed by `job_id` from an `hpc-compose` HTML report."""
-    text = report_html_path.read_text(encoding="utf-8", errors="replace")
+    text = Path(report_html_path).read_text(encoding="utf-8", errors="replace")
     marker = '<script id="hpc-report-data" type="application/json">'
     start = text.find(marker)
     if start < 0:
@@ -700,9 +700,12 @@ def extract_report_inclusions(report_html_path: Path) -> dict[str, dict[str, Any
     raw_json = text[payload_start:end].strip()
     if not raw_json:
         return {}
-    model = json.loads(raw_json)
+    payload = json.loads(raw_json)
+    raw_items = payload.get("run_inclusions")
+    if raw_items is None and isinstance(payload.get("model"), dict):
+        raw_items = payload["model"].get("run_inclusions")
     inclusions: dict[str, dict[str, Any]] = {}
-    for item in model.get("run_inclusions") or []:
+    for item in raw_items or []:
         if isinstance(item, dict) and item.get("job_id") is not None:
             inclusions[str(item["job_id"])] = item
     return inclusions
