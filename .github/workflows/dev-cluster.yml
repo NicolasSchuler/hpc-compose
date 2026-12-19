@@ -30,20 +30,21 @@ jobs:
     # and submitting to it over ssh/rsync from the host (UC2, `up --remote`).
     steps:
       - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Empty means the ref of the calling workflow's event.
           ref: ${{ inputs.ref }}
+          persist-credentials: false
 
       - name: Set up Docker Buildx
         # Pull BuildKit from Google's GCR mirror rather than Docker Hub so
         # transient Docker Hub auth/rate-limit errors cannot abort CI or releases.
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:v0.29.0
 
       - name: Build dev-cluster image (cached cargo build layer)
-        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: dev-cluster/Dockerfile
@@ -82,7 +83,7 @@ jobs:
 
       - name: Upload dev-cluster failure evidence
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: devcluster-failure-evidence-${{ github.run_attempt }}
           path: .tmp/devcluster-failure-evidence

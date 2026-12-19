@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: docs-pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -23,6 +23,7 @@ jobs:
       pages: write
       id-token: write
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       page_url: ${{ steps.deployment.outputs.page_url }}
     environment:
@@ -31,7 +32,7 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   verify:
     name: Verify published documentation
@@ -40,7 +41,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out the published commit
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false

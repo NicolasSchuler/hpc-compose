@@ -1,7 +1,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 export PYTHONDONTWRITEBYTECODE := "1"
 
-MDBOOK_VERSION := "0.5.2"
+MDBOOK_VERSION := "0.5.4"
 LYCHEE_VERSION := "0.23.0"
 PA11Y_CI_VERSION := "4.0.1"
 ACTIONLINT_VERSION := "1.7.12"

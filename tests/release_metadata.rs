@@ -131,6 +131,7 @@ fn top_level_integration_test_sources() -> Vec<String> {
 }
 
 fn is_sha_pinned_action_reference(reference: &str) -> bool {
+    let reference = reference.split('#').next().unwrap_or(reference).trim();
     // A reusable workflow in this repository runs at the calling commit.
     if reference.starts_with("./.github/workflows/") {
         return true;
@@ -1241,6 +1242,16 @@ fn release_template_mentions_verification_commands() {
 
 #[test]
 fn workflow_action_references_are_sha_pinned() {
+    assert!(is_sha_pinned_action_reference(
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
+    ));
+    assert!(is_sha_pinned_action_reference(
+        "./.github/workflows/dev-cluster.yml # zizmor: ignore[self-repository]"
+    ));
+    assert!(!is_sha_pinned_action_reference(
+        "actions/checkout@v7 # 3d3c42e5aac5ba805825da76410c181273ba90b1"
+    ));
+
     for path in workflow_files() {
         let workflow = fs::read_to_string(&path).expect("read workflow");
         for (line_index, line) in workflow.lines().enumerate() {
@@ -1395,8 +1406,20 @@ fn ci_runs_actionlint_and_uses_explicit_rust_cache_keys() {
 #[test]
 fn justfile_exposes_bootstrap_and_workflow_lint_recipes() {
     let justfile = fs::read_to_string(repo_root().join("justfile")).expect("read justfile");
+    let ci =
+        fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read CI workflow");
+    let release = fs::read_to_string(repo_root().join(".github/workflows/release.yml"))
+        .expect("read release workflow");
+    assert!(
+        ci.contains("MDBOOK_VERSION: \"0.5.4\""),
+        "CI and justfile should stay aligned on MDBOOK_VERSION"
+    );
+    assert!(
+        !release.contains("lookup-only: true"),
+        "release.yml must not keep no-op lookup-only rust-cache steps"
+    );
     for expected in [
-        "MDBOOK_VERSION := \"0.5.2\"",
+        "MDBOOK_VERSION := \"0.5.4\"",
         "LYCHEE_VERSION := \"0.23.0\"",
         "PA11Y_CI_VERSION := \"4.0.1\"",
         "ACTIONLINT_VERSION := \"1.7.12\"",

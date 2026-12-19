@@ -17,8 +17,8 @@ permissions:
 env:
   CARGO_INCREMENTAL: "0"
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
-  DEB_TOOL_VERSION: "3.6.3"
-  RPM_TOOL_VERSION: "0.20.0"
+  DEB_TOOL_VERSION: "3.8.0"
+  RPM_TOOL_VERSION: "0.21.1"
 
 concurrency:
   # Serialize the complete publish -> formula pipeline across tags. Serializing
@@ -31,36 +31,32 @@ jobs:
   verify:
     name: Verify release commit
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          shared-key: release-verify
-          workspaces: |
-            . -> target
-            companions/hpc-compose-bar -> companions/hpc-compose-bar/target
-            companions/hpc-compose-mcp -> companions/hpc-compose-mcp/target
-          cache-bin: false
+      # Release jobs build and verify from clean runners without restoring
+      # shared build caches to avoid cache-poisoning risks.
 
       # The browser-parity tests run the JavaScript of the HTML report in
       # Node.js and fail without it.
       - name: Set up Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "20"
+          node-version: "24"
+          package-manager-cache: false
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ddc7029b5ba1e37640598eb3580cdbefa9662f46
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         env:
           CARGO_NEXTEST_VERSION: "0.9.152"
         with:
@@ -114,7 +110,7 @@ jobs:
     # against a real scheduler, and nothing is built or published unless they
     # pass. `env` is not available in a reusable-workflow call, so the tag
     # expression is repeated from RELEASE_TAG above.
-    uses: ./.github/workflows/dev-cluster.yml
+    uses: ./.github/workflows/dev-cluster.yml # zizmor: ignore[self-repository]
     with:
       ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
 
@@ -122,6 +118,7 @@ jobs:
     name: Build ${{ matrix.label }}
     needs: [verify, dev-cluster]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     permissions:
       contents: read
       attestations: write
@@ -153,21 +150,19 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          shared-key: release-build-${{ matrix.target }}
-          cache-bin: false
+      # Release artifacts are attested with SLSA build provenance, so build from
+      # a clean runner without restoring shared Cargo caches.
 
       - name: Install Linux musl toolchain
         if: endsWith(matrix.target, '-unknown-linux-musl')
@@ -175,63 +170,56 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y musl-tools pkg-config rpm cpio
 
-      - name: Cache Linux packaging tools
-        if: endsWith(matrix.target, '-unknown-linux-musl')
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/bin/cargo-deb
-            ~/.cargo/bin/cargo-generate-rpm
-          key: release-pkg-tools-${{ runner.os }}-${{ runner.arch }}-deb-${{ env.DEB_TOOL_VERSION }}-rpm-${{ env.RPM_TOOL_VERSION }}
-
       - name: Install Linux packaging tools
         if: endsWith(matrix.target, '-unknown-linux-musl')
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ ! -x "$HOME/.cargo/bin/cargo-deb" ]; then
-            cargo install cargo-deb --locked --version "${DEB_TOOL_VERSION}"
-          fi
-          if [ ! -x "$HOME/.cargo/bin/cargo-generate-rpm" ]; then
-            cargo install cargo-generate-rpm --locked --version "${RPM_TOOL_VERSION}"
-          fi
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-deb@${{ env.DEB_TOOL_VERSION }},cargo-generate-rpm@${{ env.RPM_TOOL_VERSION }}
 
       - name: Build release binary
-        run: cargo build --locked --release --target ${{ matrix.target }}
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+        run: cargo build --locked --release --target "${MATRIX_TARGET}"
 
       - name: Package Unix release assets
         if: runner.os != 'Windows'
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_BINARY_NAME: ${{ matrix.binary_name }}
         shell: bash
         run: |
           set -euo pipefail
 
           version="${RELEASE_TAG}"
-          asset="hpc-compose-${version}-${{ matrix.target }}.tar.gz"
+          asset="hpc-compose-${version}-${MATRIX_TARGET}.tar.gz"
           checksum="${asset}.sha256"
           stage_dir="$(mktemp -d)"
 
           mkdir -p dist
-          cp "target/${{ matrix.target }}/release/${{ matrix.binary_name }}" "${stage_dir}/"
+          cp "target/${MATRIX_TARGET}/release/${MATRIX_BINARY_NAME}" "${stage_dir}/"
           cp README.md "${stage_dir}/"
           mkdir -p "${stage_dir}/share/man"
           cp -R man/man1 "${stage_dir}/share/man/"
-          tar -C "${stage_dir}" -czf "dist/${asset}" "${{ matrix.binary_name }}" README.md share/man/man1
+          tar -C "${stage_dir}" -czf "dist/${asset}" "${MATRIX_BINARY_NAME}" README.md share/man/man1
           hash="$(shasum -a 256 "dist/${asset}" | cut -d ' ' -f 1)"
           printf '%s  %s\n' "${hash}" "${asset}" > "dist/${checksum}"
 
       - name: Package Linux native assets
         if: endsWith(matrix.target, '-unknown-linux-musl')
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_BINARY_NAME: ${{ matrix.binary_name }}
         shell: bash
         run: |
           set -euo pipefail
 
           version="${RELEASE_TAG#v}"
-          target_dir="target/${{ matrix.target }}/release"
+          target_dir="target/${MATRIX_TARGET}/release"
           mkdir -p target/release
-          cp "${target_dir}/${{ matrix.binary_name }}" target/release/hpc-compose
+          cp "${target_dir}/${MATRIX_BINARY_NAME}" target/release/hpc-compose
 
           deb_suffix="$(dpkg --print-architecture)"
-          case "${{ matrix.target }}" in
+          case "${MATRIX_TARGET}" in
             x86_64-unknown-linux-musl)
               rpm_arch="x86_64"
               ;;
@@ -239,42 +227,47 @@ jobs:
               rpm_arch="aarch64"
               ;;
             *)
-              echo "unsupported linux packaging target: ${{ matrix.target }}" >&2
+              echo "unsupported linux packaging target: ${MATRIX_TARGET}" >&2
               exit 1
               ;;
           esac
 
-          cargo deb --no-build --no-strip --target "${{ matrix.target }}"
-          deb_src="target/${{ matrix.target }}/debian/hpc-compose_${version}-1_${deb_suffix}.deb"
-          deb_asset="hpc-compose-${RELEASE_TAG}-${{ matrix.target }}.deb"
+          cargo deb --no-build --no-strip --target "${MATRIX_TARGET}"
+          deb_src="target/${MATRIX_TARGET}/debian/hpc-compose_${version}-1_${deb_suffix}.deb"
+          deb_asset="hpc-compose-${RELEASE_TAG}-${MATRIX_TARGET}.deb"
           cp "${deb_src}" "dist/${deb_asset}"
           deb_hash="$(shasum -a 256 "dist/${deb_asset}" | cut -d ' ' -f 1)"
           printf '%s  %s\n' "${deb_hash}" "${deb_asset}" > "dist/${deb_asset}.sha256"
 
-          cargo generate-rpm --target "${{ matrix.target }}" --payload-compress gzip
-          rpm_src="target/${{ matrix.target }}/generate-rpm/hpc-compose-${version}-1.${rpm_arch}.rpm"
-          rpm_asset="hpc-compose-${RELEASE_TAG}-${{ matrix.target }}.rpm"
+          cargo generate-rpm --target "${MATRIX_TARGET}" --payload-compress gzip
+          rpm_src="target/${MATRIX_TARGET}/generate-rpm/hpc-compose-${version}-1.${rpm_arch}.rpm"
+          rpm_asset="hpc-compose-${RELEASE_TAG}-${MATRIX_TARGET}.rpm"
           cp "${rpm_src}" "dist/${rpm_asset}"
           rpm_hash="$(shasum -a 256 "dist/${rpm_asset}" | cut -d ' ' -f 1)"
           printf '%s  %s\n' "${rpm_hash}" "${rpm_asset}" > "dist/${rpm_asset}.sha256"
 
       - name: Smoke test Unix release assets
         if: runner.os != 'Windows'
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_BINARY_NAME: ${{ matrix.binary_name }}
         shell: bash
         run: |
           set -euo pipefail
 
           version="${RELEASE_TAG}"
-          asset="hpc-compose-${version}-${{ matrix.target }}.tar.gz"
+          asset="hpc-compose-${version}-${MATRIX_TARGET}.tar.gz"
           smoke_dir="$(mktemp -d)"
 
           tar -C "${smoke_dir}" -xzf "dist/${asset}"
-          "${smoke_dir}/${{ matrix.binary_name }}" --version >/dev/null
+          "${smoke_dir}/${MATRIX_BINARY_NAME}" --version >/dev/null
           test -f "${smoke_dir}/share/man/man1/hpc-compose.1"
           test -f "${smoke_dir}/share/man/man1/hpc-compose-up.1"
 
       - name: Smoke test Linux native assets
         if: endsWith(matrix.target, '-unknown-linux-musl')
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
         shell: bash
         run: |
           set -euo pipefail
@@ -308,8 +301,8 @@ jobs:
             return 1
           }
 
-          deb_asset="dist/hpc-compose-${RELEASE_TAG}-${{ matrix.target }}.deb"
-          rpm_asset="dist/hpc-compose-${RELEASE_TAG}-${{ matrix.target }}.rpm"
+          deb_asset="dist/hpc-compose-${RELEASE_TAG}-${MATRIX_TARGET}.deb"
+          rpm_asset="dist/hpc-compose-${RELEASE_TAG}-${MATRIX_TARGET}.rpm"
           smoke_dir="$(mktemp -d)"
           deb_root="${smoke_dir}/deb-root"
 
@@ -327,15 +320,18 @@ jobs:
 
       - name: Package Windows release assets
         if: runner.os == 'Windows'
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_BINARY_NAME: ${{ matrix.binary_name }}
         shell: pwsh
         run: |
           $version = $env:RELEASE_TAG
-          $asset = "hpc-compose-$version-${{ matrix.target }}.zip"
+          $asset = "hpc-compose-$version-$env:MATRIX_TARGET.zip"
           $stageDir = Join-Path $env:RUNNER_TEMP "release-package"
 
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
           New-Item -ItemType Directory -Force -Path (Join-Path $PWD "dist") | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.binary_name }}" $stageDir
+          Copy-Item "target/$env:MATRIX_TARGET/release/$env:MATRIX_BINARY_NAME" $stageDir
           Copy-Item README.md $stageDir
           Compress-Archive -Path "$stageDir/*" -DestinationPath "dist/$asset"
 
@@ -344,23 +340,26 @@ jobs:
 
       - name: Smoke test Windows release assets
         if: runner.os == 'Windows'
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_BINARY_NAME: ${{ matrix.binary_name }}
         shell: pwsh
         run: |
           $version = $env:RELEASE_TAG
-          $asset = "hpc-compose-$version-${{ matrix.target }}.zip"
+          $asset = "hpc-compose-$version-$env:MATRIX_TARGET.zip"
           $smokeDir = Join-Path $env:RUNNER_TEMP "release-smoke"
 
           New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
           Expand-Archive -Path "dist/$asset" -DestinationPath $smokeDir -Force
-          & (Join-Path $smokeDir "${{ matrix.binary_name }}") --version | Out-Null
+          & (Join-Path $smokeDir "$env:MATRIX_BINARY_NAME") --version | Out-Null
 
       - name: Attest release assets
-        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
 
       - name: Upload packaged assets
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.target }}
           path: dist/*
@@ -370,15 +369,17 @@ jobs:
     name: Package version-matched Agent Skill
     needs: [verify, dev-cluster]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
       attestations: write
       id-token: write
     steps:
       - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
 
       - name: Validate and package skill
         shell: bash
@@ -392,12 +393,12 @@ jobs:
           tar -tzf "dist/${archive}" | grep -Fx 'hpc-compose/VERSION'
 
       - name: Attest skill assets
-        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
 
       - name: Upload skill assets
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-skill
           path: dist/*
@@ -407,17 +408,19 @@ jobs:
     name: Publish GitHub release
     needs: [build, skill]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Download packaged assets
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
           merge-multiple: true
@@ -483,6 +486,7 @@ jobs:
     name: Refresh Homebrew formula
     needs: publish
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     concurrency:
       group: release-homebrew-formula-refresh
       cancel-in-progress: false
@@ -491,9 +495,10 @@ jobs:
       pull-requests: write
     steps:
       - name: Check out main
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
+          persist-credentials: false
 
       - name: Refuse stale formula metadata updates
         env:
@@ -516,7 +521,7 @@ jobs:
           fi
 
       - name: Download packaged assets
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
           merge-multiple: true
@@ -564,6 +569,7 @@ jobs:
             --x86-64-sha256 "${x86_64_sha}" \
             --linux-arm64-sha256 "${linux_arm64_sha}" \
             --linux-x86-64-sha256 "${linux_x86_64_sha}"
+          ruby -c Formula/hpc-compose.rb
 
           # Canonical offline record of the latest GitHub release with published
           # assets. Keep it in the formula-refresh PR: Cargo.toml may describe
@@ -580,7 +586,7 @@ jobs:
           set -euo pipefail
 
           if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
-            echo "HOMEBREW_TAP_TOKEN secret is not configured; skipping NicolasSchuler/homebrew-tap push."
+            echo "HOMEBREW_TAP_TOKEN secret is not configured; skipping NicolasSchuler/homebrew-tap PR."
             exit 0
           fi
 
@@ -590,26 +596,61 @@ jobs:
             exit 1
           fi
 
+          tap_repo="NicolasSchuler/homebrew-tap"
+          tap_branch="hpc-compose-${RELEASE_TAG}"
           tap_dir="$(mktemp -d)"
           trap 'rm -rf "${tap_dir}"' EXIT
 
           auth_header="$(printf 'x-access-token:%s' "${HOMEBREW_TAP_TOKEN}" | base64 | tr -d '\n')"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" \
-            clone --depth 1 --branch main "https://github.com/NicolasSchuler/homebrew-tap.git" "${tap_dir}"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth_header}"
+
+          git clone --depth 1 --branch main "https://github.com/${tap_repo}.git" "${tap_dir}"
           mkdir -p "${tap_dir}/Formula"
           cp Formula/hpc-compose.rb "${tap_dir}/Formula/hpc-compose.rb"
 
-          if git -C "${tap_dir}" diff --quiet -- Formula/hpc-compose.rb; then
-            echo "NicolasSchuler/homebrew-tap Formula/hpc-compose.rb already up to date"
+          if [ -z "$(git -C "${tap_dir}" status --porcelain -- Formula/hpc-compose.rb)" ]; then
+            echo "${tap_repo} Formula/hpc-compose.rb already up to date"
             exit 0
+          fi
+
+          remote_tap_oid="$(git -C "${tap_dir}" ls-remote --heads origin "refs/heads/${tap_branch}" | awk 'NR == 1 { print $1 }')"
+          if [ -n "${remote_tap_oid}" ]; then
+            git -C "${tap_dir}" fetch --no-tags origin "refs/heads/${tap_branch}:refs/remotes/origin/${tap_branch}"
           fi
 
           git -C "${tap_dir}" config user.name "github-actions[bot]"
           git -C "${tap_dir}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "${tap_dir}" switch -c "${tap_branch}"
           git -C "${tap_dir}" add Formula/hpc-compose.rb
           git -C "${tap_dir}" commit -m "Update hpc-compose to ${RELEASE_TAG}"
-          git -C "${tap_dir}" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" \
-            push origin HEAD:refs/heads/main
+          git -C "${tap_dir}" push "--force-with-lease=refs/heads/${tap_branch}:${remote_tap_oid}" \
+            origin "HEAD:refs/heads/${tap_branch}"
+
+          pr_title="Update hpc-compose to ${RELEASE_TAG}"
+          pr_body="Automated formula update for \`hpc-compose\` ${RELEASE_TAG} from ${GITHUB_REPOSITORY}."
+          pr_number="$(GH_TOKEN="${HOMEBREW_TAP_TOKEN}" gh pr list \
+            --repo "${tap_repo}" \
+            --head "${tap_branch}" \
+            --base main \
+            --state open \
+            --json number \
+            --jq '.[0].number')"
+
+          if [ -n "${pr_number}" ]; then
+            GH_TOKEN="${HOMEBREW_TAP_TOKEN}" gh pr edit "${pr_number}" \
+              --repo "${tap_repo}" \
+              --title "${pr_title}" \
+              --body "${pr_body}"
+          else
+            GH_TOKEN="${HOMEBREW_TAP_TOKEN}" gh pr create \
+              --repo "${tap_repo}" \
+              --base main \
+              --head "${tap_branch}" \
+              --title "${pr_title}" \
+              --body "${pr_body}"
+          fi
 
       - name: Open formula refresh pull request
         env:
@@ -643,6 +684,11 @@ jobs:
             echo "Formula and published-release marker already up to date"
             exit 0
           fi
+
+          self_auth_header="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${self_auth_header}"
 
           remote_branch_oid="$(git ls-remote --heads origin "refs/heads/${branch}" | awk 'NR == 1 { print $1 }')"
           if [ -n "${remote_branch_oid}" ]; then

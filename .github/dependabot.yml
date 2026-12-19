@@ -4,11 +4,48 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"
 
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      cargo-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "cargo"
+    directory: "/companions/hpc-compose-bar"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      cargo-bar-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "cargo"
+    directory: "/companions/hpc-compose-mcp"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      cargo-mcp-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
 
   # The dev-cluster image pins its base images by digest; without this entry
   # they only move by hand.
@@ -16,3 +53,9 @@ updates:
     directory: "/dev-cluster"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      dev-cluster-docker:
+        patterns:
+          - "*"

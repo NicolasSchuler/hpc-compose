@@ -31,26 +31,40 @@ on:
         default: false
         type: boolean
 
+permissions:
+  contents: read
+
 jobs:
   hpc-compose:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v4
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install hpc-compose
+        env:
+          HPC_COMPOSE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          curl -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${{ inputs.version }}/install.sh" \
-            | env HPC_COMPOSE_VERSION="${{ inputs.version }}" sh
+          curl -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${HPC_COMPOSE_VERSION}/install.sh" \
+            | env HPC_COMPOSE_VERSION="${HPC_COMPOSE_VERSION}" sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Validate
-        run: hpc-compose validate -f "${{ inputs.compose-file }}"
+        env:
+          COMPOSE_FILE: ${{ inputs.compose-file }}
+        run: hpc-compose validate -f "${COMPOSE_FILE}"
 
       - name: Lint
+        env:
+          COMPOSE_FILE: ${{ inputs.compose-file }}
+          STRICT: ${{ inputs.strict }}
         run: |
-          if [ "${{ inputs.strict }}" = "true" ]; then
-            hpc-compose lint -f "${{ inputs.compose-file }}"
+          if [ "${STRICT}" = "true" ]; then
+            hpc-compose lint -f "${COMPOSE_FILE}"
           else
-            hpc-compose lint -f "${{ inputs.compose-file }}" --allow-warnings
+            hpc-compose lint -f "${COMPOSE_FILE}" --allow-warnings
           fi
