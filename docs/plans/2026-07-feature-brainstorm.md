@@ -1,7 +1,7 @@
 # Product Backlog
 
-- **Last reviewed:** 2026-12-16
-- **Current release baseline:** hpc-compose v0.5.2
+- **Last reviewed:** 2026-12-19
+- **Current release baseline:** hpc-compose v0.5.3
 - **Source of truth:** internal maintainer planning log summarized by [`docs/src/backlog.md`](../src/backlog.md)
 - **Scope:** product candidates and explicit decisions beyond the short strategic roadmap
 

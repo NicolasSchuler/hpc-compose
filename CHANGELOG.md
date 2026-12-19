@@ -7,6 +7,19 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-19
+
+### Added
+
+- **CI workflow security scanning and secret detection:** Added `zizmor` auditing and SHA-256-verified `betterleaks` commit-range secret scanning (with unreachable-SHA fallback) to the `workflow-lint` CI job.
+- **Dependabot cooldowns and update grouping:** Added 7-day cooldowns and grouped minor/patch updates across GitHub Actions, core and companion Cargo manifests, and the `dev-cluster` Docker base images.
+- **Homebrew `livecheck` block:** Added a `:github_latest` `livecheck` stanza to `Formula/hpc-compose.rb` and `scripts/update_homebrew_formula.py`, and refreshed the tracked formula and published-release marker to `v0.5.2`.
+
+### Changed
+
+- **GitHub Actions hardening and release automation:** Pinned all workflow actions with version tags, enforced `persist-credentials: false`, explicit `timeout-minutes`, and `env`-scoped script inputs across CI/release/reusable workflows, removed build caches from release jobs so attested artifacts build cleanly, switched Homebrew tap updates to pull requests with `--force-with-lease` and `GIT_CONFIG_*` credentials, upgraded Node.js to 24 and `mdbook` to `0.5.4` across CI and `justfile`, and switched Linux release packaging tool installs to `taiki-e/install-action` (`cargo-deb` `3.8.0`, `cargo-generate-rpm` `0.21.1`).
+- **Benchmark harness and HTML report parser alignment (`scripts/benchmark/`, `scripts/eval_baselines.py`):** Aligned live RTX 4090 `gsm8k` evaluation specs (`vllm serve`, pinned container digests, `lm-eval` metric selection), checked `scontrol show config` for `AcctGatherEnergyType` in `pilot_preflight.sh`, refined phase-breakdown SVG axis/CI rendering, and updated `extract_report_inclusions` to support wrapped comparison-mode HTML report payloads.
+
 ## [0.5.2] - 2026-12-17
 
 ### Added
