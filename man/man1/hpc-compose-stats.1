@@ -45,10 +45,16 @@ Write a deterministic publication\-grade SVG figure for this run to FILE.
 Render an offline HTML report (to \-\-html or a private temp file) and open it in the default browser.
 .TP
 \fB--receipt\fR
-Print a compact terminal GPU run receipt summarizing runtime, coverage, utilization, energy, and digests.
+Print a terminal run receipt: what ran, what it cost, how much was measured, and the dataset digests.
 .TP
 \fB--receipt\-svg\fR \fIFILE\fR
 Write a deterministic thermal\-printer SVG run receipt card to FILE.
+.TP
+\fB--receipt\-layout\fR \fILAYOUT\fR
+Receipt layout for \-\-receipt / \-\-receipt\-svg: full adds utilization details and app metrics; summary keeps what ran, what it cost, and how much was measured. Default: full. Possible values: full, summary.
+.TP
+\fB--receipt\-backdrop\fR \fIBACKDROP\fR
+What \-\-receipt\-svg draws behind the paper card: a tinted panel, or nothing so the card sits on the page. Default: tinted. Possible values: tinted, transparent.
 .TP
 \fB--co2\-g\-per\-kwh\fR \fIG_PER_KWH\fR
 Optional grid carbon intensity (gCO2/kWh) for opt\-in CO2 estimate on \-\-receipt / \-\-receipt\-svg.

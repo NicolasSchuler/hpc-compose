@@ -170,7 +170,8 @@ pub(crate) struct StatsRenderOptions {
     pub(crate) open: bool,
     pub(crate) receipt: bool,
     pub(crate) receipt_svg_out: Option<PathBuf>,
-    pub(crate) co2_g_per_kwh: Option<f64>,
+    /// Layout, backdrop and opt-in carbon intensity of `--receipt` / `--receipt-svg`.
+    pub(crate) receipt_options: crate::report::ReceiptOptions,
     pub(crate) badge_out: Option<PathBuf>,
     pub(crate) include_annotations: bool,
 }
@@ -285,7 +286,10 @@ pub(crate) fn stats(
     window: Option<String>,
     render: StatsRenderOptions,
 ) -> Result<()> {
-    let co2_g_per_kwh = validate_co2_intensity(render.co2_g_per_kwh)?;
+    let receipt_options = crate::report::ReceiptOptions {
+        co2_g_per_kwh: validate_co2_intensity(render.receipt_options.co2_g_per_kwh)?,
+        ..render.receipt_options
+    };
     let parsed_window = window.as_deref().map(parse_stats_window).transpose()?;
     let record = if let Some(root) = archive_root.as_deref() {
         Some(load_submission_record_from_archive_root(
@@ -328,7 +332,8 @@ pub(crate) fn stats(
                 badge: render.badge_out.as_deref(),
                 receipt_svg: render.receipt_svg_out.as_deref(),
                 receipt_text: render.receipt,
-                co2_g_per_kwh,
+                receipt: receipt_options,
+                receipt_charset: super::run_receipt::charset_for_stdout(),
                 command: &cli_base,
             },
         )?;
@@ -857,6 +862,8 @@ pub(crate) struct WatchCommandOptions {
     pub(crate) export_cast: Option<PathBuf>,
     pub(crate) cast: watch_ui::CastExportOptions,
     pub(crate) notify: hpc_compose::cli::TerminalNotificationMode,
+    /// Whether the watch ends with the run receipt.
+    pub(crate) receipt: super::EndOfRunReceipt,
     pub(crate) hint_remote: Option<String>,
     pub(crate) hint_files: Vec<String>,
     pub(crate) hint_profile: Option<String>,
@@ -877,6 +884,13 @@ pub(crate) fn watch(
     watch_prefs.archive_replay = options.replay && options.archive_root.is_some();
     watch_prefs.notify = options.notify;
     watch_prefs.glyphs = options.glyphs;
+    let receipt = super::run_receipt::EndOfRunReceiptOptions::for_watch(
+        options.receipt,
+        options.glyphs,
+        options.hint_remote.clone(),
+        options.hint_files.clone(),
+        options.hint_profile.clone(),
+    );
     watch_prefs.hint_remote = options.hint_remote;
     watch_prefs.hint_files = options.hint_files;
     watch_prefs.hint_profile = options.hint_profile;
@@ -968,7 +982,8 @@ pub(crate) fn watch(
 
     let record = resolve_tracked_record(&context, job_id.as_deref())?
         .with_context(|| tracked_job_hint(job_id.as_deref()))?;
-    output::finish_watch(
+    super::run_receipt::finish_watch_with_receipt(
+        &context,
         &record,
         watch_with_fallback(
             &record,
@@ -982,7 +997,7 @@ pub(crate) fn watch(
             hold_on_exit,
             watch_prefs,
         )?,
-        &output::command_context_args(&context, &record.compose_file),
+        &receipt,
     )
 }
 

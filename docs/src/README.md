@@ -9,6 +9,43 @@ New to Slurm? Read [Slurm and container basics](slurm-container-basics.md)
 
 [Install the CLI](installation.md) [Your first cluster job](quickstart.md)
 
+<div class="receipt-hero">
+<p class="receipt-hero-tagline">Every job leaves a receipt.</p>
+<div>
+
+**You write** `compose.yaml`
+
+```yaml
+services:
+  vllm:
+    image: vllm/vllm-openai
+    readiness:
+      type: http
+      url: http://127.0.0.1:8000/health
+    script: vllm serve Qwen/Qwen2.5-3B-Instruct
+  client:
+    image: python:3.11-slim
+    depends_on:
+      vllm:
+        condition: service_healthy
+    script: lm_eval --tasks gsm8k
+slurm:
+  gpus: 1
+  metrics: true
+  complete_on: [client]
+```
+
+</div>
+<p class="receipt-hero-arrow">one Slurm job</p>
+<div>
+
+**You get back** a run receipt
+
+[![Run receipt: vllm stopped after 2m 07s, client ran 1m 05s. GPU energy 6.14 Wh, GPU idle 45s (37s expected), telemetry uptime 96.8%.](images/receipt-on-navy.svg)](run-receipt.md)
+
+</div>
+</div>
+
 <a name="preview-a-job-offline"></a>
 
 ## Try it without a cluster

@@ -50,6 +50,9 @@ Keep the watch UI open after terminal states. Default: failure. Possible values:
 \fB--notify\fR \fIMODE\fR
 Emit terminal notifications (OSC 777/9 + bell) on job transitions (auto|osc|bell|off; env: HPC_COMPOSE_NOTIFY). Possible values: auto, osc, bell, off.
 .TP
+\fB--no\-receipt\fR
+Do not print the run receipt after a watched run reaches a terminal state.
+.TP
 \fB--format\fR \fIFORMAT\fR
 Output format for \-\-detach or \-\-dry\-run. Possible values: text, json.
 .TP

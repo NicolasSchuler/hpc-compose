@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="647" viewBox="0 0 460 647" role="img" aria-label="hpc-compose run receipt for job 194">
+  <title>hpc-compose Run Receipt — bench-blackout (job #194)</title>
+  <defs>
+    <filter id="receipt-shadow" x="-6%" y="-4%" width="112%" height="110%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#1D1D1F" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+  <style>text { font-variant-numeric: tabular-nums; }</style>
+  <rect width="460" height="647" fill="#F5F5F7" rx="10"/>
+  <path d="M 20.0 21.0 L 25.0 16.0 L 30.0 21.0 L 35.0 16.0 L 40.0 21.0 L 45.0 16.0 L 50.0 21.0 L 55.0 16.0 L 60.0 21.0 L 65.0 16.0 L 70.0 21.0 L 75.0 16.0 L 80.0 21.0 L 85.0 16.0 L 90.0 21.0 L 95.0 16.0 L 100.0 21.0 L 105.0 16.0 L 110.0 21.0 L 115.0 16.0 L 120.0 21.0 L 125.0 16.0 L 130.0 21.0 L 135.0 16.0 L 140.0 21.0 L 145.0 16.0 L 150.0 21.0 L 155.0 16.0 L 160.0 21.0 L 165.0 16.0 L 170.0 21.0 L 175.0 16.0 L 180.0 21.0 L 185.0 16.0 L 190.0 21.0 L 195.0 16.0 L 200.0 21.0 L 205.0 16.0 L 210.0 21.0 L 215.0 16.0 L 220.0 21.0 L 225.0 16.0 L 230.0 21.0 L 235.0 16.0 L 240.0 21.0 L 245.0 16.0 L 250.0 21.0 L 255.0 16.0 L 260.0 21.0 L 265.0 16.0 L 270.0 21.0 L 275.0 16.0 L 280.0 21.0 L 285.0 16.0 L 290.0 21.0 L 295.0 16.0 L 300.0 21.0 L 305.0 16.0 L 310.0 21.0 L 315.0 16.0 L 320.0 21.0 L 325.0 16.0 L 330.0 21.0 L 335.0 16.0 L 340.0 21.0 L 345.0 16.0 L 350.0 21.0 L 355.0 16.0 L 360.0 21.0 L 365.0 16.0 L 370.0 21.0 L 375.0 16.0 L 380.0 21.0 L 385.0 16.0 L 390.0 21.0 L 395.0 16.0 L 400.0 21.0 L 405.0 16.0 L 410.0 21.0 L 415.0 16.0 L 420.0 21.0 L 425.0 16.0 L 430.0 21.0 L 435.0 16.0 L 440.0 21.0 L 440.0 624.0 L 435.0 629.0 L 430.0 624.0 L 425.0 629.0 L 420.0 624.0 L 415.0 629.0 L 410.0 624.0 L 405.0 629.0 L 400.0 624.0 L 395.0 629.0 L 390.0 624.0 L 385.0 629.0 L 380.0 624.0 L 375.0 629.0 L 370.0 624.0 L 365.0 629.0 L 360.0 624.0 L 355.0 629.0 L 350.0 624.0 L 345.0 629.0 L 340.0 624.0 L 335.0 629.0 L 330.0 624.0 L 325.0 629.0 L 320.0 624.0 L 315.0 629.0 L 310.0 624.0 L 305.0 629.0 L 300.0 624.0 L 295.0 629.0 L 290.0 624.0 L 285.0 629.0 L 280.0 624.0 L 275.0 629.0 L 270.0 624.0 L 265.0 629.0 L 260.0 624.0 L 255.0 629.0 L 250.0 624.0 L 245.0 629.0 L 240.0 624.0 L 235.0 629.0 L 230.0 624.0 L 225.0 629.0 L 220.0 624.0 L 215.0 629.0 L 210.0 624.0 L 205.0 629.0 L 200.0 624.0 L 195.0 629.0 L 190.0 624.0 L 185.0 629.0 L 180.0 624.0 L 175.0 629.0 L 170.0 624.0 L 165.0 629.0 L 160.0 624.0 L 155.0 629.0 L 150.0 624.0 L 145.0 629.0 L 140.0 624.0 L 135.0 629.0 L 130.0 624.0 L 125.0 629.0 L 120.0 624.0 L 115.0 629.0 L 110.0 624.0 L 105.0 629.0 L 100.0 624.0 L 95.0 629.0 L 90.0 624.0 L 85.0 629.0 L 80.0 624.0 L 75.0 629.0 L 70.0 624.0 L 65.0 629.0 L 60.0 624.0 L 55.0 629.0 L 50.0 624.0 L 45.0 629.0 L 40.0 624.0 L 35.0 629.0 L 30.0 624.0 L 25.0 629.0 L 20.0 624.0 Z" fill="#FCFBF8" stroke="#E2E2E7" stroke-width="1" filter="url(#receipt-shadow)"/>
+  <text x="44.0" y="54.0" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" letter-spacing="1.2" fill="#515154">HPC-COMPOSE · RUN RECEIPT</text>
+  <rect x="308.6" y="37.2" width="107.4" height="24" rx="12" fill="#FCF3E0"/>
+  <text x="362.3" y="54.0" text-anchor="middle" font-family="SF Pro, -apple-system, BlinkMacSystemFont, Inter, 'Noto Sans', system-ui, sans-serif" font-size="12" font-weight="700" fill="#7A4B00">▲ COMPLETED</text>
+  <text x="44.0" y="100.0" font-family="SF Pro, -apple-system, BlinkMacSystemFont, Inter, 'Noto Sans', system-ui, sans-serif" font-size="26" font-weight="700" fill="#1D1D1F">bench-blackout</text>
+  <text x="416.0" y="100.0" text-anchor="end" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="15" font-weight="600" fill="#515154">job #194</text>
+  <text x="44.0" y="127.0" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="14.42" fill="#515154">2026-12-17 · 14:53:52–14:55:33 UTC · 1m 41s</text>
+  <text x="44.0" y="149.0" font-family="SF Pro, -apple-system, BlinkMacSystemFont, Inter, 'Noto Sans', system-ui, sans-serif" font-size="14.5" fill="#6E6E73">1 node · 1x NVIDIA GeForce RTX 4090</text>
+  <line x1="44.0" y1="168.0" x2="416.0" y2="168.0" stroke="#E2E2E7" stroke-width="1" stroke-dasharray="3 3"/>
+  <text x="44.0" y="194.0" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" letter-spacing="1.4" fill="#6E6E73">WHAT RAN</text>
+  <text x="44.0" y="225.0" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="19" font-weight="700" fill="#007A59">✓</text>
+  <text x="67.0" y="225.0" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="19" fill="#1D1D1F">driver</text>
+  <line x1="144.0" y1="219.3" x2="339.1" y2="219.3" stroke="#8A8A8F" stroke-width="1.7" stroke-dasharray="0.1 6" stroke-linecap="round"/>
+  <text x="416.0" y="225.0" text-anchor="end" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="19" font-weight="700" fill="#1D1D1F">1m 39s</text>
+  <line x1="44.0" y1="243.0" x2="416.0" y2="243.0" stroke="#E2E2E7" stroke-width="1" stroke-dasharray="3 3"/>
+  <text x="44.0" y="269.0" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" letter-spacing="1.4" fill="#6E6E73">WHAT IT COST</text>
+  <text x="44.0" y="300.0" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="19" font-weight="600" fill="#515154">WALL TIME</text>
+  <line x1="155.2" y1="294.3" x2="339.1" y2="294.3" stroke="#8A8A8F" stroke-width="1.7" stroke-dasharray="0.1 6" stroke-linecap="round"/>
+  <text x="416.0" y="300.0" text-anchor="end" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="19" font-weight="700" fill="#1D1D1F">1m 41s</text>
+  <text x="44.0" y="331.0" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="19" font-weight="600" fill="#515154">GPU ENERGY</text>
+  <line x1="166.6" y1="325.3" x2="304.8" y2="325.3" stroke="#8A8A8F" stroke-width="1.7" stroke-dasharray="0.1 6" stroke-linecap="round"/>
+  <text x="416.0" y="331.0" text-anchor="end" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="19" font-weight="700" fill="#1D1D1F">≥ 2.97 Wh</text>
+  <text x="44.0" y="362.0" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="19" font-weight="600" fill="#515154">GPU IDLE</text>
+  <line x1="143.8" y1="356.3" x2="350.4" y2="356.3" stroke="#8A8A8F" stroke-width="1.7" stroke-dasharray="0.1 6" stroke-linecap="round"/>
+  <text x="416.0" y="362.0" text-anchor="end" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="19" font-weight="700" fill="#1D1D1F">≥ 46s</text>
+  <line x1="44.0" y1="380.0" x2="416.0" y2="380.0" stroke="#E2E2E7" stroke-width="1" stroke-dasharray="3 3"/>
+  <text x="44.0" y="406.0" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" letter-spacing="1.4" fill="#6E6E73">HOW MUCH WAS MEASURED</text>
+  <text x="44.0" y="437.0" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="19" font-weight="600" fill="#515154">TELEMETRY UPTIME</text>
+  <line x1="235.0" y1="431.3" x2="350.4" y2="431.3" stroke="#8A8A8F" stroke-width="1.7" stroke-dasharray="0.1 6" stroke-linecap="round"/>
+  <text x="416.0" y="437.0" text-anchor="end" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="19" font-weight="700" fill="#1D1D1F">71.2%</text>
+  <text x="44.0" y="458.0" font-family="SF Pro, -apple-system, BlinkMacSystemFont, Inter, 'Noto Sans', system-ui, sans-serif" font-size="13.5" font-weight="600" fill="#7A4B00">29s not observed · totals are lower bounds</text>
+  <line x1="44.0" y1="476.0" x2="416.0" y2="476.0" stroke="#E2E2E7" stroke-width="1" stroke-dasharray="3 3"/>
+  <text x="44.0" y="503.0" font-family="SF Pro, -apple-system, BlinkMacSystemFont, Inter, 'Noto Sans', system-ui, sans-serif" font-size="14" font-weight="600" fill="#7A4B00">▲ Slow GPU start (+1 more)</text>
+  <line x1="44.0" y1="521.0" x2="416.0" y2="521.0" stroke="#8A8A8F" stroke-width="1" stroke-dasharray="3 3"/>
+  <rect x="85.00" y="537.0" width="7.89" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="96.84" y="537.0" width="7.89" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="108.67" y="537.0" width="9.86" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="122.48" y="537.0" width="9.86" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="136.29" y="537.0" width="6.90" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="156.02" y="537.0" width="3.95" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="166.87" y="537.0" width="3.95" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="177.72" y="537.0" width="12.82" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="203.37" y="537.0" width="12.82" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="220.14" y="537.0" width="3.95" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="230.99" y="537.0" width="3.95" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="241.84" y="537.0" width="3.95" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="249.73" y="537.0" width="6.90" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="266.50" y="537.0" width="12.82" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="289.18" y="537.0" width="3.95" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="305.95" y="537.0" width="12.82" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="331.60" y="537.0" width="3.95" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="348.37" y="537.0" width="6.90" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <rect x="363.16" y="537.0" width="3.95" height="26.0" fill="#1D1D1F" rx="0.4"/>
+  <text x="230.0" y="581.0" text-anchor="middle" font-family="SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12" letter-spacing="1.1" fill="#515154">SHA256 8843 1df0 114e 2f37</text>
+  <text x="230.0" y="601.0" text-anchor="middle" font-family="SF Pro, -apple-system, BlinkMacSystemFont, Inter, 'Noto Sans', system-ui, sans-serif" font-size="11.5" fill="#6E6E73">bundle 6e9b3824dc570cf2 · hpc-compose v0.5.3</text>
+</svg>

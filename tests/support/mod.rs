@@ -1031,6 +1031,71 @@ exec "$@"
     path
 }
 
+/// Writes the metrics a job-local sampler leaves for one RTX 4090 sampled
+/// every five seconds for two minutes from `started_at`: idle at 60 W for the
+/// first `idle_seconds`, then at `busy_util_pct` and 300 W.
+///
+/// `started_at` must fall on 2023-11-14 (UTC), the date the sample timestamps
+/// are written with.
+pub(crate) fn write_gpu_sampler_output(
+    job_dir: &Path,
+    started_at: u64,
+    idle_seconds: u64,
+    busy_util_pct: u32,
+) {
+    const SECONDS_PER_DAY: u64 = 86_400;
+    assert_eq!(
+        started_at / SECONDS_PER_DAY,
+        19_675,
+        "started_at must fall on 2023-11-14 UTC"
+    );
+    let metrics_dir = job_dir.join("metrics");
+    fs::create_dir_all(&metrics_dir).expect("metrics dir");
+    let coverage = serde_json::json!({
+        "scope": "allocation",
+        "expected_nodes": 1,
+        "observed_nodes": 1,
+        "degraded": false,
+        "notes": []
+    });
+    fs::write(
+        metrics_dir.join("meta.json"),
+        serde_json::json!({
+            "interval_seconds": 5,
+            "collectors": [
+                {"name": "gpu", "enabled": true, "available": true, "coverage": coverage}
+            ]
+        })
+        .to_string(),
+    )
+    .expect("meta.json");
+    let mut gpu_lines = String::new();
+    let mut coverage_lines = String::new();
+    for offset in (0..=120_u64).step_by(5) {
+        let ts = started_at + offset;
+        let clock = ts % SECONDS_PER_DAY;
+        let at = format!(
+            "2023-11-14T{:02}:{:02}:{:02}Z",
+            clock / 3600,
+            clock % 3600 / 60,
+            clock % 60
+        );
+        let (util, power) = if offset < idle_seconds {
+            (0, 60.0)
+        } else {
+            (busy_util_pct, 300.0)
+        };
+        gpu_lines.push_str(&format!(
+            "{{\"sampled_at\":\"{at}\",\"node\":\"node-01\",\"index\":\"0\",\"uuid\":\"gpu-01\",\"name\":\"NVIDIA RTX 4090\",\"utilization_gpu\":\"{util}\",\"utilization_memory\":\"40\",\"memory_used_mib\":\"12000\",\"memory_total_mib\":\"24564\",\"temperature_c\":\"55\",\"power_draw_w\":\"{power:.1}\",\"power_limit_w\":\"450.0\"}}\n"
+        ));
+        coverage_lines.push_str(&format!(
+            "{{\"sampled_at\":\"{at}\",\"ts\":{ts},\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}}\n"
+        ));
+    }
+    fs::write(metrics_dir.join("gpu.jsonl"), gpu_lines).expect("gpu.jsonl");
+    fs::write(metrics_dir.join("coverage.jsonl"), coverage_lines).expect("coverage.jsonl");
+}
+
 pub(crate) fn write_fake_sbatch(tmpdir: &Path) -> PathBuf {
     let path = tmpdir.join("sbatch");
     write_script(

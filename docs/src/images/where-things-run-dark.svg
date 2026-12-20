@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="416" viewBox="0 0 960 416" role="img" aria-labelledby="wtr-title wtr-desc">
+  <title id="wtr-title">Where things run</title>
+  <desc id="wtr-desc">You run hpc-compose on the login node. It prepares images and submits one Slurm job. The services run later on compute nodes inside that job. Shared storage is visible to the login node and the compute nodes.</desc>
+  <defs>
+    <marker id="wtr-arrow" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" refX="11" refY="7" orient="auto">
+      <path d="M2 2 L11 7 L2 12" fill="none" stroke="#aec1d3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="wtr-arrow-job" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" refX="11" refY="7" orient="auto">
+      <path d="M2 2 L11 7 L2 12" fill="none" stroke="#ffb332" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Open Sans', sans-serif">
+
+    <!-- laptop (optional) -->
+    <rect x="16" y="16" width="196" height="280" rx="12" fill="none" stroke="#aec1d3" stroke-width="1.5" stroke-dasharray="6 6"/>
+    <text x="34" y="52" font-size="20" font-weight="700" fill="#f1f7fc">Your laptop</text>
+    <text x="34" y="76" font-size="16" fill="#aec1d3">optional</text>
+    <text x="34" y="114" font-size="17" font-weight="600" fill="#c5d3df">Write the YAML</text>
+    <text x="34" y="162" font-size="17" font-weight="600" fill="#c5d3df">Preview offline</text>
+    <text x="34" y="182" font-size="15.5" fill="#aec1d3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">plan --offline</text>
+
+    <!-- laptop to login node -->
+    <text x="241" y="138" font-size="15.5" fill="#aec1d3" text-anchor="middle">SSH</text>
+    <line x1="218" y1="150" x2="264" y2="150" stroke="#aec1d3" stroke-width="2" stroke-linecap="round" marker-end="url(#wtr-arrow)"/>
+
+    <!-- login node -->
+    <rect x="270" y="16" width="250" height="280" rx="12" fill="#142638" stroke="#30455b" stroke-width="1.5"/>
+    <text x="290" y="52" font-size="20" font-weight="700" fill="#f1f7fc">Login node</text>
+    <text x="290" y="76" font-size="16" fill="#aec1d3">you run hpc-compose here</text>
+    <g font-size="17" font-weight="600" fill="#c5d3df">
+      <text x="290" y="114">Check the plan</text>
+      <text x="290" y="162">Prepare images</text>
+      <text x="290" y="210">Submit one job</text>
+      <text x="290" y="258">Read the results</text>
+    </g>
+    <g font-size="15.5" fill="#aec1d3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">
+      <text x="290" y="134">plan · preflight</text>
+      <text x="290" y="182">prepare</text>
+      <text x="290" y="230">up</text>
+      <text x="290" y="278">status · logs · stats</text>
+    </g>
+
+    <!-- login node to compute nodes -->
+    <text x="565" y="138" font-size="15.5" fill="#ffb332" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">sbatch</text>
+    <line x1="526" y1="150" x2="604" y2="150" stroke="#ffb332" stroke-width="2.4" stroke-linecap="round" marker-end="url(#wtr-arrow-job)"/>
+    <text x="565" y="175" font-size="15.5" fill="#aec1d3" text-anchor="middle">queue wait</text>
+
+    <!-- compute nodes -->
+    <rect x="610" y="16" width="334" height="280" rx="12" fill="#142638" stroke="#30455b" stroke-width="1.5"/>
+    <text x="630" y="52" font-size="20" font-weight="700" fill="#f1f7fc">Compute nodes</text>
+    <text x="630" y="76" font-size="16" fill="#aec1d3">services run here, later</text>
+
+    <rect x="630" y="96" width="294" height="180" rx="10" fill="#3a2f14" stroke="#ffb332" stroke-width="2"/>
+    <text x="646" y="124" font-size="16" font-weight="700" fill="#ffb332">One Slurm job</text>
+    <rect x="646" y="138" width="262" height="36" rx="18" fill="#101e2c" stroke="#30455b" stroke-width="1.5"/>
+    <text x="664" y="161" font-size="15.5" fill="#f1f7fc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">redis</text>
+    <text x="892" y="161" font-size="15" font-weight="600" fill="#63e1d0" text-anchor="end">ready ✓</text>
+    <rect x="646" y="184" width="262" height="36" rx="18" fill="#101e2c" stroke="#30455b" stroke-width="1.5"/>
+    <text x="664" y="207" font-size="15.5" fill="#f1f7fc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">worker</text>
+    <text x="892" y="207" font-size="15" fill="#aec1d3" text-anchor="end">waits for redis</text>
+    <text x="646" y="254" font-size="15.5" fill="#c5d3df">Each service is one step.</text>
+
+    <!-- shared storage -->
+    <line x1="395" y1="296" x2="395" y2="336" stroke="#63e1d0" stroke-width="2"/>
+    <line x1="772" y1="296" x2="772" y2="336" stroke="#63e1d0" stroke-width="2"/>
+    <text x="405" y="322" font-size="15.5" fill="#aec1d3">prepare writes</text>
+    <text x="782" y="322" font-size="15.5" fill="#aec1d3">services read</text>
+    <rect x="270" y="336" width="674" height="64" rx="12" fill="#163d40" stroke="#63e1d0" stroke-width="1.5"/>
+    <text x="290" y="364" font-size="17" font-weight="700" fill="#63e1d0">Shared storage</text>
+    <text x="290" y="387" font-size="15.5" fill="#c5d3df">Cache directory, prepared images, job state and logs. Both sides must see it.</text>
+    <text x="34" y="362" font-size="15.5" fill="#aec1d3">Not part of the</text>
+    <text x="34" y="383" font-size="15.5" fill="#aec1d3">shared storage.</text>
+  </g>
+</svg>

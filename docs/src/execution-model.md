@@ -4,6 +4,11 @@ This page explains the few runtime rules that matter most when a Compose mental 
 
 ## What runs where
 
+<picture class="diagram">
+  <source media="(prefers-color-scheme: dark)" srcset="images/where-things-run-dark.svg">
+  <img src="images/where-things-run-light.svg" width="960" height="416" alt="You run hpc-compose on the login node, where it checks the plan, prepares images and submits one Slurm job. The services run later on compute nodes inside that job. Shared storage is visible to the login node and the compute nodes; a laptop is optional and reaches the login node over SSH.">
+</picture>
+
 | Stage | Where it runs | What happens |
 | --- | --- | --- |
 | `plan`, `validate`, `inspect`, `preflight` | login node or local shell | Parse the spec, resolve paths, preview the runtime plan, and check prerequisites |
@@ -13,6 +18,15 @@ This page explains the few runtime rules that matter most when a Compose mental 
 | `status`, `ps`, `watch`, `stats`, `logs`, `artifacts` | login node or local shell | Read tracked metadata and job outputs after submission |
 
 The main consequence is simple: image preparation and validation happen before the job starts, but the containers themselves run later inside the Slurm allocation.
+
+## Services over time
+
+<picture class="diagram">
+  <source media="(prefers-color-scheme: dark)" srcset="images/service-lanes-dark.svg">
+  <img src="images/service-lanes-light.svg" width="960" height="320" alt="Two services inside one Slurm job. The server starts first. The client waits until the server's readiness check passes, then runs. When the client exits, the server is stopped and the job ends.">
+</picture>
+
+Two settings shape this timeline. A dependency with `condition: service_healthy` holds the client back until the server's [`readiness`](spec-reference.md#readiness) check passes. Naming the client in [`slurm.complete_on`](#service-teardown-and-complete_on) stops the server once the client exits, so the job ends without waiting for its time limit.
 
 ## Service failure policies inside one job
 

@@ -1,0 +1,375 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "predicate": {
+    "buildDefinition": {
+      "buildType": "https://hpc-compose.dev/slurm-run/v1",
+      "externalParameters": {
+        "badge": false,
+        "export_policy_version": 2,
+        "include_annotations": false,
+        "include_artifacts": false,
+        "include_logs": false,
+        "job_ids": [
+          "194",
+          "205"
+        ],
+        "primary_job_id": "194",
+        "report": false,
+        "ro_crate": false
+      },
+      "internalParameters": {
+        "bundle_receipt_schema_version": 1,
+        "redaction_report_schema_version": 1,
+        "slsa_assurance": "self_attested_cli_l1"
+      },
+      "resolvedDependencies": [
+        {
+          "annotations": {
+            "job_id": "194",
+            "role": "submitted_sbatch_script"
+          },
+          "digest": {
+            "sha256": "00db9548bb1e41b7f8f706d6a62a5d59d3aeee09ad379ecafd37c564edc443ec"
+          },
+          "name": "submitted-script/194.sbatch"
+        },
+        {
+          "annotations": {
+            "job_id": "194",
+            "registry_digest": "sha256:c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7",
+            "service": "driver"
+          },
+          "digest": {
+            "sha256": "d87e52d7b253457fceaabf5f3ac55e2df6891d500bd76f5f5c2edbb79a91cfe8"
+          },
+          "name": "container/194/driver",
+          "uri": "docker://vllm/vllm-openai@sha256:c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7"
+        },
+        {
+          "annotations": {
+            "job_id": "205",
+            "role": "submitted_sbatch_script"
+          },
+          "digest": {
+            "sha256": "7cbf9118270e114ac2c287214e2a6bbe6d249e331c9e79d29afc8133a1de274a"
+          },
+          "name": "submitted-script/205.sbatch"
+        },
+        {
+          "annotations": {
+            "base_artifact_sha256": "bb96d4c31063f2431cfad9bfd912738ef12de607b92ffa6f362710794cb653b4",
+            "job_id": "205",
+            "prepare_recipe_sha256": "321eb892b41c93305c4a9d705fe2d7a6cc1231441288d95dd1aed9873f9b0633",
+            "registry_digest": "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+            "service": "client"
+          },
+          "digest": {
+            "sha256": "c05842f8376265225d00ddf0a8011fc86b226a9662a17e189975cca87d5479b1"
+          },
+          "name": "container/205/client",
+          "uri": "docker://library/python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+        },
+        {
+          "annotations": {
+            "job_id": "205",
+            "registry_digest": "sha256:c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7",
+            "service": "vllm"
+          },
+          "digest": {
+            "sha256": "d87e52d7b253457fceaabf5f3ac55e2df6891d500bd76f5f5c2edbb79a91cfe8"
+          },
+          "name": "container/205/vllm",
+          "uri": "docker://vllm/vllm-openai@sha256:c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7"
+        }
+      ]
+    },
+    "runDetails": {
+      "builder": {
+        "id": "https://hpc-compose.dev/cli/v0.5.3",
+        "version": {
+          "hpc-compose": "0.5.3"
+        }
+      },
+      "byproducts": [
+        {
+          "digest": {
+            "sha256": "c31e60a5e40b584b15d01ae6ba72dd24fc192ce53fc70acdb31e5a18fdda1a84"
+          },
+          "name": "bundle-receipt.json"
+        },
+        {
+          "digest": {
+            "sha256": "f98f38afe522aea23f34b2ef8e43953d7dd46d51931ea7eda8785c84be90b7fa"
+          },
+          "name": "redaction-report.json"
+        },
+        {
+          "digest": {
+            "sha256": "e1d7b14324b0c1b7c6b99ec82dcc5d3e947e68903ddd505ce166ff012e4fce45"
+          },
+          "name": ".hpc-compose/194/host.json"
+        },
+        {
+          "digest": {
+            "sha256": "8afa3d5b80e2991cb321edbc24950bab3b21e275ad27dff3e9148b0ba1acdb18"
+          },
+          "name": ".hpc-compose/194/state.json"
+        },
+        {
+          "digest": {
+            "sha256": "fd06ac977f5b6a4eb816bf396497fbbf6f10e5eb651a1af85b02e71e2550ca15"
+          },
+          "name": ".hpc-compose/194/events.jsonl"
+        },
+        {
+          "digest": {
+            "sha256": "873550ec0ed29396748111a9bf50fa7bd34be5f0d8baf946080ba2e81a4fe106"
+          },
+          "name": ".hpc-compose/194/metrics/coverage.jsonl"
+        },
+        {
+          "digest": {
+            "sha256": "720ccd8020a3f96fbce3ef137abb0d9c60b3be0586789476aec20c0c56beca7f"
+          },
+          "name": ".hpc-compose/194/metrics/cpu.jsonl"
+        },
+        {
+          "digest": {
+            "sha256": "e6834c8d79a1af42cea6e94dc7b34bdfed78146d066b2aaa96f0fdfe77b57002"
+          },
+          "name": ".hpc-compose/194/metrics/gpu.jsonl"
+        },
+        {
+          "digest": {
+            "sha256": "df001893f9e4abf946c17c87f17f079115ff58db5b090281407990a655937091"
+          },
+          "name": ".hpc-compose/194/metrics/meta.json"
+        },
+        {
+          "digest": {
+            "sha256": "5a6c624bb9d011cc1eb36a1d3d2ad035e4062df0fea63c8db0c1308228c49a31"
+          },
+          "name": ".hpc-compose/194/metrics/slurm.jsonl"
+        },
+        {
+          "digest": {
+            "sha256": "242e9a4705942df35bb8431ca8b19ed4cc1001e47066d38623a13a56881343bc"
+          },
+          "name": ".hpc-compose/194/metrics/steps.jsonl"
+        },
+        {
+          "digest": {
+            "sha256": "5f222fc9c1997114ea59a87e518032a286675dc3a07eb9ebe2e1568b3816ae3e"
+          },
+          "name": ".hpc-compose/205/host.json"
+        },
+        {
+          "digest": {
+            "sha256": "fd476c99ca11849943a222b31028c307727a62970e0e13d0644ca6c169097cc5"
+          },
+          "name": ".hpc-compose/205/state.json"
+        },
+        {
+          "digest": {
+            "sha256": "4d69dca562ca5232a4b3f7731bc637d4d30c748e9872a75e6f626034bbbb059e"
+          },
+          "name": ".hpc-compose/205/events.jsonl"
+        },
+        {
+          "digest": {
+            "sha256": "b0c931fd2635ee36d12393bc1bde7c68324048779387123084935791536580be"
+          },
+          "name": ".hpc-compose/205/app_metrics.jsonl"
+        },
+        {
+          "digest": {
+            "sha256": "6373f0f4ffdfc2e04a861a64c6ae7ae64d58e81403549242a8431ff52d7eeb57"
+          },
+          "name": ".hpc-compose/205/metrics/coverage.jsonl"
+        },
+        {
+          "digest": {
+            "sha256": "1faec1c07c5743be5f975cf23ed9af52bf3fbb54306da8762422bdd3754ab2b0"
+          },
+          "name": ".hpc-compose/205/metrics/cpu.jsonl"
+        },
+        {
+          "digest": {
+            "sha256": "136e7320be00340c3b9e0460a62cb4f04c783b37d091555bb774081ebb1b339d"
+          },
+          "name": ".hpc-compose/205/metrics/gpu.jsonl"
+        },
+        {
+          "digest": {
+            "sha256": "dbbf024cd0563852196992410136c220dd91924723bdb8c00e97e7adbeb6c6ec"
+          },
+          "name": ".hpc-compose/205/metrics/meta.json"
+        },
+        {
+          "digest": {
+            "sha256": "b29f47e970f8b2746de2ea9d5120b2ff72ca5eaf0e12e1cff424419376012b1f"
+          },
+          "name": ".hpc-compose/205/metrics/slurm.jsonl"
+        },
+        {
+          "digest": {
+            "sha256": "d3c0c1b0408ca6ae6e89d2f2b40613ce282019529431ee87b06548f3ea6aecc4"
+          },
+          "name": ".hpc-compose/205/metrics/steps.jsonl"
+        }
+      ],
+      "metadata": {
+        "finishedOn": "2026-12-20T11:59:26Z",
+        "invocationId": "194",
+        "startedOn": "2026-12-17T14:53:51Z"
+      }
+    }
+  },
+  "predicateType": "https://slsa.dev/provenance/v1",
+  "subject": [
+    {
+      "digest": {
+        "sha256": "fd06ac977f5b6a4eb816bf396497fbbf6f10e5eb651a1af85b02e71e2550ca15"
+      },
+      "name": ".hpc-compose/194/events.jsonl"
+    },
+    {
+      "digest": {
+        "sha256": "e1d7b14324b0c1b7c6b99ec82dcc5d3e947e68903ddd505ce166ff012e4fce45"
+      },
+      "name": ".hpc-compose/194/host.json"
+    },
+    {
+      "digest": {
+        "sha256": "873550ec0ed29396748111a9bf50fa7bd34be5f0d8baf946080ba2e81a4fe106"
+      },
+      "name": ".hpc-compose/194/metrics/coverage.jsonl"
+    },
+    {
+      "digest": {
+        "sha256": "720ccd8020a3f96fbce3ef137abb0d9c60b3be0586789476aec20c0c56beca7f"
+      },
+      "name": ".hpc-compose/194/metrics/cpu.jsonl"
+    },
+    {
+      "digest": {
+        "sha256": "e6834c8d79a1af42cea6e94dc7b34bdfed78146d066b2aaa96f0fdfe77b57002"
+      },
+      "name": ".hpc-compose/194/metrics/gpu.jsonl"
+    },
+    {
+      "digest": {
+        "sha256": "df001893f9e4abf946c17c87f17f079115ff58db5b090281407990a655937091"
+      },
+      "name": ".hpc-compose/194/metrics/meta.json"
+    },
+    {
+      "digest": {
+        "sha256": "5a6c624bb9d011cc1eb36a1d3d2ad035e4062df0fea63c8db0c1308228c49a31"
+      },
+      "name": ".hpc-compose/194/metrics/slurm.jsonl"
+    },
+    {
+      "digest": {
+        "sha256": "242e9a4705942df35bb8431ca8b19ed4cc1001e47066d38623a13a56881343bc"
+      },
+      "name": ".hpc-compose/194/metrics/steps.jsonl"
+    },
+    {
+      "digest": {
+        "sha256": "8afa3d5b80e2991cb321edbc24950bab3b21e275ad27dff3e9148b0ba1acdb18"
+      },
+      "name": ".hpc-compose/194/state.json"
+    },
+    {
+      "digest": {
+        "sha256": "b0c931fd2635ee36d12393bc1bde7c68324048779387123084935791536580be"
+      },
+      "name": ".hpc-compose/205/app_metrics.jsonl"
+    },
+    {
+      "digest": {
+        "sha256": "4d69dca562ca5232a4b3f7731bc637d4d30c748e9872a75e6f626034bbbb059e"
+      },
+      "name": ".hpc-compose/205/events.jsonl"
+    },
+    {
+      "digest": {
+        "sha256": "5f222fc9c1997114ea59a87e518032a286675dc3a07eb9ebe2e1568b3816ae3e"
+      },
+      "name": ".hpc-compose/205/host.json"
+    },
+    {
+      "digest": {
+        "sha256": "6373f0f4ffdfc2e04a861a64c6ae7ae64d58e81403549242a8431ff52d7eeb57"
+      },
+      "name": ".hpc-compose/205/metrics/coverage.jsonl"
+    },
+    {
+      "digest": {
+        "sha256": "1faec1c07c5743be5f975cf23ed9af52bf3fbb54306da8762422bdd3754ab2b0"
+      },
+      "name": ".hpc-compose/205/metrics/cpu.jsonl"
+    },
+    {
+      "digest": {
+        "sha256": "136e7320be00340c3b9e0460a62cb4f04c783b37d091555bb774081ebb1b339d"
+      },
+      "name": ".hpc-compose/205/metrics/gpu.jsonl"
+    },
+    {
+      "digest": {
+        "sha256": "dbbf024cd0563852196992410136c220dd91924723bdb8c00e97e7adbeb6c6ec"
+      },
+      "name": ".hpc-compose/205/metrics/meta.json"
+    },
+    {
+      "digest": {
+        "sha256": "b29f47e970f8b2746de2ea9d5120b2ff72ca5eaf0e12e1cff424419376012b1f"
+      },
+      "name": ".hpc-compose/205/metrics/slurm.jsonl"
+    },
+    {
+      "digest": {
+        "sha256": "d3c0c1b0408ca6ae6e89d2f2b40613ce282019529431ee87b06548f3ea6aecc4"
+      },
+      "name": ".hpc-compose/205/metrics/steps.jsonl"
+    },
+    {
+      "digest": {
+        "sha256": "fd476c99ca11849943a222b31028c307727a62970e0e13d0644ca6c169097cc5"
+      },
+      "name": ".hpc-compose/205/state.json"
+    },
+    {
+      "digest": {
+        "sha256": "1c2004a0edfe5128110c83ddf6bb3c5a5a78d0c803a6f1bd6242a9920707bf10"
+      },
+      "name": ".hpc-compose/jobs/194.json"
+    },
+    {
+      "digest": {
+        "sha256": "9cdd3739ab3c1bf733e4a848d80704af8f68d80f3ab559bb6bfc9728bd8243dd"
+      },
+      "name": ".hpc-compose/jobs/205.json"
+    },
+    {
+      "digest": {
+        "sha256": "1c2004a0edfe5128110c83ddf6bb3c5a5a78d0c803a6f1bd6242a9920707bf10"
+      },
+      "name": ".hpc-compose/latest.json"
+    },
+    {
+      "digest": {
+        "sha256": "c31e60a5e40b584b15d01ae6ba72dd24fc192ce53fc70acdb31e5a18fdda1a84"
+      },
+      "name": "bundle-receipt.json"
+    },
+    {
+      "digest": {
+        "sha256": "f98f38afe522aea23f34b2ef8e43953d7dd46d51931ea7eda8785c84be90b7fa"
+      },
+      "name": "redaction-report.json"
+    }
+  ]
+}

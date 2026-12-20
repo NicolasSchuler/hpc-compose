@@ -7219,6 +7219,640 @@ fn submit_watch_covers_completed_and_failed_states() {
     assert!(stderr_text(&failure).contains("finished in scheduler state FAILED"));
 }
 
+/// What a finished job left in its tracked directory before the scheduler
+/// reported it terminal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrackedEvidence {
+    /// Nothing: the batch script never recorded how the job ended.
+    None,
+    /// The runtime state only, as for a job without `slurm.metrics`.
+    StateOnly,
+    /// The runtime state, host facts, and GPU samples for the whole run.
+    StateAndGpuMetrics,
+}
+
+/// Writes the evidence a real batch script would have left for `job_id` into
+/// a staging directory and returns it.
+fn write_tracked_evidence(
+    tmpdir: &Path,
+    job_id: &str,
+    evidence: TrackedEvidence,
+    succeeded: bool,
+) -> PathBuf {
+    const STARTED_AT: u64 = 1_700_000_010;
+    const FINISHED_AT: u64 = STARTED_AT + 120;
+    let dir = tmpdir.join(format!("evidence-{job_id}"));
+    fs::create_dir_all(&dir).expect("evidence dir");
+    if evidence == TrackedEvidence::None {
+        return dir;
+    }
+    let exit_code = if succeeded { 0 } else { 1 };
+    fs::write(
+        dir.join("state.json"),
+        serde_json::json!({
+            "job_status": if succeeded { "completed" } else { "failed" },
+            "lifecycle": "terminal",
+            "job_started_at": STARTED_AT,
+            "job_finished_at": FINISHED_AT,
+            "job_exit_code": exit_code,
+            "services": [{
+                "service_name": "app",
+                "started_at": STARTED_AT,
+                "finished_at": FINISHED_AT,
+                "last_exit_code": exit_code,
+                "completed_successfully": succeeded,
+                "readiness_configured": false
+            }]
+        })
+        .to_string(),
+    )
+    .expect("state.json");
+    if evidence == TrackedEvidence::StateAndGpuMetrics {
+        fs::write(
+            dir.join("host.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "node_count": 1,
+                "gpus": [{"vendor": "nvidia", "name": "NVIDIA RTX 4090", "memory_total_mib": 24564}]
+            })
+            .to_string(),
+        )
+        .expect("host.json");
+        // The GPU idles for the first 30 seconds, then works at 82 %.
+        write_gpu_sampler_output(&dir, STARTED_AT, 30, 82);
+    }
+    dir
+}
+
+/// The receipt follows the terminal's glyph support, so each run states the
+/// locale and terminal it is checked under.
+const UTF8_TERMINAL: &[(&str, &str)] = &[("LC_ALL", "en_US.UTF-8"), ("TERM", "xterm-256color")];
+const ASCII_TERMINAL: &[(&str, &str)] = &[("LC_ALL", "C"), ("TERM", "dumb")];
+
+/// A project whose watched runs end against a fake scheduler, with the
+/// evidence a real batch script would have left in the tracked directory.
+struct WatchedRuns {
+    tmpdir: tempfile::TempDir,
+    _cache_root: tempfile::TempDir,
+    compose: PathBuf,
+    enroot: PathBuf,
+    srun: PathBuf,
+}
+
+impl WatchedRuns {
+    fn new() -> Self {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let cache_root = safe_cache_dir();
+        let compose = write_prepare_compose(tmpdir.path(), cache_root.path());
+        let enroot = write_fake_enroot(tmpdir.path());
+        let srun = write_fake_srun(tmpdir.path());
+        Self {
+            tmpdir,
+            _cache_root: cache_root,
+            compose,
+            enroot,
+            srun,
+        }
+    }
+
+    fn root(&self) -> &Path {
+        self.tmpdir.path()
+    }
+
+    /// The fake `squeue` and `sacct` of one job: both read the state files the
+    /// fake `sbatch` advances.
+    fn scheduler_for(&self, job_id: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let squeue_state = self.root().join(format!("receipt-{job_id}-squeue.state"));
+        let sacct_state = self.root().join(format!("receipt-{job_id}-sacct.state"));
+        let squeue = write_fake_squeue(self.root(), &squeue_state);
+        let sacct = write_fake_sacct(self.root(), &sacct_state);
+        (squeue_state, sacct_state, squeue, sacct)
+    }
+
+    /// A watched `up` whose scheduler ends in `scheduler_state` while the
+    /// tracked evidence records `tracked_succeeded`.
+    fn up_ending_in(
+        &self,
+        job_id: &str,
+        evidence: TrackedEvidence,
+        tracked_succeeded: bool,
+        scheduler_state: &str,
+        extra: &[&str],
+    ) -> std::process::Output {
+        let (squeue_state, sacct_state, squeue, sacct) = self.scheduler_for(job_id);
+        let scheduler_sbatch = write_fake_watch_sbatch(
+            self.root(),
+            job_id,
+            &squeue_state,
+            &sacct_state,
+            scheduler_state,
+            "ready",
+            scheduler_state == "COMPLETED",
+        );
+        let evidence_dir = write_tracked_evidence(self.root(), job_id, evidence, tracked_succeeded);
+        let sbatch = self.root().join(format!("sbatch-with-evidence-{job_id}"));
+        write_script(
+            &sbatch,
+            &format!(
+                "#!/bin/sh\nset -eu\nmkdir -p '{job_dir}'\ncp -R '{evidence}/.' '{job_dir}/'\nexec '{scheduler_sbatch}' \"$@\"\n",
+                job_dir = self.root().join(".hpc-compose").join(job_id).display(),
+                evidence = evidence_dir.display(),
+                scheduler_sbatch = scheduler_sbatch.display(),
+            ),
+        );
+        let mut args = vec![
+            "up",
+            "-f",
+            self.compose.to_str().expect("path"),
+            "--watch-mode",
+            "line",
+            "--enroot-bin",
+            self.enroot.to_str().expect("path"),
+            "--srun-bin",
+            self.srun.to_str().expect("path"),
+            "--sbatch-bin",
+            sbatch.to_str().expect("path"),
+            "--squeue-bin",
+            squeue.to_str().expect("path"),
+            "--sacct-bin",
+            sacct.to_str().expect("path"),
+        ];
+        args.extend_from_slice(extra);
+        run_cli_with_env(self.root(), &args, UTF8_TERMINAL)
+    }
+
+    /// A watched `up` whose scheduler and tracked evidence agree.
+    fn up(
+        &self,
+        job_id: &str,
+        evidence: TrackedEvidence,
+        succeeds: bool,
+        extra: &[&str],
+    ) -> std::process::Output {
+        self.up_ending_in(
+            job_id,
+            evidence,
+            succeeds,
+            if succeeds { "COMPLETED" } else { "FAILED" },
+            extra,
+        )
+    }
+
+    /// `watch` on a job an earlier `up` already ran to its end.
+    fn watch_finished(
+        &self,
+        job_id: &str,
+        envs: &[(&str, &str)],
+        extra: &[&str],
+    ) -> std::process::Output {
+        let (_, _, squeue, sacct) = self.scheduler_for(job_id);
+        let mut args = vec![
+            "watch",
+            "-f",
+            self.compose.to_str().expect("path"),
+            "--job-id",
+            job_id,
+            "--watch-mode",
+            "line",
+            "--squeue-bin",
+            squeue.to_str().expect("path"),
+            "--sacct-bin",
+            sacct.to_str().expect("path"),
+        ];
+        args.extend_from_slice(extra);
+        run_cli_with_env(self.root(), &args, envs)
+    }
+
+    fn receipt_command(&self, job_id: &str) -> String {
+        format!(
+            "hpc-compose stats -f '{}' --job-id {job_id} --receipt",
+            self.compose.display()
+        )
+    }
+}
+
+#[test]
+fn watched_up_ends_with_summary_receipt_unless_quiet_or_no_receipt() {
+    let runs = WatchedRuns::new();
+    let full_receipt_hint =
+        |job_id: &str| format!("Full receipt: {}", runs.receipt_command(job_id));
+
+    let completed = runs.up("12351", TrackedEvidence::StateAndGpuMetrics, true, &[]);
+    assert_success(&completed);
+    let stdout = stdout_text(&completed);
+    let summary_at = stdout.find("Watch summary:").expect("watch summary");
+    let receipt_at = stdout
+        .find("HPC-COMPOSE · RUN RECEIPT")
+        .unwrap_or_else(|| panic!("receipt missing:\n{stdout}"));
+    assert!(
+        summary_at < receipt_at,
+        "the receipt follows the watch summary:\n{stdout}"
+    );
+    for expected in [
+        "✓ COMPLETED",
+        "job #12351",
+        "WHAT RAN",
+        "✓ app",
+        "WHAT IT COST",
+        "WALL TIME",
+        "GPU ENERGY",
+        "GPU IDLE",
+        "HOW MUCH WAS MEASURED",
+        "TELEMETRY UPTIME",
+        "DATASET SHA-256",
+    ] {
+        assert!(stdout.contains(expected), "missing {expected}:\n{stdout}");
+    }
+    assert!(
+        !stdout.contains("DETAILS") && !stdout.contains("GPU UTIL"),
+        "the automatic receipt is the summary layout:\n{stdout}"
+    );
+    assert!(
+        stdout.trim_end().ends_with(&full_receipt_hint("12351")),
+        "the last line names the full receipt command:\n{stdout}"
+    );
+
+    // The hinted command prints the same run with its details.
+    let full = run_cli(
+        runs.root(),
+        &[
+            "stats",
+            "-f",
+            runs.compose.to_str().expect("path"),
+            "--job-id",
+            "12351",
+            "--receipt",
+        ],
+    );
+    assert_success(&full);
+    let full_stdout = stdout_text(&full);
+    assert!(full_stdout.contains("job #12351"), "{full_stdout}");
+    assert!(full_stdout.contains("DETAILS"), "{full_stdout}");
+    assert!(full_stdout.contains("GPU UTIL"), "{full_stdout}");
+
+    let no_receipt = runs.up(
+        "12352",
+        TrackedEvidence::StateAndGpuMetrics,
+        true,
+        &["--no-receipt"],
+    );
+    assert_success(&no_receipt);
+    let stdout = stdout_text(&no_receipt);
+    assert!(stdout.contains("Watch summary:"), "{stdout}");
+    assert!(!stdout.contains("RUN RECEIPT"), "{stdout}");
+    assert!(!stdout.contains("Full receipt:"), "{stdout}");
+
+    let quiet = runs.up(
+        "12353",
+        TrackedEvidence::StateAndGpuMetrics,
+        true,
+        &["--quiet"],
+    );
+    assert_success(&quiet);
+    let stdout = stdout_text(&quiet);
+    assert!(!stdout.contains("RUN RECEIPT"), "{stdout}");
+    assert!(!stdout.contains("Full receipt:"), "{stdout}");
+
+    // A failed run still leaves its receipt, and still exits non-zero.
+    let failed = runs.up("12354", TrackedEvidence::StateAndGpuMetrics, false, &[]);
+    assert_failure(&failed);
+    let stdout = stdout_text(&failed);
+    assert!(stdout.contains("✗ FAILED"), "{stdout}");
+    assert!(stdout.contains("job #12354"), "{stdout}");
+    assert!(stdout.contains("✗ app"), "{stdout}");
+    assert!(
+        stdout.trim_end().ends_with(&full_receipt_hint("12354")),
+        "{stdout}"
+    );
+    assert!(stderr_text(&failed).contains("finished in scheduler state FAILED"));
+
+    // A job without metrics states what is known and that nothing was measured.
+    let unmeasured = runs.up("12355", TrackedEvidence::StateOnly, true, &[]);
+    assert_success(&unmeasured);
+    let stdout = stdout_text(&unmeasured);
+    for expected in [
+        "✓ COMPLETED",
+        "job #12355",
+        "✓ app",
+        "WALL TIME",
+        "no telemetry recorded for this run",
+    ] {
+        assert!(stdout.contains(expected), "missing {expected}:\n{stdout}");
+    }
+    assert!(
+        !stdout.contains("GPU ENERGY") && !stdout.contains("GPU IDLE"),
+        "an unmeasured run states no totals:\n{stdout}"
+    );
+
+    // A job whose tracked state never recorded how it ended gets no receipt:
+    // it would contradict the final state the scheduler just reported.
+    let unrecorded = runs.up("12356", TrackedEvidence::None, true, &[]);
+    assert_success(&unrecorded);
+    let stdout = stdout_text(&unrecorded);
+    assert!(stdout.contains("final state:  COMPLETED"), "{stdout}");
+    assert!(!stdout.contains("RUN RECEIPT"), "{stdout}");
+    assert!(!stdout.contains("Full receipt:"), "{stdout}");
+
+    // `watch` on the finished job ends the same way as the `up` that ran it.
+    let watched = runs.watch_finished("12351", UTF8_TERMINAL, &[]);
+    assert_success(&watched);
+    let stdout = stdout_text(&watched);
+    assert!(stdout.contains("HPC-COMPOSE · RUN RECEIPT"), "{stdout}");
+    assert!(
+        stdout.trim_end().ends_with(&full_receipt_hint("12351")),
+        "{stdout}"
+    );
+    let watched_without = runs.watch_finished("12351", UTF8_TERMINAL, &["--no-receipt"]);
+    assert_success(&watched_without);
+    let stdout = stdout_text(&watched_without);
+    assert!(stdout.contains("Watch summary:"), "{stdout}");
+    assert!(!stdout.contains("RUN RECEIPT"), "{stdout}");
+}
+
+#[test]
+fn watched_up_leaves_the_receipt_out_when_scheduler_and_tracked_state_disagree() {
+    // The scheduler reports a failure the tracked state did not record. A
+    // receipt would say `COMPLETED` under a watch summary that says otherwise.
+    let runs = WatchedRuns::new();
+    let disagreeing = runs.up_ending_in(
+        "12361",
+        TrackedEvidence::StateAndGpuMetrics,
+        true,
+        "OUT_OF_MEMORY",
+        &[],
+    );
+    assert_failure(&disagreeing);
+    let stdout = stdout_text(&disagreeing);
+    assert!(stdout.contains("OUT_OF_MEMORY (failed)"), "{stdout}");
+    assert!(
+        !stdout.contains("RUN RECEIPT") && !stdout.contains("✓ COMPLETED"),
+        "a receipt must not contradict the final state:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "Run receipt left out: the tracked state (COMPLETED) and the scheduler's final state (OUT_OF_MEMORY) differ."
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout
+            .trim_end()
+            .ends_with(&format!("Run receipt: {}", runs.receipt_command("12361"))),
+        "the explicit command is still named:\n{stdout}"
+    );
+    assert!(
+        stderr_text(&disagreeing).contains("finished in scheduler state OUT_OF_MEMORY"),
+        "the exit status still follows the scheduler"
+    );
+}
+
+#[test]
+fn watch_prints_the_receipt_in_ascii_when_the_terminal_cannot_show_glyphs() {
+    let runs = WatchedRuns::new();
+    assert_success(&runs.up(
+        "12362",
+        TrackedEvidence::StateAndGpuMetrics,
+        true,
+        &["--no-receipt"],
+    ));
+
+    let ascii = runs.watch_finished("12362", ASCII_TERMINAL, &[]);
+    assert_success(&ascii);
+    let stdout = stdout_text(&ascii);
+    let receipt = &stdout[stdout
+        .find("+----")
+        .unwrap_or_else(|| panic!("ASCII receipt missing:\n{stdout}"))..];
+    assert!(receipt.is_ascii(), "{receipt}");
+    for expected in [
+        "| HPC-COMPOSE, RUN RECEIPT",
+        "+ COMPLETED |",
+        "| + app",
+        "| WHAT IT COST",
+        "| TELEMETRY UPTIME",
+    ] {
+        assert!(receipt.contains(expected), "missing {expected}:\n{receipt}");
+    }
+    let box_widths: std::collections::BTreeSet<usize> = receipt
+        .lines()
+        .filter(|line| line.starts_with('|') || line.starts_with('+'))
+        .map(str::len)
+        .collect();
+    assert_eq!(
+        box_widths.len(),
+        1,
+        "every box line keeps one width:\n{receipt}"
+    );
+    assert!(
+        stdout
+            .trim_end()
+            .ends_with(&format!("Full receipt: {}", runs.receipt_command("12362"))),
+        "{stdout}"
+    );
+
+    // Explicit `--glyphs ascii` overrides a UTF-8 terminal for the receipt too.
+    let forced_ascii = runs.watch_finished("12362", UTF8_TERMINAL, &["--glyphs", "ascii"]);
+    assert_success(&forced_ascii);
+    let forced_stdout = stdout_text(&forced_ascii);
+    let forced_receipt = &forced_stdout[forced_stdout
+        .find("+----")
+        .unwrap_or_else(|| panic!("ASCII receipt missing for --glyphs ascii:\n{forced_stdout}"))..];
+    assert!(forced_receipt.is_ascii(), "{forced_receipt}");
+
+    // `stats --receipt` follows the same terminal glyph support as `watch`.
+    let stats_ascii = run_cli_with_env(
+        runs.root(),
+        &[
+            "stats",
+            "-f",
+            runs.compose.to_str().expect("path"),
+            "--job-id",
+            "12362",
+            "--receipt",
+        ],
+        ASCII_TERMINAL,
+    );
+    assert_success(&stats_ascii);
+    let stats_stdout = stdout_text(&stats_ascii);
+    assert!(
+        stats_stdout.starts_with("+----") && stats_stdout.is_ascii(),
+        "stats --receipt should render in ASCII on an ASCII terminal:\n{stats_stdout}"
+    );
+}
+
+#[test]
+fn delegated_watch_and_up_name_the_laptop_ready_remote_receipt_command() {
+    let runs = WatchedRuns::new();
+    assert_success(&runs.up(
+        "12363",
+        TrackedEvidence::StateAndGpuMetrics,
+        true,
+        &["--no-receipt"],
+    ));
+
+    // A watch delegated with `--remote` receives `--hint-remote` / `--hint-file`
+    // / `--hint-profile` and formats the laptop-ready `stats --remote=... --receipt`
+    // command instead of exposing the login node's staging path.
+    let delegated = runs.watch_finished(
+        "12363",
+        UTF8_TERMINAL,
+        &[
+            "--hint-remote",
+            "user@login",
+            "--hint-file",
+            "compose.yaml",
+            "--hint-profile",
+            "gpu",
+        ],
+    );
+    assert_success(&delegated);
+    let stdout = stdout_text(&delegated);
+    assert!(stdout.contains("HPC-COMPOSE · RUN RECEIPT"), "{stdout}");
+    assert!(stdout.contains("job #12363"), "{stdout}");
+    assert!(
+        stdout.trim_end().ends_with(
+            "Full receipt: hpc-compose stats --remote=user@login -f compose.yaml --profile gpu --job-id 12363 --receipt"
+        ),
+        "delegated watch should print laptop-ready Full receipt hint:\n{stdout}"
+    );
+
+    // `up --remote` forwards the same laptop context via HPC_COMPOSE_HINT_*
+    // env vars so the login node's watched `up` prints the laptop-ready command.
+    let (squeue_state, sacct_state, squeue, sacct) = runs.scheduler_for("12365");
+    let scheduler_sbatch = write_fake_watch_sbatch(
+        runs.root(),
+        "12365",
+        &squeue_state,
+        &sacct_state,
+        "COMPLETED",
+        "ready",
+        true,
+    );
+    let evidence_dir = write_tracked_evidence(
+        runs.root(),
+        "12365",
+        TrackedEvidence::StateAndGpuMetrics,
+        true,
+    );
+    let sbatch = runs.root().join("sbatch-with-evidence-12365");
+    write_script(
+        &sbatch,
+        &format!(
+            "#!/bin/sh\nset -eu\nmkdir -p '{job_dir}'\ncp -R '{evidence}/.' '{job_dir}/'\nexec '{scheduler_sbatch}' \"$@\"\n",
+            job_dir = runs.root().join(".hpc-compose/12365").display(),
+            evidence = evidence_dir.display(),
+            scheduler_sbatch = scheduler_sbatch.display(),
+        ),
+    );
+    let delegated_up = run_cli_with_env(
+        runs.root(),
+        &[
+            "up",
+            "-f",
+            runs.compose.to_str().expect("path"),
+            "--watch-mode",
+            "line",
+            "--enroot-bin",
+            runs.enroot.to_str().expect("path"),
+            "--srun-bin",
+            runs.srun.to_str().expect("path"),
+            "--sbatch-bin",
+            sbatch.to_str().expect("path"),
+            "--squeue-bin",
+            squeue.to_str().expect("path"),
+            "--sacct-bin",
+            sacct.to_str().expect("path"),
+        ],
+        &[
+            ("LC_ALL", "en_US.UTF-8"),
+            ("TERM", "xterm-256color"),
+            ("HPC_COMPOSE_HINT_REMOTE", "user@login"),
+            ("HPC_COMPOSE_HINT_FILES", "[\"local/compose.yaml\"]"),
+            ("HPC_COMPOSE_HINT_PROFILE", "gpu"),
+        ],
+    );
+    assert_success(&delegated_up);
+    let up_stdout = stdout_text(&delegated_up);
+    assert!(
+        up_stdout.trim_end().ends_with(
+            "Full receipt: hpc-compose stats --remote=user@login -f local/compose.yaml --profile gpu --job-id 12365 --receipt"
+        ),
+        "delegated up should print laptop-ready Full receipt hint:\n{up_stdout}"
+    );
+
+    // Local file artifacts (`--receipt-svg`, `--receipt-backdrop`) still cannot
+    // be combined with `--remote`.
+    let rejected_svg = run_cli(
+        runs.root(),
+        &[
+            "stats",
+            "-f",
+            runs.compose.to_str().expect("path"),
+            "--job-id",
+            "12363",
+            "--remote=user@login",
+            "--receipt-svg",
+            "receipt.svg",
+        ],
+    );
+    assert_eq!(rejected_svg.status.code(), Some(2));
+    assert!(
+        stderr_text(&rejected_svg).contains("cannot be used with"),
+        "{}",
+        stderr_text(&rejected_svg)
+    );
+}
+
+#[test]
+fn watch_names_the_receipt_command_instead_of_reading_oversized_logs_or_metrics() {
+    let runs = WatchedRuns::new();
+    assert_success(&runs.up(
+        "12364",
+        TrackedEvidence::StateAndGpuMetrics,
+        true,
+        &["--no-receipt"],
+    ));
+    let named_command = format!("Run receipt: {}", runs.receipt_command("12364"));
+    let assert_left_to_the_command = |what: &str| {
+        let oversized = runs.watch_finished("12364", UTF8_TERMINAL, &[]);
+        assert_success(&oversized);
+        let stdout = stdout_text(&oversized);
+        assert!(!stdout.contains("RUN RECEIPT"), "{what}:\n{stdout}");
+        assert!(
+            stdout.trim_end().ends_with(&named_command),
+            "{what}:\n{stdout}"
+        );
+    };
+
+    // Metric samples are read in full like logs, so they count like logs.
+    let oversized_samples = runs
+        .root()
+        .join(".hpc-compose/12364/metrics/oversized.jsonl");
+    fs::File::create(&oversized_samples)
+        .and_then(|file| file.set_len(17 * 1024 * 1024))
+        .expect("sparse metric samples");
+    assert_left_to_the_command("oversized metric samples");
+    fs::remove_file(&oversized_samples).expect("remove oversized samples");
+
+    let within_limit = runs.watch_finished("12364", UTF8_TERMINAL, &[]);
+    assert_success(&within_limit);
+    assert!(
+        stdout_text(&within_limit).contains("HPC-COMPOSE · RUN RECEIPT"),
+        "{}",
+        stdout_text(&within_limit)
+    );
+
+    let record: Value = serde_json::from_str(
+        &fs::read_to_string(runs.root().join(".hpc-compose/jobs/12364.json")).expect("record"),
+    )
+    .expect("record json");
+    let batch_log = PathBuf::from(record["batch_log"].as_str().expect("batch_log"));
+    fs::create_dir_all(batch_log.parent().expect("batch log dir")).expect("batch log dir");
+    fs::File::create(&batch_log)
+        .and_then(|file| file.set_len(17 * 1024 * 1024))
+        .expect("sparse batch log");
+    assert_left_to_the_command("oversized batch log");
+}
+
 #[test]
 fn submit_watch_queue_waits_for_running_before_watch() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");

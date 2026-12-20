@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="178mm" height="153.8mm" viewBox="0 0 720 622" role="img">
+  <title>hpc-compose run 194 telemetry &amp; phase figure</title>
+  <desc>bench-blackout · Job 194: telemetry uptime 71.2%, GPU energy ≥2.97 Wh</desc>
+  <metadata>{&quot;cli_command&quot;:&quot;hpc-compose stats --archive-root tests/fixtures/run-receipts --job-id 194 --summary --by-phase --svg &lt;FILE&gt;&quot;,&quot;dataset_sha256&quot;:&quot;88431df0114e2f372ad9fce58cff8ea6ac0d49d4a66c19cb6e71c176697ff11c&quot;,&quot;design_tokens_schema_version&quot;:1,&quot;job_ids&quot;:[&quot;194&quot;],&quot;tool&quot;:&quot;hpc-compose&quot;,&quot;tool_version&quot;:&quot;0.5.3&quot;}</metadata>
+  <style>
+    .bg { fill: #FFFFFF; }
+    .title { font-family: SF Pro, -apple-system, BlinkMacSystemFont, Inter, 'Noto Sans', system-ui, sans-serif; font-size: 14px; font-weight: 600; fill: #1D1D1F; letter-spacing: -0.01em; }
+    .panel-title { font-family: SF Pro, -apple-system, BlinkMacSystemFont, Inter, 'Noto Sans', system-ui, sans-serif; font-size: 11px; font-weight: 600; fill: #1D1D1F; }
+    .pill { font-family: SF Pro, -apple-system, BlinkMacSystemFont, Inter, 'Noto Sans', system-ui, sans-serif; font-size: 11px; font-weight: 600; }
+    .phase-lbl { font-family: SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11px; font-variant-numeric: tabular-nums; }
+    .meta { font-family: SF Pro, -apple-system, BlinkMacSystemFont, Inter, 'Noto Sans', system-ui, sans-serif; font-size: 11px; font-variant-numeric: tabular-nums; fill: #515154; }
+    .axis { font-family: SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11px; font-variant-numeric: tabular-nums; fill: #515154; }
+    .axis-sub { font-family: SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 10px; font-variant-numeric: tabular-nums; fill: #6E6E73; }
+    .label { font-family: SF Pro, -apple-system, BlinkMacSystemFont, Inter, 'Noto Sans', system-ui, sans-serif; font-size: 11px; font-variant-numeric: tabular-nums; fill: #1D1D1F; }
+    .callout { font-family: SF Mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11px; font-variant-numeric: tabular-nums; fill: #515154; }
+  </style>
+  <rect x="0" y="0" width="720" height="622" class="bg"/>
+  <defs>
+    <pattern id="hpc-hatch-unobserved" width="4.0" height="4.0" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+      <rect width="4.0" height="4.0" fill="#EBEBF0"/>
+      <line x1="2.0" y1="0" x2="2.0" y2="4.0" stroke="#6E6E73" stroke-width="1.0"/>
+    </pattern>
+    <linearGradient id="hpc-grad-gpu" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#007A59" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#007A59" stop-opacity="0.01"/>
+    </linearGradient>
+    <linearGradient id="hpc-grad-pwr" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#AA3377" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#AA3377" stop-opacity="0.01"/>
+    </linearGradient>
+    <pattern id="hpc-hatch-partial" width="7.0" height="7.0" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+      <rect width="7.0" height="7.0" fill="#FFFFFF"/>
+      <line x1="3.5" y1="0" x2="3.5" y2="7.0" stroke="#6E6E73" stroke-width="2.0"/>
+    </pattern>
+    <linearGradient id="hpc-grad-vram" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0072B2" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0072B2" stop-opacity="0.01"/>
+    </linearGradient>
+  </defs>
+  <text x="62.0" y="22" class="title">bench-blackout · Job 194</text>
+  <rect x="273.6" y="9" width="75.2" height="17" rx="8.5" fill="#FCF3E0"/>
+  <text x="311.2" y="21" text-anchor="middle" class="pill" fill="#7A4B00">COMPLETED</text>
+  <text x="62.0" y="40.0" class="meta">Completed in 1m 41s; GPUs averaged 35% (time-weighted p95 100%) and used ≥2.97 Wh; top issue: Slow GPU</text>
+  <text x="62.0" y="53.0" class="meta">start (idle 10s, share of run 10%).</text>
+  <rect x="683.4" y="67.0" width="6.3" height="432.0" fill="#1D1D1F" fill-opacity="0.028"/>
+  <line x1="683.4" y1="67.0" x2="683.4" y2="499.0" stroke="#1D1D1F" stroke-opacity="0.12" stroke-width="0.8" stroke-dasharray="2,2"/>
+  <line x1="689.7" y1="67.0" x2="689.7" y2="499.0" stroke="#1D1D1F" stroke-opacity="0.12" stroke-width="0.8" stroke-dasharray="2,2"/>
+  <text x="54.0" y="80.0" text-anchor="end" class="axis">Phases</text>
+  <text x="66.0" y="80.0" class="phase-lbl" fill="#1D1D1F">Workload · 1m 39s · ≥2.97 Wh</text>
+  <text x="62.0" y="99.0" class="panel-title">GPU %</text>
+  <line x1="62.0" y1="205.0" x2="696.0" y2="205.0" stroke="#8A8A8F" stroke-width="0.9"/>
+  <text x="54.0" y="208.5" text-anchor="end" class="axis">0%</text>
+  <line x1="62.0" y1="155.0" x2="696.0" y2="155.0" stroke="#E2E2E7" stroke-width="0.7"/>
+  <text x="54.0" y="158.5" text-anchor="end" class="axis">50%</text>
+  <line x1="62.0" y1="105.0" x2="696.0" y2="105.0" stroke="#E2E2E7" stroke-width="0.7"/>
+  <text x="54.0" y="108.5" text-anchor="end" class="axis">100%</text>
+  <rect x="62.0" y="105.0" width="62.8" height="100.0" fill="#E69F00" fill-opacity="0.13"/>
+  <rect x="62.0" y="105.0" width="62.8" height="2.2" fill="#E69F00"/>
+  <rect x="463.7" y="105.0" width="226.0" height="100.0" fill="#E69F00" fill-opacity="0.13"/>
+  <rect x="463.7" y="105.0" width="226.0" height="2.2" fill="#E69F00"/>
+  <rect x="288.0" y="105.0" width="175.8" height="100.0" fill="url(#hpc-hatch-unobserved)" opacity="0.45"/>
+  <line x1="288.0" y1="105.0" x2="288.0" y2="205.0" stroke="#8A8A8F" stroke-width="0.8" stroke-dasharray="2,2"/>
+  <line x1="463.7" y1="105.0" x2="463.7" y2="205.0" stroke="#8A8A8F" stroke-width="0.8" stroke-dasharray="2,2"/>
+  <rect x="312.3" y="111.0" width="127.2" height="16" rx="4" fill="#FFFFFF" stroke="#E2E2E7" stroke-width="0.6"/>
+  <text x="375.9" y="122.5" text-anchor="middle" class="callout">no telemetry · 28s</text>
+  <path d="M62.0,205.0 L62.0,205.0 L93.4,205.0 L124.8,105.0 L156.2,105.0 L187.5,105.0 L218.9,105.0 L250.3,105.0 L250.3,205.0 Z M463.7,205.0 L463.7,205.0 L495.1,205.0 L526.5,205.0 L557.9,205.0 L589.3,205.0 L620.7,205.0 L652.1,205.0 L683.4,205.0 L689.7,205.0 L689.7,205.0 Z " fill="url(#hpc-grad-gpu)" stroke="none"/>
+  <path d="M62.0,205.0 L93.4,205.0 L124.8,105.0 L156.2,105.0 L187.5,105.0 L218.9,105.0 L250.3,105.0 M463.7,205.0 L495.1,205.0 L526.5,205.0 L557.9,205.0 L589.3,205.0 L620.7,205.0 L652.1,205.0 L683.4,205.0 L689.7,205.0 " fill="none" stroke="#007A59" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="250.3" cy="105.0" r="2.3" fill="#007A59"/>
+  <circle cx="463.7" cy="205.0" r="2.3" fill="#007A59"/>
+  <text x="62.0" y="229.0" class="panel-title">VRAM GiB</text>
+  <line x1="62.0" y1="293.0" x2="696.0" y2="293.0" stroke="#8A8A8F" stroke-width="0.9"/>
+  <text x="54.0" y="296.5" text-anchor="end" class="axis">0G</text>
+  <line x1="62.0" y1="273.7" x2="696.0" y2="273.7" stroke="#E2E2E7" stroke-width="0.7"/>
+  <text x="54.0" y="277.2" text-anchor="end" class="axis">10G</text>
+  <line x1="62.0" y1="254.3" x2="696.0" y2="254.3" stroke="#E2E2E7" stroke-width="0.7"/>
+  <text x="54.0" y="257.8" text-anchor="end" class="axis">20G</text>
+  <line x1="62.0" y1="235.0" x2="696.0" y2="235.0" stroke="#E2E2E7" stroke-width="0.7"/>
+  <text x="54.0" y="238.5" text-anchor="end" class="axis">30G</text>
+  <rect x="288.0" y="235.0" width="175.8" height="58.0" fill="url(#hpc-hatch-unobserved)" opacity="0.45"/>
+  <line x1="288.0" y1="235.0" x2="288.0" y2="293.0" stroke="#8A8A8F" stroke-width="0.8" stroke-dasharray="2,2"/>
+  <line x1="463.7" y1="235.0" x2="463.7" y2="293.0" stroke="#8A8A8F" stroke-width="0.8" stroke-dasharray="2,2"/>
+  <path d="M62.0,293.0 L62.0,293.0 L93.4,293.0 L124.8,291.9 L156.2,291.9 L187.5,291.9 L218.9,291.9 L250.3,291.9 L250.3,293.0 Z M463.7,293.0 L463.7,291.9 L495.1,291.9 L526.5,291.9 L557.9,291.9 L589.3,291.9 L620.7,291.9 L652.1,291.9 L683.4,293.0 L689.7,293.0 L689.7,293.0 Z " fill="url(#hpc-grad-vram)" stroke="none"/>
+  <line x1="62.0" y1="246.6" x2="696.0" y2="246.6" stroke="#515154" stroke-width="0.8" stroke-dasharray="4,3"/>
+  <text x="696.0" y="229.0" text-anchor="end" class="axis-sub">dashed: capacity 24 GiB</text>
+  <path d="M62.0,293.0 L93.4,293.0 L124.8,291.9 L156.2,291.9 L187.5,291.9 L218.9,291.9 L250.3,291.9 M463.7,291.9 L495.1,291.9 L526.5,291.9 L557.9,291.9 L589.3,291.9 L620.7,291.9 L652.1,291.9 L683.4,293.0 L689.7,293.0 " fill="none" stroke="#0072B2" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="250.3" cy="291.9" r="2.3" fill="#0072B2"/>
+  <circle cx="463.7" cy="291.9" r="2.3" fill="#0072B2"/>
+  <text x="62.0" y="317.0" class="panel-title">Power W</text>
+  <line x1="62.0" y1="399.0" x2="696.0" y2="399.0" stroke="#8A8A8F" stroke-width="0.9"/>
+  <text x="54.0" y="402.5" text-anchor="end" class="axis">0W</text>
+  <line x1="62.0" y1="373.7" x2="696.0" y2="373.7" stroke="#E2E2E7" stroke-width="0.7"/>
+  <text x="54.0" y="377.2" text-anchor="end" class="axis">200W</text>
+  <line x1="62.0" y1="348.3" x2="696.0" y2="348.3" stroke="#E2E2E7" stroke-width="0.7"/>
+  <text x="54.0" y="351.8" text-anchor="end" class="axis">400W</text>
+  <line x1="62.0" y1="323.0" x2="696.0" y2="323.0" stroke="#E2E2E7" stroke-width="0.7"/>
+  <text x="54.0" y="326.5" text-anchor="end" class="axis">600W</text>
+  <rect x="288.0" y="323.0" width="175.8" height="76.0" fill="url(#hpc-hatch-unobserved)" opacity="0.45"/>
+  <line x1="288.0" y1="323.0" x2="288.0" y2="399.0" stroke="#8A8A8F" stroke-width="0.8" stroke-dasharray="2,2"/>
+  <line x1="463.7" y1="323.0" x2="463.7" y2="399.0" stroke="#8A8A8F" stroke-width="0.8" stroke-dasharray="2,2"/>
+  <path d="M62.0,399.0 L62.0,397.2 L93.4,397.3 L124.8,342.2 L156.2,341.9 L187.5,342.0 L218.9,342.1 L250.3,342.1 L250.3,399.0 Z M463.7,399.0 L463.7,397.1 L495.1,397.2 L526.5,397.2 L557.9,397.3 L589.3,397.3 L620.7,397.4 L652.1,397.3 L683.4,397.4 L689.7,397.4 L689.7,399.0 Z " fill="url(#hpc-grad-pwr)" stroke="none"/>
+  <path d="M62.0,397.2 L93.4,397.3 L124.8,342.2 L156.2,341.9 L187.5,342.0 L218.9,342.1 L250.3,342.1 M463.7,397.1 L495.1,397.2 L526.5,397.2 L557.9,397.3 L589.3,397.3 L620.7,397.4 L652.1,397.3 L683.4,397.4 L689.7,397.4 " fill="none" stroke="#AA3377" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="250.3" cy="342.1" r="2.3" fill="#AA3377"/>
+  <circle cx="463.7" cy="397.1" r="2.3" fill="#AA3377"/>
+  <text x="62.0" y="423.0" class="panel-title">CPU %</text>
+  <line x1="62.0" y1="487.0" x2="696.0" y2="487.0" stroke="#8A8A8F" stroke-width="0.9"/>
+  <text x="54.0" y="490.5" text-anchor="end" class="axis">0%</text>
+  <line x1="62.0" y1="458.0" x2="696.0" y2="458.0" stroke="#E2E2E7" stroke-width="0.7"/>
+  <text x="54.0" y="461.5" text-anchor="end" class="axis">50%</text>
+  <line x1="62.0" y1="429.0" x2="696.0" y2="429.0" stroke="#E2E2E7" stroke-width="0.7"/>
+  <text x="54.0" y="432.5" text-anchor="end" class="axis">100%</text>
+  <path d="M93.4,479.6 L124.8,484.2 L156.2,484.9 L187.5,485.0 L218.9,484.9 L250.3,484.9 L288.0,485.0 L331.9,486.8 L375.9,486.8 L419.8,486.7 L463.7,486.8 L495.1,486.7 L526.5,486.7 L557.9,486.8 L589.3,486.7 L620.7,486.8 L652.1,486.7 L683.4,486.4 L689.7,486.8 " fill="none" stroke="#515154" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="93.4" cy="479.6" r="2.3" fill="#515154"/>
+  <text x="54.0" y="510.5" text-anchor="end" class="axis">State</text>
+  <rect x="62.0" y="503.0" width="634.0" height="8.0" rx="3" fill="url(#hpc-hatch-unobserved)"/>
+  <rect x="62.0" y="503.0" width="226.0" height="8.0" fill="#8A8A8F"/>
+  <rect x="463.7" y="503.0" width="232.3" height="8.0" fill="#8A8A8F"/>
+  <rect x="124.8" y="503.0" width="163.2" height="8.0" fill="#007A59"/>
+  <rect x="62.0" y="503.0" width="62.8" height="8.0" fill="#E69F00"/>
+  <rect x="463.7" y="503.0" width="226.0" height="8.0" fill="#E69F00"/>
+  <rect x="288.0" y="503.0" width="175.8" height="8.0" fill="url(#hpc-hatch-unobserved)"/>
+  <text x="62.0" y="527.0" text-anchor="middle" class="axis">+00:00</text>
+  <text x="62.0" y="539.0" text-anchor="middle" class="axis-sub">14:53:52</text>
+  <text x="187.5" y="527.0" text-anchor="middle" class="axis">+00:20</text>
+  <text x="187.5" y="539.0" text-anchor="middle" class="axis-sub">14:54:12</text>
+  <text x="313.1" y="527.0" text-anchor="middle" class="axis">+00:40</text>
+  <text x="313.1" y="539.0" text-anchor="middle" class="axis-sub">14:54:32</text>
+  <text x="438.6" y="527.0" text-anchor="middle" class="axis">+01:00</text>
+  <text x="438.6" y="539.0" text-anchor="middle" class="axis-sub">14:54:52</text>
+  <text x="564.2" y="527.0" text-anchor="middle" class="axis">+01:20</text>
+  <text x="564.2" y="539.0" text-anchor="middle" class="axis-sub">14:55:12</text>
+  <text x="689.7" y="527.0" text-anchor="end" class="axis">+01:40</text>
+  <text x="689.7" y="539.0" text-anchor="end" class="axis-sub">14:55:32</text>
+  <rect x="62.0" y="553.5" width="9" height="9" rx="2" fill="#007A59" stroke="#8A8A8F" stroke-width="0.7"/>
+  <text x="75.0" y="561.0" class="label">Above idle threshold</text>
+  <rect x="218.0" y="553.5" width="9" height="9" rx="2" fill="#A8DCCB" stroke="#8A8A8F" stroke-width="0.7"/>
+  <text x="231.0" y="561.0" class="label">Declared idle</text>
+  <rect x="329.2" y="553.5" width="9" height="9" rx="2" fill="#E69F00" stroke="#7A4B00" stroke-width="0.7"/>
+  <text x="342.2" y="561.0" class="label">Undeclared idle</text>
+  <rect x="453.2" y="553.5" width="9" height="9" rx="2" fill="url(#hpc-hatch-unobserved)" stroke="#8A8A8F" stroke-width="0.7"/>
+  <text x="466.2" y="561.0" class="label">Not observed</text>
+  <text x="62.0" y="583.0" class="meta">2026-12-17 · 14:53:52–14:55:33 UTC · 1m 41s · GPU energy and idle GPU time: lower bounds</text>
+  <text x="62.0" y="596.0" class="meta">Δt 5s (median 5.0s, 16 samples) · periods &lt; 10s unresolvable · clock times UTC</text>
+  <text x="62.0" y="609.0" class="meta">Telemetry uptime 71.2% of node-time · largest gap 28s · 1/1 nodes observed</text>
+</svg>

@@ -1,7 +1,8 @@
 # Brand assets
 
 Meet **Batch**, the hpc-compose lynx. The three bars on the ticket stand
-for services that share one Slurm job.
+for services that share one Slurm job. When a job ends, hpc-compose hands
+you a ticket of its own: the [run receipt](run-receipt.md).
 
 ## Transparent artwork
 
@@ -85,7 +86,7 @@ to enable Batch, interpret the eyes and export individual icons.
 
 [Download the 1200 × 630 PNG](social-preview.png) for a repository or link preview.
 
-![Batch beside the hpc-compose wordmark and the line “Run multiple services in one Slurm job.”](social-preview.png)
+![Batch above the hpc-compose wordmark and the lines “Run multiple services in one Slurm job.” and “Every job leaves a receipt.”, next to the run receipt of a completed GPU job.](social-preview.png)
 
 ## Related Docs
 

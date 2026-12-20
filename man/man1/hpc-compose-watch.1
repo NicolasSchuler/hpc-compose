@@ -56,6 +56,9 @@ Virtual terminal height in rows for \-\-export\-cast (12..=120). Default: 30.
 \fB--notify\fR \fIMODE\fR
 Emit terminal notifications (OSC 777/9 + bell) on job transitions (auto|osc|bell|off; env: HPC_COMPOSE_NOTIFY). Possible values: auto, osc, bell, off.
 .TP
+\fB--no\-receipt\fR
+Do not print the run receipt after the watched job reaches a terminal state.
+.TP
 \fB--squeue\-bin\fR \fIPATH\fR
 Path to the squeue executable. Default: squeue.
 .TP

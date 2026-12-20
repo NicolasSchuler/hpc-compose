@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="320" viewBox="0 0 960 320" role="img" aria-labelledby="sl-title sl-desc">
+  <title id="sl-title">Services over time inside one Slurm job</title>
+  <desc id="sl-desc">The server starts first. The client waits until the server's readiness check passes, then runs. When the client exits, the server is stopped and the job ends.</desc>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Open Sans', sans-serif">
+
+    <!-- the one job -->
+    <text x="150" y="30" font-size="16" font-weight="700" fill="#ffb332">One Slurm job</text>
+    <rect x="150" y="40" width="650" height="10" rx="5" fill="#ffb332"/>
+    <text x="800" y="30" font-size="15" fill="#aec1d3" text-anchor="end">job ends</text>
+
+    <!-- markers -->
+    <line x1="360" y1="58" x2="360" y2="226" stroke="#63e1d0" stroke-width="1.8" stroke-dasharray="5 5"/>
+    <line x1="720" y1="58" x2="720" y2="226" stroke="#aec1d3" stroke-width="1.8" stroke-dasharray="5 5"/>
+
+    <!-- server lane -->
+    <text x="20" y="112" font-size="18" font-weight="700" fill="#f1f7fc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">server</text>
+    <rect x="150" y="84" width="206" height="46" rx="8" fill="#142638" stroke="#30455b" stroke-width="1.5"/>
+    <text x="253" y="113" font-size="16" fill="#aec1d3" text-anchor="middle">starting</text>
+    <rect x="364" y="84" width="352" height="46" rx="8" fill="#163d40" stroke="#63e1d0" stroke-width="1.5"/>
+    <text x="540" y="113" font-size="16" font-weight="700" fill="#63e1d0" text-anchor="middle">ready ✓</text>
+    <rect x="724" y="84" width="76" height="46" rx="8" fill="#142638" stroke="#30455b" stroke-width="1.5"/>
+    <text x="762" y="113" font-size="15" fill="#aec1d3" text-anchor="middle">stopped</text>
+
+    <!-- client lane -->
+    <text x="20" y="192" font-size="18" font-weight="700" fill="#f1f7fc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">client</text>
+    <rect x="150" y="164" width="206" height="46" rx="8" fill="none" stroke="#aec1d3" stroke-width="1.5" stroke-dasharray="6 6"/>
+    <text x="253" y="193" font-size="16" fill="#aec1d3" text-anchor="middle">waits</text>
+    <rect x="364" y="164" width="352" height="46" rx="8" fill="#101e2c" stroke="#f1f7fc" stroke-width="1.5"/>
+    <text x="540" y="193" font-size="16" font-weight="700" fill="#f1f7fc" text-anchor="middle">running</text>
+
+    <!-- what the YAML says at each marker -->
+    <text x="360" y="252" font-size="15.5" font-weight="700" fill="#63e1d0" text-anchor="middle">Readiness check passes</text>
+    <text x="360" y="274" font-size="15.5" fill="#c5d3df" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">depends_on: service_healthy</text>
+    <text x="720" y="252" font-size="15.5" font-weight="700" fill="#f1f7fc" text-anchor="middle">Client exits</text>
+    <text x="720" y="274" font-size="15.5" fill="#c5d3df" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">complete_on: [client]</text>
+
+    <!-- time axis -->
+    <line x1="150" y1="298" x2="800" y2="298" stroke="#30455b" stroke-width="1.5"/>
+    <text x="150" y="315" font-size="15" fill="#aec1d3">job starts</text>
+    <text x="800" y="315" font-size="15" fill="#aec1d3" text-anchor="end">time</text>
+  </g>
+</svg>

@@ -1,0 +1,42 @@
+{
+  "schema_version": 3,
+  "backend": "slurm",
+  "kind": "main",
+  "job_id": "194",
+  "submitted_at": 1797519231,
+  "compose_file": "blackout-injection.yaml",
+  "submit_dir": ".",
+  "script_path": "hpc-compose.sbatch",
+  "cache_dir": "<redacted-cache-dir>",
+  "runtime_root": ".hpc-compose",
+  "batch_log": ".hpc-compose/194/logs/hpc-compose-194.out",
+  "service_logs": {
+    "driver": ".hpc-compose/194/logs/driver.log"
+  },
+  "artifact_export_dir": null,
+  "resume_dir": null,
+  "service_name": null,
+  "command_override": null,
+  "requested_walltime": {
+    "original": "00:15:00",
+    "seconds": 900
+  },
+  "slurm_array": null,
+  "config_snapshot_yaml": "name: benchmark-blackout-injection\nruntime:\n  backend: pyxis\n  gpu: auto\nslurm:\n  job_name: bench-blackout\n  time: 00:15:00\n  cpus_per_task: 4\n  mem: 32G\n  gpus: 1\n  cache_dir: <redacted-cache-dir>\n  metrics:\n    enabled: true\n    interval: 5\n    collectors:\n    - gpu\n    - slurm\n    - cpu\n  watchdog:\n    enabled: true\n    action: warn\n    grace_period: 600\n    gpu:\n      window: 1800\n      compute_below_pct: 2\n      memory_resident_above_pct: 20\n    cpu:\n      window: 1800\n      compute_below_pct: 5\n      memory_resident_above_pct: 20\nservices:\n  driver:\n    image: docker://vllm/vllm-openai@sha256:c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7\n    slurm:\n      cpus_per_task: 4\n      gpus: 1\n      failure_policy:\n        mode: fail_job\n",
+  "cached_artifacts": [
+    "<redacted-cache-dir>/ea713ebaf3688dbc-vllm-openai_sha256-c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7.sqsh"
+  ],
+  "provenance": {
+    "tool_version": "0.5.2",
+    "image_refs": {
+      "driver": "docker://vllm/vllm-openai@sha256:c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7"
+    },
+    "image_digests": {
+      "driver": {
+        "artifact_sha256": "d87e52d7b253457fceaabf5f3ac55e2df6891d500bd76f5f5c2edbb79a91cfe8",
+        "registry_digest": "sha256:c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7"
+      }
+    }
+  },
+  "script_sha256": "00db9548bb1e41b7f8f706d6a62a5d59d3aeee09ad379ecafd37c564edc443ec"
+}

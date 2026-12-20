@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "export_policy_version": 2,
+  "allowlisted_paths": [
+    ".hpc-compose/194/events.jsonl",
+    ".hpc-compose/194/host.json",
+    ".hpc-compose/194/metrics/coverage.jsonl",
+    ".hpc-compose/194/metrics/cpu.jsonl",
+    ".hpc-compose/194/metrics/gpu.jsonl",
+    ".hpc-compose/194/metrics/meta.json",
+    ".hpc-compose/194/metrics/slurm.jsonl",
+    ".hpc-compose/194/metrics/steps.jsonl",
+    ".hpc-compose/194/state.json",
+    ".hpc-compose/205/app_metrics.jsonl",
+    ".hpc-compose/205/events.jsonl",
+    ".hpc-compose/205/host.json",
+    ".hpc-compose/205/metrics/coverage.jsonl",
+    ".hpc-compose/205/metrics/cpu.jsonl",
+    ".hpc-compose/205/metrics/gpu.jsonl",
+    ".hpc-compose/205/metrics/meta.json",
+    ".hpc-compose/205/metrics/slurm.jsonl",
+    ".hpc-compose/205/metrics/steps.jsonl",
+    ".hpc-compose/205/state.json",
+    ".hpc-compose/jobs/194.json",
+    ".hpc-compose/jobs/205.json",
+    ".hpc-compose/latest.json",
+    "bundle-receipt.json",
+    "provenance-statement.json",
+    "redaction-report.json"
+  ],
+  "excluded_categories": [
+    "allocation",
+    "annotations",
+    "control",
+    "dotenv",
+    "execution_configuration",
+    "gpu_processes",
+    "hooks",
+    "locks",
+    "metrics_diagnostics",
+    "phases",
+    "submitted_script",
+    "transient_sampler_scratch"
+  ],
+  "omissions": [
+    {
+      "job_id": "194",
+      "category": "submitted_script",
+      "reason": "Private launcher omitted. Only the recorded digest can be published safely after credential rotation."
+    },
+    {
+      "job_id": "194",
+      "category": "execution_configuration",
+      "reason": "Only replay metadata and selected numeric settings are included. Commands, other environment values, hooks and preparation instructions are private."
+    },
+    {
+      "job_id": "205",
+      "category": "submitted_script",
+      "reason": "Private launcher omitted. Only the recorded digest can be published safely after credential rotation."
+    },
+    {
+      "job_id": "205",
+      "category": "execution_configuration",
+      "reason": "Only replay metadata and selected numeric settings are included. Commands, other environment values, hooks and preparation instructions are private."
+    }
+  ],
+  "summary": {
+    "hostnames_pseudonymized": 1,
+    "gpu_uuids_pseudonymized": 1,
+    "paths_scrubbed": 13,
+    "secret_values_scrubbed": 0,
+    "credential_patterns_scrubbed": 0,
+    "rules_applied": [
+      "gpu_uuid_pseudonymization",
+      "host_path_scrubbing",
+      "hostname_pseudonymization"
+    ]
+  }
+}

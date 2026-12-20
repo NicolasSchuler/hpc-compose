@@ -455,7 +455,48 @@ fn remote_watch_streams_in_line_mode_and_debug_is_delegated() {
         .find(|line| line.contains("'debug'"))
         .expect("delegated debug");
     assert!(debug_line.contains("'--lines' '20'"), "{debug_line}");
-    assert!(!ssh_recorded.contains("--remote"), "{ssh_recorded}");
+    assert!(
+        watch_line.contains("'--hint-remote' 'fakehost'"),
+        "line-mode remote watch forwards laptop hint context:\n{watch_line}"
+    );
+    assert!(
+        !watch_line.contains("'--remote") && !debug_line.contains("--remote"),
+        "{ssh_recorded}"
+    );
+
+    // `stats --remote --receipt` forwards cleanly as plain stdout text, while
+    // file-writing `--receipt-svg` still conflicts with `--remote`.
+    fs::write(&ssh_log, "").expect("clear ssh log");
+    let remote_receipt = run_cli_with_env(
+        root,
+        &[
+            "stats",
+            "--remote=fakehost",
+            "-f",
+            compose,
+            "--job-id",
+            "42",
+            "--receipt",
+            "--receipt-layout",
+            "summary",
+            "--co2-g-per-kwh",
+            "380",
+        ],
+        &home,
+    );
+    assert_success(&remote_receipt);
+    let receipt_ssh = fs::read_to_string(&ssh_log).expect("receipt ssh log");
+    let stats_line = receipt_ssh
+        .lines()
+        .find(|line| line.contains("'stats'"))
+        .expect("delegated stats --receipt");
+    assert!(
+        stats_line.contains("'--receipt'")
+            && stats_line.contains("'--receipt-layout' 'summary'")
+            && stats_line.contains("'--co2-g-per-kwh' '380'"),
+        "{stats_line}"
+    );
+    assert!(!stats_line.contains("--remote"), "{stats_line}");
 
     // When an interactive terminal is present (or HPC_COMPOSE_FORCE_WATCH_UI=1),
     // `watch --remote --watch-mode tui` uses `ssh -t` and forwards laptop-local

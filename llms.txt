@@ -62,6 +62,7 @@ For a confirmed `compose.yaml`, use `hpc-compose --offline plan -f compose.yaml 
 - [JSON output stability](https://nicolasschuler.github.io/hpc-compose/raw/json-output-stability.md): Interpret versioned command outputs, CSV/JSONL schemas, and lifecycle event contracts.
 - [YAML reference](https://nicolasschuler.github.io/hpc-compose/raw/spec-reference.md): Check the meaning of each supported field.
 - [Logs, metrics and reports](https://nicolasschuler.github.io/hpc-compose/raw/runtime-observability.md): Follow individual services and compare runs offline.
+- [Read the run receipt](https://nicolasschuler.github.io/hpc-compose/raw/run-receipt.md): Read the end-of-run receipt and export full or summary SVG cards.
 - [Docker Compose migration](https://nicolasschuler.github.io/hpc-compose/raw/docker-compose-migration.md): Adapt an existing application to the supported Compose subset.
 - [Secrets](https://nicolasschuler.github.io/hpc-compose/raw/secrets.md): Handle credentials and redact sensitive output.
 - [Files and directories](https://nicolasschuler.github.io/hpc-compose/raw/files-and-directories.md): Locate project state, logs, caches and artifacts.

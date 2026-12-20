@@ -68,6 +68,7 @@ pub(crate) mod prompt;
 pub(crate) mod pull;
 pub(crate) mod reach;
 mod remote;
+mod run_receipt;
 mod smoke_test;
 mod ssh_hint;
 mod tmux;
@@ -84,6 +85,7 @@ use lock::*;
 pub(crate) use pull::*;
 pub(crate) use reach::*;
 pub(crate) use remote::*;
+pub(crate) use run_receipt::EndOfRunReceipt;
 pub(crate) use smoke_test::smoke_test;
 #[cfg(test)]
 use smoke_test::*;
@@ -115,6 +117,8 @@ pub(crate) struct LaunchOptions {
     pub dry_run: bool,
     pub print_endpoints: bool,
     pub quiet: bool,
+    /// Do not print the run receipt after a watched run (`--no-receipt`).
+    pub no_receipt: bool,
     pub notify: hpc_compose::cli::TerminalNotificationMode,
     pub parent_job: Option<String>,
     pub relation: hpc_compose::job::repository::LineageRelation,
@@ -134,6 +138,8 @@ pub(crate) struct UpOptions {
     pub watch_queue: bool,
     pub print_endpoints: bool,
     pub quiet: bool,
+    /// Do not print the run receipt after a watched run (`--no-receipt`).
+    pub no_receipt: bool,
     pub notify: hpc_compose::cli::TerminalNotificationMode,
     pub parent_job: Option<String>,
     pub relation: hpc_compose::job::repository::LineageRelation,
@@ -1213,6 +1219,7 @@ fn maybe_watch_slurm_submission(
     hold_on_exit: HoldOnExit,
     notify: hpc_compose::cli::TerminalNotificationMode,
     emit_progress: bool,
+    receipt: &run_receipt::EndOfRunReceiptOptions,
     watch_step: Option<StepIndex>,
 ) -> Result<()> {
     if !watch {
@@ -1254,7 +1261,8 @@ fn maybe_watch_slurm_submission(
     let mut watch_prefs = watch_ui::WatchPrefs::from_context(context);
     watch_prefs.notify = notify;
     watch_prefs.assume_new_submission = true;
-    output::finish_watch(
+    run_receipt::finish_watch_with_receipt(
+        context,
         record,
         watch_with_fallback(
             record,
@@ -1265,7 +1273,7 @@ fn maybe_watch_slurm_submission(
             hold_on_exit,
             watch_prefs,
         )?,
-        &output::command_context_args(context, &record.compose_file),
+        receipt,
     )
 }
 
@@ -1493,6 +1501,7 @@ pub(crate) fn launch(
         dry_run,
         print_endpoints,
         quiet,
+        no_receipt,
         notify,
         parent_job,
         relation,
@@ -1845,7 +1854,8 @@ pub(crate) fn launch(
             let mut watch_prefs = watch_ui::WatchPrefs::from_context(&context);
             watch_prefs.notify = notify;
             watch_prefs.assume_new_submission = true;
-            output::finish_watch(
+            run_receipt::finish_watch_with_receipt(
+                &context,
                 &record,
                 watch_with_fallback(
                     &record,
@@ -1859,7 +1869,7 @@ pub(crate) fn launch(
                     hold_on_exit,
                     watch_prefs,
                 )?,
-                &output::command_context_args(&context, &record.compose_file),
+                &run_receipt::EndOfRunReceiptOptions::for_up(quiet, no_receipt),
             )?;
         }
         return Ok(());
@@ -1905,6 +1915,7 @@ pub(crate) fn launch(
         hold_on_exit,
         notify,
         !quiet,
+        &run_receipt::EndOfRunReceiptOptions::for_up(quiet, no_receipt),
         stepper.step("watch"),
     )
 }
@@ -1930,6 +1941,7 @@ pub(crate) fn up(
         watch_queue,
         print_endpoints,
         quiet,
+        no_receipt,
         notify,
         parent_job,
         relation,
@@ -1953,6 +1965,7 @@ pub(crate) fn up(
             dry_run,
             print_endpoints,
             quiet,
+            no_receipt,
             notify,
             parent_job,
             relation,

@@ -1,0 +1,43 @@
+{
+  "collectors": [
+    {
+      "available": true,
+      "coverage": {
+        "degraded": false,
+        "degraded_ticks": 0,
+        "expected_nodes": 1,
+        "observed_nodes": 1,
+        "reason": null,
+        "scope": "allocation"
+      },
+      "enabled": true,
+      "last_sampled_at": "2026-12-17T15:28:11Z",
+      "name": "gpu",
+      "note": null
+    },
+    {
+      "available": true,
+      "enabled": true,
+      "last_sampled_at": "2026-12-17T15:28:11Z",
+      "name": "slurm",
+      "note": null
+    },
+    {
+      "available": true,
+      "coverage": {
+        "degraded": false,
+        "degraded_ticks": 0,
+        "expected_nodes": 1,
+        "observed_nodes": 1,
+        "reason": null,
+        "scope": "allocation"
+      },
+      "enabled": true,
+      "last_sampled_at": "2026-12-17T15:28:11Z",
+      "name": "cpu",
+      "note": null
+    }
+  ],
+  "interval_seconds": 5,
+  "sampler_pid": null
+}

@@ -20,6 +20,7 @@ pub(crate) mod series;
 pub(crate) mod svg;
 
 pub(crate) use badge::render_bundle_badge_svg;
+pub(crate) use receipt::{ReceiptBackdrop, ReceiptCharset, ReceiptLayout, ReceiptOptions};
 
 #[cfg(test)]
 thread_local! {
@@ -144,7 +145,10 @@ pub(crate) struct SingleRunArtifactOutputs<'a> {
     pub(crate) badge: Option<&'a Path>,
     pub(crate) receipt_svg: Option<&'a Path>,
     pub(crate) receipt_text: bool,
-    pub(crate) co2_g_per_kwh: Option<f64>,
+    /// Layout, backdrop and opt-in carbon intensity shared by both receipts.
+    pub(crate) receipt: ReceiptOptions,
+    /// Character set for `--receipt` (follows terminal glyph support).
+    pub(crate) receipt_charset: ReceiptCharset,
     pub(crate) command: &'a str,
 }
 
@@ -169,7 +173,8 @@ pub(crate) fn write_single_run(
             badge: None,
             receipt_svg: None,
             receipt_text: false,
-            co2_g_per_kwh: None,
+            receipt: ReceiptOptions::default(),
+            receipt_charset: ReceiptCharset::Unicode,
             command: outputs.command,
         },
     )?;
@@ -207,12 +212,44 @@ pub(crate) fn write_single_run_artifacts(
         write_output_file(path, badge.as_bytes())?;
     }
     if let Some(path) = outputs.receipt_svg {
-        let receipt_svg = receipt::render_receipt_svg(&model, outputs.co2_g_per_kwh);
+        let receipt_svg = receipt::render_receipt_svg(&model, &outputs.receipt);
         write_output_file(path, receipt_svg.as_bytes())?;
     }
-    Ok(outputs
-        .receipt_text
-        .then(|| receipt::render_receipt_text(&model, outputs.co2_g_per_kwh)))
+    Ok(outputs.receipt_text.then(|| {
+        receipt::render_receipt_text_in(&model, &outputs.receipt, outputs.receipt_charset)
+    }))
+}
+
+/// The text receipt of a tracked run whose own evidence records how it ended.
+pub(crate) struct FinishedRunReceipt {
+    /// The rendered receipt.
+    pub(crate) text: String,
+    /// The final state the tracked evidence records, as the receipt prints it.
+    pub(crate) tracked_state: String,
+    /// Whether the tracked evidence records a failed run.
+    pub(crate) tracked_failed: bool,
+}
+
+/// Renders the text receipt of a tracked run from the same redacted dataset as
+/// `stats --receipt`, once the run's own evidence records how it ended.
+///
+/// Returns `None` while that evidence shows no terminal state, so a caller
+/// that already knows the job has finished does not print a receipt that says
+/// it is still running. The returned state lets that caller compare the
+/// evidence with what the scheduler reported before it prints anything.
+pub(crate) fn render_finished_run_receipt_text(
+    record: &SubmissionRecord,
+    known_secrets: BTreeSet<String>,
+    options: &ReceiptOptions,
+    charset: ReceiptCharset,
+) -> Result<Option<FinishedRunReceipt>> {
+    let model = load_single_run_model_redacted_in_window(record, None, known_secrets, false, None)?;
+    let scheduler = &model.stats_output.inner.scheduler;
+    Ok(scheduler.terminal.then(|| FinishedRunReceipt {
+        text: receipt::render_receipt_text_in(&model, options, charset),
+        tracked_state: scheduler.state.trim().to_ascii_uppercase(),
+        tracked_failed: scheduler.failed,
+    }))
 }
 
 /// The command a single-run report states as the one that renders it. An

@@ -116,10 +116,25 @@ pub(crate) fn remote_up(
     let install_mode = resolve_install_mode(options.install_mode, install_env.as_deref());
     let dry_run = options.dry_run;
     let assume_yes = options.yes;
+    let compose_displays = context
+        .effective_compose_files()
+        .iter()
+        .map(|path| display_compose_path(path))
+        .collect::<Vec<_>>();
     let notify_env_prefix = (!options.detach && !options.dry_run)
         .then_some(options.notify)
         .flatten()
         .and_then(crate::term::remote_notify_env_prefix);
+    let hint_env = if !options.detach && !options.dry_run && !options.no_receipt && !quiet {
+        super::run_receipt::remote_hint_env_assignments(
+            &host,
+            &compose_displays,
+            context.selected_profile.as_deref(),
+        )
+    } else {
+        Vec::new()
+    };
+    let remote_env_prefix = combine_remote_env_prefix(notify_env_prefix.as_deref(), &hint_env);
     let up_flags = forwarded_up_flags(options.clone())?;
     let stage = remote_stage_path_with_base(&project_dir, context.remote_dir.as_deref());
     ensure_control_master_dir()?;
@@ -279,7 +294,7 @@ pub(crate) fn remote_up(
         &spec_rels,
         &global_flags,
         &up_flags,
-        notify_env_prefix.as_deref(),
+        remote_env_prefix.as_deref(),
     );
     remote_step(4, &format!("Running up on {host}"));
     if show_progress {
@@ -302,11 +317,6 @@ pub(crate) fn remote_up(
             // the remote-aware follow-ups so they do not need to know the internal
             // remote staging paths. Skipped for dry runs (no job was submitted).
             if !dry_run && show_progress {
-                let compose_displays = context
-                    .effective_compose_files()
-                    .iter()
-                    .map(|path| display_compose_path(path))
-                    .collect::<Vec<_>>();
                 eprintln!(
                     "{}",
                     StyleContext::stderr().muted(&remote_followup_hints(
@@ -376,4 +386,26 @@ fn remote_followup_hints(
         line("pull"),
         line("cancel"),
     )
+}
+
+/// Merges optional POSIX `env KEY=VAL ...` prefixes (such as notification
+/// capability hints and delegated receipt-command hints) into one `env ...`
+/// prefix safe for Bourne, zsh, fish, and csh/tcsh remote login shells.
+fn combine_remote_env_prefix(
+    notify_env_prefix: Option<&str>,
+    extra_assignments: &[String],
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(prefix) = notify_env_prefix.map(str::trim).filter(|p| !p.is_empty()) {
+        let stripped = prefix.strip_prefix("env ").unwrap_or(prefix).trim();
+        if !stripped.is_empty() {
+            parts.push(stripped.to_string());
+        }
+    }
+    parts.extend(extra_assignments.iter().cloned());
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("env {}", parts.join(" ")))
+    }
 }

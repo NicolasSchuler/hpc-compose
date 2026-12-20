@@ -47,9 +47,26 @@ function hpcShellCommands(text) {
   return commands;
 }
 
+// Each concept diagram is a <picture> with a dark <source>. Without this the
+// browser picks by the system color scheme, which is wrong once a reader
+// chooses a theme by hand.
+function hpcSyncDiagramTheme() {
+  const dark = ["navy", "coal", "ayu"].some((theme) =>
+    document.documentElement.classList.contains(theme),
+  );
+  for (const source of document.querySelectorAll("picture.diagram > source")) {
+    source.media = dark ? "all" : "not all";
+  }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   const main = document.querySelector("main");
   const content = document.getElementById("mdbook-content");
+  hpcSyncDiagramTheme();
+  new MutationObserver(hpcSyncDiagramTheme).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["class"],
+  });
   const active = document.querySelector("#mdbook-sidebar a.active");
   active?.setAttribute("aria-current", "page");
 

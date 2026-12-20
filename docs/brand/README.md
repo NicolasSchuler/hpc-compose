@@ -18,6 +18,7 @@
 | Profile pictures | [Light](../src/brand/batch-light.png) or [navy](../src/brand/batch-navy.png) |
 | Horizontal placement | [On light](hpc-compose-wordmark-on-light.png) or [on dark](hpc-compose-wordmark-on-dark.png) |
 | Link previews | [1200 × 630 social image](hpc-compose-social-preview.png) |
+| README hero | [Wide](hpc-compose-hero.png) or [narrow](hpc-compose-hero-narrow.png) |
 
 GitHub stores its repository preview separately. Changing the tracked PNG
 updates the manual's link preview only.
@@ -35,6 +36,17 @@ on macOS. Readers and the documentation build use the checked-in files.
 ```bash
 bash docs/brand/render.sh
 ```
+
+The same script regenerates the pictures the manual takes from the tool:
+
+- The run receipts and the gap chart in `docs/src/images/` are printed by
+  `hpc-compose stats` from the two recorded runs in
+  `tests/fixtures/run-receipts`, so the script builds the CLI first.
+- The hero frames ([wide](hero.svg), [narrow](hero-narrow.svg)) are drawn by
+  hand around that receipt. Keep their YAML identical to the one on the
+  [manual’s home page](../src/README.md).
+- Each concept diagram is drawn once as `*-light.svg`. Its dark twin is the
+  same file with the color swap in [`diagram-dark.sed`](diagram-dark.sed).
 
 The [Rust companion](../../companions/hpc-compose-bar/src/icons.rs)
 renders the menu and Linux tray illustrations. The [Swift renderer](../../companions/hpc-compose-bar/macos/Sources/HpcComposeBarCore/MenuBarIcons.swift)

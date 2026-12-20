@@ -6,7 +6,14 @@ It is not a Slurm administration guide. The goal is to explain the vocabulary yo
 
 ## The short mental model
 
-The important point is that `hpc-compose` does not replace Slurm. It writes one inspectable Slurm batch script and uses Slurm to run the planned services inside one allocation. For the full spec-to-`sbatch`-to-`srun` pipeline, see [How it works](execution-model.md).
+<picture class="diagram">
+  <source media="(prefers-color-scheme: dark)" srcset="images/where-things-run-dark.svg">
+  <img src="images/where-things-run-light.svg" width="960" height="416" alt="You run hpc-compose on the login node, where it checks the plan, prepares images and submits one Slurm job. The services run later on compute nodes inside that job. Shared storage is visible to the login node and the compute nodes; a laptop is optional and reaches the login node over SSH.">
+</picture>
+
+You work on the login node. Your services run later, on compute nodes, inside one Slurm job. Anything both sides need, such as prepared images and job state, has to live on storage that both can see.
+
+`hpc-compose` does not replace Slurm. It writes one inspectable Slurm batch script and uses Slurm to run the planned services inside one allocation. For the full spec-to-`sbatch`-to-`srun` pipeline, see [How it works](execution-model.md).
 
 ## Slurm terms in plain language
 

@@ -1,6 +1,8 @@
 /target
 /.tmp
 .hpc-compose/
+# Tracked two-run archive that the documentation receipts are generated from
+!/tests/fixtures/run-receipts/.hpc-compose/
 .DS_Store
 /*.sbatch
 

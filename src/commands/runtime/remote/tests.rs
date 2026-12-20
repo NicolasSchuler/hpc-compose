@@ -71,6 +71,7 @@ fn remote_options() -> RemoteUpOptions {
         watch_mode: WatchMode::Auto,
         hold_on_exit: HoldOnExit::Failure,
         notify: None,
+        no_receipt: false,
         quiet: false,
         install_mode: RemoteInstallMode::Auto,
         metrics_overrides: MetricsOverrides::default(),
@@ -453,6 +454,7 @@ fn forwarded_flags_preserve_behavioral_up_options() {
         watch_mode: WatchMode::Line,
         hold_on_exit: HoldOnExit::Always,
         notify: None,
+        no_receipt: false,
         quiet: false,
         install_mode: RemoteInstallMode::Auto,
         metrics_overrides: MetricsOverrides::default(),
@@ -500,6 +502,7 @@ fn remote_opts_with_metrics(metrics: MetricsOverrides) -> RemoteUpOptions {
         watch_mode: WatchMode::Line,
         hold_on_exit: HoldOnExit::Always,
         notify: None,
+        no_receipt: false,
         quiet: false,
         install_mode: RemoteInstallMode::Auto,
         metrics_overrides: metrics,
@@ -539,6 +542,26 @@ fn forwarded_up_flags_forwards_metrics_overrides() {
     let none = forwarded_up_flags(remote_opts_with_metrics(MetricsOverrides::default())).unwrap();
     assert!(!none.iter().any(|flag| flag == "--no-metrics"));
     assert!(!none.iter().any(|flag| flag == "--metrics-interval"));
+}
+
+#[test]
+fn forwarded_up_flags_forwards_no_receipt_only_for_a_watched_run() {
+    let watched = forwarded_up_flags(RemoteUpOptions {
+        no_receipt: true,
+        ..remote_options()
+    })
+    .unwrap();
+    assert!(watched.iter().any(|flag| flag == "--no-receipt"));
+    // A detached run prints no receipt, so there is nothing to suppress.
+    let detached = forwarded_up_flags(RemoteUpOptions {
+        no_receipt: true,
+        detach: true,
+        ..remote_options()
+    })
+    .unwrap();
+    assert!(!detached.iter().any(|flag| flag == "--no-receipt"));
+    let default = forwarded_up_flags(remote_options()).unwrap();
+    assert!(!default.iter().any(|flag| flag == "--no-receipt"));
 }
 
 #[test]
@@ -2795,4 +2818,28 @@ fn forwarded_up_flags_and_remote_command_with_env_preserve_notify_hints() {
         ),
         "expected portable env notify prefix immediately before remote binary: {cmd}"
     );
+}
+
+#[test]
+fn combine_remote_env_prefix_merges_notify_and_delegated_hint_assignments() {
+    let hint_env = crate::commands::runtime::run_receipt::remote_hint_env_assignments(
+        "user@login",
+        &["local/compose.yaml".to_string()],
+        Some("gpu"),
+    );
+    let combined = super::combine_remote_env_prefix(
+        Some("env HPC_COMPOSE_FORCE_NOTIFY=1 HPC_COMPOSE_NOTIFY_DIALECT=osc9"),
+        &hint_env,
+    )
+    .expect("combined prefix");
+    assert!(combined.starts_with("env "), "{combined}");
+    assert_eq!(combined.matches("env ").count(), 1, "{combined}");
+    assert!(
+        combined.contains("HPC_COMPOSE_FORCE_NOTIFY=1")
+            && combined.contains("HPC_COMPOSE_HINT_REMOTE='user@login'")
+            && combined.contains("HPC_COMPOSE_HINT_FILES='[\"local/compose.yaml\"]'")
+            && combined.contains("HPC_COMPOSE_HINT_PROFILE='gpu'"),
+        "{combined}"
+    );
+    assert_eq!(super::combine_remote_env_prefix(None, &[]), None);
 }

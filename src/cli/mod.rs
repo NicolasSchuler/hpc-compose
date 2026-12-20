@@ -120,6 +120,28 @@ pub enum HoldOnExit {
     Always,
 }
 
+/// How much of the run `stats --receipt` / `--receipt-svg` shows.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, ValueEnum)]
+pub enum StatsReceiptLayout {
+    /// Every group, including utilization details, application metrics, and
+    /// the findings headline.
+    #[default]
+    Full,
+    /// What ran, what it cost, and how much was measured, set in larger type
+    /// on the SVG card.
+    Summary,
+}
+
+/// What `stats --receipt-svg` draws behind the paper card.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, ValueEnum)]
+pub enum StatsReceiptBackdrop {
+    /// A tinted rounded panel behind the card.
+    #[default]
+    Tinted,
+    /// No panel: the card sits on whatever is behind the image.
+    Transparent,
+}
+
 /// Controls whether `up --remote` bootstraps/upgrades `hpc-compose` on the login
 /// node before delegating.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]

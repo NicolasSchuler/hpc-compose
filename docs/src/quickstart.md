@@ -170,6 +170,10 @@ Slurm [job ID](glossary.md#job) that `up` prints.
 Press `q` (or `Ctrl-C` in line mode) to stop watching. The job keeps
 running, and you can come back to it later from this folder.
 
+If you watch until the job ends, `up` prints a short
+[run receipt](run-receipt.md). Without metrics, it says
+`no telemetry recorded for this run`.
+
 <details>
 <summary>Prefer to submit and return right away?</summary>
 

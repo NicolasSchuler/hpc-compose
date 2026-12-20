@@ -6,6 +6,9 @@ For day-to-day commands and watch shortcuts, see [Monitoring and reports](runtim
 
 ## Telemetry uptime, gaps, and evidence classes
 
+For a picture of a gap and the `≥` it produces, see
+[Read the run receipt](run-receipt.md).
+
 Every GPU and CPU sampler tick appends a health record to `<runtime-root>/<job-id>/metrics/coverage.jsonl` (`ts`, `collector`, `scope`, `expected_nodes`, `observed_nodes`, `degraded`, `reason`).
 
 - **Sticky vs. live degradation:** `meta.json` keeps a sticky `coverage.degraded` flag and `degraded_ticks` counter across the run so an earlier multi-node fan-out failure is never erased by later healthy ticks. In `status`, `stats`, and `debug`, `currently_degraded` checks whether any of the collector's last three ticks missed part of the allocation:

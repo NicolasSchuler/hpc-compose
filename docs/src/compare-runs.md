@@ -78,6 +78,7 @@ and gaps in the measurements before interpreting energy or utilization.
 
 ## Read Next
 
+- [Read the run receipt](run-receipt.md)
 - [How the report chooses a reference and counts runs](runtime-observability.md#n-way-comparison-matrix--offline-htmlsvg-reports)
 - [Export results](export-results.md)
 - [Check a saved configuration against your current YAML](runtime-observability.md#pre-submit-what-changed-since-a-run)

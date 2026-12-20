@@ -1449,3 +1449,140 @@ fn documented_full_yaml_worked_specs_parse_cleanly() {
         "expected to validate at least 3 worked YAML specs in docs, validated {validated}"
     );
 }
+
+#[test]
+fn dark_diagrams_are_the_light_diagrams_with_the_documented_palette_swap() {
+    let images = repo_root().join("docs/src/images");
+    let swaps: Vec<(String, String)> =
+        fs::read_to_string(repo_root().join("docs/brand/diagram-dark.sed"))
+            .expect("read the diagram palette swap")
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.strip_prefix("s/")?.split('/');
+                Some((parts.next()?.to_string(), parts.next()?.to_string()))
+            })
+            .collect();
+    assert!(!swaps.is_empty(), "the palette swap should list colors");
+
+    let mut checked = 0;
+    for entry in fs::read_dir(&images).expect("list docs images") {
+        let path = entry.expect("read docs image entry").path();
+        let Some(stem) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix("-light.svg"))
+        else {
+            continue;
+        };
+        let light = fs::read_to_string(&path).expect("read light diagram");
+        let expected = swaps
+            .iter()
+            .fold(light, |svg, (from, to)| svg.replace(from, to));
+        let dark = fs::read_to_string(images.join(format!("{stem}-dark.svg")))
+            .unwrap_or_else(|err| panic!("{stem}-dark.svg should exist: {err}"));
+        assert_eq!(
+            dark, expected,
+            "{stem}-dark.svg is stale; regenerate it with docs/brand/render.sh"
+        );
+        checked += 1;
+    }
+    assert!(checked > 0, "expected at least one light and dark diagram");
+}
+
+/// The documentation receipts and the gap chart are the tool's own output for
+/// the tracked two-run archive, so a layout change shows up as a stale image.
+#[test]
+fn documentation_receipts_are_the_current_output_for_the_tracked_runs() {
+    let version_in_image =
+        Regex::new(r"(?:hpc-compose v|tool_version&quot;:&quot;)(\d+\.\d+\.\d+[0-9A-Za-z.+-]*)")
+            .expect("compile the image version pattern");
+    let out = tempfile::tempdir().expect("create image output directory");
+    for (file, args) in [
+        (
+            "receipt-clean.svg",
+            "--job-id 205 --receipt-layout summary --receipt-svg",
+        ),
+        (
+            "receipt-gap.svg",
+            "--job-id 194 --receipt-layout summary --receipt-svg",
+        ),
+        ("receipt-full.svg", "--job-id 205 --receipt-svg"),
+        (
+            "receipt-on-navy.svg",
+            "--job-id 205 --receipt-layout summary --receipt-backdrop transparent --receipt-svg",
+        ),
+        ("run-gap.svg", "--job-id 194 --svg"),
+    ] {
+        let generated_path = out.path().join(file);
+        let output = Command::new(env!("CARGO_BIN_EXE_hpc-compose"))
+            .current_dir(repo_root())
+            .env_clear()
+            .env("HOME", out.path())
+            .env("LANG", "en_US.UTF-8")
+            .args(["--offline", "stats", "--archive-root"])
+            .arg("tests/fixtures/run-receipts")
+            .args(args.split_whitespace())
+            .arg(&generated_path)
+            .output()
+            .expect("render a documentation image");
+        assert!(
+            output.status.success(),
+            "{file}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let generated = fs::read_to_string(&generated_path).expect("read generated image");
+        let tracked = fs::read_to_string(repo_root().join("docs/src/images").join(file))
+            .unwrap_or_else(|err| panic!("docs/src/images/{file} should exist: {err}"));
+        // A release bumps the version printed on the image without changing it otherwise.
+        let tracked_version = version_in_image
+            .captures(&tracked)
+            .and_then(|captures| captures.get(1))
+            .unwrap_or_else(|| panic!("{file} should state the tool version"))
+            .as_str();
+        assert_eq!(
+            tracked.replace(tracked_version, env!("CARGO_PKG_VERSION")),
+            generated,
+            "docs/src/images/{file} is stale; regenerate it with docs/brand/render.sh"
+        );
+    }
+}
+
+/// The hero pictures are drawn by hand around the receipt, so their YAML has to
+/// stay the valid spec that the manual's home page shows as text.
+#[test]
+fn hero_pictures_show_the_valid_spec_from_the_manual_home_page() {
+    let landing =
+        fs::read_to_string(repo_root().join("docs/src/README.md")).expect("read docs landing");
+    let spec = landing
+        .split_once("<div class=\"receipt-hero\">")
+        .and_then(|(_, hero)| hero.split_once("```yaml\n"))
+        .and_then(|(_, yaml)| yaml.split_once("```"))
+        .map(|(yaml, _)| yaml)
+        .expect("the home page hero should show a YAML spec");
+    let loaded = hpc_compose::spec::ComposeSpec::load_with_interpolation_vars_from_str(
+        &repo_root().join("docs/src/compose.yaml"),
+        spec,
+        &BTreeMap::new(),
+    );
+    assert!(
+        loaded.is_ok(),
+        "the hero spec should load: {:#}",
+        loaded.unwrap_err()
+    );
+
+    let tags = Regex::new(r"<[^>]+>").expect("compile the tag pattern");
+    for picture in ["hero.svg", "hero-narrow.svg"] {
+        let svg =
+            fs::read_to_string(repo_root().join("docs/brand").join(picture)).expect("read hero");
+        let drawn: Vec<String> = svg
+            .lines()
+            .filter(|line| line.contains("<tspan fill=\"#"))
+            .map(|line| tags.replace_all(line.trim_start(), "").into_owned())
+            .collect();
+        assert_eq!(
+            drawn,
+            spec.lines().collect::<Vec<_>>(),
+            "docs/brand/{picture} should draw the home page spec line by line"
+        );
+    }
+}

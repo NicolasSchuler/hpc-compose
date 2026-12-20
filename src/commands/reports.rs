@@ -4,6 +4,8 @@ use super::{
     resolve_command_context, resolve_ctx, runtime, usage_error,
 };
 
+use hpc_compose::cli::{StatsReceiptBackdrop, StatsReceiptLayout};
+
 pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Result<()> {
     let file = options.files.clone();
     match command {
@@ -21,6 +23,8 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
             open,
             receipt,
             receipt_svg,
+            receipt_layout,
+            receipt_backdrop,
             co2_g_per_kwh,
             badge,
             include_annotations,
@@ -61,7 +65,23 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                         open,
                         receipt,
                         receipt_svg_out: receipt_svg,
-                        co2_g_per_kwh,
+                        receipt_options: crate::report::ReceiptOptions {
+                            co2_g_per_kwh,
+                            layout: match receipt_layout {
+                                StatsReceiptLayout::Full => crate::report::ReceiptLayout::Full,
+                                StatsReceiptLayout::Summary => {
+                                    crate::report::ReceiptLayout::Summary
+                                }
+                            },
+                            backdrop: match receipt_backdrop {
+                                StatsReceiptBackdrop::Tinted => {
+                                    crate::report::ReceiptBackdrop::Tinted
+                                }
+                                StatsReceiptBackdrop::Transparent => {
+                                    crate::report::ReceiptBackdrop::Transparent
+                                }
+                            },
+                        },
                         badge_out: badge,
                         include_annotations,
                     },

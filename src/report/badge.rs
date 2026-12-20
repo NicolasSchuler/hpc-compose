@@ -235,9 +235,9 @@ pub(crate) fn render_run_badge_svg(model: &SingleRunReportModel) -> String {
     }
     if let Some(pct) = uptime_pct {
         if (pct - pct.round()).abs() < 0.05 {
-            parts.push(format!("{pct:.0}% obs"));
+            parts.push(format!("{pct:.0}% uptime"));
         } else {
-            parts.push(format!("{pct:.1}% obs"));
+            parts.push(format!("{pct:.1}% uptime"));
         }
     }
 

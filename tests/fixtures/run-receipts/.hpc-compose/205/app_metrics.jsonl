@@ -1,0 +1,8 @@
+{"direction":"higher_is_better","metric":"eval_samples_per_s","service":"client","source":"sidecar","time_basis":"wall_clock","ts":1797521290.0,"unit":"samples/s","value":0.5}
+{"direction":"higher_is_better","metric":"lm_eval_acc","service":"client","source":"sidecar","time_basis":"wall_clock","ts":1797521290.0,"unit":"ratio","value":0.56}
+{"direction":"higher_is_better","metric":"vllm_gen_tok_s","service":"vllm","source":"log_extract","time_basis":"step_indexed","unit":"tok/s","value":18.3}
+{"direction":"higher_is_better","metric":"vllm_gen_tok_s","service":"vllm","source":"log_extract","time_basis":"step_indexed","unit":"tok/s","value":67.9}
+{"direction":"higher_is_better","metric":"vllm_gen_tok_s","service":"vllm","source":"log_extract","time_basis":"step_indexed","unit":"tok/s","value":119.8}
+{"direction":"higher_is_better","metric":"vllm_gen_tok_s","service":"vllm","source":"log_extract","time_basis":"step_indexed","unit":"tok/s","value":120.7}
+{"direction":"higher_is_better","metric":"vllm_gen_tok_s","service":"vllm","source":"log_extract","time_basis":"step_indexed","unit":"tok/s","value":121.8}
+{"direction":"higher_is_better","metric":"vllm_gen_tok_s","service":"vllm","source":"log_extract","time_basis":"step_indexed","unit":"tok/s","value":122.1}

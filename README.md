@@ -17,6 +17,20 @@
   <a href="docs/src/ai-agent-setup.md"><strong>AI&nbsp;guide</strong></a>
 </p>
 
+<p align="center">
+  <a href="docs/src/run-receipt.md">
+    <picture>
+      <source media="(max-width: 600px)" srcset="docs/brand/hpc-compose-hero-narrow.png">
+      <img src="docs/brand/hpc-compose-hero.png" width="880" alt="Every job leaves a receipt. Describe your services in YAML, get one Slurm job and a record of what it did. On the left, a 17-line compose.yaml defines a vllm service with an HTTP readiness check, a client that waits until vllm is healthy, and one GPU with metrics on. An arrow labelled one Slurm job points to the run receipt for job 205: vllm was stopped after 2m 07s and client ran 1m 05s; wall time 2m 07s, GPU energy 6.14 Wh, GPU idle 45s of which 37s were expected; telemetry uptime 96.8%.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <sub>The receipt is the tool’s own output for a recorded GPU run. The YAML is a shortened version of that run’s spec.
+  <a href="docs/src/run-receipt.md">Read the run receipt →</a></sub>
+</p>
+
 ## Try it without a cluster
 
 A worker can fail if it connects while Redis is still starting. You can

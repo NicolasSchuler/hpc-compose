@@ -1,0 +1,52 @@
+{
+  "schema_version": 3,
+  "backend": "slurm",
+  "kind": "main",
+  "job_id": "205",
+  "submitted_at": 1797521167,
+  "compose_file": "vllm-phase-eval.yaml",
+  "submit_dir": ".",
+  "script_path": "hpc-compose.sbatch",
+  "cache_dir": "<redacted-cache-dir>",
+  "runtime_root": ".hpc-compose",
+  "batch_log": ".hpc-compose/205/logs/hpc-compose-205.out",
+  "service_logs": {
+    "client": ".hpc-compose/205/logs/client.log",
+    "vllm": ".hpc-compose/205/logs/vllm.log"
+  },
+  "artifact_export_dir": null,
+  "resume_dir": null,
+  "service_name": null,
+  "command_override": null,
+  "requested_walltime": {
+    "original": "00:30:00",
+    "seconds": 1800
+  },
+  "slurm_array": null,
+  "config_snapshot_yaml": "name: benchmark-vllm-phase-eval\nruntime:\n  backend: pyxis\n  gpu: auto\nslurm:\n  job_name: bench-phase-eval\n  time: 00:30:00\n  cpus_per_task: 8\n  mem: 48G\n  gpus: 1\n  cache_dir: <redacted-cache-dir>\n  metrics:\n    enabled: true\n    interval: 5\n    collectors:\n    - gpu\n    - slurm\n    - cpu\n  watchdog:\n    enabled: true\n    action: warn\n    grace_period: 600\n    gpu:\n      window: 1800\n      compute_below_pct: 2\n      memory_resident_above_pct: 20\n    cpu:\n      window: 1800\n      compute_below_pct: 5\n      memory_resident_above_pct: 20\n  complete_on:\n  - client\n  phases:\n  - name: model_load\n    enter:\n      type: service\n      service: vllm\n      on: started\n    exit:\n      type: service\n      service: vllm\n      on: healthy\n    expect: 180\n    warn_after: 600\n    expect_idle:\n    - gpu\n  - name: warmup\n    enter:\n      type: service\n      service: client\n      on: started\n    exit:\n      type: marker\n      service: client\n    min: 8\n    expect: 20\n  - name: eval\n    enter:\n      type: marker\n      service: client\n    exit:\n      type: service\n      service: client\n      on: exited\n    min: 10\n    expect: 600\n    warn_after: 1500\n  - name: teardown\n    enter:\n      type: service\n      service: client\n      on: exited\n    exit:\n      type: service\n      service: vllm\n      on: exited\n    expect: 30\n  extract:\n  - name: vllm_gen_tok_s\n    service: vllm\n    pattern: <redacted>\n    unit: tok/s\n    direction: higher_is_better\nservices:\n  client:\n    image: docker://library/python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016\n    slurm:\n      cpus_per_task: 2\n      failure_policy:\n        mode: fail_job\n    depends_on:\n      vllm:\n        condition: service_healthy\n  vllm:\n    image: docker://vllm/vllm-openai@sha256:c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7\n    slurm:\n      cpus_per_task: 6\n      gpus: 1\n      failure_policy:\n        mode: fail_job\n    readiness:\n      type: http\n      status_code: 200\n      timeout: 600\n",
+  "cached_artifacts": [
+    "<redacted-cache-dir>/ea713ebaf3688dbc-vllm-openai_sha256-c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7.sqsh",
+    "<redacted-cache-dir>/4adf744cbc2bbc9a-client.sqsh",
+    "<redacted-cache-dir>/7f102892f0641325-python_sha256-5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016.sqsh"
+  ],
+  "provenance": {
+    "tool_version": "0.5.2",
+    "image_refs": {
+      "client": "docker://library/python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+      "vllm": "docker://vllm/vllm-openai@sha256:c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7"
+    },
+    "image_digests": {
+      "client": {
+        "artifact_sha256": "c05842f8376265225d00ddf0a8011fc86b226a9662a17e189975cca87d5479b1",
+        "registry_digest": "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+        "base_artifact_sha256": "bb96d4c31063f2431cfad9bfd912738ef12de607b92ffa6f362710794cb653b4",
+        "prepare_recipe_sha256": "321eb892b41c93305c4a9d705fe2d7a6cc1231441288d95dd1aed9873f9b0633"
+      },
+      "vllm": {
+        "artifact_sha256": "d87e52d7b253457fceaabf5f3ac55e2df6891d500bd76f5f5c2edbb79a91cfe8",
+        "registry_digest": "sha256:c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7"
+      }
+    }
+  },
+  "script_sha256": "7cbf9118270e114ac2c287214e2a6bbe6d249e331c9e79d29afc8133a1de274a"
+}

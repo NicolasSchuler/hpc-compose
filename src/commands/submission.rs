@@ -26,6 +26,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
             watch_mode,
             hold_on_exit,
             notify,
+            no_receipt,
             format,
             print_endpoints,
             metrics_interval,
@@ -125,6 +126,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                             watch_queue,
                             print_endpoints,
                             quiet: options.quiet,
+                            no_receipt,
                             notify: hpc_compose::cli::TerminalNotificationMode::Off,
                             parent_job: parent_job.clone(),
                             relation: relation.into_relation(),
@@ -162,6 +164,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                                 hpc_compose::cli::TerminalNotificationMode::resolve(notify);
                             notify.or_else(|| resolved.is_enabled().then_some(resolved))
                         },
+                        no_receipt,
                         quiet: options.quiet,
                         install_mode: remote_install,
                         prepare_verbose,
@@ -190,6 +193,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                     watch_queue,
                     print_endpoints,
                     quiet: options.quiet,
+                    no_receipt,
                     notify: hpc_compose::cli::TerminalNotificationMode::resolve(notify),
                     parent_job,
                     relation: relation.into_relation(),

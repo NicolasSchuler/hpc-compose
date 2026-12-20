@@ -26,6 +26,9 @@ pub(crate) struct RemoteUpOptions {
     pub watch_mode: WatchMode,
     pub hold_on_exit: HoldOnExit,
     pub notify: Option<hpc_compose::cli::TerminalNotificationMode>,
+    /// Forward `--no-receipt` so the login node's watched `up` ends without
+    /// printing the run receipt.
+    pub no_receipt: bool,
     pub quiet: bool,
     pub install_mode: RemoteInstallMode,
     pub metrics_overrides: MetricsOverrides,
@@ -159,6 +162,9 @@ pub(super) fn forwarded_up_flags(options: RemoteUpOptions) -> Result<Vec<String>
         && let Some(notify) = options.notify
     {
         flags.push(format!("--notify={}", notify.as_cli_str()));
+    }
+    if options.no_receipt && !options.detach && !options.dry_run {
+        flags.push("--no-receipt".to_string());
     }
     if options.prepare_verbose {
         flags.push("--prepare-verbose".to_string());

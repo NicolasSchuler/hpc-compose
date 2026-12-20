@@ -893,7 +893,7 @@ pub(super) fn single_run_from_measurement(
         Some(view) => {
             let (job_start, job_end) = job_span.unwrap_or(run_span_unix);
             format!(
-                "{} · window {}",
+                "{}{WINDOW_LABEL_SEPARATOR}{}",
                 run_time_label(job_start, job_end),
                 view.label()
             )
@@ -1521,6 +1521,10 @@ fn build_phase_bands(
 
 /// Status of a service lane that never started: nothing of it is drawn.
 pub(crate) const LANE_NOT_STARTED: &str = "not_started";
+
+/// What joins the run's time and its analysis window in
+/// [`SingleRunReportModel::run_time_label`] (`… · window +00:50–+02:40 (1m 50s)`).
+pub(crate) const WINDOW_LABEL_SEPARATOR: &str = " · window ";
 
 /// One lane per service of the runtime state. Times are seconds after
 /// `t0_unix` and keep their sign: under an analysis window a service that

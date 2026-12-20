@@ -1,0 +1,16 @@
+{"seq":1,"ts_unix":1797521168,"attempt":0,"kind":"job.started","is_resume":false}
+{"seq":2,"ts_unix":1797521168,"attempt":0,"kind":"service.started","service":"vllm","log_offset":129}
+{"seq":3,"ts_unix":1797521168,"attempt":0,"kind":"phase.entered","service":"vllm","log_offset":129,"phase":"model_load","track":"main","phase_iteration":1,"trigger_type":"service"}
+{"seq":4,"ts_unix":1797521226,"attempt":0,"kind":"service.ready","service":"vllm","log_offset":10757}
+{"seq":5,"ts_unix":1797521226,"attempt":0,"kind":"phase.exited","service":"vllm","log_offset":10757,"phase":"model_load","track":"main","phase_iteration":1,"trigger_type":"service","elapsed_seconds":58}
+{"seq":6,"ts_unix":1797521226,"attempt":0,"kind":"service.started","service":"client","log_offset":131}
+{"seq":7,"ts_unix":1797521226,"attempt":0,"kind":"phase.entered","service":"client","log_offset":131,"phase":"warmup","track":"main","phase_iteration":1,"trigger_type":"service"}
+{"seq":8,"ts_unix":1797521240,"attempt":0,"kind":"phase.exited","service":"client","log_offset":131,"phase":"warmup","track":"main","phase_iteration":1,"not_before_unix":1797521239,"trigger_type":"marker","elapsed_seconds":14}
+{"seq":9,"ts_unix":1797521240,"attempt":0,"kind":"phase.entered","service":"client","log_offset":131,"phase":"eval","track":"main","phase_iteration":1,"not_before_unix":1797521239,"trigger_type":"marker"}
+{"seq":10,"ts_unix":1797521291,"attempt":0,"kind":"service.exited","service":"client","log_offset":5175,"exit_code":0,"node":"node-02"}
+{"seq":11,"ts_unix":1797521291,"attempt":0,"kind":"phase.exited","service":"client","log_offset":5175,"phase":"eval","track":"main","phase_iteration":1,"trigger_type":"service","elapsed_seconds":51}
+{"seq":12,"ts_unix":1797521291,"attempt":0,"kind":"phase.entered","service":"client","log_offset":5175,"phase":"teardown","track":"main","phase_iteration":1,"trigger_type":"service"}
+{"seq":13,"ts_unix":1797521291,"attempt":0,"kind":"job.complete_on_triggered"}
+{"seq":14,"ts_unix":1797521295,"attempt":0,"kind":"service.exited","service":"vllm","log_offset":283358,"exit_code":0,"stop_reason":"completed_trigger","node":"node-02"}
+{"seq":15,"ts_unix":1797521295,"attempt":0,"kind":"phase.exited","phase":"teardown","track":"main","phase_iteration":1,"trigger_type":"job_end","elapsed_seconds":4}
+{"seq":16,"ts_unix":1797521295,"attempt":0,"kind":"job.finished","exit_code":0,"job_status":"COMPLETED"}

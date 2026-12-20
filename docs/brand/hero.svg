@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="868" viewBox="0 0 1280 868">
+  <!-- Rendered to PNG by render.sh. The receipt is the tool's own output for
+       the tracked fixture run, so only the frame around it is drawn by hand. -->
+  <rect width="1280" height="868" rx="28" fill="#102844"/>
+  <g font-family="Avenir Next, sans-serif">
+    <text x="60" y="100" font-size="54" font-weight="700" letter-spacing="-1" fill="#f1faf9">Every job leaves a receipt.</text>
+    <text x="60" y="146" font-size="25" font-weight="500" fill="#c5d5e2">Describe your services in YAML. Get one Slurm job and a record of what it did.</text>
+    <text x="60" y="200" font-size="22" font-weight="700" fill="#f1faf9">You write <tspan font-weight="500" fill="#c5d5e2">compose.yaml</tspan></text>
+    <text x="792" y="200" font-size="22" font-weight="700" fill="#f1faf9">You get back <tspan font-weight="500" fill="#c5d5e2">a run receipt</tspan></text>
+  </g>
+  <rect x="60" y="216" width="616" height="592" rx="14" fill="#081728" stroke="#2a4a70" stroke-width="1.5"/>
+  <g font-family="SF Mono, Menlo, monospace" font-size="20" fill="#eef5f8" xml:space="preserve">
+    <text x="88" y="260"><tspan fill="#12d7bb">services:</tspan></text>
+    <text x="88" y="292">  <tspan fill="#ffb332" font-weight="700">vllm:</tspan></text>
+    <text x="88" y="324">    <tspan fill="#12d7bb">image:</tspan> vllm/vllm-openai</text>
+    <text x="88" y="356">    <tspan fill="#12d7bb">readiness:</tspan></text>
+    <text x="88" y="388">      <tspan fill="#12d7bb">type:</tspan> http</text>
+    <text x="88" y="420">      <tspan fill="#12d7bb">url:</tspan> http://127.0.0.1:8000/health</text>
+    <text x="88" y="452">    <tspan fill="#12d7bb">script:</tspan> vllm serve Qwen/Qwen2.5-3B-Instruct</text>
+    <text x="88" y="484">  <tspan fill="#ffb332" font-weight="700">client:</tspan></text>
+    <text x="88" y="516">    <tspan fill="#12d7bb">image:</tspan> python:3.11-slim</text>
+    <text x="88" y="548">    <tspan fill="#12d7bb">depends_on:</tspan></text>
+    <text x="88" y="580">      <tspan fill="#12d7bb">vllm:</tspan></text>
+    <text x="88" y="612">        <tspan fill="#12d7bb">condition:</tspan> service_healthy</text>
+    <text x="88" y="644">    <tspan fill="#12d7bb">script:</tspan> lm_eval --tasks gsm8k</text>
+    <text x="88" y="676"><tspan fill="#12d7bb">slurm:</tspan></text>
+    <text x="88" y="708">  <tspan fill="#12d7bb">gpus:</tspan> 1</text>
+    <text x="88" y="740">  <tspan fill="#12d7bb">metrics:</tspan> true</text>
+    <text x="88" y="772">  <tspan fill="#12d7bb">complete_on:</tspan> [client]</text>
+  </g>
+  <g fill="none" stroke="#ffb332" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M694 500 H774"/>
+    <path d="M762 487 L776 500 L762 513"/>
+  </g>
+  <text font-family="Avenir Next, sans-serif" font-size="19" font-weight="700" fill="#ffb332" text-anchor="middle">
+    <tspan x="731" y="540">one</tspan>
+    <tspan x="731" y="564">Slurm job</tspan>
+  </text>
+  <image xlink:href="../src/images/receipt-on-navy.svg" x="771.2" y="199.7" width="469.2" height="624.24"/>
+</svg>

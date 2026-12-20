@@ -1,0 +1,4 @@
+{"seq":1,"ts_unix":1797519232,"attempt":0,"kind":"job.started","is_resume":false}
+{"seq":2,"ts_unix":1797519232,"attempt":0,"kind":"service.started","service":"driver","log_offset":131}
+{"seq":3,"ts_unix":1797519331,"attempt":0,"kind":"service.exited","service":"driver","log_offset":1063,"exit_code":0,"node":"node-02"}
+{"seq":4,"ts_unix":1797519333,"attempt":0,"kind":"job.finished","exit_code":0,"job_status":"COMPLETED"}

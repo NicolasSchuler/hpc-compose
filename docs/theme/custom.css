@@ -457,6 +457,24 @@ blockquote > :last-child { margin-bottom: 0 !important; }
   .batch-gallery:has(a > img) { flex-direction: column; }
 }
 
+/* Concept diagrams come as a light and a dark SVG inside one <picture>.
+   custom.js makes the pair follow the manual's theme. */
+.content picture.diagram { display: block; margin: 2.4rem 0; }
+.content picture.diagram img { display: block; width: 100%; height: auto; }
+.content .receipt-pair {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-start;
+  gap: clamp(1.6rem, 3vw, 3.2rem);
+  margin: 2.4rem 0;
+}
+.content .receipt-pair figure { flex: 0 1 34rem; margin: 0; text-align: center; }
+.content .receipt-pair img { display: block; width: 100%; height: auto; }
+.content .receipt-pair figcaption { margin-top: 0.8rem; font-size: 1.4rem; color: var(--muted); }
+.content .run-chart { margin: 2.4rem 0; }
+.content .run-chart img { display: block; width: 100%; height: auto; border-radius: 0.8rem; }
+
 /* Code and tables */
 main :not(pre) > code {
   padding: 0.1em 0.32em;
@@ -588,6 +606,74 @@ main table code { font-size: 0.94em; }
 .overview h1 + p + p a:hover::after, .overview h2:last-of-type + p a:hover::after {
   transform: translateX(0.28rem);
 }
+/* The hero pairs the YAML a reader writes with the receipt the job returns.
+   Like the terminal card below it, it stays navy in every theme. */
+.content .overview .receipt-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.8rem;
+  margin: 0 0 3.2rem;
+  padding: clamp(1.8rem, 3.2cqw, 3.6rem);
+  border-radius: 1.2rem;
+  background: #102844;
+  color: #f1faf9;
+}
+.overview .receipt-hero p { margin: 0; }
+.overview .receipt-hero-tagline {
+  font-size: clamp(2.2rem, 2.9cqw, 3rem);
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--terminal-accent);
+}
+.overview .receipt-hero > div { min-width: 0; }
+.overview .receipt-hero > div > p:first-child { margin-bottom: 1rem; font-size: 1.6rem; color: #c5d5e2; }
+.overview .receipt-hero > div > p:first-child strong { color: #f1faf9; }
+.overview .receipt-hero > div > p:first-child code { padding: 0; background: transparent; color: inherit; }
+.content .overview .receipt-hero > div > p:first-child a { color: inherit; }
+.overview .receipt-hero pre { margin: 0; background: #081728; border: 1px solid #2a4a70; }
+.overview .receipt-hero pre > code {
+  padding: 1.5rem 1.8rem !important;
+  font-size: clamp(1.25rem, 1.4cqw, 1.45rem);
+}
+.overview .receipt-hero > div > p:last-child { display: flex; justify-content: center; }
+.overview .receipt-hero > div > p:last-child a { display: block; width: 100%; max-width: 44rem; }
+.overview .receipt-hero img {
+  display: block;
+  width: 100%;
+  height: auto;
+  filter: drop-shadow(0 1.2rem 1.6rem #0008);
+}
+.overview .receipt-hero-arrow {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+  color: #ffb332;
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: center;
+}
+.overview .receipt-hero-arrow::before {
+  content: "";
+  width: 3.4rem;
+  height: 3.4rem;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 10h15m-6-6 6 6-6 6'/%3E%3C/svg%3E") center/contain no-repeat;
+  transform: rotate(90deg);
+}
+/* The YAML column is as wide as its longest line. The receipt takes the rest,
+   which is too narrow to read below this width. */
+@container (min-width: 860px) {
+  .content .overview .receipt-hero {
+    grid-template-columns: fit-content(48rem) auto minmax(0, 1fr);
+    align-items: start;
+    column-gap: 2.4rem;
+  }
+  .overview .receipt-hero-tagline { grid-column: 1 / -1; }
+  .overview .receipt-hero-arrow { align-self: center; max-width: 8rem; }
+  .overview .receipt-hero-arrow::before { transform: none; }
+}
 .overview h2 { margin: 0; }
 .overview h2 ~ p { margin: 1.1rem 0 0; }
 .content .overview blockquote {
@@ -713,8 +799,9 @@ main table code { font-size: 0.94em; }
   }
   .overview > * { grid-column: 1 / -1; }
   .overview > h2:first-of-type, .overview h2 ~ p:has(~ blockquote) { grid-column: 1; }
-  /* The named link before the preview heading occupies an empty row. */
-  .content .overview > blockquote { grid-area: 5 / 2 / 9 / 3; margin-top: 0; }
+  /* The hero and the named link before the preview heading each occupy a
+     row above it. */
+  .content .overview > blockquote { grid-area: 6 / 2 / 10 / 3; margin-top: 0; }
 }
 .content .overview > h2:last-of-type + p {
   margin: -3.1rem 0 0 auto;
@@ -1003,8 +1090,10 @@ textarea:focus-visible {
     display: none !important;
   }
 
-  /* Keep the overview on one sheet and screenshots with their captions. */
+  /* Keep the overview on one sheet and screenshots with their captions. The
+     receipt hero prints from its own chapter. */
   .content:has(> .page-outline), .content main.overview { display: block; }
+  .content .overview .receipt-hero { display: none; }
   .content { font-size: 11pt; line-height: 1.45; }
   .content :is(p, ol, ul) { margin-block: 0.65em; }
   .content .guide h1 + p { font-size: 12pt; }

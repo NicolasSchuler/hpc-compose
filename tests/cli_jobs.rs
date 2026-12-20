@@ -705,13 +705,12 @@ fn stats_receipt_badge_open_and_jobs_export_badge_work_end_to_end() {
     let compose = write_prepare_compose(root, cache_root.path());
 
     for (job_id, gpu_util, submitted_at) in [
-        ("8801", 82.0_f64, 1_700_000_000_u64),
-        ("8802", 91.0, 1_700_001_000),
+        ("8801", 82_u32, 1_700_000_000_u64),
+        ("8802", 91, 1_700_001_000),
     ] {
         write_record(&compose, root, job_id, submitted_at);
         let job_dir = root.join(".hpc-compose").join(job_id);
-        let metrics_dir = job_dir.join("metrics");
-        fs::create_dir_all(&metrics_dir).expect("metrics dir");
+        fs::create_dir_all(&job_dir).expect("job dir");
         fs::write(
             job_dir.join("state.json"),
             serde_json::json!({
@@ -742,24 +741,7 @@ fn stats_receipt_badge_open_and_jobs_export_badge_work_end_to_end() {
             .to_string(),
         )
         .expect("host.json");
-        fs::write(
-            metrics_dir.join("meta.json"),
-            serde_json::json!({"interval_seconds": 5, "collectors": ["gpu"]}).to_string(),
-        )
-        .expect("meta.json");
-        let mut gpu_lines = String::new();
-        let mut cov_lines = String::new();
-        for step in 0..=24 {
-            let ts = submitted_at + 10 + step * 5;
-            gpu_lines.push_str(&format!(
-                "{{\"ts\":{ts},\"node\":\"n1\",\"index\":\"0\",\"name\":\"NVIDIA RTX 4090\",\"utilization_gpu\":{gpu_util},\"memory_used_mib\":12000,\"memory_total_mib\":24564,\"power_draw_w\":300.0,\"power_limit_w\":450.0}}\n"
-            ));
-            cov_lines.push_str(&format!(
-                "{{\"ts\":{ts},\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}}\n"
-            ));
-        }
-        fs::write(metrics_dir.join("gpu.jsonl"), gpu_lines).expect("gpu.jsonl");
-        fs::write(metrics_dir.join("coverage.jsonl"), cov_lines).expect("coverage.jsonl");
+        write_gpu_sampler_output(&job_dir, submitted_at + 10, 0, gpu_util);
     }
 
     // 1. stats --receipt --receipt-svg --co2-g-per-kwh --badge
@@ -793,10 +775,95 @@ fn stats_receipt_badge_open_and_jobs_export_badge_work_end_to_end() {
         receipt_stdout.contains("NVIDIA RTX 4090"),
         "{receipt_stdout}"
     );
+    for heading in [
+        "WHAT RAN",
+        "WHAT IT COST",
+        "HOW MUCH WAS MEASURED",
+        "DETAILS",
+    ] {
+        assert!(receipt_stdout.contains(heading), "{receipt_stdout}");
+    }
+    assert!(
+        receipt_stdout.contains("TELEMETRY UPTIME") && receipt_stdout.contains("GPU UTIL"),
+        "{receipt_stdout}"
+    );
     let receipt_svg_str = fs::read_to_string(&receipt_svg).expect("read receipt svg");
     assert!(receipt_svg_str.starts_with("<svg ") && receipt_svg_str.contains("SHA256 "));
+    assert!(
+        receipt_svg_str.contains(">DETAILS<") && receipt_svg_str.contains("<rect width=\"460\""),
+        "the default SVG receipt is the full layout on a tinted panel: {receipt_svg_str}"
+    );
     let badge_svg_str = fs::read_to_string(&badge_svg).expect("read badge svg");
     assert!(badge_svg_str.starts_with("<svg ") && badge_svg_str.contains("job 8801"));
+    assert!(
+        badge_svg_str.contains("% uptime") && !badge_svg_str.contains("% obs"),
+        "the badge names telemetry uptime like the receipt: {badge_svg_str}"
+    );
+
+    // --receipt-layout summary keeps the three headline groups in both
+    // renderings; --receipt-backdrop transparent drops the SVG canvas panel.
+    let summary_svg = root.join("out/receipt-summary.svg");
+    let summary_out = run_cli(
+        root,
+        &[
+            "stats",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "8801",
+            "--receipt",
+            "--receipt-svg",
+            summary_svg.to_str().expect("summary_svg"),
+            "--receipt-layout",
+            "summary",
+            "--receipt-backdrop",
+            "transparent",
+        ],
+    );
+    assert_success(&summary_out);
+    let summary_stdout = stdout_text(&summary_out);
+    assert!(
+        summary_stdout.contains("HOW MUCH WAS MEASURED"),
+        "{summary_stdout}"
+    );
+    assert!(
+        !summary_stdout.contains("DETAILS") && !summary_stdout.contains("GPU UTIL"),
+        "{summary_stdout}"
+    );
+    let summary_svg_str = fs::read_to_string(&summary_svg).expect("read summary svg");
+    assert!(
+        summary_svg_str.contains(">HOW MUCH WAS MEASURED<"),
+        "{summary_svg_str}"
+    );
+    assert!(
+        !summary_svg_str.contains(">DETAILS<") && !summary_svg_str.contains("<rect width=\"460\""),
+        "{summary_svg_str}"
+    );
+
+    // The layout needs a receipt to lay out, the backdrop an SVG to sit behind.
+    for (flags, missing) in [
+        (&["--receipt-layout", "summary"][..], "--receipt"),
+        (
+            &["--receipt", "--receipt-backdrop", "transparent"][..],
+            "--receipt-svg",
+        ),
+    ] {
+        let mut args = vec![
+            "stats",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "8801",
+        ];
+        args.extend_from_slice(flags);
+        let rejected = run_cli(root, &args);
+        assert_eq!(rejected.status.code(), Some(2), "{flags:?}");
+        assert!(
+            stderr_text(&rejected).contains(missing),
+            "{flags:?}: {}",
+            stderr_text(&rejected)
+        );
+    }
 
     // Reject negative --co2-g-per-kwh with usage exit code 2.
     let bad_co2 = run_cli(

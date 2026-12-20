@@ -176,6 +176,7 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             cast_cols,
             cast_rows,
             notify,
+            no_receipt,
             hint_remote,
             hint_file,
             hint_profile,
@@ -200,49 +201,42 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             )?;
             let resolved_notify = hpc_compose::cli::TerminalNotificationMode::resolve(notify);
             let notify_mode = resolved_notify.is_enabled().then_some(resolved_notify);
-            let watch_adjust = if remote_tui {
-                let local_files = context
-                    .effective_compose_files()
-                    .iter()
-                    .map(|path| {
-                        std::env::current_dir()
-                            .ok()
-                            .and_then(|cwd| {
-                                path.strip_prefix(&cwd)
-                                    .ok()
-                                    .map(std::path::Path::to_path_buf)
-                            })
-                            .unwrap_or_else(|| path.clone())
-                            .display()
-                            .to_string()
-                    })
-                    .collect::<Vec<_>>();
-                let (explicit_glyphs, explicit_color) = explicit_watch_tui_flags(options);
-                runtime::FollowupAdjustments {
-                    force_line_watch: false,
-                    tty: true,
-                    notify_mode,
-                    watch_tui: Some(runtime::WatchRemoteForwarding {
-                        remote_hint: remote
-                            .remote
-                            .as_deref()
-                            .filter(|v| !v.is_empty())
-                            .map(ToOwned::to_owned),
-                        local_files,
-                        profile: context.selected_profile.clone(),
-                        local_unicode: crate::term::StyleContext::stdout().unicode(),
-                        explicit_glyphs,
-                        forward_no_color: std::env::var_os("NO_COLOR").is_some(),
-                        explicit_color,
-                    }),
-                    ..runtime::FollowupAdjustments::default()
-                }
-            } else {
-                runtime::FollowupAdjustments {
-                    force_line_watch: true,
-                    notify_mode,
-                    ..runtime::FollowupAdjustments::default()
-                }
+            let local_files = context
+                .effective_compose_files()
+                .iter()
+                .map(|path| {
+                    std::env::current_dir()
+                        .ok()
+                        .and_then(|cwd| {
+                            path.strip_prefix(&cwd)
+                                .ok()
+                                .map(std::path::Path::to_path_buf)
+                        })
+                        .unwrap_or_else(|| path.clone())
+                        .display()
+                        .to_string()
+                })
+                .collect::<Vec<_>>();
+            let (explicit_glyphs, explicit_color) = explicit_watch_tui_flags(options);
+            let watch_remote = runtime::WatchRemoteForwarding {
+                remote_hint: remote
+                    .remote
+                    .as_deref()
+                    .filter(|v| !v.is_empty())
+                    .map(ToOwned::to_owned),
+                local_files,
+                profile: context.selected_profile.clone(),
+                local_unicode: crate::term::StyleContext::stdout().unicode(),
+                explicit_glyphs,
+                forward_no_color: std::env::var_os("NO_COLOR").is_some(),
+                explicit_color,
+            };
+            let watch_adjust = runtime::FollowupAdjustments {
+                force_line_watch: !remote_tui,
+                tty: remote_tui,
+                notify_mode,
+                watch_tui: Some(watch_remote),
+                ..runtime::FollowupAdjustments::default()
             };
             if let Some(result) = runtime::maybe_remote_followup(
                 &options.invocation,
@@ -272,6 +266,7 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
                         rows: cast_rows,
                     },
                     notify: hpc_compose::cli::TerminalNotificationMode::resolve(notify),
+                    receipt: runtime::EndOfRunReceipt::from_flags(options.quiet, no_receipt),
                     hint_remote,
                     hint_files: hint_file,
                     hint_profile,

@@ -1636,7 +1636,17 @@ fn build_sampling_summary(
         sample_count: distinct.len(),
         nyquist_period_s: 2.0 * nominal_f,
         telemetry_uptime_pct,
-        largest_gap_s: round2(missed_stretch.max(longest_outage_seconds(coverage_windows))),
+        // When `coverage.jsonl` is present, `coverage_windows` already records
+        // both explicit zero-coverage outages and sampler stalls (`> 2 * dt`).
+        // Mixing raw sample spacing into it would over-report by 1s whenever a
+        // timeout arrived slightly past `dt` and disagree with the chart hatch
+        // (and could exceed `uncovered_seconds`). Fall back to `missed_stretch`
+        // only for legacy runs without coverage windows.
+        largest_gap_s: round2(if coverage_windows.is_empty() {
+            missed_stretch
+        } else {
+            longest_outage_seconds(coverage_windows)
+        }),
         observed_nodes: per_node.len(),
     }
 }
@@ -3305,6 +3315,63 @@ mod tests {
             headline.largest_gap_s,
             loaded.telemetry.sampling.largest_gap_s
         );
+    }
+
+    #[test]
+    fn largest_gap_matches_coverage_outage_when_a_timeout_arrives_with_jitter() {
+        // Last healthy sample at +30s; timeout recorded 6s later (+36s, within
+        // the 2*dt jitter tolerance) and recovery at +64s (+28s outage). Raw
+        // sample spacing is 34s (34 - 5 = 29s), which must not exceed the
+        // 28s coverage outage drawn on the chart or the run's uncovered time.
+        let gpu_rows = vec![
+            gpu_row(&iso(0), "node-01", "gpu-01", "80"),
+            gpu_row(&iso(30), "node-01", "gpu-01", "80"),
+            gpu_row(&iso(64), "node-01", "gpu-01", "80"),
+        ];
+        let coverage = vec![
+            CoverageEvent {
+                ts: T0,
+                collector: "gpu".to_string(),
+                scope: CollectorCoverageScope::Allocation,
+                expected_nodes: 1,
+                observed_nodes: 1,
+                degraded: false,
+                reason: None,
+            },
+            CoverageEvent {
+                ts: T0 + 30,
+                collector: "gpu".to_string(),
+                scope: CollectorCoverageScope::Allocation,
+                expected_nodes: 1,
+                observed_nodes: 1,
+                degraded: false,
+                reason: None,
+            },
+            CoverageEvent {
+                ts: T0 + 36,
+                collector: "gpu".to_string(),
+                scope: CollectorCoverageScope::Unknown,
+                expected_nodes: 1,
+                observed_nodes: 0,
+                degraded: true,
+                reason: Some("sampler_timeout".to_string()),
+            },
+            CoverageEvent {
+                ts: T0 + 64,
+                collector: "gpu".to_string(),
+                scope: CollectorCoverageScope::Allocation,
+                expected_nodes: 1,
+                observed_nodes: 1,
+                degraded: false,
+                reason: None,
+            },
+        ];
+        let derived = derive_run_telemetry(&RunTelemetryInput {
+            coverage_events: &coverage,
+            ..input(&gpu_rows, T0 + 64, 5)
+        });
+        assert_eq!(longest_outage_seconds(&derived.coverage_windows), 28.0);
+        assert_eq!(derived.sampling.largest_gap_s, 28.0);
     }
 
     #[test]

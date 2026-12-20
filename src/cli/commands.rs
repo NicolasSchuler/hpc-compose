@@ -821,6 +821,12 @@ pub enum SubmissionCommand {
         notify: Option<super::TerminalNotificationMode>,
         #[arg(
             long,
+            help_heading = WATCH_HEADING,
+            help = "Do not print the run receipt after a watched run reaches a terminal state"
+        )]
+        no_receipt: bool,
+        #[arg(
+            long,
             value_enum,
             value_name = "FORMAT",
             requires = "up_output_mode",
@@ -1794,6 +1800,12 @@ pub enum ObservationCommand {
             help = "Emit terminal notifications (OSC 777/9 + bell) on job transitions (auto|osc|bell|off; env: HPC_COMPOSE_NOTIFY)"
         )]
         notify: Option<super::TerminalNotificationMode>,
+        #[arg(
+            long,
+            help_heading = WATCH_HEADING,
+            help = "Do not print the run receipt after the watched job reaches a terminal state"
+        )]
+        no_receipt: bool,
         #[arg(long = "hint-remote", hide = true)]
         hint_remote: Option<String>,
         #[arg(long = "hint-file", hide = true)]
@@ -2076,9 +2088,8 @@ pub enum ReportsCommand {
         open: bool,
         #[arg(
             long,
-            conflicts_with = "remote",
             help_heading = OUTPUT_HEADING,
-            help = "Print a compact terminal GPU run receipt summarizing runtime, coverage, utilization, energy, and digests"
+            help = "Print a terminal run receipt: what ran, what it cost, how much was measured, and the dataset digests"
         )]
         receipt: bool,
         #[arg(
@@ -2091,9 +2102,29 @@ pub enum ReportsCommand {
         receipt_svg: Option<PathBuf>,
         #[arg(
             long,
+            value_enum,
+            value_name = "LAYOUT",
+            default_value_t = super::StatsReceiptLayout::Full,
+            requires = "stats_receipt_target",
+            help_heading = OUTPUT_HEADING,
+            help = "Receipt layout for --receipt / --receipt-svg: full adds utilization details and app metrics; summary keeps what ran, what it cost, and how much was measured"
+        )]
+        receipt_layout: super::StatsReceiptLayout,
+        #[arg(
+            long,
+            value_enum,
+            value_name = "BACKDROP",
+            default_value_t = super::StatsReceiptBackdrop::Tinted,
+            requires = "receipt_svg",
+            conflicts_with = "remote",
+            help_heading = OUTPUT_HEADING,
+            help = "What --receipt-svg draws behind the paper card: a tinted panel, or nothing so the card sits on the page"
+        )]
+        receipt_backdrop: super::StatsReceiptBackdrop,
+        #[arg(
+            long,
             value_name = "G_PER_KWH",
             requires = "stats_receipt_target",
-            conflicts_with = "remote",
             help_heading = OUTPUT_HEADING,
             help = "Optional grid carbon intensity (gCO2/kWh) for opt-in CO2 estimate on --receipt / --receipt-svg"
         )]

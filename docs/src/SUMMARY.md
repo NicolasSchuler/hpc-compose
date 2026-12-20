@@ -27,6 +27,7 @@
 - [Submit remotely](remote-submission.md)
 - [Watch services and logs](watch.md)
   - [Menu bar and status line](menu-bar-companion.md)
+- [Read the run receipt](run-receipt.md)
 - [Compare runs](compare-runs.md)
 - [Export results](export-results.md)
 - [Start a notebook or IDE](notebook.md)
