@@ -9,7 +9,6 @@ from pathlib import Path
 TEMPLATE = """class HpcCompose < Formula
   desc "Compose-like specs for single-allocation Slurm jobs across HPC runtime backends"
   homepage "https://github.com/NicolasSchuler/hpc-compose"
-  version "{version}"
   license "MIT"
 
   livecheck do
@@ -44,6 +43,7 @@ TEMPLATE = """class HpcCompose < Formula
   def install
     bin.install "hpc-compose"
     man1.install Dir["share/man/man1/*.1"]
+    generate_completions_from_executable(bin/"hpc-compose", "completions")
   end
 
   test do

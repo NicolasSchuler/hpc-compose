@@ -53,6 +53,7 @@ You can inspect the formula version before installing (the tap can lag briefly b
 
 ```bash
 brew tap NicolasSchuler/tap
+brew trust --formula NicolasSchuler/tap/hpc-compose
 brew info NicolasSchuler/tap/hpc-compose
 ```
 

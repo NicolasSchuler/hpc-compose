@@ -891,7 +891,7 @@ jobs:
           brew tap-new --no-git "$tap_name"
           formula_path="$(brew --repo "$tap_name")/Formula/${formula_name}.rb"
           cp Formula/hpc-compose.rb "$formula_path"
-          perl -0pi -e 's/version "[^"]+"/version "'"$version"'"/; s#url "[^"]+"#url "file://'"$asset_path"'"#g; s/sha256 "[^"]+"/sha256 "'"$sha"'"/g' "$formula_path"
+          perl -0pi -e 's#url "[^"]+"#url "file://'"$asset_path"'"#g; s/sha256 "[^"]+"/sha256 "'"$sha"'"/g' "$formula_path"
 
           printf 'HPC_COMPOSE_HOMEBREW_FORMULA=%s/%s\n' "$tap_name" "$formula_name" >> "$GITHUB_ENV"
 

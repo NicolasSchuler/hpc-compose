@@ -35,15 +35,14 @@ fn cargo_package_string(key: &str) -> String {
 fn homebrew_formula_version() -> String {
     let formula =
         fs::read_to_string(repo_root().join("Formula/hpc-compose.rb")).expect("read formula");
+    // The formula has no `version` line: Homebrew reads the version from the URL.
     formula
-        .lines()
-        .map(str::trim)
-        .find_map(|line| {
-            line.strip_prefix("version \"")
-                .and_then(|rest| rest.strip_suffix('"'))
+        .split_once("/releases/download/v")
+        .and_then(|(_, rest)| rest.split_once('/'))
+        .map(|(version, _)| version.to_string())
+        .unwrap_or_else(|| {
+            panic!("Formula/hpc-compose.rb should have a /releases/download/v<version>/ URL")
         })
-        .unwrap_or_else(|| panic!("Formula/hpc-compose.rb should declare version \"...\""))
-        .to_string()
 }
 
 fn parse_published_release_marker(raw: &str) -> Option<&str> {
