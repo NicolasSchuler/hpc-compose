@@ -18,7 +18,6 @@ enum PopoverLayout {
         min((NSScreen.main?.visibleFrame.height ?? 900) * 0.8, 900)
     }
     static let headerHeight: CGFloat = 52
-    static let tabsHeight: CGFloat = 40
     static let errorHeight: CGFloat = 26
     static let minListHeight: CGFloat = 120
     /// Header metrics shared by the header row and its buttons.
@@ -51,8 +50,8 @@ private struct BottomChromeHeightKey: PreferenceKey {
     }
 }
 
-/// The popover: header, the example-data notice, fleet summary, filter tabs,
-/// search, the alert toast (pinned above the list so it never covers a
+/// The popover: header, the example-data notice, the counts that filter the
+/// list, the GPU totals, search, the alert toast (pinned above the list so it never covers a
 /// card), job cards, diagnostics, and the accounts list. The list gets the
 /// height the measured chrome above and below leaves. Also rendered
 /// offscreen through `NSHostingView` (see `OffscreenRenderRequest`).
@@ -87,14 +86,12 @@ struct PopoverContentView: View {
                     Hairline(pal: pal)
                 }
                 // Without jobs there is nothing to count or to filter.
-                if vm.showFleetSummary, hasJobs {
-                    FleetSummaryStrip(vm: vm, pal: pal)
-                        .transition(.opacity)
-                    Hairline(pal: pal)
-                }
                 if hasJobs {
-                    FilterTabs(vm: vm, pal: pal)
-                        .frame(height: PopoverLayout.tabsHeight)
+                    TallyFilter(vm: vm, pal: pal)
+                    if vm.showFleetSummary {
+                        FleetTotalsLine(vm: vm, pal: pal)
+                            .transition(.opacity)
+                    }
                 }
                 if vm.offersSearch {
                     SearchField(vm: vm, pal: pal)
@@ -254,7 +251,7 @@ struct PopoverHeader: View {
             .accessibilityLabel("Refresh now")
 
             Menu {
-                Toggle("Fleet summary", isOn: $vm.showFleetSummary)
+                Toggle("GPU and power totals", isOn: $vm.showFleetSummary)
                 Toggle("Show Batch in popover", isOn: $petEnabled)
                 Picker("Menu bar icon", selection: $menuBarIcon) {
                     ForEach(MenuBarIconStyle.allCases) { style in
@@ -434,109 +431,134 @@ struct ExampleDataBanner: View {
     }
 }
 
-// MARK: Tabs, summary, search, toast
+// MARK: Counts, totals, search, toast
 
-struct FilterTabs: View {
+/// The counts are the filters: every job is counted once (`JobTally`), and a
+/// click on a count lists exactly those jobs; a second click lists all again.
+struct TallyFilter: View {
     @ObservedObject var vm: BarViewModel
     let pal: DesignPalette
     @Namespace private var pill
 
     var body: some View {
+        let tally = vm.tally
         HStack(spacing: 2) {
-            ForEach(JobFilter.allCases) { filter in
-                let selected = vm.filter == filter
-                let count = vm.jobs(for: filter, searching: false).count
-                Button {
-                    withAnimation(vm.motionAllowed ? .spring(response: 0.3, dampingFraction: 0.8) : nil) {
-                        vm.filter = filter
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(filter.rawValue)
-                            .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
-                        Text("\(count)")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(filter == .alerts && count > 0 ? pal.actionLabel : pal.textSecondary)
-                    }
-                    .foregroundStyle(selected ? pal.textPrimary : pal.textSecondary)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 24)
-                    .background {
-                        if selected {
-                            Capsule()
-                                .fill(pal.surfaceCard)
-                                .overlay(Capsule().strokeBorder(pal.borderHairline, lineWidth: 1))
-                                .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
-                                .matchedGeometryEffect(id: "selected-filter", in: pill)
-                        }
-                    }
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(filter.rawValue), \(count) jobs")
-                .accessibilityAddTraits(selected ? .isSelected : [])
+            ForEach(JobTally.Bucket.allCases, id: \.self) { bucket in
+                tile(bucket, tally)
             }
         }
         .padding(3)
-        .background(Capsule().fill(pal.surfaceInset))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(pal.surfaceInset))
         .padding(.horizontal, 12)
         .padding(.top, 8)
         .padding(.bottom, 2)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Jobs by state")
+    }
+
+    private func tile(_ bucket: JobTally.Bucket, _ tally: JobTally) -> some View {
+        let selected = vm.filter == .bucket(bucket)
+        let empty = tally[bucket] == 0
+        return Button {
+            withAnimation(vm.motionAllowed ? .spring(response: 0.3, dampingFraction: 0.8) : nil) {
+                vm.filter = vm.filter.toggled(bucket)
+            }
+        } label: {
+            VStack(spacing: 1) {
+                HStack(spacing: 5) {
+                    dot(bucket, tally)
+                    Text("\(tally[bucket])")
+                        .font(.system(size: 14, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(empty ? pal.textMuted : pal.textPrimary)
+                    if bucket == .finished, tally.unseenCompletions > 0 {
+                        Circle()
+                            .fill(pal.healthyFill)
+                            .frame(width: 4, height: 4)
+                            .offset(x: -2, y: -4)
+                    }
+                }
+                Text(bucket.title)
+                    .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? pal.textPrimary : pal.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 38)
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(pal.surfaceCard)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(pal.borderControl.opacity(0.75), lineWidth: 1)
+                        )
+                        .matchedGeometryEffect(id: "selected-count", in: pill)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // A chosen count stays clickable when its last job leaves it.
+        .disabled(empty && !selected)
+        .help("\(bucket.title): \(tally.detail(bucket))")
+        .accessibilityLabel(bucket.title)
+        .accessibilityValue(tally.detail(bucket))
+        .accessibilityHint(selected ? "Shows all jobs" : "Shows only these jobs")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// Filled while every job behind the count is observed live, a ring as
+    /// soon as one is only last known.
+    @ViewBuilder
+    private func dot(_ bucket: JobTally.Bucket, _ tally: JobTally) -> some View {
+        let color: Color = switch bucket {
+        case _ where tally[bucket] == 0: pal.textMuted.opacity(0.45)
+        case .needsYou: pal.actionFill
+        case .degraded: pal.degradedLabel
+        case .healthy: pal.healthyFill
+        case .waiting, .finished: pal.textSecondary
+        }
+        if tally.lastKnown(bucket) > 0 {
+            Circle().strokeBorder(color, lineWidth: 1.5).frame(width: 7, height: 7)
+        } else {
+            Circle().fill(color).frame(width: 6, height: 6).frame(width: 7)
+        }
     }
 }
 
-/// The fleet at a glance: how many jobs are in each state, every job counted
-/// once (`JobTally`), then one line with the GPU and power totals and how
-/// many jobs they cover. Shown by its own setting, whatever the pet does.
-struct FleetSummaryStrip: View {
+/// One line with the GPU and power totals of the running jobs. Shown by its
+/// own setting, whatever the pet does.
+struct FleetTotalsLine: View {
     @ObservedObject var vm: BarViewModel
     let pal: DesignPalette
 
     var body: some View {
-        let tally = JobTally(vm.snapshot?.jobs ?? [])
         let glance = vm.fleetGlance(of: vm.snapshot)
-        VStack(alignment: .leading, spacing: 6) {
-            // Fixed columns, so counts keep their place when they change.
-            HStack(spacing: 0) {
-                count(tally[.needsYou], "NEED YOU", pal.actionFill)
-                    .frame(width: 72, alignment: .leading)
-                    .help("Failed jobs and running jobs that need action")
-                count(tally[.degraded], "DEGRADED", pal.degradedFill)
-                    .frame(width: 72, alignment: .leading)
-                count(tally[.healthy], "HEALTHY", pal.healthyFill)
-                    .frame(width: 68, alignment: .leading)
-                count(tally[.queued], "QUEUED", pal.textSecondary)
-                    .frame(width: 64, alignment: .leading)
-                count(tally[.finished], "FINISHED", pal.textSecondary, unseen: tally.unseenCompletions)
-                    .help(tally.unseenCompletions > 0
-                        ? "Finished jobs, \(tally.unseenCompletions) of them completed since you last looked"
-                        : "Finished jobs")
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 6) {
-                Image(systemName: "bolt.horizontal")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(pal.textMuted)
-                    .accessibilityHidden(true)
-                Text(utilizationLine(glance))
-                    .font(.system(size: 11, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(glance.gpuUtilPct == nil && glance.powerW == nil ? pal.textMuted : pal.textPrimary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            .help("GPU and power of running jobs whose readings are live and current")
-            .accessibilityElement(children: .combine)
+        HStack(spacing: 6) {
+            Image(systemName: "bolt.horizontal")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(pal.textMuted)
+                .accessibilityHidden(true)
+            Text(utilizationLine(glance))
+                .font(.system(size: 11, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(glance.gpuUtilPct == nil && glance.powerW == nil ? pal.textMuted : pal.textPrimary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(pal.surfaceCard.opacity(0.65))
+        .padding(.horizontal, 18)
+        .padding(.top, 6)
+        .help(glance.contributorDetail.map { "Totals \($0)" }
+            ?? "GPU and power of running jobs whose readings are live and current")
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(glance.contributorDetail ?? "")
     }
 
-    /// `GPU 92% on 8 GPUs · 1.14 kW from 1 of 2 jobs (1 with partial readings
-    /// left out)`, `No running jobs`, or `GPU readings not current (2 jobs)`.
+    /// `GPU 92% on 8 GPUs · 1.14 kW from 1 of 2 jobs`, `No running jobs`, or
+    /// `GPU readings not current (2 jobs)`. Why a job is left out is in the
+    /// tooltip.
     private func utilizationLine(_ glance: FleetGlance) -> String {
         var parts: [String] = []
         if let pct = glance.gpuUtilPct {
@@ -556,40 +578,7 @@ struct FleetSummaryStrip: View {
             return "GPU readings not current (\(glance.gpuJobsReporting) \(glance.gpuJobsReporting == 1 ? "job" : "jobs"))"
         }
         let totals = parts.joined(separator: " · ")
-        return glance.contributorDetail.map { "\(totals) \($0)" } ?? totals
-    }
-
-    /// A job count with its state dot, above the caption naming the state; a
-    /// second small dot marks completions nobody looked at yet.
-    private func count(_ number: Int, _ label: String, _ dot: Color, unseen: Int = 0) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(number > 0 ? dot : pal.textMuted.opacity(0.45))
-                    .frame(width: 6, height: 6)
-                    .accessibilityHidden(true)
-                Text("\(number)")
-                    .font(.system(size: 14, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(number > 0 ? pal.textPrimary : pal.textMuted)
-                    .lineLimit(1)
-                    .fixedSize()
-                if unseen > 0 {
-                    Circle()
-                        .fill(pal.healthyFill)
-                        .frame(width: 4, height: 4)
-                        .offset(x: -2, y: -4)
-                        .accessibilityLabel("\(unseen) new")
-                }
-            }
-            Text(label)
-                .font(.system(size: 9, weight: .semibold))
-                .kerning(0.4)
-                .foregroundStyle(pal.textSecondary)
-                .lineLimit(1)
-                .fixedSize()
-        }
-        .accessibilityElement(children: .combine)
+        return glance.contributorNote.map { "\(totals) \($0)" } ?? totals
     }
 }
 
@@ -823,6 +812,9 @@ struct EmptyListView: View {
                 .help("Preview the bar with made-up jobs; your own state is not touched")
         case .clearSearch:
             Button("Clear search") { vm.searchText = "" }
+                .controlSize(.small)
+        case .showAll:
+            Button("Show all jobs") { vm.filter = .all }
                 .controlSize(.small)
         case .openConfig:
             Button("Open config") { vm.openProjectsFile() }
@@ -1250,7 +1242,7 @@ struct BarSettingsView: View {
                     }
                 }
                 Toggle("Show Batch in popover", isOn: $petEnabled)
-                Toggle("Fleet summary", isOn: $fleetSummary)
+                Toggle("GPU and power totals", isOn: $fleetSummary)
             }
             Section("Polling") {
                 Text(vm.toolInfo.config?.pollingSummary ?? configUnavailable)

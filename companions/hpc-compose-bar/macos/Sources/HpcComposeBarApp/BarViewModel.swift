@@ -91,7 +91,7 @@ final class BarViewModel: ObservableObject {
     @Published private(set) var launchAtLogin = LaunchAtLogin.unavailable
     /// What the Settings window shows about the tools behind the app.
     @Published private(set) var toolInfo = ToolInfo()
-    /// The fleet summary strip; on by default and independent of the pet.
+    /// The line of GPU and power totals; on by default.
     @Published var showFleetSummary: Bool {
         didSet {
             if mode == .interactive, showFleetSummary != oldValue {
@@ -492,6 +492,12 @@ final class BarViewModel: ObservableObject {
         _ = clockTick
         guard let monitoredSnapshot else { return .sleeping }
         return derivePetState(snapshot: monitoredSnapshot, nowUnix: unixTimestamp())
+    }
+
+    /// How many jobs are in each state, and how many of them are only last
+    /// known.
+    var tally: JobTally {
+        JobTally(snapshot?.jobs ?? []) { effectiveFreshness(for: $0) == .live }
     }
 
     /// Alerts first (failures, then degradations), then active, then finished

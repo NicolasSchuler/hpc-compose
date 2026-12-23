@@ -2,19 +2,24 @@ import Foundation
 
 // MARK: Job filtering, searching, and ranking
 
-public enum JobFilter: String, CaseIterable, Identifiable, Sendable {
-    case all = "All"
-    case active = "Active"
-    case alerts = "Alerts"
-
-    public var id: String { rawValue }
+/// What the job list shows: every job, or the jobs behind one count of the
+/// tally. The counts are the filters, so a number and the list it opens can
+/// never disagree.
+public enum JobFilter: Equatable, Sendable {
+    case all
+    case bucket(JobTally.Bucket)
 
     public func includes(_ job: JobCardSnapshot) -> Bool {
         switch self {
         case .all: return true
-        case .active: return !job.terminal
-        case .alerts: return job.isAlert
+        case .bucket(let bucket): return JobTally.Bucket(job) == bucket
         }
+    }
+
+    /// The filter after a click on `bucket`: that one, or every job again
+    /// when it was already chosen.
+    public func toggled(_ bucket: JobTally.Bucket) -> JobFilter {
+        self == .bucket(bucket) ? .all : .bucket(bucket)
     }
 }
 
@@ -74,6 +79,8 @@ public struct EmptyListState: Equatable, Sendable {
         case refresh(String)
         case showExample
         case clearSearch
+        /// Leave the filter and list every job.
+        case showAll
         /// Open `projects.toml` in the user's editor.
         case openConfig
     }
@@ -226,10 +233,21 @@ public func resolveEmptyListState(
             actions: [.clearSearch]
         )
     }
+    if case .bucket(let bucket) = filter, !snap.jobs.isEmpty {
+        let incomplete = !snap.projectsNotUpdating.isEmpty || !snap.everySessionLive(
+            nowUnix: nowUnix,
+            pollIntervalOverride: pollIntervalOverride
+        )
+        return EmptyListState(
+            symbol: "line.3.horizontal.decrease",
+            title: bucket == .needsYou ? "Nothing needs you" : "No \(bucket.title.lowercased()) jobs",
+            detail: incomplete ? "Not every project is updating, so this may be incomplete." : "Jobs in other states are hidden.",
+            actions: [.showAll]
+        )
+    }
     let checked = "Last poll \(shortAge(nowUnix.saturatingSub(snap.generatedAtUnix))) ago."
     if let state = snap.monitoringState {
         return resolveMonitoringEmptyState(
-            for: filter,
             monitoring: state,
             snap: snap,
             now: nowUnix,
@@ -291,36 +309,10 @@ public func resolveEmptyListState(
             actions: [.refresh("Check now")]
         )
     }
-    switch filter {
-    case .alerts:
-        let notUpdating = needSignIn + unreachable
-        if !notUpdating.isEmpty {
-            return EmptyListState(
-                symbol: "checkmark.seal",
-                title: "No job alerts in the data shown",
-                detail: "\(notUpdating.count == 1 ? "1 cluster is" : "\(notUpdating.count) clusters are") not updating "
-                    + "(\(sessionProfileNames(notUpdating))); alerts from there are unknown until it reconnects."
-            )
-        }
-        return EmptyListState(
-            symbol: "checkmark.seal",
-            title: "No job alerts",
-            detail: "No listed job has failed or is degraded."
-        )
-    case .active:
-        return EmptyListState(
-            symbol: "moon.zzz",
-            title: "No active jobs",
-            detail: "Automatic polling stops while nothing runs; refresh to see new jobs. \(checked)",
-            actions: [.refresh("Check now")]
-        )
-    case .all:
-        return EmptyListState(symbol: "tray", title: "No jobs", detail: checked)
-    }
+    return EmptyListState(symbol: "tray", title: "No jobs", detail: checked)
 }
 
 private func resolveMonitoringEmptyState(
-    for filter: JobFilter,
     monitoring state: MonitoringState,
     snap: BarSnapshot,
     now: UInt64,
@@ -429,41 +421,7 @@ private func resolveMonitoringEmptyState(
             )
         }
     }
-    switch filter {
-    case .alerts:
-        if !notUpdating.isEmpty {
-            return EmptyListState(
-                symbol: "checkmark.seal",
-                title: "No job alerts in the projects that updated",
-                detail: "\(notUpdatingCount); alerts from there are unknown until "
-                    + (notUpdating.count == 1 ? "it updates." : "they update."),
-                projects: lines
-            )
-        }
-        return EmptyListState(
-            symbol: "checkmark.seal",
-            title: "No job alerts",
-            detail: "No listed job has failed or is degraded."
-        )
-    case .active:
-        if !notUpdating.isEmpty {
-            return EmptyListState(
-                symbol: "moon.zzz",
-                title: "No active jobs in the projects that updated",
-                detail: "\(notUpdatingCount); jobs there are unknown, not absent. \(checked)",
-                actions: [.refresh("Retry now")],
-                projects: lines
-            )
-        }
-        return EmptyListState(
-            symbol: "moon.zzz",
-            title: "No running or queued jobs",
-            detail: "\(pollingNote) \(checked)",
-            actions: [.refresh("Check now")]
-        )
-    case .all:
-        return EmptyListState(symbol: "tray", title: "No jobs", detail: checked, projects: lines)
-    }
+    return EmptyListState(symbol: "tray", title: "No jobs", detail: checked, projects: lines)
 }
 
 // MARK: Alert toasts, coalescing, urgency, and key memory

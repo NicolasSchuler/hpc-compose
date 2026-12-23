@@ -258,12 +258,24 @@ func plainEndState(_ state: String) -> String? {
 /// you is not also degraded, and a degraded one is not also healthy, so the
 /// five counts always add up to the number of jobs.
 public struct JobTally: Equatable, Sendable {
-    public enum Bucket: CaseIterable, Sendable {
-        case needsYou
+    public enum Bucket: String, CaseIterable, Sendable {
+        case needsYou = "needs-you"
         case degraded
         case healthy
-        case queued
+        /// Queued or starting: the `◐` of the tmux and SwiftBar text.
+        case waiting
         case finished
+
+        /// Caption under the count.
+        public var title: String {
+            switch self {
+            case .needsYou: return "Need you"
+            case .degraded: return "Degraded"
+            case .healthy: return "Healthy"
+            case .waiting: return "Waiting"
+            case .finished: return "Finished"
+            }
+        }
 
         public init(_ job: JobCardSnapshot) {
             // As in `fleetCounts`: a finished job marked seen asks for nothing.
@@ -273,24 +285,45 @@ public struct JobTally: Equatable, Sendable {
             case .degraded where !settled: self = .degraded
             default:
                 switch job.lifecycle {
-                case .queued: self = .queued
                 case .finished: self = .finished
-                case .running: self = .healthy
+                case .queued: self = .waiting
+                case .running: self = job.attention == .progressing ? .waiting : .healthy
                 }
             }
         }
     }
 
     private let counts: [Bucket: Int]
+    private let lastKnown: [Bucket: Int]
     /// Finished jobs that completed and were not looked at yet.
     public let unseenCompletions: Int
 
-    public init(_ jobs: [JobCardSnapshot]) {
+    /// `isLive` tells whether a job is observed live now; every job counts
+    /// as live without it.
+    public init(_ jobs: [JobCardSnapshot], isLive: (JobCardSnapshot) -> Bool = { _ in true }) {
         counts = Dictionary(jobs.map { (Bucket($0), 1) }, uniquingKeysWith: +)
+        lastKnown = Dictionary(
+            jobs.filter { !$0.terminal && !isLive($0) }.map { (Bucket($0), 1) },
+            uniquingKeysWith: +
+        )
         unseenCompletions = jobs.filter { $0.terminal && $0.attention == .completed && $0.seen != true }.count
     }
 
     public subscript(bucket: Bucket) -> Int { counts[bucket] ?? 0 }
+    /// How many jobs of `bucket` are only last known; their state may have
+    /// changed since.
+    public func lastKnown(_ bucket: Bucket) -> Int { lastKnown[bucket] ?? 0 }
+
+    /// The tooltip and spoken value of a count: `3 jobs, 1 last known`.
+    public func detail(_ bucket: Bucket) -> String {
+        let count = self[bucket]
+        let old = lastKnown(bucket)
+        return (["\(count) job\(count == 1 ? "" : "s")"]
+            + (old > 0 ? ["\(old) last known"] : [])
+            + (bucket == .finished && unseenCompletions > 0 ? ["\(unseenCompletions) new"] : []))
+            .joined(separator: ", ")
+    }
+
     public var total: Int { counts.values.reduce(0, +) }
 }
 
