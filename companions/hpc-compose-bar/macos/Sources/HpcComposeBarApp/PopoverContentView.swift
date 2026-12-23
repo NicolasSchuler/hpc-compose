@@ -947,28 +947,28 @@ struct AccountsSection: View {
             VStack(spacing: 0) {
                 // The line above already says that every account is connected.
                 if !vm.everyAccountHealthy {
-                  HStack(spacing: 6) {
-                    Text("ACCOUNTS")
-                        .font(.system(size: 10, weight: .semibold))
-                        .kerning(0.5)
-                        .foregroundStyle(pal.textSecondary)
-                    Text(summary(all))
-                        .font(.system(size: 10.5))
-                        .monospacedDigit()
-                        .foregroundStyle(pal.textSecondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if vm.accountsExpanded || listed.count < all.count {
-                        Button(vm.accountsExpanded ? "Show fewer" : "Show all", action: toggle)
-                            .buttonStyle(.plain)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(pal.textPrimary)
-                            .clickTarget()
-                            .accessibilityLabel(vm.accountsExpanded ? "Show fewer accounts" : "Show all \(all.count) accounts")
+                    HStack(spacing: 6) {
+                        Text("ACCOUNTS")
+                            .font(.system(size: 10, weight: .semibold))
+                            .kerning(0.5)
+                            .foregroundStyle(pal.textSecondary)
+                        Text(summary(all))
+                            .font(.system(size: 10.5))
+                            .monospacedDigit()
+                            .foregroundStyle(pal.textSecondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if vm.accountsExpanded || listed.count < all.count {
+                            Button(vm.accountsExpanded ? "Show fewer" : "Show all", action: toggle)
+                                .buttonStyle(.plain)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(pal.textPrimary)
+                                .clickTarget()
+                                .accessibilityLabel(vm.accountsExpanded ? "Show fewer accounts" : "Show all \(all.count) accounts")
+                        }
                     }
-                  }
-                  .padding(.horizontal, 16)
-                  .frame(height: minimumClickTarget)
+                    .padding(.horizontal, 16)
+                    .frame(height: minimumClickTarget)
                 }
                 ForEach(listed) { session in
                     AccountRow(vm: vm, session: session, now: now, pal: pal)

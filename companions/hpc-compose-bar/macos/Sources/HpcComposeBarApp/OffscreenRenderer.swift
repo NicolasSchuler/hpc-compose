@@ -3,8 +3,8 @@ import HpcComposeBarCore
 import SwiftUI
 
 /// `hpc-compose-bar-app --render-png OUT.png [--snapshot FILE] [--appearance dark|light]
-/// [--filter needs-you|degraded|healthy|waiting|finished] [--expand JOB_ID]... [--expand-arrays] [--expand-accounts]
-/// [--search TEXT] [--hover-pet] [--no-fleet-summary] [--example-data]
+/// [--filter needs-you|degraded|healthy|waiting|finished] [--expand JOB_ID]... [--evidence]
+/// [--select JOB_ID] [--expand-arrays] [--expand-accounts] [--search TEXT] [--hover-pet] [--no-fleet-summary] [--example-data]
 /// [--confirm-rerun COMMAND | --confirm-stop] [--job JOB_ID] [--height POINTS]`
 /// renders the popover offscreen at 2x through `NSHostingView` (for docs and
 /// visual checks) and exits without touching the menu bar or the network.
