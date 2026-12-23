@@ -429,12 +429,11 @@ the job.
 | `down --graceful` | Stops the job and deletes its tracked state | Yes |
 
 The companion never adds `--yes`, which preserves CLI confirmation whenever
-`hpc-compose` requires it (such as all `--remote` `cancel` and `down` actions).
-Local or on-cluster `cancel` and `down` commands targeting an explicit tracked
-`--job-id` (without `--purge-cache`), `restart`, and CLI
-`hpc-compose-bar open --action rerun` run immediately once handed to the
-terminal; the macOS menu bar app adds its own confirmation dialog before
-handing off stop, withdraw, or rerun actions.
+`hpc-compose` requires it: for every `down`, and for every `--remote` `cancel`.
+A local or on-cluster `cancel` of a tracked `--job-id`, `restart`, and
+`hpc-compose-bar open --action rerun` run as soon as they reach the terminal.
+The macOS app asks first in its own dialog, which says whether the terminal
+will ask again.
 `hpc-compose-bar open --dry-run --json` prints the command with its target
 (job, profile, remote host, project directory, Compose files) and any warning
 about the target, without running it. `hpc-compose-bar copy` exits with

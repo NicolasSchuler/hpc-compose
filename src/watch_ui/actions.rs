@@ -1,6 +1,7 @@
 //! Control requests, command hints and clipboard actions.
 
 use super::input::{CopyKey, WatchKey};
+use crate::job::observations::{JobState, SchedulerStatus};
 use crate::job::repository::{SubmissionBackend, SubmissionRecord, runtime_job_root_for_record};
 use crate::output::HintContext;
 use crate::shell_quote::quote_if_needed_for_display;
@@ -11,10 +12,38 @@ use anyhow::Result;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-/// True when the record's backend runs a file-based control consumer
-/// (both live Slurm batch jobs and local supervisors poll `$CONTROL_DIR`).
-pub(super) fn restart_supported(_record: &SubmissionRecord) -> bool {
-    true
+/// How `c` can end the job in its current state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopMode {
+    /// The job's supervisor runs and reads control requests.
+    Graceful,
+    /// The job is queued: it has no supervisor, and a control request would
+    /// be deleted when it starts. Only Slurm can take it out of the queue.
+    Withdraw,
+    /// Neither applies yet; says why.
+    NotYet(&'static str),
+}
+
+/// The one rule for what `c` and `r` may do, shared by the footer, the help,
+/// the prompt and the check right before sending.
+pub(super) fn stop_mode(record: &SubmissionRecord, scheduler: &SchedulerStatus) -> StopMode {
+    if record.backend == SubmissionBackend::Local {
+        return StopMode::Graceful;
+    }
+    match JobState::parse(&scheduler.state) {
+        JobState::Configuring => StopMode::NotYet("the job is starting; try again once it runs"),
+        JobState::WaitingForScheduler => {
+            StopMode::NotYet("Slurm does not list the job yet; try again in a moment")
+        }
+        state if state.is_queued() => StopMode::Withdraw,
+        _ => StopMode::Graceful,
+    }
+}
+
+/// Whether a service can be restarted: only a running supervisor reads the
+/// request.
+pub(super) fn restart_supported(record: &SubmissionRecord, scheduler: &SchedulerStatus) -> bool {
+    stop_mode(record, scheduler) == StopMode::Graceful
 }
 
 /// Writes a file-based restart request for `service` under the job's shared

@@ -1,7 +1,8 @@
 //! Help, confirmations, evidence, file inventory and job selection.
 
 use super::actions::{
-    command_hint_for_key_with_context, copy_key_is_live_only, copy_menu_command, restart_supported,
+    StopMode, command_hint_for_key_with_context, copy_key_is_live_only, copy_menu_command,
+    stop_mode,
 };
 use super::charts::{
     floor_uptime_percent, job_is_cpu_only, live_uptime_for_model, ruler_label,
@@ -98,14 +99,15 @@ fn help_groups(m: &WatchFrameModel<'_>) -> Vec<HelpGroup> {
         ("v", "quality: gaps, patterns"),
     ];
     let mut actions = vec![("D F", "service DAG / files")];
-    if !m.readonly
-        && !m.archive_mode
-        && !m.snapshot.scheduler.terminal
-        && m.hold_state.is_none()
-        && restart_supported(&m.snapshot.record)
-    {
-        actions.push(("r", "restart service (asks)"));
-        actions.push(("c", "graceful stop (asks)"));
+    if !m.readonly && !m.archive_mode && !m.snapshot.scheduler.terminal && m.hold_state.is_none() {
+        match stop_mode(&m.snapshot.record, &m.snapshot.scheduler) {
+            StopMode::Graceful => {
+                actions.push(("r", "restart service (asks)"));
+                actions.push(("c", "graceful stop (asks)"));
+            }
+            StopMode::Withdraw => actions.push(("c", "withdraw from queue (asks)")),
+            StopMode::NotYet(_) => {}
+        }
     }
     if !m.archive_mode {
         actions.push(("R", "refresh scheduler now"));
@@ -548,6 +550,11 @@ fn confirm_lines(m: &WatchFrameModel<'_>, action: ConfirmAction, inner: usize) -
             target.extend(indented(&job_id));
             "SIGTERM, then artifacts and stage-out; does not call scancel."
         }
+        ConfirmAction::WithdrawQueued => {
+            target.extend(wrap_words("Withdraw queued job", inner));
+            target.extend(indented(&job_id));
+            "Leaves the queue before anything runs."
+        }
     };
     if let Some(profile) = m.hint_context.profile.as_deref() {
         target.extend(wrap_words("on cluster profile", inner));
@@ -556,6 +563,7 @@ fn confirm_lines(m: &WatchFrameModel<'_>, action: ConfirmAction, inner: usize) -
     let keys = match action {
         ConfirmAction::RestartService => "y restart   n/Esc keep",
         ConfirmAction::GracefulCancel => "y stop job   n/Esc keep",
+        ConfirmAction::WithdrawQueued => "y withdraw   n/Esc keep",
     };
     let with_enter = format!("{keys}   (Enter ignored)");
     let keys = if visible_width(&with_enter) <= inner {
@@ -594,6 +602,9 @@ fn compact_confirm_lines(
         ConfirmAction::GracefulCancel => {
             wrap_words(&format!("Gracefully stop job {job_id}"), width)
         }
+        ConfirmAction::WithdrawQueued => {
+            wrap_words(&format!("Withdraw queued job {job_id}"), width)
+        }
     };
     if let Some(profile) = m.hint_context.profile.as_deref() {
         lines.extend(wrap_cells(
@@ -604,6 +615,7 @@ fn compact_confirm_lines(
     let keys = match action {
         ConfirmAction::RestartService => "y restart n/Esc keep",
         ConfirmAction::GracefulCancel => "y stop n/Esc keep",
+        ConfirmAction::WithdrawQueued => "y withdraw n/Esc keep",
     };
     lines.extend(
         wrap_words(keys, width)
@@ -631,6 +643,7 @@ pub(super) fn overlay_confirm(
     let title = match action {
         ConfirmAction::RestartService => " Confirm Restart ",
         ConfirmAction::GracefulCancel => " Confirm Graceful Stop ",
+        ConfirmAction::WithdrawQueued => " Confirm Withdrawal ",
     };
     if action == ConfirmAction::RestartService && m.pending_confirm_service.is_none() {
         return (body, false);

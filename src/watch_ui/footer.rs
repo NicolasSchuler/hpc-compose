@@ -1,6 +1,6 @@
 //! Queue information, status and keyboard shortcuts.
 
-use super::actions::restart_supported;
+use super::actions::{StopMode, stop_mode};
 use super::input::{ConfirmAction, InputMode, PaneFocus};
 use super::logs::count_log_matches;
 use super::model::WatchFrameModel;
@@ -96,6 +96,7 @@ pub(super) fn footer_status(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -
             let lead = match action {
                 ConfirmAction::RestartService => "restart: sent only on y",
                 ConfirmAction::GracefulCancel => "graceful stop: sent only on y",
+                ConfirmAction::WithdrawQueued => "withdraw: sent only on y",
             };
             let segments = [lead, "Enter ignored"]
                 .into_iter()
@@ -281,13 +282,12 @@ fn footer_keys(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
             ),
         );
     }
-    if !m.readonly
-        && !m.archive_mode
-        && !m.snapshot.scheduler.terminal
-        && m.hold_state.is_none()
-        && restart_supported(&m.snapshot.record)
-    {
-        groups.push(("ACT", vec![("r", "restart"), ("c", "stop")]));
+    if !m.readonly && !m.archive_mode && !m.snapshot.scheduler.terminal && m.hold_state.is_none() {
+        match stop_mode(&m.snapshot.record, &m.snapshot.scheduler) {
+            StopMode::Graceful => groups.push(("ACT", vec![("r", "restart"), ("c", "stop")])),
+            StopMode::Withdraw => groups.push(("ACT", vec![("c", "withdraw")])),
+            StopMode::NotYet(_) => {}
+        }
     }
     let segments = |labels: bool| {
         groups

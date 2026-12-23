@@ -843,8 +843,8 @@ final class BarViewModel: ObservableObject {
 
     /// After a confirmation naming the job, its cluster, and its folder,
     /// opens Terminal on `hpc-compose cancel --graceful` for a running job,
-    /// or on `hpc-compose cancel` for a queued one (without `--yes`, so
-    /// Terminal asks again).
+    /// or on `hpc-compose cancel` for a queued one. Never passes `--yes`, so
+    /// Terminal asks again for a remote job; a local one is sent at once.
     func requestStop(_ job: JobCardSnapshot) {
         let actions = actions(for: job)
         guard mode == .interactive, let change = actions.change, change != .rerun,

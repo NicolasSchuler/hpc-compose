@@ -22,6 +22,7 @@ use super::terminal::{
 use super::text::{ANSI_RESET_ALL, sanitize_plain_text, strip_ansi};
 use super::widgets::Glyphs;
 use super::worker::WatchWorker;
+use crate::job::lifecycle::withdraw_queued_job;
 use crate::job::observations::{
     SchedulerOptions, SchedulerStatus, ServiceRuntimeStateFile, WalltimeProgress, WatchOutcome,
     load_runtime_state_bounded, walltime_progress,
@@ -564,6 +565,16 @@ fn run_watch_session<'a>(
                     if let Err(err) = set_mouse_capture(enabled) {
                         session.mouse_enabled = !enabled;
                         session.set_notice(format!("mouse capture: {err:#}"));
+                    }
+                }
+                InputEffect::WithdrawJob => {
+                    // The notice says so before the (possibly slow) calls.
+                    draw(&mut session, renderer, now, walltime.as_ref(), &badge, size)?;
+                    let outcome =
+                        withdraw_queued_job(&record.job_id, &session.prefs.scancel_bin, options);
+                    session.report_withdrawal(outcome);
+                    if let Some(worker) = &worker {
+                        worker.refresh();
                     }
                 }
                 InputEffect::SwitchJob(index) => {

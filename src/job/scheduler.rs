@@ -1991,8 +1991,50 @@ fn scancel_detail_means_job_gone(detail: &str) -> bool {
 }
 
 pub(crate) fn cancel_job(job_id: &str, scancel_bin: &str) -> Result<String> {
+    run_scancel(job_id, scancel_bin, &[])
+}
+
+/// What became of a job after [`withdraw_queued_job`], as Slurm reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WithdrawOutcome {
+    /// Slurm cancelled the job before it started.
+    Withdrawn,
+    /// The job had left the queue on its own, so nothing was cancelled.
+    AlreadyStarted {
+        /// The state Slurm reports now.
+        state: String,
+    },
+    /// `scancel` accepted the request; Slurm does not show the result yet.
+    Unconfirmed,
+}
+
+/// Takes a queued job out of the queue. `--state=PENDING` makes Slurm itself
+/// skip a job that started in the meantime, and because `scancel` can succeed
+/// without matching anything, the state is read again to say what happened.
+pub(crate) fn withdraw_queued_job(
+    job_id: &str,
+    scancel_bin: &str,
+    options: &SchedulerOptions,
+) -> Result<WithdrawOutcome> {
+    let sent = run_scancel(job_id, scancel_bin, &["--state=PENDING"]);
+    let status = probe_scheduler_status(job_id, options);
+    match JobState::parse(&status.state) {
+        JobState::Cancelled => Ok(WithdrawOutcome::Withdrawn),
+        JobState::Running | JobState::Configuring | JobState::Completing => {
+            Ok(WithdrawOutcome::AlreadyStarted {
+                state: status.state,
+            })
+        }
+        _ if status.terminal => Ok(WithdrawOutcome::AlreadyStarted {
+            state: status.state,
+        }),
+        _ => sent.map(|_| WithdrawOutcome::Unconfirmed),
+    }
+}
+
+fn run_scancel(job_id: &str, scancel_bin: &str, filters: &[&str]) -> Result<String> {
     let mut command = Command::new(scancel_bin);
-    command.arg(job_id);
+    command.args(filters).arg(job_id);
     let output = run_scheduler_command(&mut command, "scancel", scancel_bin)
         .map_err(SchedulerCommandError::into_anyhow)
         .with_context(|| format!("failed to execute '{scancel_bin}'"))?;

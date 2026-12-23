@@ -244,7 +244,9 @@ pub mod lifecycle {
         run_deep_cleanup_report,
     };
     pub(crate) use super::scheduler::pid_is_running;
-    pub(crate) use super::scheduler::{ScancelFailure, cancel_job};
+    pub(crate) use super::scheduler::{
+        ScancelFailure, WithdrawOutcome, cancel_job, withdraw_queued_job,
+    };
 }
 
 /// Export and verify artifacts, annotated runs and portable archives.

@@ -269,6 +269,7 @@ fn test_prefs() -> WatchPrefs {
     WatchPrefs {
         data_refresh: Some(Duration::from_secs(60)),
         sstat_bin: "/definitely/missing-sstat".into(),
+        scancel_bin: "/definitely/missing-scancel".into(),
         ..WatchPrefs::default()
     }
 }
@@ -548,6 +549,7 @@ struct WatchHarness {
     lines: usize,
     hold_on_exit: HoldOnExit,
     prefs: WatchPrefs,
+    options: SchedulerOptions,
     size: (usize, usize),
     service_graph: Option<ServiceGraph>,
     jobs: Vec<ListedJob>,
@@ -561,6 +563,7 @@ impl WatchHarness {
             lines: 200,
             hold_on_exit: HoldOnExit::Always,
             prefs: test_prefs(),
+            options: missing_scheduler_options(),
             size: (120, 30),
             service_graph: None,
             jobs: Vec::new(),
@@ -581,7 +584,7 @@ impl WatchHarness {
         keys: impl IntoIterator<Item = WatchInput>,
     ) -> (Result<WatchLoopResult>, Vec<String>) {
         let record = self.snapshot.record.clone();
-        let options = missing_scheduler_options();
+        let options = self.options.clone();
         let mut events = ScriptedEvents::new(keys);
         let initial_service = self.initial_service.clone();
         with_watch_test_display(self.size, || {
@@ -3425,7 +3428,10 @@ fn request_service_restart_writes_named_request() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let mut record = sample_snapshot().record;
     record.submit_dir = tmpdir.path().to_path_buf();
-    assert!(restart_supported(&record));
+    assert!(restart_supported(
+        &record,
+        &status("RUNNING", SchedulerSource::Squeue)
+    ));
     let slurm_path = request_service_restart(&record, "api").expect("write slurm request");
     assert!(
         slurm_path.to_string_lossy().contains("/control/restart/"),
@@ -3438,7 +3444,10 @@ fn request_service_restart_writes_named_request() {
     );
 
     record.backend = SubmissionBackend::Local;
-    assert!(restart_supported(&record));
+    assert!(restart_supported(
+        &record,
+        &status("RUNNING", SchedulerSource::Squeue)
+    ));
     let local_path = request_service_restart(&record, "api").expect("write local request");
     assert_eq!(
         fs::read_to_string(&local_path).expect("read request"),
@@ -3696,7 +3705,8 @@ fn confirm_modal_requires_y_only_and_readonly_blocks_mutations() {
     );
     assert!(!restart_dir.exists());
 
-    // `c` followed by `y` writes control/stop.request (graceful stop, never scancel).
+    // `c` followed by `y` on a running job writes control/stop.request
+    // (graceful stop, never scancel).
     let stopped = WatchHarness::new(snapshot.clone()).run([
         normal(WatchKey::GracefulCancel),
         WatchInput::Confirm(ConfirmKey::Yes),
@@ -10261,4 +10271,154 @@ fn finished_run_populates_per_node_gpu_nodes_on_each_tick_for_multi_node_replay(
         partial_one_node_ticks > 0,
         "multi-node finished run must reflect single-node coverage on partial ticks"
     );
+}
+
+/// Fake `squeue` and `scancel` around one state file: `scancel` records its
+/// arguments and, like Slurm, cancels only a job its `--state` filter matches.
+#[cfg(unix)]
+struct FakeQueue {
+    root: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl FakeQueue {
+    fn new(state: &str) -> Self {
+        let queue = Self {
+            root: tempfile::tempdir().expect("tmpdir"),
+        };
+        fs::write(queue.path("state"), state).expect("state");
+        queue.script("squeue", "echo \"$(cat \"$dir/state\")|Priority|N/A\"");
+        queue.script(
+            "scancel",
+            "echo \"$*\" >> \"$dir/scancel.log\"\n\
+             if [[ \"$(cat \"$dir/state\")\" == PENDING ]]; then printf CANCELLED > \"$dir/state\"; fi",
+        );
+        queue
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    fn script(&self, name: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.path(name);
+        let text = format!(
+            "#!/bin/bash\nset -euo pipefail\ndir='{}'\n{body}\n",
+            self.root.path().display()
+        );
+        fs::write(&path, text).expect("script");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+
+    fn scancel_calls(&self) -> String {
+        fs::read_to_string(self.path("scancel.log")).unwrap_or_default()
+    }
+
+    /// A watched Slurm job that was queued when the screen last heard of it.
+    fn harness(&self) -> WatchHarness {
+        let mut snapshot = local_snapshot(self.root.path());
+        snapshot.record.backend = SubmissionBackend::Slurm;
+        snapshot.scheduler = status("PENDING", SchedulerSource::Squeue);
+        let mut harness = WatchHarness::new(snapshot);
+        harness.options.squeue_bin = self.path("squeue").display().to_string();
+        harness.prefs.scancel_bin = self.path("scancel").display().to_string();
+        harness
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn stopping_a_queued_job_withdraws_it_and_never_reports_a_graceful_stop() {
+    let queue = FakeQueue::new("PENDING");
+    let harness = queue.harness();
+    let record = harness.snapshot.record.clone();
+    let run = harness.run([
+        normal(WatchKey::GracefulCancel),
+        WatchInput::Confirm(ConfirmKey::Yes),
+    ]);
+    let frames = run.frames.join("\n");
+    assert!(frames.contains("Withdraw queued job"), "{frames}");
+    assert!(!frames.contains("graceful stop"), "{frames}");
+    assert_eq!(queue.scancel_calls(), "--state=PENDING 12345\n");
+    assert_eq!(
+        run.result.state.notice.as_deref(),
+        Some("job 12345 withdrawn from the queue")
+    );
+    // No control request is left for a supervisor that does not exist.
+    assert!(control_requests(&record).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn withdrawing_a_job_that_just_started_leaves_it_running_and_says_so() {
+    // The screen still says PENDING while Slurm has started the job.
+    let queue = FakeQueue::new("RUNNING");
+    let run = queue.harness().run([
+        normal(WatchKey::GracefulCancel),
+        WatchInput::Confirm(ConfirmKey::Yes),
+    ]);
+    assert_eq!(queue.scancel_calls(), "--state=PENDING 12345\n");
+    assert_eq!(
+        fs::read_to_string(queue.path("state")).expect("state"),
+        "RUNNING"
+    );
+    assert_eq!(
+        run.result.state.notice.as_deref(),
+        Some("job 12345 had already started (RUNNING); nothing was withdrawn")
+    );
+}
+
+#[test]
+fn a_job_that_leaves_the_queue_during_the_prompt_is_not_withdrawn() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let mut snapshot = local_snapshot(tmpdir.path());
+    snapshot.record.backend = SubmissionBackend::Slurm;
+    snapshot.scheduler = status("PENDING", SchedulerSource::Squeue);
+    let record = snapshot.record.clone();
+    let mut session = session_for(&record, snapshot);
+    session.handle_key(WatchKey::GracefulCancel);
+    assert_eq!(
+        session.input_mode,
+        InputMode::Confirm(ConfirmAction::WithdrawQueued)
+    );
+    session.after_render(None, true, None);
+    session.snapshot.scheduler = status("RUNNING", SchedulerSource::Squeue);
+    let effect = session.handle_confirm_key(ConfirmAction::WithdrawQueued, ConfirmKey::Yes);
+    assert_eq!(effect, InputEffect::None);
+    let notice = session.notice.clone().unwrap_or_default();
+    assert!(notice.contains("the job has started"), "{notice}");
+    assert!(notice.contains("no request sent"), "{notice}");
+}
+
+#[test]
+fn a_job_without_a_supervisor_offers_no_restart_and_no_graceful_stop() {
+    for (state, offers_withdraw, notice) in [
+        ("PENDING", true, "restart: the job is not running yet"),
+        ("REQUEUE_HOLD", true, "restart: the job is not running yet"),
+        ("CONFIGURING", false, "restart: the job is not running yet"),
+    ] {
+        let mut model = sample_watch_model();
+        model.snapshot.scheduler = status(state, SchedulerSource::Squeue);
+        let footer = render_watch_frame(&model, 120, 30)
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .to_string();
+        assert!(!footer.contains("r restart"), "{state}: {footer}");
+        assert!(!footer.contains("c stop"), "{state}: {footer}");
+        assert_eq!(footer.contains("c withdraw"), offers_withdraw, "{footer}");
+
+        let record = model.snapshot.record.clone();
+        let mut session = session_for(&record, model.snapshot.clone());
+        session.handle_key(WatchKey::Restart);
+        assert_eq!(session.input_mode, InputMode::Normal);
+        assert_eq!(session.notice.as_deref(), Some(notice));
+        session.handle_key(WatchKey::GracefulCancel);
+        assert_ne!(
+            session.input_mode,
+            InputMode::Confirm(ConfirmAction::GracefulCancel)
+        );
+        assert!(control_requests(&record).is_empty());
+    }
 }

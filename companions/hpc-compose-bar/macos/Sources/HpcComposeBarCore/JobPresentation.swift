@@ -1025,6 +1025,26 @@ public struct JobActions: Equatable, Sendable {
     public let shellAllowed: Bool
 }
 
+/// The words of the confirmation before a job is stopped or withdrawn. The
+/// CLI asks again for a remote job, but acts at once on a tracked local one,
+/// so for that one the dialog is the only confirmation and must say so.
+public struct StopPrompt: Equatable, Sendable {
+    public let title: String
+    public let detail: String
+    public let changeTitle: String
+
+    /// `withdraw` asks about a queued job instead of a running one.
+    public init(job: JobCardSnapshot, withdraw: Bool) {
+        title = withdraw ? "Withdraw queued job \(job.jobId)?" : "Stop job \(job.jobId)?"
+        let what = withdraw ? "It leaves the queue without running." : "Its services get time to shut down."
+        let when = (job.remote ?? "").isEmpty
+            ? "Sent as soon as Terminal opens."
+            : "Terminal asks once more first."
+        detail = "\(what) \(when)"
+        changeTitle = withdraw ? "Withdraw" : "Stop Job"
+    }
+}
+
 /// `freshness` is the job's effective freshness (a dead poller makes a card
 /// written as live stale): nothing that changes or enters the job is offered
 /// unless it is live.

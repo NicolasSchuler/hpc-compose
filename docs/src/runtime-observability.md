@@ -90,8 +90,8 @@ Press `?` inside `watch` to list only the shortcuts active in the current mode.
 | `v` | Toggle the telemetry quality overlay (uptime, gaps, collector health, pattern findings). |
 | `D` / `F` | Toggle the service dependency graph or the files drawer (logs, artifacts, telemetry, script). |
 | `<` / `>` / `J` | Switch to the previous/next tracked job, or open the recent-jobs picker. |
-| `r` | Prompt (`y` only) to restart the selected service inside the running job (disabled under `--readonly` / `--archive-root`). |
-| `c` | Prompt (`y` only) to stop the job gracefully while keeping logs and records (disabled under `--readonly` / `--archive-root`). |
+| `r` | Prompt (`y` only) to restart the selected service once the job runs (disabled under `--readonly` / `--archive-root`). |
+| `c` | Prompt (`y` only) to stop a running job gracefully while keeping logs and records, or to withdraw a queued job with `scancel --state=PENDING` (disabled under `--readonly` / `--archive-root`). |
 | `R` | Refresh scheduler state immediately. |
 | `d` / `l` / `s` / `x` / `X` | Copy the exact `debug`, `logs`, `stats`, `jobs export`, or `shell --service` command for the current job/service. |
 | `y` | Open the copy menu (`l`/`a`/`p`/`s`/`d`/`h` for commands, `y` to copy the current log line). |

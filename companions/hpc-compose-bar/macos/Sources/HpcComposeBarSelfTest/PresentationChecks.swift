@@ -49,6 +49,19 @@ func presentationChecks(
         try JSONDecoder().decode(JobCardSnapshot.self, from: Data(json.utf8))
     }
 
+    // The CLI asks again only for a remote job, so only that dialog may
+    // promise it; for a local one the dialog is the last confirmation.
+    for withdraw in [false, true] {
+        let local = StopPrompt(job: try card(jobJSON(id: "70")), withdraw: withdraw)
+        let emptyRemote = StopPrompt(job: try card(jobJSON(id: "70", remote: "")), withdraw: withdraw)
+        let remote = StopPrompt(job: try card(jobJSON(id: "70", remote: "u@login")), withdraw: withdraw)
+        check(local.detail.hasSuffix("Sent as soon as Terminal opens.") && emptyRemote == local,
+              "a local stop says it is sent at once: \(local.detail)")
+        check(remote.detail.hasSuffix("Terminal asks once more first."),
+              "a remote stop says Terminal asks again: \(remote.detail)")
+        check(local.title.contains("70") && local.title == remote.title, "the dialog names the job")
+    }
+
     // One card per job: a job the poller lists several times (its earlier
     // cards carried forward) shows once, as its strongest evidence.
     let running77 = jobJSON(id: "77", observed: 990)

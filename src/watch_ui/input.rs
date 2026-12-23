@@ -142,6 +142,8 @@ pub(super) enum PickerKey {
 pub(super) enum ConfirmAction {
     RestartService,
     GracefulCancel,
+    /// Take a job that is still queued out of the queue.
+    WithdrawQueued,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

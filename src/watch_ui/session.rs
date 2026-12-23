@@ -1,8 +1,8 @@
 //! State transitions for a single watched job, independent of terminal control.
 
 use super::actions::{
-    command_hint_for_key_with_context, copy_menu_command, copy_to_clipboard,
-    request_service_restart, restart_supported,
+    StopMode, command_hint_for_key_with_context, copy_menu_command, copy_to_clipboard,
+    request_service_restart, restart_supported, stop_mode,
 };
 use super::input::{
     BandMode, ConfirmAction, ConfirmKey, CopyKey, InputMode, LogViewMode, PaneFocus, PickerKey,
@@ -36,6 +36,7 @@ use crate::insight::files::{
 use crate::insight::patterns::PatternFinding;
 use crate::insight::run_telemetry::{PhaseInterval, declared_idle_gpu_intervals};
 use crate::insight::service_graph::ServiceGraph;
+use crate::job::lifecycle::WithdrawOutcome;
 use crate::job::measurements::load_declared_phases_for_record;
 use crate::job::observations::{
     PsServiceRow, PsSnapshot, SchedulerStatus, WalltimeProgress, WatchOutcome,
@@ -164,6 +165,8 @@ pub(super) enum InputEffect {
     SetMouse(bool),
     /// Watch the job at this index of the jobs list instead.
     SwitchJob(usize),
+    /// Take the queued job out of the queue (calls Slurm, so it can be slow).
+    WithdrawJob,
 }
 
 /// State saved when a search prompt opens, restored on `Esc`.
@@ -1321,7 +1324,7 @@ impl<'r> WatchSession<'r> {
             }
             WatchInput::Confirm(key) => {
                 if let InputMode::Confirm(action) = self.input_mode {
-                    self.handle_confirm_key(action, key);
+                    return self.handle_confirm_key(action, key);
                 }
                 InputEffect::None
             }
@@ -1360,6 +1363,7 @@ impl<'r> WatchSession<'r> {
         let what = match action {
             ConfirmAction::RestartService => "Restart",
             ConfirmAction::GracefulCancel => "Stop",
+            ConfirmAction::WithdrawQueued => "Withdrawal",
         };
         self.set_notice(match reason {
             Some(reason) => format!("{what} dismissed ({reason}). No request sent."),
@@ -1376,6 +1380,18 @@ impl<'r> WatchSession<'r> {
         }
         if let Some(error) = &self.status_error {
             return Some(format!("job state could not be checked ({error})"));
+        }
+        // The job can leave or re-enter the queue while the prompt is open.
+        match (action, stop_mode(self.record, &self.snapshot.scheduler)) {
+            // Slurm checks the state again, and an earlier attempt of a
+            // requeued job may have left a finished runtime state behind.
+            (ConfirmAction::WithdrawQueued, StopMode::Withdraw) => return None,
+            (ConfirmAction::WithdrawQueued, StopMode::Graceful) => {
+                return Some("the job has started; press c again to stop it gently".to_string());
+            }
+            (_, StopMode::Graceful) => {}
+            (_, StopMode::Withdraw) => return Some("the job is queued again".to_string()),
+            (_, StopMode::NotYet(reason)) => return Some(reason.to_string()),
         }
         let fresh = match try_load_runtime_state(self.record) {
             Ok(state) => state,
@@ -1410,14 +1426,18 @@ impl<'r> WatchSession<'r> {
         None
     }
 
-    pub(super) fn handle_confirm_key(&mut self, action: ConfirmAction, key: ConfirmKey) {
+    pub(super) fn handle_confirm_key(
+        &mut self,
+        action: ConfirmAction,
+        key: ConfirmKey,
+    ) -> InputEffect {
         if key == ConfirmKey::Cancel {
             self.dismiss_confirm(action, None);
-            return;
+            return InputEffect::None;
         }
         if !self.frame_usable || !self.confirm_visible {
             self.dismiss_confirm(action, Some("its target was not fully on screen"));
-            return;
+            return InputEffect::None;
         }
         let target_service = self.pending_confirm_service.take();
         self.input_mode = InputMode::Normal;
@@ -1425,12 +1445,21 @@ impl<'r> WatchSession<'r> {
         let label = match action {
             ConfirmAction::RestartService => "restart",
             ConfirmAction::GracefulCancel => "graceful stop",
+            ConfirmAction::WithdrawQueued => "withdraw",
         };
         if let Some(reason) = self.confirm_blocker(action, target_service.as_deref()) {
             self.set_notice(format!("{label}: {reason}; no request sent"));
-            return;
+            return InputEffect::None;
         }
         match action {
+            ConfirmAction::WithdrawQueued => {
+                self.set_notice(format!(
+                    "withdrawing job {}{}",
+                    self.record.job_id,
+                    Glyphs::for_style(&self.style).ellipsis
+                ));
+                return InputEffect::WithdrawJob;
+            }
             ConfirmAction::RestartService => {
                 let service = target_service.unwrap_or_default();
                 match request_service_restart(self.record, &service) {
@@ -1464,6 +1493,23 @@ impl<'r> WatchSession<'r> {
                 }
             }
         }
+        InputEffect::None
+    }
+
+    /// Says what a withdrawal did, in the words of the state Slurm reported
+    /// afterwards rather than of the request.
+    pub(super) fn report_withdrawal(&mut self, outcome: Result<WithdrawOutcome>) {
+        let job_id = &self.record.job_id;
+        self.set_notice(match outcome {
+            Ok(WithdrawOutcome::Withdrawn) => format!("job {job_id} withdrawn from the queue"),
+            Ok(WithdrawOutcome::AlreadyStarted { state }) => {
+                format!("job {job_id} had already started ({state}); nothing was withdrawn")
+            }
+            Ok(WithdrawOutcome::Unconfirmed) => {
+                format!("withdrawal of job {job_id} sent; waiting for Slurm to confirm")
+            }
+            Err(err) => format!("withdraw failed: {err:#}"),
+        });
     }
 
     /// Closes every active overlay before switching to a mutually exclusive
@@ -1866,8 +1912,8 @@ impl<'r> WatchSession<'r> {
         }
         match self.selected_name() {
             None => self.set_notice("restart: no service selected"),
-            Some(_) if !restart_supported(self.record) => {
-                self.set_notice("restart: not supported for this job");
+            Some(_) if !restart_supported(self.record, &self.snapshot.scheduler) => {
+                self.set_notice("restart: the job is not running yet");
             }
             Some(service) => {
                 self.pending_confirm_service = Some(service);
@@ -1892,8 +1938,20 @@ impl<'r> WatchSession<'r> {
             return;
         }
         if let Some(reason) = self.arming_blocker() {
-            self.set_notice(format!("graceful stop unavailable: {reason}"));
+            self.set_notice(format!("stop unavailable: {reason}"));
             return;
+        }
+        match stop_mode(self.record, &self.snapshot.scheduler) {
+            StopMode::Graceful => {}
+            StopMode::Withdraw => {
+                self.pending_confirm_service = None;
+                self.input_mode = InputMode::Confirm(ConfirmAction::WithdrawQueued);
+                return;
+            }
+            StopMode::NotYet(reason) => {
+                self.set_notice(format!("stop: {reason}"));
+                return;
+            }
         }
         let job_root = runtime_job_root_for_record(self.record);
         let control_dir = crate::runtime_control::control_dir_for_job_root(
