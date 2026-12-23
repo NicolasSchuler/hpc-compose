@@ -23,6 +23,55 @@ public enum JobFilter: Equatable, Sendable {
     }
 }
 
+/// What a key press does in the open popover.
+public enum PopoverKey: Equatable, Sendable {
+    /// ↑ and ↓: the job above or below.
+    case move(Int)
+    /// Space: open or close the selected job's details.
+    case toggleDetails
+    /// Return: the selected job's main action.
+    case primaryAction
+    /// ⌘L and ⌘C on the selected job.
+    case logs
+    case copyJobId
+    /// ⌘1 to ⌘9: the nth job of the list.
+    case jump(Int)
+    /// Esc: step out of the search, the selection, then the filter.
+    case leave
+
+    /// `nil` for a key that means nothing here, or one held with a modifier
+    /// other than ⌘.
+    public init?(keyCode: UInt16, characters: String?, command: Bool, otherModifiers: Bool) {
+        guard !otherModifiers else { return nil }
+        if command {
+            switch characters?.lowercased() {
+            case "l": self = .logs
+            case "c": self = .copyJobId
+            case let digit?:
+                guard let number = Int(digit), (1...9).contains(number) else { return nil }
+                self = .jump(number)
+            case nil: return nil
+            }
+            return
+        }
+        switch keyCode {
+        case 125: self = .move(1)
+        case 126: self = .move(-1)
+        case 49: self = .toggleDetails
+        case 36, 76: self = .primaryAction
+        case 53: self = .leave
+        default: return nil
+        }
+    }
+}
+
+/// The id `step` places from `current` in `ids`, stopping at both ends; the
+/// first (or, going up, the last) one when `current` is not listed.
+public func movedSelection(in ids: [String], from current: String?, by step: Int) -> String? {
+    guard let index = current.flatMap(ids.firstIndex) else { return step > 0 ? ids.first : ids.last }
+    return ids[min(max(index + step, 0), ids.count - 1)]
+}
+
 /// Whether `job` matches a search of the job list: its name, job or task id,
 /// project, profile, or login host contains `query` (case-insensitive).
 public func jobMatches(_ job: JobCardSnapshot, query: String) -> Bool {
@@ -77,7 +126,6 @@ public struct EmptyListState: Equatable, Sendable {
     public enum Action: Equatable, Sendable {
         /// A manual poll, with the button's title.
         case refresh(String)
-        case showExample
         case clearSearch
         /// Leave the filter and list every job.
         case showAll
@@ -87,7 +135,11 @@ public struct EmptyListState: Equatable, Sendable {
 
     public let symbol: String
     public let title: String
+    /// One sentence: what it means or what to do.
     public let detail: String
+    /// What else is known, for the tooltip and assistive technology.
+    public var note: String?
+    /// At most one: the step that helps.
     public var actions: [Action]
     /// Tracked projects the last poll did not update, one line each.
     public var projects: [ProjectLine]
@@ -96,12 +148,14 @@ public struct EmptyListState: Equatable, Sendable {
         symbol: String,
         title: String,
         detail: String,
+        note: String? = nil,
         actions: [Action] = [],
         projects: [ProjectLine] = []
     ) {
         self.symbol = symbol
         self.title = title
         self.detail = detail
+        self.note = note
         self.actions = actions
         self.projects = projects
     }
@@ -212,15 +266,16 @@ public func resolveEmptyListState(
             return EmptyListState(
                 symbol: "exclamationmark.triangle",
                 title: "Status file unreadable",
-                detail: "snapshot.json could not be read (\(snapshotReadError)). A refresh writes a new one.",
+                detail: "A refresh writes a new one.",
+                note: "snapshot.json could not be read: \(snapshotReadError)",
                 actions: [.refresh("Refresh now")]
             )
         }
         return EmptyListState(
             symbol: "hourglass",
             title: "Waiting for the first poll",
-            detail: "No status has been written yet. Refresh to poll your tracked projects now.",
-            actions: [.refresh("Refresh now"), .showExample]
+            detail: "Refresh to poll your tracked projects now.",
+            actions: [.refresh("Refresh now")]
         )
     }
     if !searchText.trimmingCharacters(in: .whitespaces).isEmpty,
@@ -229,7 +284,7 @@ public func resolveEmptyListState(
         return EmptyListState(
             symbol: "magnifyingglass",
             title: "No matching jobs",
-            detail: "No job, task, project, or cluster matches “\(searchText)”.",
+            detail: "Nothing matches “\(searchText)”.",
             actions: [.clearSearch]
         )
     }
@@ -279,16 +334,17 @@ public func resolveEmptyListState(
             return EmptyListState(
                 symbol: "key",
                 title: "Sign in to see jobs on \(sessionProfileNames(needSignIn))",
-                detail: "Jobs there are not polled until you sign in (below). \(checked)"
+                detail: "Jobs there are not polled until you sign in below.",
+                note: checked
             )
         }
         if let first = unreachable.first {
-            let why = first.note.map { " \($0)." } ?? ""
             return EmptyListState(
                 symbol: "wifi.exclamationmark",
                 title: "Can't reach \(first.loginHost)",
-                detail: "Jobs of \(first.profile) are unknown, not absent.\(why) \(checked) "
-                    + "No automatic retry until a job is known.",
+                detail: "Jobs of \(first.profile) are unknown, not absent.",
+                note: ([first.note.map { "\($0)." }].compactMap { $0 }
+                    + ["No automatic retry until a job is known.", checked]).joined(separator: " "),
                 actions: [.refresh("Retry")]
             )
         }
@@ -296,16 +352,16 @@ public func resolveEmptyListState(
             return EmptyListState(
                 symbol: "pause.circle",
                 title: "Polling paused",
-                detail: "No job runs, so automatic polling of \(sessionProfileNames(paused)) stopped to keep SSH closed. "
-                    + "Only a manual refresh (⌘R) finds new jobs. \(checked)",
+                detail: "Nothing runs, so only a refresh (⌘R) finds new jobs.",
+                note: "Automatic polling of \(sessionProfileNames(paused)) stopped to keep SSH closed. \(checked)",
                 actions: [.refresh("Check now")]
             )
         }
         return EmptyListState(
             symbol: "tray",
             title: "No jobs in tracked projects",
-            detail: "Automatic polling stops while nothing runs: refresh or reopen this menu to see new jobs. "
-                + "Projects are tracked in projects.toml. \(checked)",
+            detail: "New jobs appear when you open this menu or refresh.",
+            note: checked,
             actions: [.refresh("Check now")]
         )
     }
@@ -329,11 +385,10 @@ private func resolveMonitoringEmptyState(
     }
     let lastSuccess = snap.lastSuccessUnix
         .map { "Last successful poll \(shortAge(now.saturatingSub($0))) ago." } ?? "No poll has succeeded yet."
-    let configFile = "~/.config/hpc-compose-bar/projects.toml"
     let unknown = "Your jobs are unknown, not absent."
     let pollingNote = snap.projects.allSatisfy(\.automaticPolling)
-        ? "While nothing runs, new jobs appear when you open this menu or refresh."
-        : "Polling is paused while nothing runs: only a manual refresh (⌘R) finds new jobs."
+        ? "New jobs appear when you open this menu or refresh."
+        : "Nothing runs, so only a refresh (⌘R) finds new jobs."
     let notUpdatingCount = notUpdating.count == 1
         ? "1 of \(snap.projects.count) projects is not updating"
         : "\(notUpdating.count) of \(snap.projects.count) projects are not updating"
@@ -343,30 +398,31 @@ private func resolveMonitoringEmptyState(
             return EmptyListState(
                 symbol: "hourglass",
                 title: "Waiting for the first poll",
-                detail: "No poll has completed yet. Refresh to poll your tracked projects now.",
-                actions: [.refresh("Refresh now"), .showExample]
+                detail: "Refresh to poll your tracked projects now.",
+                actions: [.refresh("Refresh now")]
             )
         case .noProjects:
             return EmptyListState(
                 symbol: "folder.badge.plus",
                 title: "No projects tracked",
-                detail: "Add a project to \(configFile), then refresh.",
-                actions: [.refresh("Refresh now"), .showExample]
+                detail: "Add the folder of a project to projects.toml.",
+                note: "Or run hpc-compose-bar add in the project's folder.",
+                actions: [.openConfig]
             )
         case .active, .connectedIdle:
             return EmptyListState(
                 symbol: "checkmark.circle",
                 title: "Connected · no running or queued jobs",
-                detail: "\(snap.projects.count == 1 ? "The project" : "All \(snap.projects.count) projects") "
-                    + "updated in the last poll. \(pollingNote) \(checked)",
+                detail: pollingNote,
+                note: checked,
                 actions: [.refresh("Check now")]
             )
         case .paused:
             return EmptyListState(
                 symbol: "pause.circle",
                 title: "Polling paused",
-                detail: "No job runs, so automatic polling stopped to keep SSH closed. "
-                    + "Only a manual refresh (⌘R) finds new jobs. \(lastSuccess)",
+                detail: "Nothing runs, so only a refresh (⌘R) finds new jobs.",
+                note: "Automatic polling stopped to keep SSH closed. \(lastSuccess)",
                 actions: [.refresh("Check now")],
                 projects: lines
             )
@@ -375,7 +431,8 @@ private func resolveMonitoringEmptyState(
             return EmptyListState(
                 symbol: "key",
                 title: "Sign in to see your jobs",
-                detail: "\(note ?? "Nothing was polled: a cluster needs a sign-in"). \(unknown) \(lastSuccess)",
+                detail: "\(note ?? "Nothing was polled: a cluster needs a sign-in").",
+                note: "\(unknown) \(lastSuccess)",
                 projects: notUpdating.map {
                     ProjectLine($0, nowUnix: now, titledState: .authRequired, sharedNote: note)
                 }
@@ -387,8 +444,8 @@ private func resolveMonitoringEmptyState(
             return EmptyListState(
                 symbol: "wifi.exclamationmark",
                 title: shared?.title ?? "Can't reach \(failed) projects",
-                detail: "\(unknown) "
-                    + (retries ? "Retrying with the next automatic poll. " : "No automatic retry while no job is known to run. ")
+                detail: unknown,
+                note: (retries ? "Retrying with the next automatic poll. " : "No automatic retry while no job is known to run. ")
                     + lastSuccess,
                 actions: [.refresh("Retry now")],
                 projects: notUpdating.map { ProjectLine($0, nowUnix: now, titledState: .unreachable, sharedCause: shared) }
@@ -397,8 +454,8 @@ private func resolveMonitoringEmptyState(
             return EmptyListState(
                 symbol: "exclamationmark.triangle",
                 title: "Job records unreadable",
-                detail: "hpc-compose answered in a form this hpc-compose-bar cannot read; "
-                    + "install matching releases of both. \(unknown) \(lastSuccess)",
+                detail: "Install matching releases of hpc-compose and hpc-compose-bar.",
+                note: "\(unknown) \(lastSuccess)",
                 actions: [.refresh("Retry now")],
                 projects: lines
             )
@@ -407,15 +464,17 @@ private func resolveMonitoringEmptyState(
             return EmptyListState(
                 symbol: "exclamationmark.triangle",
                 title: shared?.title ?? "\(failed) entries in projects.toml need fixing",
-                detail: "Fix the entry in \(configFile), then refresh. \(unknown)",
-                actions: [.openConfig, .refresh("Refresh now")],
+                detail: "Fix the entry in projects.toml, then refresh.",
+                note: unknown,
+                actions: [.openConfig],
                 projects: notUpdating.map { ProjectLine($0, nowUnix: now, titledState: .misconfigured, sharedCause: shared) }
             )
         case .partial:
             return EmptyListState(
                 symbol: "exclamationmark.circle",
                 title: "No jobs in the projects that updated",
-                detail: "\(notUpdatingCount); jobs there are unknown, not absent. \(checked)",
+                detail: "\(notUpdatingCount), so jobs there are unknown.",
+                note: checked,
                 actions: [.refresh("Retry now")],
                 projects: lines
             )
@@ -496,7 +555,7 @@ public enum AlertToast: Equatable, Identifiable, Sendable {
         if case .job(let transition) = self, transition.kind == .failed,
            let job = jobs.first(where: { $0.id == transition.cardKey }), job.postMortem != nil
         {
-            return job.failureHeadline
+            return job.cardAlertLine ?? job.failureHeadline
         }
         return summary
     }

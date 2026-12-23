@@ -348,6 +348,15 @@ public extension JobCardSnapshot {
         }
     }
 
+    /// The one alert line of the card: `failureHeadline`, or why a running job
+    /// needs action, without the exit code, which the drawer gives. `nil`
+    /// for a job that asks for nothing.
+    var cardAlertLine: String? {
+        let line = usesFailureLayout || isAcknowledgedFailure ? failureHeadline : liveActionLine
+        guard firstFailure != nil else { return line }
+        return line?.replacing(#/ \(exit \d+\)/#, with: "")
+    }
+
     /// What to change before the next run: hpc-compose's own recommendation
     /// (or a `fix` that is advice, not a command), else guidance for how the
     /// job ended. `nil` when there is nothing useful to say.
@@ -359,7 +368,7 @@ public extension JobCardSnapshot {
         }
         guard schedulerStateName == "OUT_OF_MEMORY" else { return nil }
         let used = postMortem?.likelyCause.flatMap(memoryPeak)
-        return "Raise slurm.mem above \(used ?? "the current limit"), or reduce batch size / --max-model-len."
+        return "Raise slurm.mem above \(used ?? "the current limit") or shrink the batch."
     }
 }
 
@@ -883,6 +892,31 @@ private func taskOrder(_ jobId: String, _ offset: Int) -> (Int, Int) {
     (arrayTaskParts(jobId).flatMap { Int($0.task) } ?? Int.max, offset)
 }
 
+/// The tasks of an array as the list draws them: those that need a look come
+/// first, the others fold behind a disclosure.
+public func splitArrayTasks(
+    _ shown: [JobCardSnapshot]
+) -> (flagged: [JobCardSnapshot], others: [JobCardSnapshot]) {
+    func isFlagged(_ job: JobCardSnapshot) -> Bool { job.hasFailedOutcome || job.isAlert }
+    return (shown.filter(isFlagged), shown.filter { !isFlagged($0) })
+}
+
+/// The jobs of the list from top to bottom as they are drawn: what the arrow
+/// keys walk through and ⌘1–9 count.
+public func navigableJobs(
+    _ entries: [JobListEntry],
+    expandedArrayIds: Set<String>
+) -> [JobCardSnapshot] {
+    entries.flatMap { entry -> [JobCardSnapshot] in
+        switch entry {
+        case .job(let job): return [job]
+        case .array(let group, let shown):
+            let (flagged, others) = splitArrayTasks(shown)
+            return expandedArrayIds.contains(group.id) ? flagged + others : flagged
+        }
+    }
+}
+
 /// One entry of the job list: a job on its own, or the tasks of one array.
 public enum JobListEntry: Identifiable, Sendable, Equatable {
     case job(JobCardSnapshot)
@@ -1040,11 +1074,11 @@ public struct JobActions: Equatable, Sendable {
         }
     }
 
-    /// `Request graceful stop…`, `Withdraw queued job…`, or `Rerun…`.
+    /// `Stop…`, `Withdraw…`, or `Rerun…`; the dialog behind it says the rest.
     public var changeTitle: String? {
         switch change {
-        case .requestStop: return "Request graceful stop…"
-        case .withdraw: return "Withdraw queued job…"
+        case .requestStop: return "Stop…"
+        case .withdraw: return "Withdraw…"
         case .rerun: return "Rerun…"
         case nil: return nil
         }

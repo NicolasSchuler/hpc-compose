@@ -403,6 +403,28 @@ The executable is
 `companions/hpc-compose-bar/macos/.build/bundle/HpcComposeBar.app/Contents/MacOS/hpc-compose-bar-app`.
 Close that shell, or unset the variable, to return to real data.
 
+## Use the macOS Popover
+
+The five counts at the top are also the filters. Click one to list exactly
+those jobs, and click it again to list all jobs. **Waiting** means queued or
+starting. A ring instead of a dot means that the state of at least one of
+these jobs is only last known.
+
+A card says what is wrong, what to try, and offers the one action that helps
+most. **Details** holds the evidence and the services. Right-click a job for
+every action.
+
+| Key | Action |
+| --- | --- |
+| `↑` `↓` | Select a job |
+| `⌘1` to `⌘9` | Select the first to ninth job |
+| `Space` | Open or close the selected job |
+| `Return` | Run the main action of the selected job, such as **Watch** |
+| `⌘L` | Open the logs of the selected job |
+| `⌘C` | Copy the ID of the selected job |
+| `Esc` | Clear the search, the selection, then the filter; then close |
+| `⌘R` | Poll now |
+
 ## What the Actions Do
 
 Use the companion with a CLI of the same version. `cancel` stops a job and
@@ -423,8 +445,8 @@ the job.
 | `shell --service <name>` | Opens an interactive [job step](glossary.md#job-step) next to the service of a running Slurm job | No, but runs inside the allocation |
 | `remote login` | One SSH login so polling can resume, run in the directory of a project on that cluster | No |
 | `restart` | Stops and relaunches services in the running job | Yes |
-| `cancel --graceful` (Request graceful stop) | Stops a running job's services and keeps its records | Yes |
-| `cancel` (Withdraw queued job) | Removes a job that has not started yet and keeps its records | Yes |
+| `cancel --graceful` (**Stop…** in the app) | Stops a running job's services and keeps its records | Yes |
+| `cancel` (**Withdraw…** in the app) | Removes a job that has not started yet and keeps its records | Yes |
 | `up` (rerun) | Submits the current contents of the original Compose files as a new job; the app previews the command first | Yes, submits a new job |
 | `down --graceful` | Stops the job and deletes its tracked state | Yes |
 

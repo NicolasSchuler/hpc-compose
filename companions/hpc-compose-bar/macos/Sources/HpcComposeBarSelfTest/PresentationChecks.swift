@@ -49,6 +49,39 @@ func presentationChecks(
         try JSONDecoder().decode(JobCardSnapshot.self, from: Data(json.utf8))
     }
 
+    // The card's alert is short: the exit code is in the drawer.
+    check(failed.cardAlertLine == "Out of memory: vllm-server was killed on node-01",
+          "the card's alert line: \(failed.cardAlertLine ?? "nil")")
+    check(running.cardAlertLine == nil, "a healthy job has no alert line")
+
+    // Keys of the popover: only plain keys and ⌘ mean something.
+    func key(_ code: UInt16, _ characters: String = "", command: Bool = false, other: Bool = false) -> PopoverKey? {
+        PopoverKey(keyCode: code, characters: characters, command: command, otherModifiers: other)
+    }
+    check(key(125) == .move(1) && key(126) == .move(-1) && key(49) == .toggleDetails && key(36) == .primaryAction
+            && key(53) == .leave && key(37, "l", command: true) == .logs && key(8, "c", command: true) == .copyJobId
+            && key(18, "1", command: true) == .jump(1) && key(25, "9", command: true) == .jump(9),
+          "every documented key is recognized")
+    check(key(29, "0", command: true) == nil && key(0, "a") == nil && key(125, other: true) == nil
+            && key(12, "q", command: true) == nil && key(15, "r", command: true) == nil,
+          "other keys keep their ordinary meaning")
+    check(movedSelection(in: ["a", "b", "c"], from: nil, by: 1) == "a"
+            && movedSelection(in: ["a", "b", "c"], from: nil, by: -1) == "c"
+            && movedSelection(in: ["a", "b", "c"], from: "c", by: 1) == "c"
+            && movedSelection(in: ["a", "b", "c"], from: "gone", by: 1) == "a"
+            && movedSelection(in: [], from: "a", by: 1) == nil,
+          "the selection stops at both ends and starts over when its job is gone")
+    let tasks = try snapshotWith([
+        jobJSON(id: "9_0", state: "COMPLETED", terminal: true, attention: "completed"),
+        jobJSON(id: "9_1", state: "FAILED", terminal: true, attention: "action_required"),
+        jobJSON(id: "8"),
+    ]).jobs
+    let taskEntries = groupedJobList(filteredAndRankedJobs(from: tasks, filter: .all), all: tasks)
+    let arrayIds = Set(tasks.compactMap(arrayGroupId))
+    check(navigableJobs(taskEntries, expandedArrayIds: []).map(\.jobId) == ["9_1", "8"]
+            && navigableJobs(taskEntries, expandedArrayIds: arrayIds).map(\.jobId) == ["9_1", "9_0", "8"],
+          "the arrow keys skip tasks that are folded away: \(navigableJobs(taskEntries, expandedArrayIds: arrayIds).map(\.jobId))")
+
     // Alerts the user can put aside: a finished job is marked as seen, a live
     // one snoozed. No snooze mutes a job that needs action, so none is offered.
     let crashed = try card(jobJSON(id: "71", state: "FAILED", terminal: true, attention: "action_required", remote: "u@login"))
@@ -224,7 +257,7 @@ func presentationChecks(
           "both headline spellings give the queue reason; `None` is no reason")
     let queuedActions = jobActions(for: queued)
     check(queuedActions.change == .withdraw && queuedActions.changeUnavailable == nil
-            && queuedActions.changeTitle == "Withdraw queued job…" && queued.offeredActions == ["watch", "status", "cancel-queued"]
+            && queuedActions.changeTitle == "Withdraw…" && queued.offeredActions == ["watch", "status", "cancel-queued"]
             && queuedActions.logsUnavailable != nil && !queuedActions.shellAllowed,
           "a queued job can be withdrawn (cancel-queued), not stopped gracefully; no logs and no shell")
     let configuring = try card(jobJSON(id: "503", state: "CONFIGURING", attention: "progressing"))
@@ -237,10 +270,10 @@ func presentationChecks(
     let runningService = try JSONDecoder().decode(
         ServiceBrief.self, from: Data("{\"name\": \"web\", \"status\": \"running\"}".utf8)
     )
-    check(runningActions.change == .requestStop && runningActions.changeTitle == "Request graceful stop…"
+    check(runningActions.change == .requestStop && runningActions.changeTitle == "Stop…"
             && runningActions.changeUnavailable == nil && runningActions.canShell(runningService)
             && runningActions.primaryTitle == "Watch",
-          "a running Slurm job offers Request graceful stop…, Watch, and a shell next to a running service")
+          "a running Slurm job offers Stop…, Watch, and a shell next to a running service")
     let local = try card(jobJSON(id: "local-1797000000-4242", profile: nil))
     check(local.isLocalBackend && !jobActions(for: local).canShell(runningService)
             && local.locationLine == "this machine (local)" && local.clusterName == nil,

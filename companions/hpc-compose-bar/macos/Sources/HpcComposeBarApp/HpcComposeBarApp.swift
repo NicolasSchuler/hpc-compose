@@ -45,6 +45,7 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var settingsWindow: NSWindow?
     private var hoverTracker: StatusItemHoverTracker?
     private var defaultsObserver: NSObjectProtocol?
+    private var keyMonitor: Any?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Menu bar agent: no Dock icon even when run unbundled (`swift run`).
@@ -136,10 +137,37 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverDidShow(_ notification: Notification) {
         vm?.isPopoverShown = true
+        keyMonitor = keyMonitor ?? NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            let key = PopoverKey(
+                keyCode: event.keyCode,
+                characters: event.charactersIgnoringModifiers,
+                command: modifiers.contains(.command),
+                otherModifiers: !modifiers.subtracting(.command).isEmpty
+            )
+            let window = event.windowNumber
+            let isTab = event.keyCode == 48
+            let consumed = MainActor.assumeIsolated { self?.handle(key, isTab: isTab, window: window) ?? false }
+            return consumed ? nil : event
+        }
     }
 
     func popoverDidClose(_ notification: Notification) {
         vm?.isPopoverShown = false
+        vm?.clearSelection()
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+    }
+
+    /// Runs a key press on the popover; `false` leaves it to AppKit. Text
+    /// being edited or selected keeps every key but Esc.
+    private func handle(_ key: PopoverKey?, isTab: Bool, window: Int) -> Bool {
+        guard let vm, let popoverWindow = popover?.contentViewController?.view.window,
+              popoverWindow.windowNumber == window
+        else { return false }
+        if isTab { vm.clearSelection() }
+        guard let key, key == .leave || !(popoverWindow.firstResponder is NSText) else { return false }
+        return vm.handle(key)
     }
 
     /// The menu bar always shows the user's own jobs, also while the popover

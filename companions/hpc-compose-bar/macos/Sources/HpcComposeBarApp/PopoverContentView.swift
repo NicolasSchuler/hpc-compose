@@ -22,8 +22,8 @@ enum PopoverLayout {
     static let minListHeight: CGFloat = 120
     /// Header metrics shared by the header row and its buttons.
     static let headerPadding: CGFloat = 14
-    static let headerSpacing: CGFloat = 10
-    static let headerButtonWidth: CGFloat = 26
+    static let headerSpacing: CGFloat = 8
+    static let headerButtonWidth: CGFloat = 28
     static let petButtonWidth: CGFloat = 32
 }
 
@@ -177,6 +177,9 @@ struct PopoverContentView: View {
             .onChange(of: vm.isPopoverShown) { _, shown in
                 if shown { scrollToTargetIfShown(using: proxy) }
             }
+            .onChange(of: vm.selectedJobId) { _, selected in
+                if let selected { proxy.scrollTo(selected) }
+            }
         }
     }
 
@@ -223,7 +226,10 @@ struct PopoverHeader: View {
                 Text("hpc-compose")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(pal.textPrimary)
-                FreshnessPill(vm: vm, pal: pal)
+                // Example data and an empty list say below what they are.
+                if vm.snapshot != nil, !vm.isShowingExample {
+                    FreshnessPill(vm: vm, pal: pal)
+                }
             }
             Spacer(minLength: 0)
             if petEnabled {
@@ -241,7 +247,7 @@ struct PopoverHeader: View {
                     }
                 }
                 .foregroundStyle(pal.textSecondary)
-                .frame(width: PopoverLayout.headerButtonWidth, height: 26)
+                .frame(width: PopoverLayout.headerButtonWidth, height: minimumClickTarget)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -285,7 +291,7 @@ struct PopoverHeader: View {
                 Image(systemName: "ellipsis.circle")
                     .font(.system(size: 13))
                     .foregroundStyle(pal.textSecondary)
-                    .frame(width: PopoverLayout.headerButtonWidth, height: 26)
+                    .frame(width: PopoverLayout.headerButtonWidth, height: minimumClickTarget)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -305,7 +311,6 @@ struct PopoverHeader: View {
 /// a sign-in. While the poller writes fresh data but did not update every
 /// project, the monitoring state takes the place of `Live` (`2 of 3
 /// projects updating`, `Polling paused`, `Cannot reach hpc-compose`).
-/// Example data says so instead of claiming to be live.
 struct FreshnessPill: View {
     @ObservedObject var vm: BarViewModel
     let pal: DesignPalette
@@ -315,21 +320,14 @@ struct FreshnessPill: View {
         let freshness = vm.effectiveFreshness
         let everyProjectPolled = vm.snapshot?.monitoringState?.everyProjectPolled ?? true
         let everySessionLive = vm.everySessionEffectivelyLive && everyProjectPolled
-        let example = vm.isShowingExample
-        let animate = !example && freshness == .live && everySessionLive && vm.isPopoverShown && vm.motionAllowed
+        let animate = freshness == .live && everySessionLive && vm.isPopoverShown && vm.motionAllowed
         TimelineView(.animation(minimumInterval: 1, paused: !vm.isPopoverShown)) { context in
             HStack(spacing: 5) {
-                if example {
-                    Image(systemName: "eye")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(pal.degradedLabel)
-                } else {
-                    indicator(freshness, everySessionLive: everySessionLive)
-                }
-                Text(example ? "Example data · not your jobs" : label(freshness, now: context.date))
+                indicator(freshness, everySessionLive: everySessionLive)
+                Text(label(freshness, now: context.date))
                     .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
-                    .foregroundStyle(example ? pal.degradedLabel : (freshness == .live ? pal.textSecondary : tint(freshness)))
+                    .foregroundStyle(freshness == .live ? pal.textSecondary : tint(freshness))
                     .lineLimit(1)
                     // Shrinks a little before it would lose its last word.
                     .minimumScaleFactor(0.85)
@@ -408,25 +406,21 @@ struct ExampleDataBanner: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(pal.degradedLabel)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Example data — not your jobs")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(pal.textPrimary)
-                Text(vm.monitoredIsExample
-                    ? "Written by poll --demo. Actions are off; Leave polls your own jobs again."
-                    : "Actions are off. Your own jobs keep updating.")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(pal.textSecondary)
-            }
+            Text("Example data, not your jobs")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(pal.textPrimary)
             Spacer(minLength: 4)
             Button("Leave") { vm.exitExampleData() }
-                .controlSize(.small)
+                .buttonStyle(CardButtonStyle(pal: pal))
                 .keyboardShortcut(.cancelAction)
                 .help("Back to your own jobs")
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.vertical, 5)
         .background(pal.degradedTint)
+        .help(vm.monitoredIsExample
+            ? "Written by poll --demo. Actions are off; Leave polls your own jobs again."
+            : "Actions are off. Your own jobs keep updating.")
         .accessibilityElement(children: .contain)
     }
 }
@@ -603,14 +597,16 @@ struct SearchField: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 11))
                         .foregroundStyle(pal.textMuted)
+                        .clickTarget()
                 }
                 .buttonStyle(.plain)
-                .help("Clear search")
+                .padding(.trailing, -8)
+                .help("Clear search (Esc)")
                 .accessibilityLabel("Clear search")
             }
         }
         .padding(.horizontal, 10)
-        .frame(height: 26)
+        .frame(height: minimumClickTarget)
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(pal.surfaceInset))
         .padding(.horizontal, 12)
         .padding(.top, 6)
@@ -631,7 +627,6 @@ struct ToastView: View {
     var body: some View {
         let icon = iconColor
         let label = labelColor
-        let detail = more > 0 ? "\(self.detail) (+\(more) more)" : self.detail
         HStack(alignment: .center, spacing: 8) {
             Image(systemName: symbol)
                 .font(.system(size: 14, weight: .semibold))
@@ -656,7 +651,9 @@ struct ToastView: View {
                         .help(toast.subject)
                 }
                 TimelineView(.animation(minimumInterval: 1, paused: !isPopoverShown)) { context in
-                    let line = "\(relativeAge(now: context.date)) · \(detail)"
+                    // The count comes before the text, which may be cut.
+                    let line = ([relativeAge(now: context.date)] + (more > 0 ? ["+\(more) more"] : []) + [detail])
+                        .joined(separator: " · ")
                     Text(breakingBetweenClauses(line))
                         .font(.system(size: 11))
                         .monospacedDigit()
@@ -669,26 +666,14 @@ struct ToastView: View {
             }
             Spacer(minLength: 4)
             if let primaryAction {
-                Button(action: onInspect) {
-                    Text(primaryAction)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(label)
-                        .padding(.horizontal, 10)
-                        .frame(height: 24)
-                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(pal.surfaceCard))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(label.opacity(0.5), lineWidth: 1)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                Button(primaryAction, action: onInspect)
+                    .buttonStyle(CardButtonStyle(pal: pal, tint: label))
             }
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(pal.textSecondary)
-                    .frame(width: 20, height: 20)
+                    .clickTarget()
             }
             .buttonStyle(.plain)
             .help("Dismiss this notice; the job card keeps its state")
@@ -780,12 +765,15 @@ struct EmptyListView: View {
                 .foregroundStyle(pal.textSecondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+                .help(state.note ?? "")
+                .accessibilityHint(state.note ?? "")
             if !state.actions.isEmpty {
                 HStack(spacing: 8) {
                     ForEach(Array(state.actions.enumerated()), id: \.offset) { _, action in
                         button(action)
                     }
                 }
+                .buttonStyle(CardButtonStyle(pal: pal))
                 .padding(.top, 4)
             }
             if !state.projects.isEmpty {
@@ -803,23 +791,13 @@ struct EmptyListView: View {
         switch action {
         case .refresh(let title):
             Button(title) { vm.refreshNow() }
-                .controlSize(.small)
                 .disabled(vm.isPolling)
-        case .showExample:
-            Button("Show example data") { vm.showExampleData() }
-                .controlSize(.small)
-                .disabled(vm.isLoadingExample)
-                .help("Preview the bar with made-up jobs; your own state is not touched")
         case .clearSearch:
             Button("Clear search") { vm.searchText = "" }
-                .controlSize(.small)
         case .showAll:
             Button("Show all jobs") { vm.filter = .all }
-                .controlSize(.small)
         case .openConfig:
-            Button("Open config") { vm.openProjectsFile() }
-                .controlSize(.small)
-                .help("Open projects.toml in your editor")
+            Button("Open projects.toml") { vm.openProjectsFile() }
         }
     }
 }
@@ -908,12 +886,10 @@ struct ErrorRow: View {
 
 // MARK: Accounts
 
-/// The one list of cluster accounts: each cluster session with its state,
-/// what that means for its jobs, and the one button that helps (Sign in,
-/// Retry). Sessions that need a sign-in come first; more than
-/// `BarViewModel.listedSessions` collapse behind Show all. While every
-/// session is live there is nothing to do here, so the list folds into one
-/// line until it is opened.
+/// The cluster accounts that need something, each with what that means for
+/// its jobs and the one button that helps (Sign in, Retry). The header counts
+/// the connected ones; Show all lists them too. While every session is live
+/// there is nothing to do here, so the list folds into one line.
 struct AccountsSection: View {
     @ObservedObject var vm: BarViewModel
     let pal: DesignPalette
@@ -940,11 +916,11 @@ struct AccountsSection: View {
                     .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
                 Image(systemName: "checkmark")
-                    .font(.system(size: 9.5, weight: .bold))
+                    .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(pal.healthyLabel)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 10, weight: .bold))
                     .rotationEffect(.degrees(vm.accountsExpanded ? 180 : 0))
             }
             .foregroundStyle(pal.textSecondary)
@@ -969,9 +945,11 @@ struct AccountsSection: View {
         return TimelineView(.animation(minimumInterval: 1, paused: !vm.isPopoverShown)) { context in
             let now = unixTimestamp(context.date)
             VStack(spacing: 0) {
-                HStack(spacing: 6) {
+                // The line above already says that every account is connected.
+                if !vm.everyAccountHealthy {
+                  HStack(spacing: 6) {
                     Text("ACCOUNTS")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .kerning(0.5)
                         .foregroundStyle(pal.textSecondary)
                     Text(summary(all))
@@ -980,32 +958,20 @@ struct AccountsSection: View {
                         .foregroundStyle(pal.textSecondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    if all.count > BarViewModel.listedSessions, !vm.everyAccountHealthy {
-                        Button(vm.accountsExpanded ? "Show fewer" : "Show all \(all.count)", action: toggle)
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(pal.textPrimary)
-                        .accessibilityLabel(vm.accountsExpanded ? "Show fewer accounts" : "Show all \(all.count) accounts")
+                    if vm.accountsExpanded || listed.count < all.count {
+                        Button(vm.accountsExpanded ? "Show fewer" : "Show all", action: toggle)
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(pal.textPrimary)
+                            .clickTarget()
+                            .accessibilityLabel(vm.accountsExpanded ? "Show fewer accounts" : "Show all \(all.count) accounts")
                     }
+                  }
+                  .padding(.horizontal, 16)
+                  .frame(height: minimumClickTarget)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 7)
-                .padding(.bottom, 3)
                 ForEach(listed) { session in
                     AccountRow(vm: vm, session: session, now: now, pal: pal)
-                }
-                if !vm.hiddenSessions.isEmpty {
-                    let hidden = vm.hiddenSessions
-                    let hiddenAuth = hidden.filter { vm.effectiveFreshness(for: $0) == .authRequired }.count
-                    Text(hiddenAuth > 0
-                        ? "+\(hidden.count) more · \(hiddenAuth) need sign-in"
-                        : "+\(hidden.count) more, all shown with Show all")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(pal.textSecondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 6)
-                        .help(hidden.map { "\($0.profile) (\($0.loginHost))" }.joined(separator: ", "))
                 }
             }
             .padding(.bottom, 4)
@@ -1055,10 +1021,10 @@ struct AccountRow: View {
                     .font(.system(size: 10.5))
                     .monospacedDigit()
                     .foregroundStyle(freshness == .authRequired ? pal.authBannerLabel : pal.textSecondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
                     .truncationMode(.tail)
-                    .fixedSize(horizontal: false, vertical: true)
                     .help(detail.help)
+                    .accessibilityHint(detail.help)
             }
             Spacer(minLength: 4)
             actionButton(freshness)
@@ -1079,31 +1045,29 @@ struct AccountRow: View {
         return newest.map { "updated \(shortAge(now.saturatingSub($0))) ago" } ?? "never updated"
     }
 
-    /// What the state means for the jobs on the cluster.
+    /// What the state means for the jobs on the cluster, on one line; the
+    /// cause, the mail, and the session's end are in the tooltip.
     private func detailLine(_ freshness: Freshness) -> (text: String, help: String) {
         let active = vm.snapshot?.activeJobs(on: session) ?? 0
         let jobs = active == 1 ? "1 active job" : "\(active) active jobs"
+        func joined(_ parts: String?...) -> String { parts.compactMap { $0 }.joined(separator: " · ") }
         switch freshness {
         case .authRequired:
             let detail = vm.snapshot?.signInDetail(on: session) ?? session.signInDetail(affectedJobs: active)
-            let text = (["Sign-in needed", detail] + [lastUpdate].compactMap { $0 }).joined(separator: " · ")
-            return (text, session.note ?? "Open an SSH sign-in for \(session.loginHost)")
+            let affected = detail.components(separatedBy: " · ").first ?? detail
+            return (joined(affected, lastUpdate), joined(detail, session.note ?? "Open an SSH sign-in for \(session.loginHost)"))
         case .live:
-            if let deadline = session.connectionDeadline(nowUnix: now) {
-                return ("Connected · \(jobs) · \(deadline)", session.connectionDeadlineHelp)
-            }
-            return ("Connected · \(jobs)", "Polled through \(session.loginHost)")
+            let deadline = session.connectionDeadline(nowUnix: now)
+            return ("Connected · \(jobs)", joined(deadline, deadline == nil
+                ? "Polled through \(session.loginHost)" : session.connectionDeadlineHelp))
         case .stale, .offline:
             if isPaused {
-                let text = (["Polling paused · no running jobs"] + [lastUpdate].compactMap { $0 }).joined(separator: " · ")
-                return (text, session.note ?? "Automatic polling stops while nothing runs; only a manual refresh finds new jobs")
+                return (joined("Paused while nothing runs", lastUpdate),
+                        session.note ?? "Automatic polling stops while nothing runs; only a manual refresh finds new jobs")
             }
             let state = freshness == .offline ? "Not reachable" : "Delayed"
-            // A note that only repeats the state adds nothing.
-            let reason = session.note.flatMap { $0 == ProjectPollState.unreachable.words ? nil : $0 }
-            let text = ([state] + (active > 0 ? ["\(jobs) not updating"] : []) + [lastUpdate, reason].compactMap { $0 })
-                .joined(separator: " · ")
-            return (text, session.note ?? "\(session.loginHost) did not answer the last poll")
+            return (joined(state, active > 0 ? jobs : nil, lastUpdate),
+                    session.note ?? "\(session.loginHost) did not answer the last poll")
         }
     }
 
@@ -1111,29 +1075,21 @@ struct AccountRow: View {
     private func actionButton(_ freshness: Freshness) -> some View {
         switch freshness {
         case .authRequired:
-            Button(action: { vm.signIn(session: session) }) {
+            Button { vm.signIn(session: session) } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "key.fill")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .accessibilityHidden(true)
                     Text("Sign in")
-                        .font(.system(size: 11, weight: .semibold))
                 }
-                .foregroundStyle(pal.authBannerLabel)
-                .padding(.horizontal, 9)
-                .frame(height: 24)
-                .background(RoundedRectangle(cornerRadius: 6).fill(pal.authTint))
-                .contentShape(Rectangle())
             }
-            // A plain `Button` stays in the key view loop, so the sign-in is
-            // reachable with Tab and runs on Space.
-            .buttonStyle(.plain)
+            .buttonStyle(CardButtonStyle(pal: pal, tint: pal.authBannerLabel))
             .disabled(vm.isShowingExample)
             .help(signInHelp)
             .accessibilityLabel("Sign in to \(session.profile)")
         case .stale, .offline:
             Button(isPaused ? "Check" : "Retry") { vm.refreshNow() }
-                .controlSize(.small)
+                .buttonStyle(CardButtonStyle(pal: pal))
                 .disabled(vm.isPolling || vm.isShowingExample)
                 .help(isPaused
                     ? "Poll now; automatic polling resumes while a job runs"
@@ -1244,9 +1200,14 @@ struct BarSettingsView: View {
                 Toggle("Show Batch in popover", isOn: $petEnabled)
                 Toggle("GPU and power totals", isOn: $fleetSummary)
             }
-            Section("Polling") {
-                Text(vm.toolInfo.config?.pollingSummary ?? configUnavailable)
-                footnote("Set poll_interval_seconds and keepalive_policy in config.toml.")
+            Section {
+                LabeledContent("Polling") {
+                    Text(vm.toolInfo.config?.pollingSummary ?? configUnavailable)
+                }
+                Button("Open config.toml") { vm.openConfigFile() }
+                    .help("Change poll_interval_seconds and keepalive_policy")
+            } footer: {
+                if let error = vm.settingsError { footnote(error) }
             }
         }
         .formStyle(.grouped)
@@ -1285,8 +1246,9 @@ struct BarSettingsView: View {
             }
             Section {
                 Button("Open projects.toml") { vm.openProjectsFile() }
+                    .help(BarViewModel.projectsFile.path)
             } footer: {
-                footnote("Add and remove projects in \(BarViewModel.projectsFile.path).")
+                if let error = vm.settingsError { footnote(error) }
             }
         }
         .formStyle(.grouped)
@@ -1312,8 +1274,10 @@ struct BarSettingsView: View {
                 LabeledContent("Quiet hours") {
                     Text(vm.toolInfo.config?.quietHoursSummary(minuteOfDay: minute) ?? configUnavailable)
                 }
+                Button("Open config.toml") { vm.openConfigFile() }
+                    .help("Change [quiet_hours]")
             } footer: {
-                footnote("Other alerts wait until quiet hours end; urgent ones do not. Set [quiet_hours] in config.toml.")
+                footnote(vm.settingsError ?? "Urgent alerts do not wait for quiet hours to end.")
             }
         }
         .formStyle(.grouped)

@@ -69,6 +69,10 @@ final class BarViewModel: ObservableObject {
     @Published var openRowIds: Set<String> = []
     /// Arrays whose finished tasks are shown (`ArrayGroup.id`).
     @Published var expandedArrayIds: Set<String> = []
+    /// Failures whose further evidence is shown (`JobCardSnapshot.id`).
+    @Published var evidenceJobIds: Set<String> = []
+    /// The job the keyboard acts on (`JobCardSnapshot.id`).
+    @Published private(set) var selectedJobId: String?
     /// Whether the accounts list shows every cluster session.
     @Published var accountsExpanded = false
     @Published var scrollTargetJobId: String?
@@ -91,6 +95,8 @@ final class BarViewModel: ObservableObject {
     @Published private(set) var launchAtLogin = LaunchAtLogin.unavailable
     /// What the Settings window shows about the tools behind the app.
     @Published private(set) var toolInfo = ToolInfo()
+    /// Why a settings file could not be opened.
+    @Published private(set) var settingsError: String?
     /// The line of GPU and power totals; on by default.
     @Published var showFleetSummary: Bool {
         didSet {
@@ -137,14 +143,12 @@ final class BarViewModel: ObservableObject {
     }
 
     /// Cluster sessions the accounts list shows: the first
-    /// `Self.listedSessions` unless expanded.
+    /// `Self.listedSessions` that are not live, or every one once expanded.
+    /// The list's header counts the others.
     var listedSessions: [ClusterSessionSnapshot] {
-        accountsExpanded ? sortedSessions : Array(sortedSessions.prefix(Self.listedSessions))
-    }
-
-    /// Cluster sessions the collapsed accounts list leaves out.
-    var hiddenSessions: [ClusterSessionSnapshot] {
-        accountsExpanded ? [] : Array(sortedSessions.dropFirst(Self.listedSessions))
+        accountsExpanded
+            ? sortedSessions
+            : Array(sortedSessions.filter { effectiveFreshness(for: $0) != .live }.prefix(Self.listedSessions))
     }
 
     /// Every cluster session is live, so the accounts list has nothing to
@@ -215,7 +219,6 @@ final class BarViewModel: ObservableObject {
         motionAllowed = false
         if let readError {
             snapshotReadError = readError
-            lastError = "snapshot.json could not be read: \(readError)"
         }
         if let previewSnapshot { apply(previewSnapshot) }
     }
@@ -310,7 +313,10 @@ final class BarViewModel: ObservableObject {
             apply(decoded)
         } catch {
             snapshotReadError = error.localizedDescription
-            lastError = "snapshot.json could not be read: \(error.localizedDescription)"
+            // Without an earlier snapshot the empty list already says so.
+            if monitoredSnapshot != nil {
+                lastError = "snapshot.json could not be read: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -374,6 +380,86 @@ final class BarViewModel: ObservableObject {
         let now = max(unixTimestamp(), snapshot?.generatedAtUnix ?? 0)
         return job.readingsAge(nowUnix: now, staleAfterSeconds: snapshot?.telemetryStaleAfterSeconds)
     }
+
+    // MARK: Rows, cards, and the keyboard
+
+    private func animated(_ change: () -> Void) {
+        withAnimation(motionAllowed ? .spring(response: 0.3, dampingFraction: 0.86) : nil, change)
+    }
+
+    /// Shows a job of a compact list as its card, or as one line again.
+    func setOpen(_ job: JobCardSnapshot, _ open: Bool) {
+        animated {
+            if open { openRowIds.insert(job.id) } else { openRowIds.remove(job.id) }
+        }
+    }
+
+    func toggleDetails(of job: JobCardSnapshot) {
+        animated { expandedJobIds.formSymmetricDifference([job.id]) }
+    }
+
+    func toggleEvidence(of job: JobCardSnapshot) {
+        animated { evidenceJobIds.formSymmetricDifference([job.id]) }
+    }
+
+    /// Preview mode only: draw `job` as selected with the keyboard.
+    func previewSelection(_ job: JobCardSnapshot) {
+        guard mode == .preview else { return }
+        selectedJobId = job.id
+    }
+
+    /// Runs `key` on the open popover; `false` when it has nothing to do, so
+    /// that the key keeps its ordinary meaning (Esc closes the popover).
+    /// Space and Return act only on a job chosen with the arrow keys, which
+    /// leaves them to a button focused with Tab.
+    func handle(_ key: PopoverKey) -> Bool {
+        let entries = listEntries(for: filter)
+        let jobs = navigableJobs(entries, expandedArrayIds: expandedArrayIds)
+        let selected = jobs.first { $0.id == selectedJobId }
+        switch key {
+        case .move(let step):
+            guard let next = movedSelection(in: jobs.map(\.id), from: selected?.id, by: step) else { return false }
+            selectedJobId = next
+        case .jump(let number):
+            guard number <= jobs.count else { return false }
+            selectedJobId = jobs[number - 1].id
+        case .toggleDetails:
+            guard let selected else { return false }
+            if usesCompactRows(entries) {
+                // One line, or the card with its details: no step between.
+                let open = !openRowIds.contains(selected.id)
+                animated {
+                    if open {
+                        openRowIds.insert(selected.id)
+                        expandedJobIds.insert(selected.id)
+                    } else {
+                        openRowIds.remove(selected.id)
+                        expandedJobIds.remove(selected.id)
+                    }
+                }
+            } else {
+                toggleDetails(of: selected)
+            }
+        case .primaryAction:
+            guard let selected, actions(for: selected).handoffsAllowed else { return false }
+            open(actions(for: selected).primary, job: selected)
+        case .logs:
+            guard let selected, actions(for: selected).logsUnavailable == nil else { return false }
+            open("logs", job: selected)
+        case .copyJobId:
+            guard let selected else { return false }
+            copyText(selected.jobId)
+        case .leave:
+            if !searchText.isEmpty { searchText = "" }
+            else if selectedJobId != nil { selectedJobId = nil }
+            else if filter != .all { animated { filter = .all } }
+            else { return false }
+        }
+        return true
+    }
+
+    /// The pointer or Tab took over from the arrow keys.
+    func clearSelection() { selectedJobId = nil }
 
     // MARK: Example data
 
@@ -1043,14 +1129,59 @@ final class BarViewModel: ObservableObject {
         return folder.appendingPathComponent("projects.toml")
     }
 
-    /// Opens `projects.toml` in the user's editor for it, else in TextEdit.
+    /// Opens `projects.toml`, or a new one that says how to add a project.
     func openProjectsFile() {
         guard mode == .interactive else { return }
-        let file = Self.projectsFile
-        guard FileManager.default.fileExists(atPath: file.path) else {
-            lastError = "\(file.path) does not exist yet; create it to track a project."
-            return
+        openOrCreate(Self.projectsFile) {
+            """
+            # Projects the menu bar app watches. Add one from its folder with:
+            #   hpc-compose-bar add
+            #
+            # [[projects]]
+            # alias = "my-project"
+            # project_root = "/path/to/project"
+
+            """
         }
+    }
+
+    /// Opens `config.toml`, or a new one with every option commented out.
+    func openConfigFile() {
+        guard mode == .interactive else { return }
+        let file = Self.projectsFile.deletingLastPathComponent().appendingPathComponent("config.toml")
+        openOrCreate(file) {
+            let result = await BarCli.run(["config", "--print-defaults"], timeoutSeconds: 10)
+            if let diagnostic = result.diagnostic { throw ConfigFileError(message: diagnostic) }
+            return result.stdout
+        }
+    }
+
+    private struct ConfigFileError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    private func openOrCreate(_ file: URL, contents: @escaping @MainActor () async throws -> String) {
+        settingsError = nil
+        if FileManager.default.fileExists(atPath: file.path) { return openInEditor(file) }
+        Task {
+            do {
+                let text = try await contents()
+                try FileManager.default.createDirectory(
+                    at: file.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try Data(text.utf8).write(to: file, options: .withoutOverwriting)
+                openInEditor(file)
+            } catch {
+                settingsError = "Could not create \(file.lastPathComponent): \(error.localizedDescription)"
+                lastError = settingsError
+            }
+        }
+    }
+
+    /// Opens `file` in the user's editor for it, else in TextEdit.
+    private func openInEditor(_ file: URL) {
         if NSWorkspace.shared.urlForApplication(toOpen: file) != nil, NSWorkspace.shared.open(file) { return }
         NSWorkspace.shared.open(
             [file],

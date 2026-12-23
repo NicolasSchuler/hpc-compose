@@ -49,7 +49,7 @@ struct PetCompanionButton: View {
                 .frame(width: 22, height: 22)
                 .foregroundStyle(tint(state: state, attention: attention, freshness: freshness))
             }
-            .frame(width: PopoverLayout.petButtonWidth, height: 26)
+            .frame(width: PopoverLayout.petButtonWidth, height: minimumClickTarget)
             .rotationEffect(.degrees(tilt ? -10 : 0))
             .scaleEffect(tilt ? 1.08 : 1)
             .offset(y: hopOffset)

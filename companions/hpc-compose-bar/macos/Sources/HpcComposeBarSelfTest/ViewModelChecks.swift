@@ -155,23 +155,32 @@ func viewModelAndTokenChecks(designTokensPath: String?) throws {
     rememberKey("k4", in: &remembered, maxCount: 3)
     check(remembered == ["k2", "k3", "k4"], "bounded memory evicts oldest keys: \(remembered)")
 
+    // An empty list says one sentence and offers one step; the rest is in
+    // the tooltip.
+    func checkBrief(_ state: EmptyListState) {
+        let sentences = state.detail.components(separatedBy: ". ").count
+        check(sentences == 1 && state.detail.count <= 80 && state.actions.count <= 1,
+              "\(state.title): one sentence and at most one button, not \(state.detail) \(state.actions)")
+    }
+
     // 3. Empty states across first-launch, unreadable, search miss, monitoring states, and tabs.
     let firstLaunch = resolveEmptyListState(
         snapshot: nil, snapshotReadError: nil, filter: .all, searchText: "",
         nowUnix: 1000, pollIntervalOverride: 30, willRetryAutomatically: false
     )
-    check(firstLaunch.title == "Waiting for the first poll" && firstLaunch.actions == [.refresh("Refresh now"), .showExample],
+    check(firstLaunch.title == "Waiting for the first poll" && firstLaunch.actions == [.refresh("Refresh now")],
           "nil snapshot shows first-poll state")
     let corrupt = resolveEmptyListState(
         snapshot: nil, snapshotReadError: "bad json", filter: .all, searchText: "",
         nowUnix: 1000, pollIntervalOverride: 30, willRetryAutomatically: false
     )
-    check(corrupt.title == "Status file unreadable" && corrupt.detail.contains("bad json"),
+    check(corrupt.title == "Status file unreadable" && corrupt.note?.contains("bad json") == true,
           "readError shows unreadable state")
     let searchMiss = resolveEmptyListState(
         snapshot: mixed, snapshotReadError: nil, filter: .all, searchText: "no-such-job",
         nowUnix: 1050, pollIntervalOverride: 30, willRetryAutomatically: false
     )
+    [firstLaunch, corrupt, searchMiss, filteredOut].forEach(checkBrief)
     check(searchMiss.title == "No matching jobs" && searchMiss.actions == [.clearSearch],
           "unmatched search offers clearSearch")
 
@@ -196,6 +205,7 @@ func viewModelAndTokenChecks(designTokensPath: String?) throws {
             nowUnix: 1050, pollIntervalOverride: 30, willRetryAutomatically: true
         )
         check(empty.title == expectedTitle, "monitoringState \(state) -> \(empty.title) (expected \(expectedTitle))")
+        checkBrief(empty)
     }
 
     // The title names a shared cause once; each row keeps only what sets its
@@ -310,7 +320,7 @@ func viewModelAndTokenChecks(designTokensPath: String?) throws {
         )]).jobs[0]
     }
     let measured = try outOfMemory(", \"likely_cause\": \"MaxRSS 498/500 GiB\", \"verify_verdict\": \"consistent · 0 errors · 1 warning\"")
-    check(measured.suggestedRemedy == "Raise slurm.mem above 500 GiB, or reduce batch size / --max-model-len.",
+    check(measured.suggestedRemedy == "Raise slurm.mem above 500 GiB or shrink the batch.",
           "the memory remedy names the limit that was hit: \(measured.suggestedRemedy ?? "nil")")
     check(measured.postMortem?.plainOutcome == "OUT_OF_MEMORY" && measured.postMortem?.recordsCheck == "OK (1 warning)",
           "the outcome drops its source and the records check reads as words: \(measured.postMortem?.recordsCheck ?? "nil")")
