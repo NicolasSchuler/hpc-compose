@@ -24,6 +24,13 @@
         "null"
       ]
     },
+    "loopback_host": {
+      "description": "Loopback host targeted by the readiness probe when the service binds to loopback.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "loopback_warning": {
       "type": [
         "string",

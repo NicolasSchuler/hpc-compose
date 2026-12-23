@@ -1,0 +1,92 @@
+{
+  "$defs": {
+    "DependencyGraphEdge": {
+      "properties": {
+        "condition": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "readiness": {
+          "type": "string"
+        },
+        "readiness_type": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "condition",
+        "readiness",
+        "readiness_type"
+      ],
+      "type": "object"
+    },
+    "DependencyGraphNode": {
+      "properties": {
+        "readiness": {
+          "type": "string"
+        },
+        "readiness_type": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "readiness",
+        "readiness_type"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/dependencies.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "edges": {
+      "items": {
+        "$ref": "#/$defs/DependencyGraphEdge"
+      },
+      "type": "array"
+    },
+    "leaves": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "nodes": {
+      "items": {
+        "$ref": "#/$defs/DependencyGraphNode"
+      },
+      "type": "array"
+    },
+    "roots": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "nodes",
+    "edges",
+    "roots",
+    "leaves"
+  ],
+  "title": "DependencyGraphOutput",
+  "type": "object"
+}

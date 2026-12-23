@@ -398,13 +398,135 @@ fn render_service_command_and_mounts(
     }
 }
 
-fn sha256_file_if_present(path: &std::path::Path) -> Option<String> {
+const MAX_ARTIFACT_DIGEST_CACHE_BYTES: u64 = 4096;
+const MAX_ARTIFACT_MANIFEST_BYTES: u64 = 256 * 1024;
+
+#[derive(serde::Deserialize)]
+struct ArtifactManifestDigest {
+    #[serde(default)]
+    content_digest: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct CachedArtifactDigest {
+    path: String,
+    size_bytes: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    #[serde(default)]
+    dev: Option<u64>,
+    #[serde(default)]
+    ino: Option<u64>,
+    #[serde(default)]
+    ctime_secs: Option<i64>,
+    #[serde(default)]
+    ctime_nanos: Option<i64>,
+    sha256: String,
+}
+
+fn read_regular_bounded_file(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let opened_meta = file.metadata().ok()?;
+    if !opened_meta.is_file() || opened_meta.len() > max_bytes {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened_meta.dev() != meta.dev() || opened_meta.ino() != meta.ino() {
+            return None;
+        }
+    }
+    let capacity = usize::try_from(opened_meta.len()).unwrap_or(0);
+    let mut raw = Vec::with_capacity(capacity);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut raw)
+        .ok()?;
+    if raw.len() as u64 > max_bytes {
+        return None;
+    }
+    Some(raw)
+}
+
+fn normalize_sha256_hex(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let hex_part = trimmed.strip_prefix("sha256:").unwrap_or(trimmed);
+    if hex_part.len() == 64 && hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(hex_part.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn read_manifest_content_digest(path: &Path) -> Option<String> {
+    let manifest_path = crate::cache::manifest_path_for(path);
+    let raw = read_regular_bounded_file(&manifest_path, MAX_ARTIFACT_MANIFEST_BYTES)?;
+    let manifest: ArtifactManifestDigest = serde_json::from_slice(&raw).ok()?;
+    manifest
+        .content_digest
+        .as_deref()
+        .and_then(normalize_sha256_hex)
+}
+
+fn read_cached_artifact_sha256(path: &Path, meta: &std::fs::Metadata) -> Option<String> {
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let cache_path = tracked_paths::artifact_digest_cache_path(path);
+    let raw = read_regular_bounded_file(&cache_path, MAX_ARTIFACT_DIGEST_CACHE_BYTES)?;
+    let entry: CachedArtifactDigest = serde_json::from_slice(&raw).ok()?;
+    if entry.size_bytes != meta.len()
+        || entry.mtime_secs != modified.as_secs()
+        || entry.mtime_nanos != modified.subsec_nanos()
+    {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if entry.dev != Some(meta.dev())
+            || entry.ino != Some(meta.ino())
+            || entry.ctime_secs != Some(meta.ctime())
+            || entry.ctime_nanos != Some(meta.ctime_nsec())
+        {
+            return None;
+        }
+    }
+    let canonical = std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .display()
+        .to_string();
+    let display = path.display().to_string();
+    if entry.path != canonical && entry.path != display {
+        return None;
+    }
+    if entry.sha256.len() != 64 || !entry.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(entry.sha256.to_ascii_lowercase())
+}
+
+fn sha256_file_if_present(path: &Path) -> Option<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
 
+    if let Some(manifest_digest) = read_manifest_content_digest(path) {
+        return Some(manifest_digest);
+    }
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() {
         return None;
+    }
+    if let Some(cached) = read_cached_artifact_sha256(path, &meta) {
+        return Some(cached);
     }
     let mut file = std::fs::File::open(path).ok()?;
     let mut hasher = Sha256::new();

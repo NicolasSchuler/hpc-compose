@@ -1,0 +1,34 @@
+{
+  "schema_version": 3,
+  "backend": "slurm",
+  "kind": "main",
+  "job_id": "5001",
+  "submitted_at": 1765000000,
+  "compose_file": "compose.yaml",
+  "submit_dir": ".",
+  "script_path": "hpc-compose.sbatch",
+  "cache_dir": "<redacted-cache-dir>",
+  "runtime_root": ".hpc-compose",
+  "batch_log": ".hpc-compose/5001/logs/hpc-compose-5001.out",
+  "service_logs": {
+    "trainer": ".hpc-compose/5001/logs/trainer.log"
+  },
+  "requested_walltime": {
+    "original": "00:30:00",
+    "seconds": 1800
+  },
+  "config_snapshot_yaml": "name: compat-v05-train\nruntime:\n  backend: pyxis\n  gpu: auto\nslurm:\n  job_name: compat-v05\n  time: 00:30:00\n  cpus_per_task: 8\n  mem: 48G\n  gpus: 1\n  cache_dir: <redacted-cache-dir>\n  metrics:\n    enabled: true\n    interval: 5\n    collectors:\n    - gpu\n    - cpu\n  watchdog:\n    enabled: true\n    action: warn\n    grace_period: 600\n    gpu:\n      window: 1800\n      compute_below_pct: 2\n      memory_resident_above_pct: 20\n    cpu:\n      window: 1800\n      compute_below_pct: 5\n      memory_resident_above_pct: 20\nservices:\n  trainer:\n    image: docker://nvcr.io/nvidia/pytorch@sha256:1111111111111111111111111111111111111111111111111111111111111111\n    command:\n    - python3\n    - train.py\n    slurm:\n      cpus_per_task: 8\n      gpus: 1\n      failure_policy:\n        mode: fail_job\n",
+  "provenance": {
+    "tool_version": "0.5.0",
+    "image_refs": {
+      "trainer": "docker://nvcr.io/nvidia/pytorch@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    "image_digests": {
+      "trainer": {
+        "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "registry_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      }
+    }
+  },
+  "script_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+}

@@ -78,7 +78,7 @@
     { "light": "#0072B2", "dark": "#56B4E9", "dash": [] },
     { "light": "#007A59", "dark": "#2FC99F", "dash": [6, 3] },
     { "light": "#AA3377", "dark": "#D98BBB", "dash": [2, 2] },
-    { "light": "#332288", "dark": "#88CCEE", "dash": [8, 3, 2, 3] },
+    { "light": "#332288", "dark": "#9A7BFF", "dash": [8, 3, 2, 3] },
     { "light": "#E69F00", "dark": "#E69F00", "dash": [4, 4] },
     { "light": "#515154", "dark": "#C7C7CC", "dash": [10, 4] }
   ],

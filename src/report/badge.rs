@@ -11,12 +11,13 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::design_tokens::design_tokens;
+use crate::insight::run_telemetry::RunHealthTone;
 use crate::job::format_uptime_pct_floor;
 
 use super::comparison::ComparisonReportModel;
 use super::series::{
     ReportSource, SingleRunReportModel, format_duration_short,
-    load_single_run_model_from_archive_with_options,
+    load_single_run_model_from_archive_with_options, major_gpu_waste_reason, run_health_for_model,
 };
 
 const BADGE_HEIGHT: f64 = 22.0;
@@ -182,33 +183,31 @@ fn render_shields_badge(right_text: &str, tone: BadgeTone, title: &str) -> Strin
 pub(crate) fn render_run_badge_svg(model: &SingleRunReportModel) -> String {
     let snapshot = &model.stats_output.inner;
     let summary = snapshot.summary.as_ref();
-    let failed = snapshot.scheduler.failed;
-    let terminal = snapshot.scheduler.terminal;
-    let uptime_pct = model.sampling.telemetry_uptime_pct.map(|pct| {
-        let unobs = summary.map_or(0.0, |s| s.uncovered_seconds);
-        format_uptime_pct_floor(pct, unobs)
-    });
-    let low_coverage =
-        !model.supports_allocation_conclusions || uptime_pct.is_some_and(|pct| pct < 95.0);
-
-    let (tone, glyph) = if failed {
-        (BadgeTone::Failed, "✗")
-    } else if !terminal {
-        (BadgeTone::Progressing, "◐")
-    } else if low_coverage {
-        (BadgeTone::Degraded, "▲")
+    let health = run_health_for_model(model);
+    let failed = health.tone == RunHealthTone::Failed;
+    let progressing = health.tone == RunHealthTone::Progressing;
+    let uptime_pct = if model.sampling.sample_count > 0 {
+        model.sampling.telemetry_uptime_pct.map(|pct| {
+            let unobs = summary.map_or(0.0, |s| s.uncovered_seconds);
+            format_uptime_pct_floor(pct, unobs)
+        })
     } else {
-        (BadgeTone::Healthy, "✓")
+        None
     };
 
+    let tone = match health.tone {
+        RunHealthTone::Failed => BadgeTone::Failed,
+        RunHealthTone::Progressing => BadgeTone::Progressing,
+        RunHealthTone::Warning => BadgeTone::Degraded,
+        RunHealthTone::Healthy => BadgeTone::Healthy,
+    };
+    let glyph = health.glyph;
+
     let mut parts = vec![format!("{glyph} job {}", model.job_id)];
-    if failed {
-        let state = snapshot.scheduler.state.trim();
-        parts.push(if state.is_empty() {
-            "FAILED".to_string()
-        } else {
-            state.to_ascii_uppercase()
-        });
+    if failed || progressing {
+        parts.push(health.short_reason.clone());
+    } else if let Some(waste_reason) = major_gpu_waste_reason(&model.diagnostics) {
+        parts.push(waste_reason);
     } else if let Some(gpu_mean) = summary
         .and_then(|s| s.gpu_util_pct.as_ref())
         .and_then(|u| u.mean)
@@ -221,13 +220,6 @@ pub(crate) fn render_run_badge_svg(model: &SingleRunReportModel) -> String {
         .filter(|v| v.is_finite())
     {
         parts.push(format!("{cpu_mean:.0}% CPU"));
-    } else if !terminal {
-        let state = snapshot.scheduler.state.trim();
-        parts.push(if state.is_empty() {
-            "RUNNING".to_string()
-        } else {
-            state.to_ascii_uppercase()
-        });
     }
 
     if let Some(wall) = model.wall_seconds {
@@ -239,6 +231,9 @@ pub(crate) fn render_run_badge_svg(model: &SingleRunReportModel) -> String {
         } else {
             parts.push(format!("{pct:.1}% uptime"));
         }
+    } else if health.tone == RunHealthTone::Warning && health.short_reason.contains("not measured")
+    {
+        parts.push("not measured".to_string());
     }
 
     let right_text = parts.join(" · ");
@@ -376,5 +371,57 @@ mod tests {
             svg.contains("RUNNING"),
             "non-terminal badge with empty state must fall back to RUNNING: {svg}"
         );
+    }
+
+    #[test]
+    fn badge_follows_unified_run_health_for_wasted_gpu_unmeasured_and_short_tail() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        write_tracked_job(tmp.path(), &FixtureRun::new("98104"));
+        let mut model = load_single_run_model_from_archive_with_options(
+            tmp.path(),
+            Some("98104"),
+            "bundle",
+            false,
+        )
+        .expect("load model");
+        let pal = &design_tokens().palettes.light;
+
+        // Complete run with 96.8% uptime and 4s tail stays healthy (green ✓).
+        model.diagnostics.clear();
+        model.totals_evidence.gpu_energy = crate::job::AllocationEvidence::Complete;
+        model.totals_evidence.idle_gpu = crate::job::AllocationEvidence::Complete;
+        model.sampling.telemetry_uptime_pct = Some(96.85);
+        if let Some(summary) = model.stats_output.inner.summary.as_mut() {
+            summary.uncovered_seconds = 4.0;
+        }
+        let tail_svg = render_run_badge_svg(&model);
+        assert!(tail_svg.contains("✓ job 98104"), "{tail_svg}");
+        assert!(tail_svg.contains(pal.attention.healthy.label.as_str()));
+
+        // Wasted GPU finding downgrades badge to amber ▲ (never green ✓).
+        model
+            .diagnostics
+            .push(crate::insight::patterns::PatternFinding {
+                id: "gpu_never_used".to_string(),
+                severity: crate::insight::patterns::PatternSeverity::Warn,
+                title: "GPU never used".to_string(),
+                short_summary: String::new(),
+                summary: String::new(),
+                window_rel_s: None,
+                evidence: Vec::new(),
+            });
+        let wasted_svg = render_run_badge_svg(&model);
+        assert!(wasted_svg.contains("▲ job 98104"), "{wasted_svg}");
+        assert!(wasted_svg.contains("GPU never used"), "{wasted_svg}");
+        assert!(wasted_svg.contains(pal.attention.degraded.label.as_str()));
+
+        // Unmeasured run (0% telemetry) gets amber ▲ and "not measured".
+        model.diagnostics.clear();
+        model.sampling.sample_count = 0;
+        model.sampling.telemetry_uptime_pct = Some(0.0);
+        let unmeasured_svg = render_run_badge_svg(&model);
+        assert!(unmeasured_svg.contains("▲ job 98104"), "{unmeasured_svg}");
+        assert!(unmeasured_svg.contains("not measured"), "{unmeasured_svg}");
+        assert!(unmeasured_svg.contains(pal.attention.degraded.label.as_str()));
     }
 }

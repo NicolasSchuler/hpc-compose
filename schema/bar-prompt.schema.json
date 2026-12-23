@@ -1,0 +1,159 @@
+{
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/bar-prompt.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BarPromptDigest",
+  "description": "Compact atomic shell-prompt digest (prompt.json) written by hpc-compose-bar alongside snapshot.json and read by hpc-compose prompt --source bar.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema_version",
+    "generated_at_unix",
+    "poll_interval_seconds",
+    "worst_attention",
+    "fleet_freshness",
+    "counts",
+    "active_jobs",
+    "failed_unseen_jobs",
+    "total_jobs",
+    "jobs",
+    "sessions"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "generated_at_unix": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "poll_interval_seconds": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "worst_attention": {
+      "$ref": "#/$defs/VisualAttention"
+    },
+    "fleet_freshness": {
+      "$ref": "#/$defs/Freshness"
+    },
+    "last_success_unix": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "counts": {
+      "$ref": "#/$defs/FleetCounts"
+    },
+    "active_jobs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "failed_unseen_jobs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "total_jobs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "jobs": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/PromptJobDigest"
+      }
+    },
+    "sessions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PromptSessionDigest"
+      }
+    },
+    "demo": {
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "$defs": {
+    "VisualAttention": {
+      "type": "string",
+      "enum": [
+        "none",
+        "completed",
+        "healthy",
+        "progressing",
+        "degraded",
+        "action_required"
+      ]
+    },
+    "Freshness": {
+      "type": "string",
+      "enum": [
+        "live",
+        "stale",
+        "offline",
+        "auth_required"
+      ]
+    },
+    "FleetCounts": {
+      "type": "object",
+      "required": [
+        "action_required",
+        "degraded",
+        "progressing",
+        "healthy",
+        "completed_unseen",
+        "auth_required_clusters"
+      ],
+      "properties": {
+        "action_required": { "type": "integer", "minimum": 0 },
+        "degraded": { "type": "integer", "minimum": 0 },
+        "progressing": { "type": "integer", "minimum": 0 },
+        "healthy": { "type": "integer", "minimum": 0 },
+        "completed_unseen": { "type": "integer", "minimum": 0 },
+        "auth_required_clusters": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "PromptJobDigest": {
+      "type": "object",
+      "required": [
+        "job_id",
+        "display_name",
+        "project_root",
+        "scheduler_state",
+        "terminal",
+        "ended_in_failure",
+        "attention",
+        "freshness",
+        "seen"
+      ],
+      "properties": {
+        "job_id": { "type": "string", "minLength": 1 },
+        "display_name": { "type": "string" },
+        "project_root": { "type": "string" },
+        "profile": { "type": ["string", "null"] },
+        "remote": { "type": ["string", "null"] },
+        "scheduler_state": { "type": "string" },
+        "terminal": { "type": "boolean" },
+        "ended_in_failure": { "type": "boolean" },
+        "attention": { "$ref": "#/$defs/VisualAttention" },
+        "freshness": { "$ref": "#/$defs/Freshness" },
+        "observed_at_unix": { "type": ["integer", "null"], "minimum": 0 },
+        "active_phase": { "type": ["string", "null"] },
+        "wall_elapsed_seconds": { "type": ["integer", "null"], "minimum": 0 },
+        "gpu_util_pct": { "type": ["number", "null"] },
+        "cpu_util_pct": { "type": ["number", "null"] },
+        "seen": { "type": "boolean" }
+      }
+    },
+    "PromptSessionDigest": {
+      "type": "object",
+      "required": ["profile", "login_host", "freshness"],
+      "properties": {
+        "profile": { "type": "string" },
+        "login_host": { "type": "string" },
+        "freshness": { "$ref": "#/$defs/Freshness" }
+      }
+    }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/workspace-release.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`workspace release` JSON output (`--format json`).",
+  "properties": {
+    "name": {
+      "type": "string"
+    },
+    "path": {
+      "description": "Path the workspace had before release; `None` when it did not exist.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "profile": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "released": {
+      "description": "True when `ws_release` ran; false when there was nothing to release.",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "state_path": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "name",
+    "released",
+    "state_path"
+  ],
+  "title": "WorkspaceReleaseOutput",
+  "type": "object"
+}

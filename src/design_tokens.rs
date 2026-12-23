@@ -745,6 +745,64 @@ mod tests {
         }
     }
 
+    /// Every pair of comparison series stays apart in both themes, not only
+    /// neighbours in the list: a page with two or six groups can put any two
+    /// of them on top of each other. The dash pattern is a second cue, so the
+    /// floor under simulated color blindness is lower than the one for normal
+    /// vision, but no pair may collapse into one color.
+    #[test]
+    fn every_comparison_series_pair_is_distinguishable_with_and_without_cvd() {
+        const MIN_NORMAL_DELTA_E: f64 = 30.0;
+        const MIN_CVD_DELTA_E: f64 = 10.0;
+        const MIN_CARD_CONTRAST: f64 = 3.0;
+        let t = design_tokens();
+        assert_eq!(t.comparison_series.len(), 6);
+        let light: Vec<&str> = t
+            .comparison_series
+            .iter()
+            .map(|s| s.light.as_str())
+            .collect();
+        let dark: Vec<&str> = t
+            .comparison_series
+            .iter()
+            .map(|s| s.dark.as_str())
+            .collect();
+        for (theme, series) in [("light", &light), ("dark", &dark)] {
+            for (i, a) in series.iter().enumerate() {
+                for (j, b) in series.iter().enumerate().skip(i + 1) {
+                    let a_lin = parse_hex_rgb(a).map(srgb_to_linear);
+                    let b_lin = parse_hex_rgb(b).map(srgb_to_linear);
+                    let normal = cie76(rgb_to_lab(a_lin), rgb_to_lab(b_lin));
+                    assert!(
+                        normal >= MIN_NORMAL_DELTA_E,
+                        "{theme} series {i} ({a}) and {j} ({b}): delta E {normal:.1} in normal vision"
+                    );
+                    for (cvd, matrix) in &MACHADO_2009_SEVERE {
+                        let simulated = cie76(
+                            rgb_to_lab(apply_matrix(*matrix, a_lin)),
+                            rgb_to_lab(apply_matrix(*matrix, b_lin)),
+                        );
+                        assert!(
+                            simulated >= MIN_CVD_DELTA_E,
+                            "{theme} series {i} ({a}) and {j} ({b}): delta E {simulated:.1} under {cvd}"
+                        );
+                    }
+                }
+            }
+        }
+        // The dark colors are drawn on the card and, in the header, on the page.
+        let neutrals = &t.palettes.dark.neutrals;
+        for (i, color) in dark.iter().enumerate() {
+            for surface in [&neutrals.surface_card, &neutrals.surface_base] {
+                let contrast = contrast_ratio(color, surface);
+                assert!(
+                    contrast >= MIN_CARD_CONTRAST,
+                    "dark series {i} ({color}) on {surface}: contrast {contrast:.2}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn sequential_ramps_are_monotonic_in_lightness_and_under_machado_cvd() {
         let t = design_tokens();

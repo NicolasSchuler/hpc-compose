@@ -1,0 +1,36 @@
+{
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/notebook-dry-run.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "cache_dir": {
+      "type": "string"
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "script_path": {
+      "type": "string"
+    },
+    "submitted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema_version",
+    "dry_run",
+    "submitted",
+    "kind",
+    "script_path",
+    "cache_dir"
+  ],
+  "title": "NotebookDryRunOutput",
+  "type": "object"
+}

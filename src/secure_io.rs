@@ -107,7 +107,10 @@ pub(crate) fn write_atomic(
 ///
 /// This is useful for user-authored inputs such as compose files: a private
 /// `0600` file must stay private after an atomic rewrite, while normal files
-/// should keep their original readability. If no regular destination exists,
+/// should keep their original readability. When `path` is a symlink, the
+/// canonical target is updated atomically so the symlink itself and the
+/// target's permissions are preserved (a dangling symlink returns an error
+/// rather than silently replacing the link). If no destination exists,
 /// `restricted_if_new` controls the creation mode just like [`write_atomic`].
 pub(crate) fn write_atomic_preserving_mode(
     path: impl AsRef<Path>,
@@ -115,22 +118,68 @@ pub(crate) fn write_atomic_preserving_mode(
     restricted_if_new: bool,
 ) -> io::Result<()> {
     let path = path.as_ref();
+    let target = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path).map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!(
+                    "cannot resolve symlink destination '{}': {err}",
+                    path.display()
+                ),
+            )
+        })?,
+        _ => path.to_path_buf(),
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
 
-        if let Ok(meta) = fs::symlink_metadata(path)
+        if let Ok(meta) = fs::symlink_metadata(&target)
             && meta.file_type().is_file()
         {
-            ensure_existing_destination_writable(path)?;
+            ensure_existing_destination_writable(&target)?;
             return write_atomic_with_mode(
-                path,
+                &target,
                 contents,
                 AtomicFileMode::Unix(meta.permissions().mode() & 0o777),
             );
         }
     }
-    write_atomic(path, contents, restricted_if_new)
+    write_atomic(&target, contents, restricted_if_new)
+}
+
+/// Creates a new file at `dest` exclusively (`O_CREAT | O_EXCL`, refusing to
+/// overwrite an existing file or follow a symlink), sets its Unix permissions
+/// to match `source`'s mode (`mode & 0o777`, following symlinks on `source`
+/// and falling back to `0o600`), writes `contents`, and syncs to disk.
+pub(crate) fn write_new_file_matching_source_mode(
+    source: &Path,
+    dest: &Path,
+    contents: &[u8],
+) -> io::Result<()> {
+    use std::io::Write;
+
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        let unix_mode = fs::metadata(source)
+            .map(|meta| meta.permissions().mode() & 0o777)
+            .unwrap_or(0o600);
+        AtomicFileMode::Unix(unix_mode)
+    };
+    #[cfg(not(unix))]
+    let mode = {
+        let _ = source;
+        AtomicFileMode::Restricted(true)
+    };
+
+    let mut file = create_exclusive(dest, mode)?;
+    if let Err(err) = file.write_all(contents).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(dest);
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -164,7 +213,10 @@ fn write_atomic_with_mode(
         match create_exclusive(&tmp, mode) {
             Ok(mut file) => {
                 use std::io::Write;
-                if let Err(err) = file.write_all(contents.as_ref()) {
+                if let Err(err) = file
+                    .write_all(contents.as_ref())
+                    .and_then(|()| file.sync_all())
+                {
                     drop(file);
                     let _ = fs::remove_file(&tmp);
                     return Err(err);
@@ -300,12 +352,9 @@ pub(crate) fn create_private_temp_dir(prefix: &str) -> io::Result<PathBuf> {
     }))
 }
 
-/// Advisory-lock mode for [`with_flock`].
-#[allow(dead_code)]
+/// Advisory-lock mode for [`with_flock`] and [`acquire_flock_strict`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum LockKind {
-    /// Shared (read) lock — multiple holders may coexist.
-    Shared,
     /// Exclusive (write) lock — at most one holder.
     Exclusive,
 }
@@ -368,7 +417,6 @@ pub(crate) fn acquire_flock_strict_with_wait_notice(
 
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         let operation = match kind {
-            LockKind::Shared => libc::LOCK_SH,
             LockKind::Exclusive => libc::LOCK_EX,
         };
         let start = std::time::Instant::now();
@@ -471,6 +519,23 @@ fn debug_lock_note(lock_path: &Path, detail: &str) {
     }
 }
 
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlockErrorAction {
+    RetryImmediate,
+    RetryBackoff,
+    DegradeUnlocked,
+}
+
+#[cfg(unix)]
+fn classify_flock_errno(errno: Option<i32>) -> FlockErrorAction {
+    match errno {
+        Some(code) if code == libc::EINTR => FlockErrorAction::RetryImmediate,
+        Some(code) if code == libc::EWOULDBLOCK => FlockErrorAction::RetryBackoff,
+        _ => FlockErrorAction::DegradeUnlocked,
+    }
+}
+
 pub(crate) fn with_flock<T, E>(
     lock_path: &Path,
     kind: LockKind,
@@ -495,7 +560,6 @@ pub(crate) fn with_flock<T, E>(
         };
 
         let op = match kind {
-            LockKind::Shared => libc::LOCK_SH,
             LockKind::Exclusive => libc::LOCK_EX,
         };
         let fd = file.as_raw_fd();
@@ -509,10 +573,13 @@ pub(crate) fn with_flock<T, E>(
                 locked = true;
                 break;
             }
-            match io::Error::last_os_error().raw_os_error() {
+            match classify_flock_errno(io::Error::last_os_error().raw_os_error()) {
+                // Interrupted by a signal: retry immediately without degrading
+                // to an unlocked critical section.
+                FlockErrorAction::RetryImmediate => continue,
                 // Held by someone else: retry with backoff until the deadline,
                 // then degrade to a lock-free run.
-                Some(code) if code == libc::EWOULDBLOCK => {
+                FlockErrorAction::RetryBackoff => {
                     if start.elapsed() >= timeout {
                         debug_lock_note(
                             lock_path,
@@ -524,7 +591,7 @@ pub(crate) fn with_flock<T, E>(
                 }
                 // flock unsupported on this filesystem/platform, or any other
                 // error: skip locking entirely rather than fail the operation.
-                _ => break,
+                FlockErrorAction::DegradeUnlocked => break,
             }
         }
 
@@ -771,5 +838,114 @@ mod tests {
         assert_eq!(fs::read(&dest).expect("read dest"), b"new");
         // ... and the symlink's former target was never followed/overwritten.
         assert_eq!(fs::read(&outside).expect("read outside"), b"old");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_preserving_mode_follows_symlink_target_and_rejects_dangling_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real_target = dir.path().join("real-compose.yaml");
+        fs::write(&real_target, b"old").expect("seed target");
+        fs::set_permissions(&real_target, fs::Permissions::from_mode(0o600)).expect("mode 0600");
+        let link = dir.path().join("compose.yaml");
+        symlink(&real_target, &link).expect("create symlink");
+
+        write_atomic_preserving_mode(&link, b"updated", false).expect("update symlink target");
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("link meta")
+                .file_type()
+                .is_symlink(),
+            "symlink itself must be preserved"
+        );
+        assert_eq!(fs::read(&real_target).expect("read target"), b"updated");
+        assert_eq!(
+            fs::metadata(&real_target)
+                .expect("target meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600,
+            "target file permissions must be preserved"
+        );
+
+        let dangling = dir.path().join("dangling.yaml");
+        symlink(dir.path().join("does-not-exist.yaml"), &dangling).expect("dangling link");
+        let err = write_atomic_preserving_mode(&dangling, b"nope", false)
+            .expect_err("dangling symlink must error");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(
+            fs::symlink_metadata(&dangling)
+                .expect("dangling meta")
+                .file_type()
+                .is_symlink(),
+            "dangling symlink must not be silently replaced"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_new_file_matching_source_mode_copies_mode_follows_source_symlink_and_refuses_clobber()
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = dir.path().join("source.yaml");
+        fs::write(&source, b"orig").expect("write source");
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o640)).expect("mode 0640");
+        let source_link = dir.path().join("source-link.yaml");
+        symlink(&source, &source_link).expect("symlink source");
+
+        let dest = dir.path().join("backup.yaml");
+        write_new_file_matching_source_mode(&source_link, &dest, b"copied")
+            .expect("create new file matching source mode");
+        assert_eq!(fs::read(&dest).expect("read dest"), b"copied");
+        assert_eq!(
+            fs::metadata(&dest).expect("dest meta").permissions().mode() & 0o777,
+            0o640
+        );
+
+        // Must refuse to clobber an existing destination file.
+        let clobber = write_new_file_matching_source_mode(&source, &dest, b"overwrite")
+            .expect_err("existing dest must fail");
+        assert_eq!(clobber.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&dest).expect("unchanged dest"), b"copied");
+
+        // Missing source falls back to owner-only 0o600.
+        let fallback_dest = dir.path().join("fallback.yaml");
+        write_new_file_matching_source_mode(
+            &dir.path().join("missing-source"),
+            &fallback_dest,
+            b"safe",
+        )
+        .expect("fallback mode write");
+        assert_eq!(
+            fs::metadata(&fallback_dest)
+                .expect("fallback meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_flock_retries_on_eintr_instead_of_degrading_unlocked() {
+        assert_eq!(
+            classify_flock_errno(Some(libc::EINTR)),
+            FlockErrorAction::RetryImmediate
+        );
+        assert_eq!(
+            classify_flock_errno(Some(libc::EWOULDBLOCK)),
+            FlockErrorAction::RetryBackoff
+        );
+        assert_eq!(
+            classify_flock_errno(Some(libc::ENOTSUP)),
+            FlockErrorAction::DegradeUnlocked
+        );
     }
 }

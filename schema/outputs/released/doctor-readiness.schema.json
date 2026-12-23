@@ -1,0 +1,79 @@
+{
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/doctor-readiness.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "diagnostics": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "elapsed_seconds": {
+      "format": "double",
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "generated_behavior": {
+      "type": "string"
+    },
+    "mode": {
+      "type": "string"
+    },
+    "next_steps": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "passed": {
+      "type": "boolean"
+    },
+    "ran": {
+      "type": "boolean"
+    },
+    "required_tool": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "service": {
+      "type": "string"
+    },
+    "target": true,
+    "timeout_seconds": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "ok",
+    "service",
+    "type",
+    "mode",
+    "target",
+    "timeout_seconds",
+    "ran",
+    "passed",
+    "diagnostics",
+    "next_steps",
+    "generated_behavior"
+  ],
+  "title": "ReadinessDoctorOutput",
+  "type": "object"
+}

@@ -64,6 +64,14 @@ pub(crate) enum SpecError {
         help_text: String,
     },
 
+    #[error("spec uses {count} unsupported keys:\n{summary}")]
+    #[diagnostic(code(hpc_compose::spec::unsupported_key), help("{help_text}"))]
+    UnsupportedKeys {
+        count: usize,
+        summary: String,
+        help_text: String,
+    },
+
     #[error(
         "unsupported hpc-compose spec version '{version}'; this build supports version '{supported}'"
     )]
@@ -341,10 +349,43 @@ pub(crate) enum SpecError {
     #[diagnostic(
         code(hpc_compose::spec::file_not_found),
         help(
-            "No spec file at that path. Without -f, hpc-compose uses the active context compose file, then ./compose.yaml, then ./compose.yml. Create one (see the shipped specs under `examples/`), pass `-f <path>`, or set HPC_COMPOSE_FILE."
+            "No spec file at that path. Without -f, hpc-compose uses the active context compose file, then ./hpc-compose.yaml, ./hpc-compose.yml, ./compose.yaml, then ./compose.yml. Pass `-f <path>`, set HPC_COMPOSE_FILE, or create a minimal hpc-compose.yaml:\n\n  slurm:\n    time: \"00:10:00\"\n    mem: 4G\n    cpus_per_task: 2\n  services:\n    app:\n      image: python:3.11-slim\n      command: python -c \"print('Hello from Slurm!')\"\n\nOr download the minimal example:\n  curl -fsSLO https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/examples/minimal-batch.yaml"
         )
     )]
     SpecFileNotFound { path: PathBuf },
+
+    #[error("failed to parse YAML at {}: {message}", path.display())]
+    #[diagnostic(code(hpc_compose::spec::yaml_syntax), help("{help_text}"))]
+    YamlSyntax {
+        path: PathBuf,
+        message: String,
+        #[source_code]
+        src: miette::NamedSource<String>,
+        #[label("{label}")]
+        span: Option<miette::SourceSpan>,
+        label: String,
+        help_text: String,
+    },
+
+    #[error("{message}")]
+    #[diagnostic(code(hpc_compose::spec::deserialize), help("{help_text}"))]
+    Deserialize {
+        message: String,
+        #[source_code]
+        src: miette::NamedSource<String>,
+        #[label("{label}")]
+        span: Option<miette::SourceSpan>,
+        label: String,
+        help_text: String,
+    },
+
+    #[error("service '{service}' depends on undefined service '{dependency}'")]
+    #[diagnostic(code(hpc_compose::spec::undefined_dependency), help("{help_text}"))]
+    UndefinedDependency {
+        service: String,
+        dependency: String,
+        help_text: String,
+    },
 }
 
 #[cfg(test)]

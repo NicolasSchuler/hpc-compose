@@ -126,15 +126,18 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                             watch_queue,
                             print_endpoints,
                             quiet: options.quiet,
-                            no_receipt,
-                            notify: hpc_compose::cli::TerminalNotificationMode::Off,
+                            yes,
+                            watch: runtime::WatchOptions {
+                                mode: watch_mode,
+                                hold_on_exit,
+                                queue_warn_after_seconds,
+                                notify: hpc_compose::cli::TerminalNotificationMode::Off,
+                                no_receipt,
+                            },
                             parent_job: parent_job.clone(),
                             relation: relation.into_relation(),
                             wrap: wrap.clone(),
                         },
-                        queue_warn_after_seconds,
-                        watch_mode,
-                        hold_on_exit,
                         format,
                         metrics_overrides,
                     );
@@ -193,15 +196,18 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                     watch_queue,
                     print_endpoints,
                     quiet: options.quiet,
-                    no_receipt,
-                    notify: hpc_compose::cli::TerminalNotificationMode::resolve(notify),
+                    yes,
+                    watch: runtime::WatchOptions {
+                        mode: watch_mode,
+                        hold_on_exit,
+                        queue_warn_after_seconds,
+                        notify: hpc_compose::cli::TerminalNotificationMode::resolve(notify),
+                        no_receipt,
+                    },
                     parent_job,
                     relation: relation.into_relation(),
                     wrap,
                 },
-                queue_warn_after_seconds,
-                watch_mode,
-                hold_on_exit,
                 format,
                 metrics_overrides,
             )
@@ -450,6 +456,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
         SubmissionCommand::Notebook {
             command,
             kind,
+            backend,
             image,
             port,
             token,
@@ -489,7 +496,10 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
             let notebook_kind = match kind {
                 NotebookKindArg::Jupyter => NotebookKind::Jupyter,
                 NotebookKindArg::Vscode => NotebookKind::VsCode,
+                NotebookKindArg::Marimo => NotebookKind::Marimo,
+                NotebookKindArg::Rstudio => NotebookKind::RStudio,
             };
+            let port = port.unwrap_or_else(|| notebook_kind.default_port());
             let ready_timeout_seconds =
                 parse_timeout_flag(&timeout, "--timeout", "30s, 10m, or 1h")?;
             let mut extra_args = args;
@@ -522,6 +532,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                     tunnel_name,
                     extra_args,
                 },
+                backend.into_runtime_backend(),
                 runtime::ResourceCliOptions {
                     resources,
                     time,

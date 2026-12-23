@@ -1,6 +1,6 @@
 use std::env;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::cli::{
     AccessCommand, AuthoringCommand, Invocation, LifecycleCommand, ObservationCommand,
@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use clap::ValueEnum;
 use hpc_compose::cli::{
     CacheCommands, Cli, Commands, CompletionValueKind, CsvOutputFormat, DoctorCommands,
-    JobsCommands, NotebookCommands, OutputFormat, RemoteCommands, WatchMode,
+    JobsCommands, NotebookCommands, OutputFormat, RemoteCommands, StatsOutputFormat, WatchMode,
 };
 use hpc_compose::context::{
     BinaryOverrides, ResolveRequest, ResolvedContext, ValueSource, resolve_binaries_only,
@@ -78,17 +78,19 @@ pub fn run_cli(cli: Cli) -> Result<()> {
     )
 }
 
-/// Whether the invocation selects JSON output. Like Clap, the last
-/// `--format`/`--matrix-format` value before the workload payload wins, so
-/// `--format json --format text` is text.
-fn requests_json_output(args: &[OsString]) -> bool {
-    let mut json = false;
+/// Returns the last `--format` or `--matrix-format` value before `--` (if any),
+/// matching Clap's last-flag-wins precedence.
+fn effective_format_arg(args: &[OsString]) -> Option<String> {
+    let mut format_value: Option<String> = None;
     let mut expect_format_value = false;
     for arg in args.iter().map(|arg| arg.to_string_lossy()) {
         if expect_format_value {
-            json = arg == "json";
+            format_value = Some(arg.into_owned());
             expect_format_value = false;
             continue;
+        }
+        if arg == "--" {
+            break;
         }
         match arg.as_ref() {
             "--format" | "--matrix-format" => {
@@ -99,12 +101,19 @@ fn requests_json_output(args: &[OsString]) -> bool {
                     .strip_prefix("--format=")
                     .or_else(|| value.strip_prefix("--matrix-format="))
                 {
-                    json = format == "json";
+                    format_value = Some(format.to_string());
                 }
             }
         }
     }
-    json
+    format_value
+}
+
+/// Whether the invocation selects JSON output. Like Clap, the last
+/// `--format`/`--matrix-format` value before the workload payload wins, so
+/// `--format json --format text` is text.
+fn requests_json_output(args: &[OsString]) -> bool {
+    effective_format_arg(args).is_some_and(|format| format == "json")
 }
 
 fn usage_error<T>(message: impl Into<String>) -> Result<T> {
@@ -299,9 +308,10 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         }
         Commands::Submission(SubmissionCommand::Dev { .. }) => Some("development launches"),
         Commands::Submission(SubmissionCommand::Alloc { .. }) => Some("Slurm allocation"),
-        Commands::Observation(ObservationCommand::Status { archive_root, .. }) => archive_root
-            .is_none()
-            .then_some("Slurm scheduler status queries"),
+        Commands::Observation(ObservationCommand::Status { remote, .. }) => remote
+            .remote
+            .is_some()
+            .then_some("remote follow-up over SSH"),
         Commands::Observation(ObservationCommand::Events { remote, .. }) => remote
             .remote
             .is_some()
@@ -309,6 +319,7 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         Commands::Reports(ReportsCommand::Stats {
             archive_root,
             remote,
+            format,
             html,
             svg,
             open,
@@ -320,6 +331,7 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
             if remote.remote.is_some() {
                 Some("remote follow-up over SSH")
             } else if archive_root.is_some()
+                || matches!(format, Some(StatsOutputFormat::Markdown))
                 || html.is_some()
                 || svg.is_some()
                 || *open
@@ -428,6 +440,7 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         Commands::Reports(ReportsCommand::Jobs {
             command:
                 Some(JobsCommands::List {
+                    archive_root,
                     remote,
                     all_profiles,
                     with_status,
@@ -436,7 +449,7 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         }) => {
             if remote.remote.is_some() || *all_profiles {
                 Some("remote follow-up over SSH")
-            } else if *with_status {
+            } else if *with_status && archive_root.is_none() {
                 Some("Slurm scheduler status queries")
             } else {
                 None
@@ -540,7 +553,63 @@ fn resolve_command_context(
         context.compose_file.source = ValueSource::ProcessEnv;
         context.compose_files.source = ValueSource::ProcessEnv;
     }
+    maybe_announce_parent_compose_file(options, &context);
     Ok(context)
+}
+
+/// Prints a brief stderr notice (`using ../compose.yaml`) when default
+/// discovery walked up from a subdirectory to find the project's compose file
+/// (`CLI-22`). Skipped under `--quiet` or structured JSON/CSV output modes.
+fn maybe_announce_parent_compose_file(options: &GlobalCommandOptions, context: &ResolvedContext) {
+    if options.quiet
+        || context.compose_file.source != ValueSource::Builtin
+        || !context.compose_file.value.is_file()
+    {
+        return;
+    }
+    let Some(parent) = context.compose_file.value.parent() else {
+        return;
+    };
+    let cwd = hpc_compose::path_util::normalize_path(context.cwd.clone());
+    let parent_norm = hpc_compose::path_util::normalize_path(parent.to_path_buf());
+    if parent_norm == cwd {
+        return;
+    }
+    if invocation_uses_structured_format(options) {
+        return;
+    }
+    let display = relative_parent_display(&context.compose_file.value, &cwd);
+    let style = hpc_compose::term::StyleContext::stderr();
+    eprintln!("{}", style.muted(&format!("using {display}")));
+}
+
+fn invocation_uses_structured_format(options: &GlobalCommandOptions) -> bool {
+    effective_format_arg(options.invocation.arguments())
+        .is_some_and(|val| !val.eq_ignore_ascii_case("text"))
+}
+
+fn relative_parent_display(target: &Path, cwd: &Path) -> String {
+    let target_norm = hpc_compose::path_util::normalize_path(target.to_path_buf());
+    let target_comps: Vec<_> = target_norm.components().collect();
+    let cwd_comps: Vec<_> = cwd.components().collect();
+    let mut shared = 0;
+    while shared < target_comps.len()
+        && shared < cwd_comps.len()
+        && target_comps[shared] == cwd_comps[shared]
+    {
+        shared += 1;
+    }
+    if shared == 0 {
+        return target.display().to_string();
+    }
+    let mut rel = PathBuf::new();
+    for _ in shared..cwd_comps.len() {
+        rel.push("..");
+    }
+    for comp in &target_comps[shared..] {
+        rel.push(comp.as_os_str());
+    }
+    rel.display().to_string()
 }
 
 /// True when the compose file(s) handed to context resolution are the global
@@ -1078,10 +1147,18 @@ mod tests {
     }
 
     #[test]
-    fn pairwise_diff_rejects_csv_but_keeps_text_and_json() {
+    fn pairwise_diff_rejects_csv_but_keeps_text_json_and_markdown() {
         assert_eq!(
             pairwise_diff_format(Some(CsvOutputFormat::Json), false).expect("json"),
-            Some(OutputFormat::Json)
+            Some(runtime::DiffOutputFormat::Json)
+        );
+        assert_eq!(
+            pairwise_diff_format(Some(CsvOutputFormat::Markdown), false).expect("markdown"),
+            Some(runtime::DiffOutputFormat::Markdown)
+        );
+        assert_eq!(
+            pairwise_diff_format(Some(CsvOutputFormat::Markdown), true).expect("against-spec md"),
+            Some(runtime::DiffOutputFormat::Markdown)
         );
         assert_eq!(pairwise_diff_format(None, true).expect("default"), None);
         let pairwise =
@@ -1181,5 +1258,96 @@ mod tests {
             scontrol_bin: "scontrol".to_string(),
         });
         assert!(offline_rejection_reason(&general_doctor).is_some());
+    }
+
+    #[test]
+    fn offline_allows_stats_markdown_and_archived_jobs_list_with_status() {
+        let parse = |argv: &[&str]| {
+            crate::cli::parse_cli_from(&argv.iter().map(OsString::from).collect::<Vec<_>>()).command
+        };
+
+        assert_eq!(
+            offline_rejection_reason(&parse(&["hpc-compose", "stats", "--format", "markdown"])),
+            None,
+            "stats --format markdown must be allowed offline"
+        );
+        assert!(
+            offline_rejection_reason(&parse(&[
+                "hpc-compose",
+                "stats",
+                "--format",
+                "markdown",
+                "--remote=login01"
+            ]))
+            .is_some(),
+            "stats --format markdown --remote must still be rejected offline"
+        );
+        assert!(
+            offline_rejection_reason(&parse(&["hpc-compose", "stats", "--format", "json"]))
+                .is_some(),
+            "live stats --format json without archive-root remains rejected offline"
+        );
+        assert_eq!(
+            offline_rejection_reason(&parse(&[
+                "hpc-compose",
+                "jobs",
+                "list",
+                "--archive-root",
+                "/tmp/archive",
+                "--with-status"
+            ])),
+            None,
+            "jobs list --archive-root --with-status must be allowed offline"
+        );
+        assert!(
+            offline_rejection_reason(&parse(&["hpc-compose", "jobs", "list", "--with-status"]))
+                .is_some(),
+            "live jobs list --with-status without archive-root remains rejected offline"
+        );
+    }
+
+    #[test]
+    fn invocation_uses_structured_format_recognizes_matrix_format_and_last_flag_precedence() {
+        let opts_for = |argv: &[&str]| GlobalCommandOptions {
+            invocation: Invocation::capture(
+                &argv.iter().map(OsString::from).collect::<Vec<_>>(),
+                &mut Vec::new(),
+            ),
+            ..GlobalCommandOptions::default()
+        };
+
+        assert!(invocation_uses_structured_format(&opts_for(&[
+            "hpc-compose",
+            "diff",
+            "--jobs",
+            "1,2",
+            "--matrix-format",
+            "json",
+        ])));
+        assert!(invocation_uses_structured_format(&opts_for(&[
+            "hpc-compose",
+            "diff",
+            "--jobs",
+            "1,2",
+            "--matrix-format=csv",
+        ])));
+        assert!(!invocation_uses_structured_format(&opts_for(&[
+            "hpc-compose",
+            "diff",
+            "--jobs",
+            "1,2",
+            "--matrix-format",
+            "json",
+            "--format",
+            "text",
+        ])));
+        assert!(!invocation_uses_structured_format(&opts_for(&[
+            "hpc-compose",
+            "run",
+            "app",
+            "--",
+            "--matrix-format",
+            "json",
+        ])));
     }
 }

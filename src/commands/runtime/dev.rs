@@ -548,6 +548,8 @@ fn display_log_line(raw: &[u8]) -> String {
 /// Streams one service's log file to stdout with a `[service]` prefix.
 struct ServiceLogStream {
     service: String,
+    /// Position in the job's recorded service order, which picks the color.
+    index: usize,
     path: PathBuf,
     tail: LogTail,
 }
@@ -568,7 +570,7 @@ fn print_new_service_log_lines(
         if lines.is_empty() {
             continue;
         }
-        let prefix = style.service_log_prefix(&stream.service);
+        let prefix = style.service_log_prefix_indexed(&stream.service, stream.index);
         for line in lines {
             println!("{prefix} {line}");
         }
@@ -758,8 +760,10 @@ pub(crate) fn dev(
             .record
             .service_logs
             .iter()
-            .map(|(service, path)| ServiceLogStream {
+            .enumerate()
+            .map(|(index, (service, path))| ServiceLogStream {
                 service: service.clone(),
+                index,
                 path: path.clone(),
                 tail: LogTail::default(),
             })

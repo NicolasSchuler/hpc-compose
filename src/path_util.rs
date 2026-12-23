@@ -105,6 +105,30 @@ pub(crate) fn repo_root_or_cwd(start: &Path) -> PathBuf {
     start.to_path_buf()
 }
 
+/// Formats `path` relative to `base` for compact display, returning `"."` when
+/// they refer to the same directory and falling back to the full display path
+/// when `path` is outside `base`.
+#[must_use]
+pub(crate) fn relative_display_path(path: &Path, base: &Path) -> String {
+    if let Ok(rel) = path.strip_prefix(base) {
+        return if rel.as_os_str().is_empty() {
+            ".".to_string()
+        } else {
+            rel.display().to_string()
+        };
+    }
+    let comparable_target = comparable_path(path);
+    let comparable_base = comparable_path(base);
+    if let Ok(rel) = comparable_target.strip_prefix(&comparable_base) {
+        return if rel.as_os_str().is_empty() {
+            ".".to_string()
+        } else {
+            rel.display().to_string()
+        };
+    }
+    path.display().to_string()
+}
+
 /// Builtin default cache directory used when neither the spec nor settings
 /// specify one: `$HOME/.cache/hpc-compose`, falling back to
 /// `./.cache/hpc-compose` when `HOME` is unset.
@@ -335,5 +359,20 @@ mod tests {
         );
         assert_eq!(cache_path_policy_issue(Path::new("/shared/cache")), None);
         assert_eq!(runtime_root_policy_issue(Path::new("/shared/runs")), None);
+    }
+
+    #[test]
+    fn relative_display_path_formats_nested_equal_and_outside_paths() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let nested = tmp.path().join("project/sub");
+        fs::create_dir_all(&nested).expect("nested");
+        let outside = tempfile::tempdir().expect("outside");
+
+        assert_eq!(relative_display_path(tmp.path(), tmp.path()), ".");
+        assert_eq!(relative_display_path(&nested, tmp.path()), "project/sub");
+        assert_eq!(
+            relative_display_path(outside.path(), tmp.path()),
+            outside.path().display().to_string()
+        );
     }
 }

@@ -1,0 +1,316 @@
+{
+  "$defs": {
+    "MpiImplementation": {
+      "description": "MPI implementation family used by a service image or host bind path.",
+      "oneOf": [
+        {
+          "const": "openmpi",
+          "description": "Open MPI.",
+          "type": "string"
+        },
+        {
+          "const": "mpich",
+          "description": "MPICH.",
+          "type": "string"
+        },
+        {
+          "const": "intel_mpi",
+          "description": "Intel MPI.",
+          "type": "string"
+        },
+        {
+          "const": "mvapich2",
+          "description": "MVAPICH2.",
+          "type": "string"
+        },
+        {
+          "const": "cray_mpi",
+          "description": "Cray MPI.",
+          "type": "string"
+        },
+        {
+          "const": "hpe_mpi",
+          "description": "HPE MPI.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "Implementation is intentionally unspecified.",
+          "type": "string"
+        }
+      ]
+    },
+    "MpiInstallationProfile": {
+      "additionalProperties": false,
+      "description": "Best-effort MPI installation snapshot discovered from the login-node environment.",
+      "properties": {
+        "bin_dir": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bind_paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "implementation": {
+          "$ref": "#/$defs/MpiImplementation",
+          "default": "unknown"
+        },
+        "lib_dir": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "manual": {
+          "description": "Marks a human-maintained (for example module-only) MPI installation that\nlive probing cannot auto-discover. Manual entries are preserved during\n`doctor cluster-report` refreshes and skipped during capability drift checks.",
+          "type": "boolean"
+        },
+        "mpi_types": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "pmi_library": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "MpiSmokeSubmitResult": {
+      "properties": {
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/SmokeCheckRecord"
+          },
+          "type": "array"
+        },
+        "service_log": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stderr": {
+          "type": "string"
+        },
+        "stdout": {
+          "type": "string"
+        },
+        "success": {
+          "type": "boolean"
+        },
+        "timed_out": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success",
+        "stdout",
+        "stderr",
+        "checks",
+        "timed_out"
+      ],
+      "type": "object"
+    },
+    "SmokeCheckRecord": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/SmokeCheckStatus"
+        },
+        "stderr": {
+          "type": "string"
+        },
+        "stdout": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "reason",
+        "stdout",
+        "stderr"
+      ],
+      "type": "object"
+    },
+    "SmokeCheckStatus": {
+      "enum": [
+        "passed",
+        "failed",
+        "skipped"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/doctor-fabric-smoke.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "advertised_mpi_types": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/SmokeCheckRecord"
+      },
+      "type": "array"
+    },
+    "discovered_mpi_installations": {
+      "items": {
+        "$ref": "#/$defs/MpiInstallationProfile"
+      },
+      "type": "array"
+    },
+    "expected_ranks": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "host_mpi_bind_paths": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "host_mpi_env": {
+      "items": {
+        "maxItems": 2,
+        "minItems": 2,
+        "prefixItems": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "type": "array"
+      },
+      "type": "array"
+    },
+    "profile_warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "rendered_srun": {
+      "type": "string"
+    },
+    "requested_mpi_type": {
+      "type": "string"
+    },
+    "result": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MpiSmokeSubmitResult"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "script": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "script_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "selected_checks": {
+      "type": "string"
+    },
+    "selected_implementation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "selected_mpi_profile": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "service": {
+      "type": "string"
+    },
+    "submitted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema_version",
+    "service",
+    "requested_mpi_type",
+    "advertised_mpi_types",
+    "discovered_mpi_installations",
+    "profile_warnings",
+    "expected_ranks",
+    "host_mpi_bind_paths",
+    "host_mpi_env",
+    "rendered_srun",
+    "selected_checks",
+    "checks",
+    "submitted"
+  ],
+  "title": "FabricSmokeJsonOutput",
+  "type": "object"
+}

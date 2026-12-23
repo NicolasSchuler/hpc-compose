@@ -77,7 +77,11 @@ pub(crate) fn diagnose_run(
     pending_reason: Option<&str>,
 ) -> Option<RunDiagnosis> {
     let normalized = state.trim().to_ascii_uppercase();
-    let key = normalized.split_whitespace().next().unwrap_or("");
+    let key = normalized
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('+');
     if let Some(diagnosis) = diagnose_state(key, &normalized) {
         return Some(diagnosis);
     }
@@ -95,7 +99,16 @@ pub(crate) fn diagnose_run(
     }
     if matches!(
         key,
-        "PENDING" | "REQUEUED" | "REQUEUE_HOLD" | "SUSPENDED" | ""
+        "PENDING"
+            | "CONFIGURING"
+            | "REQUEUED"
+            | "REQUEUE_HOLD"
+            | "REQUEUE_FED"
+            | "RESV_DEL_HOLD"
+            | "SUSPENDED"
+            | "SPECIAL_EXIT"
+            | "STOPPED"
+            | ""
     ) && let Some(reason) = pending_reason
     {
         return diagnose_pending_reason(reason);
@@ -129,6 +142,11 @@ fn diagnose_state(key: &str, normalized: &str) -> Option<RunDiagnosis> {
         "DEADLINE" => RunDiagnosis::new(
             "the job hit its scheduling deadline before completing",
             "adjust the deadline or shrink the resource request, then resubmit",
+            NextStep::Resubmit,
+        ),
+        "REVOKED" => RunDiagnosis::new(
+            "the job allocation was revoked by the scheduler or federation",
+            "check cluster reservation or federation status, then resubmit with `hpc-compose up`",
             NextStep::Resubmit,
         ),
         "LAUNCH_FAILED" | "RECONFIG_FAIL" => RunDiagnosis::new(
@@ -272,6 +290,29 @@ fn diagnose_pending_reason(reason: &str) -> Option<RunDiagnosis> {
             "cancel, fix slurm.constraint to match node features (`sinfo -o %f`), then resubmit",
             NextStep::Cancel,
         ),
+        code if code.starts_with("QOSMax")
+            && (code.contains("PerJob") || code.contains("MaxWallDuration")) =>
+        {
+            (
+                "the request exceeds a per-job limit of its QOS, so the job will never start",
+                "cancel, lower slurm.time / nodes / GPUs below the QOS maximum (`sacctmgr show qos <name> format=MaxWall,MaxTRESPerJob`) or pick another slurm.qos, then resubmit",
+                NextStep::Cancel,
+            )
+        }
+        code if code.starts_with("QOSMin") => (
+            "the request is below a minimum requirement of its QOS, so the job will never start",
+            "cancel, raise the request to meet the QOS minimum (`sacctmgr show qos <name> format=MinTRES`) or pick another slurm.qos, then resubmit",
+            NextStep::Cancel,
+        ),
+        code if code.starts_with("AssocMax")
+            && (code.contains("PerJob") || code.contains("MaxWallDuration")) =>
+        {
+            (
+                "the request exceeds a per-job limit of its account/association, so the job will never start",
+                "cancel, lower slurm.time / nodes / GPUs below the account maximum (`sacctmgr show assoc where account=<account> format=MaxWall,MaxTRESPerJob`) or use another slurm.account, then resubmit",
+                NextStep::Cancel,
+            )
+        }
         code if code.starts_with("QOSMax") || code.starts_with("QOSGrp") => (
             "a QOS limit is reached",
             "wait for usage to drop, or shrink the request or choose another slurm.qos",
@@ -403,6 +444,201 @@ mod tests {
             .contains("(pending reason: ReqNodeNotAvail)")
         );
         assert!(diagnose_run("PENDING", None, Some("None")).is_none());
+        assert!(diagnose_run("PENDING", None, None).is_none());
+        // A pending reason is ignored once the job left the queue.
+        assert!(diagnose_run("RUNNING", None, Some("Priority")).is_none());
+    }
+
+    #[test]
+    fn pending_reason_table_says_cancel_only_when_waiting_cannot_help() {
+        let cases = [
+            (
+                "Priority",
+                NextStep::Watch,
+                "higher-priority",
+                "smaller request",
+            ),
+            (
+                "Resources",
+                NextStep::Watch,
+                "resources to free up",
+                "smaller request",
+            ),
+            (
+                "ReqNodeNotAvail",
+                NextStep::Watch,
+                "nodes are unavailable",
+                "slurm.nodelist",
+            ),
+            (
+                "PartitionTimeLimit",
+                NextStep::Cancel,
+                "exceeds the partition limit",
+                "slurm.time",
+            ),
+            (
+                "PartitionDown",
+                NextStep::Watch,
+                "down or inactive",
+                "slurm.partition",
+            ),
+            (
+                "PartitionInactive",
+                NextStep::Watch,
+                "down or inactive",
+                "slurm.partition",
+            ),
+            (
+                "DependencyNeverSatisfied",
+                NextStep::Cancel,
+                "never be satisfied",
+                "cancel the job",
+            ),
+            (
+                "Dependency",
+                NextStep::Watch,
+                "dependency to finish",
+                "dependency completes",
+            ),
+            ("BeginTime", NextStep::Watch, "begin time", "begin time"),
+            (
+                "JobHeldUser",
+                NextStep::Watch,
+                "held by its owner",
+                "scontrol release <job-id>",
+            ),
+            (
+                "JobHeldAdmin",
+                NextStep::Watch,
+                "administrator",
+                "site support",
+            ),
+            (
+                "Reservation",
+                NextStep::Watch,
+                "advance reservation",
+                "reservation",
+            ),
+            (
+                "BadConstraints",
+                NextStep::Cancel,
+                "requested constraints",
+                "sinfo -o %f",
+            ),
+            // Per-job QOS and association limits never clear with time.
+            (
+                "QOSMaxWallDurationPerJobLimit",
+                NextStep::Cancel,
+                "per-job limit of its QOS, so the job will never start",
+                "sacctmgr show qos",
+            ),
+            (
+                "QOSMaxNodePerJobLimit",
+                NextStep::Cancel,
+                "per-job limit of its QOS, so the job will never start",
+                "sacctmgr show qos",
+            ),
+            (
+                "QOSMaxGRESPerJob",
+                NextStep::Cancel,
+                "per-job limit of its QOS, so the job will never start",
+                "sacctmgr show qos",
+            ),
+            (
+                "QOSMaxCpuPerJobLimit",
+                NextStep::Cancel,
+                "per-job limit of its QOS, so the job will never start",
+                "sacctmgr show qos",
+            ),
+            (
+                "QOSMinCpuNotSatisfied",
+                NextStep::Cancel,
+                "minimum requirement of its QOS, so the job will never start",
+                "sacctmgr show qos",
+            ),
+            (
+                "QOSMinGRES",
+                NextStep::Cancel,
+                "minimum requirement of its QOS, so the job will never start",
+                "sacctmgr show qos",
+            ),
+            (
+                "AssocMaxWallDurationPerJobLimit",
+                NextStep::Cancel,
+                "per-job limit of its account/association, so the job will never start",
+                "sacctmgr show assoc",
+            ),
+            (
+                "AssocMaxNodesPerJobLimit",
+                NextStep::Cancel,
+                "per-job limit of its account/association, so the job will never start",
+                "sacctmgr show assoc",
+            ),
+            (
+                "AssocMaxGRESPerJob",
+                NextStep::Cancel,
+                "per-job limit of its account/association, so the job will never start",
+                "sacctmgr show assoc",
+            ),
+            // Per-user and group QOS/association limits clear as other jobs finish.
+            (
+                "QOSMaxGRESPerUser",
+                NextStep::Watch,
+                "a QOS limit is reached",
+                "wait for usage to drop",
+            ),
+            (
+                "QOSGrpCpuLimit",
+                NextStep::Watch,
+                "a QOS limit is reached",
+                "wait for usage to drop",
+            ),
+            (
+                "AssocMaxJobsLimit",
+                NextStep::Watch,
+                "an account limit is reached",
+                "wait for usage to drop",
+            ),
+            (
+                "AssocGrpGRES",
+                NextStep::Watch,
+                "an account limit is reached",
+                "wait for usage to drop",
+            ),
+        ];
+
+        for (code, expected_step, expected_cause, expected_fix) in cases {
+            let diag = diagnose("PENDING", None, Some(code));
+            assert_eq!(diag.next_step, expected_step, "code={code} diag={diag:?}");
+            assert!(
+                diag.likely_cause.contains(expected_cause)
+                    && diag
+                        .likely_cause
+                        .contains(&format!("(pending reason: {code})")),
+                "code={code} cause={:?}",
+                diag.likely_cause
+            );
+            assert!(
+                diag.fix.contains(expected_fix),
+                "code={code} fix={:?}",
+                diag.fix
+            );
+        }
+
+        // Trailing Slurm detail and job-id substitution work across pending-like states.
+        let held = diagnose("REQUEUE_HOLD", None, Some("JobHeldUser")).with_job_id("4242");
+        assert!(held.fix.contains("scontrol release 4242"), "{held:?}");
+        assert!(
+            diagnose(
+                "PENDING",
+                None,
+                Some("ReqNodeNotAvail, UnavailableNodes:n[1-2]")
+            )
+            .likely_cause
+            .contains("(pending reason: ReqNodeNotAvail)")
+        );
+        assert!(diagnose_run("PENDING", None, Some("None")).is_none());
+        assert!(diagnose_run("PENDING", None, Some("UnrecognizedReason")).is_none());
         assert!(diagnose_run("PENDING", None, None).is_none());
         // A pending reason is ignored once the job left the queue.
         assert!(diagnose_run("RUNNING", None, Some("Priority")).is_none());

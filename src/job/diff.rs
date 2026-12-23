@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::app_metrics::load_app_metrics_for_record;
 use super::measurement::MeasuredRun;
 use super::model::{
     RESOURCE_FIELDS, SERVICE_RESOURCE_FIELDS, SubmissionBackend, SubmissionKind, SubmissionRecord,
@@ -12,17 +13,30 @@ use super::model::{
 };
 use super::phases::PhaseTelemetryReport;
 use super::provenance::JobProvenance;
-use super::runtime_state::FirstFailure;
+use super::runtime_state::{FirstFailure, RuntimeStateRead};
 use super::scheduler::{
     QueueDiagnostics, SchedulerOptions, SchedulerStatus, probe_scheduler_status_many,
 };
-use super::status::{
-    StatusSnapshot, build_status_snapshot_from_observation, build_status_snapshot_from_record,
-};
+use super::status::{StatusSnapshot, build_status_snapshot_from_observation};
 use super::telemetry::{
     CollectorCoverageSummary, HostFacts, collector_coverage_summaries, load_host_facts_bounded,
 };
-use super::telemetry_summary::{RunTelemetrySummary, format_coverage_ratio};
+use super::telemetry_summary::{
+    AllocationEvidence, RunTelemetrySummary, allocation_totals_evidence, format_coverage_ratio,
+    round2, round4,
+};
+
+/// Documented tolerance for comparing telemetry uptime across runs (5 pp),
+/// aligned with `report::comparison::TELEMETRY_UPTIME_SPREAD_TOLERANCE`.
+const DIFF_UPTIME_SPREAD_TOLERANCE: f64 = 0.05;
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn is_zero_usize(value: &usize) -> bool {
+    *value == 0
+}
 
 /// Compact comparison between two tracked job submissions.
 #[allow(missing_docs)]
@@ -36,7 +50,52 @@ pub struct JobDiffReport {
     pub host_changes: Vec<JobDiffChange>,
     pub resource_changes: Vec<JobDiffChange>,
     pub config_changes: Vec<JobDiffChange>,
+    /// Runtime, GPU, energy, and application-reported metric comparisons
+    /// between the two runs (`ANA-05`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metric_changes: Vec<JobDiffMetricChange>,
     pub notes: Vec<String>,
+}
+
+/// Numeric comparison of one runtime, telemetry, or application metric
+/// between two jobs in [`JobDiffReport`].
+#[derive(Debug, Clone, Serialize, PartialEq, schemars::JsonSchema)]
+pub struct JobDiffMetricChange {
+    /// Stable metric identifier (e.g. `wall_seconds`, `gpu_energy_wh`,
+    /// `gpu_util_mean_pct`, `idle_gpu_seconds`, `time_to_ready_seconds`,
+    /// `peak_gpu_memory_mib`, or `app.<name>`).
+    pub metric: String,
+    /// Human-readable metric label (e.g. `wall time`, `GPU energy`).
+    pub label: String,
+    /// Optional display unit (`s`, `Wh`, `%`, `GPU-s`, `MiB`, `tok/s`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// `true` when sourced from application-reported metrics.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub app_reported: bool,
+    /// Value on the left (baseline) run, when observed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<f64>,
+    /// Value on the right (candidate) run, when observed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<f64>,
+    /// `true` when the left value is a lower bound (`≥`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub left_lower_bound: bool,
+    /// `true` when the right value is a lower bound (`≥`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub right_lower_bound: bool,
+    /// Signed difference (`right - left`), when both sides are present and comparable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<f64>,
+    /// Relative percentage change (`(right - left) / |left| * 100`), when
+    /// `left` is non-zero and the metric is not itself a percentage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_pct: Option<f64>,
+    /// Explanation when the two values should not be compared directly
+    /// (e.g. different sampling intervals or telemetry uptime spread > 5 pp).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_comparable_reason: Option<String>,
 }
 
 /// One side of a tracked job diff.
@@ -91,6 +150,14 @@ pub struct SpecDiffReport {
     pub compose_file: PathBuf,
     pub config_changes: Vec<JobDiffChange>,
     pub resource_changes: Vec<JobDiffChange>,
+    /// Count of fields omitted from comparison because they were redacted or
+    /// stripped when the archived run was exported (`FEAT-25`).
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub redacted_uncomparable_count: usize,
+    /// Paths of fields omitted from comparison because they were redacted or
+    /// stripped in the archive snapshot (`FEAT-25`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redacted_uncomparable_paths: Vec<String>,
     pub notes: Vec<String>,
 }
 
@@ -137,6 +204,12 @@ pub fn build_spec_diff_report(
     )
 }
 
+fn parse_upgraded_snapshot_json(raw: &str) -> Result<Value> {
+    let yaml = crate::spec::parse_upgraded_snapshot_yaml(raw)
+        .or_else(|_| serde_norway::from_str::<serde_norway::Value>(raw))?;
+    serde_json::to_value(yaml).map_err(Into::into)
+}
+
 /// Builds a semantic diff like [`build_spec_diff_report`] with optional
 /// cross-host normalization controls.
 pub fn build_spec_diff_report_with_options(
@@ -147,19 +220,54 @@ pub fn build_spec_diff_report_with_options(
     current_yaml: &str,
     options: &SpecDiffOptions,
 ) -> Result<SpecDiffReport> {
-    let mut snapshot: Value = serde_norway::from_str(snapshot_yaml)
+    let mut snapshot: Value = parse_upgraded_snapshot_json(snapshot_yaml)
         .with_context(|| format!("config snapshot for job {job_id} could not be parsed as yaml"))?;
-    let mut current: Value = serde_norway::from_str(current_yaml)
+    let mut current: Value = parse_upgraded_snapshot_json(current_yaml)
         .context("current effective config could not be parsed as yaml")?;
     let mut notes = Vec::new();
+    let archive_redacted = snapshot_is_publish_redacted(&snapshot, Some(snapshot_yaml));
+    if archive_redacted && let Some(map) = snapshot.as_object_mut() {
+        map.remove("redacted_fingerprints");
+    }
     if normalize_spec_diff_cache_dir(&mut snapshot, &mut current, options) {
         notes.push(
             "normalized host-default slurm.cache_dir across laptop and remote cluster; pin an absolute slurm.cache_dir to diff cache paths"
                 .to_string(),
         );
     }
-    let config_changes = config_changes(&snapshot, &current);
-    let resource_changes = resource_changes(&snapshot, &current);
+    let mut config_changes = config_changes(&snapshot, &current);
+    let mut resource_changes = resource_changes(&snapshot, &current);
+    let mut redacted_paths: BTreeSet<String> = BTreeSet::new();
+    if archive_redacted {
+        config_changes.retain(|change| {
+            if is_uncomparable_archive_change(change) {
+                redacted_paths.insert(change.path.clone());
+                false
+            } else {
+                true
+            }
+        });
+        resource_changes.retain(|change| {
+            if is_uncomparable_archive_change(change) {
+                redacted_paths.insert(change.path.clone());
+                false
+            } else {
+                true
+            }
+        });
+    }
+    let redacted_uncomparable_paths: Vec<String> = redacted_paths.into_iter().collect();
+    let redacted_uncomparable_count = redacted_uncomparable_paths.len();
+    if redacted_uncomparable_count > 0 {
+        notes.push(format!(
+            "{redacted_uncomparable_count} field{} not comparable (redacted in archive)",
+            if redacted_uncomparable_count == 1 {
+                ""
+            } else {
+                "s"
+            }
+        ));
+    }
     if snapshot_yaml.contains(crate::redaction::REDACTED_PLACEHOLDER)
         || current_yaml.contains(crate::redaction::REDACTED_PLACEHOLDER)
     {
@@ -174,8 +282,81 @@ pub fn build_spec_diff_report_with_options(
         compose_file: compose_file.to_path_buf(),
         config_changes,
         resource_changes,
+        redacted_uncomparable_count,
+        redacted_uncomparable_paths,
         notes,
     })
+}
+
+fn is_redacted_fingerprint_token(value: &str) -> bool {
+    value
+        .strip_prefix("<redacted:")
+        .and_then(|rest| rest.strip_suffix('>'))
+        .is_some_and(|hex| {
+            hex.len() == 8 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+fn is_redacted_placeholder_value(value: &str) -> bool {
+    value == crate::redaction::REDACTED_PLACEHOLDER
+        || value == "<redacted-cache-dir>"
+        || value.starts_with("<redacted-")
+        || is_redacted_fingerprint_token(value)
+}
+
+fn snapshot_is_publish_redacted(val: &Value, raw_yaml: Option<&str>) -> bool {
+    if val.get("redacted_fingerprints").is_some() {
+        return true;
+    }
+    raw_yaml.is_some_and(|raw| {
+        raw.contains("<redacted-cache-dir>")
+            || raw.contains("<redacted-image:")
+            || raw.contains("<redacted-wrap:")
+            || raw.contains("<redacted:")
+    })
+}
+
+fn is_publish_stripped_path(path: &str) -> bool {
+    if matches!(path, "slurm.cache_dir" | "x-slurm.cache_dir") {
+        return true;
+    }
+    if let Some(rest) = path.strip_prefix("services.") {
+        let stripped_suffixes = [
+            ".command",
+            ".entrypoint",
+            ".script",
+            ".volumes",
+            ".prepare",
+            ".working_dir",
+            ".readiness.url",
+            ".readiness.pattern",
+            ".readiness.command",
+        ];
+        if stripped_suffixes.iter().any(|suf| rest.ends_with(suf)) {
+            return true;
+        }
+        if rest.contains(".environment.") || rest.ends_with(".environment") {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_uncomparable_archive_change(change: &JobDiffChange) -> bool {
+    if change
+        .left
+        .as_deref()
+        .is_some_and(is_redacted_placeholder_value)
+    {
+        return true;
+    }
+    if change.left.is_none()
+        && (change.right.as_deref() == Some(crate::redaction::REDACTED_PLACEHOLDER)
+            || is_publish_stripped_path(&change.path))
+    {
+        return true;
+    }
+    false
 }
 
 fn is_builtin_default_cache_dir_path(path: &str) -> bool {
@@ -302,6 +483,10 @@ pub struct JobMatrixRunEvidence {
     pub skipped_jsonl_lines: Option<u64>,
     /// One entry per collector the sampler recorded.
     pub collectors: Vec<JobMatrixCollectorEvidence>,
+    /// Evidence class for allocation-wide GPU energy totals (`gpu_energy_j`, `gpu_energy_wh`).
+    pub gpu_energy_evidence: Option<AllocationEvidence>,
+    /// Evidence class for allocation-wide idle GPU seconds (`idle_gpu_s`).
+    pub idle_gpu_evidence: Option<AllocationEvidence>,
 }
 
 /// Node coverage of one collector of one run as numbers (see
@@ -396,24 +581,27 @@ pub fn build_job_diff_report_with_archive_mode(
     } else {
         batch_scheduler_probes(&[left, right], options)
     };
-    let load_status = |record: &SubmissionRecord| {
-        build_status_snapshot_from_record(
+    let left_boundary = archive_mode.then_some(left.submit_dir.as_path());
+    let right_boundary = archive_mode.then_some(right.submit_dir.as_path());
+    let left_measured = MeasuredRun::load(left, archive_mode, left_boundary, false, None);
+    let right_measured = MeasuredRun::load(right, archive_mode, right_boundary, false, None);
+    let load_status = |record: &SubmissionRecord, measured: &MeasuredRun| {
+        build_status_snapshot_from_observation(
             record.clone(),
             options,
-            false,
             probes.get(&record.job_id).cloned(),
-            true,
-            archive_mode,
+            &measured.observation,
+            &measured.samples,
         )
     };
-    let left_status = match load_status(left) {
+    let left_status = match load_status(left, &left_measured) {
         Ok(snapshot) => Some(snapshot),
         Err(err) => {
             notes.push(format!("status unavailable for job {}: {err}", left.job_id));
             None
         }
     };
-    let right_status = match load_status(right) {
+    let right_status = match load_status(right, &right_measured) {
         Ok(snapshot) => Some(snapshot),
         Err(err) => {
             notes.push(format!(
@@ -451,6 +639,60 @@ pub fn build_job_diff_report_with_archive_mode(
         ));
     }
     let host_changes = host_changes(left, right, archive_mode, &mut notes);
+    let metric_changes = build_pairwise_metric_changes(
+        left,
+        right,
+        &left_measured,
+        &right_measured,
+        left_boundary,
+        right_boundary,
+        &mut notes,
+    );
+
+    // ANA-18: warn when comparing runs from different specs or disjoint service sets.
+    if let Some(warning) =
+        non_comparable_workloads_warning(&[left_config.as_ref(), right_config.as_ref()])
+    {
+        notes.push(warning);
+    }
+
+    // ANA-04 / FEAT-25: never mislead with "no config changes" when export
+    // redaction stripped fields or script_sha256 differs.
+    let any_publish_redacted = [
+        (left_config.as_ref(), left.config_snapshot_yaml.as_deref()),
+        (right_config.as_ref(), right.config_snapshot_yaml.as_deref()),
+    ]
+    .into_iter()
+    .any(|(cfg, raw)| cfg.is_some_and(|v| snapshot_is_publish_redacted(v, raw)));
+    let script_differs = provenance_changes
+        .iter()
+        .any(|change| change.path == "script_sha256");
+    let has_fingerprint_changes = config_changes
+        .iter()
+        .any(|change| change.path.starts_with("redacted_fingerprints."));
+    if has_fingerprint_changes {
+        notes.push(
+            "redacted fields (environment, commands, scripts) differ by fingerprint; raw values are hidden in exported archives"
+                .to_string(),
+        );
+    } else if config_changes.is_empty() && any_publish_redacted {
+        if script_differs {
+            notes.push(
+                "no difference in recorded settings, but redacted fields (environment, commands, scripts) were omitted during export and script_sha256 differs — something outside visible settings changed"
+                    .to_string(),
+            );
+        } else {
+            notes.push(
+                "environment, commands, and scripts were omitted during export and could not be compared"
+                    .to_string(),
+            );
+        }
+    } else if config_changes.is_empty() && resource_changes.is_empty() && script_differs {
+        notes.push(
+            "rendered script_sha256 differs even though visible settings match; something outside recorded settings changed"
+                .to_string(),
+        );
+    }
 
     JobDiffReport {
         left: left_side,
@@ -460,8 +702,303 @@ pub fn build_job_diff_report_with_archive_mode(
         host_changes,
         resource_changes,
         config_changes,
+        metric_changes,
         notes,
     }
+}
+
+fn build_pairwise_metric_changes(
+    left: &SubmissionRecord,
+    right: &SubmissionRecord,
+    left_run: &MeasuredRun,
+    right_run: &MeasuredRun,
+    left_boundary: Option<&Path>,
+    right_boundary: Option<&Path>,
+    notes: &mut Vec<String>,
+) -> Vec<JobDiffMetricChange> {
+    let mut out = Vec::new();
+    let (left_cov, left_exp, left_interval) = measured_coverage(left_run);
+    let (right_cov, right_exp, right_interval) = measured_coverage(right_run);
+    let left_gpu_covers = left_cov
+        .iter()
+        .find(|c| c.collector == "gpu")
+        .is_none_or(|c| c.coverage.supports_allocation_conclusions(left_exp));
+    let right_gpu_covers = right_cov
+        .iter()
+        .find(|c| c.collector == "gpu")
+        .is_none_or(|c| c.coverage.supports_allocation_conclusions(right_exp));
+    let left_summary = left_run.summary.as_ref();
+    let right_summary = right_run.summary.as_ref();
+    let (left_energy_ev, left_idle_ev) = allocation_totals_evidence(left_summary, left_gpu_covers);
+    let (right_energy_ev, right_idle_ev) =
+        allocation_totals_evidence(right_summary, right_gpu_covers);
+
+    let sampling_mismatch_reason = match (left_interval, right_interval) {
+        (Some(a), Some(b)) if a != b => {
+            let msg = format!(
+                "measured with different sampling ({a}s vs {b}s): energy and idle time are not comparable"
+            );
+            notes.push(msg.clone());
+            Some(msg)
+        }
+        _ => None,
+    };
+    let uptime_mismatch_reason = match (
+        left_summary.and_then(|s| s.coverage_ratio),
+        right_summary.and_then(|s| s.coverage_ratio),
+    ) {
+        (Some(a), Some(b)) if (a - b).abs() > DIFF_UPTIME_SPREAD_TOLERANCE + f64::EPSILON => {
+            Some(format!(
+                "telemetry uptime differs beyond 5 pp ({:.1}% vs {:.1}%)",
+                a * 100.0,
+                b * 100.0
+            ))
+        }
+        _ => None,
+    };
+
+    let mut push_metric = |metric: &str,
+                           label: &str,
+                           unit: Option<&str>,
+                           app_reported: bool,
+                           left_val: Option<f64>,
+                           right_val: Option<f64>,
+                           left_lb: bool,
+                           right_lb: bool,
+                           not_comparable_reason: Option<String>,
+                           decimals: usize| {
+        if left_val.is_none() && right_val.is_none() {
+            return;
+        }
+        let round = |v: f64| if decimals >= 4 { round4(v) } else { round2(v) };
+        let l = left_val.map(round);
+        let r = right_val.map(round);
+        let is_pct = unit == Some("%");
+        let (delta, delta_pct) = match (l, r, not_comparable_reason.as_ref()) {
+            (Some(lv), Some(rv), None) => {
+                let d = round(rv - lv);
+                let dp =
+                    (!is_pct && lv.abs() > 1e-12).then(|| round2((rv - lv) / lv.abs() * 100.0));
+                (Some(d), dp)
+            }
+            _ => (None, None),
+        };
+        out.push(JobDiffMetricChange {
+            metric: metric.to_string(),
+            label: label.to_string(),
+            unit: unit.map(str::to_string),
+            app_reported,
+            left: l,
+            right: r,
+            left_lower_bound: left_lb,
+            right_lower_bound: right_lb,
+            delta,
+            delta_pct,
+            not_comparable_reason,
+        });
+    };
+
+    let wall_of = |record: &SubmissionRecord, run: &MeasuredRun| -> Option<f64> {
+        run.summary
+            .as_ref()
+            .and_then(|s| s.wall_seconds)
+            .or_else(|| match &run.observation.state {
+                RuntimeStateRead::Readable { state, .. } => {
+                    let start = state.job_started_at.unwrap_or(record.submitted_at);
+                    state.job_finished_at.map(|end| end.saturating_sub(start))
+                }
+                _ => None,
+            })
+            .map(|s| s as f64)
+    };
+    push_metric(
+        "wall_seconds",
+        "wall time",
+        Some("s"),
+        false,
+        wall_of(left, left_run),
+        wall_of(right, right_run),
+        false,
+        false,
+        None,
+        2,
+    );
+    push_metric(
+        "time_to_ready_seconds",
+        "time to ready",
+        Some("s"),
+        false,
+        left_summary
+            .and_then(|s| s.time_to_ready_seconds)
+            .map(|v| v as f64),
+        right_summary
+            .and_then(|s| s.time_to_ready_seconds)
+            .map(|v| v as f64),
+        false,
+        false,
+        None,
+        2,
+    );
+
+    let integrated_reason = sampling_mismatch_reason
+        .clone()
+        .or_else(|| uptime_mismatch_reason.clone());
+    let left_energy = left_summary
+        .and_then(|s| s.gpu_energy_wh)
+        .filter(|_| left_energy_ev != AllocationEvidence::PartialNodeScope);
+    let right_energy = right_summary
+        .and_then(|s| s.gpu_energy_wh)
+        .filter(|_| right_energy_ev != AllocationEvidence::PartialNodeScope);
+    push_metric(
+        "gpu_energy_wh",
+        "GPU energy",
+        Some("Wh"),
+        false,
+        left_energy,
+        right_energy,
+        left_energy.is_some() && left_energy_ev == AllocationEvidence::LowerBound,
+        right_energy.is_some() && right_energy_ev == AllocationEvidence::LowerBound,
+        integrated_reason.clone(),
+        4,
+    );
+
+    push_metric(
+        "gpu_util_mean_pct",
+        "GPU utilization",
+        Some("%"),
+        false,
+        left_summary
+            .and_then(|s| s.gpu_util_pct.as_ref())
+            .and_then(|u| u.mean),
+        right_summary
+            .and_then(|s| s.gpu_util_pct.as_ref())
+            .and_then(|u| u.mean),
+        false,
+        false,
+        sampling_mismatch_reason,
+        2,
+    );
+
+    let left_idle = left_summary
+        .and_then(|s| s.idle_gpu_seconds)
+        .filter(|_| left_idle_ev != AllocationEvidence::PartialNodeScope);
+    let right_idle = right_summary
+        .and_then(|s| s.idle_gpu_seconds)
+        .filter(|_| right_idle_ev != AllocationEvidence::PartialNodeScope);
+    push_metric(
+        "idle_gpu_seconds",
+        "idle GPU time",
+        Some("GPU-s"),
+        false,
+        left_idle,
+        right_idle,
+        left_idle.is_some() && left_idle_ev == AllocationEvidence::LowerBound,
+        right_idle.is_some() && right_idle_ev == AllocationEvidence::LowerBound,
+        integrated_reason,
+        2,
+    );
+
+    push_metric(
+        "peak_gpu_memory_mib",
+        "peak VRAM",
+        Some("MiB"),
+        false,
+        left_summary
+            .and_then(|s| s.peak_gpu_memory_mib)
+            .map(|v| v as f64),
+        right_summary
+            .and_then(|s| s.peak_gpu_memory_mib)
+            .map(|v| v as f64),
+        false,
+        false,
+        None,
+        2,
+    );
+
+    let load_app = |record: &SubmissionRecord, run: &MeasuredRun, boundary: Option<&Path>| {
+        let t0 = match &run.observation.state {
+            RuntimeStateRead::Readable { state, .. } => {
+                state.job_started_at.unwrap_or(record.submitted_at)
+            }
+            _ => record.submitted_at,
+        };
+        let span = run
+            .summary
+            .as_ref()
+            .and_then(|s| s.wall_seconds)
+            .unwrap_or(0) as f64;
+        let mut map: BTreeMap<String, (f64, Option<String>)> = BTreeMap::new();
+        for series in load_app_metrics_for_record(record, t0, span, None, boundary) {
+            map.insert(series.name, (series.last, series.unit));
+        }
+        map
+    };
+    let left_app = load_app(left, left_run, left_boundary);
+    let right_app = load_app(right, right_run, right_boundary);
+    let app_names: BTreeSet<&str> = left_app
+        .keys()
+        .chain(right_app.keys())
+        .map(String::as_str)
+        .collect();
+    for name in app_names {
+        let l = left_app.get(name);
+        let r = right_app.get(name);
+        let unit = r
+            .and_then(|(_, u)| u.as_deref())
+            .or_else(|| l.and_then(|(_, u)| u.as_deref()));
+        push_metric(
+            &format!("app.{name}"),
+            name,
+            unit,
+            true,
+            l.map(|(v, _)| *v),
+            r.map(|(v, _)| *v),
+            false,
+            false,
+            None,
+            4,
+        );
+    }
+
+    out
+}
+
+/// Detects when compared runs come from different spec names or disjoint
+/// service sets and returns a clear non-comparable warning (`ANA-18`).
+pub(crate) fn non_comparable_workloads_warning(configs: &[Option<&Value>]) -> Option<String> {
+    let mut spec_names: BTreeSet<&str> = BTreeSet::new();
+    let mut service_sets: Vec<BTreeSet<String>> = Vec::new();
+    for cfg in configs.iter().flatten() {
+        if let Some(name) = cfg
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            spec_names.insert(name);
+        }
+        let svcs = service_names(cfg);
+        if !svcs.is_empty() {
+            service_sets.push(svcs);
+        }
+    }
+    let has_disjoint_services = (0..service_sets.len()).any(|i| {
+        ((i + 1)..service_sets.len()).any(|j| service_sets[i].is_disjoint(&service_sets[j]))
+    });
+    if spec_names.len() >= 2 {
+        let names: Vec<&str> = spec_names.into_iter().collect();
+        return Some(format!(
+            "these runs come from different projects/specs ({}); differences reflect different workloads",
+            names.join(" vs ")
+        ));
+    }
+    if has_disjoint_services {
+        return Some(
+            "these runs come from different projects/specs (disjoint service sets); differences reflect different workloads"
+                .to_string(),
+        );
+    }
+    None
 }
 
 /// Builds an N-way comparison matrix across several tracked job submissions.
@@ -561,11 +1098,32 @@ pub(crate) fn build_job_matrix_and_project<T>(
     matrix_host_rows(&host_facts, &mut rows, &mut notes);
     matrix_resource_rows(&configs, &mut rows);
     matrix_config_rows(&configs, &mut rows);
-    let evidence = matrix_evidence_rows(records, &summaries, coverage, &mut rows, &mut notes);
+    let gpu_covers_per_run: Vec<bool> = coverage
+        .iter()
+        .map(|(collectors, expected, _)| {
+            collectors
+                .iter()
+                .find(|c| c.collector == "gpu")
+                .is_none_or(|c| c.coverage.supports_allocation_conclusions(*expected))
+        })
+        .collect();
+    let run_totals_evidence: Vec<(AllocationEvidence, AllocationEvidence)> = summaries
+        .iter()
+        .zip(&gpu_covers_per_run)
+        .map(|(summary, &gpu_covers)| allocation_totals_evidence(summary.as_ref(), gpu_covers))
+        .collect();
+    let evidence = matrix_evidence_rows(
+        records,
+        &summaries,
+        &run_totals_evidence,
+        coverage,
+        &mut rows,
+        &mut notes,
+    );
     matrix_metrics_rows(&summaries, &mut rows);
     let mut phase_summaries = Vec::new();
     if by_phase {
-        matrix_phase_rows(&phase_reports, &mut rows);
+        matrix_phase_rows(&phase_reports, &run_totals_evidence, &mut rows);
         for (rec, report) in records.iter().zip(phase_reports) {
             if let Some(phases) = report {
                 phase_summaries.push(JobMatrixRunPhases {
@@ -590,6 +1148,51 @@ pub(crate) fn build_job_matrix_and_project<T>(
         ));
     }
 
+    // ANA-18: warn when comparing runs from different spec names or disjoint service sets.
+    let cfg_refs: Vec<Option<&Value>> = configs.iter().map(Option::as_ref).collect();
+    if let Some(warning) = non_comparable_workloads_warning(&cfg_refs) {
+        notes.push(warning);
+    }
+
+    // ANA-04 / FEAT-25: surface when export redaction hid fields or script_sha256 differs.
+    let has_config_or_resource_diff = rows
+        .iter()
+        .any(|row| matches!(row.section.as_str(), "config" | "resources"));
+    let any_publish_redacted = configs.iter().zip(records.iter()).any(|(cfg, rec)| {
+        cfg.as_ref()
+            .is_some_and(|v| snapshot_is_publish_redacted(v, rec.config_snapshot_yaml.as_deref()))
+    });
+    let distinct_scripts: BTreeSet<&str> = records
+        .iter()
+        .filter_map(|r| r.script_sha256.as_deref())
+        .collect();
+    let has_fingerprint_diff = rows
+        .iter()
+        .any(|row| row.section == "config" && row.path.starts_with("redacted_fingerprints."));
+    if has_fingerprint_diff {
+        notes.push(
+            "redacted fields (environment, commands, scripts) differ by fingerprint; raw values are hidden in exported archives"
+                .to_string(),
+        );
+    } else if !has_config_or_resource_diff && any_publish_redacted {
+        if distinct_scripts.len() >= 2 {
+            notes.push(format!(
+                "no difference in recorded settings, but redacted fields (environment, commands, scripts) were omitted during export and the generated script differs ({} versions) — something outside visible settings changed; group by --factor script_sha256",
+                distinct_scripts.len()
+            ));
+        } else {
+            notes.push(
+                "environment, commands, and scripts were omitted during export and could not be compared"
+                    .to_string(),
+            );
+        }
+    } else if !has_config_or_resource_diff && distinct_scripts.len() >= 2 {
+        notes.push(format!(
+            "no difference in visible settings, but the generated script differs ({} versions) — something outside recorded settings changed; group by --factor script_sha256",
+            distinct_scripts.len()
+        ));
+    }
+
     (
         JobMatrixReport {
             runs: sides.iter().map(matrix_run_from_side).collect(),
@@ -606,7 +1209,50 @@ fn clean_zero(v: f64) -> f64 {
     if v.abs() < 1e-9 { 0.0 } else { v }
 }
 
-fn matrix_phase_rows(phase_reports: &[Option<PhaseTelemetryReport>], rows: &mut Vec<JobMatrixRow>) {
+fn format_evidenced_f64(
+    value: Option<f64>,
+    evidence: AllocationEvidence,
+    decimals: usize,
+) -> Option<String> {
+    if evidence == AllocationEvidence::PartialNodeScope {
+        return None;
+    }
+    let v = clean_zero(value?);
+    let formatted = if decimals >= 4 {
+        format!("{v:.4}")
+    } else {
+        format!("{v:.2}")
+    };
+    if evidence == AllocationEvidence::LowerBound {
+        Some(format!("≥{formatted}"))
+    } else {
+        Some(formatted)
+    }
+}
+
+fn phase_cell_evidence(
+    run_evidence: AllocationEvidence,
+    phase: &super::phases::PhaseTelemetryRow,
+) -> AllocationEvidence {
+    if run_evidence == AllocationEvidence::PartialNodeScope {
+        return AllocationEvidence::PartialNodeScope;
+    }
+    if run_evidence == AllocationEvidence::LowerBound
+        || phase.degraded_coverage
+        || phase.uncovered_seconds > 0.0
+        || phase.coverage_ratio.is_some_and(|r| r < 1.0 - 1e-6)
+    {
+        AllocationEvidence::LowerBound
+    } else {
+        AllocationEvidence::Complete
+    }
+}
+
+fn matrix_phase_rows(
+    phase_reports: &[Option<PhaseTelemetryReport>],
+    run_totals_evidence: &[(AllocationEvidence, AllocationEvidence)],
+    rows: &mut Vec<JobMatrixRow>,
+) {
     fn find_phase<'a>(
         report: &'a Option<PhaseTelemetryReport>,
         name: &str,
@@ -671,10 +1317,18 @@ fn matrix_phase_rows(phase_reports: &[Option<PhaseTelemetryReport>], rows: &mut 
             &format!("phases.{name}.declared_idle_gpu_seconds"),
             phase_reports
                 .iter()
-                .map(|r| {
-                    find_phase(r, name)
-                        .and_then(|p| p.declared_idle_gpu_seconds)
-                        .map(|v| format!("{:.2}", clean_zero(v)))
+                .enumerate()
+                .map(|(idx, r)| {
+                    let idle_ev = run_totals_evidence
+                        .get(idx)
+                        .map_or(AllocationEvidence::Complete, |&(_, idle)| idle);
+                    find_phase(r, name).and_then(|p| {
+                        format_evidenced_f64(
+                            p.declared_idle_gpu_seconds,
+                            phase_cell_evidence(idle_ev, p),
+                            2,
+                        )
+                    })
                 })
                 .collect(),
         );
@@ -684,10 +1338,18 @@ fn matrix_phase_rows(phase_reports: &[Option<PhaseTelemetryReport>], rows: &mut 
             &format!("phases.{name}.undeclared_idle_gpu_seconds"),
             phase_reports
                 .iter()
-                .map(|r| {
-                    find_phase(r, name)
-                        .and_then(|p| p.undeclared_idle_gpu_seconds)
-                        .map(|v| format!("{:.2}", clean_zero(v)))
+                .enumerate()
+                .map(|(idx, r)| {
+                    let idle_ev = run_totals_evidence
+                        .get(idx)
+                        .map_or(AllocationEvidence::Complete, |&(_, idle)| idle);
+                    find_phase(r, name).and_then(|p| {
+                        format_evidenced_f64(
+                            p.undeclared_idle_gpu_seconds,
+                            phase_cell_evidence(idle_ev, p),
+                            2,
+                        )
+                    })
                 })
                 .collect(),
         );
@@ -697,10 +1359,14 @@ fn matrix_phase_rows(phase_reports: &[Option<PhaseTelemetryReport>], rows: &mut 
             &format!("phases.{name}.gpu_energy_wh"),
             phase_reports
                 .iter()
-                .map(|r| {
-                    find_phase(r, name)
-                        .and_then(|p| p.gpu_energy_wh)
-                        .map(|v| format!("{:.4}", clean_zero(v)))
+                .enumerate()
+                .map(|(idx, r)| {
+                    let energy_ev = run_totals_evidence
+                        .get(idx)
+                        .map_or(AllocationEvidence::Complete, |&(energy, _)| energy);
+                    find_phase(r, name).and_then(|p| {
+                        format_evidenced_f64(p.gpu_energy_wh, phase_cell_evidence(energy_ev, p), 4)
+                    })
                 })
                 .collect(),
         );
@@ -1010,6 +1676,7 @@ fn measured_coverage(run: &MeasuredRun) -> MatrixCoverage {
 fn matrix_evidence_rows(
     records: &[SubmissionRecord],
     summaries: &[Option<RunTelemetrySummary>],
+    run_totals_evidence: &[(AllocationEvidence, AllocationEvidence)],
     loaded: Vec<MatrixCoverage>,
     rows: &mut Vec<JobMatrixRow>,
     notes: &mut Vec<String>,
@@ -1017,8 +1684,14 @@ fn matrix_evidence_rows(
     let evidence: Vec<JobMatrixRunEvidence> = loaded
         .iter()
         .zip(summaries)
-        .map(|((collectors, expected, interval), summary)| {
+        .enumerate()
+        .map(|(idx, ((collectors, expected, interval), summary))| {
             let summary = summary.as_ref();
+            let (gpu_energy_evidence, idle_gpu_evidence) =
+                match (summary, run_totals_evidence.get(idx)) {
+                    (Some(_), Some(&(energy_ev, idle_ev))) => (Some(energy_ev), Some(idle_ev)),
+                    _ => (None, None),
+                };
             JobMatrixRunEvidence {
                 telemetry_uptime_ratio: summary.and_then(|m| m.coverage_ratio),
                 wall_seconds: summary.and_then(|m| m.wall_seconds),
@@ -1043,6 +1716,8 @@ fn matrix_evidence_rows(
                         degraded_ticks: c.coverage.degraded_ticks,
                     })
                     .collect(),
+                gpu_energy_evidence,
+                idle_gpu_evidence,
             }
         })
         .collect();
@@ -1169,18 +1844,27 @@ fn matrix_evidence_rows(
         );
     }
 
+    // ANA-14: align incomplete-telemetry and unequal-uptime alarm notes with
+    // `allocation_totals_evidence` and the documented 5-pp uptime tolerance.
     let mut incomplete_jobs = Vec::new();
     for (idx, record) in records.iter().enumerate() {
-        let ratio_incomplete = summaries
+        let gpu_covers_allocation = coverages
             .get(idx)
-            .and_then(|s| s.as_ref())
-            .is_some_and(|m| {
-                m.uncovered_seconds > 0.0 || m.coverage_ratio.is_some_and(|r| r < 1.0)
-            });
+            .and_then(|(list, expected)| {
+                list.iter()
+                    .find(|c| c.collector == "gpu")
+                    .map(|c| c.coverage.supports_allocation_conclusions(*expected))
+            })
+            .unwrap_or(true);
+        let summary = summaries.get(idx).and_then(Option::as_ref);
+        let (energy_ev, idle_ev) = allocation_totals_evidence(summary, gpu_covers_allocation);
+        let evidence_incomplete = summary.is_some()
+            && (energy_ev != AllocationEvidence::Complete
+                || idle_ev != AllocationEvidence::Complete);
         let collector_degraded = coverages
             .get(idx)
             .is_some_and(|(list, _)| list.iter().any(|c| c.coverage.degraded));
-        if ratio_incomplete || collector_degraded {
+        if evidence_incomplete || collector_degraded {
             incomplete_jobs.push(record.job_id.as_str());
         }
     }
@@ -1190,8 +1874,33 @@ fn matrix_evidence_rows(
             incomplete_jobs.join(", ")
         ));
     }
-    if !collapse_identical(&coverage_ratios) && coverage_ratios.iter().any(Option::is_some) {
-        notes.push(UNEQUAL_TELEMETRY_NOTE.to_string());
+    let numeric_ratios: Vec<Option<f64>> = summaries
+        .iter()
+        .map(|s| s.as_ref().and_then(|m| m.coverage_ratio))
+        .collect();
+    let present_ratios: Vec<f64> = numeric_ratios.iter().flatten().copied().collect();
+    if !present_ratios.is_empty() {
+        let missing_on_some = present_ratios.len() < numeric_ratios.len();
+        let (min_r, max_r) = present_ratios
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+                (lo.min(v), hi.max(v))
+            });
+        let exceeds_tolerance = (max_r - min_r) > DIFF_UPTIME_SPREAD_TOLERANCE + f64::EPSILON;
+        if missing_on_some || exceeds_tolerance {
+            notes.push(UNEQUAL_TELEMETRY_NOTE.to_string());
+        }
+    }
+    let distinct_intervals: BTreeSet<u64> = evidence
+        .iter()
+        .filter_map(|e| e.sampler_interval_seconds)
+        .collect();
+    if distinct_intervals.len() >= 2 {
+        let listed: Vec<String> = distinct_intervals.iter().map(|s| format!("{s}s")).collect();
+        notes.push(format!(
+            "measured with different sampling ({}): energy and idle time are not comparable",
+            listed.join(" vs ")
+        ));
     }
     evidence
 }
@@ -1210,6 +1919,7 @@ fn matrix_metrics_rows(summaries: &[Option<RunTelemetrySummary>], rows: &mut Vec
     }
     let fmt_u64 = |opt: Option<u64>| opt.map(|v| v.to_string());
     let fmt_f64 = |opt: Option<f64>| opt.map(|v| format!("{:.2}", clean_zero(v)));
+    let fmt_f64_4 = |opt: Option<f64>| opt.map(|v| format!("{:.4}", clean_zero(v)));
 
     push_matrix_row_if_any_present(
         rows,
@@ -1305,10 +2015,7 @@ fn matrix_metrics_rows(summaries: &[Option<RunTelemetrySummary>], rows: &mut Vec
         "gpu_energy_j",
         summaries
             .iter()
-            .map(|s| {
-                s.as_ref()
-                    .and_then(|m| m.gpu_energy_joules.map(|v| format!("{:.2}", clean_zero(v))))
-            })
+            .map(|s| fmt_f64(s.as_ref().and_then(|m| m.gpu_energy_joules)))
             .collect(),
     );
     push_matrix_row_if_any_present(
@@ -1317,10 +2024,7 @@ fn matrix_metrics_rows(summaries: &[Option<RunTelemetrySummary>], rows: &mut Vec
         "gpu_energy_wh",
         summaries
             .iter()
-            .map(|s| {
-                s.as_ref()
-                    .and_then(|m| m.gpu_energy_wh.map(|v| format!("{:.4}", clean_zero(v))))
-            })
+            .map(|s| fmt_f64_4(s.as_ref().and_then(|m| m.gpu_energy_wh)))
             .collect(),
     );
 }
@@ -1721,7 +2425,9 @@ fn push_config_row(
                 .map(value_label)
         })
         .collect();
-    mask_private_cells(&mut values, |label| public_config_value(path, label));
+    mask_private_cells(&mut values, |label| {
+        public_config_value(path, label) || is_redacted_fingerprint_token(label)
+    });
     push_matrix_row_if_different(rows, section, path.join("."), values);
 }
 
@@ -2190,7 +2896,7 @@ pub fn remote_comparison_yaml(snapshot: &str) -> Result<String> {
         Ok(())
     }
 
-    let mut value: Value = serde_norway::from_str(snapshot)
+    let mut value: Value = parse_upgraded_snapshot_json(snapshot)
         .map_err(|_| anyhow::anyhow!("could not parse configuration for remote comparison"))?;
     project(&mut value, &mut Vec::new())?;
     Ok(serde_norway::to_string(&value)?)
@@ -2215,7 +2921,7 @@ fn push_value_change_if_different(
     }
     let project = |value: &Value| {
         let label = value_label(value);
-        if public_config_value(path, &label) {
+        if public_config_value(path, &label) || is_redacted_fingerprint_token(&label) {
             label
         } else {
             crate::redaction::REDACTED_PLACEHOLDER.to_owned()
@@ -3474,6 +4180,505 @@ mod tests {
             }),
             "expected matrix profiler confounder note: {:?}",
             matrix.notes
+        );
+    }
+
+    #[test]
+    fn ana05_pairwise_diff_populates_runtime_gpu_energy_and_app_metrics() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let left = local_diff_record(
+            tmpdir.path(),
+            "201",
+            "name: eval-bench\nservices:\n  app:\n    image: app:1\n",
+        );
+        let right = local_diff_record(
+            tmpdir.path(),
+            "202",
+            "name: eval-bench\nservices:\n  app:\n    image: app:1\n",
+        );
+        let write_run = |rec: &SubmissionRecord, wall: u64, util: u32, power: u32, acc: f64| {
+            let start = 1_765_093_600u64;
+            let end = start + wall;
+            write_local_diff_record(
+                rec,
+                &format!(
+                    r#"{{"backend":"local","job_status":"COMPLETED","job_exit_code":0,"job_started_at":{start},"job_finished_at":{end},"services":[{{"service_name":"app","started_at":{start},"finished_at":{end},"completed_successfully":true,"last_exit_code":0}}]}}"#
+                ),
+            );
+            let root = super::super::record::runtime_job_root_for_record(rec);
+            let metrics = root.join("metrics");
+            fs::create_dir_all(&metrics).unwrap();
+            fs::write(
+                metrics.join("meta.json"),
+                r#"{"interval_seconds":5,"collectors":[{"name":"gpu","enabled":true,"available":true,"coverage":{"scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false,"degraded_ticks":0}}]}"#,
+            )
+            .unwrap();
+            let mut gpu = String::new();
+            let mut cov = String::new();
+            for step in (0..=wall).step_by(5) {
+                let ts = start + step;
+                let iso = crate::time_util::format_unix_rfc3339_utc(ts);
+                gpu.push_str(&format!(
+                    r#"{{"sampled_at":"{iso}","node":"n0","index":"0","uuid":"gpu-0","utilization_gpu":"{util}","memory_used_mib":"12000","memory_total_mib":"24564","power_draw_w":"{power}.0"}}"#
+                ));
+                gpu.push('\n');
+                cov.push_str(&format!(
+                    r#"{{"ts":{ts},"collector":"gpu","scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false}}"#
+                ));
+                cov.push('\n');
+            }
+            fs::write(metrics.join("gpu.jsonl"), gpu).unwrap();
+            fs::write(metrics.join("coverage.jsonl"), cov).unwrap();
+            fs::write(
+                root.join("app_metrics.jsonl"),
+                format!(
+                    r#"{{"ts":{end},"metric":"lm_eval_acc","value":{acc},"unit":"ratio","direction":"higher_is_better"}}"#
+                ) + "\n",
+            )
+            .unwrap();
+        };
+        write_run(&left, 200, 80, 300, 0.688);
+        write_run(&right, 100, 60, 200, 0.560);
+
+        let report = build_job_diff_report(&left, &right, &SchedulerOptions::default());
+        let find_metric = |id: &str| {
+            report
+                .metric_changes
+                .iter()
+                .find(|m| m.metric == id)
+                .unwrap_or_else(|| panic!("missing metric {id}: {:?}", report.metric_changes))
+        };
+        let wall = find_metric("wall_seconds");
+        assert_eq!(wall.left, Some(200.0));
+        assert_eq!(wall.right, Some(100.0));
+        assert_eq!(wall.delta, Some(-100.0));
+        assert_eq!(wall.delta_pct, Some(-50.0));
+
+        let energy = find_metric("gpu_energy_wh");
+        assert!(energy.left.unwrap() > energy.right.unwrap());
+        assert!(energy.delta_pct.unwrap() < 0.0);
+
+        let acc = find_metric("app.lm_eval_acc");
+        assert!(acc.app_reported);
+        assert_eq!(acc.left, Some(0.688));
+        assert_eq!(acc.right, Some(0.56));
+    }
+
+    #[test]
+    fn ana14_matrix_notes_respect_complete_allocation_evidence_and_5pp_uptime_tolerance() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let r1 = local_diff_record(
+            tmpdir.path(),
+            "221",
+            "name: port-bench\nservices:\n  app:\n    image: app:1\n",
+        );
+        let r2 = local_diff_record(
+            tmpdir.path(),
+            "222",
+            "name: port-bench\nservices:\n  app:\n    image: app:1\n",
+        );
+        // Both runs have a short 3s post-sampler tail (<= 1 sampling interval of 5s):
+        // allocation_evidence is Complete, uptime is 97.6% vs 97.3% (0.3 pp apart <= 5 pp).
+        for (rec, wall, tail) in [(&r1, 125u64, 3u64), (&r2, 110u64, 3u64)] {
+            let start = 1_765_093_600u64;
+            let end = start + wall;
+            write_local_diff_record(
+                rec,
+                &format!(
+                    r#"{{"backend":"local","job_status":"COMPLETED","job_exit_code":0,"job_started_at":{start},"job_finished_at":{end},"services":[{{"service_name":"app","started_at":{start},"finished_at":{end},"completed_successfully":true,"last_exit_code":0}}]}}"#
+                ),
+            );
+            let root = super::super::record::runtime_job_root_for_record(rec);
+            let metrics = root.join("metrics");
+            fs::create_dir_all(&metrics).unwrap();
+            fs::write(
+                metrics.join("meta.json"),
+                r#"{"interval_seconds":5,"collectors":[{"name":"gpu","enabled":true,"available":true,"coverage":{"scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false,"degraded_ticks":0}}]}"#,
+            )
+            .unwrap();
+            let last_sample = wall - tail;
+            let mut cov = String::new();
+            for step in (0..=last_sample).step_by(5) {
+                cov.push_str(&format!(
+                    r#"{{"ts":{},"collector":"gpu","scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false}}"#,
+                    start + step
+                ));
+                cov.push('\n');
+            }
+            fs::write(metrics.join("coverage.jsonl"), cov).unwrap();
+        }
+        let report = build_job_matrix_report(&[r1, r2], &SchedulerOptions::default());
+        assert!(
+            !report
+                .notes
+                .iter()
+                .any(|n| n.starts_with(INCOMPLETE_TELEMETRY_NOTE_START)),
+            "complete runs with 3s tail must not trigger incomplete telemetry alarm: {:?}",
+            report.notes
+        );
+        assert!(
+            !report.notes.iter().any(|n| n == UNEQUAL_TELEMETRY_NOTE),
+            "runs within 5 pp uptime tolerance must not trigger unequal uptime alarm: {:?}",
+            report.notes
+        );
+    }
+
+    #[test]
+    fn ana18_diff_warns_on_different_spec_names_or_disjoint_services() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let left = local_diff_record(
+            tmpdir.path(),
+            "194",
+            "name: benchmark-blackout\nservices:\n  driver:\n    image: app:1\n",
+        );
+        let right = local_diff_record(
+            tmpdir.path(),
+            "205",
+            "name: benchmark-vllm-eval\nservices:\n  vllm:\n    image: vllm:1\n  client:\n    image: python:3.11\n",
+        );
+        let pair = build_job_diff_report(&left, &right, &SchedulerOptions::default());
+        assert!(
+            pair.notes.iter().any(|n| {
+                n.contains("different projects/specs")
+                    && n.contains("differences reflect different workloads")
+            }),
+            "expected non-comparable workload warning: {:?}",
+            pair.notes
+        );
+        let matrix = build_job_matrix_report(&[left, right], &SchedulerOptions::default());
+        assert!(
+            matrix
+                .notes
+                .iter()
+                .any(|n| n.contains("different projects/specs")),
+            "expected non-comparable workload warning in matrix: {:?}",
+            matrix.notes
+        );
+    }
+
+    #[test]
+    fn feat25_spec_diff_summarizes_redacted_archive_fields_and_preserves_real_changes() {
+        let archived_snapshot = concat!(
+            "name: bench-eval\n",
+            "slurm:\n",
+            "  time: \"00:30:00\"\n",
+            "  mem: 48G\n",
+            "  cache_dir: <redacted-cache-dir>\n",
+            "redacted_fingerprints:\n",
+            "  services.client.command: <redacted:a1b2c3d4>\n",
+            "  services.client.environment: <redacted:11223344>\n",
+            "services:\n",
+            "  client:\n",
+            "    image: python:3.11\n",
+        );
+        let current_spec = concat!(
+            "name: bench-eval\n",
+            "slurm:\n",
+            "  time: \"01:00:00\"\n",
+            "  mem: 48G\n",
+            "  cache_dir: /home/user/cache\n",
+            "services:\n",
+            "  client:\n",
+            "    image: python:3.11\n",
+            "    command: [python, eval.py]\n",
+            "    volumes: [/data:/data:ro]\n",
+            "    environment:\n",
+            "      LM_EVAL_LIMIT: \"80\"\n",
+        );
+        let report = build_spec_diff_report(
+            "205",
+            100,
+            Path::new("compose.yaml"),
+            archived_snapshot,
+            current_spec,
+        )
+        .expect("spec diff");
+
+        // Only the real slurm.time change appears in config/resource changes.
+        assert_eq!(
+            report.resource_changes.len(),
+            1,
+            "{:?}",
+            report.resource_changes
+        );
+        assert_eq!(report.resource_changes[0].path, "slurm.time");
+        assert_eq!(
+            report.config_changes.len(),
+            1,
+            "{:?}",
+            report.config_changes
+        );
+        assert_eq!(report.config_changes[0].path, "slurm.time");
+
+        // Redacted archive fields are summarized instead of listed as <missing> -> <redacted>.
+        assert!(
+            report.redacted_uncomparable_count >= 4,
+            "expected redacted count >= 4, got {}: {:?}",
+            report.redacted_uncomparable_count,
+            report.redacted_uncomparable_paths
+        );
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("not comparable (redacted in archive)")),
+            "{:?}",
+            report.notes
+        );
+    }
+
+    #[test]
+    fn ana04_diff_notes_redacted_export_and_differing_script_sha256() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let snapshot = concat!(
+            "name: bench-eval\n",
+            "slurm:\n",
+            "  cache_dir: <redacted-cache-dir>\n",
+            "services:\n",
+            "  client:\n",
+            "    image: python:3.11\n",
+        );
+        let mut left = local_diff_record(tmpdir.path(), "201", snapshot);
+        let mut right = local_diff_record(tmpdir.path(), "202", snapshot);
+        left.script_sha256 = Some("a".repeat(64));
+        right.script_sha256 = Some("b".repeat(64));
+
+        let pair = build_job_diff_report(&left, &right, &SchedulerOptions::default());
+        assert!(
+            pair.notes.iter().any(|n| {
+                n.contains("omitted during export") && n.contains("script_sha256 differs")
+            }),
+            "{:?}",
+            pair.notes
+        );
+        let matrix = build_job_matrix_report(&[left, right], &SchedulerOptions::default());
+        assert!(
+            matrix.notes.iter().any(|n| {
+                n.contains("omitted during export") && n.contains("--factor script_sha256")
+            }),
+            "{:?}",
+            matrix.notes
+        );
+    }
+
+    #[test]
+    fn spec_diff_and_remote_comparison_upgrade_v1_snapshots_to_v2_before_diffing() {
+        let v1 = concat!(
+            "name: demo\n",
+            "x-slurm:\n",
+            "  partition: gpu\n",
+            "  nodes: 2\n",
+            "services:\n",
+            "  train:\n",
+            "    image: pytorch:2.5\n",
+            "    x-slurm:\n",
+            "      gpus: 4\n",
+        );
+        let v2 = concat!(
+            "name: demo\n",
+            "slurm:\n",
+            "  partition: gpu\n",
+            "  nodes: 2\n",
+            "services:\n",
+            "  train:\n",
+            "    image: pytorch:2.5\n",
+            "    slurm:\n",
+            "      gpus: 4\n",
+        );
+        let diff = build_spec_diff_report_with_options(
+            "301",
+            1_700_000_000,
+            Path::new("/work/compose.yaml"),
+            v1,
+            v2,
+            &SpecDiffOptions::default(),
+        )
+        .expect("spec diff");
+        assert!(
+            diff.config_changes.is_empty(),
+            "equivalent v1 and v2 snapshots must have zero config changes: {:?}",
+            diff.config_changes
+        );
+        assert!(
+            diff.resource_changes.is_empty(),
+            "equivalent v1 and v2 snapshots must have zero resource changes: {:?}",
+            diff.resource_changes
+        );
+
+        let remote_v1 = remote_comparison_yaml(v1).expect("remote v1");
+        let remote_v2 = remote_comparison_yaml(v2).expect("remote v2");
+        assert_eq!(
+            remote_v1, remote_v2,
+            "remote comparison YAML must canonicalize v1 snapshots to v2"
+        );
+    }
+
+    #[test]
+    fn matrix_metrics_and_phase_rows_prefix_lower_bounds_and_omit_partial_node_scope() {
+        let make_summary = |ev: AllocationEvidence, wh: f64, idle: f64| RunTelemetrySummary {
+            observed_seconds: 60.0,
+            uncovered_seconds: if ev == AllocationEvidence::Complete {
+                0.0
+            } else {
+                20.0
+            },
+            coverage_ratio: Some(if ev == AllocationEvidence::Complete {
+                1.0
+            } else {
+                0.75
+            }),
+            allocation_evidence: Some(ev),
+            cpu_util_pct: None,
+            gpu_util_pct: None,
+            peak_gpu_memory_mib: None,
+            peak_fleet_gpu_memory_mib: None,
+            idle_gpu_seconds: Some(idle),
+            idle_gpu_threshold_pct: 5.0,
+            idle_gpu_basis: None,
+            gpu_energy_joules: Some(wh * 3600.0),
+            gpu_energy_wh: Some(wh),
+            gpu_power_mean_w: Some(200.0),
+            gpu_power_paired_wall_seconds: Some(60.0),
+            gpu_energy_basis: None,
+            queue_wait_seconds: None,
+            time_to_ready_seconds: None,
+            wall_seconds: Some(60),
+            parsed_jsonl_lines: 10,
+            skipped_jsonl_lines: 0,
+            unobserved_tail_seconds: None,
+            unobserved_tail_known: true,
+            summarized_attempt: None,
+            total_attempts: None,
+            attempt_scope: None,
+        };
+        let summaries = vec![
+            Some(make_summary(AllocationEvidence::Complete, 10.0, 5.0)),
+            Some(make_summary(AllocationEvidence::LowerBound, 8.0, 4.0)),
+            Some(make_summary(AllocationEvidence::PartialNodeScope, 6.0, 3.0)),
+        ];
+        let evidence = vec![
+            (AllocationEvidence::Complete, AllocationEvidence::Complete),
+            (
+                AllocationEvidence::LowerBound,
+                AllocationEvidence::LowerBound,
+            ),
+            (
+                AllocationEvidence::PartialNodeScope,
+                AllocationEvidence::PartialNodeScope,
+            ),
+        ];
+        let mut rows = Vec::new();
+        // Run-level matrix_metrics_rows preserves parseable numeric values for
+        // CSV/JSON; human text/markdown renderers qualify cells using
+        // `JobMatrixRunEvidence::{gpu_energy_evidence, idle_gpu_evidence}`.
+        matrix_metrics_rows(&summaries, &mut rows);
+        let energy_row = rows
+            .iter()
+            .find(|r| r.path == "gpu_energy_wh")
+            .expect("gpu_energy_wh row");
+        assert_eq!(
+            energy_row.values,
+            vec![
+                Some("10.0000".to_string()),
+                Some("8.0000".to_string()),
+                Some("6.0000".to_string()),
+            ]
+        );
+        let idle_row = rows
+            .iter()
+            .find(|r| r.path == "idle_gpu_s")
+            .expect("idle_gpu_s row");
+        assert_eq!(
+            idle_row.values,
+            vec![
+                Some("5.00".to_string()),
+                Some("4.00".to_string()),
+                Some("3.00".to_string()),
+            ]
+        );
+
+        let make_phase_report = |degraded: bool, wh: f64, idle: f64| PhaseTelemetryReport {
+            source: super::super::phases::PhaseSourceKind::Declared,
+            sampler_interval_seconds: 5,
+            phases: vec![super::super::phases::PhaseTelemetryRow {
+                name: "train".to_string(),
+                track: "main".to_string(),
+                kind: "declared".to_string(),
+                iteration_count: 1,
+                expected_count: None,
+                start_unix: None,
+                end_unix: None,
+                not_before_unix: None,
+                boundary_uncertainty_seconds: None,
+                boundary_energy_uncertainty_wh: None,
+                active: false,
+                overrun: false,
+                too_short: false,
+                expect_seconds: None,
+                warn_after_seconds: None,
+                min_seconds: None,
+                expect_idle: Vec::new(),
+                duration_seconds: 60.0,
+                observed_seconds: if degraded { 40.0 } else { 60.0 },
+                uncovered_seconds: if degraded { 20.0 } else { 0.0 },
+                coverage_ratio: Some(if degraded { 0.67 } else { 1.0 }),
+                degraded_coverage: degraded,
+                unobserved: false,
+                sub_interval: false,
+                cpu_util_pct: None,
+                gpu_util_pct: None,
+                peak_gpu_memory_mib: None,
+                idle_gpu_seconds: Some(idle),
+                declared_idle_gpu_seconds: Some(0.0),
+                undeclared_idle_gpu_seconds: Some(idle),
+                gpu_energy_joules: Some(wh * 3600.0),
+                gpu_energy_wh: Some(wh),
+                gpu_power_mean_w: Some(200.0),
+            }],
+            conservation: super::super::phases::PhaseConservationSummary {
+                wall_seconds_total: Some(60),
+                main_track_duration_seconds: 60.0,
+                unattributed_duration_seconds: 0.0,
+                idle_gpu_seconds_total: Some(idle),
+                main_track_idle_gpu_seconds: Some(idle),
+                declared_idle_gpu_seconds_total: Some(0.0),
+                undeclared_idle_gpu_seconds_total: Some(idle),
+                unattributed_idle_gpu_seconds: Some(0.0),
+                idle_gpu_residual_seconds: Some(0.0),
+                gpu_energy_wh_total: Some(wh),
+                main_track_gpu_energy_wh: Some(wh),
+                unattributed_gpu_energy_wh: Some(0.0),
+                withheld_sub_interval_gpu_energy_wh: None,
+                partial_coverage_residual_gpu_energy_wh: None,
+                conserved_within_tolerance: true,
+            },
+        };
+        let phase_reports = vec![
+            Some(make_phase_report(false, 10.0, 5.0)),
+            Some(make_phase_report(true, 8.0, 4.0)),
+            Some(make_phase_report(false, 6.0, 3.0)),
+        ];
+        let mut phase_rows = Vec::new();
+        matrix_phase_rows(&phase_reports, &evidence, &mut phase_rows);
+        let phase_energy = phase_rows
+            .iter()
+            .find(|r| r.path == "phases.train.gpu_energy_wh")
+            .expect("phase energy row");
+        assert_eq!(
+            phase_energy.values,
+            vec![
+                Some("10.0000".to_string()),
+                Some("≥8.0000".to_string()),
+                None
+            ]
+        );
+        let phase_idle = phase_rows
+            .iter()
+            .find(|r| r.path == "phases.train.undeclared_idle_gpu_seconds")
+            .expect("phase idle row");
+        assert_eq!(
+            phase_idle.values,
+            vec![Some("5.00".to_string()), Some("≥4.00".to_string()), None]
         );
     }
 }

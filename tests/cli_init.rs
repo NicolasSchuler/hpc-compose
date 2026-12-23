@@ -91,8 +91,13 @@ fn help_and_template_discovery_surface_guided_workflows() {
     assert!(top_help_stdout.contains("hpc-compose debug --preflight"));
     assert!(top_help_stdout.contains("./compose.yaml (or ./compose.yml)"));
     // `--help` lists every command under its workflow group with its own about.
-    assert!(top_help_stdout.contains("Plan/Run: inspect statically, then submit or launch"));
-    assert!(top_help_stdout.contains("Observe/Debug: monitor, inspect, and diagnose runs"));
+    assert!(top_help_stdout.contains("Everyday: plan, submit, monitor, and stop jobs"));
+    assert!(
+        top_help_stdout.contains("Check setup: validate specs, lint, and verify cluster tooling")
+    );
+    assert!(
+        top_help_stdout.contains("Results: inspect services, metrics, comparisons, and outputs")
+    );
     assert!(
         top_help_stdout.contains("  plan         Validate and preview a static execution plan")
     );
@@ -112,7 +117,7 @@ fn help_and_template_discovery_surface_guided_workflows() {
     // The guide and command groups come before the global options, and clap's
     // flat `Commands:` list is replaced by the grouped listing.
     assert!(!top_help_stdout.contains("\nCommands:\n"));
-    let groups_at = top_help_stdout.find("Plan/Run:").expect("groups");
+    let groups_at = top_help_stdout.find("Everyday:").expect("groups");
     let options_at = top_help_stdout
         .find("Global options:")
         .expect("global options");
@@ -124,7 +129,7 @@ fn help_and_template_discovery_surface_guided_workflows() {
     assert_success(&short_help);
     let short_help_stdout = stdout_text(&short_help);
     assert!(short_help_stdout.contains("Start here:"));
-    assert!(!short_help_stdout.contains("Plan/Run:"));
+    assert!(!short_help_stdout.contains("Everyday:"));
     assert!(!short_help_stdout.contains("Exit codes:"));
     assert!(short_help_stdout.contains("Run `hpc-compose --help` for every command"));
 

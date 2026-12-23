@@ -1,19 +1,16 @@
 //! Contributor-facing library surface for `hpc-compose`.
 //!
-//! The binary entrypoint in `main.rs` composes this crate's public pipeline and
-//! CLI support modules:
+//! The documented core pipeline comprises four modules:
 //!
 //! 1. [`spec`] parses and validates the Compose-like input file.
-//! 2. [`context`] resolves settings profiles, env files, and binary overrides.
-//! 3. [`planner`] normalizes the validated spec into a deterministic plan.
-//! 4. [`runtime_plan`] derives the runtime-ready service model and cache paths.
-//! 5. `preflight` (crate-internal) checks login-node and cluster prerequisites.
-//! 6. [`prepare`] imports or rebuilds runtime container artifacts when needed.
-//! 7. [`render`] generates the batch or local script executed by Slurm or host runs.
-//! 8. [`job`] tracks submitted jobs, status, logs, metrics, and artifacts.
-//! 9. [`cache`] records and prunes reusable container, dataset, and source artifacts.
-//! 10. [`exit`] maps typed spec, usage, environment, lint, and child errors to stable exit codes.
-//! 11. [`cli`], [`commands`], and [`manpages`] provide the CLI surface and generated documentation assets.
+//! 2. [`planner`] normalizes the validated spec into a deterministic plan.
+//! 3. [`runtime_plan`] derives the runtime-ready service model and cache paths.
+//! 4. [`render`] generates the batch or local script executed by Slurm or host runs.
+//!
+//! Internal CLI and runtime support modules (`context`, `prepare`, `job`,
+//! `cache`, `trust`, `exit`, `cli`, `commands`, `manpages`) are kept
+//! accessible only for the binary entrypoint, benches, and integration tests
+//! and are hidden from public rustdoc.
 //!
 //! This crate is primarily an implementation detail of the CLI. Public items
 //! are exposed so the binary and integration tests can share the same logic;
@@ -40,25 +37,32 @@
 
 extern crate self as hpc_compose;
 
+#[doc(hidden)]
 pub mod cache;
+#[doc(hidden)]
 pub mod cli;
 pub(crate) mod cluster;
 /// CLI command orchestration used by the binary entrypoint.
+#[doc(hidden)]
 pub mod commands;
+#[doc(hidden)]
 pub mod context;
 pub(crate) mod design_tokens;
 pub(crate) mod diagnostics;
 pub(crate) mod domain;
 pub(crate) mod dotenv;
 /// Process exit-code propagation for direct-execution commands.
+#[doc(hidden)]
 pub mod exit;
 pub(crate) mod findings;
 pub(crate) mod insight;
 pub(crate) mod interrupt;
+#[doc(hidden)]
 pub mod job;
 pub(crate) mod launch_environment;
 pub(crate) mod lint;
 pub(crate) mod lint_fix;
+#[doc(hidden)]
 pub mod manpages;
 pub(crate) mod memory;
 pub(crate) mod mpi_util;
@@ -67,6 +71,7 @@ pub(crate) mod path_util;
 pub mod planner;
 pub(crate) mod platform;
 pub(crate) mod preflight;
+#[doc(hidden)]
 pub mod prepare;
 pub(crate) mod process_probe;
 pub(crate) mod progress;
@@ -89,6 +94,7 @@ pub(crate) mod term;
 pub(crate) mod terminal_state;
 pub(crate) mod time_util;
 pub(crate) mod tracked_paths;
+#[doc(hidden)]
 pub mod trust;
 pub(crate) mod watch_ui;
 pub(crate) mod workspace;

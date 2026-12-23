@@ -1,8 +1,9 @@
 //! Probe scheduling, message delivery and worker shutdown. No terminal access.
 
 use super::preferences::{RefreshCadence, WatchPrefs};
+use super::sampler::WatchMetricsTail;
 use super::telemetry::{WatchTelemetry, watch_telemetry_from_stats};
-use crate::job::measurements::{StatsOptions, StatsSnapshot, live_stats_from_observation};
+use crate::job::measurements::{StatsOptions, StatsSnapshot};
 use crate::job::observations::{
     JobObservation, JobState, PsSnapshot, QueueDiagnostics, SchedulerOptions, SchedulerStatus,
     ServiceRuntimeStateFile, build_ps_snapshot_from_observation,
@@ -346,6 +347,7 @@ pub(super) fn run_watch_worker(
     let mut last_metrics: Option<Instant> = None;
     let mut last_sstat_attempt: Option<Instant> = None;
     let mut final_metrics_sent = false;
+    let mut metrics_tail = WatchMetricsTail::new(record.clone());
     while !shutdown.load(Ordering::Relaxed) {
         if paused.load(Ordering::SeqCst) {
             std::thread::sleep(WORKER_POLL_INTERVAL);
@@ -434,8 +436,8 @@ pub(super) fn run_watch_worker(
                 last_sstat_attempt,
             )
         {
-            let stats = live_stats_from_observation(
-                &record,
+            let stats = metrics_tail.poll_live_stats(
+                crate::time_util::unix_timestamp_now(),
                 &stats_options,
                 scheduler.status.clone(),
                 observe(),
@@ -445,8 +447,8 @@ pub(super) fn run_watch_worker(
                 last_sstat_attempt = Some(finished);
             }
             last_metrics = Some(finished);
-            final_metrics_sent = terminal_confirmed;
             if let Ok(stats) = stats {
+                update_final_metrics_sent(&mut final_metrics_sent, terminal_confirmed, true);
                 let running = !scheduler.status.terminal;
                 let telemetry = watch_telemetry_from_stats(
                     &stats,
@@ -456,16 +458,42 @@ pub(super) fn run_watch_worker(
                 if !send(&tx, WatchWorkerMsg::Telemetry(telemetry.map(Box::new))) {
                     return;
                 }
+            } else {
+                update_final_metrics_sent(&mut final_metrics_sent, terminal_confirmed, false);
             }
         }
         std::thread::sleep(WORKER_POLL_INTERVAL);
     }
 }
 
+fn update_final_metrics_sent(
+    final_metrics_sent: &mut bool,
+    terminal_confirmed: bool,
+    read_succeeded: bool,
+) {
+    if read_succeeded {
+        *final_metrics_sent = terminal_confirmed;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{WatchWorker, WorkerSignals};
+    use super::{WatchWorker, WorkerSignals, update_final_metrics_sent};
     use std::sync::mpsc;
+
+    #[test]
+    fn final_metrics_sent_waits_for_successful_read_so_transient_errors_retry() {
+        let mut final_metrics_sent = false;
+        // Transient error after terminal confirmation must NOT lock out retries.
+        update_final_metrics_sent(&mut final_metrics_sent, true, false);
+        assert!(!final_metrics_sent);
+        // Successful non-terminal read keeps polling.
+        update_final_metrics_sent(&mut final_metrics_sent, false, true);
+        assert!(!final_metrics_sent);
+        // Successful terminal read marks final metrics sent.
+        update_final_metrics_sent(&mut final_metrics_sent, true, true);
+        assert!(final_metrics_sent);
+    }
 
     #[test]
     fn idle_worker_and_disconnected_worker_have_distinct_outcomes() {

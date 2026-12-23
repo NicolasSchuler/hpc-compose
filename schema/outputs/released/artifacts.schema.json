@@ -1,0 +1,981 @@
+{
+  "$defs": {
+    "ArtifactBundleManifest": {
+      "description": "Bundle-specific entries tracked in an artifact manifest.",
+      "properties": {
+        "copied_relative_paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "declared_source_patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "matched_source_paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ArtifactBundleVerifyEntry": {
+      "description": "Verification summary for one exported artifact bundle.",
+      "properties": {
+        "checksum_path": {
+          "type": "string"
+        },
+        "files_verified": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "trust": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BundleTrustReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "checksum_path",
+        "files_verified"
+      ],
+      "type": "object"
+    },
+    "ArtifactEntryMetadata": {
+      "description": "One exported artifact entry captured in provenance output.",
+      "properties": {
+        "entry_type": {
+          "type": "string"
+        },
+        "link_target": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "relative_path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "relative_path",
+        "entry_type"
+      ],
+      "type": "object"
+    },
+    "ArtifactExportReport": {
+      "description": "Result of copying tracked artifacts into the configured export directory.",
+      "properties": {
+        "bundles": {
+          "items": {
+            "$ref": "#/$defs/BundleExportReport"
+          },
+          "type": "array"
+        },
+        "export_dir": {
+          "type": "string"
+        },
+        "exported_paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "manifest": {
+          "$ref": "#/$defs/ArtifactManifest"
+        },
+        "manifest_path": {
+          "type": "string"
+        },
+        "payload_dir": {
+          "type": "string"
+        },
+        "record": {
+          "$ref": "#/$defs/PublicSubmission"
+        },
+        "selected_bundles": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tarball_paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "record",
+        "manifest_path",
+        "payload_dir",
+        "export_dir",
+        "manifest",
+        "selected_bundles",
+        "bundles",
+        "exported_paths",
+        "tarball_paths",
+        "warnings"
+      ],
+      "type": "object"
+    },
+    "ArtifactManifest": {
+      "description": "Manifest produced when teardown exports tracked artifacts.",
+      "properties": {
+        "attempt": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "bundles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ArtifactBundleManifest"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "collect_policy": {
+          "type": "string"
+        },
+        "collected_at": {
+          "type": "string"
+        },
+        "copied_relative_paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "declared_source_patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "file_digests": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "default": {},
+          "type": "object"
+        },
+        "is_resume": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "job_outcome": {
+          "type": "string"
+        },
+        "matched_source_paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "resume_dir": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schema_version": {
+          "default": 1,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warnings": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "job_id",
+        "collect_policy",
+        "collected_at",
+        "job_outcome"
+      ],
+      "type": "object"
+    },
+    "ArtifactVerifyReport": {
+      "description": "Offline verification report returned by [`verify_exported_artifacts_with_trust`].",
+      "properties": {
+        "bundles": {
+          "items": {
+            "$ref": "#/$defs/ArtifactBundleVerifyEntry"
+          },
+          "type": "array"
+        },
+        "export_dir": {
+          "type": "string"
+        },
+        "verified": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "export_dir",
+        "verified",
+        "bundles"
+      ],
+      "type": "object"
+    },
+    "BundleExportReport": {
+      "description": "Export result for one artifact bundle.",
+      "properties": {
+        "checksum_path": {
+          "type": "string"
+        },
+        "export_dir": {
+          "type": "string"
+        },
+        "exported_paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/ArtifactEntryMetadata"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "provenance_path": {
+          "type": "string"
+        },
+        "signature_path": {
+          "description": "Detached `SSHSIG` path (`_hpc-compose/bundles/<name>.sigs/01-author-<fp16>.sshsig`) when `--sign` was set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signer_fingerprint": {
+          "description": "Canonical `SHA256:...` public-key fingerprint used when `--sign` was set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tarball_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tarball_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "export_dir",
+        "provenance_path",
+        "checksum_path",
+        "exported_paths",
+        "files",
+        "warnings"
+      ],
+      "type": "object"
+    },
+    "BundleTrustReport": {
+      "description": "Combined cryptographic verification report for a bundle or artifact export.",
+      "properties": {
+        "author_signatures": {
+          "description": "Author signature verification records (`hpc-compose:bundle:v1` / `artifact:v1` / `tarball:v1`).",
+          "items": {
+            "$ref": "#/$defs/VerifiedSignatureRecord"
+          },
+          "type": "array"
+        },
+        "bundle_root_sha256": {
+          "description": "Lowercase hex SHA-256 of the signed root checksum manifest (`SHA256SUMS` or `<name>.sha256`).",
+          "type": "string"
+        },
+        "container_chain": {
+          "description": "Per-service container verification verdicts when recorded.",
+          "items": {
+            "$ref": "#/$defs/ServiceContainerTrustVerdict"
+          },
+          "type": "array"
+        },
+        "failures": {
+          "description": "Detailed failure reasons when `policy_satisfied == false`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "policy_satisfied": {
+          "description": "Whether the active verification policy was satisfied.",
+          "type": "boolean"
+        },
+        "signature_status": {
+          "$ref": "#/$defs/SignatureStatus",
+          "description": "Overall signature status (`unsigned`, `present_unverified`, `verified`, `failed`)."
+        },
+        "witness_signatures": {
+          "description": "Reserved witness signature verification records (`hpc-compose:witness:v1`).",
+          "items": {
+            "$ref": "#/$defs/VerifiedSignatureRecord"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "bundle_root_sha256",
+        "signature_status",
+        "policy_satisfied"
+      ],
+      "type": "object"
+    },
+    "ContainerTrustPolicy": {
+      "description": "Opt-in container verification enforcement policy.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Container verification disabled (default).",
+          "type": "string"
+        },
+        {
+          "const": "warn",
+          "description": "Verify when possible and warn on failures without blocking launch.",
+          "type": "string"
+        },
+        {
+          "const": "blessed_base",
+          "description": "Require verified base images; allow tracked `prepare` derivation from verified bases.",
+          "type": "string"
+        },
+        {
+          "const": "blessed_only",
+          "description": "Require the final executed runtime image itself to be verified.",
+          "type": "string"
+        }
+      ]
+    },
+    "ContainerVerificationReceipt": {
+      "description": "Cryptographic receipt persisted when a container artifact is verified.",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/VerificationBackendKind",
+          "description": "Verification mechanism that produced this receipt."
+        },
+        "key_fingerprint": {
+          "description": "Signer public-key SHA-256 fingerprint (e.g. `SHA256:...`).",
+          "type": "string"
+        },
+        "namespace": {
+          "description": "Verification namespace or trust domain (e.g. `hpc-compose:container:v1`).",
+          "type": "string"
+        },
+        "offline": {
+          "description": "Whether verification completed without network access.",
+          "type": "boolean"
+        },
+        "principal": {
+          "description": "Signer principal or certificate identity.",
+          "type": "string"
+        },
+        "trust_root_sha256": {
+          "description": "Lowercase hex SHA-256 of the trust root (public key or `allowed_signers`) used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verified_artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the verified `.sqsh` or `.sif` artifact on disk.",
+          "type": "string"
+        },
+        "verified_artifact_size_bytes": {
+          "description": "Byte length of the verified artifact on disk.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verified_at_unix": {
+          "description": "Unix timestamp (seconds) when verification succeeded.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "backend",
+        "verified_artifact_sha256",
+        "verified_artifact_size_bytes",
+        "verified_at_unix",
+        "principal",
+        "key_fingerprint",
+        "namespace",
+        "offline"
+      ],
+      "type": "object"
+    },
+    "JobLineage": {
+      "description": "Parent-child lineage edge stored on a tracked submission record.",
+      "properties": {
+        "parent_compose_file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_job_id": {
+          "type": "string"
+        },
+        "relation": {
+          "$ref": "#/$defs/LineageRelation"
+        },
+        "root_job_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "parent_job_id",
+        "root_job_id",
+        "relation"
+      ],
+      "type": "object"
+    },
+    "LineageRelation": {
+      "description": "Relationship between a tracked job and its recorded parent job.",
+      "oneOf": [
+        {
+          "const": "resume",
+          "description": "Resumed from a predecessor's shared `slurm.resume` checkpoint directory.",
+          "type": "string"
+        },
+        {
+          "const": "rerun",
+          "description": "Explicit rerun of a previous tracked job.",
+          "type": "string"
+        },
+        {
+          "const": "derived",
+          "description": "Derived follow-up experiment building on a previous tracked job.",
+          "type": "string"
+        }
+      ]
+    },
+    "PublicGit": {
+      "properties": {
+        "dirty": {
+          "type": "boolean"
+        },
+        "sha": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha",
+        "dirty"
+      ],
+      "type": "object"
+    },
+    "PublicProvenance": {
+      "description": "Omit user-supplied image references, staged input URIs and Git branch text.",
+      "properties": {
+        "git": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PublicGit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "image_digests": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ResolvedImageDigest"
+          },
+          "type": "object"
+        },
+        "source_content_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_version",
+        "image_digests"
+      ],
+      "type": "object"
+    },
+    "PublicSubmission": {
+      "description": "Submission metadata for CLI observations and embedded reports. Adding a\nfield to the private record never expands a public response or schema.",
+      "properties": {
+        "archived_script_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "backend": {
+          "$ref": "#/$defs/SubmissionBackend"
+        },
+        "batch_log": {
+          "type": "string"
+        },
+        "batch_log_managed": {
+          "type": "boolean"
+        },
+        "cache_dir": {
+          "type": "string"
+        },
+        "cluster_profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compose_file": {
+          "type": "string"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SubmissionKind"
+        },
+        "lineage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobLineage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overlay_files": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PublicProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requested_walltime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestedWalltime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runtime_root": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "script_path": {
+          "type": "string"
+        },
+        "script_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_logs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "service_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slurm_array": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "submit_dir": {
+          "type": "string"
+        },
+        "submitted_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version",
+        "backend",
+        "kind",
+        "job_id",
+        "submitted_at",
+        "compose_file",
+        "submit_dir",
+        "script_path",
+        "cache_dir",
+        "batch_log",
+        "service_logs"
+      ],
+      "type": "object"
+    },
+    "RequestedWalltime": {
+      "description": "Parsed requested allocation walltime persisted with a tracked record.",
+      "properties": {
+        "original": {
+          "type": "string"
+        },
+        "seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "original",
+        "seconds"
+      ],
+      "type": "object"
+    },
+    "ResolvedImageDigest": {
+      "description": "Content-addressed digests captured for one service's container image at\nprepare/submit time.",
+      "properties": {
+        "artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the materialized runtime image artifact\n(`.sqsh` or `.sif`) on disk.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the base image artifact (`.sqsh` or `.sif`)\nfrom which a `prepare`-built runtime image was derived, when applicable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_verification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContainerVerificationReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Verification receipt recorded for the base image under `runtime.verify`."
+        },
+        "prepare_recipe_sha256": {
+          "description": "Lowercase hex SHA-256 of the canonical `services.<svc>.prepare` recipe when\nthe runtime image was customized during `prepare`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "registry_digest": {
+          "description": "Upstream OCI registry manifest digest (`sha256:...`) when pinned in the\nspec reference or reported by the container backend.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runtime_verification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContainerVerificationReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Verification receipt recorded for the final runtime image under\n`runtime.verify`."
+        }
+      },
+      "type": "object"
+    },
+    "ServiceContainerTrustVerdict": {
+      "description": "Per-service container trust check summary inside a [`BundleTrustReport`].",
+      "properties": {
+        "detail": {
+          "description": "Human-readable summary of what was checked.",
+          "type": "string"
+        },
+        "policy": {
+          "$ref": "#/$defs/ContainerTrustPolicy",
+          "description": "Policy evaluated for this service."
+        },
+        "satisfied": {
+          "description": "Whether the recorded container verification receipt satisfied `policy`.",
+          "type": "boolean"
+        },
+        "service": {
+          "description": "Service name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "policy",
+        "satisfied",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "SignatureStatus": {
+      "description": "Overall detached signature status reported during verification.",
+      "oneOf": [
+        {
+          "const": "unsigned",
+          "description": "No detached signatures are present.",
+          "type": "string"
+        },
+        {
+          "const": "present_unverified",
+          "description": "Detached signature files exist but no verification key/policy was supplied.",
+          "type": "string"
+        },
+        {
+          "const": "verified",
+          "description": "Detached signature(s) verified cleanly against the supplied key/policy.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Signature verification failed or policy was not satisfied.",
+          "type": "string"
+        }
+      ]
+    },
+    "SubmissionBackend": {
+      "description": "Backend used to execute a tracked submission.",
+      "oneOf": [
+        {
+          "const": "slurm",
+          "description": "The job was submitted to Slurm.",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "The job was launched locally without Slurm.",
+          "type": "string"
+        }
+      ]
+    },
+    "SubmissionKind": {
+      "description": "High-level submission flow used to create a tracked job.",
+      "oneOf": [
+        {
+          "const": "main",
+          "description": "A normal compose application submission from `up`.",
+          "type": "string"
+        },
+        {
+          "const": "run",
+          "description": "A one-off `run` submission scoped to one service.",
+          "type": "string"
+        },
+        {
+          "const": "notebook",
+          "description": "A tracked interactive notebook server submitted by `notebook`.",
+          "type": "string"
+        }
+      ]
+    },
+    "VerificationBackendKind": {
+      "description": "Cryptographic verifier mechanism recorded on a [`ContainerVerificationReceipt`].",
+      "oneOf": [
+        {
+          "const": "digest_only",
+          "description": "Digest-only pin verification (`@sha256:` without external signature check).",
+          "type": "string"
+        },
+        {
+          "const": "ssh_sig",
+          "description": "Detached OpenSSH `SSHSIG` sidecar (`<image>.sshsig`).",
+          "type": "string"
+        },
+        {
+          "const": "apptainer_sif",
+          "description": "Native Apptainer/Singularity `.sif` embedded signature verification.",
+          "type": "string"
+        },
+        {
+          "const": "cosign_offline",
+          "description": "Air-gapped keyed Cosign verification (`cosign verify --key --insecure-ignore-tlog=true`).",
+          "type": "string"
+        },
+        {
+          "const": "cosign_keyless",
+          "description": "Keyless OIDC Cosign verification (`--certificate-identity` + `--certificate-oidc-issuer`).",
+          "type": "string"
+        }
+      ]
+    },
+    "VerifiedSignatureRecord": {
+      "description": "Outcome for one detached signature file checked during verification.",
+      "properties": {
+        "detail": {
+          "description": "Optional failure or status explanation.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filename": {
+          "description": "Signature filename (e.g. `01-author-0123456789abcdef.sshsig`).",
+          "type": "string"
+        },
+        "key_fingerprint": {
+          "description": "SHA-256 fingerprint of the signature's public key (`SHA256:...`).",
+          "type": "string"
+        },
+        "namespace": {
+          "description": "OpenSSH `SSHSIG` namespace carried inside the signature envelope.",
+          "type": "string"
+        },
+        "principal": {
+          "description": "Matched signer principal from `allowed_signers` or `--verify-key`.",
+          "type": "string"
+        },
+        "valid": {
+          "description": "Whether cryptographic verification succeeded against the supplied trust anchor.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "filename",
+        "principal",
+        "key_fingerprint",
+        "namespace",
+        "valid"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/artifacts.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ArtifactExportReport"
+    },
+    {
+      "$ref": "#/$defs/ArtifactVerifyReport"
+    }
+  ],
+  "description": "`artifacts` export or verify report (`--format json`).",
+  "properties": {
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version"
+  ],
+  "title": "ArtifactsOutput",
+  "type": "object"
+}

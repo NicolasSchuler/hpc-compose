@@ -2516,9 +2516,13 @@ fn top_level_gpu_branch_and_unreachable_working_dir_guard_are_covered() {
     let script = render_script(&plan).expect("script");
     assert!(script.contains("#SBATCH --gpus=4"));
 
-    let panic =
-        std::panic::catch_unwind(|| execution_argv(&ExecutionSpec::ImageDefault, Some("/work")));
-    assert!(panic.is_err());
+    assert!(
+        execution_argv(&ExecutionSpec::ImageDefault, Some("/work")).is_empty(),
+        "unvalidated ImageDefault + working_dir must degrade cleanly instead of panicking"
+    );
+    let err = super::command::try_execution_argv(&ExecutionSpec::ImageDefault, Some("/work"))
+        .expect_err("try_execution_argv should reject ImageDefault with working_dir");
+    assert!(err.to_string().contains("working_dir"), "{err}");
 }
 
 #[test]
@@ -2859,7 +2863,13 @@ fn render_metrics_sampler_when_enabled() {
     assert!(script.contains("GPU_COLLECTOR_ENABLED=1"));
     assert!(script.contains("SLURM_COLLECTOR_ENABLED=1"));
     assert!(script.contains("sample_gpu_metrics_all_nodes"));
-    assert!(script.contains("--ntasks-per-node=1 --exact --overlap bash \"$script_path\""));
+    assert!(script.contains("--ntasks-per-node=1 --exact --overlap bash -s --"));
+    assert!(!script.contains("gpu-sample-node.sh"));
+    assert!(!script.contains("cpu-sample-node.sh"));
+    assert!(!script.contains("diagnostics-node.sh"));
+    assert!(!script.contains("source \"$state_file\""));
+    assert!(script.contains("METRICS_SUPERVISOR_DIR=\"\""));
+    assert!(script.contains("\"coverage_bytes\":"));
     // E6: multi-node GPU fanout must degrade to batch-node sampling on srun
     // failure rather than marking the whole collector unavailable.
     assert!(
@@ -2883,7 +2893,7 @@ fn render_metrics_sampler_when_enabled() {
     assert!(script.contains("sample_cpu_metrics_all_nodes"));
     assert!(script.contains("record_cpu_coverage_tick batch_node 1 1"));
     assert!(script.contains("record_cpu_coverage_tick allocation \"$tick_observed\""));
-    assert!(script.contains("write_cpu_sample_node_script"));
+    assert!(script.contains("<<'HPC_COMPOSE_CPU_SAMPLE_NODE'"));
     assert!(
         script.contains("multi-node CPU fanout failed through srun; sampling the batch node only")
     );
@@ -3570,23 +3580,15 @@ fn render_omits_metrics_sampler_when_disabled() {
 
 fn run_metrics_bash(tmpdir: &std::path::Path, driver: &str) -> std::process::Output {
     let mut script = String::from("#!/usr/bin/env bash\nset -u\n");
-    // Helpers defined elsewhere in render.rs; faithful for our simple inputs.
-    script.push_str("json_escape() { printf '%s' \"$1\"; }\n");
-    script.push_str(
-        "json_number_or_null() { local v=${1-}; if [[ -z \"$v\" ]]; then printf 'null'; else printf '%s' \"$v\"; fi; }\n",
-    );
-    script.push_str(
-        "json_string_or_null() { local v=${1-}; if [[ -z \"$v\" ]]; then printf 'null'; else printf '\"%s\"' \"$(json_escape \"$v\")\"; fi; }\n",
-    );
-    script.push_str(
-        "trim_whitespace() { local v=${1-}; v=${v#\"${v%%[![:space:]]*}\"}; v=${v%\"${v##*[![:space:]]}\"}; printf '%s' \"$v\"; }\n\n",
-    );
+    script.push_str(include_str!("shell/json.bash"));
+    script.push('\n');
     render_metrics_helpers(&mut script);
     script.push_str(driver);
     let path = tmpdir.join("metrics.sh");
     fs::write(&path, &script).expect("write metrics script");
     Command::new(bash_executable())
         .arg(&path)
+        .env("TMPDIR", tmpdir)
         .output()
         .expect("run metrics script")
 }
@@ -3776,7 +3778,8 @@ fn run_artifact_bash(tmpdir: &std::path::Path, driver: &str) -> std::process::Ou
     // No `set -u`: the manifest writer expands several arrays that are legitimately
     // empty (e.g. bundles), which would trip unbound-variable checks.
     let mut script = String::from("#!/usr/bin/env bash\n");
-    script.push_str("json_escape() { printf '%s' \"$1\"; }\n\n");
+    script.push_str(include_str!("shell/json.bash"));
+    script.push('\n');
     render_artifact_helpers(&mut script);
     script.push_str(driver);
     let path = tmpdir.join("artifact.sh");
@@ -6640,7 +6643,8 @@ fn phase_engine_handles_markers_chronologically_top_level_unrestricted_exit_octa
     assert_bash_syntax(&full_script);
 
     let mut harness = String::from("#!/usr/bin/env bash\nset -euo pipefail\n");
-    harness.push_str("json_escape() { printf '%s' \"$1\"; }\n");
+    harness.push_str(include_str!("shell/json.bash"));
+    harness.push('\n');
     harness.push_str("service_log_offset() { printf 'null'; }\n");
     harness.push_str(&format!("PHASES_DIR='{}'\n", phases_dir.display()));
     harness.push_str(&format!("EVENTS_FILE='{}'\n", events_file.display()));
@@ -7671,4 +7675,1165 @@ fn runtime_isolation_read_only_and_at_launch_render_per_backend() {
         guarded.contains(&expected_sha) && guarded.contains("sha256sum"),
         "at_launch must emit sha256sum guard: {guarded}"
     );
+}
+
+#[test]
+fn at_launch_reuses_cached_artifact_sha256_when_size_and_mtime_match_and_rehashes_on_change() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let img = tmp.path().join("app.sqsh");
+    fs::write(&img, b"unchanged-image-bytes").expect("write sqsh");
+    let meta = fs::metadata(&img).expect("stat sqsh");
+    let modified = meta
+        .modified()
+        .expect("mtime")
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("unix mtime");
+
+    // Seed the digest cache sidecar with a sentinel 64-hex digest matching
+    // `(path, size, mtime)` and Unix `(dev, ino, ctime)`. If `render_script`
+    // skips disk hashing on a cache hit, the rendered script embeds this
+    // sentinel digest instead of reading and re-hashing `app.sqsh`.
+    let sentinel = "a".repeat(64);
+    let cache_path = crate::tracked_paths::artifact_digest_cache_path(&img);
+    let canonical = fs::canonicalize(&img).unwrap_or_else(|_| img.clone());
+    let mut cache_json = serde_json::json!({
+        "path": canonical.display().to_string(),
+        "size_bytes": meta.len(),
+        "mtime_secs": modified.as_secs(),
+        "mtime_nanos": modified.subsec_nanos(),
+        "sha256": sentinel,
+    });
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        cache_json["dev"] = serde_json::json!(meta.dev());
+        cache_json["ino"] = serde_json::json!(meta.ino());
+        cache_json["ctime_secs"] = serde_json::json!(meta.ctime());
+        cache_json["ctime_nanos"] = serde_json::json!(meta.ctime_nsec());
+    }
+    fs::write(&cache_path, cache_json.to_string()).expect("write digest cache");
+
+    let mut plan = signal_plan(SlurmConfig::default());
+    plan.ordered_services[0].runtime_image = img.clone();
+    plan.runtime.verify = Some(crate::spec::RuntimeVerifyConfig {
+        policy: crate::trust::ContainerTrustPolicy::BlessedBase,
+        at_launch: true,
+        ..crate::spec::RuntimeVerifyConfig::default()
+    });
+    let hit = render_script(&plan).expect("render with cache hit");
+    assert!(
+        hit.contains(&sentinel),
+        "at_launch must reuse cached digest without re-hashing unchanged image"
+    );
+
+    // Changing the file size invalidates the cache and forces hashing from disk.
+    fs::write(&img, b"changed-image-bytes-longer").expect("modify sqsh");
+    let real_sha = crate::cache::sha256_artifact_file(&img).expect("real sha");
+    assert_ne!(real_sha, sentinel);
+    let miss = render_script(&plan).expect("render after file change");
+    assert!(
+        miss.contains(&real_sha) && !miss.contains(&sentinel),
+        "at_launch must re-hash from disk when image size/mtime changes"
+    );
+}
+
+#[test]
+fn shell_json_escape_escapes_all_control_characters_and_amd_smi_reports_missing_python3() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let out_json = tmp.path().join("escaped.json");
+    let driver = format!(
+        r#"
+raw=$'hello\x01\x08\x0c\x1b"world\\end\n\t'
+esc=""
+json_escape_into esc "$raw"
+printf '{{"msg":"%s"}}\n' "$esc" > "{out}"
+"#,
+        out = out_json.display()
+    );
+    let out = run_metrics_bash(tmp.path(), &driver);
+    assert!(
+        out.status.success(),
+        "json_escape_into failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out_json).expect("read escaped.json"))
+            .expect("escaped output must be valid RFC 8259 JSON");
+    assert_eq!(
+        parsed["msg"].as_str(),
+        Some("hello\u{0001}\u{0008}\u{000c}\u{001b}\"world\\end\n\t")
+    );
+
+    // When `amd-smi` exists but `python3` is missing from PATH, the sampler
+    // must record "python3 missing" cleanly instead of silently dropping rows.
+    let fake_bin = tmp.path().join("no-py-bin");
+    fs::create_dir_all(&fake_bin).expect("fake bin");
+    write_executable(
+        &fake_bin.join("amd-smi"),
+        "#!/usr/bin/env bash\necho '[]'\n",
+    );
+    let status_file = tmp.path().join("amd-status.txt");
+    let gpu_out = tmp.path().join("gpu.jsonl");
+    let proc_out = tmp.path().join("gpu_processes.jsonl");
+    let driver_nopy = format!(
+        r#"
+PATH="{bin}"
+rc=0
+collect_node_gpu_metrics_amd_smi "2026-01-01T00:00:00Z" "node-01" "{gpu}" "{proc}" "{status}" || rc=$?
+printf 'rc=%s\n' "$rc"
+"#,
+        bin = fake_bin.display(),
+        gpu = gpu_out.display(),
+        proc = proc_out.display(),
+        status = status_file.display()
+    );
+    let nopy_out = run_metrics_bash(tmp.path(), &driver_nopy);
+    assert!(nopy_out.status.success());
+    assert!(String::from_utf8_lossy(&nopy_out.stdout).contains("rc=1"));
+    let status_text = fs::read_to_string(&status_file).expect("status file");
+    assert!(
+        status_text.contains("python3 missing"),
+        "expected explicit python3 missing diagnostic, got: {status_text}"
+    );
+}
+
+#[test]
+fn sampler_step_map_cadence_throttles_squeue_and_single_meta_write_per_tick() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let bin = tmp.path().join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    let squeue_log = tmp.path().join("squeue.calls");
+    write_executable(
+        &bin.join("squeue"),
+        &format!(
+            "#!/usr/bin/env bash\necho call >> '{}'\necho '999.0|hpc-compose:app'\n",
+            squeue_log.display()
+        ),
+    );
+    let mdir = tmp.path().join("metrics");
+    fs::create_dir_all(&mdir).expect("metrics dir");
+    let state_file = tmp.path().join("state.json");
+    fs::write(
+        &state_file,
+        "{\n  \"state_schema_version\": 1,\n  \"revision\": 1\n}\n",
+    )
+    .expect("state");
+    let driver = format!(
+        r#"
+export PATH="{bin}:$PATH"
+SLURM_JOB_ID=999
+STATE_FILE="{state}"
+STEP_MAP_FILE="{mdir}/steps.jsonl"
+GPU_COLLECTOR_ENABLED=1
+LAST_STEP_MAP=""
+LAST_STEP_MAP_AT=0
+LAST_STEP_MAP_STATE_SIG=""
+STEPS_WARNING_EMITTED=0
+HPC_COMPOSE_STEP_MAP_INTERVAL_SECONDS=30
+: > "$STEP_MAP_FILE"
+# First tick calls squeue immediately.
+capture_step_map "2026-01-01T00:00:00Z" 1000
+# 5s later with unchanged state.json revision -> skipped.
+capture_step_map "2026-01-01T00:00:05Z" 1005
+# 10s later with unchanged state.json revision -> skipped.
+capture_step_map "2026-01-01T00:00:10Z" 1010
+# Service state changes (revision 2) -> immediate refresh.
+printf '{{\n  "state_schema_version": 1,\n  "revision": 2\n}}\n' > "$STATE_FILE"
+capture_step_map "2026-01-01T00:00:15Z" 1015
+# 30s later -> periodic safety refresh.
+capture_step_map "2026-01-01T00:00:45Z" 1045
+"#,
+        bin = bin.display(),
+        state = state_file.display(),
+        mdir = mdir.display(),
+    );
+    let out = run_metrics_bash(tmp.path(), &driver);
+    assert!(
+        out.status.success(),
+        "step map throttling failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let calls = fs::read_to_string(&squeue_log)
+        .expect("squeue log")
+        .lines()
+        .count();
+    assert_eq!(
+        calls, 3,
+        "expected exactly 3 squeue calls (initial, state revision change, 30s interval), got {calls}"
+    );
+}
+
+#[test]
+fn metrics_sampler_never_executes_job_tmp_files_and_parses_coverage_state_without_eval() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let metrics_dir = tmp.path().join("metrics");
+    fs::create_dir_all(&metrics_dir).expect("metrics dir");
+    let sup_parent = tmp.path().join("sup-tmp");
+    fs::create_dir_all(&sup_parent).expect("sup parent");
+    let bin = tmp.path().join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    let canary = tmp.path().join("metachar-canary");
+
+    // Fake srun streams stdin to bash -s -- on node01 (single-node fanout mock).
+    write_executable(
+        &bin.join("srun"),
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+while (( $# > 0 )); do
+  case "$1" in
+    --*) shift ;;
+    *) break ;;
+  esac
+done
+SLURMD_NODENAME=node01 exec "$@"
+"#,
+    );
+    write_executable(
+        &bin.join("nvidia-smi"),
+        r#"#!/usr/bin/env bash
+case "$*" in
+  *--query-gpu=*)
+    echo "0, GPU-1111, NVIDIA A100, 42, 18, 1024, 40960, 55, 120.0, 400.0, Disabled"
+    ;;
+  *--query-compute-apps=*)
+    exit 0
+    ;;
+  *)
+    echo "GPU0 X"
+    ;;
+esac
+"#,
+    );
+
+    let driver = format!(
+        r#"set -euo pipefail
+export PATH="{bin}:$PATH"
+export TMPDIR="{sup_parent}"
+SLURM_JOB_ID=4411
+BACKEND=slurm
+HPC_COMPOSE_NODE_COUNT=2
+METRICS_DIR="{mdir}"
+METRICS_META_FILE="{mdir}/meta.json"
+METRICS_DIAGNOSTICS_DIR="{mdir}/diagnostics"
+GPU_METRICS_FILE="{mdir}/gpu.jsonl"
+GPU_PROCESSES_FILE="{mdir}/gpu_processes.jsonl"
+SLURM_METRICS_FILE="{mdir}/slurm.jsonl"
+CPU_METRICS_FILE="{mdir}/cpu.jsonl"
+COVERAGE_METRICS_FILE="{mdir}/coverage.jsonl"
+STEP_MAP_FILE="{mdir}/steps.jsonl"
+METRICS_INTERVAL_SECONDS=5
+SAMPLER_PID=""
+GPU_COLLECTOR_ENABLED=1
+GPU_COLLECTOR_AVAILABLE=1
+GPU_COLLECTOR_NOTE=""
+GPU_COLLECTOR_LAST_SAMPLED_AT=""
+GPU_COVERAGE_SCOPE=unknown
+GPU_COVERAGE_EXPECTED_NODES=2
+GPU_COVERAGE_OBSERVED_NODES=0
+GPU_COVERAGE_DEGRADED=0
+GPU_COVERAGE_DEGRADED_TICKS=0
+GPU_COVERAGE_TOTAL_TICKS=0
+GPU_COVERAGE_CLEAN_STREAK=0
+GPU_COVERAGE_CURRENTLY_DEGRADED=""
+GPU_COVERAGE_FIRST_DEGRADED_REASON=""
+GPU_COVERAGE_REASON=""
+SLURM_COLLECTOR_ENABLED=0
+SLURM_COLLECTOR_AVAILABLE=0
+SLURM_COLLECTOR_NOTE=""
+SLURM_COLLECTOR_LAST_SAMPLED_AT=""
+CPU_COLLECTOR_ENABLED=1
+CPU_COLLECTOR_AVAILABLE=1
+CPU_COLLECTOR_NOTE=""
+CPU_COLLECTOR_LAST_SAMPLED_AT=""
+CPU_COVERAGE_SCOPE=unknown
+CPU_COVERAGE_EXPECTED_NODES=2
+CPU_COVERAGE_OBSERVED_NODES=0
+CPU_COVERAGE_DEGRADED=0
+CPU_COVERAGE_DEGRADED_TICKS=0
+CPU_COVERAGE_TOTAL_TICKS=0
+CPU_COVERAGE_CLEAN_STREAK=0
+CPU_COVERAGE_CURRENTLY_DEGRADED=""
+CPU_COVERAGE_FIRST_DEGRADED_REASON=""
+CPU_COVERAGE_REASON=""
+GPU_WARNING_EMITTED=0
+CPU_WARNING_EMITTED=0
+SLURM_WARNING_EMITTED=0
+STEPS_WARNING_EMITTED=0
+METRICS_SUPERVISOR_DIR=""
+: > "$GPU_METRICS_FILE"
+: > "$GPU_PROCESSES_FILE"
+: > "$CPU_METRICS_FILE"
+: > "$COVERAGE_METRICS_FILE"
+: > "$STEP_MAP_FILE"
+
+# 1. persist_coverage_state stores .coverage.state outside $METRICS_DIR.
+GPU_COVERAGE_TOTAL_TICKS=3
+GPU_COVERAGE_DEGRADED_TICKS=1
+GPU_COVERAGE_FIRST_DEGRADED_REASON="reason with spaces"
+persist_coverage_state
+[[ -n "$METRICS_SUPERVISOR_DIR" ]]
+[[ "$METRICS_SUPERVISOR_DIR" != "$METRICS_DIR"* ]]
+[[ -f "$METRICS_SUPERVISOR_DIR/.coverage.state" ]]
+[[ ! -e "$METRICS_DIR/.coverage.state" ]]
+
+# 2. Inject shell metacharacters into .coverage.state and verify load_coverage_state
+# never executes them and rejects invalid numeric values / unknown keys.
+cat > "$METRICS_SUPERVISOR_DIR/.coverage.state" <<'STATE'
+PATH=/nonexistent/evil
+GPU_COVERAGE_TOTAL_TICKS=08
+GPU_COVERAGE_DEGRADED_TICKS=$(touch {canary})
+GPU_COVERAGE_CLEAN_STREAK=2;touch {canary}
+GPU_COVERAGE_CURRENTLY_DEGRADED=1
+GPU_COVERAGE_FIRST_DEGRADED_REASON=$(touch {canary}) `touch {canary}` a=b
+STATE
+saved_path="$PATH"
+GPU_COVERAGE_TOTAL_TICKS=99
+GPU_COVERAGE_DEGRADED_TICKS=77
+GPU_COVERAGE_CLEAN_STREAK=55
+load_coverage_state
+[[ "$PATH" == "$saved_path" ]]
+[[ "$GPU_COVERAGE_TOTAL_TICKS" == "8" ]]
+[[ "$GPU_COVERAGE_DEGRADED_TICKS" == "77" ]]
+[[ "$GPU_COVERAGE_CLEAN_STREAK" == "55" ]]
+[[ "$GPU_COVERAGE_CURRENTLY_DEGRADED" == "1" ]]
+[[ "$GPU_COVERAGE_FIRST_DEGRADED_REASON" == '$(touch {canary}) `touch {canary}` a=b' ]]
+
+# 3. Streamed multi-node GPU fanout and diagnostics execute without placing
+# executable scripts under $METRICS_DIR.
+sample_gpu_metrics_all_nodes "2026-01-01T00:00:00Z" 1700000000
+capture_metrics_diagnostics
+write_metrics_meta
+"#,
+        bin = bin.display(),
+        sup_parent = sup_parent.display(),
+        mdir = metrics_dir.display(),
+        canary = canary.display(),
+    );
+
+    let out = run_metrics_bash(tmp.path(), &driver);
+    assert!(
+        out.status.success(),
+        "metrics hardening test failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !canary.exists(),
+        "shell metacharacters in .coverage.state must never execute"
+    );
+    assert!(!metrics_dir.join(".coverage.state").exists());
+    assert!(!metrics_dir.join("gpu-sample-node.sh").exists());
+    assert!(!metrics_dir.join("cpu-sample-node.sh").exists());
+    assert!(!metrics_dir.join("diagnostics-node.sh").exists());
+
+    let gpu_jsonl = fs::read_to_string(metrics_dir.join("gpu.jsonl")).expect("read gpu.jsonl");
+    assert!(
+        gpu_jsonl.contains("\"uuid\":\"GPU-1111\""),
+        "streamed multi-node GPU fanout should collect GPU sample: {gpu_jsonl}"
+    );
+    assert!(
+        metrics_dir
+            .join("diagnostics/nodes/node01/nvidia-smi-topo.txt")
+            .is_file(),
+        "streamed diagnostics node script should write per-node output"
+    );
+    let cov_bytes = fs::metadata(metrics_dir.join("coverage.jsonl"))
+        .expect("stat coverage.jsonl")
+        .len();
+    assert!(cov_bytes > 0);
+    let meta: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(metrics_dir.join("meta.json")).expect("meta"))
+            .expect("parse meta.json");
+    assert_eq!(meta["coverage_bytes"].as_u64(), Some(cov_bytes));
+}
+
+#[test]
+fn metrics_sampler_loop_traps_sigterm_to_persist_in_flight_sample_and_wake_from_sleep() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let metrics_dir = tmp.path().join("metrics");
+    fs::create_dir_all(&metrics_dir).expect("metrics dir");
+    let entered_marker = tmp.path().join("entered-sample");
+    let finished_marker = tmp.path().join("finished-sample");
+
+    let driver = format!(
+        r#"set -euo pipefail
+METRICS_DIR="{mdir}"
+METRICS_SUPERVISOR_DIR="{sup}"
+mkdir -p "$METRICS_SUPERVISOR_DIR"
+METRICS_INTERVAL_SECONDS=0
+GPU_COVERAGE_TOTAL_TICKS=0
+GPU_COVERAGE_DEGRADED_TICKS=0
+GPU_COVERAGE_CLEAN_STREAK=0
+GPU_COVERAGE_CURRENTLY_DEGRADED=""
+GPU_COVERAGE_FIRST_DEGRADED_REASON=""
+CPU_COVERAGE_TOTAL_TICKS=0
+CPU_COVERAGE_DEGRADED_TICKS=0
+CPU_COVERAGE_CLEAN_STREAK=0
+CPU_COVERAGE_CURRENTLY_DEGRADED=""
+CPU_COVERAGE_FIRST_DEGRADED_REASON=""
+
+# Override sample_metrics_once to simulate an in-flight tick that persists state.
+sample_metrics_once() {{
+  : > "{entered}"
+  sleep 0.3
+  GPU_COVERAGE_TOTAL_TICKS=4
+  GPU_COVERAGE_DEGRADED_TICKS=2
+  persist_coverage_state
+  : > "{finished}"
+}}
+
+metrics_sampler_loop &
+loop_pid=$!
+for _ in $(seq 1 100); do
+  [[ -f "{entered}" ]] && break
+  sleep 0.02
+done
+[[ -f "{entered}" ]]
+kill -TERM "$loop_pid"
+wait "$loop_pid"
+[[ -f "{finished}" ]]
+load_coverage_state
+[[ "$GPU_COVERAGE_TOTAL_TICKS" == "4" ]]
+[[ "$GPU_COVERAGE_DEGRADED_TICKS" == "2" ]]
+
+# Also verify SIGTERM wakes promptly during a long sleep interval.
+METRICS_INTERVAL_SECONDS=30
+sample_metrics_once() {{ :; }}
+metrics_sampler_loop &
+sleep_loop_pid=$!
+sleep 0.1
+kill -TERM "$sleep_loop_pid"
+wait "$sleep_loop_pid"
+"#,
+        mdir = metrics_dir.display(),
+        sup = tmp.path().join("sup").display(),
+        entered = entered_marker.display(),
+        finished = finished_marker.display(),
+    );
+    let start = std::time::Instant::now();
+    let out = run_metrics_bash(tmp.path(), &driver);
+    let elapsed = start.elapsed();
+    assert!(
+        out.status.success(),
+        "SIGTERM sampler trap test failed:\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        elapsed.as_secs() < 5,
+        "sampler loop should wake promptly on SIGTERM during 30s sleep (took {elapsed:?})"
+    );
+}
+
+#[test]
+fn json_helpers_escape_control_chars_without_local_shadowing_and_validate_numbers() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let out_json = tmp.path().join("json-checks.json");
+    let driver = format!(
+        r#"set -euo pipefail
+raw=$'\e[31mx\x01\x1f'
+e1=$(json_escape "$raw")
+s1=$(json_string_or_null "$raw")
+s2=""
+json_string_or_null_into s2 "$raw"
+n_na="" ; json_number_or_null_into n_na "N/A"
+n_empty="" ; json_number_or_null_into n_empty ""
+n_nan="" ; json_number_or_null_into n_nan "NaN"
+n_octal="" ; json_number_or_null_into n_octal "08"
+n_junk="" ; json_number_or_null_into n_junk "12abc"
+n_zero="" ; json_number_or_null_into n_zero "0"
+n_neg="" ; json_number_or_null_into n_neg "-42"
+n_flt="" ; json_number_or_null_into n_flt "12.75"
+n_sci="" ; json_number_or_null_into n_sci "1.5e-3"
+printf '{{"e1":"%s","s1":%s,"s2":%s,"n_na":%s,"n_empty":%s,"n_nan":%s,"n_octal":%s,"n_junk":%s,"n_zero":%s,"n_neg":%s,"n_flt":%s,"n_sci":%s}}\n' \
+  "$e1" "$s1" "$s2" "$n_na" "$n_empty" "$n_nan" "$n_octal" "$n_junk" "$n_zero" "$n_neg" "$n_flt" "$n_sci" > "{out}"
+"#,
+        out = out_json.display()
+    );
+    let out = run_metrics_bash(tmp.path(), &driver);
+    assert!(
+        out.status.success(),
+        "json helpers test failed:\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let val: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out_json).expect("read json-checks"))
+            .expect("must emit valid JSON");
+    assert_eq!(val["e1"], "\u{001b}[31mx\u{0001}\u{001f}");
+    assert_eq!(val["s1"], "\u{001b}[31mx\u{0001}\u{001f}");
+    assert_eq!(val["s2"], "\u{001b}[31mx\u{0001}\u{001f}");
+    assert_eq!(val["n_na"], serde_json::Value::Null);
+    assert_eq!(val["n_empty"], serde_json::Value::Null);
+    assert_eq!(val["n_nan"], serde_json::Value::Null);
+    assert_eq!(val["n_octal"], serde_json::Value::Null);
+    assert_eq!(val["n_junk"], serde_json::Value::Null);
+    assert_eq!(val["n_zero"], 0);
+    assert_eq!(val["n_neg"], -42);
+    assert_eq!(val["n_flt"], 12.75);
+    assert_eq!(val["n_sci"], 0.0015);
+}
+
+#[test]
+fn metrics_timeout_and_step_map_handle_leading_zero_decimal_values() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let bin = tmp.path().join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    write_executable(
+        &bin.join("squeue"),
+        "#!/usr/bin/env bash\necho '123.0|hpc-compose:web'\n",
+    );
+    let step_map = tmp.path().join("steps.jsonl");
+    let driver = format!(
+        r#"set -euo pipefail
+export PATH="{bin}:$PATH"
+HPC_COMPOSE_METRICS_TIMEOUT_SECONDS=08
+budget=""
+metrics_tick_timeout_seconds_into budget
+[[ "$budget" == "8" ]]
+
+HPC_COMPOSE_METRICS_TIMEOUT_SECONDS=""
+METRICS_INTERVAL_SECONDS=09
+metrics_tick_timeout_seconds_into budget
+[[ "$budget" == "8" ]]
+
+# Exercise run_with_budget_seconds with leading-zero budget and stdin forwarding.
+out_with_stdin=$(run_with_budget_seconds 08 bash -s -- "hello" <<'EOF'
+echo "arg=$1"
+EOF
+)
+[[ "$out_with_stdin" == "arg=hello" ]]
+
+SLURM_JOB_ID=123
+GPU_COLLECTOR_ENABLED=1
+STEP_MAP_FILE="{step_map}"
+STATE_FILE=""
+LAST_STEP_MAP=""
+LAST_STEP_MAP_AT=08
+LAST_STEP_MAP_STATE_SIG=""
+STEPS_WARNING_EMITTED=0
+HPC_COMPOSE_STEP_MAP_INTERVAL_SECONDS=08
+: > "$STEP_MAP_FILE"
+capture_step_map "2026-01-01T00:00:00Z" 09
+[[ ! -s "$STEP_MAP_FILE" ]]
+capture_step_map "2026-01-01T00:00:10Z" 16
+grep -q '"step_id":"123.0"' "$STEP_MAP_FILE"
+"#,
+        bin = bin.display(),
+        step_map = step_map.display(),
+    );
+    let out = run_metrics_bash(tmp.path(), &driver);
+    assert!(
+        out.status.success(),
+        "leading-zero base-10 test failed:\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn amd_smi_rows_handles_units_fallbacks_sanitization_and_stderr_separation() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let bin = tmp.path().join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    let mdir = tmp.path().join("metrics");
+    fs::create_dir_all(&mdir).expect("metrics");
+
+    // 1. amd-smi with noisy stderr warnings, N/A fallback fields, NaN/Inf/bool values,
+    // KB/GB/TB units, bare 512 KiB process VRAM, static UUID resolution over FD 4,
+    // newline/CR/US sanitization, and non-numeric PID rejection.
+    write_executable(
+        &bin.join("amd-smi"),
+        r#"#!/usr/bin/env bash
+case "$1" in
+  metric)
+    echo "WARNING: libdrm driver notice" >&2
+    cat <<'JSON'
+[
+  {
+    "gpu": 0,
+    "uuid": "N/A",
+    "usage": {"gfx_activity": {"value": "NaN", "unit": "%"}, "umc_activity": {"value": true, "unit": "%"}},
+    "mem_usage": {"used_vram": {"value": "2048", "unit": "KB"}, "total_vram": {"value": "N/A", "unit": "MB"}},
+    "temperature": {"edge": {"value": "N/A", "unit": "C"}, "hotspot": {"value": 68, "unit": "C"}},
+    "power": {"average_socket_power": {"value": "N/A", "unit": "W"}, "socket_power": {"value": 245.5, "unit": "W"}, "power_limit": {"value": "Infinity", "unit": "W"}, "max_socket_power": {"value": 750, "unit": "W"}}
+  },
+  {
+    "gpu": 1,
+    "usage": {"gfx_activity": {"value": 50, "unit": "%"}},
+    "mem_usage": {"used_vram": {"value": 1, "unit": "TB"}, "total_vram": {"value": 2, "unit": "TIB"}},
+    "temperature": {"edge": {"value": 55, "unit": "C"}},
+    "power": {"average_socket_power": {"value": 300, "unit": "W"}, "power_limit": {"value": 700, "unit": "W"}}
+  }
+]
+JSON
+    ;;
+  static)
+    cat <<'JSON'
+[
+  {"gpu": 0, "uuid": "AMD-UUID-0000", "asic": {"market_name": "AMD Instinct MI300X"}, "vram": {"size": {"value": 192, "unit": "GB"}}},
+  {"gpu": 1, "uuid": "AMD-UUID-0001", "asic": {"market_name": "AMD Instinct MI300X"}, "vram": {"size": {"value": 192, "unit": "GIB"}}}
+]
+JSON
+    ;;
+  process)
+    cat <<'JSON'
+[
+  {
+    "gpu": 0,
+    "process_list": [
+      {"process_info": {"pid": 1234, "name": "train\nworker\r\u001f0", "memory_usage": {"vram_mem": 524288}}},
+      {"process_info": {"pid": 5678, "name": "eval", "memory_usage": {"vram_mem": {"value": "4096", "unit": "KB"}}}},
+      {"process_info": {"pid": "../1", "name": "traversal", "memory_usage": {"vram_mem": 1048576}}},
+      {"process_info": {"pid": true, "name": "boolpid", "memory_usage": {"vram_mem": 1048576}}}
+    ]
+  }
+]
+JSON
+    ;;
+esac
+"#,
+    );
+
+    let driver = format!(
+        r#"set -euo pipefail
+export PATH="{bin}:/usr/bin:/bin"
+gpu_out="{mdir}/gpu.jsonl"
+proc_out="{mdir}/gpu_processes.jsonl"
+status_file="{mdir}/status.txt"
+: > "$gpu_out"
+: > "$proc_out"
+collect_node_gpu_metrics_amd_smi "2026-01-01T00:00:00Z" "amd01" "$gpu_out" "$proc_out" "$status_file"
+"#,
+        bin = bin.display(),
+        mdir = mdir.display(),
+    );
+    let out = run_metrics_bash(tmp.path(), &driver);
+    assert!(
+        out.status.success(),
+        "amd-smi hardened test failed:\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let gpu_rows: Vec<serde_json::Value> = fs::read_to_string(mdir.join("gpu.jsonl"))
+        .expect("gpu.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid gpu json"))
+        .collect();
+    assert_eq!(gpu_rows.len(), 2);
+    assert_eq!(gpu_rows[0]["uuid"], "AMD-UUID-0000");
+    assert_eq!(gpu_rows[0]["utilization_gpu"], serde_json::Value::Null);
+    assert_eq!(gpu_rows[0]["utilization_memory"], serde_json::Value::Null);
+    assert_eq!(gpu_rows[0]["memory_used_mib"], "2");
+    assert_eq!(gpu_rows[0]["memory_total_mib"], "196608");
+    assert_eq!(gpu_rows[0]["temperature_c"], "68");
+    assert_eq!(gpu_rows[0]["power_draw_w"], "245.50");
+    assert_eq!(gpu_rows[0]["power_limit_w"], "750");
+    assert_eq!(gpu_rows[1]["memory_used_mib"], "1048576");
+    assert_eq!(gpu_rows[1]["memory_total_mib"], "2097152");
+
+    let proc_rows: Vec<serde_json::Value> = fs::read_to_string(mdir.join("gpu_processes.jsonl"))
+        .expect("gpu_processes.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid proc json"))
+        .collect();
+    assert_eq!(
+        proc_rows.len(),
+        2,
+        "non-numeric PIDs must be dropped: {proc_rows:?}"
+    );
+    assert_eq!(proc_rows[0]["gpu_uuid"], "AMD-UUID-0000");
+    assert_eq!(proc_rows[0]["pid"], "1234");
+    assert_eq!(proc_rows[0]["process_name"], "train worker  0");
+    assert_eq!(
+        proc_rows[0]["used_memory_mib"], "0",
+        "bare 512 KiB must convert as bytes to 0 MiB"
+    );
+    assert_eq!(proc_rows[1]["pid"], "5678");
+    assert_eq!(proc_rows[1]["used_memory_mib"], "4");
+
+    // 2. rocm-smi with noisy stderr warnings, N/A fallback, and comma-containing process names.
+    let rocm_bin = tmp.path().join("rocm-bin");
+    fs::create_dir_all(&rocm_bin).expect("rocm bin");
+    write_executable(
+        &rocm_bin.join("rocm-smi"),
+        r#"#!/usr/bin/env bash
+echo "WARNING: rocm-smi stderr banner" >&2
+case "$*" in
+  *--showpids*)
+    cat <<'JSON'
+{
+  "card0": {
+    "PID4321": "worker,v2, 1, 4294967296, 0, 0",
+    "PID4322": "a,b, 1, 2097152"
+  }
+}
+JSON
+    ;;
+  *)
+    cat <<'JSON'
+{
+  "card0": {
+    "Card Series": "N/A",
+    "Card Model": "AMD Instinct MI250X",
+    "GPU use (%)": "N/A",
+    "VRAM Total Used Memory (B)": "1073741824",
+    "VRAM Total Memory (B)": "68719476736",
+    "Temperature (Sensor edge) (C)": "N/A",
+    "Temperature (Sensor junction) (C)": "71.5",
+    "Current Socket Graphics Package Power (W)": "NaN",
+    "Average Graphics Package Power (W)": "220.5"
+  }
+}
+JSON
+    ;;
+esac
+"#,
+    );
+    let rocm_dir = tmp.path().join("rocm-metrics");
+    fs::create_dir_all(&rocm_dir).expect("rocm dir");
+    let rocm_driver = format!(
+        r#"set -euo pipefail
+export PATH="{bin}:/usr/bin:/bin"
+gpu_out="{mdir}/gpu.jsonl"
+proc_out="{mdir}/gpu_processes.jsonl"
+status_file="{mdir}/status.txt"
+: > "$gpu_out"
+: > "$proc_out"
+collect_node_gpu_metrics_rocm_smi "2026-01-01T00:00:00Z" "rocm01" "$gpu_out" "$proc_out" "$status_file"
+"#,
+        bin = rocm_bin.display(),
+        mdir = rocm_dir.display(),
+    );
+    let rocm_out = run_metrics_bash(tmp.path(), &rocm_driver);
+    assert!(
+        rocm_out.status.success(),
+        "rocm-smi hardened test failed:\nstderr:\n{}",
+        String::from_utf8_lossy(&rocm_out.stderr)
+    );
+    let rocm_gpu: serde_json::Value = serde_json::from_str(
+        fs::read_to_string(rocm_dir.join("gpu.jsonl"))
+            .expect("rocm gpu.jsonl")
+            .trim(),
+    )
+    .expect("valid rocm gpu json");
+    assert_eq!(rocm_gpu["name"], "AMD Instinct MI250X");
+    assert_eq!(rocm_gpu["utilization_gpu"], serde_json::Value::Null);
+    assert_eq!(rocm_gpu["temperature_c"], "71.5");
+    assert_eq!(rocm_gpu["power_draw_w"], "220.5");
+
+    let rocm_procs: Vec<serde_json::Value> =
+        fs::read_to_string(rocm_dir.join("gpu_processes.jsonl"))
+            .expect("rocm proc jsonl")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid rocm proc json"))
+            .collect();
+    assert_eq!(rocm_procs.len(), 2);
+    assert_eq!(rocm_procs[0]["process_name"], "worker,v2");
+    assert_eq!(rocm_procs[0]["used_memory_mib"], "4096");
+    assert_eq!(rocm_procs[1]["process_name"], "a,b");
+    assert_eq!(rocm_procs[1]["used_memory_mib"], "2");
+
+    // 3. nvidia-smi with noisy stderr warnings must not corrupt CSV output.
+    let nv_bin = tmp.path().join("nv-bin");
+    fs::create_dir_all(&nv_bin).expect("nv bin");
+    write_executable(
+        &nv_bin.join("nvidia-smi"),
+        r#"#!/usr/bin/env bash
+echo "WARNING: persistence mode disabled" >&2
+case "$*" in
+  *--query-gpu=*)
+    echo "0, GPU-9999, NVIDIA H100, 88, 60, 20480, 81920, 62, 410.0, 700.0, Disabled"
+    ;;
+  *--query-compute-apps=*)
+    echo "GPU-9999, 7777, python3, 20480"
+    ;;
+esac
+"#,
+    );
+    let nv_dir = tmp.path().join("nv-metrics");
+    fs::create_dir_all(&nv_dir).expect("nv dir");
+    let nv_driver = format!(
+        r#"set -euo pipefail
+export PATH="{bin}:/usr/bin:/bin"
+gpu_out="{mdir}/gpu.jsonl"
+proc_out="{mdir}/gpu_processes.jsonl"
+status_file="{mdir}/status.txt"
+: > "$gpu_out"
+: > "$proc_out"
+collect_node_gpu_metrics_nvidia "2026-01-01T00:00:00Z" "nv01" "$gpu_out" "$proc_out" "$status_file"
+"#,
+        bin = nv_bin.display(),
+        mdir = nv_dir.display(),
+    );
+    let nv_out = run_metrics_bash(tmp.path(), &nv_driver);
+    assert!(
+        nv_out.status.success(),
+        "nvidia-smi stderr separation test failed:\nstderr:\n{}",
+        String::from_utf8_lossy(&nv_out.stderr)
+    );
+    let nv_rows: Vec<serde_json::Value> = fs::read_to_string(nv_dir.join("gpu.jsonl"))
+        .expect("nv gpu.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid nv gpu json"))
+        .collect();
+    assert_eq!(nv_rows.len(), 1);
+    assert_eq!(nv_rows[0]["uuid"], "GPU-9999");
+    let nv_procs: Vec<serde_json::Value> = fs::read_to_string(nv_dir.join("gpu_processes.jsonl"))
+        .expect("nv proc jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid nv proc json"))
+        .collect();
+    assert_eq!(nv_procs.len(), 1);
+    assert_eq!(nv_procs[0]["pid"], "7777");
+}
+
+#[test]
+fn sstat_malformed_row_preserves_prior_valid_rows_in_same_tick() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let bin = tmp.path().join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    write_executable(
+        &bin.join("sstat"),
+        "#!/usr/bin/env bash\nprintf 'JobID|NTasks|AveCPU|AveRSS|MaxRSS|TRESUsageInAve\\n999.0|2|00:01:00|1024K|2048K|cpu=00:01:00\\ncorrupt-line-only-two|fields\\n'\n",
+    );
+    let mdir = tmp.path().join("metrics");
+    fs::create_dir_all(&mdir).expect("metrics dir");
+    let driver = format!(
+        r#"set -euo pipefail
+export PATH="{bin}:$PATH"
+SLURM_JOB_ID=999
+METRICS_DIR="{mdir}"
+METRICS_META_FILE="{mdir}/meta.json"
+SLURM_METRICS_FILE="{mdir}/slurm.jsonl"
+COVERAGE_METRICS_FILE="{mdir}/coverage.jsonl"
+METRICS_INTERVAL_SECONDS=5
+SAMPLER_PID=""
+GPU_COLLECTOR_ENABLED=0
+GPU_COLLECTOR_AVAILABLE=0
+GPU_COLLECTOR_NOTE=""
+GPU_COLLECTOR_LAST_SAMPLED_AT=""
+GPU_COVERAGE_SCOPE=unknown
+GPU_COVERAGE_EXPECTED_NODES=1
+GPU_COVERAGE_OBSERVED_NODES=0
+GPU_COVERAGE_DEGRADED=0
+GPU_COVERAGE_DEGRADED_TICKS=0
+GPU_COVERAGE_REASON=""
+SLURM_COLLECTOR_ENABLED=1
+SLURM_COLLECTOR_AVAILABLE=1
+SLURM_COLLECTOR_NOTE=""
+SLURM_COLLECTOR_LAST_SAMPLED_AT=""
+CPU_COLLECTOR_ENABLED=0
+CPU_COLLECTOR_AVAILABLE=0
+CPU_COLLECTOR_NOTE=""
+CPU_COLLECTOR_LAST_SAMPLED_AT=""
+CPU_COVERAGE_SCOPE=unknown
+CPU_COVERAGE_EXPECTED_NODES=1
+CPU_COVERAGE_OBSERVED_NODES=0
+CPU_COVERAGE_DEGRADED=0
+CPU_COVERAGE_DEGRADED_TICKS=0
+CPU_COVERAGE_REASON=""
+SLURM_WARNING_EMITTED=0
+: > "$SLURM_METRICS_FILE"
+: > "$COVERAGE_METRICS_FILE"
+sample_slurm_metrics "2026-01-01T00:00:00Z"
+[[ "$SLURM_COLLECTOR_AVAILABLE" == "0" ]]
+[[ "$SLURM_COLLECTOR_NOTE" == *"malformed sstat output"* ]]
+"#,
+        bin = bin.display(),
+        mdir = mdir.display(),
+    );
+    let out = run_metrics_bash(tmp.path(), &driver);
+    assert!(
+        out.status.success(),
+        "sstat flush test failed:\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows: Vec<serde_json::Value> = fs::read_to_string(mdir.join("slurm.jsonl"))
+        .expect("read slurm.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid slurm json"))
+        .collect();
+    assert_eq!(rows.len(), 1, "prior valid sstat row must be flushed");
+    assert_eq!(rows[0]["step_id"], "999.0");
+    assert_eq!(rows[0]["max_rss"], "2048K");
+}
+
+#[test]
+fn phase_log_poller_matches_triggers_in_chunks_containing_nul_bytes() {
+    use crate::spec::{PhaseSpec, PhaseTriggerSpec};
+
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let phases_dir = tmp.path().join("phases");
+    fs::create_dir_all(&phases_dir).expect("phases dir");
+    let events_file = tmp.path().join("events.jsonl");
+    let svc_log = tmp.path().join("app.log");
+    fs::write(&svc_log, b"binary\x00prefix\nPHASE_START\n").expect("write log with NUL");
+
+    let mut svc = runtime_service();
+    svc.name = "app".into();
+    let plan = RuntimePlan {
+        name: "phase-nul".into(),
+        cache_dir: tmp.path().join("cache"),
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Host,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig {
+            phases: vec![PhaseSpec {
+                name: "compute".into(),
+                track: None,
+                enter: PhaseTriggerSpec::Log {
+                    service: "app".into(),
+                    pattern: "^PHASE_START$".into(),
+                },
+                exit: None,
+                min: None,
+                expect: None,
+                warn_after: None,
+                expect_idle: Vec::new(),
+                repeat: false,
+                expect_count: None,
+                watchdog: None,
+            }],
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![svc],
+    };
+
+    let mut harness = String::from("#!/usr/bin/env bash\nset -euo pipefail\n");
+    harness.push_str(include_str!("shell/json.bash"));
+    harness.push('\n');
+    harness.push_str("service_log_offset() { printf 'null'; }\n");
+    harness.push_str(&format!("PHASES_DIR='{}'\n", phases_dir.display()));
+    harness.push_str(&format!("EVENTS_FILE='{}'\n", events_file.display()));
+    harness.push_str("SUPERVISOR_PID=$$\nATTEMPT=0\nEVENT_SEQ=0\nJOB_STARTED_AT=1700000000\n");
+    harness.push_str("SERVICE_NAMES=(\"app\")\n");
+    harness.push_str(&format!("SERVICE_LOG_PATHS=('{}')\n", svc_log.display()));
+    harness.push_str("declare -A SERVICE_INDEX_BY_NAME=([app]=0)\n");
+    super::phases::render_phase_helpers(&mut harness, &plan);
+    harness.push_str(
+        r#"
+: > "$EVENTS_FILE"
+poll_phase_logs 1700000010 1700000000
+[[ "${PHASE_ACTIVE[0]}" == "1" ]]
+"#,
+    );
+    let script_path = tmp.path().join("phase-nul.sh");
+    fs::write(&script_path, &harness).expect("write harness");
+    let out = Command::new(bash_executable())
+        .arg(&script_path)
+        .output()
+        .expect("run phase nul harness");
+    assert!(
+        out.status.success(),
+        "phase_log NUL byte test failed:\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let events = fs::read_to_string(&events_file).expect("read events");
+    assert!(
+        events.contains("\"kind\":\"phase.entered\"") && events.contains("\"phase\":\"compute\""),
+        "expected phase.entered after NUL byte in log chunk: {events}"
+    );
+}
+
+#[test]
+fn artifact_manifest_handles_empty_arrays_under_strict_nounset() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let job_tmp = tmp.path().join("job");
+    let artifacts_dir = job_tmp.join("artifacts");
+    let payload_dir = artifacts_dir.join("payload");
+    let manifest = artifacts_dir.join("manifest.json");
+    fs::create_dir_all(&job_tmp).expect("job tmp");
+
+    let mut script = String::from("#!/usr/bin/env bash\nset -euo pipefail\n");
+    script.push_str(include_str!("shell/json.bash"));
+    script.push('\n');
+    render_artifact_helpers(&mut script);
+    script.push_str(&format!(
+        r#"
+SLURM_JOB_ID=555
+JOB_TMP="{job_tmp}"
+ARTIFACTS_DIR="{artifacts_dir}"
+ARTIFACTS_PAYLOAD_DIR="{payload_dir}"
+ARTIFACTS_MANIFEST_FILE="{manifest}"
+ARTIFACTS_COLLECT_POLICY=always
+ARTIFACTS_DIGESTS_ENABLED=0
+RESUME_ENABLED=0
+ARTIFACT_BUNDLE_NAMES=("default")
+ARTIFACT_PATTERN_BUNDLES=("default")
+ARTIFACT_SOURCE_PATTERNS=("/hpc-compose/job/missing/*.pt")
+collect_artifacts 0
+"#,
+        job_tmp = job_tmp.display(),
+        artifacts_dir = artifacts_dir.display(),
+        payload_dir = payload_dir.display(),
+        manifest = manifest.display(),
+    ));
+    let script_path = tmp.path().join("artifact-nounset.sh");
+    fs::write(&script_path, &script).expect("write artifact script");
+    let out = Command::new(bash_executable())
+        .arg(&script_path)
+        .output()
+        .expect("run artifact nounset test");
+    assert!(
+        out.status.success(),
+        "artifact.bash failed under set -euo pipefail:\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&manifest).expect("read manifest"))
+            .expect("valid manifest json");
+    assert_eq!(parsed["matched_source_paths"], serde_json::json!([]));
+    assert_eq!(parsed["copied_relative_paths"], serde_json::json!([]));
+}
+
+#[test]
+fn at_launch_prefers_manifest_digest_and_rejects_untrusted_digest_cache_sidecars() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let img = tmp.path().join("app.sqsh");
+    fs::write(&img, b"original-verified-image").expect("write original sqsh");
+    let original_sha = crate::cache::sha256_artifact_file(&img).expect("original sha");
+
+    let mut plan = signal_plan(SlurmConfig::default());
+    plan.ordered_services[0].runtime_image = img.clone();
+    plan.runtime.verify = Some(crate::spec::RuntimeVerifyConfig {
+        policy: crate::trust::ContainerTrustPolicy::BlessedBase,
+        at_launch: true,
+        ..crate::spec::RuntimeVerifyConfig::default()
+    });
+
+    // 1. When `<image>.json` records `content_digest`, render must pin that
+    // expected digest (supporting both bare 64-hex and `sha256:`-prefixed
+    // values) even if the image file on disk was tampered after `prepare`.
+    let manifest_path = crate::cache::manifest_path_for(&img);
+    fs::write(
+        &manifest_path,
+        serde_json::json!({ "content_digest": format!("sha256:{original_sha}") }).to_string(),
+    )
+    .expect("write manifest");
+    fs::write(&img, b"tampered-image-bytes").expect("tamper image");
+    let tampered_sha = crate::cache::sha256_artifact_file(&img).expect("tampered sha");
+    assert_ne!(tampered_sha, original_sha);
+
+    let guarded = render_script(&plan).expect("render with manifest digest");
+    assert!(
+        guarded.contains(&original_sha) && !guarded.contains(&tampered_sha),
+        "at_launch must prefer sidecar manifest content_digest over tampered disk bytes"
+    );
+
+    // Also verify bare 64-hex manifest content_digest (without `sha256:` prefix).
+    fs::write(
+        &manifest_path,
+        serde_json::json!({ "content_digest": original_sha }).to_string(),
+    )
+    .expect("write bare manifest");
+    let guarded_bare = render_script(&plan).expect("render with bare manifest digest");
+    assert!(guarded_bare.contains(&original_sha) && !guarded_bare.contains(&tampered_sha));
+
+    // Remove the manifest so subsequent checks exercise `.sha256-cache` validation.
+    fs::remove_file(&manifest_path).expect("remove manifest");
+    let meta = fs::metadata(&img).expect("stat sqsh");
+    let modified = meta
+        .modified()
+        .expect("mtime")
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("unix mtime");
+    let canonical = fs::canonicalize(&img).unwrap_or_else(|_| img.clone());
+    let cache_path = crate::tracked_paths::artifact_digest_cache_path(&img);
+    let sentinel = "b".repeat(64);
+    assert_ne!(sentinel, tampered_sha);
+
+    // 2. Oversized (> 4096 bytes) digest cache sidecar must be rejected.
+    let mut oversized = serde_json::json!({
+        "path": canonical.display().to_string(),
+        "size_bytes": meta.len(),
+        "mtime_secs": modified.as_secs(),
+        "mtime_nanos": modified.subsec_nanos(),
+        "sha256": sentinel,
+        "padding": "x".repeat(5000),
+    });
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        oversized["dev"] = serde_json::json!(meta.dev());
+        oversized["ino"] = serde_json::json!(meta.ino());
+        oversized["ctime_secs"] = serde_json::json!(meta.ctime());
+        oversized["ctime_nanos"] = serde_json::json!(meta.ctime_nsec());
+    }
+    fs::write(&cache_path, oversized.to_string()).expect("write oversized cache");
+    let oversized_render = render_script(&plan).expect("render oversized cache");
+    assert!(
+        oversized_render.contains(&tampered_sha) && !oversized_render.contains(&sentinel),
+        "oversized .sha256-cache must be ignored and re-hashed from disk"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, symlink};
+
+        // 3. Legacy cache missing Unix dev/ino/ctime fields must be rejected.
+        fs::write(
+            &cache_path,
+            serde_json::json!({
+                "path": canonical.display().to_string(),
+                "size_bytes": meta.len(),
+                "mtime_secs": modified.as_secs(),
+                "mtime_nanos": modified.subsec_nanos(),
+                "sha256": sentinel,
+            })
+            .to_string(),
+        )
+        .expect("write cache missing unix metadata");
+        let legacy_render = render_script(&plan).expect("render legacy cache");
+        assert!(
+            legacy_render.contains(&tampered_sha) && !legacy_render.contains(&sentinel),
+            "cache without Unix dev/ino/ctime must be treated as miss"
+        );
+
+        // 4. Mismatched inode (swapped file) must be rejected.
+        fs::write(
+            &cache_path,
+            serde_json::json!({
+                "path": canonical.display().to_string(),
+                "size_bytes": meta.len(),
+                "mtime_secs": modified.as_secs(),
+                "mtime_nanos": modified.subsec_nanos(),
+                "dev": meta.dev(),
+                "ino": meta.ino().wrapping_add(1),
+                "ctime_secs": meta.ctime(),
+                "ctime_nanos": meta.ctime_nsec(),
+                "sha256": sentinel,
+            })
+            .to_string(),
+        )
+        .expect("write cache with wrong ino");
+        let wrong_ino_render = render_script(&plan).expect("render wrong ino");
+        assert!(
+            wrong_ino_render.contains(&tampered_sha) && !wrong_ino_render.contains(&sentinel),
+            "cache with mismatched inode must be rejected"
+        );
+
+        // 5. Symlinked `.sha256-cache` must be rejected.
+        let target_cache = tmp.path().join("real-cache.json");
+        fs::write(
+            &target_cache,
+            serde_json::json!({
+                "path": canonical.display().to_string(),
+                "size_bytes": meta.len(),
+                "mtime_secs": modified.as_secs(),
+                "mtime_nanos": modified.subsec_nanos(),
+                "dev": meta.dev(),
+                "ino": meta.ino(),
+                "ctime_secs": meta.ctime(),
+                "ctime_nanos": meta.ctime_nsec(),
+                "sha256": sentinel,
+            })
+            .to_string(),
+        )
+        .expect("write target cache");
+        fs::remove_file(&cache_path).expect("remove regular cache");
+        symlink(&target_cache, &cache_path).expect("symlink cache");
+        let symlink_render = render_script(&plan).expect("render symlink cache");
+        assert!(
+            symlink_render.contains(&tampered_sha) && !symlink_render.contains(&sentinel),
+            "symlinked .sha256-cache must be rejected"
+        );
+    }
 }

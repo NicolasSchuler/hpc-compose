@@ -5,6 +5,8 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
+use crate::tracked_paths::MetricsFile;
+
 use super::model::SubmissionRecord;
 use super::sampler_protocol::{RecordedTelemetry, SamplerMetaFile};
 use super::scheduler::parse_scheduler_timestamp;
@@ -39,7 +41,7 @@ pub(crate) struct FleetMetrics {
 impl FleetMetrics {
     pub(super) fn load(record: &SubmissionRecord, terminal: bool, watchdog_seconds: u64) -> Self {
         let dir = metrics_dir_for_record(record);
-        let meta = read_metadata(&dir.join("meta.json"));
+        let meta = read_metadata(&MetricsFile::Meta.path_in(&dir));
         let interval_seconds = meta.as_ref().map(|m| m.interval_seconds).filter(|s| *s > 0);
         let window = if terminal {
             metrics_latest_tick_window_seconds(interval_seconds)
@@ -50,10 +52,10 @@ impl FleetMetrics {
         };
         // A terminal poll stops as soon as the newest tick is complete.
         // Preserve any earlier ticks already in those bytes for the brief.
-        let tail = |file: &str| read_metrics_tail(&dir.join(file), window);
-        let gpu = tail("gpu.jsonl");
-        let cpu = tail("cpu.jsonl");
-        let coverage = tail("coverage.jsonl");
+        let tail = |file: MetricsFile| read_metrics_tail(&file.path_in(&dir), window);
+        let gpu = tail(MetricsFile::Gpu);
+        let cpu = tail(MetricsFile::Cpu);
+        let coverage = tail(MetricsFile::Coverage);
         let data = RecordedTelemetry::from_lines(meta, &gpu.lines, &cpu.lines, &coverage.lines);
         Self {
             gpu,
@@ -286,8 +288,8 @@ mod tests {
         let job = root.join(".hpc-compose/314");
         let metrics = job.join("metrics");
         fs::create_dir_all(&metrics).unwrap();
-        let start = parse_scheduler_timestamp("2026-04-10T10:00:00Z").unwrap();
-        let now = start + 1800;
+        let now = crate::time_util::unix_timestamp_now();
+        let start = now.saturating_sub(1800);
         fs::write(
             root.join("compose.yaml"),
             concat!(
@@ -366,7 +368,7 @@ mod tests {
                     row["ts"] = (start + offset).into();
                 } else {
                     row["sampled_at"] =
-                        format!("2026-04-10T10:{:02}:{:02}Z", offset / 60, offset % 60).into();
+                        crate::time_util::format_unix_rfc3339_utc(start + offset).into();
                 }
                 writeln!(rows, "{row}").unwrap();
             }
@@ -450,7 +452,10 @@ mod tests {
             if terminal {
                 assert!(samples.data.gpu_rows.len() > 1);
                 assert!(samples.data.cpu_rows.len() > 1);
-                assert!(snapshot.watchdog.unwrap().observations.is_empty());
+                assert_ne!(
+                    snapshot.watchdog.unwrap().status,
+                    crate::job::WatchdogStatus::Pending
+                );
             } else {
                 assert_eq!(snapshot.watchdog, full.watchdog);
             }

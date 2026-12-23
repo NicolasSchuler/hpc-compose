@@ -162,15 +162,23 @@ pub(crate) struct MetricContrast {
     /// Bounds on `treatment − baseline` in metric units.
     pub(crate) interval_low: Option<f64>,
     pub(crate) interval_high: Option<f64>,
-    /// The same bounds in percent of the baseline mean.
+    /// The same bounds in percent of the baseline mean. For Welch 95 % CIs on
+    /// strictly positive non-percentage metrics, computed via log-ratio Welch
+    /// (`exp(diff_log ± t * se_log) − 1`) so denominator variance is respected
+    /// and bounds never drop below −100 %.
     pub(crate) interval_low_pct: Option<f64>,
     pub(crate) interval_high_pct: Option<f64>,
+    /// Method used for `interval_low_pct` / `interval_high_pct`:
+    /// `"log_ratio_welch"` for Welch 95 % ratio intervals on positive metrics,
+    /// or `"linear_approx"` for linear scaling fallback / pairwise ranges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pct_interval_method: Option<String>,
     /// Runs the baseline level lacks for a Welch 95 % interval.
     pub(crate) runs_to_add_base: usize,
     /// Runs the treatment level lacks for a Welch 95 % interval.
     pub(crate) runs_to_add_treat: usize,
-    /// Bias-corrected standardized mean difference (both levels need at
-    /// least 2 runs).
+    /// Bias-corrected standardized mean difference (populated only when both
+    /// levels have at least [`MIN_RUNS_PER_LEVEL_FOR_CI`] runs).
     pub(crate) hedges_g: Option<f64>,
     /// True when a counted run's value of this total is a lower bound, so
     /// the means are lower bounds too.
@@ -301,6 +309,16 @@ pub(crate) struct MetricAggregate {
     pub(crate) lower_bound: bool,
 }
 
+/// Runs whose traces of one metric are identical, so that hidden lines are
+/// never mistaken for missing runs. It concerns only a chart of that metric.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct OverlapNote {
+    /// The trace it is about: `gpu_util_pct`, `gpu_power_w` or
+    /// `vram_used_gib`, as the field of [`AlignedOverlayRun`] is named.
+    pub(crate) metric: &'static str,
+    pub(crate) text: String,
+}
+
 /// One run's phase-aligned (`t = 0`) resampled series for overlay plotting.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub(crate) struct AlignedOverlayRun {
@@ -329,9 +347,9 @@ pub(crate) struct PhaseAlignedOverlay {
     pub(crate) factor_levels: Vec<String>,
     pub(crate) runs: Vec<AlignedOverlayRun>,
     pub(crate) group_means: Vec<GroupMeanSeries>,
-    /// Notices such as `Runs 1 and 2 have identical GPU % traces`, so hidden
-    /// overlapping lines are never mistaken for missing runs.
-    pub(crate) overlap_notes: Vec<String>,
+    /// Notices such as `Runs 1 and 2 have identical GPU % traces`, each for
+    /// the chart of its own metric.
+    pub(crate) overlap_notes: Vec<OverlapNote>,
     /// Job IDs omitted from this overlay because they lack the selected anchor
     /// (for example a phase or service-readiness marker), never silently
     /// aligned to job start.
@@ -357,6 +375,11 @@ pub(crate) struct FactorHint<'a> {
     /// Config and resource settings that differ across the runs.
     pub(crate) candidates: &'a [String],
     pub(crate) rejected: Option<&'a RejectedFactor>,
+    /// True when at least one run snapshot was redacted during publish export
+    /// (stripping or fingerprinting environment, commands, scripts, volumes).
+    pub(crate) has_redacted_snapshots: bool,
+    /// True when `script_sha256` differs across the runs.
+    pub(crate) script_sha256_differs: bool,
 }
 
 /// One metric the report compares, as the report page reads it.
@@ -374,9 +397,93 @@ pub(crate) struct MetricSpec {
     /// Integrated totals are only comparable between runs observed for
     /// about the same share of their time.
     pub(crate) uptime_sensitive: bool,
+    /// Integrated/sampled GPU metrics (energy, idle time, utilization) are not
+    /// comparable across runs recorded with different sampling intervals.
+    pub(crate) sampling_sensitive: bool,
     /// Name of the [`RunInclusionStatus`] field holding the evidence class of
     /// this total, for totals summed over the whole allocation.
     pub(crate) evidence_field: Option<&'static str>,
+}
+
+/// Per-phase duration (and, when comparable, GPU energy) delta between two
+/// compared groups or runs, answering "where did the wall-time difference go?".
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub(crate) struct PhaseDurationDelta {
+    /// Semantic phase name (e.g., `model_load`, `eval`, `boot_to_ready`).
+    pub(crate) phase: String,
+    /// Reference level (or first job ID when comparing two runs without a factor).
+    pub(crate) baseline_level: String,
+    /// Treatment level (or second job ID when comparing two runs without a factor).
+    pub(crate) treatment_level: String,
+    /// Number of counted baseline runs with this phase.
+    pub(crate) n_base: usize,
+    /// Number of counted treatment runs with this phase.
+    pub(crate) n_treat: usize,
+    /// Mean phase duration in the baseline group (seconds).
+    pub(crate) mean_base_s: f64,
+    /// Mean phase duration in the treatment group (seconds).
+    pub(crate) mean_treat_s: f64,
+    /// `mean_treat_s - mean_base_s` in seconds.
+    pub(crate) delta_s: f64,
+    /// Relative duration change in percent of `mean_base_s`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) delta_pct: Option<f64>,
+    /// Share of the overall wall-time delta explained by this phase (`%`),
+    /// when both groups have wall times and `|wall_delta_s| >= 0.5` s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) share_of_wall_delta_pct: Option<f64>,
+    /// Mean GPU energy in the baseline group (Wh), withheld when sampling
+    /// intervals or telemetry uptime are not comparable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) energy_base_wh: Option<f64>,
+    /// Mean GPU energy in the treatment group (Wh), withheld when sampling
+    /// intervals or telemetry uptime are not comparable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) energy_treat_wh: Option<f64>,
+    /// `energy_treat_wh - energy_base_wh` (Wh).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) energy_delta_wh: Option<f64>,
+}
+
+/// Runs from which one color or one row per run no longer reads: from here on
+/// the figures color by group and draw compact strips.
+pub(crate) const CROWDED_RUN_COUNT: usize = 7;
+/// Most groups the figures tell apart by color (`comparison_series`).
+const MAX_COLOR_GROUPS: usize = 6;
+/// Longest setting value that can name a group.
+const MAX_GROUP_LABEL_CHARS: usize = 40;
+
+/// How the figures color and summarize [`CROWDED_RUN_COUNT`] or more runs
+/// that have no primary factor. The groups describe the runs; no verdict or
+/// contrast is derived from them.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct RunGrouping {
+    /// What the groups differ in: the last segment of a setting's path,
+    /// `experiment`, or `runs` when nothing splits them.
+    pub(crate) label: String,
+    /// Group names in reading order.
+    pub(crate) levels: Vec<String>,
+    /// Position in `levels` of every run, aligned with `run_inclusions`.
+    pub(crate) level_by_run: Vec<usize>,
+    /// Mean traces per group; the report page computes its own.
+    #[serde(skip)]
+    pub(crate) means: Vec<GroupMeanSeries>,
+    /// Aggregates per group, labelled like those of factor levels.
+    #[serde(skip)]
+    pub(crate) aggregates: Vec<MetricAggregate>,
+}
+
+/// One experiment of a selection that holds several: the runs that share a
+/// name, with the comparison of only those runs.
+#[derive(Debug, Serialize)]
+pub(crate) struct ExperimentGroup {
+    /// Identifier in the page's address, such as `bench-phase-eval`.
+    pub(crate) slug: String,
+    pub(crate) name: String,
+    /// Positions of its runs in the outer model's `runs`; the inner model
+    /// leaves its own `runs` out.
+    pub(crate) run_indices: Vec<usize>,
+    pub(crate) model: ComparisonReportModel,
 }
 
 /// Complete deterministic multi-run comparison model for `diff --html`,
@@ -402,6 +509,22 @@ pub(crate) struct ComparisonReportModel {
     /// The `--factor` the reader passed when it cannot split the runs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) rejected_factor: Option<RejectedFactor>,
+    /// True when at least one run snapshot was redacted during publish export.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) has_redacted_snapshots: bool,
+    /// True when `script_sha256` differs across the runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) script_sha256_differs: bool,
+    /// Warning when runs come from different spec names or disjoint service
+    /// sets so differences reflect different workloads rather than a sweep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) non_comparable_warning: Option<String>,
+    /// Warning when counted runs used different telemetry sampling intervals
+    /// (withholding energy, idle GPU time, and utilization comparisons).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sampling_interval_warning: Option<String>,
+    /// Dynamic error-bar legend computed from the actual counted group sizes.
+    pub(crate) ci_legend: String,
     /// Uncontrolled confounder rows that differ among counted runs.
     pub(crate) confounder_count: usize,
     /// Matrix rows on which every run agrees.
@@ -421,8 +544,24 @@ pub(crate) struct ComparisonReportModel {
     pub(crate) run_inclusions: Vec<RunInclusionStatus>,
     pub(crate) aggregates: Vec<MetricAggregate>,
     pub(crate) contrasts: Vec<MetricContrast>,
+    /// Per-phase duration and energy breakdown ("where the time went").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) phase_deltas: Vec<PhaseDurationDelta>,
+    /// One-sentence summary naming the phase that drove the wall-time delta,
+    /// when one phase accounts for at least half of a >= 1 s wall-time change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) phase_driver_summary: Option<String>,
     pub(crate) verdict: ComparisonVerdict,
     pub(crate) overlay: PhaseAlignedOverlay,
+    /// Color groups of a comparison of many runs without a primary factor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) run_grouping: Option<RunGrouping>,
+    /// The experiments the runs belong to, when there is more than one and
+    /// the reader did not ask for one factor across them. The report then
+    /// opens on an index of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) experiment_groups: Vec<ExperimentGroup>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) runs: Vec<SingleRunReportModel>,
 }
 
@@ -489,8 +628,28 @@ pub(super) fn comparison_from_records(
     let runs = reports.into_iter().collect::<Result<Vec<_>>>()?;
     relabel_matrix_archive_root_paths(&mut matrix, &dataset.read_roots());
     let mut notes = matrix.notes.clone();
+    let non_comparable_warning = notes
+        .iter()
+        .find(|n| n.starts_with("these runs come from different projects/specs"))
+        .cloned();
+    let has_redacted_snapshots = records.iter().any(|r| {
+        r.config_snapshot_yaml.as_deref().is_some_and(|raw| {
+            raw.contains("redacted_fingerprints:")
+                || raw.contains("<redacted-cache-dir>")
+                || raw.contains("<redacted-image:")
+                || raw.contains("<redacted-wrap:")
+                || raw.contains("<redacted:")
+        })
+    }) || notes
+        .iter()
+        .any(|n| n.contains("redacted during export") || n.contains("redacted in archive"));
+    let script_sha256_differs = matrix
+        .rows
+        .iter()
+        .any(|r| r.section == "provenance" && r.path == "script_sha256");
 
-    // Candidate independent factors are differing rows in `config` or `resources`.
+    // Candidate independent factors are differing rows in `config` or `resources`
+    // (including `redacted_fingerprints.*` preserved across publish export).
     let candidate_factors: Vec<String> = matrix
         .rows
         .iter()
@@ -502,6 +661,32 @@ pub(super) fn comparison_from_records(
     let selected_factor = if let Some(req) = requested_factor {
         if candidate_factors.iter().any(|path| path == req) {
             Some(req.to_string())
+        } else if req == "script_sha256" {
+            if script_sha256_differs {
+                Some("script_sha256".to_string())
+            } else {
+                let any_set = records.iter().any(|r| {
+                    r.script_sha256
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+                });
+                let reason = if any_set {
+                    "has the same value in every run".to_string()
+                } else {
+                    "is not set in any of the runs".to_string()
+                };
+                notes.push(format!("requested --factor '{req}' {reason}"));
+                rejected_factor = Some(RejectedFactor {
+                    path: req.to_string(),
+                    reason,
+                });
+                None
+            }
+        } else if let Some(fp_path) = candidate_factors
+            .iter()
+            .find(|path| path.strip_prefix("redacted_fingerprints.") == Some(req))
+        {
+            Some(fp_path.clone())
         } else if let Some(row) = matrix.rows.iter().find(|r| r.path == req) {
             bail!(
                 "requested --factor '{req}' is in section '{}', not an eligible config or \
@@ -618,6 +803,62 @@ pub(super) fn comparison_from_records(
         });
     }
 
+    let mut model = assemble_model(ObservedComparison {
+        archive_label: archive_label.to_string(),
+        live,
+        dataset_sha256: dataset.dataset_sha256,
+        matrix,
+        candidate_factors,
+        selected_factor,
+        rejected_factor,
+        has_redacted_snapshots,
+        script_sha256_differs,
+        non_comparable_warning,
+        notes,
+        run_inclusions,
+        runs,
+    });
+    if requested_factor.is_none() && model.selected_factor.is_none() {
+        attach_experiment_groups(&mut model);
+    }
+    Ok(model)
+}
+
+/// What the analysis of a set of runs starts from: the runs as observed, the
+/// matrix of the fields that differ, and the factor they are compared by.
+struct ObservedComparison {
+    archive_label: String,
+    live: bool,
+    dataset_sha256: String,
+    matrix: JobMatrixReport,
+    candidate_factors: Vec<String>,
+    selected_factor: Option<String>,
+    rejected_factor: Option<RejectedFactor>,
+    has_redacted_snapshots: bool,
+    script_sha256_differs: bool,
+    non_comparable_warning: Option<String>,
+    notes: Vec<String>,
+    run_inclusions: Vec<RunInclusionStatus>,
+    runs: Vec<SingleRunReportModel>,
+}
+
+/// Analyzes the runs counted by default and builds the report model of them.
+fn assemble_model(observed: ObservedComparison) -> ComparisonReportModel {
+    let ObservedComparison {
+        archive_label,
+        live,
+        dataset_sha256,
+        matrix,
+        candidate_factors,
+        selected_factor,
+        rejected_factor,
+        has_redacted_snapshots,
+        script_sha256_differs,
+        non_comparable_warning,
+        notes,
+        run_inclusions,
+        runs,
+    } = observed;
     let selection: Vec<bool> = run_inclusions
         .iter()
         .map(|r| r.included_by_default)
@@ -628,21 +869,33 @@ pub(super) fn comparison_from_records(
         FactorHint {
             candidates: &candidate_factors,
             rejected: rejected_factor.as_ref(),
+            has_redacted_snapshots,
+            script_sha256_differs,
         },
         &run_inclusions,
         &selection,
     );
-    let levels = FactorGroups::new(&run_inclusions, &selection).levels;
+    let groups = FactorGroups::new(&run_inclusions, &selection);
+    let phase_deltas = build_phase_deltas(
+        &runs,
+        &run_inclusions,
+        &selection,
+        &groups,
+        selected_factor.as_deref(),
+    );
+    let phase_driver_summary = summarize_phase_driver(&phase_deltas);
+    let levels = groups.levels;
     let overlay = build_phase_aligned_overlay(&runs, &run_inclusions, &levels);
-    let dataset_sha256 = dataset.dataset_sha256;
+    let run_grouping = (runs.len() >= CROWDED_RUN_COUNT && selected_factor.is_none())
+        .then(|| build_run_grouping(&matrix.rows, &runs, &run_inclusions, &selection, &overlay));
     let workload_name = workload_name(&runs);
     let run_date_range = run_date_range(&runs);
     let factor_name = selected_factor.as_deref().map(factor_short_name);
     let diff_matrix_output = DiffMatrixOutput::new(matrix);
 
-    Ok(ComparisonReportModel {
+    ComparisonReportModel {
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
-        archive_label: archive_label.to_string(),
+        archive_label,
         live,
         dataset_sha256,
         job_ids: runs.iter().map(|r| r.job_id.clone()).collect(),
@@ -652,6 +905,11 @@ pub(super) fn comparison_from_records(
         factor_name,
         candidate_factors,
         rejected_factor,
+        has_redacted_snapshots,
+        script_sha256_differs,
+        non_comparable_warning,
+        sampling_interval_warning: analysis.sampling_interval_warning,
+        ci_legend: analysis.ci_legend,
         confounder_count: analysis.confounder_count,
         identical_field_count: analysis.identical_field_count,
         excluded_only_field_count: analysis.excluded_only_field_count,
@@ -666,10 +924,265 @@ pub(super) fn comparison_from_records(
         run_inclusions,
         aggregates: analysis.aggregates,
         contrasts: analysis.contrasts,
+        phase_deltas,
+        phase_driver_summary,
         verdict: analysis.verdict,
         overlay,
+        run_grouping,
+        experiment_groups: Vec::new(),
+        runs,
+    }
+}
+
+/// The experiment a run belongs to: its name, else its compose file. A run
+/// without either is displayed as its job, which names no experiment.
+fn experiment_name(run: &SingleRunReportModel) -> &str {
+    if run.display_name == format!("Job {}", run.job_id) {
+        run.compose_file_name.as_deref().unwrap_or("unnamed runs")
+    } else {
+        &run.display_name
+    }
+}
+
+/// Distinct experiment names in the order of the runs, each with the
+/// positions of its runs.
+fn runs_by_experiment(runs: &[SingleRunReportModel]) -> Vec<(String, Vec<usize>)> {
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for (idx, run) in runs.iter().enumerate() {
+        let name = experiment_name(run);
+        match groups.iter_mut().find(|(known, _)| known == name) {
+            Some((_, indices)) => indices.push(idx),
+            None => groups.push((name.to_string(), vec![idx])),
+        }
+    }
+    groups
+}
+
+/// `name` as an identifier in the page's address: lowercase letters, digits
+/// and dashes. A name already `taken` gets a number.
+fn experiment_slug(name: &str, taken: &[ExperimentGroup]) -> String {
+    let mut base = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            base.push(ch.to_ascii_lowercase());
+        } else if !base.is_empty() && !base.ends_with('-') {
+            base.push('-');
+        }
+    }
+    let base = match base.trim_end_matches('-') {
+        "" => "experiment",
+        // The page's address of the comparison across all experiments.
+        "all" => "all-runs",
+        slug => slug,
+    };
+    let is_free = |slug: &str| taken.iter().all(|group| group.slug != slug);
+    if is_free(base) {
+        return base.to_string();
+    }
+    (2..=taken.len() + 2)
+        .map(|n| format!("{base}-{n}"))
+        .find(|slug| is_free(slug))
+        .unwrap_or_else(|| base.to_string())
+}
+
+/// Splits a selection that holds several experiments into one comparison per
+/// experiment. One run each of several names is a comparison across names,
+/// not several experiments, and stays whole.
+fn attach_experiment_groups(model: &mut ComparisonReportModel) {
+    let groups = runs_by_experiment(&model.runs);
+    if groups.len() < 2 || groups.iter().all(|(_, indices)| indices.len() < 2) {
+        return;
+    }
+    // Each inner model borrows its runs for the analysis and gives them back,
+    // so no telemetry is read, copied or stored twice.
+    let mut slots: Vec<Option<SingleRunReportModel>> = std::mem::take(&mut model.runs)
+        .into_iter()
+        .map(Some)
+        .collect();
+    let mut built: Vec<ExperimentGroup> = Vec::with_capacity(groups.len());
+    for (name, run_indices) in groups {
+        let runs: Vec<SingleRunReportModel> = run_indices
+            .iter()
+            .filter_map(|&idx| slots[idx].take())
+            .collect();
+        let mut group_model = experiment_model(model, &run_indices, runs);
+        for (&idx, run) in run_indices
+            .iter()
+            .zip(std::mem::take(&mut group_model.runs))
+        {
+            slots[idx] = Some(run);
+        }
+        built.push(ExperimentGroup {
+            slug: experiment_slug(&name, &built),
+            name,
+            run_indices,
+            model: group_model,
+        });
+    }
+    model.runs = slots.into_iter().flatten().collect();
+    model.experiment_groups = built;
+}
+
+/// The comparison of the runs at `indices` of `outer`, as if only they had
+/// been selected: a setting on which they agree is no difference any more,
+/// and a single differing setting becomes their factor.
+fn experiment_model(
+    outer: &ComparisonReportModel,
+    indices: &[usize],
+    runs: Vec<SingleRunReportModel>,
+) -> ComparisonReportModel {
+    let rows: Vec<JobMatrixRow> = outer
+        .factor_rows
+        .iter()
+        .filter_map(|row| {
+            let values: Vec<Option<String>> = indices
+                .iter()
+                .map(|&idx| row.values.get(idx).cloned().flatten())
+                .collect();
+            let differs = values.iter().any(|value| *value != values[0]);
+            let measured = matches!(row.section.as_str(), "metrics" | "phases" | "evidence");
+            (differs || (measured && values.iter().any(Option::is_some))).then(|| JobMatrixRow {
+                section: row.section.clone(),
+                path: row.path.clone(),
+                values,
+            })
+        })
+        .collect();
+    let candidate_factors: Vec<String> = rows
+        .iter()
+        .filter(|row| matches!(row.section.as_str(), "config" | "resources"))
+        .map(|row| row.path.clone())
+        .collect();
+    let selected_factor = match candidate_factors.as_slice() {
+        [only] => Some(only.clone()),
+        _ => None,
+    };
+    let factor_values = selected_factor
+        .as_deref()
+        .and_then(|factor| rows.iter().find(|row| row.path == factor))
+        .map(|row| row.values.clone());
+    let run_inclusions = indices
+        .iter()
+        .enumerate()
+        .map(|(at, &idx)| RunInclusionStatus {
+            factor_value: factor_values.as_ref().and_then(|values| values[at].clone()),
+            ..outer.run_inclusions[idx].clone()
+        })
+        .collect();
+    let script_sha256_differs = rows
+        .iter()
+        .any(|row| row.section == "provenance" && row.path == "script_sha256");
+    assemble_model(ObservedComparison {
+        archive_label: outer.archive_label.clone(),
+        live: outer.live,
+        dataset_sha256: outer.dataset_sha256.clone(),
+        matrix: JobMatrixReport {
+            runs: Vec::new(),
+            rows,
+            phase_summaries: Vec::new(),
+            notes: Vec::new(),
+            evidence: Vec::new(),
+        },
+        candidate_factors,
+        selected_factor,
+        rejected_factor: None,
+        has_redacted_snapshots: outer.has_redacted_snapshots,
+        script_sha256_differs,
+        non_comparable_warning: None,
+        notes: Vec::new(),
+        run_inclusions,
         runs,
     })
+}
+
+/// The groups the figures color many runs by: the experiments when there are
+/// several, else the setting that splits the runs (a resource setting such as
+/// the runtime backend before another one), else all runs as one group.
+fn build_run_grouping(
+    rows: &[JobMatrixRow],
+    runs: &[SingleRunReportModel],
+    inclusions: &[RunInclusionStatus],
+    selection: &[bool],
+    overlay: &PhaseAlignedOverlay,
+) -> RunGrouping {
+    let experiments = runs_by_experiment(runs);
+    let (label, values) = if (2..=MAX_COLOR_GROUPS).contains(&experiments.len()) {
+        let names = runs.iter().map(|r| experiment_name(r).to_string());
+        ("experiment".to_string(), names.collect())
+    } else if let Some((row, values)) = grouping_setting(rows) {
+        let setting = factor_short_name(&row.path);
+        // `pyxis` names a group by itself, `4` only with its setting.
+        let named = |value: String| {
+            if value.starts_with(|c: char| c.is_alphabetic()) {
+                value
+            } else {
+                format!("{setting}={value}")
+            }
+        };
+        let values = values.into_iter().map(named).collect();
+        (setting, values)
+    } else {
+        ("runs".to_string(), vec!["all runs".to_string(); runs.len()])
+    };
+    let mut levels: Vec<String> = Vec::new();
+    for value in &values {
+        if !levels.contains(value) {
+            levels.push(value.clone());
+        }
+    }
+    sort_factor_levels(&mut levels);
+    let level_by_run: Vec<usize> = values
+        .iter()
+        .map(|value| levels.iter().position(|level| level == value).unwrap_or(0))
+        .collect();
+    let grouped: Vec<RunInclusionStatus> = inclusions
+        .iter()
+        .zip(&values)
+        .map(|(inclusion, value)| RunInclusionStatus {
+            factor_value: Some(value.clone()),
+            ..inclusion.clone()
+        })
+        .collect();
+    let level_of = |job_id: &str| {
+        inclusions
+            .iter()
+            .position(|inclusion| inclusion.job_id == job_id)
+            .map(|idx| level_by_run[idx])
+    };
+    RunGrouping {
+        label,
+        means: level_means(&overlay.runs, &levels, |run| level_of(&run.job_id)),
+        aggregates: build_aggregates(&grouped, selection),
+        levels,
+        level_by_run,
+    }
+}
+
+/// The setting that splits the runs into two to [`MAX_COLOR_GROUPS`] groups
+/// of at least two runs each, with its value for every run: a resource
+/// setting before another one, then the one that splits most evenly.
+fn grouping_setting(rows: &[JobMatrixRow]) -> Option<(&JobMatrixRow, Vec<String>)> {
+    rows.iter()
+        .filter(|row| matches!(row.section.as_str(), "config" | "resources"))
+        .filter_map(|row| {
+            let values: Vec<String> = row.values.iter().cloned().collect::<Option<_>>()?;
+            let mut sizes: BTreeMap<&str, usize> = BTreeMap::new();
+            for value in &values {
+                *sizes.entry(value.as_str()).or_default() += 1;
+            }
+            let smallest = *sizes.values().min()?;
+            let nameable = sizes
+                .keys()
+                .all(|value| (1..=MAX_GROUP_LABEL_CHARS).contains(&value.chars().count()));
+            if !nameable || smallest < 2 || !(2..=MAX_COLOR_GROUPS).contains(&sizes.len()) {
+                return None;
+            }
+            let rank = (row.section == "resources", smallest);
+            Some((rank, row, values))
+        })
+        // The first of equally good settings, in the order of the matrix.
+        .reduce(|best, next| if next.0 > best.0 { next } else { best })
+        .map(|(_, row, values)| (row, values))
 }
 
 /// States every path of the matrix under the directory the runs were read
@@ -1017,6 +1530,10 @@ fn plain_field_label(section: &str, path: &str) -> String {
             }
         }
         "config" | "resources" => {
+            if let Some(rest) = path.strip_prefix("redacted_fingerprints.") {
+                let short = rest.strip_prefix("services.").unwrap_or(rest);
+                return format!("{short} (redacted fingerprint)");
+            }
             // An environment variable is named by itself; the service it is
             // set on stays in the path shown next to it.
             if let Some((_, variable)) = path.rsplit_once(".environment.")
@@ -1315,6 +1832,33 @@ fn uptime_comparable(runs: &[&RunInclusionStatus]) -> std::result::Result<(), St
     Ok(())
 }
 
+/// Whether sampling-sensitive metrics (GPU energy, idle GPU time, GPU
+/// utilization) are comparable across `runs`. When runs were recorded with
+/// different sampling intervals (e.g. 5s vs 30s), coarse intervals can
+/// under-count bursty energy and idle time by tens of percent, so integrated
+/// telemetry metrics are withheld while wall time remains comparable.
+fn sampling_interval_comparable(runs: &[&RunInclusionStatus]) -> std::result::Result<(), String> {
+    if runs.len() < 2 {
+        return Ok(());
+    }
+    let intervals: BTreeSet<u64> = runs
+        .iter()
+        .filter_map(|r| r.evidence.sampler_interval_seconds)
+        .collect();
+    if intervals.len() >= 2 {
+        let listed: Vec<String> = intervals.into_iter().map(|s| format!("{s}s")).collect();
+        return Err(format!(
+            "measured with different sampling ({}): energy and idle time are not comparable",
+            listed.join(" vs ")
+        ));
+    }
+    Ok(())
+}
+
+fn is_sampling_interval_factor(selected_factor: Option<&str>) -> bool {
+    selected_factor.is_some_and(|f| f == "metrics.interval" || f.ends_with(".metrics.interval"))
+}
+
 /// One compared metric with the way its value is read from a run.
 struct ContrastMetric {
     spec: MetricSpec,
@@ -1334,6 +1878,7 @@ fn metric_specs() -> [ContrastMetric; 6] {
                 unit: "s",
                 duration: true,
                 uptime_sensitive: false,
+                sampling_sensitive: false,
                 evidence_field: None,
             },
             extract: |r| r.wall_seconds,
@@ -1347,6 +1892,7 @@ fn metric_specs() -> [ContrastMetric; 6] {
                 unit: "Wh",
                 duration: false,
                 uptime_sensitive: true,
+                sampling_sensitive: true,
                 evidence_field: Some("gpu_energy_evidence"),
             },
             extract: |r| r.gpu_energy_wh,
@@ -1360,6 +1906,7 @@ fn metric_specs() -> [ContrastMetric; 6] {
                 unit: "%",
                 duration: false,
                 uptime_sensitive: false,
+                sampling_sensitive: true,
                 evidence_field: None,
             },
             extract: |r| r.gpu_util_mean_pct,
@@ -1373,6 +1920,7 @@ fn metric_specs() -> [ContrastMetric; 6] {
                 unit: "GPU-s",
                 duration: false,
                 uptime_sensitive: true,
+                sampling_sensitive: true,
                 evidence_field: Some("idle_gpu_evidence"),
             },
             extract: |r| r.idle_gpu_seconds,
@@ -1386,6 +1934,7 @@ fn metric_specs() -> [ContrastMetric; 6] {
                 unit: "s",
                 duration: true,
                 uptime_sensitive: false,
+                sampling_sensitive: false,
                 evidence_field: None,
             },
             extract: |r| r.time_to_ready_s,
@@ -1399,6 +1948,7 @@ fn metric_specs() -> [ContrastMetric; 6] {
                 unit: "GiB",
                 duration: false,
                 uptime_sensitive: false,
+                sampling_sensitive: false,
                 evidence_field: None,
             },
             extract: |r| r.peak_vram_gib,
@@ -1423,10 +1973,12 @@ fn build_contrasts(
     inclusions: &[RunInclusionStatus],
     groups: &FactorGroups<'_>,
     confounder_rows: &[&FactorMatrixRow],
+    selected_factor: Option<&str>,
 ) -> Vec<MetricContrast> {
     let Some(baseline) = groups.baseline() else {
         return Vec::new();
     };
+    let factor_is_sampling = is_sampling_interval_factor(selected_factor);
     let mut out = Vec::new();
     for treatment in groups.treatments() {
         for metric in metric_specs() {
@@ -1439,15 +1991,19 @@ fn build_contrasts(
                 base_idx.iter().map(|&idx| &inclusions[idx]).collect();
             let treat_runs: Vec<&RunInclusionStatus> =
                 treat_idx.iter().map(|&idx| &inclusions[idx]).collect();
-            if metric.spec.uptime_sensitive {
-                let combined: Vec<&RunInclusionStatus> =
-                    base_runs.iter().chain(treat_runs.iter()).copied().collect();
-                if uptime_comparable(&base_runs).is_err()
+            let combined: Vec<&RunInclusionStatus> =
+                base_runs.iter().chain(treat_runs.iter()).copied().collect();
+            if metric.spec.sampling_sensitive
+                && (factor_is_sampling || sampling_interval_comparable(&combined).is_err())
+            {
+                continue;
+            }
+            if metric.spec.uptime_sensitive
+                && (uptime_comparable(&base_runs).is_err()
                     || uptime_comparable(&treat_runs).is_err()
-                    || uptime_comparable(&combined).is_err()
-                {
-                    continue;
-                }
+                    || uptime_comparable(&combined).is_err())
+            {
+                continue;
             }
             let base_vals: Vec<f64> = base_runs
                 .iter()
@@ -1498,6 +2054,40 @@ fn min_max(values: &[f64]) -> (f64, f64) {
         })
 }
 
+/// Log-ratio Welch 95 % confidence interval for `(treatment / baseline − 1) * 100`
+/// when both groups have at least [`MIN_RUNS_PER_LEVEL_FOR_CI`] strictly
+/// positive observations. Respects denominator uncertainty in small groups and
+/// never drops below −100 %.
+fn log_ratio_welch_ci95_pct(base: &[f64], treat: &[f64]) -> Option<(f64, f64)> {
+    if base.len() < MIN_RUNS_PER_LEVEL_FOR_CI
+        || treat.len() < MIN_RUNS_PER_LEVEL_FOR_CI
+        || !base.iter().all(|&v| v > 0.0 && v.is_finite())
+        || !treat.iter().all(|&v| v > 0.0 && v.is_finite())
+    {
+        return None;
+    }
+    let log_base: Vec<f64> = base.iter().map(|v| v.ln()).collect();
+    let log_treat: Vec<f64> = treat.iter().map(|v| v.ln()).collect();
+    let (mean_lb, var_lb) = mean_and_variance(&log_base);
+    let (mean_lt, var_lt) = mean_and_variance(&log_treat);
+    let diff_log = mean_lt - mean_lb;
+    let se_lb = var_lb / base.len() as f64;
+    let se_lt = var_lt / treat.len() as f64;
+    let se2_log = se_lb + se_lt;
+    let (lo_log, hi_log) = if se2_log > 0.0 {
+        let df_log = se2_log.powi(2)
+            / (se_lt.powi(2) / (treat.len() - 1) as f64 + se_lb.powi(2) / (base.len() - 1) as f64);
+        let half_log = student_t_975((df_log.floor() as usize).max(1)) * se2_log.sqrt();
+        (diff_log - half_log, diff_log + half_log)
+    } else {
+        (diff_log, diff_log)
+    };
+    Some((
+        round4((lo_log.exp() - 1.0) * 100.0),
+        round4((hi_log.exp() - 1.0) * 100.0),
+    ))
+}
+
 fn metric_contrast(
     spec: &MetricSpec,
     (base_level, base): (&str, &[f64]),
@@ -1537,7 +2127,7 @@ fn metric_contrast(
             Some(treat_max - base_min),
         )
     };
-    let hedges_g = if n_base >= 2 && n_treat >= 2 {
+    let hedges_g = if n_base >= MIN_RUNS_PER_LEVEL_FOR_CI && n_treat >= MIN_RUNS_PER_LEVEL_FOR_CI {
         let df = (n_base + n_treat - 2) as f64;
         let pooled = ((n_base - 1) as f64 * var_base + (n_treat - 1) as f64 * var_treat) / df;
         (pooled > 0.0).then(|| (1.0 - 3.0 / (4.0 * df - 1.0)) * diff / pooled.sqrt())
@@ -1549,6 +2139,27 @@ fn metric_contrast(
             .filter(|_| mean_base != 0.0)
             .map(|b| round4(b / mean_base.abs() * 100.0))
     };
+    let (interval_low_pct, interval_high_pct, pct_interval_method) =
+        if interval_kind == "welch_ci95" && spec.unit != "%" {
+            if let Some((lo_pct, hi_pct)) = log_ratio_welch_ci95_pct(base, treat) {
+                (
+                    Some(lo_pct),
+                    Some(hi_pct),
+                    Some("log_ratio_welch".to_string()),
+                )
+            } else {
+                let lo = as_pct(interval_low);
+                let hi = as_pct(interval_high);
+                let method = lo.and(hi).map(|_| "linear_approx".to_string());
+                (lo, hi, method)
+            }
+        } else {
+            let lo = as_pct(interval_low);
+            let hi = as_pct(interval_high);
+            let method = (spec.unit != "%" && lo.is_some() && hi.is_some())
+                .then(|| "linear_approx".to_string());
+            (lo, hi, method)
+        };
     Some(MetricContrast {
         metric: spec.metric.to_string(),
         label: spec.label.to_string(),
@@ -1566,8 +2177,9 @@ fn metric_contrast(
         interval_kind: interval_kind.to_string(),
         interval_low: interval_low.map(round4),
         interval_high: interval_high.map(round4),
-        interval_low_pct: as_pct(interval_low),
-        interval_high_pct: as_pct(interval_high),
+        interval_low_pct,
+        interval_high_pct,
+        pct_interval_method,
         runs_to_add_base: MIN_RUNS_PER_LEVEL_FOR_CI.saturating_sub(n_base),
         runs_to_add_treat: MIN_RUNS_PER_LEVEL_FOR_CI.saturating_sub(n_treat),
         hedges_g: hedges_g.map(round4),
@@ -1702,10 +2314,26 @@ fn certainty_parenthesis(c: &MetricContrast) -> String {
     }
 }
 
-/// Whether the Welch 95 % interval of a contrast excludes zero.
+/// Whether the Welch 95 % interval of a contrast excludes zero, requiring
+/// same-sign agreement between the arithmetic bounds and, for non-percentage
+/// ratio CIs, the log-ratio percentage bounds so opposite-sign intervals
+/// (such as strongly bimodal positive distributions) never claim significance.
 fn excludes_zero(c: &MetricContrast) -> bool {
-    c.interval_kind == "welch_ci95"
-        && (c.interval_low.is_some_and(|lo| lo > 0.0) || c.interval_high.is_some_and(|hi| hi < 0.0))
+    if c.interval_kind != "welch_ci95" {
+        return false;
+    }
+    let abs_bounds = c.interval_low.zip(c.interval_high);
+    let pct_bounds = (c.unit != "%")
+        .then(|| c.interval_low_pct.zip(c.interval_high_pct))
+        .flatten();
+    match (abs_bounds, pct_bounds) {
+        (Some((lo, hi)), Some((lo_pct, hi_pct))) => {
+            (lo > 0.0 && lo_pct > 0.0) || (hi < 0.0 && hi_pct < 0.0)
+        }
+        (Some((lo, hi)), None) => lo > 0.0 || hi < 0.0,
+        (None, Some((lo_pct, hi_pct))) => lo_pct > 0.0 || hi_pct < 0.0,
+        (None, None) => false,
+    }
 }
 
 /// How many confounders the verdict sentence names; its reasons list all.
@@ -1749,7 +2377,27 @@ fn no_factor_verdict(hint: FactorHint<'_>) -> ComparisonVerdict {
         }
     };
     let detail = match (candidates.len(), hint.rejected.is_some()) {
-        (0, _) => "No config or resource setting differs across the runs.".to_string(),
+        (0, _) => match (hint.has_redacted_snapshots, hint.script_sha256_differs) {
+            (true, true) => {
+                "Visible config settings match, but redacted export fields (environment, commands, \
+                 scripts, volumes) were omitted and rendered script SHA-256 differs across runs — \
+                 something outside visible settings changed (pass --factor script_sha256 to group \
+                 by script)."
+                    .to_string()
+            }
+            (true, false) => {
+                "Visible config settings match, but redacted export fields (environment, commands, \
+                 scripts, volumes) were omitted during export and may differ."
+                    .to_string()
+            }
+            (false, true) => {
+                "Visible config and resource settings match, but rendered script SHA-256 differs \
+                 across runs — something outside visible settings changed (pass --factor \
+                 script_sha256 to group by script)."
+                    .to_string()
+            }
+            (false, false) => "No config or resource setting differs across the runs.".to_string(),
+        },
         (1, _) => format!("The one setting that differs is {}.", candidates[0]),
         (n, true) => format!(
             "The {n} settings that differ are {}.",
@@ -1773,6 +2421,48 @@ struct VerdictInputs<'a> {
     contrasts: &'a [MetricContrast],
     confounders: &'a [ConfounderSummary],
     confounder_rows: &'a [&'a FactorMatrixRow],
+    factor_consequence_labels: &'a [String],
+    sampling_interval_warning: Option<&'a str>,
+}
+
+/// Appends plain-language context about factor consequences and withheld
+/// sampling-sensitive metrics to an unconfounded verdict detail.
+fn append_verdict_context(
+    mut detail: String,
+    consequence_labels: &[String],
+    sampling_warning: Option<&str>,
+) -> String {
+    if !consequence_labels.is_empty() {
+        let listed = listed_paths(consequence_labels);
+        let verb = if consequence_labels.len() == 1 {
+            "differs"
+        } else {
+            "differ"
+        };
+        let sentence = format!(
+            "The {listed} {verb} as a result of this choice; no uncontrolled setting differs."
+        );
+        if detail.is_empty() {
+            detail = sentence;
+        } else {
+            detail.push(' ');
+            detail.push_str(&sentence);
+        }
+    }
+    if let Some(warn) = sampling_warning {
+        let sentence = format!(
+            "{} (GPU energy, idle GPU time and GPU utilization contrasts were withheld; wall time \
+             remains comparable).",
+            capitalize(warn)
+        );
+        if detail.is_empty() {
+            detail = sentence;
+        } else {
+            detail.push(' ');
+            detail.push_str(&sentence);
+        }
+    }
+    detail
 }
 
 fn verdict(
@@ -2066,6 +2756,11 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
         } else {
             format!("{}.", detail_parts.join("; "))
         };
+        let detail = append_verdict_context(
+            detail,
+            inputs.factor_consequence_labels,
+            inputs.sampling_interval_warning,
+        );
         let headline = if lead.lower_bound {
             format!(
                 "Observed {} is {shown_size} {} with {factor}={} than with {factor}={}{}; \
@@ -2144,6 +2839,11 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
         } else {
             format!("{}.", detail_parts.join("; "))
         };
+        let detail = append_verdict_context(
+            detail,
+            inputs.factor_consequence_labels,
+            inputs.sampling_interval_warning,
+        );
         return verdict(
             "no_difference",
             "no_difference",
@@ -2169,6 +2869,11 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
             ),
             None => "One run per level shows a difference, not how certain it is.".to_string(),
         };
+        let detail = append_verdict_context(
+            detail,
+            inputs.factor_consequence_labels,
+            inputs.sampling_interval_warning,
+        );
         return verdict(
             "single_pair",
             "inconclusive",
@@ -2184,6 +2889,11 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
         Some(n) => format!("Too few runs for a 95 % CI: add {n}."),
         None => "Too few runs for a 95 % CI.".to_string(),
     };
+    let detail = append_verdict_context(
+        detail,
+        inputs.factor_consequence_labels,
+        inputs.sampling_interval_warning,
+    );
     verdict(
         "range_only",
         "inconclusive",
@@ -2363,6 +3073,66 @@ fn degraded_time_within_tolerance(
     }
 }
 
+/// Returns an explanatory note when `row` changes strictly as a consequence of
+/// the chosen `selected_factor` (so it must not weaken attribution or produce
+/// impossible advice like "share the same container runtime" when comparing
+/// `runtime.backend`).
+fn factor_consequence_note(
+    row: &JobMatrixRow,
+    selected_factor: Option<&str>,
+) -> Option<&'static str> {
+    let factor = selected_factor?;
+    let is_runtime_backend = factor == "runtime.backend" || factor.ends_with(".runtime.backend");
+    match row.section.as_str() {
+        "provenance" => {
+            if row.path == "script_sha256"
+                || row.path.ends_with("submitted_script_sha256")
+                || row.path.ends_with("effective_config_sha256")
+            {
+                return Some("follows from the chosen factor");
+            }
+            if is_runtime_backend
+                && row.path.starts_with("provenance.image_digests.")
+                && (row.path.ends_with(".artifact_sha256")
+                    || row.path.ends_with(".base_artifact_sha256"))
+            {
+                return Some("follows from runtime.backend (image artifact format)");
+            }
+            if let Some(svc) = factor
+                .strip_prefix("services.")
+                .and_then(|rest| rest.strip_suffix(".wrap"))
+                && row
+                    .path
+                    .starts_with(&format!("provenance.service_wraps.{svc}."))
+            {
+                return Some("follows from the chosen profiler wrapper");
+            }
+            None
+        }
+        "host" => {
+            if is_runtime_backend
+                && matches!(
+                    row.path.as_str(),
+                    "host.runtime_backend" | "host.runtime_version"
+                )
+            {
+                return Some("follows from runtime.backend");
+            }
+            None
+        }
+        "config" => {
+            if matches!(
+                row.path.as_str(),
+                "name" | "slurm.job_name" | "x-slurm.job_name"
+            ) {
+                return Some("cosmetic job label");
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 /// Role of a matrix row whatever the selection is; `None` for a
 /// measurement-quality (`evidence`) row, whose role depends on the counted
 /// runs.
@@ -2374,6 +3144,12 @@ fn fixed_row_role(
         return Some((
             FactorRole::PrimaryFactor,
             Some("primary factor".to_string()),
+        ));
+    }
+    if let Some(consequence_note) = factor_consequence_note(row, selected_factor) {
+        return Some((
+            FactorRole::ExpectedVariation,
+            Some(consequence_note.to_string()),
         ));
     }
     let (role, note) = match row.section.as_str() {
@@ -2393,7 +3169,8 @@ fn fixed_row_role(
             }
         }
         "provenance" => {
-            if row.path.ends_with("submitted_script_sha256")
+            if row.path == "script_sha256"
+                || row.path.ends_with("submitted_script_sha256")
                 || row.path.ends_with("effective_config_sha256")
             {
                 (
@@ -2459,6 +3236,8 @@ pub(crate) struct SelectionAnalysis {
     pub(crate) contrasts: Vec<MetricContrast>,
     pub(crate) aggregates: Vec<MetricAggregate>,
     pub(crate) verdict: ComparisonVerdict,
+    pub(crate) sampling_interval_warning: Option<String>,
+    pub(crate) ci_legend: String,
     pub(crate) confounder_count: usize,
     pub(crate) identical_field_count: usize,
     pub(crate) excluded_only_field_count: usize,
@@ -2477,12 +3256,14 @@ pub(crate) fn analyze_selection(
     inclusions: &[RunInclusionStatus],
     selection: &[bool],
 ) -> SelectionAnalysis {
-    let counted_evidence: Vec<&RunMeasurementEvidence> = inclusions
+    let counted_runs: Vec<&RunInclusionStatus> = inclusions
         .iter()
         .enumerate()
         .filter(|(idx, _)| selection.get(*idx).copied().unwrap_or(false))
-        .map(|(_, inc)| &inc.evidence)
+        .map(|(_, inc)| inc)
         .collect();
+    let counted_evidence: Vec<&RunMeasurementEvidence> =
+        counted_runs.iter().map(|inc| &inc.evidence).collect();
     let factor_rows: Vec<FactorMatrixRow> = matrix_rows
         .iter()
         .map(|row| {
@@ -2505,7 +3286,39 @@ pub(crate) fn analyze_selection(
         .iter()
         .filter(|r| r.role == FactorRole::UncontrolledConfounder && r.differs_among_included)
         .collect();
+    let mut factor_consequence_labels: Vec<String> = Vec::new();
+    for row in &factor_rows {
+        if row.role == FactorRole::ExpectedVariation
+            && row.differs_among_included
+            && row
+                .note
+                .as_deref()
+                .is_some_and(|n| n.starts_with("follows from"))
+            && !factor_consequence_labels.contains(&row.label)
+        {
+            factor_consequence_labels.push(row.label.clone());
+        }
+    }
     let groups = FactorGroups::new(inclusions, selection);
+    let sampling_interval_warning = sampling_interval_comparable(&counted_runs).err().or_else(
+        || {
+            if is_sampling_interval_factor(selected_factor) && groups.populated_level_count() >= 2 {
+                let active_levels: Vec<String> = groups
+                    .levels
+                    .iter()
+                    .enumerate()
+                    .filter(|(pos, _)| !groups.included[*pos].is_empty())
+                    .map(|(_, level)| level.clone())
+                    .collect();
+                Some(format!(
+                    "measured with different sampling ({}): energy and idle time are not comparable",
+                    active_levels.join(" vs ")
+                ))
+            } else {
+                None
+            }
+        },
+    );
     let confounders: Vec<ConfounderSummary> = confounder_rows
         .iter()
         .map(|row| ConfounderSummary {
@@ -2516,7 +3329,7 @@ pub(crate) fn analyze_selection(
             differs_between_groups: groups.row_mix_differs_between_any_levels(&row.values),
         })
         .collect();
-    let contrasts = build_contrasts(inclusions, &groups, &confounder_rows);
+    let contrasts = build_contrasts(inclusions, &groups, &confounder_rows, selected_factor);
     let verdict = build_verdict(&VerdictInputs {
         selected_factor,
         factor_hint,
@@ -2526,8 +3339,11 @@ pub(crate) fn analyze_selection(
         contrasts: &contrasts,
         confounders: &confounders,
         confounder_rows: &confounder_rows,
+        factor_consequence_labels: &factor_consequence_labels,
+        sampling_interval_warning: sampling_interval_warning.as_deref(),
     });
     let aggregates = build_aggregates(inclusions, selection);
+    let ci_legend = build_ci_legend(&aggregates, selected_factor.is_some());
     SelectionAnalysis {
         confounder_count: confounder_rows.len(),
         identical_field_count: factor_rows
@@ -2547,7 +3363,260 @@ pub(crate) fn analyze_selection(
         contrasts,
         aggregates,
         verdict,
+        sampling_interval_warning,
+        ci_legend,
     }
+}
+
+/// Builds the statistics bar legend dynamically from actual counted group sizes
+/// instead of a static "from 3 runs" string.
+pub(crate) fn build_ci_legend(aggregates: &[MetricAggregate], has_factor: bool) -> String {
+    let prefix = if has_factor {
+        "factor="
+    } else {
+        "all included runs"
+    };
+    let mut counts: Vec<usize> = aggregates
+        .iter()
+        .filter(|a| {
+            a.metric == "wall_seconds"
+                && if has_factor {
+                    a.group_label.starts_with(prefix)
+                } else {
+                    a.group_label == prefix
+                }
+                && a.included_count > 0
+        })
+        .map(|a| a.included_count)
+        .collect();
+    if counts.is_empty() {
+        let mut by_group: BTreeMap<&str, usize> = BTreeMap::new();
+        for a in aggregates {
+            let matches_scope = if has_factor {
+                a.group_label.starts_with(prefix)
+            } else {
+                a.group_label == prefix
+            };
+            if matches_scope && a.included_count > 0 {
+                let entry = by_group.entry(a.group_label.as_str()).or_insert(0);
+                *entry = (*entry).max(a.included_count);
+            }
+        }
+        counts = by_group.into_values().collect();
+    }
+    let scope = if has_factor { " per group" } else { "" };
+    let Some(&min_n) = counts.iter().min() else {
+        return format!(
+            "no counted runs (need {MIN_RUNS_PER_LEVEL_FOR_CI} runs{scope} for 95 % CI)"
+        );
+    };
+    let max_n = *counts.iter().max().unwrap_or(&min_n);
+    if max_n <= 1 {
+        format!("1 run{scope} (no interval; need {MIN_RUNS_PER_LEVEL_FOR_CI} for 95 % CI)")
+    } else if min_n >= MIN_RUNS_PER_LEVEL_FOR_CI {
+        if min_n == max_n {
+            format!("bar: 95 % CI ({min_n} runs{scope})")
+        } else {
+            format!("bar: 95 % CI ({min_n}–{max_n} runs{scope})")
+        }
+    } else if max_n < MIN_RUNS_PER_LEVEL_FOR_CI {
+        if min_n == max_n {
+            format!(
+                "bar: observed range ({min_n} runs{scope}; need {MIN_RUNS_PER_LEVEL_FOR_CI} for \
+                 95 % CI)"
+            )
+        } else {
+            format!(
+                "bar: observed range where n = 2 ({min_n}–{max_n} runs{scope}; need \
+                 {MIN_RUNS_PER_LEVEL_FOR_CI} for 95 % CI)"
+            )
+        }
+    } else {
+        format!(
+            "bar: 95 % CI where n ≥ {MIN_RUNS_PER_LEVEL_FOR_CI}, range where n = 2 \
+             ({min_n}–{max_n} runs{scope})"
+        )
+    }
+}
+
+/// Computes per-phase duration (and, where comparable, GPU energy) deltas
+/// across shared main-track phases (excluding `queue`) for each compared pair
+/// of factor levels — or between the two counted runs when no factor is set.
+fn build_phase_deltas(
+    runs: &[SingleRunReportModel],
+    inclusions: &[RunInclusionStatus],
+    selection: &[bool],
+    groups: &FactorGroups<'_>,
+    selected_factor: Option<&str>,
+) -> Vec<PhaseDurationDelta> {
+    let mut pairs: Vec<(String, Vec<usize>, String, Vec<usize>)> = Vec::new();
+    if let Some(baseline) = groups.baseline()
+        && !groups.treatments().is_empty()
+    {
+        for treatment in groups.treatments() {
+            pairs.push((
+                groups.levels[baseline].clone(),
+                groups.included_idx[baseline].clone(),
+                groups.levels[treatment].clone(),
+                groups.included_idx[treatment].clone(),
+            ));
+        }
+    } else {
+        let counted_idx: Vec<usize> = selection
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &inc)| inc.then_some(idx))
+            .collect();
+        if counted_idx.len() == 2 {
+            let (i0, i1) = (counted_idx[0], counted_idx[1]);
+            pairs.push((
+                inclusions[i0].job_id.clone(),
+                vec![i0],
+                inclusions[i1].job_id.clone(),
+                vec![i1],
+            ));
+        }
+    }
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    let factor_is_sampling = is_sampling_interval_factor(selected_factor);
+    let mut out = Vec::new();
+    for (base_label, base_indices, treat_label, treat_indices) in pairs {
+        let mut order: Vec<String> = Vec::new();
+        for &idx in base_indices.iter().chain(treat_indices.iter()) {
+            let Some(run) = runs.get(idx) else { continue };
+            let mut bands: Vec<_> = run
+                .phase_bands
+                .iter()
+                .filter(|b| b.track == "main" && b.name != "queue")
+                .collect();
+            bands.sort_by_key(|b| b.start_unix);
+            for band in bands {
+                if !order.contains(&band.name) {
+                    order.push(band.name.clone());
+                }
+            }
+        }
+        let mean_wall = |indices: &[usize]| -> Option<f64> {
+            let vals: Vec<f64> = indices
+                .iter()
+                .filter_map(|&idx| inclusions.get(idx).and_then(|r| r.wall_seconds))
+                .filter(|v| v.is_finite())
+                .collect();
+            (!vals.is_empty()).then(|| vals.iter().sum::<f64>() / vals.len() as f64)
+        };
+        let wall_delta_s = mean_wall(&base_indices)
+            .zip(mean_wall(&treat_indices))
+            .map(|(b, t)| t - b);
+
+        let collect_phase =
+            |indices: &[usize], phase_name: &str| -> (Vec<f64>, Vec<f64>, Vec<usize>) {
+                let mut durs = Vec::new();
+                let mut energies = Vec::new();
+                let mut present_idx = Vec::new();
+                for &idx in indices {
+                    let Some(run) = runs.get(idx) else { continue };
+                    let matching: Vec<_> = run
+                        .phase_bands
+                        .iter()
+                        .filter(|b| b.track == "main" && b.name == phase_name)
+                        .collect();
+                    if matching.is_empty() {
+                        continue;
+                    }
+                    present_idx.push(idx);
+                    durs.push(matching.iter().map(|b| b.duration_seconds).sum::<f64>());
+                    if matching.iter().all(|b| b.gpu_energy_wh.is_some()) {
+                        energies.push(matching.iter().filter_map(|b| b.gpu_energy_wh).sum::<f64>());
+                    }
+                }
+                (durs, energies, present_idx)
+            };
+
+        for phase_name in order {
+            let (base_durs, base_e, base_present) = collect_phase(&base_indices, &phase_name);
+            let (treat_durs, treat_e, treat_present) = collect_phase(&treat_indices, &phase_name);
+            if base_durs.is_empty() || treat_durs.is_empty() {
+                continue;
+            }
+            let mean_base_s = base_durs.iter().sum::<f64>() / base_durs.len() as f64;
+            let mean_treat_s = treat_durs.iter().sum::<f64>() / treat_durs.len() as f64;
+            let delta_s = mean_treat_s - mean_base_s;
+            let delta_pct = (mean_base_s > 0.0).then(|| round2(delta_s / mean_base_s * 100.0));
+            let share_of_wall_delta_pct = wall_delta_s
+                .filter(|w| w.abs() >= 0.5)
+                .map(|w| round2(delta_s / w * 100.0));
+
+            let combined_present: Vec<&RunInclusionStatus> = base_present
+                .iter()
+                .chain(treat_present.iter())
+                .filter_map(|&idx| inclusions.get(idx))
+                .collect();
+            let energy_comparable = !factor_is_sampling
+                && sampling_interval_comparable(&combined_present).is_ok()
+                && uptime_comparable(&combined_present).is_ok()
+                && combined_present
+                    .iter()
+                    .all(|r| r.gpu_energy_evidence != AllocationEvidence::PartialNodeScope);
+            let (energy_base_wh, energy_treat_wh, energy_delta_wh) = if energy_comparable
+                && base_e.len() == base_present.len()
+                && treat_e.len() == treat_present.len()
+                && !base_e.is_empty()
+                && !treat_e.is_empty()
+            {
+                let eb = base_e.iter().sum::<f64>() / base_e.len() as f64;
+                let et = treat_e.iter().sum::<f64>() / treat_e.len() as f64;
+                (Some(round4(eb)), Some(round4(et)), Some(round4(et - eb)))
+            } else {
+                (None, None, None)
+            };
+
+            out.push(PhaseDurationDelta {
+                phase: phase_name,
+                baseline_level: base_label.clone(),
+                treatment_level: treat_label.clone(),
+                n_base: base_durs.len(),
+                n_treat: treat_durs.len(),
+                mean_base_s: round2(mean_base_s),
+                mean_treat_s: round2(mean_treat_s),
+                delta_s: round2(delta_s),
+                delta_pct,
+                share_of_wall_delta_pct,
+                energy_base_wh,
+                energy_treat_wh,
+                energy_delta_wh,
+            });
+        }
+    }
+    out
+}
+
+/// Summarizes which shared phase drove the first pair's wall-time change when
+/// a single phase accounts for at least half of a >= 1 s wall-time delta.
+fn summarize_phase_driver(phase_deltas: &[PhaseDurationDelta]) -> Option<String> {
+    let first = phase_deltas.first()?;
+    let pair_deltas: Vec<&PhaseDurationDelta> = phase_deltas
+        .iter()
+        .filter(|d| {
+            d.baseline_level == first.baseline_level && d.treatment_level == first.treatment_level
+        })
+        .collect();
+    let driver = pair_deltas
+        .into_iter()
+        .filter(|d| {
+            d.delta_s.abs() >= 1.0 && d.share_of_wall_delta_pct.is_some_and(|share| share >= 50.0)
+        })
+        .max_by(|a, b| a.delta_s.abs().total_cmp(&b.delta_s.abs()))?;
+    let share = driver.share_of_wall_delta_pct?;
+    Some(format!(
+        "Most of the wall-time change was in {} ({} s: {} s → {} s, {} % of wall-time delta).",
+        driver.phase,
+        signed(driver.delta_s, 1),
+        fixed(driver.mean_base_s, 1),
+        fixed(driver.mean_treat_s, 1),
+        fixed(share, 0),
+    ))
 }
 
 /// Aggregates of every compared metric over all counted runs
@@ -2619,6 +3688,16 @@ fn compute_metric_aggregate(
         lower_bound: any_lower_bound(metric, &contributors),
     };
 
+    if metric.spec.sampling_sensitive
+        && let Err(reason) = sampling_interval_comparable(&contributors)
+    {
+        return MetricAggregate {
+            comparable: false,
+            not_comparable_reason: Some(reason),
+            summary_kind: "not_comparable".to_string(),
+            ..blank
+        };
+    }
     if metric.spec.uptime_sensitive
         && let Err(reason) = uptime_comparable(&contributors)
     {
@@ -2722,6 +3801,11 @@ pub(crate) const STUDENT_T_975_TABLE: [f64; 30] = [
 /// Phases that frame a run rather than do its work.
 const NON_ACTIVE_PHASES: [&str; 4] = ["queue", "boot_to_ready", "teardown", "unobserved_tail"];
 
+/// Framing phases that must never be chosen as the default timeline alignment
+/// anchor (falling back to `job_start` instead of aligning unrelated runs on a
+/// 4-second `teardown` window).
+const EXCLUDED_DEFAULT_ANCHOR_PHASES: [&str; 3] = ["queue", "teardown", "unobserved_tail"];
+
 /// One main-track phase seen in at least two runs.
 struct SharedPhase {
     name: String,
@@ -2770,8 +3854,9 @@ fn shared_phases(runs: &[SingleRunReportModel]) -> Vec<SharedPhase> {
 }
 
 /// Default overlay anchor: the longest shared phase that does the run's work,
-/// preferring phases every included run has; framing phases (queue, boot,
-/// teardown) only when nothing else is shared.
+/// preferring phases every included run has; `boot_to_ready` only when no
+/// active phase is shared, and `job_start` when runs share only `teardown`,
+/// `queue`, or `unobserved_tail`.
 fn default_anchor(phases: &[SharedPhase], included: &[bool]) -> String {
     let in_all_included = |phase: &SharedPhase| {
         included
@@ -2784,6 +3869,7 @@ fn default_anchor(phases: &[SharedPhase], included: &[bool]) -> String {
     phases
         .iter()
         .enumerate()
+        .filter(|(_, phase)| !EXCLUDED_DEFAULT_ANCHOR_PHASES.contains(&phase.name.as_str()))
         .max_by(|(ia, a), (ib, b)| {
             (in_all_included(a), is_active(a))
                 .cmp(&(in_all_included(b), is_active(b)))
@@ -2810,17 +3896,48 @@ fn mean_trace(traces: &[&Vec<Option<f64>>], len: usize) -> Vec<Option<f64>> {
         .collect()
 }
 
+/// Mean traces of the counted runs of every level that has one drawn;
+/// `level_of` names the level of a run by its position in `levels`.
+fn level_means(
+    aligned: &[AlignedOverlayRun],
+    levels: &[String],
+    level_of: impl Fn(&AlignedOverlayRun) -> Option<usize>,
+) -> Vec<GroupMeanSeries> {
+    levels
+        .iter()
+        .enumerate()
+        .filter_map(|(series_index, level)| {
+            let members: Vec<&AlignedOverlayRun> = aligned
+                .iter()
+                .filter(|run| run.included_by_default && level_of(run) == Some(series_index))
+                .collect();
+            let len = members.first()?.gpu_util_pct.len();
+            let traces = |pick: fn(&AlignedOverlayRun) -> &Vec<Option<f64>>| {
+                let picked: Vec<&Vec<Option<f64>>> = members.iter().map(|r| pick(r)).collect();
+                mean_trace(&picked, len)
+            };
+            Some(GroupMeanSeries {
+                factor_level: level.clone(),
+                series_index,
+                gpu_util_pct: traces(|r| &r.gpu_util_pct),
+                gpu_power_w: traces(|r| &r.gpu_power_w),
+                vram_used_gib: traces(|r| &r.vram_used_gib),
+            })
+        })
+        .collect()
+}
+
 /// Notes for runs whose traces of one metric are identical (at least two
 /// observed points), whose lines would otherwise hide each other.
-fn overlap_notes(runs: &[AlignedOverlayRun]) -> Vec<String> {
+fn overlap_notes(runs: &[AlignedOverlayRun]) -> Vec<OverlapNote> {
     type Pick = fn(&AlignedOverlayRun) -> &Vec<Option<f64>>;
-    let metrics: [(&str, Pick); 3] = [
-        ("GPU %", |r| &r.gpu_util_pct),
-        ("Power W", |r| &r.gpu_power_w),
-        ("VRAM GiB", |r| &r.vram_used_gib),
+    let metrics: [(&'static str, &str, Pick); 3] = [
+        ("gpu_util_pct", "GPU %", |r| &r.gpu_util_pct),
+        ("gpu_power_w", "Power W", |r| &r.gpu_power_w),
+        ("vram_used_gib", "VRAM GiB", |r| &r.vram_used_gib),
     ];
     let mut notes = Vec::new();
-    for (label, pick) in metrics {
+    for (metric, label, pick) in metrics {
         let mut clusters: Vec<(&Vec<Option<f64>>, Vec<&str>)> = Vec::new();
         for run in runs {
             let trace = pick(run);
@@ -2838,9 +3955,10 @@ fn overlap_notes(runs: &[AlignedOverlayRun]) -> Vec<String> {
                 [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
                 [] => continue,
             };
-            notes.push(format!(
-                "Runs {listed} have identical {label} traces; their lines overlap."
-            ));
+            notes.push(OverlapNote {
+                metric,
+                text: format!("Runs {listed} have identical {label} traces; their lines overlap."),
+            });
         }
     }
     notes
@@ -2985,31 +4103,11 @@ fn build_phase_aligned_overlay(
         })
         .collect();
 
-    let len = grid_rel_s.len();
-    let group_means = factor_levels
-        .iter()
-        .enumerate()
-        .filter_map(|(series_index, level)| {
-            let members: Vec<&AlignedOverlayRun> = aligned_runs
-                .iter()
-                .filter(|r| r.included_by_default && r.factor_value.as_ref() == Some(level))
-                .collect();
-            if members.is_empty() {
-                return None;
-            }
-            let traces = |pick: fn(&AlignedOverlayRun) -> &Vec<Option<f64>>| {
-                let picked: Vec<&Vec<Option<f64>>> = members.iter().map(|r| pick(r)).collect();
-                mean_trace(&picked, len)
-            };
-            Some(GroupMeanSeries {
-                factor_level: level.clone(),
-                series_index,
-                gpu_util_pct: traces(|r| &r.gpu_util_pct),
-                gpu_power_w: traces(|r| &r.gpu_power_w),
-                vram_used_gib: traces(|r| &r.vram_used_gib),
-            })
-        })
-        .collect();
+    let group_means = level_means(&aligned_runs, factor_levels, |run| {
+        factor_levels
+            .iter()
+            .position(|level| run.factor_value.as_ref() == Some(level))
+    });
     let overlap_notes = overlap_notes(&aligned_runs);
 
     PhaseAlignedOverlay {
@@ -3150,6 +4248,8 @@ mod tests {
         FactorHint {
             candidates: PATHS.as_slice(),
             rejected: None,
+            has_redacted_snapshots: false,
+            script_sha256_differs: false,
         }
     }
 
@@ -3334,11 +4434,16 @@ mod tests {
             overlay
                 .overlap_notes
                 .iter()
-                .any(|n| n == "Runs 88001, 88002, and 88003 have identical GPU % traces; their lines overlap."),
+                .any(|n| n.text == "Runs 88001, 88002, and 88003 have identical GPU % traces; their lines overlap."),
             "{:?}",
             overlay.overlap_notes
         );
-        assert!(!overlay.overlap_notes.iter().any(|n| n.contains("Power W")));
+        assert!(
+            !overlay
+                .overlap_notes
+                .iter()
+                .any(|n| n.metric == "gpu_power_w")
+        );
 
         // Aggregates keep their contract.
         let energy = model
@@ -3388,9 +4493,17 @@ mod tests {
         let half = student_t_975(2) * (5.0_f64 / 3.0).sqrt();
         assert!((welch.interval_low.unwrap() - (-6.0 - half)).abs() < 1e-3);
         assert!((welch.interval_high.unwrap() - (-6.0 + half)).abs() < 1e-3);
-        // The same bounds in percent of the baseline mean.
-        assert!((welch.interval_low_pct.unwrap() - (-6.0 - half) / 12.0 * 100.0).abs() < 1e-3);
-        assert!((welch.interval_high_pct.unwrap() - (-6.0 + half) / 12.0 * 100.0).abs() < 1e-3);
+        // Log-ratio Welch 95 % CI on strictly positive values respects
+        // denominator variance and stays above −100 %.
+        assert_eq!(
+            welch.pct_interval_method.as_deref(),
+            Some("log_ratio_welch")
+        );
+        let (expected_lo_pct, expected_hi_pct) =
+            log_ratio_welch_ci95_pct(&[10.0, 12.0, 14.0], &[5.0, 6.0, 7.0]).unwrap();
+        assert!((welch.interval_low_pct.unwrap() - expected_lo_pct).abs() < 1e-3);
+        assert!((welch.interval_high_pct.unwrap() - expected_hi_pct).abs() < 1e-3);
+        assert!(welch.interval_low_pct.unwrap() > -100.0);
         // Pooled sd = sqrt((2·4 + 2·1)/4) = 1.5811; J = 1 − 3/15 = 0.8.
         let g = 0.8 * -6.0 / 2.5_f64.sqrt();
         assert!((welch.hedges_g.unwrap() - g).abs() < 1e-3);
@@ -3445,10 +4558,12 @@ mod tests {
         assert_eq!(interval_phrase(&pair), None);
         assert!(metric_contrast(spec, ("a", &[]), ("b", &[1.0]), false).is_none());
 
-        // A metric that is itself a percentage states percentage points.
+        // A metric that is itself a percentage states percentage points, and
+        // Hedges' g is hidden below 3 runs per group (ANA-13 / ANA-30).
         let util = &metric_specs()[2].spec;
         let points =
             metric_contrast(util, ("a", &[40.0, 42.0]), ("b", &[63.0, 65.0]), false).unwrap();
+        assert_eq!(points.hedges_g, None);
         assert_eq!(
             interval_phrase(&points).as_deref(),
             Some("range +21.0 … +25.0 pp")
@@ -3558,7 +4673,7 @@ mod tests {
         );
         assert_eq!(
             v.headline,
-            "TP=2 lowers wall time by 50.0 % compared with TP=1 (95 % CI −54.5 … −45.5 %; 3 runs \
+            "TP=2 lowers wall time by 50.0 % compared with TP=1 (95 % CI −55.3 … −44.1 %; 3 runs \
              per level)."
         );
         assert_eq!(
@@ -3880,8 +4995,8 @@ mod tests {
         );
         assert!(
             v.headline.starts_with(
-                "Wall time is 50.0 % lower with TP=2 than with TP=1 in these runs (95 % CI −54.5 \
-                 … −45.5 %; 3 runs per level), but the GPU model also differs"
+                "Wall time is 50.0 % lower with TP=2 than with TP=1 in these runs (95 % CI −55.3 \
+                 … −44.1 %; 3 runs per level), but the GPU model also differs"
             ),
             "{}",
             v.headline
@@ -4637,7 +5752,10 @@ mod tests {
         ]);
         assert_eq!(
             notes,
-            ["Runs a and b have identical GPU % traces; their lines overlap."]
+            [OverlapNote {
+                metric: "gpu_util_pct",
+                text: "Runs a and b have identical GPU % traces; their lines overlap.".to_string(),
+            }]
         );
         assert_eq!(
             mean_trace(&[&vec![Some(1.0), None], &vec![Some(3.0), None]], 2),
@@ -5410,6 +6528,705 @@ mod tests {
             }
             assert!(run["ticks"].as_array().is_some_and(|t| !t.is_empty()));
             assert!(run["stats_output"]["summary"].is_object());
+        }
+    }
+
+    #[test]
+    fn ana06_runtime_backend_and_script_consequences_do_not_confound_verdict() {
+        let runs = [
+            level_run("221", "apptainer", 112.0, true),
+            level_run("222", "apptainer", 113.0, true),
+            level_run("223", "pyxis", 127.0, true),
+            level_run("224", "pyxis", 126.0, true),
+        ];
+        let rows = [
+            matrix_row(
+                "config",
+                "runtime.backend",
+                &[
+                    Some("apptainer"),
+                    Some("apptainer"),
+                    Some("pyxis"),
+                    Some("pyxis"),
+                ],
+            ),
+            matrix_row(
+                "host",
+                "host.runtime_backend",
+                &[
+                    Some("apptainer"),
+                    Some("apptainer"),
+                    Some("pyxis"),
+                    Some("pyxis"),
+                ],
+            ),
+            matrix_row(
+                "host",
+                "host.runtime_version",
+                &[
+                    Some("apptainer 1.3.4"),
+                    Some("apptainer 1.3.4"),
+                    Some("enroot 3.5.0"),
+                    Some("enroot 3.5.0"),
+                ],
+            ),
+            matrix_row(
+                "provenance",
+                "script_sha256",
+                &[Some("aaa"), Some("aaa"), Some("bbb"), Some("bbb")],
+            ),
+            matrix_row(
+                "provenance",
+                "provenance.image_digests.vllm.artifact_sha256",
+                &[Some("sif1"), Some("sif1"), Some("sqsh1"), Some("sqsh1")],
+            ),
+            matrix_row(
+                "config",
+                "name",
+                &[
+                    Some("vllm-apptainer"),
+                    Some("vllm-apptainer"),
+                    Some("vllm-pyxis"),
+                    Some("vllm-pyxis"),
+                ],
+            ),
+            matrix_row(
+                "config",
+                "slurm.job_name",
+                &[
+                    Some("vllm-a"),
+                    Some("vllm-a"),
+                    Some("vllm-p"),
+                    Some("vllm-p"),
+                ],
+            ),
+        ];
+
+        let analysis = analyze(Some("runtime.backend"), &runs, &rows);
+        assert_eq!(analysis.confounder_count, 0, "{:?}", analysis.confounders);
+        assert_eq!(analysis.verdict.id, "range_only");
+        assert!(
+            !analysis
+                .verdict
+                .detail
+                .contains("share the same container runtime"),
+            "{}",
+            analysis.verdict.detail
+        );
+        assert!(
+            analysis
+                .verdict
+                .detail
+                .contains("differ as a result of this choice; no uncontrolled setting differs"),
+            "{}",
+            analysis.verdict.detail
+        );
+
+        // Real confounders (e.g. registry digest or GPU model) must STILL confound.
+        let mut with_real = rows.to_vec();
+        with_real.push(matrix_row(
+            "provenance",
+            "provenance.image_digests.vllm.registry_digest",
+            &[
+                Some("sha256:111"),
+                Some("sha256:111"),
+                Some("sha256:222"),
+                Some("sha256:222"),
+            ],
+        ));
+        let confounded = analyze(Some("runtime.backend"), &runs, &with_real);
+        assert_eq!(confounded.confounder_count, 1);
+        assert_eq!(confounded.verdict.id, "confounded");
+        assert!(
+            confounded.verdict.headline.contains("vllm registry digest"),
+            "{}",
+            confounded.verdict.headline
+        );
+    }
+
+    #[test]
+    fn ana07_sampling_interval_mismatch_withholds_integrated_telemetry_but_keeps_wall_time() {
+        let mut runs = vec![
+            level_run("175", "5s", 120.0, true),
+            level_run("182", "5s", 121.0, true),
+            level_run("187", "5s", 119.0, true),
+            level_run("178", "30s", 120.0, true),
+            level_run("180", "30s", 121.0, true),
+            level_run("189", "30s", 119.0, true),
+        ];
+        // Bursty 30 s runs under-measure energy by ~30% and util by ~14 pp.
+        for r in &mut runs[..3] {
+            r.evidence.sampler_interval_seconds = Some(5);
+            r.gpu_energy_wh = Some(9.3);
+            r.gpu_util_mean_pct = Some(52.0);
+            r.idle_gpu_seconds = Some(60.0);
+        }
+        for r in &mut runs[3..] {
+            r.evidence.sampler_interval_seconds = Some(30);
+            r.gpu_energy_wh = Some(6.3);
+            r.gpu_util_mean_pct = Some(38.0);
+            r.idle_gpu_seconds = Some(100.0);
+        }
+        let rows = [
+            matrix_row(
+                "config",
+                "slurm.metrics.interval",
+                &[
+                    Some("5s"),
+                    Some("5s"),
+                    Some("5s"),
+                    Some("30s"),
+                    Some("30s"),
+                    Some("30s"),
+                ],
+            ),
+            matrix_row(
+                "provenance",
+                "script_sha256",
+                &[
+                    Some("aaa"),
+                    Some("aaa"),
+                    Some("aaa"),
+                    Some("bbb"),
+                    Some("bbb"),
+                    Some("bbb"),
+                ],
+            ),
+        ];
+
+        let analysis = analyze(Some("slurm.metrics.interval"), &runs, &rows);
+        assert_eq!(analysis.confounder_count, 0, "{:?}", analysis.confounders);
+        assert!(
+            analysis
+                .contrasts
+                .iter()
+                .any(|c| c.metric == "wall_seconds"),
+            "wall time must remain comparable"
+        );
+        for withheld in ["gpu_energy_wh", "idle_gpu_seconds", "gpu_util_mean_pct"] {
+            assert!(
+                !analysis.contrasts.iter().any(|c| c.metric == withheld),
+                "sampling-sensitive contrast `{withheld}` must be withheld"
+            );
+            let agg = analysis
+                .aggregates
+                .iter()
+                .find(|a| a.metric == withheld && a.group_label == "all included runs")
+                .unwrap();
+            assert!(
+                !agg.comparable,
+                "{withheld} aggregate must be not_comparable"
+            );
+            assert_eq!(agg.summary_kind, "not_comparable");
+            assert!(
+                agg.not_comparable_reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("5s vs 30s")),
+                "{:?}",
+                agg.not_comparable_reason
+            );
+        }
+        assert_eq!(analysis.verdict.id, "no_difference");
+        assert!(
+            analysis
+                .sampling_interval_warning
+                .as_deref()
+                .is_some_and(|w| w.contains("5s vs 30s")),
+            "{:?}",
+            analysis.sampling_interval_warning
+        );
+        assert!(
+            analysis.verdict.detail.contains("5s vs 30s")
+                && analysis
+                    .verdict
+                    .detail
+                    .contains("wall time remains comparable"),
+            "{}",
+            analysis.verdict.detail
+        );
+    }
+
+    #[test]
+    fn ana18_teardown_only_anchor_falls_back_to_job_start_and_ci_legend_reflects_group_sizes() {
+        let phase = |name: &str, runs: &[usize], duration: f64| SharedPhase {
+            name: name.to_string(),
+            run_indices: runs.to_vec(),
+            mean_duration_s: duration,
+        };
+        let teardown_only = [
+            phase("teardown", &[0, 1], 4.0),
+            phase("unobserved_tail", &[0, 1], 2.0),
+            phase("queue", &[0, 1], 10.0),
+        ];
+        assert_eq!(default_anchor(&teardown_only, &[true, true]), "job_start");
+
+        // Dynamic CI legend reflects actual group sizes.
+        let one_each = [
+            level_run("1", "a", 10.0, true),
+            level_run("2", "b", 12.0, true),
+        ];
+        let a1 = analyze(TP, &one_each, &[]);
+        assert!(
+            a1.ci_legend.contains("1 run per group") && a1.ci_legend.contains("need 3"),
+            "{}",
+            a1.ci_legend
+        );
+        let a_few = analyze(TP, &few(), &[]);
+        assert!(
+            a_few.ci_legend.contains("observed range") && a_few.ci_legend.contains("1–2 runs"),
+            "{}",
+            a_few.ci_legend
+        );
+        let a_sep = analyze(TP, &separated(), &[]);
+        assert_eq!(a_sep.ci_legend, "bar: 95 % CI (3 runs per group)");
+
+        // Different spec names / disjoint services emit non_comparable_warning.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut r1 = FixtureRun::new("98101");
+        r1.tp_size = "1".to_string();
+        write_tracked_job(tmp.path(), &r1);
+        let mut r2 = FixtureRun::new("98102");
+        r2.tp_size = "2".to_string();
+        write_tracked_job(tmp.path(), &r2);
+        let p2 = tmp.path().join(".hpc-compose/jobs/98102.json");
+        let raw2 = fs::read_to_string(&p2).unwrap();
+        fs::write(&p2, raw2.replace("fixture-bench", "other-project")).unwrap();
+        let ids = ["98101".to_string(), "98102".to_string()];
+        let model = load_comparison_model_from_archive(
+            tmp.path(),
+            &ids,
+            None,
+            ReportSource::Archive("bundle"),
+        )
+        .unwrap();
+        assert!(
+            model.non_comparable_warning.as_deref().is_some_and(|w| w
+                .contains("different projects/specs")
+                && w.contains("different workloads")),
+            "{:?}",
+            model.non_comparable_warning
+        );
+    }
+
+    /// Writes one fixture run per `(job, name, tp_size, power)`.
+    fn write_named_runs(root: &Path, runs: &[(&str, &str, &str, f64)]) -> Vec<String> {
+        for (job_id, name, tp_size, power_w) in runs {
+            let mut run = FixtureRun::new(job_id);
+            run.tp_size = (*tp_size).to_string();
+            run.power_w = *power_w;
+            write_tracked_job(root, &run);
+            let path = root.join(format!(".hpc-compose/jobs/{job_id}.json"));
+            let raw = fs::read_to_string(&path).unwrap();
+            fs::write(&path, raw.replace("fixture-bench", name)).unwrap();
+        }
+        runs.iter().map(|run| run.0.to_string()).collect()
+    }
+
+    #[test]
+    fn a_selection_of_several_experiments_is_split_and_one_run_per_name_is_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ids = write_named_runs(
+            tmp.path(),
+            &[
+                ("95001", "Eval Sweep", "1", 200.0),
+                ("95002", "overhead", "1", 210.0),
+                ("95003", "Eval Sweep", "2", 220.0),
+                ("95004", "overhead", "1", 230.0),
+                ("95005", "eval-sweep", "1", 230.0),
+            ],
+        );
+        let load = |ids: &[String], factor| {
+            load_comparison_model_from_archive(
+                tmp.path(),
+                ids,
+                factor,
+                ReportSource::Archive("bundle"),
+            )
+            .unwrap()
+        };
+        let model = load(&ids, None);
+        let groups: Vec<(&str, &str, &[usize])> = model
+            .experiment_groups
+            .iter()
+            .map(|g| (g.slug.as_str(), g.name.as_str(), g.run_indices.as_slice()))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("eval-sweep", "Eval Sweep", &[0_usize, 2][..]),
+                ("overhead", "overhead", &[1, 3]),
+                ("eval-sweep-2", "eval-sweep", &[4]),
+            ]
+        );
+        // The outer model keeps every run in order; an inner one names its
+        // runs and leaves their telemetry to the outer model.
+        assert_eq!(model.job_ids, ids);
+        assert_eq!(model.runs.len(), 5);
+        let sweep = &model.experiment_groups[0].model;
+        assert_eq!(sweep.job_ids, ["95001", "95003"]);
+        assert!(sweep.runs.is_empty());
+        let json = serde_json::to_value(sweep).unwrap();
+        assert!(json.get("runs").is_none());
+        // Its result is the one a comparison of only those runs gives.
+        let alone = load(&sweep.job_ids, None);
+        assert_eq!(sweep.selected_factor, alone.selected_factor);
+        assert_eq!(sweep.verdict, alone.verdict);
+        assert_eq!(sweep.aggregates, alone.aggregates);
+        assert_eq!(sweep.overlay, alone.overlay);
+        assert!(alone.experiment_groups.is_empty());
+
+        // A factor the reader names compares across names, and one run per
+        // name is one comparison.
+        let by_factor = load(&ids, Some("services.app.environment.TP_SIZE"));
+        assert!(by_factor.experiment_groups.is_empty());
+        let one_each = load(&["95001".to_string(), "95002".to_string()], None);
+        assert!(one_each.experiment_groups.is_empty());
+    }
+
+    #[test]
+    fn an_experiment_sharing_only_teardown_is_aligned_at_job_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ids = write_named_runs(
+            tmp.path(),
+            &[
+                ("95101", "one", "1", 200.0),
+                ("95102", "one", "1", 210.0),
+                ("95103", "two", "1", 220.0),
+                ("95104", "two", "1", 230.0),
+            ],
+        );
+        let mut model = load_comparison_model_from_archive(
+            tmp.path(),
+            &ids,
+            None,
+            ReportSource::Archive("bundle"),
+        )
+        .unwrap();
+        for band in model.runs.iter_mut().flat_map(|r| &mut r.phase_bands) {
+            if band.name == "eval" {
+                band.name = "teardown".to_string();
+            } else {
+                band.track = "nested".to_string();
+            }
+        }
+        attach_experiment_groups(&mut model);
+        for group in &model.experiment_groups {
+            assert_eq!(group.model.overlay.anchor_label, "job_start");
+        }
+    }
+
+    #[test]
+    fn many_runs_without_a_factor_are_grouped_by_the_setting_that_splits_them() {
+        let row = |section: &str, path: &str, values: &[&str]| {
+            let values: Vec<Option<&str>> = values.iter().copied().map(Some).collect();
+            matrix_row(section, path, &values)
+        };
+        let rows = [
+            row("provenance", "script_sha256", &["a", "a", "b", "b"]),
+            row("config", "services.app.seed", &["1", "2", "3", "4"]),
+            row("config", "slurm.watchdog", &["on", "on", "off", "off"]),
+            row("resources", "runtime.backend", &["x", "x", "y", "y"]),
+            row("resources", "slurm.mem", &["1G", "1G", "2G", "2G"]),
+        ];
+        let (chosen, values) = grouping_setting(&rows).expect("a splitting setting");
+        assert_eq!(chosen.path, "runtime.backend");
+        assert_eq!(values, ["x", "x", "y", "y"]);
+        assert!(grouping_setting(&rows[..2]).is_none(), "one run per value");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let job_ids: Vec<String> = (0..CROWDED_RUN_COUNT)
+            .map(|i| (95201 + i).to_string())
+            .collect();
+        let named: Vec<(&str, &str, &str, f64)> = job_ids
+            .iter()
+            .map(|id| (id.as_str(), "fixture-bench", "1", 200.0))
+            .collect();
+        let ids = write_named_runs(tmp.path(), &named);
+        let load = |ids: &[String]| {
+            load_comparison_model_from_archive(
+                tmp.path(),
+                ids,
+                None,
+                ReportSource::Archive("bundle"),
+            )
+            .unwrap()
+        };
+        let grouping = load(&ids).run_grouping.expect("crowded without a factor");
+        assert_eq!(grouping.levels, ["all runs"]);
+        assert_eq!(grouping.level_by_run, vec![0; CROWDED_RUN_COUNT]);
+        assert_eq!(grouping.means.len(), 1);
+        assert!(load(&ids[1..]).run_grouping.is_none(), "one run fewer");
+    }
+
+    #[test]
+    fn ana19_phase_deltas_identify_which_phase_drove_wall_time_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (id, tp) in [("98201", "apptainer"), ("98202", "pyxis")] {
+            let mut run = FixtureRun::new(id);
+            run.tp_size = tp.to_string();
+            write_tracked_job(tmp.path(), &run);
+        }
+        let load = |id: &str| {
+            crate::report::series::load_single_run_model_from_archive_with_options(
+                tmp.path(),
+                Some(id),
+                "bundle",
+                false,
+            )
+            .unwrap()
+        };
+        let mut r_app = load("98201");
+        let mut r_pyx = load("98202");
+        for band in &mut r_app.phase_bands {
+            if band.name == "model_load" {
+                band.duration_seconds = 44.0;
+                band.gpu_energy_wh = Some(1.1);
+            } else if band.name == "eval" {
+                band.duration_seconds = 52.5;
+                band.gpu_energy_wh = Some(4.0);
+            }
+        }
+        for band in &mut r_pyx.phase_bands {
+            if band.name == "model_load" {
+                band.duration_seconds = 58.5;
+                band.gpu_energy_wh = Some(1.6);
+            } else if band.name == "eval" {
+                band.duration_seconds = 51.0;
+                band.gpu_energy_wh = Some(3.9);
+            }
+        }
+        let inc = [
+            level_run("98201", "apptainer", 112.0, true),
+            level_run("98202", "pyxis", 126.5, true),
+        ];
+        let sel = [true, true];
+        let groups = FactorGroups::new(&inc, &sel);
+        let deltas = build_phase_deltas(
+            &[r_app, r_pyx],
+            &inc,
+            &sel,
+            &groups,
+            Some("runtime.backend"),
+        );
+        let ml = deltas.iter().find(|d| d.phase == "model_load").unwrap();
+        assert_eq!(
+            (ml.mean_base_s, ml.mean_treat_s, ml.delta_s),
+            (44.0, 58.5, 14.5)
+        );
+        assert_eq!(ml.share_of_wall_delta_pct, Some(100.0));
+        assert_eq!(ml.energy_delta_wh, Some(0.5));
+        let ev = deltas.iter().find(|d| d.phase == "eval").unwrap();
+        assert_eq!(ev.delta_s, -1.5);
+        let summary = summarize_phase_driver(&deltas).unwrap();
+        assert!(
+            summary.contains("model_load") && summary.contains("+14.5 s"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn ana30_log_ratio_welch_ci_respects_denominator_variance_and_hides_hedges_g_below_three() {
+        let wall = &metric_specs()[0].spec;
+        // High-variance n = 3 positive runs: linear scaling would allow
+        // nonsensical < -100 % lower bounds, while log-ratio Welch stays > -100 %.
+        let high_var = metric_contrast(
+            wall,
+            ("a", &[10.0, 15.0, 25.0]),
+            ("b", &[4.0, 5.0, 6.0]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            high_var.pct_interval_method.as_deref(),
+            Some("log_ratio_welch")
+        );
+        assert!(
+            high_var.interval_low_pct.unwrap() > -100.0,
+            "{:?}",
+            high_var.interval_low_pct
+        );
+
+        // Zero value falls back cleanly to linear_approx.
+        let with_zero = metric_contrast(
+            wall,
+            ("a", &[10.0, 12.0, 14.0]),
+            ("b", &[0.0, 1.0, 2.0]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            with_zero.pct_interval_method.as_deref(),
+            Some("linear_approx")
+        );
+
+        // n = 2 per group hides Hedges' g.
+        let n2 = metric_contrast(wall, ("a", &[10.0, 12.0]), ("b", &[5.0, 6.0]), false).unwrap();
+        assert_eq!(n2.hedges_g, None);
+    }
+
+    #[test]
+    fn ana04_comparison_accepts_script_sha256_and_redacted_fingerprints_and_warns_when_hidden() {
+        // 1. no_factor_verdict never says bare "No config or resource setting differs"
+        //    when snapshots were export-redacted or script_sha256 differs.
+        let v_redacted = no_factor_verdict(FactorHint {
+            candidates: &[],
+            rejected: None,
+            has_redacted_snapshots: true,
+            script_sha256_differs: true,
+        });
+        assert!(
+            v_redacted.detail.contains("redacted export fields")
+                && v_redacted.detail.contains("--factor script_sha256"),
+            "{}",
+            v_redacted.detail
+        );
+        assert!(
+            !v_redacted
+                .detail
+                .contains("No config or resource setting differs")
+        );
+
+        // 2. --factor script_sha256 and --factor services.app.environment (fingerprint alias)
+        //    both work on exported-style records.
+        let tmp = tempfile::tempdir().unwrap();
+        for (id, sha, fp) in [
+            ("98301", "a".repeat(64), "<redacted:1111aaaa>"),
+            ("98302", "b".repeat(64), "<redacted:2222bbbb>"),
+        ] {
+            let run = FixtureRun::new(id);
+            write_tracked_job(tmp.path(), &run);
+            let path = tmp.path().join(format!(".hpc-compose/jobs/{id}.json"));
+            let mut rec: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            rec["script_sha256"] = serde_json::json!(sha);
+            rec["config_snapshot_yaml"] = serde_json::json!(format!(
+                "version: \"2\"\nname: fixture-bench\nservices:\n  app:\n    image: busybox\nredacted_fingerprints:\n  services.app.environment: \"{fp}\"\n"
+            ));
+            fs::write(&path, serde_json::to_string_pretty(&rec).unwrap()).unwrap();
+        }
+        let ids = ["98301".to_string(), "98302".to_string()];
+        let by_script = load_comparison_model_from_archive(
+            tmp.path(),
+            &ids,
+            Some("script_sha256"),
+            ReportSource::Archive("bundle"),
+        )
+        .unwrap();
+        assert_eq!(by_script.selected_factor.as_deref(), Some("script_sha256"));
+        assert!(by_script.has_redacted_snapshots);
+        assert!(by_script.script_sha256_differs);
+
+        let by_fp_alias = load_comparison_model_from_archive(
+            tmp.path(),
+            &ids,
+            Some("services.app.environment"),
+            ReportSource::Archive("bundle"),
+        )
+        .unwrap();
+        assert_eq!(
+            by_fp_alias.selected_factor.as_deref(),
+            Some("redacted_fingerprints.services.app.environment")
+        );
+        let fp_row = by_fp_alias
+            .factor_rows
+            .iter()
+            .find(|r| r.path == "redacted_fingerprints.services.app.environment")
+            .unwrap();
+        assert_eq!(fp_row.role, FactorRole::PrimaryFactor);
+        assert_eq!(fp_row.label, "app.environment (redacted fingerprint)");
+    }
+
+    #[test]
+    fn excludes_zero_requires_same_sign_agreement_between_arithmetic_and_log_ratio_intervals_in_rust_and_js()
+     {
+        // Bimodal counterexample where arithmetic mean(treat) < mean(base)
+        // (`30 < 50.5`, arithmetic CI strictly negative) while geometric
+        // mean(treat) > geom_mean(base) (`30 > 10`, log-ratio CI strictly positive).
+        let mut base = vec![1.0_f64; 15];
+        base.extend(std::iter::repeat_n(100.0_f64, 15));
+        let treat = vec![30.0_f64; 30];
+
+        let wall = &metric_specs()[0].spec;
+        let contrast = metric_contrast(wall, ("base", &base), ("treat", &treat), false)
+            .expect("bimodal contrast");
+        assert_eq!(contrast.interval_kind, "welch_ci95");
+        assert!(
+            contrast.interval_high.is_some_and(|hi| hi < 0.0),
+            "expected strictly negative arithmetic CI: {contrast:?}"
+        );
+        assert!(
+            contrast.interval_low_pct.is_some_and(|lo| lo > 0.0),
+            "expected strictly positive log-ratio pct CI: {contrast:?}"
+        );
+        assert!(
+            !excludes_zero(&contrast),
+            "opposite-sign arithmetic and log-ratio CIs must not exclude zero: {contrast:?}"
+        );
+
+        // Same-sign positive and negative intervals still exclude zero, and
+        // single-interval fallbacks keep working cleanly.
+        let mut same_pos = contrast.clone();
+        same_pos.interval_low = Some(1.0);
+        same_pos.interval_high = Some(5.0);
+        same_pos.interval_low_pct = Some(2.0);
+        same_pos.interval_high_pct = Some(10.0);
+        assert!(excludes_zero(&same_pos));
+
+        let mut same_neg = contrast.clone();
+        same_neg.interval_low = Some(-5.0);
+        same_neg.interval_high = Some(-1.0);
+        same_neg.interval_low_pct = Some(-10.0);
+        same_neg.interval_high_pct = Some(-2.0);
+        assert!(excludes_zero(&same_neg));
+
+        let mut abs_only = same_neg.clone();
+        abs_only.interval_low_pct = None;
+        abs_only.interval_high_pct = None;
+        assert!(excludes_zero(&abs_only));
+
+        // Verify exact JS parity in `src/report/assets/ports.js::excludesZero`.
+        let skip_allowed =
+            std::env::var("HPC_COMPOSE_SKIP_NODE_TESTS").is_ok_and(|value| value == "1");
+        let ports_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/report/assets/ports.js");
+        let contrast_json = serde_json::to_string(&contrast).expect("contrast json");
+        let same_pos_json = serde_json::to_string(&same_pos).expect("same_pos json");
+        let same_neg_json = serde_json::to_string(&same_neg).expect("same_neg json");
+        let abs_only_json = serde_json::to_string(&abs_only).expect("abs_only json");
+        let script = format!(
+            concat!(
+                "const fs = require('fs');\n",
+                "const vm = require('vm');\n",
+                "const ctx = {{}};\n",
+                "vm.runInNewContext(fs.readFileSync({ports:?}, 'utf8'), ctx);\n",
+                "const cases = [\n",
+                "  ['bimodal', {bimodal}, false],\n",
+                "  ['same_pos', {same_pos}, true],\n",
+                "  ['same_neg', {same_neg}, true],\n",
+                "  ['abs_only', {abs_only}, true],\n",
+                "];\n",
+                "for (const [name, c, want] of cases) {{\n",
+                "  const got = ctx.excludesZero(c);\n",
+                "  if (got !== want) throw new Error(name + ': expected ' + want + ', got ' + got);\n",
+                "}}\n",
+            ),
+            ports = ports_path.to_str().expect("utf8 path"),
+            bimodal = contrast_json,
+            same_pos = same_pos_json,
+            same_neg = same_neg_json,
+            abs_only = abs_only_json,
+        );
+        match std::process::Command::new("node")
+            .arg("-e")
+            .arg(&script)
+            .output()
+        {
+            Ok(out) => assert!(
+                out.status.success(),
+                "JS excludesZero parity check failed:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            ),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && skip_allowed => {}
+            Err(err) => panic!("failed to run node for excludesZero parity check: {err}"),
         }
     }
 }

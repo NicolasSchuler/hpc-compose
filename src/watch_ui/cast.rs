@@ -304,28 +304,31 @@ fn format_terminal_frame_diff(
     match previous_rows {
         None => {
             // Initial frame: hide cursor, clear screen, home cursor, draw all rows.
+            // Clear each line *before* writing row text (never emit `\x1b[K` or
+            // `\x1b[J` after a full-width row, which erases the last column in
+            // terminals with pending-wrap semantics).
             out.push_str("\x1b[?25l\x1b[2J\x1b[H");
             for (idx, line) in rows.iter().enumerate() {
                 if idx > 0 {
                     out.push_str("\r\n");
                 }
-                out.push_str(line);
                 out.push_str("\x1b[0m\x1b[K");
+                out.push_str(line);
+                out.push_str("\x1b[0m");
             }
-            out.push_str("\x1b[J");
         }
         Some(prev) => {
             // Subsequent frames: emit only rows whose ANSI content changed via
-            // 1-indexed CSI CUP (`\x1b[row;1H`) to keep `.cast` files compact
-            // and flicker-free across all asciinema v2 players.
+            // 1-indexed CSI CUP (`\x1b[row;1H`), clearing to EOL *before* writing
+            // row text so full-width rows preserve their rightmost column.
             for (idx, line) in rows.iter().enumerate() {
                 if prev.get(idx).map(String::as_str) == Some(line.as_str()) {
                     continue;
                 }
-                let _ = write!(out, "\x1b[{};1H{}\x1b[0m\x1b[K", idx + 1, line);
+                let _ = write!(out, "\x1b[{};1H\x1b[0m\x1b[K{}\x1b[0m", idx + 1, line);
             }
             if rows.len() < prev.len() {
-                let _ = write!(out, "\x1b[{};1H\x1b[J", rows.len() + 1);
+                let _ = write!(out, "\x1b[{};1H\x1b[0m\x1b[J", rows.len() + 1);
             }
         }
     }
@@ -460,5 +463,141 @@ mod tests {
         let mut buf = String::new();
         assert!(append_cast_event(&mut buf, f64::INFINITY, "x").is_err());
         assert!(append_cast_event(&mut buf, f64::NAN, "x").is_err());
+    }
+
+    fn run_receipts_fixture_root() -> std::path::PathBuf {
+        std::fs::canonicalize(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-receipts"),
+        )
+        .expect("canonical run-receipts fixture")
+    }
+
+    #[test]
+    fn export_cast_job_205_replays_live_lifecycle_and_ascii_mode_is_pure_ascii() {
+        let root = run_receipts_fixture_root();
+        let record = hpc_compose::job::repository::load_submission_record_from_archive_root(
+            &root,
+            Some("205"),
+        )
+        .expect("job 205 fixture record");
+
+        // 1. UTF-8 cast: first replay frame shows live RUNNING + vllm starting +
+        //    client waiting + model_load active (never final COMPLETED/DONE/STOP).
+        let utf8_prefs = WatchPrefs {
+            archive_root: Some(root.clone()),
+            glyphs: WatchGlyphMode::Utf8,
+            ..WatchPrefs::default()
+        };
+        let opts = CastExportOptions {
+            speed: 10.0,
+            cols: 120,
+            rows: 40,
+        };
+        let (utf8_bytes, summary) =
+            render_watch_archive_cast(record.clone(), None, 50, utf8_prefs, opts)
+                .expect("render job 205 cast");
+        assert!(summary.frames >= 10, "expected rich keyframes: {summary:?}");
+        let utf8_text = String::from_utf8(utf8_bytes).expect("utf-8 cast");
+        let events: Vec<serde_json::Value> = utf8_text
+            .lines()
+            .skip(1)
+            .map(|line| serde_json::from_str(line).expect("event json"))
+            .collect();
+        let first_payload = events[0][2].as_str().expect("first frame payload");
+        let first_plain = super::super::text::strip_ansi(first_payload);
+        assert!(
+            first_plain.contains("[RUNNING"),
+            "first frame must show live RUNNING state, not COMPLETED:\n{first_plain}"
+        );
+        assert!(
+            !first_plain.contains("[COMPLETED]") && !first_plain.contains("all services finished"),
+            "first frame must not show completed job state:\n{first_plain}"
+        );
+        assert!(
+            first_plain.contains("START") && first_plain.contains("WAIT"),
+            "first frame must show vllm START and client WAIT:\n{first_plain}"
+        );
+        assert!(
+            !first_plain.contains("STOP") && !first_plain.contains("DONE"),
+            "first frame must not show final STOP/DONE states:\n{first_plain}"
+        );
+        assert!(
+            first_plain.contains("model_load"),
+            "first frame must show active model_load phase:\n{first_plain}"
+        );
+
+        let all_plain: String = events
+            .iter()
+            .filter_map(|ev| ev[2].as_str())
+            .map(super::super::text::strip_ansi)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            all_plain.contains("READY") && all_plain.contains("RUN"),
+            "mid-replay frames must transition through vllm READY and client RUN"
+        );
+        assert!(
+            all_plain.contains("[COMPLETED]")
+                && all_plain.contains("STOP")
+                && all_plain.contains("DONE"),
+            "closing cast frames must show final COMPLETED, STOP, and DONE states"
+        );
+
+        // 2. ASCII glyph mode on both job 205 and job 194 (which has telemetry
+        //    gaps + findings) must emit strictly pure ASCII bytes (zero U+00B7
+        //    middle dots or any other non-ASCII byte).
+        for job_id in ["205", "194"] {
+            let rec = hpc_compose::job::repository::load_submission_record_from_archive_root(
+                &root,
+                Some(job_id),
+            )
+            .expect("fixture record");
+            let ascii_prefs = WatchPrefs {
+                archive_root: Some(root.clone()),
+                glyphs: WatchGlyphMode::Ascii,
+                ..WatchPrefs::default()
+            };
+            let (ascii_bytes, _) = render_watch_archive_cast(rec, None, 50, ascii_prefs, opts)
+                .expect("render ascii cast");
+            let ascii_text = String::from_utf8(ascii_bytes).expect("valid utf-8");
+            if let Some((idx, ch)) = ascii_text.char_indices().find(|&(_, ch)| !ch.is_ascii()) {
+                let start = idx.saturating_sub(30);
+                let end = (idx + 30).min(ascii_text.len());
+                panic!(
+                    "job {job_id} --glyphs ascii emitted non-ASCII U+{:04X} ({ch:?}) near {:?}",
+                    ch as u32,
+                    &ascii_text[start..end]
+                );
+            }
+            assert!(
+                ascii_text.is_ascii(),
+                "job {job_id} --glyphs ascii must emit strictly ASCII bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn format_terminal_frame_diff_clears_before_row_text_so_last_column_is_preserved() {
+        let frame1 = "row-one-full-width|\nrow-two-full-width|";
+        let (init, prev) = format_terminal_frame_diff(frame1, None);
+        assert!(
+            init.contains("\x1b[0m\x1b[Krow-one-full-width|\x1b[0m"),
+            "initial frame must clear before row text: {init:?}"
+        );
+        assert!(
+            !init.contains("row-one-full-width|\x1b[0m\x1b[K") && !init.ends_with("\x1b[J"),
+            "initial frame must not emit EL/ED after full-width row text: {init:?}"
+        );
+
+        let frame2 = "row-one-full-width|\nrow-two-updated...|";
+        let (diff, _) = format_terminal_frame_diff(frame2, Some(&prev));
+        assert!(
+            diff.contains("\x1b[2;1H\x1b[0m\x1b[Krow-two-updated...|\x1b[0m"),
+            "diff frame must clear before row text: {diff:?}"
+        );
+        assert!(
+            !diff.contains("row-two-updated...|\x1b[0m\x1b[K"),
+            "diff frame must not emit EL after row text: {diff:?}"
+        );
     }
 }

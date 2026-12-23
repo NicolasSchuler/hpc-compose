@@ -215,7 +215,12 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
                 target.plan_purge()?;
             }
             let tracked = target.record.is_some();
-            if cancel_requires_confirmation(job_id.as_deref(), tracked, teardown.purge_cache) {
+            if teardown_or_cancel_requires_confirmation(
+                mode,
+                job_id.as_deref(),
+                tracked,
+                teardown.purge_cache,
+            ) {
                 let details = runtime::cancel_confirmation_details(&target, mode, teardown);
                 confirm::confirm_destructive_action_with_details(
                     &runtime::cancel_confirmation_action(
@@ -331,7 +336,9 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
             format,
         } => {
             if age.is_none() && !all {
-                return usage_error("clean requires either --age DAYS or --all");
+                return usage_error(
+                    "clean requires either --age DAYS or --all (for example: `hpc-compose clean --age 30 --dry-run` or `hpc-compose clean --all --dry-run`)",
+                );
             }
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             let prompt_disk_usage = disk_usage || !dry_run;
@@ -361,16 +368,30 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
     }
 }
 
-/// `cancel`/`down` prompt when the target is implicit (the latest tracked job),
+/// `cancel` prompts when the target is implicit (the latest tracked job),
 /// when an explicit `--job-id` has no tracked metadata (a typo would otherwise
-/// silently `scancel` someone else's job), or when `down --purge-cache` deletes
-/// shared cache artifacts. An explicit, tracked `--job-id` is clear intent.
+/// silently `scancel` someone else's job), or when `--purge-cache` deletes
+/// shared cache artifacts. An explicit, tracked `--job-id` on `cancel` does
+/// not delete logs or metadata and therefore skips the prompt.
 pub(super) fn cancel_requires_confirmation(
     job_id: Option<&str>,
     tracked: bool,
     purge_cache: bool,
 ) -> bool {
     job_id.is_none() || !tracked || purge_cache
+}
+
+/// `down` (`CancelMode::Teardown`) deletes tracked logs, runtime state, and
+/// metadata, so it always shows its deletion preview and requires confirmation
+/// (TTY prompt or `--yes`), even when `--job-id` is passed explicitly.
+pub(super) fn teardown_or_cancel_requires_confirmation(
+    mode: runtime::CancelMode,
+    job_id: Option<&str>,
+    tracked: bool,
+    purge_cache: bool,
+) -> bool {
+    mode == runtime::CancelMode::Teardown
+        || cancel_requires_confirmation(job_id, tracked, purge_cache)
 }
 
 fn resolve_cache_list_dir(context: &ResolvedContext, explicit_file: bool) -> Result<PathBuf> {

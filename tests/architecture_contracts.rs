@@ -622,6 +622,164 @@ fn top_level_modules_form_strict_acyclic_dag() {
     );
 }
 
+/// Top-level module layer assignments matching `ARCHITECTURE.md` (`ARCH-05`).
+///
+/// Layer index mapping:
+/// - `0`: Pure leaves, zero crate deps (`Layer 0`)
+/// - `1`: Shared primitives & OS/terminal/error helpers (`Layer 0b`)
+/// - `2`: Authoring core, planning & diagnostic carriers (`Layer 1`)
+/// - `3`: Runtime, cluster, static-check & storage adapters (`Layer 2`)
+/// - `4`: Run derivations & bounded archive reads (`Layer 3`)
+/// - `5`: Presentation, interactive UI & CLI (`Layer 4`)
+const LAYERS: &[(&str, u8)] = &[
+    // Layer 0 (pure leaves, zero crate deps)
+    ("domain", 0),
+    ("findings", 0),
+    // Layer 0b -> 1 (shared primitives & OS/terminal/I/O/error helpers)
+    ("design_tokens", 1),
+    ("dotenv", 1),
+    ("exit", 1),
+    ("interrupt", 1),
+    ("memory", 1),
+    ("path_util", 1),
+    ("platform", 1),
+    ("process_probe", 1),
+    ("redaction", 1),
+    ("secure_io", 1),
+    ("shell_quote", 1),
+    ("spec_error", 1),
+    ("suggest", 1),
+    ("term", 1),
+    ("terminal_state", 1),
+    ("time_util", 1),
+    ("tracked_paths", 1),
+    ("trust", 1),
+    // Layer 1 -> 2 (authoring core, planning & diagnostic carriers)
+    ("diagnostics", 2),
+    ("planner", 2),
+    ("readiness_analysis", 2),
+    ("spec", 2),
+    ("submission_environment", 2),
+    // Layer 2 -> 3 (runtime, cluster, static-check & storage adapters)
+    ("cache", 3),
+    ("cluster", 3),
+    ("context", 3),
+    ("job", 3),
+    ("launch_environment", 3),
+    ("lint", 3),
+    ("lint_fix", 3),
+    ("mpi_util", 3),
+    ("preflight", 3),
+    ("prepare", 3),
+    ("readiness_util", 3),
+    ("render", 3),
+    ("runtime_control", 3),
+    ("runtime_plan", 3),
+    ("signing", 3),
+    ("workspace", 3),
+    // Layer 3 -> 4 (run derivations + bounded archive reads)
+    ("insight", 4),
+    // Layer 4 -> 5 (presentation, interactive UI & CLI)
+    ("cli", 5),
+    ("commands", 5),
+    ("manpages", 5),
+    ("output", 5),
+    ("progress", 5),
+    ("report", 5),
+    ("schema", 5),
+    ("watch_ui", 5),
+];
+
+/// Explicitly tracked upward edges `(from, to, reason)`. Adding a new upward
+/// edge fails CI unless it is justified here; fixing a tracked exception must
+/// also remove it from this table.
+const ALLOWED_EXCEPTIONS: &[(&str, &str, &str)] = &[
+    (
+        "redaction",
+        "context",
+        "ARCH-05 tracked debt: diagnostic_secret_values lives in redaction until moved to commands::load",
+    ),
+    (
+        "redaction",
+        "planner",
+        "ARCH-05 tracked debt: redacted_runtime_plan lives in redaction until moved to output",
+    ),
+    (
+        "redaction",
+        "runtime_plan",
+        "ARCH-05 tracked debt: redacted_runtime_plan lives in redaction until moved to output",
+    ),
+];
+
+#[test]
+fn top_level_module_layers_are_enforced() {
+    let (modules, graph) = build_module_graph();
+
+    let mut layer_map: BTreeMap<&str, u8> = BTreeMap::new();
+    for &(name, layer) in LAYERS {
+        assert!(
+            layer_map.insert(name, layer).is_none(),
+            "duplicate module `{name}` in LAYERS"
+        );
+    }
+
+    let missing_from_table: Vec<&String> = modules
+        .iter()
+        .filter(|m| !layer_map.contains_key(m.as_str()))
+        .collect();
+    assert!(
+        missing_from_table.is_empty(),
+        "top-level modules missing from LAYERS (update LAYERS and ARCHITECTURE.md): {missing_from_table:?}"
+    );
+
+    let stale_in_table: Vec<&&str> = layer_map
+        .keys()
+        .filter(|m| !modules.contains(**m))
+        .collect();
+    assert!(
+        stale_in_table.is_empty(),
+        "LAYERS lists modules that no longer exist in src/: {stale_in_table:?}"
+    );
+
+    let exceptions: BTreeMap<(&str, &str), &str> = ALLOWED_EXCEPTIONS
+        .iter()
+        .map(|&(from, to, reason)| ((from, to), reason))
+        .collect();
+
+    let mut upward_violations = Vec::new();
+    let mut observed_exceptions = BTreeSet::new();
+    for (source, deps) in &graph {
+        let src_layer = layer_map[source.as_str()];
+        for target in deps {
+            let dst_layer = layer_map[target.as_str()];
+            if dst_layer > src_layer {
+                if exceptions.contains_key(&(source.as_str(), target.as_str())) {
+                    observed_exceptions.insert((source.as_str(), target.as_str()));
+                } else {
+                    upward_violations.push(format!(
+                        "{source} (layer {src_layer}) -> {target} (layer {dst_layer})"
+                    ));
+                }
+            }
+        }
+    }
+
+    assert!(
+        upward_violations.is_empty(),
+        "forbidden upward layer dependencies detected:\n{}",
+        upward_violations.join("\n")
+    );
+
+    let stale_exceptions: Vec<_> = exceptions
+        .keys()
+        .filter(|edge| !observed_exceptions.contains(*edge))
+        .collect();
+    assert!(
+        stale_exceptions.is_empty(),
+        "ALLOWED_EXCEPTIONS contains resolved/non-upward edges that should be removed: {stale_exceptions:?}"
+    );
+}
+
 #[test]
 fn core_pipeline_layering_is_enforced() {
     let (_modules, graph) = build_module_graph();
@@ -1306,6 +1464,80 @@ fn job_submodules_form_strict_acyclic_dag() {
     ];
     for source in graph.keys() {
         assert_no_edges(&graph, source, &top_level_consumers);
+    }
+}
+
+#[test]
+fn job_bundle_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("job/bundle");
+    assert!(
+        facade_super_refs.is_empty(),
+        "job::bundle submodules must import directly from sibling submodules rather than through the mod.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "job::bundle submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    assert!(
+        graph["allowlist"].is_empty(),
+        "layer-0 job::bundle leaf `allowlist` must have zero sibling dependencies, found {:?}",
+        graph["allowlist"]
+    );
+
+    for layer1 in ["export", "provenance", "ro_crate", "tarball"] {
+        let deps = &graph[layer1];
+        assert!(
+            deps.iter().all(|dep| dep == "allowlist"),
+            "layer-1 job::bundle module `{layer1}` may depend only on `allowlist`, found {deps:?}"
+        );
+    }
+
+    let verify_deps = &graph["verify"];
+    assert!(
+        verify_deps
+            .iter()
+            .all(|dep| matches!(dep.as_str(), "allowlist" | "provenance")),
+        "`job::bundle::verify` may depend only on `allowlist` and `provenance`, found {verify_deps:?}"
+    );
+}
+
+#[test]
+fn doctor_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("commands/doctor");
+    assert!(
+        facade_super_refs.is_empty(),
+        "commands::doctor submodules must import directly from sibling submodules rather than through the mod.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "commands::doctor submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    for leaf in ["checks", "cluster_report", "phases"] {
+        assert!(
+            graph[leaf].is_empty(),
+            "layer-0 commands::doctor leaf `{leaf}` must have zero sibling dependencies, found {:?}",
+            graph[leaf]
+        );
+    }
+
+    for layer1 in ["readiness", "smoke"] {
+        let deps = &graph[layer1];
+        assert!(
+            deps.iter().all(|dep| dep == "checks"),
+            "layer-1 commands::doctor module `{layer1}` may depend only on `checks`, found {deps:?}"
+        );
     }
 }
 

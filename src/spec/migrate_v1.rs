@@ -197,7 +197,11 @@ fn upgrade_top_slurm(slurm: &mut Mapping, unescape_regex: bool) -> bool {
                 }
                 Value::Mapping(mut m) => {
                     if let Some(id) = m.remove(key("id")) {
-                        unified.insert(key("id"), id);
+                        let normalized_id = match id {
+                            Value::Number(n) => Value::String(n.to_string()),
+                            other => other,
+                        };
+                        unified.insert(key("id"), normalized_id);
                     }
                     let cond = m
                         .remove(key("condition"))

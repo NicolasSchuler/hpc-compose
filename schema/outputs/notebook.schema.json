@@ -28,6 +28,13 @@
       },
       "type": "array"
     },
+    "password": {
+      "description": "Login password when the notebook backend uses credential-based sign-in (for example RStudio).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "schema_version": {
       "description": "Version of this output document's schema.",
       "format": "uint32",
@@ -44,6 +51,13 @@
     "url": {
       "description": "The URL to open (localhost for Jupyter, scraped link for VS Code).",
       "type": "string"
+    },
+    "username": {
+      "description": "Login username when the notebook backend uses credential-based sign-in (for example RStudio).",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

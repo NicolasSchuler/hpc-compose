@@ -20,7 +20,7 @@ use hpc_compose::job::{
     repository::{
         JobInventoryEntry, SubmissionBackend, SubmissionRecord, jobs_dir_for,
         load_submission_record_from_archive_root, remove_submission_record,
-        runtime_job_root_for_record, scan_job_inventory,
+        runtime_job_root_for_record, scan_job_inventory, scan_job_inventory_from_archive_root,
     },
 };
 
@@ -29,14 +29,13 @@ use super::{
     cancel_job_with_text_output, latest_record_path, purge_record, resolve_tracked_record,
 };
 use crate::commands::load;
-use crate::job::observations::{
-    FleetMetrics, JobObservation, MetricsTail, STATUS_GPU_HISTORY_LEN, history_slot_seconds,
-};
+use crate::insight::run_telemetry::{PatternBriefInputs, TelemetryBriefInputs, telemetry_brief};
+use crate::job::observations::{FleetMetrics, JobObservation};
 #[cfg(test)]
 use crate::job::observations::{
-    STATUS_METRICS_TAIL_INITIAL_BYTES, STATUS_METRICS_TAIL_MAX_BYTES,
-    metrics_latest_tick_window_seconds, metrics_line_timestamp, metrics_tail_window_seconds,
-    read_metrics_tail,
+    MetricsTail, STATUS_GPU_HISTORY_LEN, STATUS_METRICS_TAIL_INITIAL_BYTES,
+    STATUS_METRICS_TAIL_MAX_BYTES, history_slot_seconds, metrics_latest_tick_window_seconds,
+    metrics_line_timestamp, metrics_tail_window_seconds, read_metrics_tail,
 };
 use crate::output;
 
@@ -113,6 +112,56 @@ fn runtime_state_is_terminal(record: &SubmissionRecord) -> bool {
     load_runtime_state(record)
         .as_ref()
         .is_some_and(state_file_is_terminal)
+}
+
+fn slurm_job_already_terminal(context: &ResolvedContext, record: &SubmissionRecord) -> bool {
+    let scheduler_options = SchedulerOptions {
+        squeue_bin: context.binaries.squeue.value.clone(),
+        sacct_bin: context.binaries.sacct.value.clone(),
+    };
+    let status = probe_scheduler_status(&record.job_id, &scheduler_options);
+    status.source != hpc_compose::job::SchedulerSource::LocalOnly
+        && (status.terminal || JobState::parse(&status.state).is_terminal())
+}
+
+fn snapshot_enables_requeue(record: &SubmissionRecord) -> bool {
+    let Some(raw) = record.config_snapshot_yaml.as_deref() else {
+        return false;
+    };
+    let Ok(doc) = serde_norway::from_str::<serde_norway::Value>(raw) else {
+        return false;
+    };
+    for key in ["slurm", "x-slurm"] {
+        if doc
+            .get(key)
+            .and_then(serde_norway::Value::as_mapping)
+            .and_then(|map| map.get(serde_norway::Value::String("requeue".to_string())))
+            .and_then(serde_norway::Value::as_bool)
+            == Some(true)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn record_may_reenter_scheduler(record: &SubmissionRecord) -> bool {
+    record.backend == SubmissionBackend::Slurm
+        && (record.resume_dir.is_some()
+            || record.slurm_array.is_some()
+            || snapshot_enables_requeue(record))
+}
+
+fn scheduler_state_may_requeue(state: &str) -> bool {
+    matches!(
+        JobState::parse(state),
+        JobState::Cancelled | JobState::Preempted
+    )
+}
+
+fn load_record_from_entry(entry: &JobInventoryEntry) -> Option<SubmissionRecord> {
+    let raw = fs::read_to_string(&entry.record_path).ok()?;
+    serde_json::from_str(&raw).ok()
 }
 
 fn stopped_marker_completed(
@@ -308,7 +357,7 @@ pub(crate) fn cancel(
             }
         } else if !json {
             if already_done {
-                println!("job already finished: {resolved_job_id}");
+                println!("job {resolved_job_id} already finished; nothing to cancel");
             } else {
                 println!("gracefully stopped job: {resolved_job_id}");
             }
@@ -345,15 +394,31 @@ pub(crate) fn cancel(
             .as_ref()
             .filter(|record| record.backend == SubmissionBackend::Local);
         if let Some(local_record) = local_record {
-            let cancelled = stop_local_supervisor(local_record, json)?;
-            if !json {
-                if cancelled {
-                    println!("cancelled job: {resolved_job_id}");
-                } else {
-                    println!("local job is not running: {resolved_job_id}");
+            if mode == CancelMode::Teardown && runtime_state_is_terminal(local_record) {
+                if !json {
+                    println!("job {resolved_job_id} already finished; nothing to cancel");
                 }
+                (false, None)
+            } else {
+                let cancelled = stop_local_supervisor(local_record, json)?;
+                if !json {
+                    if cancelled {
+                        println!("cancelled job: {resolved_job_id}");
+                    } else {
+                        println!("local job is not running: {resolved_job_id}");
+                    }
+                }
+                (cancelled, None)
             }
-            (cancelled, None)
+        } else if mode == CancelMode::Teardown
+            && record
+                .as_ref()
+                .is_some_and(|rec| slurm_job_already_terminal(&context, rec))
+        {
+            if !json {
+                println!("job {resolved_job_id} already finished; nothing to cancel");
+            }
+            (false, None)
         } else {
             let scancel = &context.binaries.scancel.value;
             let result = if json {
@@ -483,6 +548,12 @@ pub(crate) fn cancel_confirmation_details(
     let resolved_job_id = &target.job_id;
     let scheduler_action = if teardown.graceful {
         format!("graceful stop via shared control file for job {resolved_job_id}")
+    } else if mode == CancelMode::Teardown
+        && record.is_some_and(|rec| {
+            rec.backend == SubmissionBackend::Local && runtime_state_is_terminal(rec)
+        })
+    {
+        format!("none (job {resolved_job_id} already finished)")
     } else {
         match record.map(|record| record.backend) {
             Some(SubmissionBackend::Local) => "stop the local supervisor".to_string(),
@@ -561,36 +632,8 @@ pub(crate) fn cancel_confirmation_details(
     details
 }
 
-/// Collects all known secret values that publish-safe bundle and HTML/SVG
-/// report exports must scrub: explicitly declared `secrets:`, name-matched
-/// sensitive interpolation/environment values of credential length, and any
-/// secrets resolved from the tracked compose files of each exported record.
-pub(super) fn collect_publish_secrets(
-    context: Option<&ResolvedContext>,
-    records: &[SubmissionRecord],
-    archive_mode: bool,
-) -> std::collections::BTreeSet<String> {
-    let collect_context_secrets =
-        |ctx: &ResolvedContext, out: &mut std::collections::BTreeSet<String>| {
-            out.extend(crate::redaction::diagnostic_secret_values(ctx));
-        };
-    let mut known_secrets = std::collections::BTreeSet::new();
-    if let Some(ctx) = context {
-        collect_context_secrets(ctx, &mut known_secrets);
-        if !archive_mode {
-            for record in records {
-                let tracked_files = record.compose_files();
-                if tracked_files != ctx.effective_compose_files()
-                    && let Ok(tracked_ctx) =
-                        super::debug::resolve_context_for_tracked_compose(ctx, tracked_files)
-                {
-                    collect_context_secrets(&tracked_ctx, &mut known_secrets);
-                }
-            }
-        }
-    }
-    known_secrets
-}
+#[cfg(test)]
+pub(super) use super::secrets::collect_publish_secrets;
 
 pub(crate) struct JobsExportCliOptions {
     pub(crate) job_id: Option<String>,
@@ -712,8 +755,11 @@ pub(crate) fn jobs_export(
         }
     };
 
-    let known_secrets =
-        collect_publish_secrets(context.as_ref(), &records, options.archive_root.is_some());
+    let known_secrets = super::secrets::collect_publish_secrets(
+        context.as_ref(),
+        &records,
+        options.archive_root.is_some(),
+    );
 
     let want_sign = options.sign
         || options.sign_key.is_some()
@@ -849,15 +895,32 @@ pub(super) fn resolve_verify_trust_inputs(
     (None, ctx.trust.allowed_signers.clone())
 }
 
+pub(crate) struct JobsTrendsCliOptions {
+    pub(crate) limit: usize,
+    pub(crate) metrics: Vec<String>,
+    pub(crate) include_all_kinds: bool,
+    pub(crate) since: Option<String>,
+    pub(crate) totals: bool,
+    pub(crate) archive_root: Option<PathBuf>,
+    pub(crate) format: Option<hpc_compose::cli::CsvOutputFormat>,
+}
+
 pub(crate) fn jobs_trends(
     context: Option<ResolvedContext>,
-    limit: usize,
-    metrics: Vec<String>,
-    include_all_kinds: bool,
-    archive_root: Option<PathBuf>,
-    format: Option<hpc_compose::cli::CsvOutputFormat>,
+    options: JobsTrendsCliOptions,
 ) -> Result<()> {
-    let (records, archive_boundary) = if let Some(root) = archive_root.as_deref() {
+    let since_unix = options
+        .since
+        .as_deref()
+        .map(|raw| {
+            hpc_compose::job::diagnosis::parse_since_cutoff(
+                raw,
+                crate::time_util::unix_timestamp_now(),
+            )
+            .map_err(|err| anyhow::Error::from(crate::exit::UsageError::new(err.to_string())))
+        })
+        .transpose()?;
+    let (records, archive_boundary) = if let Some(root) = options.archive_root.as_deref() {
         let canonical = std::fs::canonicalize(root)
             .with_context(|| format!("failed to canonicalize archive root {}", root.display()))?;
         let records =
@@ -870,16 +933,21 @@ pub(crate) fn jobs_trends(
         let records = hpc_compose::job::repository::scan_job_records(&ctx.compose_file.value)?;
         (records, None)
     };
-    let report = hpc_compose::job::diagnosis::build_job_trends_report(
+    let report = hpc_compose::job::diagnosis::build_job_trends_report_with_period(
         &records,
         &hpc_compose::job::diagnosis::JobTrendsOptions {
-            limit,
-            metrics,
-            include_all_kinds,
+            limit: options.limit,
+            metrics: options.metrics,
+            include_all_kinds: options.include_all_kinds,
             archive_boundary,
         },
+        &hpc_compose::job::diagnosis::JobTrendsPeriodOptions {
+            since_unix,
+            since_label: options.since,
+            include_totals: options.totals,
+        },
     );
-    match output::resolve_diff_matrix_format(format) {
+    match output::resolve_diff_matrix_format(options.format) {
         hpc_compose::cli::CsvOutputFormat::Text => {
             output::print_job_trends_report(&report).context("failed to write jobs trends")?;
         }
@@ -892,6 +960,10 @@ pub(crate) fn jobs_trends(
                 crate::output::to_pretty_json(&output::contract::JobTrendsOutput::new(report))
                     .context("failed to serialize jobs trends output")?
             );
+        }
+        hpc_compose::cli::CsvOutputFormat::Markdown => {
+            output::print_job_trends_markdown(&report)
+                .context("failed to write jobs trends markdown")?;
         }
     }
     Ok(())
@@ -1141,6 +1213,185 @@ struct RemoteJobsListEnvelope {
     jobs: Vec<JobInventoryEntry>,
 }
 
+/// Immutable cached `--with-status` brief written once a job reaches a
+/// confirmed terminal state (`.hpc-compose/<job_id>/brief.json`), letting later
+/// `jobs list --with-status` polls skip `squeue`/`sacct` and snapshot re-parses
+/// for finished jobs (`PERF-04`).
+const BRIEF_CACHE_FILE_NAME: &str = "brief.json";
+const BRIEF_CACHE_SCHEMA_VERSION: u32 = 1;
+const MAX_BRIEF_CACHE_BYTES: u64 = 512 * 1024;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct CachedInventoryBrief {
+    schema_version: u32,
+    job_id: String,
+    scheduler_state: String,
+    scheduler_terminal: bool,
+    attention: hpc_compose::job::diagnosis::AttentionSummary,
+    freshness: hpc_compose::job::diagnosis::FreshnessSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wall_elapsed_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wall_limit_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    services: Vec<hpc_compose::job::repository::InventoryServiceBrief>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    telemetry: Option<hpc_compose::job::repository::InventoryTelemetryBrief>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure: Option<hpc_compose::job::repository::InventoryFailureBrief>,
+}
+
+fn brief_cache_path(entry: &JobInventoryEntry) -> PathBuf {
+    entry.runtime_job_root.join(BRIEF_CACHE_FILE_NAME)
+}
+
+fn try_load_cached_terminal_brief(entry: &JobInventoryEntry) -> Option<CachedInventoryBrief> {
+    if !entry.runtime_job_root_present {
+        return None;
+    }
+    if load_record_from_entry(entry).is_some_and(|rec| record_may_reenter_scheduler(&rec)) {
+        return None;
+    }
+    let path = brief_cache_path(entry);
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > MAX_BRIEF_CACHE_BYTES {
+        return None;
+    }
+    let brief_mtime = meta.modified().ok()?;
+    // Invalidate if the canonical record or local runtime state was updated
+    // after the brief was cached.
+    for dependency in [
+        entry.record_path.as_path(),
+        entry
+            .runtime_job_root
+            .join(crate::tracked_paths::STATE_FILE_NAME)
+            .as_path(),
+    ] {
+        if let Ok(dep_meta) = fs::metadata(dependency)
+            && let Ok(dep_mtime) = dep_meta.modified()
+            && dep_mtime > brief_mtime
+        {
+            return None;
+        }
+    }
+    let raw = fs::read_to_string(&path).ok()?;
+    let brief: CachedInventoryBrief = serde_json::from_str(&raw).ok()?;
+    if brief.schema_version != BRIEF_CACHE_SCHEMA_VERSION
+        || brief.job_id != entry.job_id
+        || !brief.scheduler_terminal
+        || scheduler_state_may_requeue(&brief.scheduler_state)
+    {
+        return None;
+    }
+    Some(brief)
+}
+
+fn apply_cached_brief(entry: &mut JobInventoryEntry, brief: CachedInventoryBrief) {
+    entry.scheduler_state = Some(brief.scheduler_state);
+    entry.scheduler_terminal = Some(brief.scheduler_terminal);
+    entry.attention = Some(brief.attention);
+    entry.freshness = Some(brief.freshness);
+    entry.display_name = brief.display_name;
+    entry.active_phase = brief.active_phase;
+    entry.wall_elapsed_seconds = brief.wall_elapsed_seconds;
+    entry.wall_limit_seconds = brief.wall_limit_seconds;
+    entry.services = brief.services;
+    entry.telemetry = brief.telemetry;
+    entry.failure = brief.failure;
+}
+
+fn try_write_cached_terminal_brief(
+    entry: &JobInventoryEntry,
+    record: &SubmissionRecord,
+    source: hpc_compose::job::SchedulerSource,
+) {
+    if entry.scheduler_terminal != Some(true)
+        || !entry.runtime_job_root_present
+        || record_may_reenter_scheduler(record)
+    {
+        return;
+    }
+    // Only freeze a Slurm job's brief once the scheduler (squeue/sacct) has
+    // confirmed the terminal state; local jobs confirm directly via state.json.
+    if record.backend == SubmissionBackend::Slurm
+        && source == hpc_compose::job::SchedulerSource::LocalOnly
+    {
+        return;
+    }
+    let (Some(scheduler_state), Some(attention), Some(freshness)) = (
+        entry.scheduler_state.clone(),
+        entry.attention.clone(),
+        entry.freshness.clone(),
+    ) else {
+        return;
+    };
+    if scheduler_state_may_requeue(&scheduler_state) {
+        return;
+    }
+    if !entry.runtime_job_root.is_dir() {
+        return;
+    }
+    let brief = CachedInventoryBrief {
+        schema_version: BRIEF_CACHE_SCHEMA_VERSION,
+        job_id: entry.job_id.clone(),
+        scheduler_state,
+        scheduler_terminal: true,
+        attention,
+        freshness,
+        display_name: entry.display_name.clone(),
+        active_phase: entry.active_phase.clone(),
+        wall_elapsed_seconds: entry.wall_elapsed_seconds,
+        wall_limit_seconds: entry.wall_limit_seconds,
+        services: entry.services.clone(),
+        telemetry: entry.telemetry.clone(),
+        failure: entry.failure.clone(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&brief) {
+        let _ = crate::secure_io::write_atomic(brief_cache_path(entry), &bytes, false);
+    }
+}
+
+fn entry_is_locally_known_terminal(entry: &JobInventoryEntry) -> bool {
+    if load_record_from_entry(entry).is_some_and(|rec| record_may_reenter_scheduler(&rec)) {
+        return false;
+    }
+    if try_load_cached_terminal_brief(entry).is_some() {
+        return true;
+    }
+    if !entry.runtime_job_root_present {
+        return false;
+    }
+    let state_path = entry
+        .runtime_job_root
+        .join(crate::tracked_paths::STATE_FILE_NAME);
+    let Ok(raw) = fs::read_to_string(&state_path) else {
+        return false;
+    };
+    serde_json::from_str::<hpc_compose::job::observations::ServiceRuntimeStateFile>(&raw)
+        .ok()
+        .is_some_and(|state| {
+            !state
+                .job_status
+                .as_deref()
+                .is_some_and(scheduler_state_may_requeue)
+                && hpc_compose::job::observations::runtime_state_is_terminal(&state)
+        })
+}
+
+fn entry_is_terminal_after_enrichment(entry: &JobInventoryEntry) -> bool {
+    if entry.scheduler_terminal == Some(true) {
+        return true;
+    }
+    entry
+        .scheduler_state
+        .as_deref()
+        .is_some_and(|state| JobState::parse(state).is_terminal())
+}
+
 fn enrich_inventory_with_status(
     report: &mut hpc_compose::job::repository::JobInventoryScan,
     scheduler_options: &SchedulerOptions,
@@ -1150,7 +1401,11 @@ fn enrich_inventory_with_status(
     }
     let mut loaded: Vec<(usize, SubmissionRecord)> = Vec::with_capacity(report.jobs.len());
     let mut slurm_ids: Vec<String> = Vec::new();
-    for (idx, entry) in report.jobs.iter().enumerate() {
+    for (idx, entry) in report.jobs.iter_mut().enumerate() {
+        if let Some(cached) = try_load_cached_terminal_brief(entry) {
+            apply_cached_brief(entry, cached);
+            continue;
+        }
         if let Ok(record) = hpc_compose::job::repository::load_submission_record(
             &entry.compose_file,
             Some(&entry.job_id),
@@ -1160,6 +1415,9 @@ fn enrich_inventory_with_status(
             }
             loaded.push((idx, record));
         }
+    }
+    if loaded.is_empty() {
+        return;
     }
     slurm_ids.sort();
     slurm_ids.dedup();
@@ -1174,7 +1432,8 @@ fn enrich_inventory_with_status(
     };
     let now = crate::time_util::unix_timestamp_now();
     for (idx, record) in loaded {
-        let prefetched = (record.backend == SubmissionBackend::Slurm)
+        let backend = record.backend;
+        let prefetched = (backend == SubmissionBackend::Slurm)
             .then(|| batched.get(&record.job_id).cloned())
             .flatten();
         let observation = JobObservation::for_polling(&record, now);
@@ -1184,12 +1443,14 @@ fn enrich_inventory_with_status(
             prefetched,
             &observation,
         ) {
+            let source = snapshot.scheduler.source;
             let entry = &mut report.jobs[idx];
             apply_status_briefs(entry, &snapshot, &observation, &metrics, now);
             entry.scheduler_state = Some(snapshot.scheduler.state);
             entry.scheduler_terminal = Some(snapshot.scheduler.terminal);
             entry.attention = Some(snapshot.attention);
             entry.freshness = Some(snapshot.freshness);
+            try_write_cached_terminal_brief(entry, &snapshot.record, source);
         }
     }
 }
@@ -1199,8 +1460,6 @@ const STATUS_ERROR_LOG_TAIL_BYTES: u64 = 64 * 1024;
 /// Supervisor events kept in a failure's event chain.
 const STATUS_EVENT_CHAIN_LEN: usize = 8;
 
-/// Pattern findings kept in the telemetry brief.
-const STATUS_PATTERN_FINDINGS_MAX: usize = 6;
 /// Characters kept from a failing service's last error line.
 const STATUS_ERROR_LINE_CHARS: usize = 200;
 
@@ -1254,9 +1513,18 @@ fn apply_status_briefs(
     );
     entry.services = service_briefs(&snapshot.services, &graph, &gpu_attribution, job_running);
 
-    let expected_nodes =
-        hpc_compose::job::measurements::expected_nodes_for_record(&record.compose_file, record)
-            as usize;
+    let parsed_snapshot = record.config_snapshot_yaml.as_deref().and_then(|yaml| {
+        hpc_compose::job::repository::TypedConfigSnapshot::from_yaml_str(yaml).ok()
+    });
+    let expected_nodes = parsed_snapshot
+        .as_ref()
+        .and_then(|snap| snap.effective_slurm().and_then(|s| s.nodes))
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| {
+            hpc_compose::job::measurements::expected_nodes_for_record(&record.compose_file, record)
+                as usize
+        });
     let interval_seconds = metrics.interval_seconds;
     let declared_idle_gpu = |t_end_unix: u64| {
         crate::insight::run_telemetry::declared_idle_gpu_intervals_from_events(
@@ -1274,13 +1542,15 @@ fn apply_status_briefs(
         }),
         declared_idle_gpu: &declared_idle_gpu,
     });
-    entry.telemetry = telemetry_brief_from_tails(
+    entry.telemetry = telemetry_brief(
         &metrics.gpu,
         &metrics.cpu,
         &metrics.coverage,
         &TelemetryBriefInputs {
             expected_nodes,
             interval_seconds,
+            window: None,
+            known_wall_seconds: None,
             patterns,
         },
     );
@@ -1480,528 +1750,6 @@ fn read_tail_lines(path: &Path, max_bytes: u64) -> Vec<String> {
     lines.map(str::to_string).collect()
 }
 
-/// Number from a JSON number or string such as `"88.5 %"`; finite only.
-fn metric_value(value: Option<&serde_json::Value>) -> Option<f64> {
-    let value = value?;
-    let number = match value.as_f64() {
-        Some(number) => number,
-        None => {
-            let text = value.as_str()?.trim();
-            text.strip_suffix('%').unwrap_or(text).trim().parse().ok()?
-        }
-    };
-    number.is_finite().then_some(number)
-}
-
-#[derive(Default)]
-struct GpuTickTotals {
-    physical_utils: Vec<f64>,
-    mig_utils: Vec<f64>,
-    vram_used_mib: Option<f64>,
-    vram_total_mib: Option<f64>,
-    power_w: Option<f64>,
-    power_limit_w: Option<f64>,
-    nodes: std::collections::BTreeSet<String>,
-}
-
-impl GpuTickTotals {
-    /// Mean utilization, preferring MIG slices so a MIG-enabled board's
-    /// parent row is not counted twice.
-    fn mean_util(&self) -> Option<f64> {
-        let utils = if self.mig_utils.is_empty() {
-            &self.physical_utils
-        } else {
-            &self.mig_utils
-        };
-        (!utils.is_empty()).then(|| utils.iter().sum::<f64>() / utils.len() as f64)
-    }
-}
-
-fn add_optional(slot: &mut Option<f64>, value: Option<f64>) {
-    if let Some(value) = value {
-        *slot = Some(slot.unwrap_or(0.0) + value);
-    }
-}
-
-/// What `--with-status` knows about a job besides its metrics tails.
-struct TelemetryBriefInputs<'a> {
-    /// Nodes in the allocation.
-    expected_nodes: usize,
-    /// Sampler interval from `meta.json`.
-    interval_seconds: Option<u64>,
-    /// `Some` for a running job: pattern findings are derived for it.
-    patterns: Option<PatternBriefInputs<'a>>,
-}
-
-/// Job facts the pattern findings of a telemetry brief depend on.
-struct PatternBriefInputs<'a> {
-    /// The attention summary already carries a coverage reason, so a
-    /// `telemetry_gaps` finding would state the same fact a second time in
-    /// other numbers.
-    coverage_already_reported: bool,
-    /// Yields the intervals in which a declared phase expects an idle GPU.
-    /// The argument is the unix time of the newest tick, where a phase that
-    /// is still open ends.
-    declared_idle_gpu: &'a dyn Fn(u64) -> Vec<crate::insight::run_telemetry::PhaseInterval>,
-}
-
-/// The typed form of a `gpu.jsonl` row for the shared telemetry derivation.
-/// The sampler writes every reading as a string; a number from another
-/// writer is read as that string, the way [`metric_value`] accepts both.
-fn gpu_sample_row(
-    mut row: serde_json::Value,
-) -> Option<crate::job::measurements::GpuDeviceSampleRow> {
-    for value in row.as_object_mut()?.values_mut() {
-        if value.is_number() {
-            *value = serde_json::Value::String(value.to_string());
-        }
-    }
-    serde_json::from_value(row).ok()
-}
-
-/// The typed form of a `cpu.jsonl` row for the shared telemetry derivation,
-/// with the utilization as [`metric_value`] read it.
-fn cpu_sample_row(
-    row: &serde_json::Value,
-    cpu_util_pct: Option<f64>,
-) -> Option<crate::job::measurements::CpuSampleRow> {
-    serde_json::from_value(serde_json::json!({
-        "sampled_at": row.get("sampled_at"),
-        "node": row.get("node"),
-        "cpu_util_pct": cpu_util_pct,
-    }))
-    .ok()
-}
-
-/// Lower median of the spacing between the distinct timestamps of `rows`,
-/// which gaps can only lengthen: the sampler interval of a job whose
-/// `meta.json` records none.
-fn observed_tick_spacing(rows: &[(u64, serde_json::Value)]) -> Option<u64> {
-    let stamps: std::collections::BTreeSet<u64> = rows.iter().map(|(ts, _)| *ts).collect();
-    let stamps: Vec<u64> = stamps.into_iter().collect();
-    let mut deltas: Vec<u64> = stamps.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    deltas.sort_unstable();
-    deltas.get(deltas.len().saturating_sub(1) / 2).copied()
-}
-
-/// One utilization history of `slots` slots, oldest first.
-///
-/// Slot `k` (0 is the newest) covers `(end − (k + 1)·slot, end − k·slot]`.
-/// Its value is the mean of `value` over the ticks inside it, rounded and
-/// clamped to 0–100. A slot in which no tick carries a reading is `None`: a
-/// gap, never 0 %.
-fn slot_history(
-    ticks: &[crate::insight::run_telemetry::AlignedTick],
-    end_unix: u64,
-    slot_seconds: u64,
-    slots: usize,
-    value: impl Fn(&crate::insight::run_telemetry::AlignedTick) -> Option<f64>,
-) -> Vec<Option<u8>> {
-    let mut sums = vec![(0.0_f64, 0_u32); slots];
-    for tick in ticks.iter().filter(|tick| tick.ts_unix <= end_unix) {
-        let Some(reading) = value(tick).filter(|reading| reading.is_finite()) else {
-            continue;
-        };
-        let slots_back = ((end_unix - tick.ts_unix) / slot_seconds.max(1)) as usize;
-        if slots_back < slots {
-            let slot = &mut sums[slots - 1 - slots_back];
-            slot.0 += reading;
-            slot.1 += 1;
-        }
-    }
-    sums.into_iter()
-        .map(|(sum, count)| {
-            (count > 0).then(|| (sum / f64::from(count)).round().clamp(0.0, 100.0) as u8)
-        })
-        .collect()
-}
-
-/// Share of the expected sampler ticks that carry a GPU utilization reading,
-/// for a job without coverage records. A jump of at least 1.5 sampling
-/// intervals between two ticks counts the ticks missing in between as
-/// expected.
-fn sampled_tick_share_pct<'a>(
-    ticks: impl Iterator<Item = (u64, &'a GpuTickTotals)>,
-    interval_seconds: u64,
-) -> Option<f64> {
-    let (mut expected, mut sampled) = (0_u64, 0_u64);
-    let mut previous: Option<u64> = None;
-    for (ts, tick) in ticks {
-        if let Some(previous) = previous {
-            let steps = ((ts - previous) as f64 / interval_seconds.max(1) as f64).round() as u64;
-            expected += steps.saturating_sub(1);
-        }
-        expected += 1;
-        sampled += u64::from(tick.mean_util().is_some());
-        previous = Some(ts);
-    }
-    (expected > 0).then(|| sampled as f64 * 100.0 / expected as f64)
-}
-
-/// The brief form of one pattern finding.
-fn pattern_finding_brief(
-    finding: &crate::insight::patterns::PatternFinding,
-) -> hpc_compose::job::repository::InventoryPatternFindingBrief {
-    hpc_compose::job::repository::InventoryPatternFindingBrief {
-        id: finding.id.clone(),
-        // The lowercase name the detector serialises: `info`, `warn`, or
-        // `critical`.
-        severity: serde_json::to_value(finding.severity)
-            .ok()
-            .and_then(|severity| severity.as_str().map(str::to_string))
-            .unwrap_or_default(),
-        title: finding.title.clone(),
-        short_summary: finding.short_summary.clone(),
-        summary: finding.summary.clone(),
-    }
-}
-
-/// Builds the telemetry brief from metrics-file tails. Returns `None` when no
-/// GPU or CPU sample was recorded.
-///
-/// The latest-sample fields come from the newest tick of each file. The
-/// histories, the telemetry uptime, and the pattern findings cover the
-/// history window: [`STATUS_GPU_HISTORY_LEN`] slots of
-/// [`history_slot_seconds`] back from the newest tick. The per-tick fleet
-/// means and the findings of that window come from
-/// [`crate::insight::run_telemetry::derive_run_telemetry`], the derivation
-/// the report and `watch` use, so no surface computes them a second way.
-///
-/// A history has one entry per slot since the first sample of the run, at
-/// most [`STATUS_GPU_HISTORY_LEN`]. `None` means no reading in that slot: the
-/// sampler wrote none, or the bounded read
-/// ([`STATUS_METRICS_TAIL_MAX_BYTES`]) did not reach back that far.
-fn telemetry_brief_from_tails(
-    gpu: &MetricsTail,
-    cpu: &MetricsTail,
-    coverage: &MetricsTail,
-    inputs: &TelemetryBriefInputs<'_>,
-) -> Option<hpc_compose::job::repository::InventoryTelemetryBrief> {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    use crate::insight::run_telemetry::{
-        DEFAULT_SAMPLER_INTERVAL_SECONDS, RunTelemetryInput, derive_run_telemetry,
-        physical_gpu_count,
-    };
-
-    let parse = |line: &String| serde_json::from_str::<serde_json::Value>(line).ok();
-    let timestamp = |row: &serde_json::Value| {
-        row.get("sampled_at")
-            .and_then(serde_json::Value::as_str)
-            .and_then(hpc_compose::job::observations::parse_scheduler_timestamp)
-    };
-    let stamped = |lines: &[String]| -> Vec<(u64, serde_json::Value)> {
-        lines
-            .iter()
-            .filter_map(parse)
-            .filter_map(|row| Some((timestamp(&row)?, row)))
-            .collect()
-    };
-    let gpu_parsed = stamped(&gpu.lines);
-    let cpu_parsed = stamped(&cpu.lines);
-    let newest = |rows: &[(u64, serde_json::Value)]| rows.iter().map(|(ts, _)| *ts).max();
-    let latest_gpu_unix = newest(&gpu_parsed);
-    // Newest tick of either file: where both histories end.
-    let end_unix = latest_gpu_unix.max(newest(&cpu_parsed))?;
-
-    let interval = inputs
-        .interval_seconds
-        .or_else(|| {
-            observed_tick_spacing(if gpu_parsed.is_empty() {
-                &cpu_parsed
-            } else {
-                &gpu_parsed
-            })
-        })
-        .unwrap_or(DEFAULT_SAMPLER_INTERVAL_SECONDS)
-        .max(1);
-    let slot_seconds = history_slot_seconds(interval);
-    let window_seconds = slot_seconds * STATUS_GPU_HISTORY_LEN as u64;
-    let window_start = end_unix.saturating_sub(window_seconds);
-    let in_window = |ts: u64| ts > window_start;
-
-    let mut gpu_ticks: BTreeMap<u64, GpuTickTotals> = BTreeMap::new();
-    let mut window_gpu_rows = Vec::new();
-    let mut latest_gpu_rows = Vec::new();
-    let mut gpu_rows_before_window = false;
-    for (ts, row) in gpu_parsed {
-        let tick = gpu_ticks.entry(ts).or_default();
-        if let Some(node) = row.get("node").and_then(serde_json::Value::as_str) {
-            tick.nodes.insert(node.to_string());
-        }
-        let is_mig = row.get("device_kind").and_then(serde_json::Value::as_str) == Some("mig");
-        if let Some(util) = metric_value(row.get("utilization_gpu")).filter(|u| *u >= 0.0) {
-            if is_mig {
-                tick.mig_utils.push(util);
-            } else {
-                tick.physical_utils.push(util);
-            }
-        }
-        if !is_mig {
-            add_optional(
-                &mut tick.vram_used_mib,
-                metric_value(row.get("memory_used_mib")),
-            );
-            add_optional(
-                &mut tick.vram_total_mib,
-                metric_value(row.get("memory_total_mib")),
-            );
-            add_optional(&mut tick.power_w, metric_value(row.get("power_draw_w")));
-            add_optional(
-                &mut tick.power_limit_w,
-                metric_value(row.get("power_limit_w")),
-            );
-        }
-        if Some(ts) == latest_gpu_unix {
-            latest_gpu_rows.extend(gpu_sample_row(row.clone()));
-        }
-        if in_window(ts) {
-            window_gpu_rows.extend(gpu_sample_row(row));
-        } else {
-            gpu_rows_before_window = true;
-        }
-    }
-
-    let mut cpu_ticks: BTreeMap<u64, (Vec<f64>, BTreeSet<String>)> = BTreeMap::new();
-    let mut window_cpu_rows = Vec::new();
-    for (ts, row) in &cpu_parsed {
-        let tick = cpu_ticks.entry(*ts).or_default();
-        let util = metric_value(row.get("cpu_util_pct"));
-        tick.0.extend(util);
-        if let Some(node) = row.get("node").and_then(serde_json::Value::as_str) {
-            tick.1.insert(node.to_string());
-        }
-        if in_window(*ts) {
-            window_cpu_rows.extend(cpu_sample_row(row, util));
-        }
-    }
-
-    let latest_gpu = gpu_ticks.values().next_back();
-    let latest_cpu = cpu_ticks.values().next_back();
-    // Each collector keeps its own measurement time: the newest CPU tick
-    // says nothing about how old the newest GPU reading is.
-    let cpu_sampled_at_unix = cpu_ticks
-        .iter()
-        .next_back()
-        .filter(|(_, tick)| !tick.0.is_empty())
-        .map(|(ts, _)| *ts);
-    let observed_nodes = latest_gpu
-        .map(|tick| tick.nodes.len())
-        .filter(|count| *count > 0)
-        .or_else(|| latest_cpu.map(|tick| tick.1.len()))
-        .unwrap_or(0);
-
-    // Coverage records of the history window, counted back from the newest
-    // of them. A record without a timestamp cannot be placed and is kept.
-    let coverage: Vec<serde_json::Value> = coverage.lines.iter().filter_map(parse).collect();
-    let coverage_ts = |row: &serde_json::Value| row.get("ts").and_then(serde_json::Value::as_u64);
-    let coverage_window_start = coverage
-        .iter()
-        .filter_map(coverage_ts)
-        .max()
-        .map(|newest| newest.saturating_sub(window_seconds));
-    let coverage: Vec<&serde_json::Value> = coverage
-        .iter()
-        .filter(|row| match (coverage_ts(row), coverage_window_start) {
-            (Some(ts), Some(start)) => ts > start,
-            _ => true,
-        })
-        .collect();
-    let gpu_coverage: Vec<&serde_json::Value> = coverage
-        .iter()
-        .copied()
-        .filter(|row| row.get("collector").and_then(serde_json::Value::as_str) == Some("gpu"))
-        .collect();
-    let considered: &[&serde_json::Value] = if gpu_coverage.is_empty() {
-        &coverage
-    } else {
-        &gpu_coverage
-    };
-    let telemetry_uptime_pct = if considered.is_empty() {
-        sampled_tick_share_pct(
-            gpu_ticks
-                .iter()
-                .map(|(ts, tick)| (*ts, tick))
-                .filter(|(ts, _)| in_window(*ts)),
-            interval,
-        )
-    } else {
-        let row_complete = |row: &serde_json::Value| {
-            let degraded = row
-                .get("degraded")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
-            let count = |key: &str| row.get(key).and_then(serde_json::Value::as_u64);
-            let expected = count("expected_nodes").unwrap_or(1).max(1);
-            !degraded && count("observed_nodes").unwrap_or(expected) >= expected
-        };
-        let mut by_ts: BTreeMap<u64, bool> = BTreeMap::new();
-        for row in considered {
-            if let Some(ts) = coverage_ts(row) {
-                let complete = row_complete(row);
-                by_ts
-                    .entry(ts)
-                    .and_modify(|ok| *ok &= complete)
-                    .or_insert(complete);
-            }
-        }
-        if by_ts.len() >= 2 {
-            let ticks: Vec<(u64, bool)> = by_ts.into_iter().collect();
-            let mut credited_stretches = Vec::with_capacity(ticks.len().saturating_sub(1));
-            let mut observed_secs = 0_u64;
-            let mut total_secs = 0_u64;
-            for pair in ticks.windows(2) {
-                let (start, start_complete) = pair[0];
-                let (end, _) = pair[1];
-                let stretch = end.saturating_sub(start);
-                let credited = crate::job::measurements::coverage_event_credited_seconds(
-                    stretch,
-                    inputs.interval_seconds,
-                );
-                credited_stretches.push(credited);
-                total_secs = total_secs.saturating_add(stretch);
-                if start_complete {
-                    observed_secs = observed_secs.saturating_add(credited);
-                }
-            }
-            // Credit the final tick for one nominal interval (capped by the
-            // observed tick spacing so sub-interval fixtures stay proportional).
-            credited_stretches.sort_unstable();
-            let median_credited = credited_stretches[credited_stretches.len() / 2];
-            let tail_dt = inputs
-                .interval_seconds
-                .map_or(median_credited, |iv| median_credited.min(iv))
-                .max(1);
-            total_secs = total_secs.saturating_add(tail_dt);
-            if ticks.last().is_some_and(|(_, complete)| *complete) {
-                observed_secs = observed_secs.saturating_add(tail_dt);
-            }
-            Some(observed_secs as f64 * 100.0 / total_secs as f64)
-        } else {
-            let complete = considered.iter().filter(|&&row| row_complete(row)).count();
-            Some(complete as f64 * 100.0 / considered.len() as f64)
-        }
-    };
-
-    // The window as the shared derivation sees it: aligned ticks with their
-    // fleet means, and the pattern findings.
-    let oldest_gpu_unix = gpu_ticks.keys().copied().find(|ts| in_window(*ts));
-    let oldest_cpu_unix = cpu_ticks.keys().copied().find(|ts| in_window(*ts));
-    let window_first_unix = [oldest_gpu_unix, oldest_cpu_unix]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(end_unix);
-    let coverage_events: Vec<hpc_compose::job::measurements::CoverageEvent> = coverage
-        .iter()
-        .copied()
-        .filter(|row| coverage_ts(row).is_some_and(in_window))
-        .filter_map(|row| {
-            <hpc_compose::job::measurements::CoverageEvent as serde::Deserialize>::deserialize(row)
-                .ok()
-        })
-        .collect();
-    let declared_idle_gpu_windows: Vec<(f64, f64)> = match &inputs.patterns {
-        Some(patterns) if oldest_gpu_unix.is_some() => (patterns.declared_idle_gpu)(end_unix)
-            .iter()
-            // An interval that ended before the window says nothing about it.
-            .filter(|interval| interval.end_unix >= window_first_unix)
-            .map(|interval| interval.rel_window(window_first_unix))
-            .collect(),
-        _ => Vec::new(),
-    };
-    let telemetry = derive_run_telemetry(&RunTelemetryInput {
-        gpu_rows: &window_gpu_rows,
-        cpu_rows: &window_cpu_rows,
-        coverage_events: &coverage_events,
-        t0_unix: window_first_unix,
-        t_end_unix: end_unix,
-        interval_seconds: interval,
-        sampler_interval_seconds: inputs.interval_seconds,
-        coverage_ratio: None,
-        declared_idle_gpu_windows: &declared_idle_gpu_windows,
-    });
-
-    // Slots before the first tick of the run are not emitted: a job younger
-    // than the window sends a shorter history. A read that was cut before it
-    // reached the window (a very large fleet, or the single read of a
-    // finished job) is another matter: the job did run then, so the slots the
-    // read did not reach are sent as gaps, never left out.
-    let read_was_cut = [gpu, cpu]
-        .iter()
-        .any(|tail| !tail.reaches_file_start && !tail.lines.is_empty());
-    let slots = if read_was_cut {
-        STATUS_GPU_HISTORY_LEN
-    } else {
-        (((end_unix - window_first_unix) / slot_seconds) as usize + 1).min(STATUS_GPU_HISTORY_LEN)
-    };
-    let gpu_util_history = if oldest_gpu_unix.is_some() {
-        slot_history(&telemetry.ticks, end_unix, slot_seconds, slots, |tick| {
-            tick.gpu_util_mean_pct
-        })
-    } else {
-        Vec::new()
-    };
-    let cpu_util_history = if oldest_cpu_unix.is_some() {
-        slot_history(&telemetry.ticks, end_unix, slot_seconds, slots, |tick| {
-            tick.cpu_util_mean_pct
-        })
-    } else {
-        Vec::new()
-    };
-    let has_history = !gpu_util_history.is_empty() || !cpu_util_history.is_empty();
-
-    let (pattern_findings, pattern_window_seconds) = match &inputs.patterns {
-        Some(patterns) => {
-            // Startup idle and growing GPU memory are measured from the
-            // first sample of the run; a tail that starts later cannot show
-            // them.
-            let reaches_run_start = gpu.reaches_file_start && !gpu_rows_before_window;
-            let findings = telemetry
-                .findings
-                .iter()
-                .filter(|finding| reaches_run_start || !finding.needs_run_start())
-                .filter(|finding| {
-                    !(patterns.coverage_already_reported && finding.id == "telemetry_gaps")
-                })
-                .take(STATUS_PATTERN_FINDINGS_MAX)
-                .map(pattern_finding_brief)
-                .collect();
-            (findings, Some(end_unix - window_first_unix + interval))
-        }
-        None => (Vec::new(), None),
-    };
-
-    Some(hpc_compose::job::repository::InventoryTelemetryBrief {
-        gpu_util_pct: latest_gpu.and_then(GpuTickTotals::mean_util),
-        vram_used_mib: latest_gpu
-            .and_then(|tick| tick.vram_used_mib)
-            .map(|mib| mib.round() as u64),
-        vram_total_mib: latest_gpu
-            .and_then(|tick| tick.vram_total_mib)
-            .map(|mib| mib.round() as u64),
-        power_w: latest_gpu.and_then(|tick| tick.power_w),
-        power_limit_w: latest_gpu.and_then(|tick| tick.power_limit_w),
-        cpu_util_pct: latest_cpu
-            .filter(|tick| !tick.0.is_empty())
-            .map(|tick| tick.0.iter().sum::<f64>() / tick.0.len() as f64),
-        gpu_util_history,
-        observed_nodes,
-        expected_nodes: inputs.expected_nodes.max(1),
-        telemetry_uptime_pct,
-        gpu_count: u32::try_from(physical_gpu_count(&latest_gpu_rows))
-            .ok()
-            .filter(|count| *count > 0),
-        history_interval_seconds: has_history.then_some(slot_seconds),
-        history_end_unix: has_history.then_some(end_unix),
-        cpu_util_history,
-        pattern_findings,
-        pattern_window_seconds,
-        gpu_sampled_at_unix: latest_gpu_unix,
-        cpu_sampled_at_unix,
-    })
-}
-
 /// Last error-looking line in the tail of a log, ANSI-stripped, scrubbed for
 /// credentials/tokens/DSNs/sensitive-env values, and trimmed.
 fn last_error_line(path: &Path) -> Option<String> {
@@ -2097,21 +1845,51 @@ fn format_event_link(
     parts.join(" ")
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) const DEFAULT_JOBS_LIST_TEXT_LIMIT: usize = 20;
+
+#[derive(Debug, Default)]
+pub(crate) struct JobsListOptions {
+    pub(crate) disk_usage: bool,
+    pub(crate) lineage: bool,
+    pub(crate) with_status: bool,
+    pub(crate) archive_root: Option<PathBuf>,
+    pub(crate) limit: Option<usize>,
+    pub(crate) all: bool,
+    pub(crate) active: bool,
+    pub(crate) format: Option<OutputFormat>,
+}
+
 pub(crate) fn jobs_list_all_profiles(
     settings_file_override: Option<PathBuf>,
-    disk_usage: bool,
-    lineage: bool,
-    with_status: bool,
+    options: JobsListOptions,
     mux_only: bool,
     scheduler_options: &SchedulerOptions,
-    format: Option<OutputFormat>,
 ) -> Result<()> {
+    let JobsListOptions {
+        disk_usage,
+        lineage,
+        with_status,
+        archive_root: _,
+        limit,
+        all,
+        active,
+        format,
+    } = options;
     let cwd = env::current_dir().context("failed to determine current working directory")?;
     let mut local_report = scan_job_inventory(&cwd, disk_usage)?;
-    if with_status {
-        enrich_inventory_with_status(&mut local_report, scheduler_options);
-    }
+    let resolved_format = output::resolve_output_format(format);
+    let effective_limit = match resolved_format {
+        OutputFormat::Text => (!all).then_some(limit.unwrap_or(DEFAULT_JOBS_LIST_TEXT_LIMIT)),
+        OutputFormat::Json => (!all).then_some(limit).flatten(),
+    };
+    let local_total = apply_inventory_filters_and_status(
+        &mut local_report,
+        with_status,
+        active,
+        effective_limit,
+        false,
+        scheduler_options,
+    );
 
     let settings_path =
         settings_file_override.or_else(|| hpc_compose::context::discover_settings_path(&cwd));
@@ -2159,6 +1937,15 @@ pub(crate) fn jobs_list_all_profiles(
             }
             if with_status {
                 remote_args.push("--with-status".to_string());
+            }
+            if active {
+                remote_args.push("--active".to_string());
+            }
+            if all {
+                remote_args.push("--all".to_string());
+            } else if let Some(limit) = limit {
+                remote_args.push("--limit".to_string());
+                remote_args.push(limit.to_string());
             }
             match super::remote::run_remote_host_command_capture_with_options(
                 profile_ssh_bin,
@@ -2234,10 +2021,15 @@ pub(crate) fn jobs_list_all_profiles(
         }
     }
 
-    match output::resolve_output_format(format) {
+    match resolved_format {
         OutputFormat::Text => {
-            output::print_job_inventory_scan(&local_report, disk_usage, lineage)
-                .context("failed to write local jobs list output")?;
+            output::print_job_inventory_scan_with_total(
+                &local_report,
+                disk_usage,
+                lineage,
+                local_total,
+            )
+            .context("failed to write local jobs list output")?;
             for entry in &profile_results {
                 println!();
                 println!(
@@ -2274,22 +2066,79 @@ pub(crate) fn jobs_list_all_profiles(
     Ok(())
 }
 
-pub(crate) fn jobs_list(
-    disk_usage: bool,
-    lineage: bool,
+fn apply_inventory_filters_and_status(
+    report: &mut hpc_compose::job::repository::JobInventoryScan,
     with_status: bool,
+    active: bool,
+    effective_limit: Option<usize>,
+    archive_mode: bool,
     scheduler_options: &SchedulerOptions,
-    format: Option<OutputFormat>,
-) -> Result<()> {
-    let cwd = env::current_dir().context("failed to determine current working directory")?;
-    let mut report = scan_job_inventory(&cwd, disk_usage)?;
-    if with_status {
-        enrich_inventory_with_status(&mut report, scheduler_options);
+) -> usize {
+    if active {
+        if with_status && !archive_mode {
+            enrich_inventory_with_status(report, scheduler_options);
+            report
+                .jobs
+                .retain(|entry| !entry_is_terminal_after_enrichment(entry));
+        } else {
+            report
+                .jobs
+                .retain(|entry| !entry_is_locally_known_terminal(entry));
+        }
+        let total = report.jobs.len();
+        if let Some(max_jobs) = effective_limit
+            && report.jobs.len() > max_jobs
+        {
+            report.jobs.truncate(max_jobs);
+        }
+        return total;
     }
-    match output::resolve_output_format(format) {
+    let total = report.jobs.len();
+    if let Some(max_jobs) = effective_limit
+        && report.jobs.len() > max_jobs
+    {
+        report.jobs.truncate(max_jobs);
+    }
+    if with_status && !archive_mode {
+        enrich_inventory_with_status(report, scheduler_options);
+    }
+    total
+}
+
+pub(crate) fn jobs_list_with_options(
+    options: JobsListOptions,
+    scheduler_options: &SchedulerOptions,
+) -> Result<()> {
+    let mut report = if let Some(archive_root) = options.archive_root.as_deref() {
+        scan_job_inventory_from_archive_root(archive_root, options.disk_usage)?
+    } else {
+        let cwd = env::current_dir().context("failed to determine current working directory")?;
+        scan_job_inventory(&cwd, options.disk_usage)?
+    };
+    let resolved_format = output::resolve_output_format(options.format);
+    let effective_limit = match resolved_format {
         OutputFormat::Text => {
-            output::print_job_inventory_scan(&report, disk_usage, lineage)
-                .context("failed to write jobs list output")?;
+            (!options.all).then_some(options.limit.unwrap_or(DEFAULT_JOBS_LIST_TEXT_LIMIT))
+        }
+        OutputFormat::Json => (!options.all).then_some(options.limit).flatten(),
+    };
+    let total_jobs = apply_inventory_filters_and_status(
+        &mut report,
+        options.with_status,
+        options.active,
+        effective_limit,
+        options.archive_root.is_some(),
+        scheduler_options,
+    );
+    match resolved_format {
+        OutputFormat::Text => {
+            output::print_job_inventory_scan_with_total(
+                &report,
+                options.disk_usage,
+                options.lineage,
+                total_jobs,
+            )
+            .context("failed to write jobs list output")?;
         }
         OutputFormat::Json => {
             println!(
@@ -2300,6 +2149,29 @@ pub(crate) fn jobs_list(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn jobs_list(
+    disk_usage: bool,
+    lineage: bool,
+    with_status: bool,
+    scheduler_options: &SchedulerOptions,
+    format: Option<OutputFormat>,
+) -> Result<()> {
+    jobs_list_with_options(
+        JobsListOptions {
+            disk_usage,
+            lineage,
+            with_status,
+            archive_root: None,
+            limit: None,
+            all: false,
+            active: false,
+            format,
+        },
+        scheduler_options,
+    )
 }
 #[cfg(test)]
 pub(crate) fn clean(
@@ -2635,13 +2507,15 @@ mod tests {
         expected_nodes: usize,
         interval_seconds: Option<u64>,
     ) -> Option<hpc_compose::job::repository::InventoryTelemetryBrief> {
-        telemetry_brief_from_tails(
+        telemetry_brief(
             &whole_file(gpu),
             &whole_file(cpu),
             &whole_file(coverage),
             &TelemetryBriefInputs {
                 expected_nodes,
                 interval_seconds,
+                window: None,
+                known_wall_seconds: None,
                 patterns: None,
             },
         )
@@ -2654,13 +2528,15 @@ mod tests {
         cpu: &[String],
         coverage_already_reported: bool,
     ) -> hpc_compose::job::repository::InventoryTelemetryBrief {
-        telemetry_brief_from_tails(
+        telemetry_brief(
             gpu,
             &whole_file(cpu),
             &whole_file(&[]),
             &TelemetryBriefInputs {
                 expected_nodes: 1,
                 interval_seconds: Some(5),
+                window: None,
+                known_wall_seconds: None,
                 patterns: Some(PatternBriefInputs {
                     coverage_already_reported,
                     declared_idle_gpu: &|_| Vec::new(),
@@ -2882,13 +2758,15 @@ mod tests {
             assert!(bytes < content.len() / 2, "{bytes} of {}", content.len());
 
             // The brief built from it has the full 30 slots of 30 s.
-            let brief = telemetry_brief_from_tails(
+            let brief = telemetry_brief(
                 &tail,
                 &whole_file(&[]),
                 &whole_file(&[]),
                 &TelemetryBriefInputs {
                     expected_nodes: nodes.len(),
                     interval_seconds: Some(5),
+                    window: None,
+                    known_wall_seconds: None,
                     patterns: None,
                 },
             )
@@ -2949,13 +2827,15 @@ mod tests {
             rows_by_tick.keys().next_back()
         );
 
-        let brief = telemetry_brief_from_tails(
+        let brief = telemetry_brief(
             &tail,
             &whole_file(&[]),
             &whole_file(&[]),
             &TelemetryBriefInputs {
                 expected_nodes: 32,
                 interval_seconds: Some(5),
+                window: None,
+                known_wall_seconds: None,
                 patterns: None,
             },
         )
@@ -3073,12 +2953,14 @@ mod tests {
         let inputs = TelemetryBriefInputs {
             expected_nodes: 2,
             interval_seconds: Some(5),
+            window: None,
+            known_wall_seconds: None,
             patterns: Some(PatternBriefInputs {
                 coverage_already_reported: false,
                 declared_idle_gpu: &|_| Vec::new(),
             }),
         };
-        let brief = telemetry_brief_from_tails(
+        let brief = telemetry_brief(
             &whole_file(&gpu),
             &whole_file(&cpu),
             &whole_file(&coverage),
@@ -3138,7 +3020,10 @@ mod tests {
                         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
             );
         }
-        assert!(brief.pattern_findings.len() <= STATUS_PATTERN_FINDINGS_MAX);
+        assert!(
+            brief.pattern_findings.len()
+                <= crate::insight::run_telemetry::STATUS_PATTERN_FINDINGS_MAX
+        );
 
         // The same job once it is no longer running: no findings, no window.
         let finished =
@@ -3279,13 +3164,15 @@ mod tests {
         ) -> Vec<
             crate::insight::run_telemetry::PhaseInterval,
         >| {
-            telemetry_brief_from_tails(
+            telemetry_brief(
                 &whole_file(&gpu),
                 &whole_file(&[]),
                 &whole_file(&[]),
                 &TelemetryBriefInputs {
                     expected_nodes: 1,
                     interval_seconds: Some(5),
+                    window: None,
+                    known_wall_seconds: None,
                     patterns: Some(PatternBriefInputs {
                         coverage_already_reported: false,
                         declared_idle_gpu,
@@ -4025,6 +3912,382 @@ mod tests {
         assert!(
             uptime < 5.0 && uptime > 2.0,
             "10-minute stall must not be counted as 100% uptime; got {uptime}%"
+        );
+    }
+
+    #[test]
+    fn enrich_inventory_caches_terminal_brief_and_skips_scheduler_on_repeat_poll() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let compose = tmp.path().join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                "name: brief-demo\nslurm:\n  nodes: 2\n  cache_dir: {}\nservices:\n  app:\n    image: alpine:3.20\n    command: [echo, ok]\n",
+                tmp.path().join("cache").display()
+            ),
+        )
+        .expect("compose");
+        let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+        let snapshot_yaml = Some(
+            "name: brief-demo\nslurm:\n  nodes: 2\nservices:\n  app:\n    image: alpine:3.20\n"
+                .to_string(),
+        );
+        let mut finished = hpc_compose::job::repository::build_submission_record_with_options(
+            &compose,
+            tmp.path(),
+            &tmp.path().join("hpc-compose.sbatch"),
+            &plan,
+            "77001",
+            &hpc_compose::job::repository::SubmissionRecordBuildOptions {
+                config_snapshot_yaml: snapshot_yaml.clone(),
+                ..Default::default()
+            },
+        )
+        .expect("build finished");
+        finished.submitted_at = 1_700_000_000;
+        let mut active = hpc_compose::job::repository::build_submission_record_with_options(
+            &compose,
+            tmp.path(),
+            &tmp.path().join("hpc-compose.sbatch"),
+            &plan,
+            "77002",
+            &hpc_compose::job::repository::SubmissionRecordBuildOptions {
+                config_snapshot_yaml: snapshot_yaml,
+                ..Default::default()
+            },
+        )
+        .expect("build active");
+        active.submitted_at = 1_700_000_100;
+
+        fs::create_dir_all(runtime_job_root_for_record(&finished)).expect("finished runtime dir");
+        fs::create_dir_all(runtime_job_root_for_record(&active)).expect("active runtime dir");
+        hpc_compose::job::repository::write_submission_record(&finished).expect("write finished");
+        hpc_compose::job::repository::write_submission_record(&active).expect("write active");
+
+        let squeue_log = tmp.path().join("squeue.log");
+        let sacct_log = tmp.path().join("sacct.log");
+        let squeue_bin = tmp.path().join("fake-squeue");
+        let sacct_bin = tmp.path().join("fake-sacct");
+        fs::write(
+            &squeue_bin,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\necho '77002|RUNNING|None|N/A'\n",
+                squeue_log.display()
+            ),
+        )
+        .expect("write squeue");
+        fs::write(
+            &sacct_bin,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\necho '77001|COMPLETED|0:0'\n",
+                sacct_log.display()
+            ),
+        )
+        .expect("write sacct");
+        for bin in [&squeue_bin, &sacct_bin] {
+            let mut perms = fs::metadata(bin).expect("meta").permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(bin, perms).expect("chmod");
+        }
+        let scheduler_opts = SchedulerOptions {
+            squeue_bin: squeue_bin.display().to_string(),
+            sacct_bin: sacct_bin.display().to_string(),
+        };
+
+        // First poll queries both IDs and caches `.hpc-compose/77001/brief.json`.
+        let mut scan1 =
+            hpc_compose::job::repository::scan_job_inventory(tmp.path(), false).expect("scan 1");
+        enrich_inventory_with_status(&mut scan1, &scheduler_opts);
+        let brief_path = tmp.path().join(".hpc-compose/77001/brief.json");
+        assert!(
+            brief_path.is_file(),
+            "expected terminal brief cache at {}",
+            brief_path.display()
+        );
+        assert!(
+            !tmp.path().join(".hpc-compose/77002/brief.json").exists(),
+            "running job must not be frozen"
+        );
+
+        // Second poll reuses cached brief for 77001 and only asks Slurm about 77002.
+        fs::write(&squeue_log, "").expect("clear squeue log");
+        fs::write(&sacct_log, "").expect("clear sacct log");
+        let mut scan2 =
+            hpc_compose::job::repository::scan_job_inventory(tmp.path(), false).expect("scan 2");
+        let active_total = apply_inventory_filters_and_status(
+            &mut scan2,
+            true,
+            true,
+            Some(20),
+            false,
+            &scheduler_opts,
+        );
+        let squeue_args = fs::read_to_string(&squeue_log).expect("read squeue log");
+        assert!(
+            !squeue_args.contains("77001"),
+            "terminal cached job must be omitted from squeue: {squeue_args}"
+        );
+        assert!(
+            squeue_args.contains("77002"),
+            "active job must still be queried: {squeue_args}"
+        );
+        assert_eq!(active_total, 1);
+        assert_eq!(scan2.jobs.len(), 1);
+        assert_eq!(scan2.jobs[0].job_id, "77002");
+
+        // Without `--with-status`, `--active` still filters out jobs with cached terminal briefs.
+        let mut scan3 =
+            hpc_compose::job::repository::scan_job_inventory(tmp.path(), false).expect("scan 3");
+        let local_active = apply_inventory_filters_and_status(
+            &mut scan3,
+            false,
+            true,
+            Some(20),
+            false,
+            &scheduler_opts,
+        );
+        assert_eq!(local_active, 1);
+        assert_eq!(scan3.jobs[0].job_id, "77002");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn down_runs_scancel_when_local_state_is_terminal_but_slurm_reports_pending() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let root = tmp.path();
+        let compose = root.join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                "name: requeue-down\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: alpine:3.20\n    command: [echo, ok]\n",
+                root.join("cache").display()
+            ),
+        )
+        .expect("compose");
+        let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+        let record = hpc_compose::job::repository::build_submission_record(
+            &compose,
+            root,
+            &root.join("hpc-compose.sbatch"),
+            &plan,
+            "88001",
+        )
+        .expect("record");
+        hpc_compose::job::repository::write_submission_record(&record).expect("write record");
+        let state_path = hpc_compose::job::repository::state_path_for_record(&record);
+        fs::create_dir_all(state_path.parent().expect("state dir")).expect("mkdir state");
+        fs::write(&state_path, r#"{"job_status":"COMPLETED"}"#).expect("write terminal state");
+
+        let scancel_log = root.join("scancel.log");
+        let scancel_bin = root.join("fake-scancel");
+        let squeue_bin = root.join("fake-squeue");
+        let sacct_bin = root.join("fake-sacct");
+        fs::write(
+            &scancel_bin,
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\n", scancel_log.display()),
+        )
+        .expect("write scancel");
+        fs::write(&squeue_bin, "#!/bin/sh\necho 'PENDING'\n").expect("write squeue");
+        fs::write(&sacct_bin, "#!/bin/sh\nexit 0\n").expect("write sacct");
+        for bin in [&scancel_bin, &squeue_bin, &sacct_bin] {
+            let mut perms = fs::metadata(bin).expect("meta").permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(bin, perms).expect("chmod");
+        }
+
+        let context = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+            cwd: root.to_path_buf(),
+            profile: None,
+            settings_file: None,
+            compose_file_override: Some(compose.clone()),
+            binary_overrides: hpc_compose::context::BinaryOverrides {
+                scancel: Some(scancel_bin.display().to_string()),
+                squeue: Some(squeue_bin.display().to_string()),
+                sacct: Some(sacct_bin.display().to_string()),
+                ..Default::default()
+            },
+            huggingface_cli_bin: None,
+        })
+        .expect("resolve");
+
+        let target = CancelTarget::resolve(&context, Some("88001")).expect("target");
+        let details =
+            cancel_confirmation_details(&target, CancelMode::Teardown, TeardownOptions::default());
+        assert!(
+            details.iter().any(|line| line.contains("scancel 88001")),
+            "Slurm teardown preview must not skip scancel based solely on local state.json: {details:?}"
+        );
+
+        cancel(
+            context,
+            target,
+            CancelMode::Teardown,
+            TeardownOptions::default(),
+            Some(OutputFormat::Json),
+            true,
+        )
+        .expect("down succeeds");
+        assert_eq!(
+            fs::read_to_string(&scancel_log)
+                .expect("scancel invoked")
+                .trim(),
+            "88001",
+            "down must invoke scancel when Slurm still reports PENDING despite terminal state.json"
+        );
+    }
+
+    #[test]
+    fn requeueable_and_cancelled_records_do_not_bypass_scheduler_via_local_terminal_shortcuts() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let root = tmp.path();
+        let compose = root.join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                "name: requeue-cache\nslurm:\n  requeue: true\n  cache_dir: {}\nservices:\n  app:\n    image: alpine:3.20\n    command: [echo, ok]\n",
+                root.join("cache").display()
+            ),
+        )
+        .expect("compose");
+        let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+
+        let write_brief = |dir: &Path, job_id: &str, state: &str| {
+            let brief = CachedInventoryBrief {
+                schema_version: BRIEF_CACHE_SCHEMA_VERSION,
+                job_id: job_id.to_string(),
+                scheduler_state: state.to_string(),
+                scheduler_terminal: true,
+                attention: hpc_compose::job::AttentionSummary::default(),
+                freshness: hpc_compose::job::FreshnessSummary::default(),
+                display_name: None,
+                active_phase: None,
+                wall_elapsed_seconds: None,
+                wall_limit_seconds: None,
+                services: Vec::new(),
+                telemetry: None,
+                failure: None,
+            };
+            fs::write(
+                dir.join(BRIEF_CACHE_FILE_NAME),
+                serde_json::to_vec(&brief).expect("serialize brief"),
+            )
+            .expect("write brief");
+        };
+
+        // Control record: ordinary COMPLETED Slurm job DOES use cached brief.
+        let control_rec = hpc_compose::job::repository::build_submission_record_with_options(
+            &compose,
+            root,
+            &root.join("control.sbatch"),
+            &plan,
+            "88009",
+            &hpc_compose::job::repository::SubmissionRecordBuildOptions {
+                config_snapshot_yaml: Some("slurm:\n  nodes: 1\n".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("control record");
+        hpc_compose::job::repository::write_submission_record(&control_rec).expect("write control");
+        let control_root = runtime_job_root_for_record(&control_rec);
+        fs::create_dir_all(&control_root).expect("control root");
+        fs::write(
+            control_root.join("state.json"),
+            r#"{"job_status":"COMPLETED"}"#,
+        )
+        .expect("control state");
+        write_brief(&control_root, "88009", "COMPLETED");
+
+        // Record 1: slurm.requeue: true with terminal state.json and pre-planted brief.json.
+        let requeue_rec = hpc_compose::job::repository::build_submission_record_with_options(
+            &compose,
+            root,
+            &root.join("requeue.sbatch"),
+            &plan,
+            "88010",
+            &hpc_compose::job::repository::SubmissionRecordBuildOptions {
+                config_snapshot_yaml: Some("slurm:\n  requeue: true\n".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("requeue record");
+        hpc_compose::job::repository::write_submission_record(&requeue_rec).expect("write rec 1");
+        let rec1_root = runtime_job_root_for_record(&requeue_rec);
+        fs::create_dir_all(&rec1_root).expect("rec1 root");
+        fs::write(
+            rec1_root.join("state.json"),
+            r#"{"job_status":"COMPLETED"}"#,
+        )
+        .expect("rec1 state");
+        write_brief(&rec1_root, "88010", "COMPLETED");
+
+        // Record 2: non-requeue record whose local state.json says CANCELLED and brief says PREEMPTED.
+        let cancelled_rec = hpc_compose::job::repository::build_submission_record_with_options(
+            &compose,
+            root,
+            &root.join("cancelled.sbatch"),
+            &plan,
+            "88011",
+            &hpc_compose::job::repository::SubmissionRecordBuildOptions {
+                config_snapshot_yaml: Some("slurm:\n  nodes: 1\n".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("cancelled record");
+        hpc_compose::job::repository::write_submission_record(&cancelled_rec).expect("write rec 2");
+        let rec2_root = runtime_job_root_for_record(&cancelled_rec);
+        fs::create_dir_all(&rec2_root).expect("rec2 root");
+        fs::write(
+            rec2_root.join("state.json"),
+            r#"{"job_status":"CANCELLED"}"#,
+        )
+        .expect("rec2 state");
+        write_brief(&rec2_root, "88011", "PREEMPTED");
+
+        let scan =
+            hpc_compose::job::repository::scan_job_inventory(root, false).expect("scan inventory");
+        let control = scan
+            .jobs
+            .iter()
+            .find(|e| e.job_id == "88009")
+            .expect("entry 88009");
+        let entry1 = scan
+            .jobs
+            .iter()
+            .find(|e| e.job_id == "88010")
+            .expect("entry 88010");
+        let entry2 = scan
+            .jobs
+            .iter()
+            .find(|e| e.job_id == "88011")
+            .expect("entry 88011");
+
+        assert!(
+            try_load_cached_terminal_brief(control).is_some(),
+            "control COMPLETED record must load valid cached brief"
+        );
+        assert!(
+            entry_is_locally_known_terminal(control),
+            "control COMPLETED record is locally known terminal"
+        );
+        assert!(
+            try_load_cached_terminal_brief(entry1).is_none(),
+            "requeue-enabled record must not trust cached terminal brief"
+        );
+        assert!(
+            !entry_is_locally_known_terminal(entry1),
+            "requeue-enabled record must not be marked locally terminal without probing Slurm"
+        );
+        assert!(
+            try_load_cached_terminal_brief(entry2).is_none(),
+            "PREEMPTED cached brief must not bypass scheduler probe"
+        );
+        assert!(
+            !entry_is_locally_known_terminal(entry2),
+            "CANCELLED local state must not bypass scheduler probe"
         );
     }
 }

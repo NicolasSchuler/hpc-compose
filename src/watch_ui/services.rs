@@ -747,7 +747,9 @@ pub(super) fn gpu_node_lines(
     let style = &m.style;
     // These are the newest readings; a finished run's means are in the
     // header and the telemetry panel.
-    let settled = m.finished.is_some() || m.archive_mode || m.snapshot.scheduler.terminal;
+    let settled = m.finished.is_some()
+        || (m.archive_mode && m.replay_badge.is_none())
+        || m.snapshot.scheduler.terminal;
     let bar_cells = if width >= 44 { 10 } else { 6 };
 
     // Read expected allocation nodes from `node_coverage()` (which prefers
@@ -946,7 +948,7 @@ fn gpu_node_line(
             let util = util.round() as u64;
             line.push_str(&format!(
                 " {} {}",
-                style.info(&gauge_bar(util, bar_cells, g)),
+                gauge_bar(util, bar_cells, g, style, StyleContext::metric_gpu),
                 pad_line(&format!("{util}%"), 4)
             ));
         }

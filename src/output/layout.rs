@@ -14,6 +14,25 @@ use unicode_width::UnicodeWidthStr;
 /// Display placeholder for an absent value.
 pub(crate) const PLACEHOLDER: &str = "-";
 
+/// Sanitizes and escapes text for safe embedding inside a GitHub-Flavored
+/// Markdown table cell: normalizes whitespace/newlines, drops control chars,
+/// and escapes `\`, `|`, `<`, and `>`.
+pub(crate) fn escape_md_cell(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\n' | '\r' | '\t' => out.push(' '),
+            c if c.is_control() => {}
+            '\\' => out.push_str("\\\\"),
+            '|' => out.push_str("\\|"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Writes the job verdict line, e.g. `Job 12345  ✗ FAILED  (sacct)  attempt 2`.
 ///
 /// The state is colored by its scheduler classification and preceded by the

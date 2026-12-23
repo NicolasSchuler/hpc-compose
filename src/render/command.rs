@@ -5,22 +5,27 @@ use crate::planner::ExecutionSpec;
 use crate::runtime_plan::RuntimeService;
 use crate::spec::RuntimeBackend;
 
-/// Converts an [`ExecutionSpec`] into the argv used inside the container.
-pub fn execution_argv(execution: &ExecutionSpec, working_dir: Option<&str>) -> Vec<String> {
+/// Fallible counterpart to [`execution_argv`] that returns an error instead of
+/// panicking if a hand-constructed [`ExecutionSpec::ImageDefault`] is paired
+/// with a `working_dir` (which spec validation normally rejects).
+pub(super) fn try_execution_argv(
+    execution: &ExecutionSpec,
+    working_dir: Option<&str>,
+) -> anyhow::Result<Vec<String>> {
     match (execution, working_dir) {
-        (ExecutionSpec::ImageDefault, None) => Vec::new(),
+        (ExecutionSpec::ImageDefault, None) => Ok(Vec::new()),
         (ExecutionSpec::Shell(script), None) => {
-            vec!["/bin/sh".into(), "-lc".into(), script.clone()]
+            Ok(vec!["/bin/sh".into(), "-lc".into(), script.clone()])
         }
-        (ExecutionSpec::Exec(argv), None) => argv.clone(),
-        (ExecutionSpec::Shell(script), Some(dir)) => vec![
+        (ExecutionSpec::Exec(argv), None) => Ok(argv.clone()),
+        (ExecutionSpec::Shell(script), Some(dir)) => Ok(vec![
             "/bin/sh".into(),
             "-lc".into(),
             "cd \"$1\" && shift && exec /bin/sh -lc \"$1\"".into(),
             "hpc-compose".into(),
             dir.to_string(),
             script.clone(),
-        ],
+        ]),
         (ExecutionSpec::Exec(argv), Some(dir)) => {
             let mut wrapped = vec![
                 "/bin/sh".into(),
@@ -30,10 +35,20 @@ pub fn execution_argv(execution: &ExecutionSpec, working_dir: Option<&str>) -> V
                 dir.to_string(),
             ];
             wrapped.extend(argv.clone());
-            wrapped
+            Ok(wrapped)
         }
-        (ExecutionSpec::ImageDefault, Some(_)) => unreachable!("validated earlier"),
+        (ExecutionSpec::ImageDefault, Some(dir)) => anyhow::bail!(
+            "working_dir '{dir}' requires an explicit command when execution is ImageDefault"
+        ),
     }
+}
+
+/// Converts an [`ExecutionSpec`] into the argv used inside the container.
+///
+/// If called directly on an unvalidated `(ExecutionSpec::ImageDefault, Some(_))`
+/// pair, falls back to an empty argv instead of panicking.
+pub fn execution_argv(execution: &ExecutionSpec, working_dir: Option<&str>) -> Vec<String> {
+    try_execution_argv(execution, working_dir).unwrap_or_default()
 }
 
 /// Builds the `srun` command line for one runtime service.

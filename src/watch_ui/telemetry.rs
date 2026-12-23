@@ -5,17 +5,19 @@ use crate::insight::patterns::{
 };
 use crate::insight::run_telemetry::{
     CoverageWindow, LoadedRunTelemetry, PhaseInterval, RunTelemetryHeadline,
-    best_observed_fraction, load_run_telemetry, parse_metric_f64, percentile_linear,
-    window_is_partial,
+    best_observed_fraction, compute_telemetry_uptime, load_run_telemetry, parse_metric_f64,
+    percentile_linear, window_is_partial,
 };
 use crate::job::measurements::{
-    AllocationEvidence, CollectorCoverageSummary, DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT,
-    GpuNodeSummary, StatsSnapshot, UtilizationSummary, allocation_totals_evidence,
-    collector_coverage_summaries, format_uptime_pct_floor, telemetry_coverage_warnings,
+    AllocationEvidence, CollectorCoverageScope, CollectorCoverageSummary, CoverageEvent,
+    DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, GpuDeviceSampleRow, GpuNodeSummary, StatsSnapshot,
+    UtilizationSummary, allocation_totals_evidence, collector_coverage_summaries,
+    coverage_event_credited_seconds, summarize_gpu_rows, telemetry_coverage_warnings,
 };
 use crate::job::observations::{PsSnapshot, parse_scheduler_timestamp};
 use crate::job::repository::SubmissionRecord;
-use std::collections::BTreeSet;
+use crate::time_util::parse_rfc3339_utc_unix;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
 /// Telemetry history buckets kept in memory. When the run outgrows this,
@@ -533,11 +535,12 @@ pub(super) fn live_uptime(history: &[TelemetryTickSample], interval: u64) -> Opt
     live_uptime_for(history, interval, None, None, 0)
 }
 
-/// Telemetry uptime over `history`, incorporating optional job start time
-/// (`origin`, to account for startup telemetry delays), live wall-clock time
-/// (`now_if_live`, to detect active sampler stalls), and the longest per-node
-/// gap tracked incrementally by [`SamplerTail`] (`max_per_node_gap_s`, which
-/// captures partial-node outages and survives history compaction).
+/// Telemetry uptime over `history`, delegating uptime and stall-gap
+/// integration to [`compute_telemetry_uptime`] and
+/// [`coverage_event_credited_seconds`] (`ARCH-01`), while incorporating
+/// optional job start time (`origin`), live wall-clock time (`now_if_live`),
+/// and the longest per-node gap tracked incrementally by [`SamplerTail`]
+/// (`max_per_node_gap_s`).
 pub(super) fn live_uptime_for(
     history: &[TelemetryTickSample],
     interval: u64,
@@ -547,86 +550,153 @@ pub(super) fn live_uptime_for(
 ) -> Option<LiveUptime> {
     let first = history.first()?;
     let gpu_primary = gpu_is_primary(history);
-    let offsets = telemetry_history_offsets(history, interval);
-    // Seconds per sampler tick: every full bucket holds the same tick count.
-    let tick = interval.max(1) as f64 / f64::from(first.tick_count());
-    let stall_threshold = 2.0 * tick;
+    let collector = if gpu_primary { "gpu" } else { "cpu" };
+    let bucket_interval = interval.max(1);
+    let bucket_ticks = first.tick_count();
+    let tick_s = bucket_interval as f64 / f64::from(bucket_ticks);
+    let tick_u64 = tick_s.round().max(1.0) as u64;
+    let offsets = telemetry_history_offsets(history, bucket_interval);
+    let first_ts = first.at.unwrap_or(0);
     let last_ticks = history.last().map_or(1, TelemetryTickSample::tick_count);
-    let mut span = offsets.last().copied().unwrap_or(0.0) + tick * f64::from(last_ticks);
-    let mut missing = 0.0;
-    let mut stretch = 0.0f64;
-    let mut largest = 0.0f64;
+    let last_bucket_s = (tick_s * f64::from(last_ticks)).round().max(1.0) as u64;
 
-    if let (Some(origin_ts), Some(first_ts)) = (origin, first.at)
-        && first_ts > origin_ts
+    const FRAC_SCALE: u32 = 10_000;
+    let mut events = Vec::with_capacity(history.len() + 2);
+    let mut effective_origin = first_ts;
+    let mut stretch = 0.0_f64;
+    let mut largest = 0.0_f64;
+
+    if let (Some(origin_ts), Some(recorded_first_ts)) = (origin, first.at)
+        && recorded_first_ts > origin_ts
     {
-        let startup_delay = (first_ts - origin_ts) as f64;
-        if startup_delay > stall_threshold {
-            span += startup_delay;
-            missing += startup_delay;
-            stretch = startup_delay;
-            largest = largest.max(startup_delay);
+        let startup_delay = recorded_first_ts - origin_ts;
+        if coverage_event_credited_seconds(startup_delay, Some(tick_u64)) < startup_delay {
+            effective_origin = origin_ts;
+            events.push(CoverageEvent {
+                ts: origin_ts,
+                collector: collector.to_string(),
+                scope: CollectorCoverageScope::Unknown,
+                expected_nodes: FRAC_SCALE,
+                observed_nodes: 0,
+                degraded: true,
+                reason: Some("startup_delay".to_string()),
+            });
+            stretch = startup_delay as f64;
+            largest = largest.max(stretch);
         }
     }
 
+    let mut bucket_timestamps = Vec::with_capacity(history.len());
     for (index, sample) in history.iter().enumerate() {
+        let ts = first_ts.saturating_add(offsets[index].round() as u64);
+        bucket_timestamps.push(ts);
+
         let unobserved = sample.primary_missing(gpu_primary);
+        let k = sample.tick_count();
         let gap_ticks = if unobserved {
-            sample.tick_count()
+            k
         } else {
             sample.gap_tick_count()
         };
-        let gap = tick * f64::from(gap_ticks);
-        missing += gap;
-        // Uptime is node-time: ticks where only part of the fleet reported
-        // count the missing nodes' share as not observed, summed per tick so
-        // merging buckets for the chart never changes the answer.
-        if !unobserved {
-            missing += tick * sample.missing_node_ticks();
-        }
-        if unobserved {
-            stretch += gap;
+        let partial_missing = if unobserved {
+            0.0
         } else {
-            largest = largest.max(stretch).max(gap);
+            sample.missing_node_ticks()
+        };
+        let missing_ticks = (f64::from(gap_ticks) + partial_missing).min(f64::from(k));
+        let observed_frac = ((f64::from(k) - missing_ticks) / f64::from(k)).clamp(0.0, 1.0);
+        let observed_nodes = (observed_frac * FRAC_SCALE as f64).round() as u32;
+        events.push(CoverageEvent {
+            ts,
+            collector: collector.to_string(),
+            scope: if observed_nodes == 0 {
+                CollectorCoverageScope::Unknown
+            } else {
+                CollectorCoverageScope::Allocation
+            },
+            expected_nodes: FRAC_SCALE,
+            observed_nodes,
+            degraded: observed_nodes < FRAC_SCALE,
+            reason: None,
+        });
+
+        let gap_s = tick_s * f64::from(gap_ticks);
+        if unobserved {
+            stretch += gap_s;
+        } else {
+            largest = largest.max(stretch).max(gap_s);
             stretch = 0.0;
         }
-        if let Some(next) = offsets.get(index + 1) {
-            let expected = tick * f64::from(sample.tick_count());
-            let delta = next - offsets[index];
-            // Unified > 2× nominal stall threshold: for a bucket of k ticks,
-            // the gap after its last tick exceeds 2 * tick iff delta > (k + 1) * tick.
-            if delta > expected + tick {
-                missing += delta - expected;
-                stretch += delta - expected;
+        if let Some(next_offset) = offsets.get(index + 1) {
+            let delta = (next_offset - offsets[index]).round().max(0.0) as u64;
+            let expected = (tick_s * f64::from(k)).round().max(1.0) as u64;
+            let inner_span = expected.saturating_sub(tick_u64);
+            let delta_after_last_tick = delta.saturating_sub(inner_span);
+            let tail_credited =
+                coverage_event_credited_seconds(delta_after_last_tick, Some(tick_u64));
+            if tail_credited < delta_after_last_tick {
+                let stall = delta_after_last_tick.saturating_sub(tail_credited);
+                stretch += stall as f64;
+                // For compacted buckets (`k > 1`), insert an explicit stall boundary at
+                // `ts + expected` so `compute_telemetry_uptime` (paced at `bucket_interval`)
+                // credits only the bucket's expected span and leaves the stall uncovered.
+                if k > 1 && delta > expected {
+                    events.push(CoverageEvent {
+                        ts: ts.saturating_add(expected),
+                        collector: collector.to_string(),
+                        scope: CollectorCoverageScope::Unknown,
+                        expected_nodes: FRAC_SCALE,
+                        observed_nodes: 0,
+                        degraded: true,
+                        reason: Some("stall".to_string()),
+                    });
+                }
             }
         }
     }
 
+    let last_bucket_start = *bucket_timestamps.last().unwrap_or(&first_ts);
+    let end_after_last = last_bucket_start.saturating_add(last_bucket_s);
+    events.push(CoverageEvent {
+        ts: end_after_last,
+        collector: collector.to_string(),
+        scope: CollectorCoverageScope::Unknown,
+        expected_nodes: FRAC_SCALE,
+        observed_nodes: 0,
+        degraded: true,
+        reason: None,
+    });
+
+    let mut span_end = end_after_last;
     if let (Some(now_ts), Some(last_ts)) = (
         now_if_live,
         history.last().and_then(TelemetryTickSample::newest_at),
     ) && now_ts > last_ts
     {
-        let since_last = (now_ts - last_ts) as f64;
-        if since_last > stall_threshold {
-            let tail_gap = (since_last - tick).max(0.0);
-            span += tail_gap;
-            missing += tail_gap;
-            stretch += tail_gap;
+        let since_last = now_ts - last_ts;
+        if coverage_event_credited_seconds(since_last, Some(tick_u64)) < since_last {
+            let tail_gap = since_last.saturating_sub(tick_u64);
+            span_end = span_end.saturating_add(tail_gap);
+            stretch += tail_gap as f64;
         }
     }
 
+    let wall_seconds = span_end.saturating_sub(effective_origin).max(1);
+    let uptime = compute_telemetry_uptime(
+        &[],
+        &[],
+        &events,
+        Some(bucket_interval),
+        None,
+        Some(wall_seconds),
+        false,
+    )?;
+    let span_f = (uptime.observed_seconds + uptime.uncovered_seconds).max(1.0);
     largest = largest.max(stretch).max(max_per_node_gap_s as f64);
-    let missing = missing.min(span);
-    let raw_pct = if span > 0.0 {
-        (100.0 * (1.0 - missing / span)).clamp(0.0, 100.0)
-    } else {
-        100.0
-    };
     Some(LiveUptime {
-        percent: format_uptime_pct_floor(raw_pct, missing),
-        missing_seconds: missing.round() as u64,
-        largest_gap_seconds: largest.min(span).round() as u64,
+        percent: uptime.floored_pct,
+        missing_seconds: uptime.uncovered_seconds.round() as u64,
+        largest_gap_seconds: largest.min(span_f).round() as u64,
     })
 }
 
@@ -889,11 +959,13 @@ pub(super) fn finished_run_from_loaded(loaded: &LoadedRunTelemetry) -> FinishedR
     let best = best_observed_fraction(windows);
     let expected = loaded.expected_nodes.max(1) as usize;
     let cpu_nodes_by_tick = loaded.cpu_nodes_by_tick();
+    let gpu_nodes_by_tick = gpu_nodes_by_tick(loaded);
     let ticks = telemetry
         .ticks
         .iter()
         .zip(cpu_nodes_by_tick)
-        .map(|(tick, cpu_nodes)| {
+        .zip(gpu_nodes_by_tick)
+        .map(|((tick, cpu_nodes), gpu_nodes)| {
             // A partial tick keeps the mean utilization of the GPUs that did
             // report, but a sum over fewer nodes is not the fleet's value.
             let partial = tick.has_partial_node_coverage(windows, best);
@@ -931,7 +1003,7 @@ pub(super) fn finished_run_from_loaded(loaded: &LoadedRunTelemetry) -> FinishedR
                 ticks: 0,
                 gap_ticks: 0,
                 peaks: None,
-                gpu_nodes: Vec::new(),
+                gpu_nodes,
                 partial_node_ticks: 0.0,
             }
         })
@@ -977,6 +1049,49 @@ pub(super) fn finished_run_from_loaded(loaded: &LoadedRunTelemetry) -> FinishedR
     }
 }
 
+type NodeTickSamples = BTreeMap<Option<String>, (u64, Vec<GpuDeviceSampleRow>)>;
+
+/// Per-node GPU summaries aligned with `loaded.telemetry.ticks`. Inside any
+/// prebucketed tick spanning multiple timestamps, keeps each node's latest
+/// timestamp within the bucket so device counts and memory sums never double-count.
+fn gpu_nodes_by_tick(loaded: &LoadedRunTelemetry) -> Vec<Vec<GpuNodeSummary>> {
+    let ticks = &loaded.telemetry.ticks;
+    if ticks.is_empty() || loaded.display.gpu_rows.is_empty() {
+        return vec![Vec::new(); ticks.len()];
+    }
+    let mut per_tick: Vec<NodeTickSamples> = vec![BTreeMap::new(); ticks.len()];
+    for row in &loaded.display.gpu_rows {
+        let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) else {
+            continue;
+        };
+        let index = ticks.partition_point(|tick| tick.end_unix() < ts);
+        if ticks.get(index).is_some_and(|tick| tick.start_unix() <= ts) {
+            let entry = per_tick[index]
+                .entry(row.node.clone())
+                .or_insert_with(|| (ts, Vec::new()));
+            if ts > entry.0 {
+                entry.0 = ts;
+                entry.1.clear();
+                entry.1.push(row.clone());
+            } else if ts == entry.0 {
+                entry.1.push(row.clone());
+            }
+        }
+    }
+    per_tick
+        .into_iter()
+        .map(|nodes| {
+            let rows: Vec<GpuDeviceSampleRow> =
+                nodes.into_values().flat_map(|(_, rows)| rows).collect();
+            if rows.is_empty() {
+                Vec::new()
+            } else {
+                summarize_gpu_rows(rows)
+            }
+        })
+        .collect()
+}
+
 /// Appends a raw sampler tick to the recent window and drops ticks older
 /// than [`TELEMETRY_RECENT_SECONDS`] before the newest one.
 pub(super) fn push_recent_sample(
@@ -998,6 +1113,30 @@ pub(super) fn push_recent_sample(
             .take_while(|sample| sample.at.is_some_and(|at| at < cutoff))
             .count();
         recent.drain(..stale);
+    }
+}
+
+/// O(1)-eviction `VecDeque` variant of [`push_recent_sample`] (`PERF-11`).
+pub(super) fn push_recent_sample_deque(
+    recent: &mut VecDeque<TelemetryTickSample>,
+    sample: TelemetryTickSample,
+) {
+    if let (Some(last), Some(at)) = (recent.back_mut(), sample.at)
+        && last.at == Some(at)
+    {
+        *last = sample;
+        return;
+    }
+    let newest = sample.at;
+    recent.push_back(sample);
+    if let Some(newest) = newest {
+        let cutoff = newest.saturating_sub(TELEMETRY_RECENT_SECONDS);
+        while recent
+            .front()
+            .is_some_and(|front| front.at.is_some_and(|at| at < cutoff))
+        {
+            recent.pop_front();
+        }
     }
 }
 
@@ -1362,4 +1501,42 @@ pub(super) fn live_pattern_findings(
         DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT,
         &declared_idle_windows,
     )
+}
+
+#[cfg(test)]
+mod deque_tests {
+    use super::{
+        TELEMETRY_RECENT_SECONDS, TelemetryTickSample, push_recent_sample, push_recent_sample_deque,
+    };
+    use std::collections::VecDeque;
+
+    #[test]
+    fn push_recent_sample_deque_matches_vec_behavior_across_evictions_and_replacements() {
+        let mut as_vec = Vec::new();
+        let mut as_deque = VecDeque::new();
+        for step in 0..400u64 {
+            let tick = TelemetryTickSample {
+                at: Some(1_000 + step * 5),
+                gpu_util_pct: Some((step % 100) as f64),
+                ..TelemetryTickSample::default()
+            };
+            push_recent_sample(&mut as_vec, tick.clone());
+            push_recent_sample_deque(&mut as_deque, tick);
+        }
+        // Replacing the newest timestamp updates in place.
+        let replacement = TelemetryTickSample {
+            at: as_vec.last().unwrap().at,
+            gpu_util_pct: Some(99.5),
+            ..TelemetryTickSample::default()
+        };
+        push_recent_sample(&mut as_vec, replacement.clone());
+        push_recent_sample_deque(&mut as_deque, replacement);
+
+        assert_eq!(
+            as_deque.into_iter().collect::<Vec<_>>(),
+            as_vec,
+            "VecDeque recent buffer must match Vec recent window exactly over {}s",
+            TELEMETRY_RECENT_SECONDS
+        );
+    }
 }

@@ -592,7 +592,8 @@ pub(crate) enum SchedulerTone {
 }
 
 /// Classifies a Slurm scheduler state string case-insensitively by its leading
-/// token.
+/// token. Kept in lockstep with `JobState::scheduler_tone` across every
+/// documented Slurm state (`TST-09`).
 pub(crate) fn classify_scheduler_state(state: &str) -> SchedulerTone {
     let token = state
         .split_whitespace()
@@ -603,7 +604,9 @@ pub(crate) fn classify_scheduler_state(state: &str) -> SchedulerTone {
     match token.as_str() {
         "RUNNING" => SchedulerTone::Running,
         "COMPLETED" => SchedulerTone::Completed,
-        "PENDING" | "CONFIGURING" | "COMPLETING" | "SUSPENDED" => SchedulerTone::Waiting,
+        "PENDING" | "CONFIGURING" | "COMPLETING" | "SUSPENDED" | "REQUEUED" | "REQUEUE_HOLD"
+        | "REQUEUE_FED" | "RESV_DEL_HOLD" | "RESIZING" | "SIGNALING" | "SPECIAL_EXIT"
+        | "STAGE_OUT" | "STOPPED" => SchedulerTone::Waiting,
         "CANCELLED" | "PREEMPTED" => SchedulerTone::Interrupted,
         "FAILED" | "TIMEOUT" | "OUT_OF_MEMORY" | "OOM" | "NODE_FAIL" | "BOOT_FAIL" | "DEADLINE"
         | "LAUNCH_FAILED" | "RECONFIG_FAIL" | "REVOKED" => SchedulerTone::Failed,
@@ -760,6 +763,33 @@ impl StyleContext {
     #[must_use]
     pub(crate) fn danger(&self, text: &str) -> String {
         self.paint(text, |t| t.red().to_string())
+    }
+
+    // --- metric series tokens (the HTML report's hue per series) ---------
+
+    /// GPU utilization series (green).
+    #[must_use]
+    pub(crate) fn metric_gpu(&self, text: &str) -> String {
+        self.paint(text, |t| t.green().to_string())
+    }
+
+    /// GPU memory series (blue).
+    #[must_use]
+    pub(crate) fn metric_vram(&self, text: &str) -> String {
+        self.paint(text, |t| t.blue().to_string())
+    }
+
+    /// GPU power series (magenta).
+    #[must_use]
+    pub(crate) fn metric_power(&self, text: &str) -> String {
+        self.paint(text, |t| t.magenta().to_string())
+    }
+
+    /// Host CPU series (faint default foreground): context for the GPU
+    /// series, so it never competes with them.
+    #[must_use]
+    pub(crate) fn metric_cpu(&self, text: &str) -> String {
+        self.muted(text)
     }
 
     /// Search-match emphasis (reverse video).
@@ -973,15 +1003,24 @@ impl StyleContext {
         }
     }
 
-    /// A stable per-service `[name]` log prefix. Hues are drawn from a palette
-    /// that deliberately excludes the status colors (green/yellow/red) so a
-    /// service name never reads as a health signal.
+    /// A stable per-service `[name]` log prefix for callers that know only the
+    /// name. Two services can hash to one hue; views that show several
+    /// services use [`Self::service_log_prefix_indexed`].
     #[must_use]
     pub(crate) fn service_log_prefix(&self, service: &str) -> String {
+        self.service_log_prefix_indexed(service, simple_hash(service) as usize)
+    }
+
+    /// The `[name]` log prefix of the service at `index` in its job's service
+    /// order: any six consecutive services get distinct styles. Hues are drawn
+    /// from a palette that deliberately excludes the status colors
+    /// (green/yellow/red) so a service name never reads as a health signal.
+    #[must_use]
+    pub(crate) fn service_log_prefix_indexed(&self, service: &str, index: usize) -> String {
         if !self.color {
             return format!("[{service}]");
         }
-        let name = match simple_hash(service) as usize % 6 {
+        let name = match index % 6 {
             0 => service.cyan().to_string(),
             1 => service.magenta().to_string(),
             2 => service.bright_blue().to_string(),
@@ -1346,7 +1385,7 @@ mod tests {
     fn semantic_tokens_emit_ansi_only_when_color_is_enabled() {
         let colored = StyleContext::for_test(true, false);
         let plain = StyleContext::for_test(false, false);
-        let tokens: [fn(&StyleContext, &str) -> String; 7] = [
+        let tokens: [fn(&StyleContext, &str) -> String; 11] = [
             StyleContext::heading,
             StyleContext::muted,
             StyleContext::success,
@@ -1354,6 +1393,10 @@ mod tests {
             StyleContext::warning,
             StyleContext::danger,
             StyleContext::highlight,
+            StyleContext::metric_gpu,
+            StyleContext::metric_vram,
+            StyleContext::metric_power,
+            StyleContext::metric_cpu,
         ];
         for token in tokens {
             assert!(token(&colored, "x").contains(ESC));
@@ -1364,6 +1407,11 @@ mod tests {
         assert_eq!(colored.success("ok"), "\u{1b}[32mok\u{1b}[39m");
         assert_eq!(colored.heading("H"), "\u{1b}[1mH\u{1b}[0m");
         assert_eq!(colored.muted("m"), "\u{1b}[2mm\u{1b}[0m");
+        // One hue per telemetry series, matching the HTML report.
+        assert!(colored.metric_gpu("x").starts_with("\u{1b}[32m"));
+        assert!(colored.metric_vram("x").starts_with("\u{1b}[34m"));
+        assert!(colored.metric_power("x").starts_with("\u{1b}[35m"));
+        assert!(colored.metric_cpu("x").starts_with("\u{1b}[2m"));
     }
 
     #[test]
@@ -1492,6 +1540,38 @@ mod tests {
         }
         assert_eq!(
             StyleContext::for_test(false, true).service_log_prefix("api"),
+            "[api]"
+        );
+    }
+
+    #[test]
+    fn the_first_six_services_get_distinct_log_prefix_styles() {
+        let colored = StyleContext::for_test(true, false);
+        // `client` and `server` hash to the same hue.
+        let escape = |prefix: String, name: &str| prefix.replace(name, "");
+        assert_eq!(
+            escape(colored.service_log_prefix("client"), "client"),
+            escape(colored.service_log_prefix("server"), "server"),
+        );
+        assert_ne!(
+            escape(colored.service_log_prefix_indexed("server", 0), "server"),
+            escape(colored.service_log_prefix_indexed("client", 1), "client"),
+        );
+        let styles = (0..6)
+            .map(|index| colored.service_log_prefix_indexed("svc", index))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(styles.len(), 6, "{styles:?}");
+        for prefix in &styles {
+            for status_hue in ["\u{1b}[32m", "\u{1b}[33m", "\u{1b}[31m"] {
+                assert!(!prefix.contains(status_hue), "{prefix:?}");
+            }
+        }
+        assert_eq!(
+            colored.service_log_prefix_indexed("svc", 6),
+            colored.service_log_prefix_indexed("svc", 0)
+        );
+        assert_eq!(
+            StyleContext::for_test(false, true).service_log_prefix_indexed("api", 3),
             "[api]"
         );
     }

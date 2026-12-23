@@ -1,0 +1,3 @@
+{"sampled_at":"2024-10-27T03:13:25Z","ts":1730003605,"collector":"gpu","scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false}
+{"sampled_at":"2024-10-27T03:13:35Z","ts":1730003615,"collector":"gpu","scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false}
+{"sampled_at":"2024-10-27T03:13:45Z","ts":1730003625,"collector":"gpu","scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false}

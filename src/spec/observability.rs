@@ -57,7 +57,7 @@ pub enum NotifyEvent {
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MetricsCollector {
-    /// Collect GPU telemetry through `nvidia-smi`.
+    /// Collect GPU telemetry through NVIDIA (`nvidia-smi`) or AMD (`amd-smi` / `rocm-smi`) tooling.
     Gpu,
     /// Collect Slurm step metrics through `sstat`.
     Slurm,

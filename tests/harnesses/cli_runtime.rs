@@ -5,6 +5,8 @@ mod support;
 mod archive_replay;
 #[path = "../cli_cache.rs"]
 mod cli_cache;
+#[path = "../cli_compat.rs"]
+mod cli_compat;
 #[path = "../cli_dev_workflow.rs"]
 mod cli_dev_workflow;
 #[path = "../cli_doctor_readiness.rs"]

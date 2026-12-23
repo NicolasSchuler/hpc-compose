@@ -1,0 +1,37 @@
+{
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/diagnostic-notice.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One user-facing notice emitted on stderr.",
+  "properties": {
+    "code": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "level": {
+      "type": "string"
+    },
+    "message": {
+      "type": "string"
+    },
+    "remediation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "level",
+    "message"
+  ],
+  "title": "Notice",
+  "type": "object"
+}

@@ -1,7 +1,7 @@
 use super::{
-    BinaryOverrides, CsvOutputFormat, GlobalCommandOptions, JobsCommands, OutputFormat,
-    ReportsCommand, Result, resolve_binary_overrides, resolve_command_binaries,
-    resolve_command_context, resolve_ctx, runtime, usage_error,
+    BinaryOverrides, CsvOutputFormat, GlobalCommandOptions, JobsCommands, ReportsCommand, Result,
+    resolve_binary_overrides, resolve_command_binaries, resolve_command_context, resolve_ctx,
+    runtime, usage_error,
 };
 
 use hpc_compose::cli::{StatsReceiptBackdrop, StatsReceiptLayout};
@@ -84,6 +84,7 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                         },
                         badge_out: badge,
                         include_annotations,
+                        offline: options.offline,
                     },
                 )
             }
@@ -113,6 +114,7 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                 &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
             )?;
             let format = format.or(matrix_format);
+            let jobs = normalize_jobs_flag(jobs)?;
             if let Some(remote_flag) = remote.remote.as_deref() {
                 if against_spec {
                     let format = pairwise_diff_format(format, true)?;
@@ -169,6 +171,10 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
         ReportsCommand::Jobs { command } => match command.unwrap_or(JobsCommands::List {
             disk_usage: false,
             lineage: false,
+            archive_root: None,
+            limit: None,
+            all: false,
+            active: false,
             all_profiles: false,
             with_status: false,
             mux_only: false,
@@ -180,6 +186,10 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
             JobsCommands::List {
                 disk_usage,
                 lineage,
+                archive_root,
+                limit,
+                all,
+                active,
                 all_profiles,
                 with_status,
                 mux_only,
@@ -190,6 +200,9 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
             } => {
                 if all_profiles && remote.remote.is_some() {
                     return usage_error("jobs list cannot combine --all-profiles with --remote");
+                }
+                if limit == Some(0) {
+                    return usage_error("jobs list --limit must be at least 1");
                 }
                 let binary_overrides = resolve_binary_overrides(
                     options,
@@ -217,20 +230,32 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                     if all_profiles {
                         runtime::jobs_list_all_profiles(
                             options.settings_file.clone(),
-                            disk_usage,
-                            lineage,
-                            with_status,
+                            runtime::JobsListOptions {
+                                disk_usage,
+                                lineage,
+                                with_status,
+                                archive_root: None,
+                                limit,
+                                all,
+                                active,
+                                format,
+                            },
                             mux_only,
                             &scheduler_options,
-                            format,
                         )
                     } else {
-                        runtime::jobs_list(
-                            disk_usage,
-                            lineage,
-                            with_status,
+                        runtime::jobs_list_with_options(
+                            runtime::JobsListOptions {
+                                disk_usage,
+                                lineage,
+                                with_status,
+                                archive_root,
+                                limit,
+                                all,
+                                active,
+                                format,
+                            },
                             &scheduler_options,
-                            format,
                         )
                     }
                 }
@@ -255,6 +280,7 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                 remote,
                 format,
             } => {
+                let jobs = normalize_jobs_flag(jobs)?;
                 if verify.is_some() {
                     if remote.remote.is_some() {
                         return usage_error(
@@ -360,6 +386,8 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                 limit,
                 metrics,
                 all_kinds,
+                since,
+                totals,
                 archive_root,
                 format,
             } => {
@@ -379,22 +407,57 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                         None,
                     )?)
                 };
-                runtime::jobs_trends(context, limit, metrics, all_kinds, archive_root, format)
+                runtime::jobs_trends(
+                    context,
+                    runtime::JobsTrendsCliOptions {
+                        limit,
+                        metrics,
+                        include_all_kinds: all_kinds,
+                        since,
+                        totals,
+                        archive_root,
+                        format,
+                    },
+                )
             }
         },
     }
 }
 
-/// Pairwise and `--against-spec` comparisons render text or JSON only; CSV is
-/// specific to the N-way `--jobs` matrix.
+/// Normalizes comma-delimited `--jobs` lists (`VIS-25`): trims whitespace and
+/// trailing empty segments (matching BSD `seq -s,` output like `201,204,`),
+/// while rejecting empty lists such as `--jobs ","` or interior empties like
+/// `--jobs "201,,204"` as a usage error (exit code 2).
+pub(super) fn normalize_jobs_flag(mut jobs: Vec<String>) -> Result<Vec<String>> {
+    if jobs.is_empty() {
+        return Ok(jobs);
+    }
+    for item in &mut jobs {
+        let trimmed = item.trim();
+        if trimmed.len() != item.len() {
+            *item = trimmed.to_string();
+        }
+    }
+    while jobs.last().is_some_and(String::is_empty) {
+        jobs.pop();
+    }
+    if jobs.is_empty() || jobs.iter().any(String::is_empty) {
+        return usage_error("--jobs: empty job id after ','");
+    }
+    Ok(jobs)
+}
+
+/// Pairwise and `--against-spec` comparisons render text, JSON, or Markdown;
+/// CSV is specific to the N-way `--jobs` matrix.
 pub(super) fn pairwise_diff_format(
     format: Option<CsvOutputFormat>,
     against_spec: bool,
-) -> Result<Option<OutputFormat>> {
+) -> Result<Option<runtime::DiffOutputFormat>> {
     match format {
         None => Ok(None),
-        Some(CsvOutputFormat::Text) => Ok(Some(OutputFormat::Text)),
-        Some(CsvOutputFormat::Json) => Ok(Some(OutputFormat::Json)),
+        Some(CsvOutputFormat::Text) => Ok(Some(runtime::DiffOutputFormat::Text)),
+        Some(CsvOutputFormat::Json) => Ok(Some(runtime::DiffOutputFormat::Json)),
+        Some(CsvOutputFormat::Markdown) => Ok(Some(runtime::DiffOutputFormat::Markdown)),
         Some(CsvOutputFormat::Csv) => {
             let mode = if against_spec {
                 "diff --against-spec"
@@ -402,7 +465,7 @@ pub(super) fn pairwise_diff_format(
                 "pairwise diff"
             };
             usage_error(format!(
-                "{mode} does not support --format csv; use text or json, or compare runs as a matrix with --jobs A,B[,C...] --format csv"
+                "{mode} does not support --format csv; use text, json, or markdown, or compare runs as a matrix with --jobs A,B[,C...] --format csv"
             ))
         }
     }

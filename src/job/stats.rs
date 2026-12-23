@@ -8,9 +8,10 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::time_util::unix_timestamp_now;
+use crate::tracked_paths::{MetricsFile, STEP_MAP_FILE_NAME};
 
 use super::accounting::{AccountingSnapshot, build_accounting_snapshot};
-use super::analytics::{find_tres_value, parse_f64, parse_tres_map, parse_u64};
+use super::analytics::{find_tres_value, parse_tres_map};
 use super::measurement::MeasuredRun;
 use super::metadata_io::read_json;
 use super::model::{SubmissionBackend, SubmissionRecord};
@@ -25,8 +26,9 @@ use super::runtime_state::{
     FirstFailure, ServiceRuntimeStateFile, first_failure_from_runtime_state,
 };
 use super::sampler_protocol::{
-    CpuSampleRow, GpuDeviceSampleRow, GpuProcessSampleRow, RecordedSlurm, RecordedTelemetry,
-    SamplerMetaFile, SlurmSampleRow, step_from_slurm_sample_row,
+    CpuSampleRow, DeviceKind, GpuDeviceSampleRow, GpuProcessSampleRow, MetricReading,
+    RecordedSlurm, RecordedTelemetry, SamplerMetaFile, SlurmSampleRow, coverage_summary_is_current,
+    step_from_slurm_sample_row,
 };
 use super::scheduler::{
     SchedulerOptions, SchedulerStatus, build_archive_scheduler_status,
@@ -39,7 +41,7 @@ use super::scheduler_command::{
 };
 use super::telemetry::{
     CollectorStatus, HostFacts, StepStats, collector_coverage_summaries,
-    expected_nodes_for_record_with_mode, load_coverage_events_bounded,
+    expected_nodes_for_record_with_mode, load_coverage_events_bounded, load_host_facts_bounded,
     metrics_dir_for_record_bounded, reconcile_coverage_with_events,
 };
 use super::telemetry_summary::RunTelemetrySummary;
@@ -231,13 +233,33 @@ impl Default for StatsOptions {
 }
 
 /// One `steps.jsonl` row: the live Slurm step-id -> step-name mapping the
-/// sampler captured through `squeue` while the job was running.
+/// sampler captured through `squeue` while the job was running, plus optional
+/// Slurm 26.05+ SLUID metadata (`FEAT-11`).
 #[derive(Debug, Deserialize)]
 struct StepMapRow {
     #[serde(default)]
     step_id: Option<String>,
     #[serde(default)]
     step_name: Option<String>,
+    #[serde(default)]
+    sluid: Option<String>,
+}
+
+/// Captured step names plus any Slurm 26.05+ SLUID -> numeric job ID bindings
+/// discovered in `steps.jsonl` (`FEAT-11`).
+#[derive(Debug, Default)]
+struct CapturedStepMap {
+    step_names: BTreeMap<String, String>,
+    sluid_to_job_id: BTreeMap<String, String>,
+}
+
+/// Job identifier parsed from a Linux `/proc/<pid>/cgroup` path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CgroupJobRef {
+    /// Classic Slurm numeric job id (`job_<digits>`).
+    NumericJobId(String),
+    /// Slurm 26.05+ SLUID cgroup directory (`slurmstepd.scope/<SLUID>/step_<sid>`).
+    Sluid(String),
 }
 
 /// Inputs required to attribute sampled GPU processes back to the hpc-compose
@@ -252,6 +274,8 @@ pub(crate) struct GpuAttributionContext {
     job_id: String,
     /// step name (`hpc-compose:<token>`) -> (service name, is_distributed).
     services_by_step_name: BTreeMap<String, (String, bool)>,
+    /// Optional Slurm 26.05+ SLUID -> numeric job id mappings (`FEAT-11`).
+    sluid_to_job_id: BTreeMap<String, String>,
 }
 
 impl GpuAttributionContext {
@@ -269,6 +293,7 @@ impl GpuAttributionContext {
         Self {
             job_id: job_id.to_string(),
             services_by_step_name,
+            sluid_to_job_id: BTreeMap::new(),
         }
     }
 
@@ -282,24 +307,39 @@ impl GpuAttributionContext {
                     (step_name.to_string(), (service.to_string(), *distributed))
                 })
                 .collect(),
+            sluid_to_job_id: BTreeMap::new(),
         }
     }
 
     /// Resolves one sampled GPU-process row to `(service, is_distributed)`.
     ///
     /// Returns `None` (=> null fields) whenever the chain breaks: no cgroup
-    /// capture, an unrecognized cgroup layout, a foreign job's process visible
-    /// on a shared node, a step missing from the captured step map, or a step
-    /// whose name is not a registered hpc-compose service. That last case is
-    /// intended to cover the sampler's own `srun` fanout steps and any
-    /// user-spawned nested steps: their step names never match the
-    /// `hpc-compose:<token>` registry, so they fall through to null.
+    /// capture, an unrecognized cgroup layout, an unmapped Slurm 26.05 SLUID,
+    /// a foreign job's process visible on a shared node, a step missing from
+    /// the captured step map, or a step whose name is not a registered
+    /// hpc-compose service.
+    #[cfg(test)]
     pub(super) fn resolve_service(
         &self,
         step_names: &BTreeMap<String, String>,
         cgroup: Option<&str>,
     ) -> Option<(String, bool)> {
-        let (cgroup_job, cgroup_step) = parse_cgroup_step(cgroup?)?;
+        self.resolve_service_with_sluids(step_names, &BTreeMap::new(), cgroup)
+    }
+
+    pub(super) fn resolve_service_with_sluids(
+        &self,
+        step_names: &BTreeMap<String, String>,
+        extra_sluids: &BTreeMap<String, String>,
+        cgroup: Option<&str>,
+    ) -> Option<(String, bool)> {
+        let (job_ref, cgroup_step) = parse_cgroup_job_step(cgroup?)?;
+        let cgroup_job = match job_ref {
+            CgroupJobRef::NumericJobId(job) => job,
+            CgroupJobRef::Sluid(sluid) => lookup_sluid(&self.sluid_to_job_id, &sluid)
+                .or_else(|| lookup_sluid(extra_sluids, &sluid))?
+                .clone(),
+        };
         if cgroup_job != self.job_id {
             return None;
         }
@@ -309,57 +349,137 @@ impl GpuAttributionContext {
     }
 }
 
+fn lookup_sluid<'a>(map: &'a BTreeMap<String, String>, sluid: &str) -> Option<&'a String> {
+    map.get(sluid)
+        .or_else(|| map.get(&sluid.to_ascii_uppercase()))
+        .or_else(|| map.get(&sluid.to_ascii_lowercase()))
+}
+
+/// Returns `true` when `token` matches a Slurm 26.05+ SLUID token (10–32 ASCII
+/// alphanumerics containing both letters and digits, e.g. `s8FXKTA79XAR00`).
+fn is_valid_sluid(token: &str) -> bool {
+    let len = token.len();
+    if !(10..=32).contains(&len) {
+        return false;
+    }
+    if token.starts_with("job_")
+        || token.starts_with("step_")
+        || token.starts_with("uid_")
+        || token.starts_with("task_")
+        || token.starts_with("user")
+    {
+        return false;
+    }
+    let mut has_alpha = false;
+    let mut has_digit = false;
+    for b in token.bytes() {
+        if b.is_ascii_alphabetic() {
+            has_alpha = true;
+        } else if b.is_ascii_digit() {
+            has_digit = true;
+        } else {
+            return false;
+        }
+    }
+    has_alpha && has_digit
+}
+
 /// Parses a condensed `/proc/<pid>/cgroup` capture (lines joined with `;`)
-/// into the Slurm `(job id, step id)` the process belongs to.
+/// into the Slurm `(`[`CgroupJobRef`]`, step id)` the process belongs to.
 ///
 /// Recognized layouts:
-/// - cgroup v2: `0::/system.slice/slurmstepd.scope/job_123/step_7/user/task_0`
-/// - cgroup v1: `10:devices:/slurm/uid_1000/job_123/step_7/task_0`
+/// - Legacy cgroup v2: `0::/system.slice/slurmstepd.scope/job_123/step_7/user/task_0`
+/// - Legacy cgroup v1: `10:devices:/slurm/uid_1000/job_123/step_7/task_0`
+/// - Slurm 26.05+ SLUID cgroup v2:
+///   `0::/system.slice/slurmstepd.scope/s8FXKTA79XAR00/step_0/user/task_0`,
+///   `.../slurmstepd.scope/sluid_s8FXKTA79XAR00/step_0`,
+///   `.../slurmstepd.scope/job_s8FXKTA79XAR00/step_0`
+/// - Slurm 26.05+ SLUID cgroup v1:
+///   `10:devices:/slurm/uid_1000/s8FXKTA79XAR00/step_2/task_3`
 ///
-/// Any other layout (non-cgroup proctrack plugins, MIG-obscured PIDs, foreign
-/// container layouts) returns `None`, which downstream means "leave the
-/// service null" — the CUDA_VISIBLE_DEVICES fallback is deliberately not
-/// attempted.
-fn parse_cgroup_step(cgroup: &str) -> Option<(String, String)> {
+/// Any other layout returns `None` (never guesses).
+fn parse_cgroup_job_step(cgroup: &str) -> Option<(CgroupJobRef, String)> {
     for line in cgroup.split(';') {
         // Each line is "<hierarchy-id>:<controllers>:<path>".
         let Some(path) = line.trim().splitn(3, ':').nth(2) else {
             continue;
         };
-        let mut job: Option<&str> = None;
+        let mut job: Option<CgroupJobRef> = None;
+        let mut in_slurm_hierarchy = false;
+        let mut after_slurm_scope = false;
         for component in path.split('/') {
-            if let Some(rest) = component.strip_prefix("job_")
-                && !rest.is_empty()
-                && rest.chars().all(|ch| ch.is_ascii_digit())
-            {
-                job = Some(rest);
+            if component.is_empty() {
                 continue;
             }
-            if let (Some(job), Some(step)) = (job, component.strip_prefix("step_"))
+            if let Some(rest) = component.strip_prefix("job_") {
+                if !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_digit()) {
+                    job = Some(CgroupJobRef::NumericJobId(rest.to_string()));
+                    after_slurm_scope = false;
+                    continue;
+                }
+                if after_slurm_scope && is_valid_sluid(rest) {
+                    job = Some(CgroupJobRef::Sluid(rest.to_string()));
+                    after_slurm_scope = false;
+                    continue;
+                }
+            }
+            if let Some(rest) = component.strip_prefix("sluid_")
+                && after_slurm_scope
+                && is_valid_sluid(rest)
+            {
+                job = Some(CgroupJobRef::Sluid(rest.to_string()));
+                after_slurm_scope = false;
+                continue;
+            }
+            if after_slurm_scope && job.is_none() && is_valid_sluid(component) {
+                job = Some(CgroupJobRef::Sluid(component.to_string()));
+                after_slurm_scope = false;
+                continue;
+            }
+            if let (Some(job_ref), Some(step)) = (job.as_ref(), component.strip_prefix("step_"))
                 && !step.is_empty()
             {
-                return Some((job.to_string(), step.to_string()));
+                return Some((job_ref.clone(), step.to_string()));
+            }
+            if component == "slurm" {
+                in_slurm_hierarchy = true;
+                after_slurm_scope = false;
+            } else {
+                after_slurm_scope = component == "slurmstepd.scope"
+                    || component.starts_with("slurmstepd")
+                    || (in_slurm_hierarchy && component.starts_with("uid_"));
             }
         }
     }
     None
 }
 
-/// Loads the sampler's captured step-id -> step-name map from `steps.jsonl`.
-///
-/// Lenient by design: a missing file, a torn tail line (the sampler appends
-/// while `stats` reads), or any malformed row degrades attribution to null
-/// instead of erroring, matching the never-guess rule. Later rows win so a
-/// re-used step id always maps to the newest observation.
-pub(super) fn load_step_map(path: &Path) -> BTreeMap<String, String> {
-    let Ok(content) = fs::read_to_string(path) else {
-        return BTreeMap::new();
-    };
-    step_map_from_lines(content.lines())
+/// Parses a condensed `/proc/<pid>/cgroup` capture into `(job_or_sluid, step_id)`.
+#[cfg(test)]
+fn parse_cgroup_step(cgroup: &str) -> Option<(String, String)> {
+    parse_cgroup_job_step(cgroup).map(|(job_ref, step)| {
+        let id = match job_ref {
+            CgroupJobRef::NumericJobId(id) | CgroupJobRef::Sluid(id) => id,
+        };
+        (id, step)
+    })
 }
 
-fn step_map_from_lines<'a>(lines: impl Iterator<Item = &'a str>) -> BTreeMap<String, String> {
-    let mut step_name_by_id = BTreeMap::new();
+/// Loads the sampler's captured step-id -> step-name map from `steps.jsonl`.
+#[cfg(test)]
+pub(super) fn load_step_map(path: &Path) -> BTreeMap<String, String> {
+    load_captured_step_map(path).step_names
+}
+
+fn load_captured_step_map(path: &Path) -> CapturedStepMap {
+    let Ok(content) = fs::read_to_string(path) else {
+        return CapturedStepMap::default();
+    };
+    captured_step_map_from_lines(content.lines())
+}
+
+fn captured_step_map_from_lines<'a>(lines: impl Iterator<Item = &'a str>) -> CapturedStepMap {
+    let mut map = CapturedStepMap::default();
     for line in lines {
         let line = line.trim();
         if line.is_empty() {
@@ -368,16 +488,87 @@ fn step_map_from_lines<'a>(lines: impl Iterator<Item = &'a str>) -> BTreeMap<Str
         if let Ok(row) = serde_json::from_str::<StepMapRow>(line)
             && let (Some(step_id), Some(step_name)) = (row.step_id, row.step_name)
         {
-            step_name_by_id.insert(step_id, step_name);
+            if let Some(sluid) = row
+                .sluid
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && let Some(job_id) = step_id.split('.').next().filter(|j| !j.is_empty())
+            {
+                map.sluid_to_job_id
+                    .insert(sluid.to_string(), job_id.to_string());
+            }
+            map.step_names.insert(step_id, step_name);
         }
     }
-    step_name_by_id
+    map
+}
+
+fn resolve_scontrol_bin(scheduler: &SchedulerOptions) -> String {
+    for configured in [&scheduler.sacct_bin, &scheduler.squeue_bin] {
+        let path = Path::new(configured);
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            return parent.join("scontrol").to_string_lossy().into_owned();
+        }
+    }
+    "scontrol".to_string()
+}
+
+/// Best-effort live Slurm 26.05+ SLUID lookup via `scontrol`/`sacct` invoked
+/// ONLY when an unmapped SLUID cgroup path is actually observed on a live job
+/// (`FEAT-11`). Uses bounded scheduler command timeouts and configured binary
+/// paths, and never runs on legacy clusters, local backends, or offline archives.
+fn probe_job_sluid_live(job_id: &str, scheduler: &SchedulerOptions) -> Option<String> {
+    let scontrol_bin = resolve_scontrol_bin(scheduler);
+    let mut scontrol_cmd = Command::new(&scontrol_bin);
+    scontrol_cmd.args(["show", "job", "-o", job_id]);
+    if let Ok(output) = run_scheduler_command(&mut scontrol_cmd, "scontrol", &scontrol_bin)
+        && output.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for token in stdout.split_whitespace() {
+            if let Some(sluid) = token.strip_prefix("SLUID=")
+                && is_valid_sluid(sluid)
+            {
+                return Some(sluid.to_string());
+            }
+        }
+    }
+    let mut sacct_cmd = Command::new(&scheduler.sacct_bin);
+    sacct_cmd.args([
+        "--noheader",
+        "--parsable2",
+        "-X",
+        "-j",
+        job_id,
+        "--format=JobID,SLUID",
+    ]);
+    if let Ok(output) = run_scheduler_command(&mut sacct_cmd, "sacct", &scheduler.sacct_bin)
+        && output.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for line in stdout.lines() {
+            let mut parts = line.split('|');
+            if let (Some(jid), Some(sluid)) = (parts.next(), parts.next())
+                && jid.trim() == job_id
+                && is_valid_sluid(sluid.trim())
+            {
+                return Some(sluid.trim().to_string());
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Default)]
 pub(super) struct SamplerLoadOutcome {
     pub(super) sampler: Option<SamplerSnapshot>,
     pub(super) notes: Vec<String>,
+    /// True when `meta.json` already carried up-to-date sticky coverage
+    /// summaries (`coverage_summary_complete: true` and `coverage.jsonl` mtime
+    /// <= `meta.json` mtime), allowing callers to skip reading `coverage.jsonl`
+    /// (`PERF-09`).
+    pub(super) coverage_summary_complete: bool,
 }
 
 const JSONL_TAIL_CHUNK_SIZE: u64 = 64 * 1024;
@@ -415,9 +606,27 @@ struct JsonlSampleProbe {
 
 #[derive(Debug, Clone)]
 struct JsonlSampleLine {
-    number: usize,
+    /// Byte offset where the suffix buffer started in the source file; used
+    /// lazily to compute exact 1-based line numbers only when a parse error
+    /// occurs (`PERF-09`).
+    start_offset: u64,
+    /// 1-based line offset within the decoded suffix buffer.
+    suffix_line_number: usize,
+    budget: TailReadBudget,
     text: String,
     sampled_at: String,
+}
+
+impl JsonlSampleLine {
+    fn error_line_number(&self, path: &Path) -> usize {
+        match self.budget {
+            TailReadBudget::WholeFile => {
+                count_newlines_before(path, self.start_offset).unwrap_or(0)
+                    + self.suffix_line_number
+            }
+            TailReadBudget::Bounded => self.suffix_line_number,
+        }
+    }
 }
 
 /// Builds the tracked metrics snapshot used by `hpc-compose stats`.
@@ -586,20 +795,46 @@ pub(crate) fn live_stats_from_observation(
             .as_ref()
             .is_some_and(|meta| collector_enabled(&meta.collectors, "slurm"))
     {
-        let path = metrics_dir_for_record_bounded(record, None).join("slurm.jsonl");
+        let path = MetricsFile::Slurm.path_in(&metrics_dir_for_record_bounded(record, None));
         let window =
             window.saturating_add(metrics_latest_tick_window_seconds(metrics.interval_seconds));
         let rows = read_metrics_tail(&path, window);
         metrics.data.slurm = Some(RecordedSlurm::from_lines(&rows.lines));
     }
-    stats_from_observation(
-        &record.compose_file,
-        record.job_id.clone(),
-        Some(record.clone()),
-        options,
-        Some(prefetched),
-        StatsInput::Polled(observation, &metrics.data),
-    )
+    metrics
+        .data
+        .live_stats_from_observation(record, options, prefetched, observation)
+}
+
+impl RecordedTelemetry {
+    /// Projects a live watch [`StatsSnapshot`] directly from an incrementally
+    /// maintained [`RecordedTelemetry`] buffer without re-reading sampler
+    /// JSONL files from disk (`PERF-09`).
+    pub(crate) fn live_stats_from_observation(
+        &self,
+        record: &SubmissionRecord,
+        options: &StatsOptions,
+        prefetched: SchedulerStatus,
+        observation: &JobObservation,
+    ) -> Result<StatsSnapshot> {
+        anyhow::ensure!(
+            !options.summary
+                && !options.by_phase
+                && options.window.is_none()
+                && !observation.offline
+                && !observation.archive_mode
+                && observation.boundary.is_none(),
+            "live watch statistics require a live observation and latest-sample options"
+        );
+        stats_from_observation(
+            &record.compose_file,
+            record.job_id.clone(),
+            Some(record.clone()),
+            options,
+            Some(prefetched),
+            StatsInput::Polled(observation, self),
+        )
+    }
 }
 
 /// Project an offline report or finished watch from the same observation as
@@ -658,24 +893,23 @@ fn stats_from_observation(
     let archive_boundary = observation.and_then(|o| o.boundary.as_deref());
     let runtime_state = observation.and_then(JobObservation::runtime_state);
     let now = observation.map_or_else(unix_timestamp_now, |o| o.observed_at);
+    let backend = record
+        .as_ref()
+        .map_or(SubmissionBackend::Slurm, |record| record.backend);
     let (scheduler, queue_diagnostics) = if offline {
         (build_archive_scheduler_status(runtime_state), None)
     } else {
-        let (raw_scheduler, queue_diagnostics) =
-            match (record.as_ref().map(|record| record.backend), prefetched) {
-                (Some(SubmissionBackend::Local), _) => {
-                    (build_local_scheduler_status(runtime_state), None)
-                }
-                (_, Some(status)) => (status, None),
-                (_, None) => probe_scheduler_status_live_components(&job_id, &options.scheduler),
-            };
-        let scheduler = if let Some(record) = &record {
-            match record.backend {
-                SubmissionBackend::Slurm => {
-                    reconcile_scheduler_status(raw_scheduler, record.submitted_at, None, now)
-                }
-                SubmissionBackend::Local => raw_scheduler,
-            }
+        let (raw_scheduler, queue_diagnostics) = if backend.is_local() {
+            (build_local_scheduler_status(runtime_state), None)
+        } else if let Some(status) = prefetched {
+            (status, None)
+        } else {
+            probe_scheduler_status_live_components(&job_id, &options.scheduler)
+        };
+        let scheduler = if let Some(record) = &record
+            && record.backend.observes_scheduler()
+        {
+            reconcile_scheduler_status(raw_scheduler, record.submitted_at, None, now)
         } else {
             raw_scheduler
         };
@@ -689,9 +923,13 @@ fn stats_from_observation(
     });
     let attribution =
         runtime_state.map(|state| GpuAttributionContext::from_runtime_state(&job_id, state));
+    let live_sluid_scheduler =
+        (!offline && !archive_mode && archive_boundary.is_none() && backend.observes_scheduler())
+            .then_some(&options.scheduler);
     let SamplerLoadOutcome {
         mut sampler,
         mut notes,
+        coverage_summary_complete,
     } = if let Some(metrics_dir) = metrics_dir
         .as_ref()
         .filter(|dir| path_within_boundary(dir, archive_boundary))
@@ -702,6 +940,7 @@ fn stats_from_observation(
             archive_boundary,
             samples,
             budget,
+            live_sluid_scheduler,
         )
     } else {
         SamplerLoadOutcome::default()
@@ -710,7 +949,7 @@ fn stats_from_observation(
         let expected_nodes = if let Some(run) = measurement {
             run.expected_nodes
         } else {
-            if samples.is_none() {
+            if samples.is_none() && !coverage_summary_complete {
                 let coverage = load_coverage_events_bounded(record, archive_boundary);
                 reconcile_coverage_with_events(&mut sampler.collectors, &coverage);
             }
@@ -724,6 +963,42 @@ fn stats_from_observation(
                 .find(|collector| collector.name == summary.collector)
             {
                 collector.coverage = Some(summary.coverage);
+            }
+        }
+        // CPU-only jobs (no GPUs requested and host facts list none) must not
+        // report GPU telemetry as degraded when no GPU samples exist (`ANA-21`).
+        let snapshot_requests_gpu = record
+            .config_snapshot_yaml
+            .as_deref()
+            .and_then(crate::spec::EffectiveComposeConfig::snapshot_requests_gpu);
+        if snapshot_requests_gpu == Some(false) && sampler.gpu.is_none() {
+            let gpu_collector_missing = sampler.collectors.iter().any(|collector| {
+                collector.name == "gpu"
+                    && collector.enabled
+                    && !collector.available
+                    && collector
+                        .coverage
+                        .as_ref()
+                        .is_none_or(|cov| cov.observed_nodes == 0)
+            });
+            if gpu_collector_missing {
+                let host_has_gpus = measurement
+                    .and_then(|run| run.host_facts.as_ref())
+                    .cloned()
+                    .or_else(|| load_host_facts_bounded(record, archive_boundary))
+                    .is_some_and(|facts| !facts.gpus.is_empty());
+                if !host_has_gpus {
+                    for collector in &mut sampler.collectors {
+                        if collector.name == "gpu" {
+                            collector.enabled = false;
+                            collector.available = false;
+                            collector.note = Some("no GPU on this job".to_string());
+                            collector.coverage = None;
+                        }
+                    }
+                    notes.retain(|note| !note.starts_with("metrics collector 'gpu':"));
+                    notes.push("metrics collector 'gpu': no GPU on this job".to_string());
+                }
             }
         }
     }
@@ -778,10 +1053,7 @@ fn stats_from_observation(
     let mut used_live_sstat = false;
     let mut sstat_unavailable_reason = None;
 
-    if !offline
-        && steps.is_empty()
-        && record.as_ref().map(|record| record.backend) != Some(SubmissionBackend::Local)
-    {
+    if !offline && steps.is_empty() && backend.uses_slurm_accounting() {
         match probe_step_stats(&job_id, &options.sstat_bin) {
             Ok(probed_steps) => {
                 steps = probed_steps;
@@ -807,7 +1079,7 @@ fn stats_from_observation(
         || sampler
             .as_ref()
             .is_some_and(|snapshot| snapshot.gpu.is_some() || snapshot.cpu.is_some());
-    if record.as_ref().map(|record| record.backend) == Some(SubmissionBackend::Local) {
+    if !backend.uses_slurm_accounting() {
         notes.push("Slurm step statistics are unavailable for locally launched jobs".to_string());
     }
     if available
@@ -822,8 +1094,8 @@ fn stats_from_observation(
             "GPU accounting metrics are unavailable for this job; this cluster may not expose GPU TRES accounting via sstat".to_string(),
         );
     }
-    let source = if record.as_ref().map(|record| record.backend) == Some(SubmissionBackend::Local) {
-        "sampler"
+    let source = if !backend.uses_slurm_accounting() {
+        backend.default_state_source_label()
     } else if sampler_contributed && (used_live_sstat || (!used_sampler_steps && !steps.is_empty()))
     {
         "sampler+sstat"
@@ -832,13 +1104,11 @@ fn stats_from_observation(
     } else if offline {
         "archive"
     } else {
-        "sstat"
+        backend.default_state_source_label()
     };
     let reason = if !available && offline {
         Some("no archived runtime metrics were recorded for this job".to_string())
-    } else if !available
-        && record.as_ref().map(|record| record.backend) == Some(SubmissionBackend::Local)
-    {
+    } else if !available && backend.is_local() {
         Some("runtime metrics are not available because no local sampler data has been collected yet".to_string())
     } else if !available && sstat_unavailable_reason.is_some() {
         sstat_unavailable_reason
@@ -945,6 +1215,7 @@ pub(crate) fn load_sampler_snapshot(
         None,
         None,
         TailReadBudget::WholeFile,
+        None,
     )
 }
 
@@ -954,21 +1225,23 @@ fn load_sampler_snapshot_bounded(
     archive_boundary: Option<&Path>,
     recorded: Option<&RecordedTelemetry>,
     budget: TailReadBudget,
+    live_sluid_scheduler: Option<&SchedulerOptions>,
 ) -> SamplerLoadOutcome {
     if !metrics_dir.is_dir() || !path_within_boundary(metrics_dir, archive_boundary) {
         return SamplerLoadOutcome::default();
     }
 
-    let meta = if let Some(samples) = recorded {
+    let (meta, coverage_summary_complete) = if let Some(samples) = recorded {
         let Some(meta) = samples.meta.clone() else {
             return SamplerLoadOutcome {
                 sampler: None,
                 notes: samples.meta_error.iter().cloned().collect(),
+                coverage_summary_complete: false,
             };
         };
-        meta
+        (meta, true)
     } else {
-        let meta_path = metrics_dir.join("meta.json");
+        let meta_path = MetricsFile::Meta.path_in(metrics_dir);
         if !is_regular_file_within_boundary(&meta_path, archive_boundary) {
             return SamplerLoadOutcome::default();
         }
@@ -981,37 +1254,65 @@ fn load_sampler_snapshot_bounded(
                         "failed to parse metrics sampler metadata at {}: {err}",
                         meta_path.display()
                     )],
+                    coverage_summary_complete: false,
                 };
             }
         };
-
-        meta
+        let cov_complete = coverage_summary_is_current(
+            &meta,
+            &meta_path,
+            &MetricsFile::Coverage.path_in(metrics_dir),
+        );
+        (meta, cov_complete)
     };
     let mut notes = meta
-        .collectors
-        .iter()
-        .filter(|collector| collector.enabled)
-        .filter_map(|collector| {
-            collector
-                .note
-                .as_ref()
-                .map(|note| format!("metrics collector '{}': {note}", collector.name))
-        })
+        .protocol_version_warning()
+        .into_iter()
+        .chain(
+            meta.collectors
+                .iter()
+                .filter(|collector| collector.enabled)
+                .filter_map(|collector| {
+                    collector
+                        .note
+                        .as_ref()
+                        .map(|note| format!("metrics collector '{}': {note}", collector.name))
+                }),
+        )
         .collect::<Vec<_>>();
 
     let optional_regular_in_boundary = |file: &Path| {
         fs::symlink_metadata(file).is_err()
             || is_regular_file_within_boundary(file, archive_boundary)
     };
-    let gpu_files_ok = optional_regular_in_boundary(&metrics_dir.join("gpu.jsonl"))
-        && optional_regular_in_boundary(&metrics_dir.join("gpu_processes.jsonl"))
-        && optional_regular_in_boundary(&metrics_dir.join("steps.jsonl"));
+    let gpu_files_ok = optional_regular_in_boundary(&MetricsFile::Gpu.path_in(metrics_dir))
+        && optional_regular_in_boundary(&MetricsFile::GpuProcesses.path_in(metrics_dir))
+        && optional_regular_in_boundary(&metrics_dir.join(STEP_MAP_FILE_NAME));
     let gpu = if collector_enabled(&meta.collectors, "gpu") && gpu_files_ok {
+        let mut skipped_gpu = 0usize;
         let result = if let Some(samples) = recorded {
-            gpu_snapshot_from_rows(metrics_dir, attribution, &samples.gpu_rows, budget)
+            gpu_snapshot_from_rows(
+                metrics_dir,
+                attribution,
+                &samples.gpu_rows,
+                budget,
+                live_sluid_scheduler,
+                &mut skipped_gpu,
+            )
         } else {
-            load_gpu_snapshot(metrics_dir, attribution, budget)
+            load_gpu_snapshot(
+                metrics_dir,
+                attribution,
+                budget,
+                live_sluid_scheduler,
+                &mut skipped_gpu,
+            )
         };
+        if skipped_gpu > 0 {
+            notes.push(format!(
+                "skipped {skipped_gpu} malformed GPU sampler row(s)"
+            ));
+        }
         match result {
             Ok(snapshot) => snapshot,
             Err(err) => {
@@ -1026,7 +1327,7 @@ fn load_sampler_snapshot_bounded(
         None
     };
 
-    let slurm_file_ok = optional_regular_in_boundary(&metrics_dir.join("slurm.jsonl"));
+    let slurm_file_ok = optional_regular_in_boundary(&MetricsFile::Slurm.path_in(metrics_dir));
     let slurm = if collector_enabled(&meta.collectors, "slurm") && slurm_file_ok {
         let result = if let Some(slurm) = recorded.and_then(|data| data.slurm.as_ref()) {
             if slurm.skipped > 0 {
@@ -1037,7 +1338,14 @@ fn load_sampler_snapshot_bounded(
             }
             slurm_snapshot_from_rows(&slurm.rows)
         } else {
-            load_slurm_sampler_snapshot(metrics_dir, budget)
+            let mut skipped_slurm = 0usize;
+            let res = load_slurm_sampler_snapshot(metrics_dir, budget, &mut skipped_slurm);
+            if skipped_slurm > 0 {
+                notes.push(format!(
+                    "skipped {skipped_slurm} malformed Slurm sampler row(s)"
+                ));
+            }
+            res
         };
         match result {
             Ok(snapshot) => snapshot,
@@ -1053,12 +1361,19 @@ fn load_sampler_snapshot_bounded(
         None
     };
 
-    let cpu_file_ok = optional_regular_in_boundary(&metrics_dir.join("cpu.jsonl"));
+    let cpu_file_ok = optional_regular_in_boundary(&MetricsFile::Cpu.path_in(metrics_dir));
     let cpu = if collector_enabled(&meta.collectors, "cpu") && cpu_file_ok {
         let result = if let Some(samples) = recorded {
             Ok(cpu_snapshot_from_rows(&samples.cpu_rows))
         } else {
-            load_cpu_snapshot(metrics_dir)
+            let mut skipped_cpu = 0usize;
+            let res = load_cpu_snapshot(metrics_dir, &mut skipped_cpu);
+            if skipped_cpu > 0 {
+                notes.push(format!(
+                    "skipped {skipped_cpu} malformed CPU sampler row(s)"
+                ));
+            }
+            res
         };
         match result {
             Ok(snapshot) => snapshot,
@@ -1083,22 +1398,32 @@ fn load_sampler_snapshot_bounded(
             cpu,
         }),
         notes,
+        coverage_summary_complete,
     }
 }
 
 /// Loads the latest per-node CPU sample group from `cpu.jsonl` and rolls it up
 /// into a cross-node summary. Multiple rows share the newest `sampled_at` (one
 /// per node on multi-node jobs); the last row seen for a node wins.
-fn load_cpu_snapshot(metrics_dir: &Path) -> Result<Option<CpuSnapshot>> {
-    let path = metrics_dir.join("cpu.jsonl");
-    let lines = latest_ordered_jsonl_group(&path, TailReadBudget::WholeFile)?;
+fn load_cpu_snapshot(metrics_dir: &Path, skipped_out: &mut usize) -> Result<Option<CpuSnapshot>> {
+    let path = MetricsFile::Cpu.path_in(metrics_dir);
+    let (lines, skipped) = latest_ordered_jsonl_group(&path, TailReadBudget::WholeFile)?;
+    *skipped_out += skipped;
+    if lines.is_empty() && skipped > 0 {
+        bail!(
+            "skipped {skipped} malformed line(s) and found no valid samples in {}",
+            path.display()
+        );
+    }
     let mut rows = Vec::with_capacity(lines.len());
     for line in lines {
-        rows.push(serde_json::from_str(&line.text).context(format!(
-            "failed to parse {} line {}",
-            path.display(),
-            line.number
-        ))?);
+        rows.push(serde_json::from_str(&line.text).with_context(|| {
+            format!(
+                "failed to parse {} line {}",
+                path.display(),
+                line.error_line_number(&path)
+            )
+        })?);
     }
     Ok(cpu_snapshot_from_rows(&rows))
 }
@@ -1156,9 +1481,12 @@ fn collector_enabled(collectors: &[CollectorStatus], name: &str) -> bool {
         .is_some_and(|collector| collector.enabled)
 }
 
-fn latest_ordered_jsonl_group(path: &Path, budget: TailReadBudget) -> Result<Vec<JsonlSampleLine>> {
+fn latest_ordered_jsonl_group(
+    path: &Path,
+    budget: TailReadBudget,
+) -> Result<(Vec<JsonlSampleLine>, usize)> {
     if !path.exists() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     }
     let mut file = File::open(path).context(format!("failed to read {}", path.display()))?;
     let mut position = file
@@ -1166,9 +1494,10 @@ fn latest_ordered_jsonl_group(path: &Path, budget: TailReadBudget) -> Result<Vec
         .context(format!("failed to stat {}", path.display()))?
         .len();
     if position == 0 {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     }
     let mut chunks = Vec::new();
+    let mut last_skipped = 0usize;
 
     while position > 0 {
         let read_len = position.min(JSONL_TAIL_CHUNK_SIZE);
@@ -1184,15 +1513,17 @@ fn latest_ordered_jsonl_group(path: &Path, budget: TailReadBudget) -> Result<Vec
         }
         chunks.push(chunk);
 
-        let lines = decode_ordered_jsonl_suffix(path, position, &chunks, budget)?;
-        if let Some(latest) = lines.last() {
+        let decoded = decode_ordered_jsonl_suffix(position, &chunks, budget);
+        last_skipped = decoded.skipped;
+        if let Some(latest) = decoded.lines.last() {
             let latest_sampled_at = latest.sampled_at.as_str();
-            let mut group_start = lines.len() - 1;
-            while group_start > 0 && lines[group_start - 1].sampled_at == latest_sampled_at {
+            let mut group_start = decoded.lines.len() - 1;
+            while group_start > 0 && decoded.lines[group_start - 1].sampled_at == latest_sampled_at
+            {
                 group_start -= 1;
             }
             if group_start > 0 || position == 0 {
-                return Ok(lines[group_start..].to_vec());
+                return Ok((decoded.lines[group_start..].to_vec(), decoded.skipped));
             }
         }
         if budget.exhausted(chunks.len()) {
@@ -1200,16 +1531,16 @@ fn latest_ordered_jsonl_group(path: &Path, budget: TailReadBudget) -> Result<Vec
         }
     }
 
-    Ok(Vec::new())
+    Ok((Vec::new(), last_skipped))
 }
 
 fn ordered_jsonl_group_for_timestamp(
     path: &Path,
     sampled_at: &str,
     budget: TailReadBudget,
-) -> Result<Vec<JsonlSampleLine>> {
+) -> Result<(Vec<JsonlSampleLine>, usize)> {
     if !path.exists() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     }
     let mut file = File::open(path).context(format!("failed to read {}", path.display()))?;
     let mut position = file
@@ -1217,9 +1548,10 @@ fn ordered_jsonl_group_for_timestamp(
         .context(format!("failed to stat {}", path.display()))?
         .len();
     if position == 0 {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     }
     let mut chunks = Vec::new();
+    let mut last_skipped = 0usize;
 
     while position > 0 {
         let read_len = position.min(JSONL_TAIL_CHUNK_SIZE);
@@ -1235,72 +1567,98 @@ fn ordered_jsonl_group_for_timestamp(
         }
         chunks.push(chunk);
 
-        let lines = decode_ordered_jsonl_suffix(path, position, &chunks, budget)?;
-        if let Some(group_end) = lines.iter().rposition(|line| line.sampled_at == sampled_at) {
+        let decoded = decode_ordered_jsonl_suffix(position, &chunks, budget);
+        last_skipped = decoded.skipped;
+        if let Some(group_end) = decoded
+            .lines
+            .iter()
+            .rposition(|line| line.sampled_at == sampled_at)
+        {
             let mut group_start = group_end;
-            while group_start > 0 && lines[group_start - 1].sampled_at == sampled_at {
+            while group_start > 0 && decoded.lines[group_start - 1].sampled_at == sampled_at {
                 group_start -= 1;
             }
             if group_start > 0 || position == 0 {
-                return Ok(lines[group_start..=group_end].to_vec());
+                return Ok((
+                    decoded.lines[group_start..=group_end].to_vec(),
+                    decoded.skipped,
+                ));
             }
-        } else if lines
+        } else if decoded
+            .lines
             .last()
             .is_some_and(|line| line.sampled_at.as_str() < sampled_at)
         {
             // The sampler appends monotonically timestamped groups. If the
             // newest process row is older than the GPU sample, no process rows
             // were collected for that sample.
-            return Ok(Vec::new());
+            return Ok((Vec::new(), decoded.skipped));
         }
         if budget.exhausted(chunks.len()) {
             break;
         }
     }
 
-    Ok(Vec::new())
+    Ok((Vec::new(), last_skipped))
+}
+
+struct DecodedJsonlSuffix {
+    lines: Vec<JsonlSampleLine>,
+    skipped: usize,
 }
 
 fn decode_ordered_jsonl_suffix(
-    path: &Path,
     start_offset: u64,
     chunks_from_tail: &[Vec<u8>],
     budget: TailReadBudget,
-) -> Result<Vec<JsonlSampleLine>> {
+) -> DecodedJsonlSuffix {
     let total_len = chunks_from_tail.iter().map(Vec::len).sum();
     let mut bytes = Vec::with_capacity(total_len);
     for chunk in chunks_from_tail.iter().rev() {
         bytes.extend_from_slice(chunk);
     }
 
-    let mut first_line_number = match budget {
-        TailReadBudget::WholeFile => count_newlines_before(path, start_offset)? + 1,
-        TailReadBudget::Bounded => 1,
-    };
+    let mut suffix_first_line = 1usize;
     if start_offset > 0 {
         let Some(newline_index) = bytes.iter().position(|byte| *byte == b'\n') else {
-            return Ok(Vec::new());
+            return DecodedJsonlSuffix {
+                lines: Vec::new(),
+                skipped: 0,
+            };
         };
         bytes.drain(..=newline_index);
-        first_line_number += 1;
+        suffix_first_line += 1;
     }
 
-    let text =
-        std::str::from_utf8(&bytes).context(format!("failed to decode {}", path.display()))?;
     let mut lines = Vec::new();
-    for (offset, raw_line) in text.lines().enumerate() {
-        let line_number = first_line_number + offset;
-        let line = raw_line.trim();
-        if !line.is_empty() {
-            let sampled_at = parse_sampled_at_probe(path, line_number, line)?;
-            lines.push(JsonlSampleLine {
-                number: line_number,
-                text: line.to_string(),
-                sampled_at,
-            });
+    let mut skipped = 0usize;
+    for (offset, raw_line) in bytes.split(|&byte| byte == b'\n').enumerate() {
+        let raw_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        if raw_line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let suffix_line_number = suffix_first_line + offset;
+        let Ok(text) = std::str::from_utf8(raw_line) else {
+            skipped += 1;
+            continue;
+        };
+        let line = text.trim();
+        match serde_json::from_str::<JsonlSampleProbe>(line) {
+            Ok(row) => {
+                lines.push(JsonlSampleLine {
+                    start_offset,
+                    suffix_line_number,
+                    budget,
+                    text: line.to_string(),
+                    sampled_at: row.sampled_at,
+                });
+            }
+            Err(_) => {
+                skipped += 1;
+            }
         }
     }
-    Ok(lines)
+    DecodedJsonlSuffix { lines, skipped }
 }
 
 fn count_newlines_before(path: &Path, byte_len: u64) -> Result<usize> {
@@ -1325,25 +1683,27 @@ fn count_newlines_before(path: &Path, byte_len: u64) -> Result<usize> {
     Ok(count)
 }
 
-fn parse_sampled_at_probe(path: &Path, line_number: usize, line: &str) -> Result<String> {
-    let row: JsonlSampleProbe = serde_json::from_str(line).context(format!(
-        "failed to parse {} line {}",
-        path.display(),
-        line_number
-    ))?;
-    Ok(row.sampled_at)
-}
-
 fn load_gpu_snapshot(
     metrics_dir: &Path,
     attribution: Option<&GpuAttributionContext>,
     budget: TailReadBudget,
+    live_sluid_scheduler: Option<&SchedulerOptions>,
+    skipped_out: &mut usize,
 ) -> Result<Option<GpuSnapshot>> {
-    let gpu_path = metrics_dir.join("gpu.jsonl");
-    let Some((sampled_at, devices)) = load_latest_gpu_devices(&gpu_path, budget)? else {
+    let gpu_path = MetricsFile::Gpu.path_in(metrics_dir);
+    let Some((sampled_at, devices)) = load_latest_gpu_devices(&gpu_path, budget, skipped_out)?
+    else {
         return Ok(None);
     };
-    gpu_snapshot_for_devices(metrics_dir, attribution, budget, sampled_at, devices)
+    gpu_snapshot_for_devices(
+        metrics_dir,
+        attribution,
+        budget,
+        sampled_at,
+        devices,
+        live_sluid_scheduler,
+        skipped_out,
+    )
 }
 
 fn gpu_snapshot_from_rows(
@@ -1351,6 +1711,8 @@ fn gpu_snapshot_from_rows(
     attribution: Option<&GpuAttributionContext>,
     rows: &[GpuDeviceSampleRow],
     budget: TailReadBudget,
+    live_sluid_scheduler: Option<&SchedulerOptions>,
+    skipped_out: &mut usize,
 ) -> Result<Option<GpuSnapshot>> {
     let Some(latest) = rows.last() else {
         return Ok(None);
@@ -1371,6 +1733,8 @@ fn gpu_snapshot_from_rows(
         budget,
         latest.sampled_at.clone(),
         deduplicate_gpu_devices(devices),
+        live_sluid_scheduler,
+        skipped_out,
     )
 }
 
@@ -1380,23 +1744,27 @@ fn gpu_snapshot_for_devices(
     budget: TailReadBudget,
     sampled_at: String,
     mut devices: Vec<GpuDeviceSample>,
+    live_sluid_scheduler: Option<&SchedulerOptions>,
+    skipped_out: &mut usize,
 ) -> Result<Option<GpuSnapshot>> {
-    let step_path = metrics_dir.join("steps.jsonl");
-    let step_names = match budget {
-        TailReadBudget::WholeFile => load_step_map(&step_path),
+    let step_path = metrics_dir.join(STEP_MAP_FILE_NAME);
+    let mut step_map = match budget {
+        TailReadBudget::WholeFile => load_captured_step_map(&step_path),
         TailReadBudget::Bounded => {
             // The step map records changes only. Look back as far as the
             // fleet budget allows and leave unobserved bindings unknown.
             let rows = super::polling::read_metrics_tail(&step_path, u64::MAX);
-            step_map_from_lines(rows.lines.iter().map(String::as_str))
+            captured_step_map_from_lines(rows.lines.iter().map(String::as_str))
         }
     };
     let processes = load_gpu_processes_for_timestamp(
-        &metrics_dir.join("gpu_processes.jsonl"),
+        &MetricsFile::GpuProcesses.path_in(metrics_dir),
         &sampled_at,
         attribution,
-        &step_names,
+        &mut step_map,
         budget,
+        live_sluid_scheduler,
+        skipped_out,
     )?;
     inherit_device_attribution(&mut devices, &processes);
     let nodes = summarize_gpu_nodes(&devices);
@@ -1488,7 +1856,14 @@ pub fn latest_service_gpu_attribution(
 ) -> BTreeMap<String, ServiceGpuAttribution> {
     let context = GpuAttributionContext::from_runtime_state(&record.job_id, runtime_state);
     let metrics_dir = metrics_dir_for_record_bounded(record, None);
-    match load_gpu_snapshot(&metrics_dir, Some(&context), TailReadBudget::Bounded) {
+    let mut skipped = 0usize;
+    match load_gpu_snapshot(
+        &metrics_dir,
+        Some(&context),
+        TailReadBudget::Bounded,
+        None,
+        &mut skipped,
+    ) {
         Ok(Some(gpu)) => service_gpu_attribution(&gpu.gpus),
         _ => BTreeMap::new(),
     }
@@ -1503,11 +1878,14 @@ pub(crate) fn latest_service_gpu_attribution_from_rows(
 ) -> BTreeMap<String, ServiceGpuAttribution> {
     let context = GpuAttributionContext::from_runtime_state(&record.job_id, runtime_state);
     let metrics_dir = metrics_dir_for_record_bounded(record, None);
+    let mut skipped = 0usize;
     match gpu_snapshot_from_rows(
         &metrics_dir,
         Some(&context),
         gpu_rows,
         TailReadBudget::Bounded,
+        None,
+        &mut skipped,
     ) {
         Ok(Some(gpu)) => service_gpu_attribution(&gpu.gpus),
         _ => BTreeMap::new(),
@@ -1522,7 +1900,7 @@ fn service_gpu_attribution(devices: &[GpuDeviceSample]) -> BTreeMap<String, Serv
             readings_by_service
                 .entry(service)
                 .or_default()
-                .push(parse_utilization_pct(device.utilization_gpu.as_deref()));
+                .push(MetricReading::parse_str(device.utilization_gpu.as_deref()).non_negative());
         }
     }
     readings_by_service
@@ -1542,20 +1920,30 @@ fn service_gpu_attribution(devices: &[GpuDeviceSample]) -> BTreeMap<String, Serv
 fn load_latest_gpu_devices(
     path: &Path,
     budget: TailReadBudget,
+    skipped_out: &mut usize,
 ) -> Result<Option<(String, Vec<GpuDeviceSample>)>> {
-    let lines = latest_ordered_jsonl_group(path, budget)?;
+    let (lines, skipped) = latest_ordered_jsonl_group(path, budget)?;
+    *skipped_out += skipped;
     let Some(first_line) = lines.first() else {
+        if skipped > 0 {
+            bail!(
+                "skipped {skipped} malformed line(s) and found no valid samples in {}",
+                path.display()
+            );
+        }
         return Ok(None);
     };
     let latest_sampled_at = first_line.sampled_at.clone();
     let mut devices = Vec::with_capacity(lines.len());
 
     for line in lines {
-        let row: GpuDeviceSampleRow = serde_json::from_str(&line.text).context(format!(
-            "failed to parse {} line {}",
-            path.display(),
-            line.number
-        ))?;
+        let row: GpuDeviceSampleRow = serde_json::from_str(&line.text).with_context(|| {
+            format!(
+                "failed to parse {} line {}",
+                path.display(),
+                line.error_line_number(path)
+            )
+        })?;
         devices.push(gpu_device_from_row(row));
     }
     Ok(Some((latest_sampled_at, deduplicate_gpu_devices(devices))))
@@ -1624,16 +2012,6 @@ fn gpu_device_from_row(row: GpuDeviceSampleRow) -> GpuDeviceSample {
     }
 }
 
-/// Parses a sampled GPU utilization reading such as `"88"`, `"88.0"`, or
-/// `"88.5 %"`. Samplers differ in whether they emit integers, floats, or a
-/// trailing percent sign; only finite, non-negative readings are accepted.
-fn parse_utilization_pct(raw: Option<&str>) -> Option<f64> {
-    let trimmed = raw?.trim();
-    let number = trimmed.strip_suffix('%').unwrap_or(trimmed).trim();
-    let value = number.parse::<f64>().ok()?;
-    (value.is_finite() && value >= 0.0).then_some(value)
-}
-
 /// Per-node GPU summaries of one sampler tick's device rows, summarized the
 /// way `stats` summarizes its newest tick (MIG slices counted once, power on
 /// the physical board). `watch` reads its newest tick through this, so its
@@ -1654,32 +2032,40 @@ fn summarize_gpu_nodes(devices: &[GpuDeviceSample]) -> Vec<GpuNodeSummary> {
     grouped
         .into_iter()
         .map(|(node, devices)| {
+            let is_mig =
+                |d: &GpuDeviceSample| DeviceKind::from_raw(d.device_kind.as_deref()).is_mig();
             let mig_parents: BTreeSet<&str> = devices
                 .iter()
-                .filter(|d| d.device_kind.as_deref() == Some("mig"))
+                .filter(|d| is_mig(d))
                 .filter_map(|d| d.parent_uuid.as_deref().filter(|s| !s.trim().is_empty()))
                 .collect();
             let mig_parents_with_util: BTreeSet<&str> = devices
                 .iter()
                 .filter(|d| {
-                    d.device_kind.as_deref() == Some("mig")
-                        && parse_utilization_pct(d.utilization_gpu.as_deref()).is_some()
+                    is_mig(d)
+                        && MetricReading::parse_str(d.utilization_gpu.as_deref())
+                            .non_negative()
+                            .is_some()
                 })
                 .filter_map(|d| d.parent_uuid.as_deref().filter(|s| !s.trim().is_empty()))
                 .collect();
             let mig_parents_with_mem: BTreeSet<&str> = devices
                 .iter()
                 .filter(|d| {
-                    d.device_kind.as_deref() == Some("mig")
-                        && parse_u64(d.memory_used_mib.as_deref()).is_some()
+                    is_mig(d)
+                        && MetricReading::parse_str(d.memory_used_mib.as_deref())
+                            .as_u64_rounded()
+                            .is_some()
                 })
                 .filter_map(|d| d.parent_uuid.as_deref().filter(|s| !s.trim().is_empty()))
                 .collect();
             let mig_parents_with_mem_total: BTreeSet<&str> = devices
                 .iter()
                 .filter(|d| {
-                    d.device_kind.as_deref() == Some("mig")
-                        && parse_u64(d.memory_total_mib.as_deref()).is_some()
+                    is_mig(d)
+                        && MetricReading::parse_str(d.memory_total_mib.as_deref())
+                            .as_u64_rounded()
+                            .is_some()
                 })
                 .filter_map(|d| d.parent_uuid.as_deref().filter(|s| !s.trim().is_empty()))
                 .collect();
@@ -1687,61 +2073,60 @@ fn summarize_gpu_nodes(devices: &[GpuDeviceSample]) -> Vec<GpuNodeSummary> {
                 .iter()
                 .copied()
                 .filter(|d| {
-                    !(d.device_kind.as_deref() != Some("mig")
+                    !(!is_mig(d)
                         && d.uuid
                             .as_deref()
                             .is_some_and(|uuid| mig_parents.contains(uuid)))
                 })
                 .collect();
-            let physical_devices: Vec<&GpuDeviceSample> = devices
-                .iter()
-                .copied()
-                .filter(|d| d.device_kind.as_deref() != Some("mig"))
-                .collect();
+            let physical_devices: Vec<&GpuDeviceSample> =
+                devices.iter().copied().filter(|d| !is_mig(d)).collect();
             let gpu_count = compute_devices.len();
             let util_values = devices
                 .iter()
                 .copied()
                 .filter(|d| {
-                    !(d.device_kind.as_deref() != Some("mig")
+                    !(!is_mig(d)
                         && d.uuid
                             .as_deref()
                             .is_some_and(|uuid| mig_parents_with_util.contains(uuid)))
                 })
-                .filter_map(|device| parse_utilization_pct(device.utilization_gpu.as_deref()))
+                .filter_map(|device| {
+                    MetricReading::parse_str(device.utilization_gpu.as_deref()).non_negative()
+                })
                 .collect::<Vec<_>>();
             let avg_utilization_gpu = (!util_values.is_empty())
                 .then(|| util_values.iter().sum::<f64>() / util_values.len() as f64);
-            let memory_used_mib = sum_optional_stats(
+            let memory_used_mib = sum_optional_u64_readings(
                 devices
                     .iter()
                     .copied()
                     .filter(|d| {
-                        !(d.device_kind.as_deref() != Some("mig")
+                        !(!is_mig(d)
                             && d.uuid
                                 .as_deref()
                                 .is_some_and(|uuid| mig_parents_with_mem.contains(uuid)))
                     })
                     .map(|device| device.memory_used_mib.as_deref()),
             );
-            let memory_total_mib = sum_optional_stats(
+            let memory_total_mib = sum_optional_u64_readings(
                 devices
                     .iter()
                     .copied()
                     .filter(|d| {
-                        !(d.device_kind.as_deref() != Some("mig")
+                        !(!is_mig(d)
                             && d.uuid
                                 .as_deref()
                                 .is_some_and(|uuid| mig_parents_with_mem_total.contains(uuid)))
                     })
                     .map(|device| device.memory_total_mib.as_deref()),
             );
-            let power_draw_w = sum_optional_f64_stats(
+            let power_draw_w = sum_optional_f64_readings(
                 physical_devices
                     .iter()
                     .map(|device| device.power_draw_w.as_deref()),
             );
-            let power_limit_w = sum_optional_f64_stats(
+            let power_limit_w = sum_optional_f64_readings(
                 physical_devices
                     .iter()
                     .map(|device| device.power_limit_w.as_deref()),
@@ -1759,13 +2144,17 @@ fn summarize_gpu_nodes(devices: &[GpuDeviceSample]) -> Vec<GpuNodeSummary> {
         .collect()
 }
 
-fn sum_optional_stats<'a>(values: impl Iterator<Item = Option<&'a str>>) -> Option<u64> {
-    let parsed = values.filter_map(parse_u64).collect::<Vec<_>>();
+fn sum_optional_u64_readings<'a>(values: impl Iterator<Item = Option<&'a str>>) -> Option<u64> {
+    let parsed = values
+        .filter_map(|raw| MetricReading::parse_str(raw).as_u64_rounded())
+        .collect::<Vec<_>>();
     (!parsed.is_empty()).then(|| parsed.iter().sum())
 }
 
-fn sum_optional_f64_stats<'a>(values: impl Iterator<Item = Option<&'a str>>) -> Option<f64> {
-    let parsed = values.filter_map(parse_f64).collect::<Vec<_>>();
+fn sum_optional_f64_readings<'a>(values: impl Iterator<Item = Option<&'a str>>) -> Option<f64> {
+    let parsed = values
+        .filter_map(|raw| MetricReading::parse_str(raw).non_negative())
+        .collect::<Vec<_>>();
     (!parsed.is_empty()).then(|| parsed.iter().sum())
 }
 
@@ -1773,20 +2162,52 @@ fn load_gpu_processes_for_timestamp(
     path: &Path,
     sampled_at: &str,
     attribution: Option<&GpuAttributionContext>,
-    step_names: &BTreeMap<String, String>,
+    step_map: &mut CapturedStepMap,
     budget: TailReadBudget,
+    live_sluid_scheduler: Option<&SchedulerOptions>,
+    skipped_out: &mut usize,
 ) -> Result<Vec<GpuProcessSample>> {
-    let lines = ordered_jsonl_group_for_timestamp(path, sampled_at, budget)?;
-    let mut processes = Vec::with_capacity(lines.len());
-
+    let (lines, skipped) = ordered_jsonl_group_for_timestamp(path, sampled_at, budget)?;
+    *skipped_out += skipped;
+    let mut rows = Vec::with_capacity(lines.len());
+    let mut needs_sluid_probe = false;
     for line in lines {
-        let row: GpuProcessSampleRow = serde_json::from_str(&line.text).context(format!(
-            "failed to parse {} line {}",
-            path.display(),
-            line.number
-        ))?;
-        let resolved = attribution
-            .and_then(|context| context.resolve_service(step_names, row.cgroup.as_deref()));
+        let row: GpuProcessSampleRow = serde_json::from_str(&line.text).with_context(|| {
+            format!(
+                "failed to parse {} line {}",
+                path.display(),
+                line.error_line_number(path)
+            )
+        })?;
+        if live_sluid_scheduler.is_some()
+            && !needs_sluid_probe
+            && let Some(cgroup) = row.cgroup.as_deref()
+            && let Some((CgroupJobRef::Sluid(sluid), _)) = parse_cgroup_job_step(cgroup)
+            && !step_map.sluid_to_job_id.contains_key(&sluid)
+        {
+            needs_sluid_probe = true;
+        }
+        rows.push(row);
+    }
+    if needs_sluid_probe
+        && let Some(scheduler) = live_sluid_scheduler
+        && let Some(context) = attribution
+        && let Some(sluid) = probe_job_sluid_live(&context.job_id, scheduler)
+    {
+        step_map
+            .sluid_to_job_id
+            .insert(sluid, context.job_id.clone());
+    }
+
+    let mut processes = Vec::with_capacity(rows.len());
+    for row in rows {
+        let resolved = attribution.and_then(|context| {
+            context.resolve_service_with_sluids(
+                &step_map.step_names,
+                &step_map.sluid_to_job_id,
+                row.cgroup.as_deref(),
+            )
+        });
         let (service, distributed) = match &resolved {
             Some((service, distributed)) => (Some(service.clone()), *distributed),
             None => (row.service, false),
@@ -1845,26 +2266,38 @@ fn slurm_snapshot_from_rows(rows: &[SlurmSampleRow]) -> Result<Option<SlurmSampl
 fn load_slurm_sampler_snapshot(
     metrics_dir: &Path,
     budget: TailReadBudget,
+    skipped_out: &mut usize,
 ) -> Result<Option<SlurmSamplerSnapshot>> {
-    let path = metrics_dir.join("slurm.jsonl");
-    let lines = latest_ordered_jsonl_group(&path, budget)?;
+    let path = MetricsFile::Slurm.path_in(metrics_dir);
+    let (lines, skipped) = latest_ordered_jsonl_group(&path, budget)?;
+    *skipped_out += skipped;
     let Some(first_line) = lines.first() else {
+        if skipped > 0 {
+            bail!(
+                "skipped {skipped} malformed line(s) and found no valid samples in {}",
+                path.display()
+            );
+        }
         return Ok(None);
     };
     let latest_sampled_at = first_line.sampled_at.clone();
     let mut steps = Vec::with_capacity(lines.len());
 
     for line in lines {
-        let row: SlurmSampleRow = serde_json::from_str(&line.text).context(format!(
-            "failed to parse {} line {}",
-            path.display(),
-            line.number
-        ))?;
-        let step = step_from_slurm_sample_row(row).context(format!(
-            "failed to parse {} line {}",
-            path.display(),
-            line.number
-        ))?;
+        let row: SlurmSampleRow = serde_json::from_str(&line.text).with_context(|| {
+            format!(
+                "failed to parse {} line {}",
+                path.display(),
+                line.error_line_number(&path)
+            )
+        })?;
+        let step = step_from_slurm_sample_row(row).with_context(|| {
+            format!(
+                "failed to parse {} line {}",
+                path.display(),
+                line.error_line_number(&path)
+            )
+        })?;
         steps.push(step);
     }
 
@@ -2533,10 +2966,16 @@ mod tests {
         }
         fs::write(&path, &rows).expect("write gpu");
 
-        let whole = latest_ordered_jsonl_group(&path, TailReadBudget::WholeFile).expect("whole");
+        let (whole, _) =
+            latest_ordered_jsonl_group(&path, TailReadBudget::WholeFile).expect("whole");
         assert_eq!(whole.len(), group_rows);
-        assert_eq!(whole[0].number, 11, "numbered from the start of the file");
-        let bounded = latest_ordered_jsonl_group(&path, TailReadBudget::Bounded).expect("bounded");
+        assert_eq!(
+            whole[0].error_line_number(&path),
+            11,
+            "numbered from the start of the file"
+        );
+        let (bounded, _) =
+            latest_ordered_jsonl_group(&path, TailReadBudget::Bounded).expect("bounded");
         assert!(bounded.is_empty(), "a group that does not fit is not cut");
 
         // A group that fits is returned whole, numbered from the tail start.
@@ -2546,21 +2985,22 @@ mod tests {
         )
         .expect("write newest row");
         fs::write(&path, &rows).expect("write gpu");
-        let bounded = latest_ordered_jsonl_group(&path, TailReadBudget::Bounded).expect("bounded");
+        let (bounded, _) =
+            latest_ordered_jsonl_group(&path, TailReadBudget::Bounded).expect("bounded");
         assert_eq!(bounded.len(), 1);
         assert_eq!(bounded[0].sampled_at, "2026-04-10T10:00:05Z");
-        assert!(bounded[0].number < group_rows);
+        assert!(bounded[0].error_line_number(&path) < group_rows);
 
         // A timestamp whose group lies before the budget is not searched for
         // beyond it.
-        let missing = ordered_jsonl_group_for_timestamp(
+        let (missing, _) = ordered_jsonl_group_for_timestamp(
             &path,
             "2026-04-10T09:59:00Z",
             TailReadBudget::Bounded,
         )
         .expect("bounded lookup");
         assert!(missing.is_empty());
-        let found = ordered_jsonl_group_for_timestamp(
+        let (found, _) = ordered_jsonl_group_for_timestamp(
             &path,
             "2026-04-10T09:59:00Z",
             TailReadBudget::WholeFile,
@@ -2640,9 +3080,16 @@ mod tests {
         )
         .expect("write gpu processes");
 
-        let snapshot = load_gpu_snapshot(metrics_dir, None, TailReadBudget::WholeFile)
-            .expect("gpu snapshot")
-            .expect("rows");
+        let mut skipped = 0usize;
+        let snapshot = load_gpu_snapshot(
+            metrics_dir,
+            None,
+            TailReadBudget::WholeFile,
+            None,
+            &mut skipped,
+        )
+        .expect("gpu snapshot")
+        .expect("rows");
 
         assert_eq!(snapshot.sampled_at, "2026-12-08T19:02:09Z");
         let devices = snapshot
@@ -2691,10 +3138,14 @@ mod tests {
         }
         fs::write(metrics_dir.join("gpu.jsonl"), gpu_rows).expect("write gpu");
 
-        let (sampled_at, devices) =
-            load_latest_gpu_devices(&metrics_dir.join("gpu.jsonl"), TailReadBudget::WholeFile)
-                .expect("gpu")
-                .expect("rows");
+        let mut skipped = 0usize;
+        let (sampled_at, devices) = load_latest_gpu_devices(
+            &metrics_dir.join("gpu.jsonl"),
+            TailReadBudget::WholeFile,
+            &mut skipped,
+        )
+        .expect("gpu")
+        .expect("rows");
         assert_eq!(sampled_at, latest_sampled_at);
         assert_eq!(devices.len(), 900);
         assert_eq!(devices[0].uuid.as_deref(), Some("gpu-new-0"));
@@ -2717,12 +3168,16 @@ mod tests {
         }
         fs::write(metrics_dir.join("gpu_processes.jsonl"), process_rows)
             .expect("write gpu processes");
+        let mut empty_steps = CapturedStepMap::default();
+        let mut skipped = 0usize;
         let processes = load_gpu_processes_for_timestamp(
             &metrics_dir.join("gpu_processes.jsonl"),
             latest_sampled_at,
             None,
-            &BTreeMap::new(),
+            &mut empty_steps,
             TailReadBudget::WholeFile,
+            None,
+            &mut skipped,
         )
         .expect("processes");
         assert_eq!(processes.len(), 700);
@@ -2745,9 +3200,10 @@ mod tests {
             .expect("write latest slurm row");
         }
         fs::write(metrics_dir.join("slurm.jsonl"), slurm_rows).expect("write slurm");
-        let slurm = load_slurm_sampler_snapshot(metrics_dir, TailReadBudget::WholeFile)
-            .expect("slurm")
-            .expect("rows");
+        let slurm =
+            load_slurm_sampler_snapshot(metrics_dir, TailReadBudget::WholeFile, &mut skipped)
+                .expect("slurm")
+                .expect("rows");
         assert_eq!(slurm.sampled_at, latest_sampled_at);
         assert_eq!(slurm.steps.len(), 800);
         assert_eq!(slurm.steps[0].step_id, "123.0");
@@ -2926,9 +3382,12 @@ mod tests {
         assert_eq!(nodes[0].avg_utilization_gpu, Some(40.0));
         assert_eq!(nodes[0].gpu_count, 6);
 
-        assert_eq!(parse_utilization_pct(Some("88.5 %")), Some(88.5));
-        assert_eq!(parse_utilization_pct(Some("%")), None);
-        assert_eq!(parse_utilization_pct(Some("")), None);
+        assert_eq!(
+            MetricReading::parse_str(Some("88.5 %")).non_negative(),
+            Some(88.5)
+        );
+        assert_eq!(MetricReading::parse_str(Some("%")).non_negative(), None);
+        assert_eq!(MetricReading::parse_str(Some("")).non_negative(), None);
     }
 
     #[test]
@@ -3212,9 +3671,11 @@ mod tests {
         )
         .expect("write slurm.jsonl");
 
-        let snap = load_slurm_sampler_snapshot(tmpdir.path(), TailReadBudget::WholeFile)
-            .expect("load slurm snapshot")
-            .expect("some snapshot");
+        let mut skipped = 0usize;
+        let snap =
+            load_slurm_sampler_snapshot(tmpdir.path(), TailReadBudget::WholeFile, &mut skipped)
+                .expect("load slurm snapshot")
+                .expect("some snapshot");
         assert_eq!(
             snap.steps.len(),
             2,
@@ -3223,5 +3684,337 @@ mod tests {
         assert_eq!(snap.steps[0].step_id, "13.0");
         assert_eq!(snap.steps[0].ave_cpu, "00:01:39");
         assert_eq!(snap.steps[1].step_id, "13.1");
+    }
+
+    #[test]
+    fn stats_surfaces_newer_sampler_protocol_warning_and_clears_cpu_only_gpu_degradation() {
+        use crate::job::model::{SUBMISSION_SCHEMA_VERSION, SubmissionKind};
+
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let root = tmpdir.path();
+        let job_root = root.join(".hpc-compose/77109");
+        let metrics_dir = job_root.join("metrics");
+        fs::create_dir_all(&metrics_dir).expect("metrics dir");
+        fs::write(
+            metrics_dir.join("meta.json"),
+            serde_json::json!({
+                "sampler_protocol": 99,
+                "interval_seconds": 5,
+                "collectors": [
+                    {
+                        "name": "gpu",
+                        "enabled": true,
+                        "available": false,
+                        "coverage": {
+                            "scope": "unknown",
+                            "expected_nodes": 1,
+                            "observed_nodes": 0,
+                            "degraded": true,
+                            "reason": "no GPU telemetry tool (nvidia-smi, amd-smi, rocm-smi) is available on n0"
+                        },
+                        "notes": ["no GPU telemetry tool"]
+                    },
+                    {
+                        "name": "cpu",
+                        "enabled": true,
+                        "available": true,
+                        "coverage": {
+                            "scope": "allocation",
+                            "expected_nodes": 1,
+                            "observed_nodes": 1,
+                            "degraded": false
+                        },
+                        "notes": []
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .expect("meta.json");
+        fs::write(
+            metrics_dir.join("cpu.jsonl"),
+            "{\"sampled_at\":\"2026-04-10T10:00:00Z\",\"node\":\"n0\",\"cpu_util_pct\":25.0,\"core_count\":16}\n",
+        )
+        .expect("cpu.jsonl");
+        fs::write(
+            job_root.join("host.json"),
+            serde_json::json!({ "schema_version": 1, "gpus": [] }).to_string(),
+        )
+        .expect("host.json");
+
+        let record = SubmissionRecord {
+            schema_version: SUBMISSION_SCHEMA_VERSION,
+            backend: SubmissionBackend::Slurm,
+            kind: SubmissionKind::Main,
+            job_id: "77109".to_string(),
+            submitted_at: 1_775_815_200,
+            compose_file: root.join("compose.yaml"),
+            overlay_files: Vec::new(),
+            submit_dir: root.to_path_buf(),
+            script_path: root.join("job.sbatch"),
+            cache_dir: root.join("cache"),
+            runtime_root: None,
+            batch_log: job_root.join("logs/batch.out"),
+            batch_log_managed: true,
+            service_logs: BTreeMap::new(),
+            artifact_export_dir: None,
+            resume_dir: None,
+            service_name: None,
+            command_override: None,
+            requested_walltime: None,
+            slurm_array: None,
+            config_snapshot_yaml: Some(
+                "name: cpu-only\nslurm:\n  metrics:\n    enabled: true\nservices:\n  app:\n    image: alpine:3.20\n"
+                    .to_string(),
+            ),
+            cached_artifacts: Vec::new(),
+            provenance: None,
+            script_sha256: None,
+            archived_script_path: None,
+            lineage: None,
+            cluster_profile: None,
+        };
+
+        let snap = build_stats_snapshot_from_record_bounded(
+            record,
+            &StatsOptions::default(),
+            true,
+            Some(root),
+        )
+        .expect("stats snapshot");
+        assert!(
+            snap.notes
+                .iter()
+                .any(|note| note.contains("sampler protocol version 99")),
+            "expected protocol version warning in notes: {:?}",
+            snap.notes
+        );
+        let gpu_collector = snap
+            .sampler
+            .as_ref()
+            .and_then(|s| s.collectors.iter().find(|c| c.name == "gpu"))
+            .expect("gpu collector");
+        assert!(
+            !gpu_collector.enabled,
+            "CPU-only job must disable GPU collector"
+        );
+        assert!(
+            gpu_collector.coverage.is_none(),
+            "CPU-only job must not keep degraded GPU coverage"
+        );
+        assert!(
+            gpu_collector
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("no GPU on this job")),
+            "expected 'no GPU on this job' note: {:?}",
+            gpu_collector.note
+        );
+    }
+
+    #[test]
+    fn slurm_2605_sluid_cgroup_paths_parse_and_resolve_via_step_map_without_guessing() {
+        // Slurm 26.05+ cgroup v2 SLUID paths (bare, sluid_-prefixed, job_-prefixed).
+        assert_eq!(
+            parse_cgroup_job_step(
+                "0::/system.slice/slurmstepd.scope/s8FXKTA79XAR00/step_0/user/task_0"
+            ),
+            Some((
+                CgroupJobRef::Sluid("s8FXKTA79XAR00".to_string()),
+                "0".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_cgroup_job_step(
+                "0::/system.slice/slurmstepd.scope/sluid_s8FXKTA79XAR00/step_2/user/task_1"
+            ),
+            Some((
+                CgroupJobRef::Sluid("s8FXKTA79XAR00".to_string()),
+                "2".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_cgroup_job_step(
+                "0::/system.slice/slurmstepd.scope/job_s8FXKTA79XAR00/step_3/user/task_0"
+            ),
+            Some((
+                CgroupJobRef::Sluid("s8FXKTA79XAR00".to_string()),
+                "3".to_string()
+            ))
+        );
+        // Slurm 26.05+ cgroup v1 SLUID path.
+        assert_eq!(
+            parse_cgroup_job_step("10:devices:/slurm/uid_1000/s8FXKTA79XAR00/step_4/task_0"),
+            Some((
+                CgroupJobRef::Sluid("s8FXKTA79XAR00".to_string()),
+                "4".to_string()
+            ))
+        );
+        // Invalid short/non-SLUID names still return None.
+        assert_eq!(
+            parse_cgroup_job_step("0::/system.slice/job_abc/step_1"),
+            None
+        );
+        assert_eq!(
+            parse_cgroup_job_step("0::/system.slice/slurmstepd.scope/short/step_0"),
+            None
+        );
+
+        let step_map = captured_step_map_from_lines(
+            [
+                r#"{"sampled_at":"2026-06-01T00:00:00Z","step_id":"555.0","step_name":"hpc-compose:trainer","sluid":"s8FXKTA79XAR00"}"#,
+                r#"{"sampled_at":"2026-06-01T00:00:00Z","step_id":"999.0","step_name":"hpc-compose:trainer","sluid":"s9OTHERJOB0001"}"#,
+            ]
+            .into_iter(),
+        );
+        let context =
+            GpuAttributionContext::new("555", &[("hpc-compose:trainer", "trainer", true)]);
+
+        // Matching SLUID maps cleanly to `555.0` -> `trainer`.
+        assert_eq!(
+            context.resolve_service_with_sluids(
+                &step_map.step_names,
+                &step_map.sluid_to_job_id,
+                Some("0::/system.slice/slurmstepd.scope/s8FXKTA79XAR00/step_0/user/task_0")
+            ),
+            Some(("trainer".to_string(), true))
+        );
+        // Foreign job SLUID -> None (never guesses).
+        assert_eq!(
+            context.resolve_service_with_sluids(
+                &step_map.step_names,
+                &step_map.sluid_to_job_id,
+                Some("0::/system.slice/slurmstepd.scope/s9OTHERJOB0001/step_0/user/task_0")
+            ),
+            None
+        );
+        // Unknown/unmapped SLUID -> None (never guesses).
+        assert_eq!(
+            context.resolve_service_with_sluids(
+                &step_map.step_names,
+                &step_map.sluid_to_job_id,
+                Some("0::/system.slice/slurmstepd.scope/s7UNKNOWN00099/step_0/user/task_0")
+            ),
+            None
+        );
+        // Legacy numeric job_<digits> path continues to work identically.
+        assert_eq!(
+            context.resolve_service_with_sluids(
+                &step_map.step_names,
+                &step_map.sluid_to_job_id,
+                Some("0::/system.slice/slurmstepd.scope/job_555/step_0/user/task_0")
+            ),
+            Some(("trainer".to_string(), true))
+        );
+    }
+
+    #[test]
+    fn decode_ordered_jsonl_suffix_skips_malformed_and_non_utf8_lines_preserving_valid_prior_samples()
+     {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let metrics_dir = tmpdir.path();
+        fs::write(
+            metrics_dir.join("meta.json"),
+            r#"{"interval_seconds":5,"collectors":[{"name":"gpu","enabled":true,"available":true}]}"#,
+        )
+        .expect("meta");
+        let mut raw = Vec::new();
+        raw.extend_from_slice(
+            br#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n0","index":"0","uuid":"GPU-0","utilization_gpu":"77"}"#,
+        );
+        raw.push(b'\n');
+        raw.extend_from_slice(b"{\"sampled_at\":\"2026-04-10T10:00:05Z\",\"broken\":\xff\xfe\n");
+        raw.extend_from_slice(b"{\"sampled_at\":\"2026-04-10T10:00:10Z\",\"truncated\":");
+        fs::write(metrics_dir.join("gpu.jsonl"), &raw).expect("gpu");
+
+        let outcome = load_sampler_snapshot(metrics_dir, None);
+        let gpu = outcome
+            .sampler
+            .expect("sampler")
+            .gpu
+            .expect("valid prior GPU sample must be preserved");
+        assert_eq!(gpu.sampled_at, "2026-04-10T10:00:00Z");
+        assert_eq!(gpu.gpus.len(), 1);
+        assert_eq!(gpu.gpus[0].utilization_gpu.as_deref(), Some("77"));
+        assert!(
+            outcome
+                .notes
+                .iter()
+                .any(|note| note.contains("skipped 2 malformed GPU sampler row(s)")),
+            "expected skipped-row note: {:?}",
+            outcome.notes
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_job_sluid_live_uses_configured_binaries_enforces_timeout_and_skips_offline() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let bin_dir = tmpdir.path().join("bin");
+        fs::create_dir_all(&bin_dir).expect("bin dir");
+        let scontrol_called = tmpdir.path().join("scontrol.called");
+        let scontrol = bin_dir.join("scontrol");
+        fs::write(
+            &scontrol,
+            format!(
+                "#!/bin/sh\ntouch '{}'\necho 'JobId=555 SLUID=s8FXKTA79XAR00 JobState=RUNNING'\n",
+                scontrol_called.display()
+            ),
+        )
+        .expect("scontrol");
+        fs::set_permissions(&scontrol, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let sacct = bin_dir.join("sacct");
+        fs::write(&sacct, "#!/bin/sh\nexit 1\n").expect("sacct");
+        fs::set_permissions(&sacct, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let scheduler = SchedulerOptions {
+            squeue_bin: bin_dir.join("squeue").display().to_string(),
+            sacct_bin: sacct.display().to_string(),
+        };
+        assert_eq!(
+            probe_job_sluid_live("555", &scheduler).as_deref(),
+            Some("s8FXKTA79XAR00")
+        );
+        assert!(scontrol_called.exists());
+
+        // Offline/archive mode must NOT invoke scontrol or sacct even when an
+        // unmapped SLUID appears in gpu_processes.jsonl.
+        let _ = fs::remove_file(&scontrol_called);
+        let archive = tmpdir.path().join("archive");
+        let metrics_dir = archive.join(".hpc-compose/555/metrics");
+        fs::create_dir_all(&metrics_dir).expect("metrics");
+        fs::write(
+            metrics_dir.join("meta.json"),
+            r#"{"interval_seconds":5,"collectors":[{"name":"gpu","enabled":true,"available":true}]}"#,
+        )
+        .expect("meta");
+        fs::write(
+            metrics_dir.join("gpu.jsonl"),
+            r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n0","index":"0","uuid":"GPU-0","utilization_gpu":"50"}"#,
+        )
+        .expect("gpu");
+        fs::write(
+            metrics_dir.join("gpu_processes.jsonl"),
+            r#"{"sampled_at":"2026-04-10T10:00:00Z","gpu_uuid":"GPU-0","pid":"10","cgroup":"0::/system.slice/slurmstepd.scope/s8FXKTA79XAR00/step_0/user/task_0"}"#,
+        )
+        .expect("procs");
+        let mut record = super::super::record::tracked_record(
+            &archive.join("compose.yaml"),
+            "555",
+            1_700_000_000,
+            "main",
+        );
+        record.runtime_root = Some(archive.join(".hpc-compose"));
+        let opts = StatsOptions {
+            scheduler,
+            ..StatsOptions::default()
+        };
+        let _ = build_stats_snapshot_from_record(record, &opts, true).expect("archive stats");
+        assert!(
+            !scontrol_called.exists(),
+            "offline/archive stats must not spawn live scontrol/sacct SLUID probes"
+        );
     }
 }

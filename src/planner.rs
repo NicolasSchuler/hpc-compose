@@ -15,8 +15,8 @@ use crate::spec::ComposeSpec;
 use crate::spec_error::mark_spec_validation_error;
 
 pub use model::{
-    ExecutionSpec, ImageSource, Plan, PlanOptions, PlannedService, PreparedImageSpec,
-    ServicePlacement, ServicePlacementMode,
+    AllocationCeiling, ExecutionSpec, ImageSource, Plan, PlanOptions, PlannedService,
+    PreparedImageSpec, ServicePlacement, ServicePlacementMode,
 };
 pub use normalize::apply_resource_profile_defaults;
 pub(crate) use normalize::{normalize_mount_destination, normalize_runtime_mounts};

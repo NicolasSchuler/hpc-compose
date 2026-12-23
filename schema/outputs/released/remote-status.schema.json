@@ -1,0 +1,133 @@
+{
+  "$defs": {
+    "FreshnessLevel": {
+      "description": "Observer transport freshness state (orthogonal to [`AttentionLevel`]).",
+      "oneOf": [
+        {
+          "const": "live",
+          "description": "Observation is current (or the job is terminal / replayed from archive).",
+          "type": "string"
+        },
+        {
+          "const": "stale",
+          "description": "Live job state has not been updated within the expected freshness window.",
+          "type": "string"
+        },
+        {
+          "const": "auth_required",
+          "description": "Remote SSH ControlMaster session is absent or expired; 2FA/OTP login needed.",
+          "type": "string"
+        },
+        {
+          "const": "offline",
+          "description": "Local host is offline or remote login node is unreachable over the network.",
+          "type": "string"
+        }
+      ]
+    },
+    "RemoteSessionStatusEntry": {
+      "description": "Local zero-packet SSH ControlMaster session status for one profile or host.",
+      "properties": {
+        "authenticated": {
+          "type": "boolean"
+        },
+        "control_persist_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "estimated_expires_in_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "freshness": {
+          "$ref": "#/$defs/FreshnessLevel"
+        },
+        "login_host": {
+          "type": "string"
+        },
+        "next_command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_state": {
+          "type": "string"
+        },
+        "socket_age_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "socket_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "socket_present": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "login_host",
+        "authenticated",
+        "session_state",
+        "freshness",
+        "socket_present"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/remote-status.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`remote status` JSON output (`--format json`).",
+  "properties": {
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "sessions": {
+      "items": {
+        "$ref": "#/$defs/RemoteSessionStatusEntry"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "sessions"
+  ],
+  "title": "RemoteStatusOutput",
+  "type": "object"
+}

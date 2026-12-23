@@ -19,12 +19,14 @@ use std::fmt::Write as _;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::design_tokens::{ThemePalette, design_tokens};
+use crate::insight::files::strip_ansi_sequences;
 use crate::insight::patterns::PatternSeverity;
-use crate::job::{AllocationEvidence, PhaseSourceKind, format_uptime_pct_floor};
+use crate::insight::run_telemetry::{RunHealthTone, SamplingAdequacyTier, format_mib_as_gib};
+use crate::job::{AllocationEvidence, JobState, PhaseSourceKind, format_uptime_pct_floor};
 
 use super::series::{
     LANE_NOT_STARTED, ReportServiceLane, SingleRunReportModel, WINDOW_LABEL_SEPARATOR,
-    format_duration_short, format_energy_wh,
+    format_duration_short, format_energy_wh, run_health_for_model, sampling_adequacy_for_model,
 };
 use crate::time_util::format_gpu_time;
 
@@ -36,6 +38,8 @@ const GROUP_WHAT_RAN: &str = "WHAT RAN";
 const GROUP_WHAT_IT_COST: &str = "WHAT IT COST";
 /// Group heading above the telemetry uptime and its gap sentence.
 const GROUP_HOW_MUCH_WAS_MEASURED: &str = "HOW MUCH WAS MEASURED";
+/// Group heading above requested vs used time, host memory, and GPU memory (full layout only).
+const GROUP_REQUESTED_VS_USED: &str = "REQUESTED vs USED";
 /// Group heading above utilization, memory and power (full layout only).
 const GROUP_DETAILS: &str = "DETAILS";
 
@@ -101,6 +105,11 @@ enum ReceiptVerdict {
 struct ReceiptRow {
     label: String,
     value: String,
+    /// Optional indented sub-line rendered beneath the row when a breakdown
+    /// would overflow a single fixed-width receipt row.
+    note: Option<String>,
+    /// Draws `note` in the caution colour on SVG when true (e.g., time limit hit).
+    note_caution: bool,
 }
 
 impl ReceiptRow {
@@ -108,6 +117,26 @@ impl ReceiptRow {
         Self {
             label: label.to_string(),
             value,
+            note: None,
+            note_caution: false,
+        }
+    }
+
+    fn with_note(label: &str, value: String, note: String) -> Self {
+        Self {
+            label: label.to_string(),
+            value,
+            note: Some(note),
+            note_caution: false,
+        }
+    }
+
+    fn with_caution_note(label: &str, value: String, note: String) -> Self {
+        Self {
+            label: label.to_string(),
+            value,
+            note: Some(note),
+            note_caution: true,
         }
     }
 }
@@ -200,6 +229,11 @@ struct ReceiptView {
     hardware_line: String,
     verdict: ReceiptVerdict,
     status_label: String,
+    /// Optional unified health detail line when `RunHealth::short_reason` adds
+    /// context beyond `status_label` (e.g. `COMPLETED · not measured`,
+    /// `COMPLETED · partly measured (71%)`, `COMPLETED · GPU never used`,
+    /// `FAILED · client exit 1`).
+    health_detail: Option<String>,
     /// `WHAT RAN`.
     services: Vec<ReceiptServiceLine>,
     /// Services beyond [`MAX_SERVICE_LINES`], counted instead of listed.
@@ -209,41 +243,59 @@ struct ReceiptView {
     /// `HOW MUCH WAS MEASURED`.
     measured_rows: Vec<ReceiptRow>,
     measured_note: Option<ReceiptNote>,
+    /// Sampling-adequacy caution when sampling was too coarse for the run (`ANA-03`).
+    sampling_note: Option<ReceiptNote>,
+    /// `REQUESTED vs USED` (full layout only, `FEAT-02` + `FEAT-16`).
+    requested_vs_used_rows: Vec<ReceiptRow>,
     /// `DETAILS` (full layout only).
     detail_rows: Vec<ReceiptRow>,
     gpu_util_mean_pct: Option<f64>,
     gpu_util_p95_pct: Option<f64>,
     app_metrics: Vec<ReceiptAppMetricLine>,
-    findings_headline: String,
+    /// Up to two finding headline lines (`ANA-16`).
+    findings_lines: Vec<String>,
     findings_tone: FindingsTone,
     dataset_short: String,
     bundle_short: Option<String>,
+    script_short: Option<String>,
     tool_version: String,
 }
 
 fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) -> ReceiptView {
     let snapshot = &model.stats_output.inner;
     let summary = snapshot.summary.as_ref();
+    let health = run_health_for_model(model);
+    let adequacy = sampling_adequacy_for_model(model);
     let state_raw = snapshot.scheduler.state.trim();
     let status_upper = if state_raw.is_empty() {
-        "UNKNOWN".to_string()
+        health
+            .short_reason
+            .split(" · ")
+            .next()
+            .unwrap_or("UNKNOWN")
+            .to_string()
     } else {
         state_raw.to_ascii_uppercase()
     };
+    let verdict = match health.tone {
+        RunHealthTone::Healthy => ReceiptVerdict::Completed,
+        RunHealthTone::Failed => ReceiptVerdict::Failed,
+        RunHealthTone::Progressing => ReceiptVerdict::Running,
+        RunHealthTone::Warning => ReceiptVerdict::Partial,
+    };
+    let health_detail = (health.short_reason != status_upper)
+        .then(|| format!("{} {}", health.glyph, health.short_reason));
     let has_critical_or_warn = model.diagnostics.iter().any(|d| {
         matches!(
             d.severity,
             PatternSeverity::Warn | PatternSeverity::Critical
         )
     });
-    // A run whose sampler left nothing (metrics were off) has no uptime to
-    // state: zero percent would read as a sampler that failed, and there are
-    // no totals for the verdict to qualify.
     let sampler_ran = snapshot.sampler.is_some() || model.sampling.sample_count > 0;
     let uptime_pct = model
         .sampling
         .telemetry_uptime_pct
-        .filter(|pct| sampler_ran && pct.is_finite());
+        .filter(|pct| sampler_ran && model.sampling.sample_count > 0 && pct.is_finite());
 
     // Hardware line: nodes + GPU count & model from host_facts.
     let node_count = snapshot
@@ -259,7 +311,9 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
         .map(|h| h.gpus.as_slice())
         .unwrap_or(&[]);
     // GPUs of the whole allocation, when the evidence states them.
-    let gpu_count = if !gpu_facts.is_empty() {
+    let gpu_count = if model.cpu_only_job {
+        None
+    } else if !gpu_facts.is_empty() {
         Some(gpu_facts.len().saturating_mul(node_count))
     } else if !model.device_heatmap.is_empty() {
         Some(model.device_heatmap.len())
@@ -332,6 +386,73 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
             .unwrap_or_else(|| "—".to_string()),
     ));
 
+    if let (Some(gpus), Some(wall_s)) = (
+        gpu_count.filter(|&n| n > 0),
+        model.wall_seconds.filter(|w| w.is_finite() && *w > 0.0),
+    ) {
+        let gpu_hours = (gpus as f64 * wall_s) / 3600.0;
+        cost_rows.push(ReceiptRow::new(
+            "GPU TIME",
+            format!(
+                "{gpus} GPU{} × {} = {gpu_hours:.2} GPU-h",
+                if gpus == 1 { "" } else { "s" },
+                format_duration_short(wall_s)
+            ),
+        ));
+    }
+
+    // CLI-31: show booked CPU core-hours alongside wall time using the job's
+    // requested/allocated CPU count (never the whole physical node's core count).
+    let allocated_cpus = model
+        .requested_cpus
+        .or_else(|| {
+            snapshot
+                .steps
+                .iter()
+                .filter_map(|step| {
+                    step.alloc_tres_map
+                        .get("cpu")
+                        .and_then(|v| v.parse::<u64>().ok())
+                })
+                .max()
+        })
+        .filter(|&n| n > 0);
+    if let (Some(cpus), Some(wall_s)) = (
+        allocated_cpus,
+        model.wall_seconds.filter(|w| w.is_finite() && *w > 0.0),
+    ) {
+        let core_hours = (cpus as f64 * wall_s) / 3600.0;
+        let formatted_hours = if core_hours < 0.1 {
+            format!("{core_hours:.3}")
+        } else {
+            format!("{core_hours:.2}")
+        };
+        cost_rows.push(ReceiptRow::new(
+            "CPU TIME",
+            format!(
+                "{cpus} CPU{} × {} = {formatted_hours} core-h",
+                if cpus == 1 { "" } else { "s" },
+                format_duration_short(wall_s)
+            ),
+        ));
+    } else if let Some(core_hours) = snapshot
+        .accounting
+        .as_ref()
+        .and_then(|acc| acc.summary.as_ref())
+        .and_then(|sum| sum.allocated_cpu_hours)
+        .filter(|h| h.is_finite() && *h > 0.0)
+    {
+        let formatted_hours = if core_hours < 0.1 {
+            format!("{core_hours:.3}")
+        } else {
+            format!("{core_hours:.2}")
+        };
+        cost_rows.push(ReceiptRow::new(
+            "CPU TIME",
+            format!("{formatted_hours} core-h"),
+        ));
+    }
+
     let energy_wh = summary
         .and_then(|s| s.gpu_energy_wh)
         .filter(|v| v.is_finite());
@@ -344,8 +465,10 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
         cost_rows.push(ReceiptRow::new("GPU ENERGY", energy_str));
     }
 
-    // Idle time the run declared as expected (`expect_idle` phases such as a
-    // model load), so the total is not read as waste.
+    let uncovered_s = summary.map_or(0.0, |s| s.uncovered_seconds).max(0.0);
+
+    // Idle time the run declared as planned (`expect_idle` phases such as a
+    // model load), split into planned and unplanned parts (`ANA-13`, `ANA-28`).
     let declared_idle_s = snapshot
         .phases
         .as_ref()
@@ -365,38 +488,72 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
                 format_gpu_time(gpu_seconds)
             }
         };
-        let expected = declared_idle_s
-            .map(|declared| format!(" · {} expected", idle_amount(declared.min(idle_s))))
-            .unwrap_or_default();
-        let idle_str = match model.totals_evidence.idle_gpu {
-            AllocationEvidence::Complete => {
-                format!("{}{expected}", idle_amount(idle_s))
+        let planned_unplanned = declared_idle_s.map(|declared| {
+            let planned = declared.min(idle_s);
+            let unplanned = (idle_s - planned).max(0.0);
+            format!(
+                "{} planned · {} unplanned",
+                idle_amount(planned),
+                idle_amount(unplanned)
+            )
+        });
+        let make_idle_row = |prefix: &str| {
+            let base = format!("{prefix}{}", idle_amount(idle_s));
+            if let Some(ref detail) = planned_unplanned {
+                let inline = format!("{base} ({detail})");
+                if UnicodeWidthStr::width("GPU IDLE") + 2 + UnicodeWidthStr::width(inline.as_str())
+                    <= TEXT_INNER_WIDTH
+                {
+                    ReceiptRow::new("GPU IDLE", inline)
+                } else {
+                    ReceiptRow::with_note("GPU IDLE", base, detail.clone())
+                }
+            } else {
+                ReceiptRow::new("GPU IDLE", base)
             }
-            AllocationEvidence::LowerBound => {
-                format!("≥ {}{expected}", idle_amount(idle_s))
-            }
-            AllocationEvidence::PartialNodeScope => "— (partial scope)".to_string(),
         };
-        cost_rows.push(ReceiptRow::new("GPU IDLE", idle_str));
+        let idle_row = match model.totals_evidence.idle_gpu {
+            AllocationEvidence::Complete => make_idle_row(""),
+            AllocationEvidence::LowerBound if idle_s < 0.5 => {
+                // `GPU IDLE ≥ 0s` on partial coverage says nothing (`ANA-28`).
+                let text = match uptime_pct {
+                    Some(pct) => {
+                        let floored = format_uptime_pct_floor(pct, uncovered_s);
+                        let pct_s = if (floored - floored.round()).abs() < 0.05 {
+                            format!("{floored:.0}%")
+                        } else {
+                            format!("{floored:.1}%")
+                        };
+                        format!("unknown (only {pct_s} measured)")
+                    }
+                    None => "unknown (partial telemetry)".to_string(),
+                };
+                ReceiptRow::new("GPU IDLE", text)
+            }
+            AllocationEvidence::LowerBound => make_idle_row("≥ "),
+            AllocationEvidence::PartialNodeScope => {
+                ReceiptRow::new("GPU IDLE", "— (partial scope)".to_string())
+            }
+        };
+        cost_rows.push(idle_row);
     }
 
     if let Some(intensity) = co2_g_per_kwh.filter(|v| v.is_finite() && *v >= 0.0) {
         let co2_str = match (energy_wh, model.totals_evidence.gpu_energy) {
             (Some(wh), AllocationEvidence::Complete) => {
                 let grams = (wh / 1000.0) * intensity;
-                format!("{} (@ {intensity:.0} g/kWh)", format_co2_grams(grams))
+                format!("{} @ {intensity:.0} g/kWh", format_co2_grams(grams))
             }
             (Some(wh), AllocationEvidence::LowerBound) => {
                 let grams = (wh / 1000.0) * intensity;
-                format!("≥ {} (@ {intensity:.0} g/kWh)", format_co2_grams(grams))
+                format!("≥ {} @ {intensity:.0} g/kWh", format_co2_grams(grams))
             }
             _ => "— (energy unavailable)".to_string(),
         };
-        cost_rows.push(ReceiptRow::new("EST. CO2", co2_str));
+        cost_rows.push(ReceiptRow::new("EST. CO2 (GPU only)", co2_str));
     }
 
     // HOW MUCH WAS MEASURED.
-    let uncovered_s = summary.map_or(0.0, |s| s.uncovered_seconds).max(0.0);
     let uptime_str = match uptime_pct {
         Some(pct) => format!("{:.1}%", format_uptime_pct_floor(pct, uncovered_s)),
         None => "—".to_string(),
@@ -407,55 +564,67 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
         model.totals_evidence.gpu_energy,
         model.totals_evidence.idle_gpu,
     ];
-    let not_observed = || {
+    let not_measured = || {
         if uncovered_s >= 0.5 {
-            format!("{} not observed", format_duration_short(uncovered_s))
+            format!("{} not measured", format_duration_short(uncovered_s))
         } else {
             "telemetry had gaps".to_string()
         }
     };
-    // The sentence and the `▲` verdict come from this one decision, so the
-    // verdict never appears without the line that explains it.
-    let measured_note = if sampler_ran && evidence.contains(&AllocationEvidence::PartialNodeScope) {
+    let measured_note = if model.sampling.sample_count == 0 && !model.metrics_enabled {
+        Some(ReceiptNote {
+            text: "metrics were off for this run".to_string(),
+            caution: false,
+        })
+    } else if uptime_pct.is_none() {
+        Some(ReceiptNote {
+            text: "no telemetry recorded for this run".to_string(),
+            caution: true,
+        })
+    } else if evidence.contains(&AllocationEvidence::PartialNodeScope) {
         Some(ReceiptNote {
             text: if has_totals {
-                "allocation partly observed · totals not stated".to_string()
+                "partial node coverage · totals not stated".to_string()
             } else {
-                "allocation partly observed".to_string()
+                "partial node coverage".to_string()
             },
             caution: true,
         })
-    } else if sampler_ran && evidence.contains(&AllocationEvidence::LowerBound) {
+    } else if evidence.contains(&AllocationEvidence::LowerBound) {
         Some(ReceiptNote {
             text: if has_totals {
-                format!("{} · totals are lower bounds", not_observed())
+                format!("{} · totals are lower bounds", not_measured())
             } else {
-                not_observed()
+                not_measured()
             },
             caution: true,
         })
     } else if uptime_pct.is_some_and(|pct| pct < 95.0) {
         Some(ReceiptNote {
-            text: not_observed(),
+            text: not_measured(),
             caution: true,
         })
-    } else if uptime_pct.is_none() {
+    } else if uncovered_s >= 0.5 {
+        // Complete evidence with a short unobserved tail: honest plain note,
+        // never "lower bounds" or "partial node coverage" (`ANA-02`).
         Some(ReceiptNote {
-            text: "no telemetry recorded for this run".to_string(),
+            text: format!(
+                "last {} after sampler stopped",
+                format_duration_short(uncovered_s)
+            ),
             caution: false,
         })
     } else {
         None
     };
-    let verdict = if snapshot.scheduler.failed {
-        ReceiptVerdict::Failed
-    } else if !snapshot.scheduler.terminal {
-        ReceiptVerdict::Running
-    } else if measured_note.as_ref().is_some_and(|note| note.caution) {
-        ReceiptVerdict::Partial
-    } else {
-        ReceiptVerdict::Completed
-    };
+
+    let sampling_note = (adequacy.tier == SamplingAdequacyTier::Coarse)
+        .then(|| adequacy.warning.clone())
+        .flatten()
+        .map(|text| ReceiptNote {
+            text,
+            caution: true,
+        });
 
     // DETAILS.
     let mut detail_rows = Vec::new();
@@ -469,14 +638,11 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
         .and_then(|s| s.gpu_util_pct.as_ref())
         .and_then(|u| u.mean)
         .filter(|v| v.is_finite());
-    let gpu_p95 = model
-        .percentiles
-        .gpu_p95
-        .or_else(|| {
-            summary
-                .and_then(|s| s.gpu_util_pct.as_ref())
-                .and_then(|u| u.p95)
-        })
+    // Time-weighted p95 matching `stats` and HTML (`ANA-12`).
+    let gpu_p95 = summary
+        .and_then(|s| s.gpu_util_pct.as_ref())
+        .and_then(|u| u.p95)
+        .or(model.percentiles.gpu_p95)
         .filter(|v| v.is_finite());
     if gpu_mean.is_some() || gpu_p95.is_some() {
         let mean_s = gpu_mean.map_or_else(|| "—".to_string(), |v| format!("{v:.1}%"));
@@ -490,9 +656,10 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
         .and_then(|u| u.mean)
         .filter(|v| v.is_finite())
     {
-        let p95_s = model
-            .percentiles
-            .cpu_p95
+        let p95_s = summary
+            .and_then(|s| s.cpu_util_pct.as_ref())
+            .and_then(|u| u.p95)
+            .or(model.percentiles.cpu_p95)
             .filter(|v| v.is_finite())
             .map_or_else(|| "—".to_string(), |v| format!("{v:.1}%"));
         detail_rows.push(ReceiptRow::new(
@@ -501,22 +668,133 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
         ));
     }
 
-    if let Some(used_gib) = model
+    // Single-step MiB -> GiB formatting to avoid double rounding (`ANA-12`).
+    let peak_vram_mib = model
         .percentiles
-        .vram_used_peak_gib
-        .filter(|v| v.is_finite())
-    {
-        let vram_str = match model.percentiles.vram_total_gib.filter(|v| v.is_finite()) {
-            Some(total_gib) if total_gib > 0.0 => {
-                format!("{used_gib:.1} / {total_gib:.1} GiB")
+        .vram_used_peak_mib
+        .or_else(|| model.percentiles.vram_used_peak_gib.map(|g| g * 1024.0))
+        .or_else(|| {
+            summary
+                .and_then(|s| s.peak_gpu_memory_mib)
+                .map(|m| m as f64)
+        })
+        .filter(|v| v.is_finite() && *v >= 0.0);
+    let total_vram_mib = model
+        .percentiles
+        .vram_total_mib
+        .or_else(|| model.percentiles.vram_total_gib.map(|g| g * 1024.0))
+        .or_else(|| {
+            if model.totals_evidence.gpu_energy == AllocationEvidence::PartialNodeScope
+                && node_count > 1
+            {
+                return None;
             }
-            _ => format!("{used_gib:.1} GiB"),
+            let sum: u64 = gpu_facts.iter().filter_map(|g| g.memory_total_mib).sum();
+            let total = sum.saturating_mul(node_count as u64);
+            (total > 0).then_some(total as f64)
+        })
+        .filter(|v| v.is_finite() && *v > 0.0);
+
+    // REQUESTED vs USED (`FEAT-02` + `FEAT-16`, rendered in full layout only).
+    let mut requested_vs_used_rows = Vec::new();
+    let wall_for_limit = if model.analysis_window_unix.is_some() {
+        model.job_wall_seconds
+    } else {
+        model.wall_seconds
+    }
+    .filter(|w| w.is_finite() && *w >= 0.0);
+    if let (Some(wall_s), Some(req_s)) = (
+        wall_for_limit,
+        model.requested_walltime_s.filter(|&s| s > 0),
+    ) {
+        let wall_u64 = wall_s.round() as u64;
+        let pct = ((wall_s / req_s as f64) * 100.0).round() as u64;
+        let value = format!(
+            "{} of {} ({pct}%)",
+            format_duration_short(wall_s),
+            format_duration_short(req_s as f64)
+        );
+        let is_timeout = status_upper == "TIMEOUT"
+            || state_raw
+                .split_whitespace()
+                .next()
+                .is_some_and(|tok| tok.trim_end_matches('+').eq_ignore_ascii_case("TIMEOUT"));
+        let is_terminal =
+            snapshot.scheduler.terminal || JobState::parse(&snapshot.scheduler.state).is_terminal();
+        let row = if is_timeout || wall_s >= req_s as f64 {
+            ReceiptRow::with_caution_note("TIME", value, "Hit the time limit".to_string())
+        } else if is_terminal
+            && req_s > wall_u64
+            && (req_s - wall_u64) >= 60
+            && (wall_s / req_s as f64) <= 0.80
+        {
+            let diff_s = req_s - wall_u64;
+            ReceiptRow::with_note(
+                "TIME",
+                value,
+                format!(
+                    "Ended {} before the {} limit",
+                    format_duration_short(diff_s as f64),
+                    format_duration_short(req_s as f64)
+                ),
+            )
+        } else {
+            ReceiptRow::new("TIME", value)
+        };
+        requested_vs_used_rows.push(row);
+    }
+    if let (Some(peak_mib), Some(req_mib)) = (
+        model.peak_rss_mib.filter(|&m| m > 0),
+        model.requested_memory_mib.filter(|&m| m > 0),
+    ) {
+        let pct = ((peak_mib as f64 / req_mib as f64) * 100.0).round() as u64;
+        let value = if peak_mib < 1024 && req_mib < 1024 {
+            format!("{peak_mib} of {req_mib} MiB peak ({pct}%)")
+        } else {
+            format!(
+                "{} of {} GiB peak ({pct}%)",
+                format_mib_as_gib(peak_mib as f64, 1),
+                format_mib_as_gib(req_mib as f64, 1)
+            )
+        };
+        requested_vs_used_rows.push(ReceiptRow::new("MEMORY", value));
+    }
+    if !model.cpu_only_job
+        && let (Some(used_mib), Some(tot_mib)) = (peak_vram_mib, total_vram_mib)
+    {
+        let pct = ((used_mib / tot_mib) * 100.0).round() as u64;
+        let value = if used_mib < 1024.0 && tot_mib < 1024.0 {
+            format!(
+                "{:.0} of {:.0} MiB ({pct}%)",
+                used_mib.round(),
+                tot_mib.round()
+            )
+        } else {
+            format!(
+                "{} of {} GiB ({pct}%)",
+                format_mib_as_gib(used_mib, 1),
+                format_mib_as_gib(tot_mib, 1)
+            )
+        };
+        requested_vs_used_rows.push(ReceiptRow::new("GPU MEMORY", value));
+    }
+
+    if let Some(used_mib) = peak_vram_mib {
+        let used_s = format_mib_as_gib(used_mib, 1);
+        let vram_str = match total_vram_mib {
+            Some(tot_mib) => format!("{used_s} / {} GiB", format_mib_as_gib(tot_mib, 1)),
+            None => format!("{used_s} GiB"),
         };
         detail_rows.push(ReceiptRow::new("PEAK VRAM", vram_str));
     }
 
     if let Some(power_peak) = model.percentiles.power_peak.filter(|v| v.is_finite()) {
         let power_str = match model.percentiles.power_limit_w.filter(|v| v.is_finite()) {
+            Some(limit)
+                if limit > 0.0 && power_peak >= limit * 0.99 && power_peak <= limit * 1.05 =>
+            {
+                format!("{limit:.0} W (at the {limit:.0} W cap)")
+            }
             Some(limit) if limit > 0.0 => format!("{power_peak:.0} / {limit:.0} W"),
             _ => format!("{power_peak:.0} W"),
         };
@@ -552,39 +830,69 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
         })
         .collect();
 
-    let findings_tone = if has_critical_or_warn {
+    let coarse_sampling = adequacy.tier == SamplingAdequacyTier::Coarse;
+    let findings_tone = if has_critical_or_warn || coarse_sampling {
         FindingsTone::Warn
     } else if model.diagnostics.is_empty() && model.sampling.sample_count == 0 {
         FindingsTone::Unchecked
     } else {
         FindingsTone::Clear
     };
-    let findings_headline = if findings_tone == FindingsTone::Unchecked {
-        "· Not enough telemetry to check for anomalies".to_string()
-    } else if model.diagnostics.is_empty() {
-        "✓ No telemetry anomalies detected".to_string()
-    } else {
-        let top = &model.diagnostics[0];
-        let glyph = match top.severity {
-            PatternSeverity::Critical => "✗",
-            PatternSeverity::Warn => "▲",
-            PatternSeverity::Info => "·",
-        };
-        if model.diagnostics.len() == 1 {
-            format!("{glyph} {}", top.title)
+    let sev_glyph = |sev: PatternSeverity| match sev {
+        PatternSeverity::Critical => "✗",
+        PatternSeverity::Warn => "▲",
+        PatternSeverity::Info => "·",
+    };
+    let findings_lines = if findings_tone == FindingsTone::Unchecked {
+        vec![if model.metrics_enabled {
+            "· Not enough telemetry to check for anomalies".to_string()
         } else {
-            format!(
-                "{glyph} {} (+{} more)",
-                top.title,
-                model.diagnostics.len() - 1
-            )
+            "· Metrics were off for this run".to_string()
+        }]
+    } else if model.diagnostics.is_empty() {
+        if coarse_sampling {
+            vec![format!(
+                "▲ Coarse sampling (every {}s) · bursts may be missed",
+                adequacy.interval_seconds
+            )]
+        } else {
+            vec!["✓ No telemetry anomalies detected".to_string()]
         }
+    } else if model.diagnostics.len() == 1 {
+        let top = &model.diagnostics[0];
+        vec![format!("{} {}", sev_glyph(top.severity), top.title)]
+    } else if model.diagnostics.len() == 2 {
+        // List up to two finding titles explicitly instead of collapsing the
+        // second into `(+1 more)` (`ANA-16`).
+        let first = &model.diagnostics[0];
+        let second = &model.diagnostics[1];
+        vec![
+            format!("{} {}", sev_glyph(first.severity), first.title),
+            format!("{} {}", sev_glyph(second.severity), second.title),
+        ]
+    } else {
+        let first = &model.diagnostics[0];
+        let second = &model.diagnostics[1];
+        vec![
+            format!("{} {}", sev_glyph(first.severity), first.title),
+            format!(
+                "{} {} (+{} more)",
+                sev_glyph(second.severity),
+                second.title,
+                model.diagnostics.len() - 2
+            ),
+        ]
     };
 
     let dataset_short = short_hex(&model.dataset_sha256, 16);
     let bundle_short = model
         .bundle_sha256sums_digest
         .as_deref()
+        .map(|d| short_hex(d, 16));
+    let script_short = model
+        .chain_of_custody
+        .as_ref()
+        .and_then(|c| c.script_sha256.as_deref())
         .map(|d| short_hex(d, 16));
 
     // Under `--window` the model's label carries the window after the run
@@ -605,19 +913,23 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
         hardware_line,
         verdict,
         status_label: status_upper,
+        health_detail,
         services,
         services_overflow,
         cost_rows,
         measured_rows,
         measured_note,
+        sampling_note,
+        requested_vs_used_rows,
         detail_rows,
         gpu_util_mean_pct: gpu_mean,
         gpu_util_p95_pct: gpu_p95,
         app_metrics,
-        findings_headline,
+        findings_lines,
         findings_tone,
         dataset_short,
         bundle_short,
+        script_short,
         tool_version: model.tool_version.clone(),
     }
 }
@@ -628,12 +940,41 @@ fn short_hex(hex: &str, max_chars: usize) -> String {
 
 fn format_co2_grams(grams: f64) -> String {
     if grams >= 1000.0 {
-        format!("{:.2} kg CO2", grams / 1000.0)
+        format!("{:.2} kg", grams / 1000.0)
     } else if grams >= 10.0 {
-        format!("{grams:.0} g CO2")
+        format!("{grams:.0} g")
     } else {
-        format!("{grams:.1} g CO2")
+        format!("{grams:.1} g")
     }
+}
+
+fn wrap_note_lines(text: &str, max_width: usize) -> Vec<String> {
+    let clean = sanitize_inline(text);
+    if clean.is_empty() || max_width == 0 {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in clean.split_whitespace() {
+        let cur_w = UnicodeWidthStr::width(current.as_str());
+        let word_w = UnicodeWidthStr::width(word);
+        let needed = if current.is_empty() {
+            word_w
+        } else {
+            cur_w + 1 + word_w
+        };
+        if !current.is_empty() && needed > max_width {
+            lines.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(word);
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
 }
 
 fn format_compact_float(value: f64) -> String {
@@ -732,6 +1073,7 @@ impl TextBox {
                 '●' => out.push('*'),
                 '■' => out.push('#'),
                 '○' => out.push('o'),
+                '×' => out.push('x'),
                 '≥' => out.push_str(">="),
                 '·' | '–' | '—' => out.push('-'),
                 _ => out.push(ch),
@@ -857,6 +1199,9 @@ pub(crate) fn render_receipt_text_in(
         ReceiptVerdict::Partial => format!("▲ {}", view.status_label),
     };
     text_box.kv_line(&mut out, "HPC-COMPOSE · RUN RECEIPT", &badge);
+    if let Some(detail) = &view.health_detail {
+        text_box.line(&mut out, detail);
+    }
     text_box.divider(&mut out);
     text_box.kv_line(&mut out, &view.title, &format!("job #{}", view.job_id));
     text_box.line(&mut out, &view.run_time_label);
@@ -881,6 +1226,9 @@ pub(crate) fn render_receipt_text_in(
     text_box.line(&mut out, GROUP_WHAT_IT_COST);
     for row in &view.cost_rows {
         text_box.kv_line(&mut out, &row.label, &row.value);
+        if let Some(note) = &row.note {
+            text_box.note_line(&mut out, note);
+        }
     }
 
     text_box.divider(&mut out);
@@ -891,13 +1239,31 @@ pub(crate) fn render_receipt_text_in(
     if let Some(note) = &view.measured_note {
         text_box.note_line(&mut out, &note.text);
     }
+    if let Some(note) = &view.sampling_note {
+        for wrapped in wrap_note_lines(&note.text, TEXT_INNER_WIDTH.saturating_sub(2)) {
+            text_box.note_line(&mut out, &wrapped);
+        }
+    }
 
     if full {
+        if !view.requested_vs_used_rows.is_empty() {
+            text_box.divider(&mut out);
+            text_box.line(&mut out, GROUP_REQUESTED_VS_USED);
+            for row in &view.requested_vs_used_rows {
+                text_box.kv_line(&mut out, &row.label, &row.value);
+                if let Some(note) = &row.note {
+                    text_box.note_line(&mut out, note);
+                }
+            }
+        }
         if !view.detail_rows.is_empty() {
             text_box.divider(&mut out);
             text_box.line(&mut out, GROUP_DETAILS);
             for row in &view.detail_rows {
                 text_box.kv_line(&mut out, &row.label, &row.value);
+                if let Some(note) = &row.note {
+                    text_box.note_line(&mut out, note);
+                }
             }
         }
         if !view.app_metrics.is_empty() {
@@ -911,21 +1277,35 @@ pub(crate) fn render_receipt_text_in(
 
     if full || view.findings_tone == FindingsTone::Warn {
         text_box.divider(&mut out);
-        text_box.line(&mut out, &view.findings_headline);
+        for line in &view.findings_lines {
+            text_box.line(&mut out, line);
+        }
     }
 
     text_box.divider(&mut out);
-    text_box.kv_line(&mut out, "DATASET SHA-256", &view.dataset_short);
+    text_box.kv_line(&mut out, "EVIDENCE HASH", &view.dataset_short);
     if let Some(bundle) = &view.bundle_short {
         text_box.kv_line(&mut out, "BUNDLE SHA-256", bundle);
     }
-    text_box.kv_line(
+    let replay_target = format_replay_target(model);
+    text_box.line(
         &mut out,
-        "REPRODUCIBLE OFFLINE",
-        &format!("v{}", view.tool_version),
+        &format!("replay: hpc-compose stats --archive-root {replay_target}"),
     );
+    text_box.kv_line(&mut out, "HPC-COMPOSE", &format!("v{}", view.tool_version));
     text_box.bottom(&mut out);
     out
+}
+
+fn format_replay_target(model: &SingleRunReportModel) -> String {
+    if model.live
+        || model.archive_label == crate::report::series::ARCHIVE_ROOT_PLACEHOLDER
+        || model.archive_label.trim().is_empty()
+    {
+        "<dir>".to_string()
+    } else {
+        crate::shell_quote::quote_if_needed_for_display(&model.archive_label)
+    }
 }
 
 fn escape_xml(input: &str) -> String {
@@ -1368,6 +1748,12 @@ impl SvgBody<'_> {
                 label_weight: 600,
                 value: &row.value,
             });
+            if let Some(note) = &row.note {
+                self.note(&ReceiptNote {
+                    text: note.clone(),
+                    caution: row.note_caution,
+                });
+            }
         }
     }
 
@@ -1609,11 +1995,31 @@ pub(crate) fn render_receipt_svg(model: &SingleRunReportModel, options: &Receipt
         &hw_style,
         &truncate_display_width(&view.hardware_line, hw_budget),
     );
+    let mut last_header_y = hw_y;
+    if let Some(detail) = &view.health_detail {
+        last_header_y += scale.note_lead;
+        let detail_size = fit_size(
+            display_columns(detail),
+            SANS_ADVANCE_EM,
+            SVG_INNER_W,
+            scale.note * 0.75,
+            scale.note,
+        );
+        let detail_budget = (SVG_INNER_W / (detail_size * SANS_ADVANCE_EM)).floor() as usize;
+        let detail_style = TextStyle::new(sans, detail_size, pill_fg).weight(700);
+        push_text(
+            &mut header,
+            SVG_LEFT_X,
+            last_header_y,
+            &detail_style,
+            &truncate_display_width(detail, detail_budget),
+        );
+    }
 
     // Body: the three headline groups, then the details in the full layout.
     let mut body = SvgBody {
         out: String::with_capacity(6144),
-        y: hw_y + scale.header_tail - scale.group_tail,
+        y: last_header_y + scale.header_tail - scale.group_tail,
         scale,
         pal,
         mono,
@@ -1633,7 +2039,22 @@ pub(crate) fn render_receipt_svg(model: &SingleRunReportModel, options: &Receipt
     if let Some(note) = &view.measured_note {
         body.note(note);
     }
+    if let Some(note) = &view.sampling_note {
+        let wrap_cols = (SVG_INNER_W / (scale.note * SANS_ADVANCE_EM))
+            .floor()
+            .max(28.0) as usize;
+        for line in wrap_note_lines(&note.text, wrap_cols) {
+            body.note(&ReceiptNote {
+                text: line,
+                caution: note.caution,
+            });
+        }
+    }
     if full {
+        if !view.requested_vs_used_rows.is_empty() {
+            body.group(GROUP_REQUESTED_VS_USED);
+            body.rows(&view.requested_vs_used_rows);
+        }
         let gauge_mean = view.gpu_util_mean_pct.filter(|v| v.is_finite());
         if !view.detail_rows.is_empty() || gauge_mean.is_some() {
             body.group(GROUP_DETAILS);
@@ -1657,7 +2078,6 @@ pub(crate) fn render_receipt_svg(model: &SingleRunReportModel, options: &Receipt
     }
     if full || view.findings_tone == FindingsTone::Warn {
         body.divider(scale.group_tail, &pal.neutrals.border_hairline);
-        body.y += scale.finding_lead;
         let finding_fill = match view.findings_tone {
             FindingsTone::Warn => pal.attention.degraded.label.as_str(),
             FindingsTone::Clear => pal.attention.healthy.label.as_str(),
@@ -1665,13 +2085,20 @@ pub(crate) fn render_receipt_svg(model: &SingleRunReportModel, options: &Receipt
         };
         let finding_budget = (SVG_INNER_W / (scale.finding * SANS_ADVANCE_EM)).floor() as usize;
         let finding_style = TextStyle::new(sans, scale.finding, finding_fill).weight(600);
-        push_text(
-            &mut body.out,
-            SVG_LEFT_X,
-            body.y,
-            &finding_style,
-            &truncate_display_width(&view.findings_headline, finding_budget),
-        );
+        for (idx, line) in view.findings_lines.iter().enumerate() {
+            body.y += if idx == 0 {
+                scale.finding_lead
+            } else {
+                scale.note_lead
+            };
+            push_text(
+                &mut body.out,
+                SVG_LEFT_X,
+                body.y,
+                &finding_style,
+                &truncate_display_width(line, finding_budget),
+            );
+        }
     }
 
     // Footer: barcode and digests that identify the dataset behind the card.
@@ -1708,7 +2135,7 @@ pub(crate) fn render_receipt_svg(model: &SingleRunReportModel, options: &Receipt
     let foot_y = hash_y + scale.foot_lead;
     let foot_meta = match &view.bundle_short {
         Some(bundle) => format!("bundle {bundle} · hpc-compose v{}", view.tool_version),
-        None => format!("reproducible offline · hpc-compose v{}", view.tool_version),
+        None => format!("offline replay · hpc-compose v{}", view.tool_version),
     };
     let foot_style =
         TextStyle::new(sans, scale.foot, &pal.neutrals.text_muted).anchor(TextAnchor::Middle);
@@ -1761,6 +2188,184 @@ pub(crate) fn render_receipt_svg(model: &SingleRunReportModel, options: &Receipt
     svg.push_str(&body.out);
     svg.push_str("</svg>\n");
     svg
+}
+
+fn sanitize_md_inline(text: &str) -> String {
+    sanitize_inline(&strip_ansi_sequences(text))
+}
+
+fn escape_md_cell(text: &str) -> String {
+    let clean = sanitize_md_inline(text);
+    let mut out = String::with_capacity(clean.len());
+    for ch in clean.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '|' => out.push_str("\\|"),
+            '<' => out.push_str("&lt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn markdown_row_label(label: &str) -> &str {
+    match label {
+        "WALL TIME" => "Wall time",
+        "GPU TIME" => "GPU time",
+        "CPU TIME" => "CPU time",
+        "GPU ENERGY" => "GPU energy",
+        "GPU IDLE" => "GPU idle",
+        "EST. CO2 (GPU only)" => "Est. CO2 (GPU only)",
+        "TELEMETRY UPTIME" => "Telemetry uptime",
+        "TIME" => "Time",
+        "MEMORY" => "Memory",
+        "GPU MEMORY" => "GPU memory",
+        "SAMPLING" => "Sampling",
+        "GPU UTIL" => "GPU util",
+        "CPU UTIL" => "CPU util",
+        "PEAK VRAM" => "Peak VRAM",
+        "PEAK POWER" => "Peak power",
+        other => other,
+    }
+}
+
+fn push_md_table(out: &mut String, heading: &str, rows: &[(String, String)]) {
+    if rows.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "\n#### {heading}\n");
+    out.push_str("| Metric | Value |\n");
+    out.push_str("| --- | --- |\n");
+    for (metric, value) in rows {
+        let _ = writeln!(
+            out,
+            "| {} | {} |",
+            escape_md_cell(metric),
+            escape_md_cell(value)
+        );
+    }
+}
+
+/// Renders the run receipt as deterministic GitHub-flavored Markdown suitable
+/// for pasting into PRs, issues, or lab chats (`FEAT-17`).
+#[must_use]
+pub(crate) fn render_receipt_markdown(
+    model: &SingleRunReportModel,
+    options: ReceiptOptions,
+) -> String {
+    let view = build_receipt_view(model, options.co2_g_per_kwh);
+    let full = options.layout == ReceiptLayout::Full;
+    let mut out = String::with_capacity(1536);
+
+    let _ = writeln!(
+        out,
+        "### Run receipt — {} (Job {}, {})",
+        sanitize_md_inline(&view.title),
+        sanitize_md_inline(&view.job_id),
+        sanitize_md_inline(&view.status_label)
+    );
+
+    let mut subtitle_parts = vec![sanitize_md_inline(&view.run_time_label)];
+    if let Some(window) = &view.window_line {
+        subtitle_parts.push(sanitize_md_inline(window));
+    }
+    subtitle_parts.push(sanitize_md_inline(&view.hardware_line));
+    subtitle_parts.push(format!(
+        "evidence `{}`",
+        sanitize_md_inline(&view.dataset_short)
+    ));
+    if let Some(bundle) = &view.bundle_short {
+        subtitle_parts.push(format!("bundle `{}`", sanitize_md_inline(bundle)));
+    }
+    if let Some(script) = &view.script_short {
+        subtitle_parts.push(format!("script `{}`", sanitize_md_inline(script)));
+    }
+    let _ = writeln!(out, "\n{}", subtitle_parts.join(" · "));
+
+    if let Some(detail) = &view.health_detail {
+        let _ = writeln!(out, "\n> {}", sanitize_md_inline(detail));
+    }
+
+    if !view.services.is_empty() {
+        let mut ran_rows: Vec<(String, String)> = view
+            .services
+            .iter()
+            .map(|svc| (format!("{} {}", svc.glyph, svc.name), svc.detail.clone()))
+            .collect();
+        if let Some(overflow) = &view.services_overflow {
+            ran_rows.push(("…".to_string(), overflow.text.clone()));
+        }
+        push_md_table(&mut out, "What ran", &ran_rows);
+    }
+
+    let format_receipt_rows = |rows: &[ReceiptRow]| -> Vec<(String, String)> {
+        rows.iter()
+            .map(|row| {
+                let value = match &row.note {
+                    Some(note) => format!("{} — {note}", row.value),
+                    None => row.value.clone(),
+                };
+                (markdown_row_label(&row.label).to_string(), value)
+            })
+            .collect()
+    };
+
+    let cost_rows = format_receipt_rows(&view.cost_rows);
+    push_md_table(&mut out, "What it cost", &cost_rows);
+
+    let mut measured_rows: Vec<(String, String)> = view
+        .measured_rows
+        .iter()
+        .enumerate()
+        .map(|(idx, row)| {
+            let value = if idx == 0 {
+                match &view.measured_note {
+                    Some(note) => format!("{} ({})", row.value, note.text),
+                    None => row.value.clone(),
+                }
+            } else {
+                row.value.clone()
+            };
+            (markdown_row_label(&row.label).to_string(), value)
+        })
+        .collect();
+    if let Some(note) = &view.sampling_note {
+        measured_rows.push(("Sampling note".to_string(), note.text.clone()));
+    }
+    push_md_table(&mut out, "How much was measured", &measured_rows);
+
+    if full {
+        let req_rows = format_receipt_rows(&view.requested_vs_used_rows);
+        push_md_table(&mut out, "Requested vs used", &req_rows);
+
+        let detail_rows = format_receipt_rows(&view.detail_rows);
+        push_md_table(&mut out, "Details", &detail_rows);
+
+        if !view.app_metrics.is_empty() {
+            let app_rows: Vec<(String, String)> = view
+                .app_metrics
+                .iter()
+                .map(|m| (m.name.clone(), m.value.clone()))
+                .collect();
+            push_md_table(&mut out, "Application metrics (app-reported)", &app_rows);
+        }
+    }
+
+    if full || view.findings_tone == FindingsTone::Warn {
+        out.push('\n');
+        for line in &view.findings_lines {
+            let _ = writeln!(out, "- {}", sanitize_md_inline(line));
+        }
+    }
+
+    let replay_target = format_replay_target(model);
+    let _ = writeln!(
+        out,
+        "\n*Replay: `hpc-compose stats --archive-root {}` · hpc-compose v{}*",
+        sanitize_md_inline(&replay_target),
+        sanitize_md_inline(&view.tool_version)
+    );
+    out
 }
 
 #[cfg(test)]
@@ -1897,14 +2502,17 @@ mod tests {
             ..ReceiptOptions::default()
         };
         let text_co2 = render_receipt_text(&model, &with_co2);
-        assert!(text_co2.contains("EST. CO2"), "{text_co2}");
-        assert!(text_co2.contains("≥ 72 g CO2 (@ 400 g/kWh)"), "{text_co2}");
+        assert!(text_co2.contains("EST. CO2 (GPU only)"), "{text_co2}");
+        assert!(text_co2.contains("≥ 72 g @ 400 g/kWh"), "{text_co2}");
+        assert!(text_co2.contains("GPU TIME"), "{text_co2}");
+        assert!(text_co2.contains("2 GPUs × 1m = 0.03 GPU-h"), "{text_co2}");
 
         let svg = render_receipt_svg(&model, &with_co2);
         assert!(svg.starts_with("<svg "));
         assert!(svg.contains("role=\"img\""));
         assert!(svg.contains("SHA256 "));
-        assert!(svg.contains("≥ 72 g CO2 (@ 400 g/kWh)"));
+        assert!(svg.contains("EST. CO2 (GPU only)"));
+        assert!(svg.contains("≥ 72 g @ 400 g/kWh"));
         let stripped = svg.replace("http://www.w3.org/2000/svg", "");
         assert!(!stripped.contains("http://") && !stripped.contains("https://"));
     }
@@ -1931,7 +2539,7 @@ mod tests {
             let text = render_receipt_text(&model, &options);
             assert!(text.contains("71.2%"), "{text}");
             assert!(
-                text.contains("29s not observed · totals are lower bounds"),
+                text.contains("29s not measured · totals are lower bounds"),
                 "{text}"
             );
             assert!(text.contains("≥ 2.97 Wh"), "{text}");
@@ -1940,7 +2548,7 @@ mod tests {
 
             let svg = render_receipt_svg(&model, &options);
             assert!(
-                svg.contains("29s not observed · totals are lower bounds"),
+                svg.contains("29s not measured · totals are lower bounds"),
                 "{svg}"
             );
             assert!(svg.contains("≥ 2.97 Wh"), "{svg}");
@@ -1957,7 +2565,7 @@ mod tests {
         for options in [ReceiptOptions::default(), SUMMARY] {
             let text = render_receipt_text(&model, &options);
             assert!(
-                text.contains("allocation partly observed · totals not stated"),
+                text.contains("partial node coverage · totals not stated"),
                 "{text}"
             );
             assert!(text.contains("— (partial scope)"), "{text}");
@@ -1967,7 +2575,7 @@ mod tests {
 
             let svg = render_receipt_svg(&model, &options);
             assert!(
-                svg.contains("allocation partly observed · totals not stated"),
+                svg.contains("partial node coverage · totals not stated"),
                 "{svg}"
             );
         }
@@ -1996,26 +2604,29 @@ mod tests {
         }
 
         let text = render_receipt_text(&model, &SUMMARY);
-        assert!(text.contains("45s · 37s expected"), "{text}");
+        assert!(text.contains("45s (37s planned · 8s unplanned)"), "{text}");
         let svg = render_receipt_svg(&model, &SUMMARY);
-        assert!(svg.contains(">45s · 37s expected<"), "{svg}");
+        assert!(svg.contains(">45s (37s planned · 8s unplanned)<"), "{svg}");
 
         model.totals_evidence.idle_gpu = AllocationEvidence::LowerBound;
         let lower_bound = render_receipt_text(&model, &SUMMARY);
         assert!(
-            lower_bound.contains("≥ 45s · 37s expected"),
+            lower_bound.contains("≥ 45s (37s planned · 8s unplanned)"),
             "{lower_bound}"
         );
 
-        // The expected part never exceeds the total it is a part of.
+        // The planned part never exceeds the total it is a part of.
         if let Some(phases) = model.stats_output.inner.phases.as_mut() {
             phases.conservation.declared_idle_gpu_seconds_total = Some(90.0);
         }
         let capped = render_receipt_text(&model, &SUMMARY);
-        assert!(capped.contains("≥ 45s · 45s expected"), "{capped}");
+        assert!(
+            capped.contains("≥ 45s (45s planned · 0s unplanned)"),
+            "{capped}"
+        );
 
         assert!(
-            !undeclared.contains("expected"),
+            !undeclared.contains("planned"),
             "a run without declared idle keeps the plain total:\n{undeclared}"
         );
     }
@@ -2032,6 +2643,7 @@ mod tests {
         );
         assert!(offsets.is_sorted(), "{text}");
         for absent in [
+            "REQUESTED vs USED",
             "DETAILS",
             "GPU UTIL",
             "PEAK VRAM",
@@ -2044,12 +2656,33 @@ mod tests {
                 "summary must omit {absent}:\n{text}"
             );
         }
-        assert!(text.contains("DATASET SHA-256"), "{text}");
-        assert!(text.contains("REPRODUCIBLE OFFLINE"), "{text}");
+        assert!(text.contains("EVIDENCE HASH"), "{text}");
+        assert!(
+            text.contains("replay: hpc-compose stats --archive-root"),
+            "{text}"
+        );
         assert_box_lines_keep_width(&text);
+
+        // CLI-31: CPU-only runs display booked CPU core-hours (never whole-node cores).
+        let mut cpu_model = fixture_model("98109", 0);
+        cpu_model.cpu_only_job = true;
+        cpu_model.requested_cpus = Some(4);
+        cpu_model.wall_seconds = Some(3600.0);
+        if let Some(sampler) = cpu_model.stats_output.inner.sampler.as_mut()
+            && let Some(cpu) = sampler.cpu.as_mut()
+        {
+            cpu.summary.total_core_count = Some(32);
+        }
+        let cpu_text = render_receipt_text(&cpu_model, &SUMMARY);
+        assert!(cpu_text.contains("CPU TIME"), "{cpu_text}");
+        assert!(cpu_text.contains("4 CPUs"), "{cpu_text}");
+        assert!(!cpu_text.contains("32 CPUs"), "{cpu_text}");
+        assert!(cpu_text.contains("core-h"), "{cpu_text}");
+        assert_box_lines_keep_width(&cpu_text);
 
         let svg = render_receipt_svg(&model, &SUMMARY);
         for absent in [
+            ">REQUESTED vs USED<",
             ">DETAILS<",
             "GPU utilization gauge",
             "No telemetry anomalies",
@@ -2080,6 +2713,7 @@ mod tests {
     fn receipt_of_a_run_without_telemetry_says_nothing_was_measured() {
         let mut model = fixture_model("98109", 1);
         model.stats_output.inner.sampler = None;
+        model.metrics_enabled = true;
         model.sampling.sample_count = 0;
         model.sampling.telemetry_uptime_pct = Some(0.0);
         model.supports_allocation_conclusions = false;
@@ -2098,10 +2732,13 @@ mod tests {
 
         for options in [ReceiptOptions::default(), SUMMARY] {
             let text = render_receipt_text(&model, &options);
+            // Unified RunHealth (VIS-1): 0% telemetry NEVER gets green ✓ on receipt.
             assert!(
-                text.contains("✓ COMPLETED"),
-                "a finished run without telemetry is not a partial one:\n{text}"
+                text.contains("▲ COMPLETED"),
+                "an unmeasured run must warn rather than show green ✓:\n{text}"
             );
+            assert!(text.contains("▲ COMPLETED · not measured"), "{text}");
+            assert!(!text.contains("✓ COMPLETED"), "{text}");
             assert!(
                 text.contains("no telemetry recorded for this run"),
                 "{text}"
@@ -2115,11 +2752,20 @@ mod tests {
             assert_box_lines_keep_width(&text);
 
             let svg = render_receipt_svg(&model, &options);
+            assert!(svg.contains("▲ COMPLETED · not measured"), "{svg}");
             assert!(
                 svg.contains(">no telemetry recorded for this run<"),
                 "{svg}"
             );
         }
+
+        // When metrics were off (`metrics_enabled: false`), say so plainly (`ANA-28`).
+        model.metrics_enabled = false;
+        let off_text = render_receipt_text(&model, &ReceiptOptions::default());
+        assert!(
+            off_text.contains("metrics were off for this run"),
+            "{off_text}"
+        );
     }
 
     #[test]
@@ -2238,17 +2884,25 @@ mod tests {
             phases.source = PhaseSourceKind::Declared;
             phases.conservation.declared_idle_gpu_seconds_total = Some(148.0);
             render_receipt_text(&model, &SUMMARY)
-                .lines()
-                .find(|line| line.contains("GPU IDLE"))
-                .expect("GPU IDLE row")
-                .to_string()
         };
         let one_gpu = idle_row(1);
-        assert!(one_gpu.contains("3m · 2m 28s expected"), "{one_gpu}");
-        let four_gpus = idle_row(4);
+        let one_gpu_line = one_gpu
+            .lines()
+            .find(|line| line.contains("GPU IDLE"))
+            .expect("GPU IDLE row");
         assert!(
-            four_gpus.contains("3 GPU-min · 2 GPU-min expected"),
-            "GPU-seconds of several GPUs are not wall time: {four_gpus}"
+            one_gpu_line.contains("3m (2m 28s planned · 32s unplanned)"),
+            "{one_gpu_line}"
+        );
+        let four_gpus = idle_row(4);
+        let four_gpus_line = four_gpus
+            .lines()
+            .find(|line| line.contains("GPU IDLE"))
+            .expect("GPU IDLE row");
+        assert!(
+            four_gpus_line.contains("3 GPU-min")
+                && four_gpus.contains("2 GPU-min planned · 32 GPU-s unplanned"),
+            "GPU-seconds of several GPUs are not wall time and must not truncate:\n{four_gpus}"
         );
     }
 
@@ -2339,15 +2993,16 @@ mod tests {
             .uncovered_seconds = 12.0;
         let text = render_receipt_text(&model, &SUMMARY);
         assert!(text.contains("▲ COMPLETED"), "{text}");
-        assert!(text.contains("12s not observed"), "{text}");
+        assert!(text.contains("12s not measured"), "{text}");
         assert!(!text.contains("lower bounds"), "{text}");
         let svg = render_receipt_svg(&model, &SUMMARY);
-        assert!(svg.contains(">12s not observed<"), "{svg}");
+        assert!(svg.contains(">12s not measured<"), "{svg}");
     }
 
     #[test]
     fn ascii_receipt_draws_no_box_characters_and_keeps_every_line_the_same_width() {
         let mut model = fixture_model("98116", 1);
+        model.sampling.telemetry_uptime_pct = Some(80.0);
         model.totals_evidence.gpu_energy = AllocationEvidence::LowerBound;
         model.totals_evidence.idle_gpu = AllocationEvidence::LowerBound;
         model.display_name = format!("a-title-{}", "longer-".repeat(10));
@@ -2369,6 +3024,65 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn receipt_enforces_waste_verdict_two_findings_single_round_vram_power_cap_and_zero_idle_unknown()
+     {
+        let mut model = fixture_model("98118", 1);
+        // Two findings: show both titles instead of `(+1 more)` (`ANA-16`).
+        model.diagnostics = vec![
+            PatternFinding {
+                id: "gpu_never_used".to_string(),
+                severity: PatternSeverity::Warn,
+                title: "GPU never used".to_string(),
+                short_summary: String::new(),
+                summary: String::new(),
+                window_rel_s: None,
+                evidence: Vec::new(),
+            },
+            warn_finding("Telemetry gaps"),
+        ];
+        // Time-weighted p95 from summary beats unweighted percentiles (`ANA-12`).
+        if let Some(summary) = model.stats_output.inner.summary.as_mut() {
+            if let Some(util) = summary.gpu_util_pct.as_mut() {
+                util.p95 = Some(99.0);
+            }
+            summary.idle_gpu_seconds = Some(0.0);
+            summary.uncovered_seconds = 36.0;
+        }
+        model.percentiles.gpu_p95 = Some(98.2);
+        // Single-step MiB -> GiB: 21042 MiB = 20.5488 GiB -> 20.5 GiB (not 20.6, `ANA-12`).
+        model.percentiles.vram_used_peak_mib = Some(21_042.0);
+        model.percentiles.vram_used_peak_gib = Some(20.55);
+        model.percentiles.vram_total_mib = Some(24_564.0);
+        // Transient power overshoot at cap (`ANA-28`).
+        model.percentiles.power_peak = Some(451.0);
+        model.percentiles.power_limit_w = Some(450.0);
+        // Partial coverage + 0s idle -> "unknown (only 40% measured)" (`ANA-28`).
+        model.sampling.telemetry_uptime_pct = Some(40.0);
+        model.totals_evidence.idle_gpu = AllocationEvidence::LowerBound;
+
+        let text = render_receipt_text(&model, &ReceiptOptions::default());
+        assert!(text.contains("▲ COMPLETED"), "{text}");
+        assert!(text.contains("▲ COMPLETED · GPU never used"), "{text}");
+        assert!(!text.contains("✓ COMPLETED"), "{text}");
+        assert!(text.contains("▲ GPU never used"), "{text}");
+        assert!(text.contains("▲ Telemetry gaps"), "{text}");
+        assert!(!text.contains("(+1 more)"), "{text}");
+        assert!(text.contains("99.0% p95"), "{text}");
+        assert!(text.contains("20.5 / 24.0 GiB"), "{text}");
+        assert!(text.contains("450 W (at the 450 W cap)"), "{text}");
+        assert!(text.contains("unknown (only 40% measured)"), "{text}");
+        assert_box_lines_keep_width(&text);
+
+        let svg = render_receipt_svg(&model, &ReceiptOptions::default());
+        assert!(svg.contains("▲ GPU never used"), "{svg}");
+        assert!(svg.contains("▲ Telemetry gaps"), "{svg}");
+        assert!(!svg.contains("(+1 more)"), "{svg}");
+        assert!(svg.contains("20.5 / 24.0 GiB"), "{svg}");
+        assert!(svg.contains("450 W (at the 450 W cap)"), "{svg}");
+        assert!(svg.contains("unknown (only 40% measured)"), "{svg}");
     }
 
     #[test]
@@ -2491,7 +3205,7 @@ mod tests {
         let svg = render_receipt_svg(&model, &options);
         let co2_label = svg
             .lines()
-            .find(|line| line.contains(">EST. CO2<"))
+            .find(|line| line.contains(">EST. CO2 (GPU only)<"))
             .expect("CO2 row");
         let size: f64 = co2_label
             .split("font-size=\"")
@@ -2501,12 +3215,13 @@ mod tests {
             .expect("font size");
         let value_columns = svg
             .lines()
-            .find(|line| line.contains("g/kWh)<"))
+            .find(|line| line.contains("g/kWh<"))
             .and_then(|line| line.split('>').nth(1))
             .and_then(|rest| rest.split('<').next())
             .map(UnicodeWidthStr::width)
             .expect("CO2 value");
-        let row_width = ("EST. CO2".len() + value_columns) as f64 * size * MONO_ADVANCE_EM;
+        let row_width =
+            ("EST. CO2 (GPU only)".len() + value_columns) as f64 * size * MONO_ADVANCE_EM;
         assert!(
             row_width < SVG_INNER_W,
             "label and value must fit the {SVG_INNER_W}-unit column at {size}px: {row_width}"
@@ -2514,6 +3229,338 @@ mod tests {
         assert!(
             size >= SVG_SCALE_SUMMARY.row_label * MIN_ROW_SHRINK,
             "{size}"
+        );
+    }
+
+    #[test]
+    fn full_receipt_renders_requested_vs_used_and_early_finish_note_for_job_205_while_summary_stays_compact()
+     {
+        let fixture_root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-receipts");
+        let model = load_single_run_model_from_archive_with_options(
+            &fixture_root,
+            Some("205"),
+            "tests/fixtures/run-receipts",
+            false,
+        )
+        .expect("load job 205");
+
+        let full_text = render_receipt_text(&model, &ReceiptOptions::default());
+        assert!(full_text.contains("REQUESTED vs USED"), "{full_text}");
+        assert!(full_text.contains("TIME"), "{full_text}");
+        assert!(full_text.contains("2m 07s of 30m (7%)"), "{full_text}");
+        assert!(
+            full_text.contains("Ended 27m 53s before the 30m limit"),
+            "{full_text}"
+        );
+        assert!(
+            full_text.contains("21.5 of 48.0 GiB peak (45%)"),
+            "{full_text}"
+        );
+        assert!(full_text.contains("20.5 of 24.0 GiB (86%)"), "{full_text}");
+        let offsets = heading_offsets(
+            &full_text,
+            &[
+                "WHAT RAN",
+                "WHAT IT COST",
+                "HOW MUCH WAS MEASURED",
+                "REQUESTED vs USED",
+                "DETAILS",
+            ],
+        );
+        assert!(offsets.is_sorted(), "{full_text}");
+        assert_box_lines_keep_width(&full_text);
+
+        let full_ascii =
+            render_receipt_text_in(&model, &ReceiptOptions::default(), ReceiptCharset::Ascii);
+        assert!(full_ascii.is_ascii(), "{full_ascii}");
+        assert!(full_ascii.contains("REQUESTED vs USED"), "{full_ascii}");
+        assert!(full_ascii.contains("2m 07s of 30m (7%)"), "{full_ascii}");
+        assert!(
+            full_ascii.contains("Ended 27m 53s before the 30m limit"),
+            "{full_ascii}"
+        );
+        assert_box_lines_keep_width(&full_ascii);
+
+        let full_svg = render_receipt_svg(&model, &ReceiptOptions::default());
+        assert!(full_svg.contains(">REQUESTED vs USED<"), "{full_svg}");
+        assert!(full_svg.contains(">2m 07s of 30m (7%)<"), "{full_svg}");
+        assert!(
+            full_svg.contains(">Ended 27m 53s before the 30m limit<"),
+            "{full_svg}"
+        );
+        assert!(
+            full_svg.contains(">21.5 of 48.0 GiB peak (45%)<"),
+            "{full_svg}"
+        );
+        assert!(full_svg.contains(">20.5 of 24.0 GiB (86%)<"), "{full_svg}");
+
+        // Summary layout stays crisp and omits REQUESTED vs USED.
+        let summary_text = render_receipt_text(&model, &SUMMARY);
+        assert!(
+            !summary_text.contains("REQUESTED vs USED"),
+            "{summary_text}"
+        );
+        assert!(
+            !summary_text.contains("Ended 27m 53s before the 30m limit"),
+            "{summary_text}"
+        );
+        let summary_svg = render_receipt_svg(&model, &SUMMARY);
+        assert!(
+            !summary_svg.contains(">REQUESTED vs USED<"),
+            "{summary_svg}"
+        );
+    }
+
+    #[test]
+    fn requested_vs_used_time_note_handles_timeout_running_and_near_limit_runs() {
+        let mut model = fixture_model("98120", 1);
+        model.requested_walltime_s = Some(1_800);
+        model.wall_seconds = Some(1_800.0);
+        model.stats_output.inner.scheduler.state = "TIMEOUT".to_string();
+        model.stats_output.inner.scheduler.terminal = true;
+        model.stats_output.inner.scheduler.failed = true;
+
+        let timeout_text = render_receipt_text(&model, &ReceiptOptions::default());
+        assert!(timeout_text.contains("30m of 30m (100%)"), "{timeout_text}");
+        assert!(
+            timeout_text.contains("Hit the time limit"),
+            "{timeout_text}"
+        );
+        assert_box_lines_keep_width(&timeout_text);
+        let timeout_svg = render_receipt_svg(&model, &ReceiptOptions::default());
+        assert!(
+            timeout_svg.contains(">Hit the time limit<"),
+            "{timeout_svg}"
+        );
+        let caution_fill = design_tokens()
+            .palettes
+            .light
+            .attention
+            .degraded
+            .label
+            .as_str();
+        let hit_line = timeout_svg
+            .lines()
+            .find(|line| line.contains(">Hit the time limit<"))
+            .expect("timeout note line");
+        assert!(hit_line.contains(caution_fill), "{hit_line}");
+
+        // Close to limit (85% used -> > 80%): no early-finish note.
+        model.stats_output.inner.scheduler.state = "COMPLETED".to_string();
+        model.stats_output.inner.scheduler.failed = false;
+        model.wall_seconds = Some(1_530.0);
+        let near_text = render_receipt_text(&model, &ReceiptOptions::default());
+        assert!(near_text.contains("25m 30s of 30m (85%)"), "{near_text}");
+        assert!(!near_text.contains("before the"), "{near_text}");
+        assert!(!near_text.contains("Hit the time limit"), "{near_text}");
+
+        // Running job: never claims "Ended ... before the ... limit".
+        model.stats_output.inner.scheduler.state = "RUNNING".to_string();
+        model.stats_output.inner.scheduler.terminal = false;
+        model.wall_seconds = Some(120.0);
+        let running_text = render_receipt_text(&model, &ReceiptOptions::default());
+        assert!(running_text.contains("2m of 30m (7%)"), "{running_text}");
+        assert!(!running_text.contains("Ended "), "{running_text}");
+    }
+
+    #[test]
+    fn render_receipt_markdown_produces_valid_gfm_preserves_lower_bounds_escapes_pipes_and_handles_minimal_runs()
+     {
+        let fixture_root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-receipts");
+        let job205 = load_single_run_model_from_archive_with_options(
+            &fixture_root,
+            Some("205"),
+            "tests/fixtures/run-receipts",
+            false,
+        )
+        .expect("load job 205");
+
+        let md = render_receipt_markdown(&job205, ReceiptOptions::default());
+        assert!(
+            md.starts_with("### Run receipt — bench-phase-eval (Job 205, COMPLETED)\n"),
+            "{md}"
+        );
+        assert!(md.contains("1 node · 1x NVIDIA GeForce RTX 4090"), "{md}");
+        assert!(md.contains("bundle `6e9b3824dc570cf2`"), "{md}");
+        assert!(md.contains("script `7cbf9118270e114a`"), "{md}");
+        for section in [
+            "#### What ran",
+            "#### What it cost",
+            "#### How much was measured",
+            "#### Requested vs used",
+            "#### Details",
+            "#### Application metrics (app-reported)",
+        ] {
+            assert!(md.contains(section), "missing {section} in:\n{md}");
+        }
+        assert!(
+            md.contains("| Time | 2m 07s of 30m (7%) — Ended 27m 53s before the 30m limit |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| Memory | 21.5 of 48.0 GiB peak (45%) |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| GPU memory | 20.5 of 24.0 GiB (86%) |"),
+            "{md}"
+        );
+        assert!(!md.contains('\u{001b}'), "no raw ANSI escapes:\n{md}");
+
+        // Every GFM table row must start & end with `|` and contain exactly 3 unescaped pipes.
+        let count_unescaped_pipes = |line: &str| {
+            let mut count = 0usize;
+            let mut escaped = false;
+            for ch in line.chars() {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '|' {
+                    count += 1;
+                }
+            }
+            count
+        };
+        for line in md.lines().filter(|l| l.starts_with('|')) {
+            assert!(line.ends_with('|'), "malformed GFM row: {line}");
+            assert_eq!(count_unescaped_pipes(line), 3, "malformed GFM row: {line}");
+        }
+
+        // Degraded run preserves ≥ lower bounds and escapes `|` + strips ANSI in names.
+        let mut gapped = fixture_model("98121", 1);
+        gapped.display_name = "exp-\u{001b}[31mred\u{001b}[0m".to_string();
+        gapped.service_lanes[0].service = "svc|pipe".to_string();
+        if let Some(summary) = gapped.stats_output.inner.summary.as_mut() {
+            summary.gpu_energy_wh = Some(12.3);
+            summary.idle_gpu_seconds = Some(20.0);
+            summary.uncovered_seconds = 15.0;
+        }
+        gapped.sampling.telemetry_uptime_pct = Some(75.0);
+        gapped.totals_evidence.gpu_energy = AllocationEvidence::LowerBound;
+        gapped.totals_evidence.idle_gpu = AllocationEvidence::LowerBound;
+        let mut custom_metric = job205.app_metrics[0].clone();
+        custom_metric.name = "metric|a\u{001b}[32m".to_string();
+        custom_metric.unit = Some("tok/s".to_string());
+        custom_metric.count = 1;
+        custom_metric.last = 42.0;
+        gapped.app_metrics.push(custom_metric);
+        let gapped_md = render_receipt_markdown(&gapped, ReceiptOptions::default());
+        assert!(gapped_md.contains("exp-red (Job 98121"), "{gapped_md}");
+        assert!(!gapped_md.contains("\u{001b}"), "{gapped_md}");
+        assert!(!gapped_md.contains("[31m"), "{gapped_md}");
+        assert!(gapped_md.contains("svc\\|pipe"), "{gapped_md}");
+        assert!(gapped_md.contains("metric\\|a"), "{gapped_md}");
+        assert!(
+            gapped_md.contains("| GPU energy | ≥ 12.3 Wh |"),
+            "{gapped_md}"
+        );
+        assert!(gapped_md.contains("| GPU idle | ≥ 20s |"), "{gapped_md}");
+        assert!(
+            gapped_md.contains("15s not measured · totals are lower bounds"),
+            "{gapped_md}"
+        );
+        for line in gapped_md.lines().filter(|l| l.starts_with('|')) {
+            assert_eq!(count_unescaped_pipes(line), 3, "pipe broke GFM row: {line}");
+        }
+
+        // Minimal / empty run (no services, no telemetry, no requested limits, no app metrics).
+        let mut minimal = fixture_model("98122", 0);
+        minimal.service_lanes.clear();
+        minimal.app_metrics.clear();
+        minimal.diagnostics.clear();
+        minimal.requested_walltime_s = None;
+        minimal.requested_memory_mib = None;
+        minimal.peak_rss_mib = None;
+        minimal.percentiles.vram_used_peak_mib = None;
+        minimal.percentiles.vram_used_peak_gib = None;
+        minimal.percentiles.vram_total_mib = None;
+        minimal.percentiles.vram_total_gib = None;
+        minimal.percentiles.power_peak = None;
+        minimal.cpu_only_job = true;
+        minimal.metrics_enabled = false;
+        minimal.sampling.sample_count = 0;
+        minimal.sampling.telemetry_uptime_pct = None;
+        minimal.stats_output.inner.sampler = None;
+        if let Some(summary) = minimal.stats_output.inner.summary.as_mut() {
+            summary.gpu_util_pct = None;
+            summary.cpu_util_pct = None;
+            summary.gpu_energy_wh = None;
+            summary.idle_gpu_seconds = None;
+            summary.peak_gpu_memory_mib = None;
+        }
+        let min_md = render_receipt_markdown(&minimal, ReceiptOptions::default());
+        assert!(min_md.contains("### Run receipt — "), "{min_md}");
+        assert!(!min_md.contains("#### What ran"), "{min_md}");
+        assert!(!min_md.contains("#### Requested vs used"), "{min_md}");
+        assert!(!min_md.contains("#### Application metrics"), "{min_md}");
+        assert!(min_md.contains("#### What it cost"), "{min_md}");
+        assert!(min_md.contains("#### How much was measured"), "{min_md}");
+        assert!(min_md.contains("metrics were off for this run"), "{min_md}");
+    }
+
+    #[test]
+    fn receipt_replay_target_handles_placeholder_and_quotes_paths_and_truncates_svg_health_detail()
+    {
+        // 1. Placeholder archive label maps cleanly to `<dir>` in text and Markdown receipts.
+        let mut placeholder = fixture_model("98130", 1);
+        placeholder.live = false;
+        placeholder.archive_label = crate::report::series::ARCHIVE_ROOT_PLACEHOLDER.to_string();
+        let placeholder_text =
+            render_receipt_text_in(&placeholder, &SUMMARY, ReceiptCharset::Unicode);
+        assert!(
+            placeholder_text.contains("replay: hpc-compose stats --archive-root <dir>"),
+            "{placeholder_text}"
+        );
+        assert!(
+            !placeholder_text.contains(crate::report::series::ARCHIVE_ROOT_PLACEHOLDER),
+            "{placeholder_text}"
+        );
+        let placeholder_md = render_receipt_markdown(&placeholder, SUMMARY);
+        assert!(
+            placeholder_md.contains("`hpc-compose stats --archive-root <dir>`"),
+            "{placeholder_md}"
+        );
+
+        // 2. Non-placeholder archive labels with whitespace are shell-quoted.
+        let mut spaced = fixture_model("98131", 1);
+        spaced.live = false;
+        spaced.archive_label = "my run".to_string();
+        let spaced_text = render_receipt_text_in(&spaced, &SUMMARY, ReceiptCharset::Unicode);
+        assert!(
+            spaced_text.contains("replay: hpc-compose stats --archive-root 'my run'"),
+            "{spaced_text}"
+        );
+        spaced.archive_label = "my archive/run 1".to_string();
+        let spaced_md = render_receipt_markdown(&spaced, SUMMARY);
+        assert!(
+            spaced_md.contains("`hpc-compose stats --archive-root 'my archive/run 1'`"),
+            "{spaced_md}"
+        );
+
+        // 3. Overlong SVG health_detail is truncated to fit SVG_INNER_W.
+        let mut long_health = fixture_model("98132", 1);
+        let long_service = "very-long-service-name-".repeat(8);
+        long_health.stats_output.inner.scheduler.state = "FAILED".to_string();
+        long_health.stats_output.inner.scheduler.failed = true;
+        long_health.stats_output.inner.scheduler.terminal = true;
+        long_health.stats_output.inner.first_failure = Some(crate::job::FirstFailure {
+            service: long_service.clone(),
+            exit_code: 1,
+            at_unix: None,
+            node: None,
+            rank: None,
+        });
+        let svg = render_receipt_svg(&long_health, &SUMMARY);
+        assert!(
+            !svg.contains(&long_service),
+            "overlong health_detail must be truncated to fit receipt SVG width"
+        );
+        assert!(
+            svg.contains('…'),
+            "truncated health_detail should include ellipsis"
         );
     }
 }

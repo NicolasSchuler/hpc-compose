@@ -55,27 +55,46 @@ pub(super) fn run(command: AccessCommand, options: &GlobalCommandOptions) -> Res
                     remote,
                     all_profiles,
                     format,
-                } => runtime::remote_status(
-                    &context,
-                    options.settings_file.clone(),
-                    remote.remote.as_deref(),
-                    all_profiles,
-                    format,
-                ),
+                } => {
+                    if !all_profiles && remote.remote.is_none() && context.login_host.is_none() {
+                        return usage_error(
+                            "remote status needs a destination: pass --remote <host>, set login_host in .hpc-compose/settings.toml, or pass --all-profiles",
+                        );
+                    }
+                    runtime::remote_status(
+                        &context,
+                        options.settings_file.clone(),
+                        remote.remote.as_deref(),
+                        all_profiles,
+                        format,
+                    )
+                }
                 RemoteCommands::Login { remote, format } => {
+                    if remote.remote.is_none() && context.login_host.is_none() {
+                        return usage_error(
+                            "remote login needs a destination: pass --remote <host> or set login_host in .hpc-compose/settings.toml",
+                        );
+                    }
                     runtime::remote_login(&context, remote.remote.as_deref(), format, options.quiet)
                 }
                 RemoteCommands::Logout {
                     remote,
                     all_profiles,
                     format,
-                } => runtime::remote_logout(
-                    &context,
-                    options.settings_file.clone(),
-                    remote.remote.as_deref(),
-                    all_profiles,
-                    format,
-                ),
+                } => {
+                    if !all_profiles && remote.remote.is_none() && context.login_host.is_none() {
+                        return usage_error(
+                            "remote logout needs a destination: pass --remote <host>, set login_host in .hpc-compose/settings.toml, or pass --all-profiles",
+                        );
+                    }
+                    runtime::remote_logout(
+                        &context,
+                        options.settings_file.clone(),
+                        remote.remote.as_deref(),
+                        all_profiles,
+                        format,
+                    )
+                }
             }
         }
         AccessCommand::Shell {
@@ -174,6 +193,7 @@ pub(super) fn run(command: AccessCommand, options: &GlobalCommandOptions) -> Res
             port,
             local_port,
             open,
+            ssh_config,
             remote,
             format,
             squeue_bin,
@@ -189,18 +209,21 @@ pub(super) fn run(command: AccessCommand, options: &GlobalCommandOptions) -> Res
                 local: local_port,
             };
             if let Some(remote_flag) = remote.remote.as_deref() {
-                runtime::remote_reach(
+                runtime::remote_reach_with_options(
                     &context,
                     remote_flag,
                     service,
                     job_id,
                     ports,
                     open,
+                    ssh_config,
                     format,
                     options.quiet,
                 )
             } else {
-                runtime::reach(context, service, job_id, ports, open, format)
+                runtime::reach_with_options(
+                    context, service, job_id, ports, open, ssh_config, format,
+                )
             }
         }
     }

@@ -1,0 +1,1013 @@
+{
+  "$defs": {
+    "ContainerVerificationReceipt": {
+      "description": "Cryptographic receipt persisted when a container artifact is verified.",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/VerificationBackendKind",
+          "description": "Verification mechanism that produced this receipt."
+        },
+        "key_fingerprint": {
+          "description": "Signer public-key SHA-256 fingerprint (e.g. `SHA256:...`).",
+          "type": "string"
+        },
+        "namespace": {
+          "description": "Verification namespace or trust domain (e.g. `hpc-compose:container:v1`).",
+          "type": "string"
+        },
+        "offline": {
+          "description": "Whether verification completed without network access.",
+          "type": "boolean"
+        },
+        "principal": {
+          "description": "Signer principal or certificate identity.",
+          "type": "string"
+        },
+        "trust_root_sha256": {
+          "description": "Lowercase hex SHA-256 of the trust root (public key or `allowed_signers`) used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verified_artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the verified `.sqsh` or `.sif` artifact on disk.",
+          "type": "string"
+        },
+        "verified_artifact_size_bytes": {
+          "description": "Byte length of the verified artifact on disk.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verified_at_unix": {
+          "description": "Unix timestamp (seconds) when verification succeeded.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "backend",
+        "verified_artifact_sha256",
+        "verified_artifact_size_bytes",
+        "verified_at_unix",
+        "principal",
+        "key_fingerprint",
+        "namespace",
+        "offline"
+      ],
+      "type": "object"
+    },
+    "JobLineage": {
+      "description": "Parent-child lineage edge stored on a tracked submission record.",
+      "properties": {
+        "parent_compose_file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_job_id": {
+          "type": "string"
+        },
+        "relation": {
+          "$ref": "#/$defs/LineageRelation"
+        },
+        "root_job_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "parent_job_id",
+        "root_job_id",
+        "relation"
+      ],
+      "type": "object"
+    },
+    "LineageRelation": {
+      "description": "Relationship between a tracked job and its recorded parent job.",
+      "oneOf": [
+        {
+          "const": "resume",
+          "description": "Resumed from a predecessor's shared `slurm.resume` checkpoint directory.",
+          "type": "string"
+        },
+        {
+          "const": "rerun",
+          "description": "Explicit rerun of a previous tracked job.",
+          "type": "string"
+        },
+        {
+          "const": "derived",
+          "description": "Derived follow-up experiment building on a previous tracked job.",
+          "type": "string"
+        }
+      ]
+    },
+    "LivePhaseOverlayItem": {
+      "description": "One active secondary-track overlay chip rendered beside the main phase strip.",
+      "properties": {
+        "elapsed_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "overrun": {
+          "type": "boolean"
+        },
+        "track": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "track",
+        "name",
+        "elapsed_seconds",
+        "overrun"
+      ],
+      "type": "object"
+    },
+    "LivePhaseStrip": {
+      "description": "Lightweight live phase progress summary attached to `StatusSnapshot`.",
+      "properties": {
+        "active_overlays": {
+          "items": {
+            "$ref": "#/$defs/LivePhaseOverlayItem"
+          },
+          "type": "array"
+        },
+        "main_phases": {
+          "items": {
+            "$ref": "#/$defs/LivePhaseStripItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "main_phases"
+      ],
+      "type": "object"
+    },
+    "LivePhaseStripItem": {
+      "description": "One main-track phase chip rendered in `watch` TUI and `status --format json`.",
+      "properties": {
+        "elapsed_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expect_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expected_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "iteration": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/LivePhaseStripItemState"
+        },
+        "warn_after_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "state",
+        "iteration"
+      ],
+      "type": "object"
+    },
+    "LivePhaseStripItemState": {
+      "description": "Visual state of one main-track phase item in the live `watch` phase strip.",
+      "oneOf": [
+        {
+          "enum": [
+            "pending",
+            "active",
+            "completed",
+            "overrun"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "completed_overrun",
+          "description": "The phase finished, but at some point ran past its `warn_after` budget.",
+          "type": "string"
+        }
+      ]
+    },
+    "PsServiceRow": {
+      "description": "Presence and freshness information for one tracked service log.",
+      "properties": {
+        "assertions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServiceAssertionStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "completed_successfully": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "duration_seconds": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "failure_policy_mode": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finished_at": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "healthy": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "last_exit_code": {
+          "default": null,
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "launch_index": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "launcher_pid": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "log_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_restarts": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_restarts_in_window": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "nodelist": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nodes": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ntasks": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ntasks_per_node": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "placement_mode": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "present": {
+          "type": "boolean"
+        },
+        "readiness_configured": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ready_at": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "restart_count": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "restart_failures_in_window": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "service_name": {
+          "type": "string"
+        },
+        "started_at": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "step_name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stop_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_age_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "updated_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "window_seconds": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "service_name",
+        "path",
+        "present"
+      ],
+      "type": "object"
+    },
+    "PublicGit": {
+      "properties": {
+        "dirty": {
+          "type": "boolean"
+        },
+        "sha": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha",
+        "dirty"
+      ],
+      "type": "object"
+    },
+    "PublicProvenance": {
+      "description": "Omit user-supplied image references, staged input URIs and Git branch text.",
+      "properties": {
+        "git": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PublicGit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "image_digests": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ResolvedImageDigest"
+          },
+          "type": "object"
+        },
+        "source_content_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_version",
+        "image_digests"
+      ],
+      "type": "object"
+    },
+    "PublicSubmission": {
+      "description": "Submission metadata for CLI observations and embedded reports. Adding a\nfield to the private record never expands a public response or schema.",
+      "properties": {
+        "archived_script_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "backend": {
+          "$ref": "#/$defs/SubmissionBackend"
+        },
+        "batch_log": {
+          "type": "string"
+        },
+        "batch_log_managed": {
+          "type": "boolean"
+        },
+        "cache_dir": {
+          "type": "string"
+        },
+        "cluster_profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compose_file": {
+          "type": "string"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SubmissionKind"
+        },
+        "lineage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobLineage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overlay_files": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PublicProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requested_walltime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestedWalltime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runtime_root": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "script_path": {
+          "type": "string"
+        },
+        "script_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_logs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "service_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slurm_array": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "submit_dir": {
+          "type": "string"
+        },
+        "submitted_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version",
+        "backend",
+        "kind",
+        "job_id",
+        "submitted_at",
+        "compose_file",
+        "submit_dir",
+        "script_path",
+        "cache_dir",
+        "batch_log",
+        "service_logs"
+      ],
+      "type": "object"
+    },
+    "QueueDiagnostics": {
+      "description": "Optional queue-facing scheduler diagnostics returned only by `status`.",
+      "properties": {
+        "eligible_time": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pending_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start_time": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RequestedWalltime": {
+      "description": "Parsed requested allocation walltime persisted with a tracked record.",
+      "properties": {
+        "original": {
+          "type": "string"
+        },
+        "seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "original",
+        "seconds"
+      ],
+      "type": "object"
+    },
+    "ResolvedImageDigest": {
+      "description": "Content-addressed digests captured for one service's container image at\nprepare/submit time.",
+      "properties": {
+        "artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the materialized runtime image artifact\n(`.sqsh` or `.sif`) on disk.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the base image artifact (`.sqsh` or `.sif`)\nfrom which a `prepare`-built runtime image was derived, when applicable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_verification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContainerVerificationReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Verification receipt recorded for the base image under `runtime.verify`."
+        },
+        "prepare_recipe_sha256": {
+          "description": "Lowercase hex SHA-256 of the canonical `services.<svc>.prepare` recipe when\nthe runtime image was customized during `prepare`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "registry_digest": {
+          "description": "Upstream OCI registry manifest digest (`sha256:...`) when pinned in the\nspec reference or reported by the container backend.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runtime_verification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContainerVerificationReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Verification receipt recorded for the final runtime image under\n`runtime.verify`."
+        }
+      },
+      "type": "object"
+    },
+    "SchedulerSource": {
+      "description": "Source used to determine scheduler state.",
+      "oneOf": [
+        {
+          "const": "squeue",
+          "description": "State came from `squeue`.",
+          "type": "string"
+        },
+        {
+          "const": "sacct",
+          "description": "State came from `sacct`.",
+          "type": "string"
+        },
+        {
+          "const": "local_only",
+          "description": "No scheduler data was available; only local tracking data exists.",
+          "type": "string"
+        }
+      ]
+    },
+    "SchedulerStatus": {
+      "description": "Scheduler state as observed by the tracker.",
+      "properties": {
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failed": {
+          "type": "boolean"
+        },
+        "source": {
+          "$ref": "#/$defs/SchedulerSource"
+        },
+        "state": {
+          "type": "string"
+        },
+        "terminal": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "state",
+        "source",
+        "terminal",
+        "failed"
+      ],
+      "type": "object"
+    },
+    "ServiceAssertionStatus": {
+      "description": "Post-run assertion result for one tracked service.",
+      "properties": {
+        "artifacts_contain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "configured": {
+          "type": "boolean"
+        },
+        "duration_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expected_exit_code": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "failures": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "max_duration_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "configured",
+        "failures"
+      ],
+      "type": "object"
+    },
+    "SubmissionBackend": {
+      "description": "Backend used to execute a tracked submission.",
+      "oneOf": [
+        {
+          "const": "slurm",
+          "description": "The job was submitted to Slurm.",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "The job was launched locally without Slurm.",
+          "type": "string"
+        }
+      ]
+    },
+    "SubmissionKind": {
+      "description": "High-level submission flow used to create a tracked job.",
+      "oneOf": [
+        {
+          "const": "main",
+          "description": "A normal compose application submission from `up`.",
+          "type": "string"
+        },
+        {
+          "const": "run",
+          "description": "A one-off `run` submission scoped to one service.",
+          "type": "string"
+        },
+        {
+          "const": "notebook",
+          "description": "A tracked interactive notebook server submitted by `notebook`.",
+          "type": "string"
+        }
+      ]
+    },
+    "VerificationBackendKind": {
+      "description": "Cryptographic verifier mechanism recorded on a [`ContainerVerificationReceipt`].",
+      "oneOf": [
+        {
+          "const": "digest_only",
+          "description": "Digest-only pin verification (`@sha256:` without external signature check).",
+          "type": "string"
+        },
+        {
+          "const": "ssh_sig",
+          "description": "Detached OpenSSH `SSHSIG` sidecar (`<image>.sshsig`).",
+          "type": "string"
+        },
+        {
+          "const": "apptainer_sif",
+          "description": "Native Apptainer/Singularity `.sif` embedded signature verification.",
+          "type": "string"
+        },
+        {
+          "const": "cosign_offline",
+          "description": "Air-gapped keyed Cosign verification (`cosign verify --key --insecure-ignore-tlog=true`).",
+          "type": "string"
+        },
+        {
+          "const": "cosign_keyless",
+          "description": "Keyless OIDC Cosign verification (`--certificate-identity` + `--certificate-oidc-issuer`).",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/ps.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`ps` per-service snapshot (`--format json`).",
+  "properties": {
+    "attempt": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "is_resume": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "job_started_at_unix": {
+      "description": "Unix time the job started, copied from\n[`StatusSnapshot::job_started_at_unix`]: the scheduler start while the\njob is `RUNNING`, otherwise the supervisor's recorded start. Absent\nwhile the job is queued or when no start is known.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "log_dir": {
+      "type": "string"
+    },
+    "phase_strip": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LivePhaseStrip"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "queue_diagnostics": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QueueDiagnostics"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "record": {
+      "$ref": "#/$defs/PublicSubmission"
+    },
+    "resume_dir": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "scheduler": {
+      "$ref": "#/$defs/SchedulerStatus"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "services": {
+      "items": {
+        "$ref": "#/$defs/PsServiceRow"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "record",
+    "scheduler",
+    "log_dir",
+    "services"
+  ],
+  "title": "PsOutput",
+  "type": "object"
+}

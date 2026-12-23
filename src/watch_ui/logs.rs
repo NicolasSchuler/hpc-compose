@@ -533,6 +533,8 @@ struct AllLogSource {
     name: String,
     /// The distinct label its lines carry (`distr…worker-a`).
     label: String,
+    /// Position in the job's name order, which picks the prefix color.
+    index: usize,
     tail: LogTail,
     partial: Option<String>,
 }
@@ -601,19 +603,27 @@ impl AllLogs {
             .map(|label| UnicodeWidthStr::width(label.as_str()))
             .max()
             .unwrap_or(0);
+        // Rows follow the dependency graph; the color index is the name order
+        // that `logs`, `watch`, and `dev` use, so a service has one color.
+        let mut ordered = names.clone();
+        ordered.sort_unstable();
         let mut ring = LogRing::new(seed_lines.max(DEFAULT_LOG_RING_CAPACITY));
         let mut sources = Vec::with_capacity(services.len());
         let mut seeded = false;
         for (service, label) in services.iter().zip(labels) {
+            let name = service.service_name.as_str();
+            let index = ordered.partition_point(|other| *other < name);
+            let prefix = padded_log_prefix(style, &label, index, prefix_width);
             let (lines, tail) = seed_log_tail(&service.path, seed_lines)
                 .unwrap_or_else(|_| (Vec::new(), LogTail::new(service.path.clone())));
             for line in lines {
                 seeded = true;
-                ring.push(prefixed_log_line(style, &label, prefix_width, &line));
+                ring.push(format!("{prefix} {line}"));
             }
             sources.push(AllLogSource {
                 name: service.service_name.clone(),
                 label,
+                index,
                 tail,
                 partial: None,
             });
@@ -660,14 +670,11 @@ impl AllLogs {
         for source in &mut self.sources {
             match source.tail.poll() {
                 Ok(read) => {
+                    let prefix =
+                        padded_log_prefix(style, &source.label, source.index, self.prefix_width);
                     let marker = read.restarted.map(|restart| restart.marker().to_string());
                     for line in marker.into_iter().chain(read.lines) {
-                        update.evicted += self.ring.push(prefixed_log_line(
-                            style,
-                            &source.label,
-                            self.prefix_width,
-                            &line,
-                        ));
+                        update.evicted += self.ring.push(format!("{prefix} {line}"));
                         update.new_lines += 1;
                     }
                     source.partial = read.partial;
@@ -685,7 +692,9 @@ impl AllLogs {
             .iter()
             .filter_map(|source| {
                 source.partial.as_deref().map(|partial| {
-                    prefixed_log_line(style, &source.label, self.prefix_width, partial)
+                    let prefix =
+                        padded_log_prefix(style, &source.label, source.index, self.prefix_width);
+                    format!("{prefix} {partial}")
                 })
             })
             .collect::<Vec<_>>();
@@ -700,13 +709,11 @@ impl AllLogs {
 /// the lines that follow in the order they arrived.
 pub(super) const ALL_LOGS_ORDER_MARKER: &str = "--- above: recent lines per service; below: new lines as each poll read them, not time-sorted ---";
 
-/// `[label] line`, the prefix padded to the widest label. `label` is already
-/// sanitized and fitted by [`distinct_service_labels`].
-fn prefixed_log_line(style: &StyleContext, label: &str, width: usize, line: &str) -> String {
-    format!(
-        "{} {line}",
-        pad_line(&style.service_log_prefix(label), width + 2)
-    )
+/// `[label]` padded to the widest label, in the color of the service at
+/// `index`. `label` is already sanitized and fitted by
+/// [`distinct_service_labels`].
+fn padded_log_prefix(style: &StyleContext, label: &str, index: usize, width: usize) -> String {
+    pad_line(&style.service_log_prefix_indexed(label, index), width + 2)
 }
 
 pub(super) fn log_line_at<'a>(

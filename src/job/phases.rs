@@ -224,6 +224,16 @@ pub(super) struct PhaseAttentionSignals {
     pub(super) too_short_phases: Vec<(String, u64, u64)>,
 }
 
+/// One chronological interval on the main phase track together with its
+/// optional per-phase watchdog threshold override.
+#[derive(Debug, Clone)]
+pub(super) struct MainPhaseWatchdogInterval {
+    pub(super) start: u64,
+    pub(super) end: u64,
+    pub(super) open: bool,
+    pub(super) watchdog: Option<PhaseWatchdogOverride>,
+}
+
 /// Phase-aware context consumed by `src/job/watchdog.rs` to clip windows and
 /// suppress warnings during declared `expect_idle` intervals.
 #[derive(Debug, Clone, Default)]
@@ -234,6 +244,7 @@ pub(super) struct PhaseWatchdogContext {
     pub(super) active_expect_idle_cpu_phase: Option<String>,
     pub(super) active_main_phase_entered_at: Option<u64>,
     pub(super) active_watchdog_override: Option<PhaseWatchdogOverride>,
+    pub(super) main_phase_intervals: Vec<MainPhaseWatchdogInterval>,
 }
 
 /// Loads declared `slurm.phases` for `record` from its persisted config
@@ -260,8 +271,9 @@ pub(crate) fn load_declared_phases_for_record(
 
 /// Builds the lightweight live phase strip and phase attention signals for
 /// `status` and `watch`, loading `events.jsonl` bounded by `archive_boundary`.
+#[cfg(test)]
 #[must_use]
-#[allow(clippy::too_many_arguments, dead_code)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_live_phase_strip_bounded(
     spec_path: Option<&Path>,
     record: &SubmissionRecord,
@@ -405,8 +417,8 @@ pub(super) fn build_live_phase_strip_from_events(
 }
 
 /// Builds phase-aware watchdog clipping and `expect_idle` suppression context.
+#[cfg(test)]
 #[must_use]
-#[allow(dead_code)]
 pub(super) fn build_phase_watchdog_context(
     spec_path: &Path,
     record: &SubmissionRecord,
@@ -458,6 +470,7 @@ fn phase_watchdog_context(
 
     let mut gpu_intervals = Vec::new();
     let mut cpu_intervals = Vec::new();
+    let mut main_phase_intervals = Vec::new();
     let mut active_expect_idle_gpu_phase = None;
     let mut active_expect_idle_cpu_phase = None;
     let mut active_main_phase_entered_at = None;
@@ -466,12 +479,23 @@ fn phase_watchdog_context(
     for entry in &timeline.entries {
         let expects_gpu = entry.expect_idle.contains(&PhaseIdleResource::Gpu);
         let expects_cpu = entry.expect_idle.contains(&PhaseIdleResource::Cpu);
-        for &(s, e) in &entry.intervals {
+        for (idx, &(s, e)) in entry.intervals.iter().enumerate() {
             if expects_gpu {
                 gpu_intervals.push((s, e));
             }
             if expects_cpu {
                 cpu_intervals.push((s, e));
+            }
+            if entry.track == DEFAULT_PHASE_TRACK {
+                let is_open = entry.active
+                    && entry.active_entered_at == Some(s)
+                    && idx + 1 == entry.intervals.len();
+                main_phase_intervals.push(MainPhaseWatchdogInterval {
+                    start: s,
+                    end: e,
+                    open: is_open,
+                    watchdog: entry.watchdog.clone(),
+                });
             }
         }
         if entry.active {
@@ -487,6 +511,7 @@ fn phase_watchdog_context(
             }
         }
     }
+    main_phase_intervals.sort_by_key(|interval| (interval.start, interval.end));
 
     PhaseWatchdogContext {
         expect_idle_gpu_intervals: merge_intervals(&gpu_intervals),
@@ -495,6 +520,7 @@ fn phase_watchdog_context(
         active_expect_idle_cpu_phase,
         active_main_phase_entered_at,
         active_watchdog_override,
+        main_phase_intervals,
     }
 }
 
@@ -1665,6 +1691,7 @@ fn evaluate_candidate(
     };
 
     // 2. Boundary-clipped GPU idle seconds (declared vs undeclared) & GPU utilization.
+    let known_unobserved = unobserved && !coverage_unknown;
     let mut idle_total_s = 0.0_f64;
     let mut decl_idle_s = 0.0_f64;
     let mut undecl_idle_s = 0.0_f64;
@@ -1673,17 +1700,27 @@ fn evaluate_candidate(
     let mut gpu_util_min = f64::INFINITY;
     let mut gpu_util_max = f64::NEG_INFINITY;
     let mut gpu_util_values: Vec<f64> = Vec::new();
+    let mut gpu_util_interior_values: Vec<f64> = Vec::new();
+    let mut gpu_util_interior_min = f64::INFINITY;
+    let mut gpu_util_interior_max = f64::NEG_INFINITY;
 
-    if !cand.force_unobserved && cand.kind != "builtin_queue" && !intervals.is_empty() {
+    if !cand.force_unobserved
+        && cand.kind != "builtin_queue"
+        && !known_unobserved
+        && !intervals.is_empty()
+    {
         for ((node, _), series) in util_by_device {
             let (outages, unobserved_ticks) =
                 gpu_node_coverage_gaps(node, node_timestamps, coverage_events);
             let merged_outages = merge_intervals(&outages);
             for &(ts, u) in series {
                 if intervals.iter().any(|&(a, b)| ts >= a && ts <= b) {
-                    gpu_util_min = gpu_util_min.min(u);
-                    gpu_util_max = gpu_util_max.max(u);
                     gpu_util_values.push(u);
+                    if intervals.iter().any(|&(a, b)| ts > a && ts < b) {
+                        gpu_util_interior_min = gpu_util_interior_min.min(u);
+                        gpu_util_interior_max = gpu_util_interior_max.max(u);
+                        gpu_util_interior_values.push(u);
+                    }
                 }
             }
             for pair in series.windows(2) {
@@ -1721,19 +1758,34 @@ fn evaluate_candidate(
         }
     }
 
-    let gpu_util_pct = summarize_weighted(
-        gpu_util_weighted,
-        gpu_util_min,
-        gpu_util_max,
-        gpu_util_values,
-    );
-
-    // 3. Peak GPU memory within phase intervals (MIG-deduplicated).
-    let peak_gpu_memory_mib = if !cand.force_unobserved && cand.kind != "builtin_queue" {
-        peak_gpu_memory_in_intervals(gpu_rows, &intervals)
+    // ANA-20: When a phase has no covered weighted intervals, only strictly
+    // interior samples (not boundary samples from an adjacent phase) can
+    // support an unweighted GPU utilization summary; a known-unobserved phase
+    // (coverage_ratio == 0.0) always withholds gpu_util_pct.
+    let gpu_util_pct = if known_unobserved {
+        None
+    } else if !gpu_util_weighted.is_empty() {
+        let min_v = gpu_util_min.min(gpu_util_interior_min);
+        let max_v = gpu_util_max.max(gpu_util_interior_max);
+        summarize_weighted(gpu_util_weighted, min_v, max_v, gpu_util_values)
+    } else if !gpu_util_interior_values.is_empty() {
+        summarize_weighted(
+            Vec::new(),
+            gpu_util_interior_min,
+            gpu_util_interior_max,
+            gpu_util_interior_values,
+        )
     } else {
         None
     };
+
+    // 3. Peak GPU memory within phase intervals (MIG-deduplicated).
+    let peak_gpu_memory_mib =
+        if !cand.force_unobserved && cand.kind != "builtin_queue" && !known_unobserved {
+            peak_gpu_memory_in_intervals(gpu_rows, &intervals)
+        } else {
+            None
+        };
 
     // 4. Boundary-clipped CPU utilization (preceding-delta weighting).
     let cpu_util_pct = if !cand.force_unobserved && cand.kind != "builtin_queue" {
@@ -1749,7 +1801,11 @@ fn evaluate_candidate(
     let mut boundary_power_sum_w = 0.0_f64;
     let mut boundary_power_count = 0usize;
 
-    if !cand.force_unobserved && cand.kind != "builtin_queue" && !intervals.is_empty() {
+    if !cand.force_unobserved
+        && cand.kind != "builtin_queue"
+        && !known_unobserved
+        && !intervals.is_empty()
+    {
         for ((node, _), series) in power_by_device {
             let (outages, unobserved_ticks) =
                 gpu_node_coverage_gaps(node, node_timestamps, coverage_events);
@@ -1793,14 +1849,10 @@ fn evaluate_candidate(
     }
 
     let has_power = power_interval_count > 0 && covered_power_device_s > 0.0;
-    if coverage_unknown
-        && (gpu_util_pct.is_some()
-            || cpu_util_pct.is_some()
-            || peak_gpu_memory_mib.is_some()
-            || has_power)
-    {
+    if coverage_unknown && (gpu_util_pct.is_some() || cpu_util_pct.is_some() || has_power) {
         unobserved = false;
     }
+    let gpu_util_pct = if unobserved { None } else { gpu_util_pct };
     let (gpu_energy_joules, gpu_energy_wh, gpu_power_mean_w) = if has_power && !sub_interval {
         (
             Some(round2(raw_joules)),
@@ -2988,12 +3040,14 @@ slurm:
             cpu_util_pct: None,
             gpu_util_pct: None,
             peak_gpu_memory_mib: None,
+            peak_fleet_gpu_memory_mib: None,
             idle_gpu_seconds: Some(0.0),
             idle_gpu_threshold_pct: DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT,
             idle_gpu_basis: None,
             gpu_energy_joules: Some(36_000.0),
             gpu_energy_wh: Some(10.0), // deliberately inconsistent with 0.5556 Wh!
             gpu_power_mean_w: Some(200.0),
+            gpu_power_paired_wall_seconds: None,
             gpu_energy_basis: None,
             queue_wait_seconds: None,
             time_to_ready_seconds: None,
@@ -3273,5 +3327,81 @@ slurm:
         assert!(!round4(-0.0).is_sign_negative());
         let json = serde_json::to_string(&round2(-0.0)).expect("json");
         assert_eq!(json, "0.0");
+    }
+
+    #[test]
+    fn ana20_unobserved_teardown_phase_withholds_gpu_util_instead_of_emitting_zero() {
+        // Mirror job 205: active_run [100, 120] observed at 100..=120 with a 0%
+        // boundary sample right at t=120, followed by teardown [120, 124] with
+        // zero coverage (sampler stopped at 120).
+        let base = 1_765_100_100u64;
+        let rows = vec![
+            gpu_row(base, "n0", "GPU-0", 90.0, 300.0),
+            gpu_row(base + 5, "n0", "GPU-0", 90.0, 300.0),
+            gpu_row(base + 10, "n0", "GPU-0", 85.0, 280.0),
+            gpu_row(base + 15, "n0", "GPU-0", 80.0, 260.0),
+            gpu_row(base + 20, "n0", "GPU-0", 0.0, 45.0),
+        ];
+        let cov = vec![
+            complete_gpu_tick(base),
+            complete_gpu_tick(base + 5),
+            complete_gpu_tick(base + 10),
+            complete_gpu_tick(base + 15),
+            complete_gpu_tick(base + 20),
+        ];
+        let meta = sampler_meta(5);
+        let cands = vec![
+            PhaseCandidate::builtin("eval", base, base + 20, false),
+            PhaseCandidate::builtin("teardown", base + 20, base + 24, false),
+        ];
+        let report = integrate_phase_telemetry(
+            PhaseSourceKind::Declared,
+            &cands,
+            &[],
+            Some(base),
+            Some(base + 24),
+            5,
+            &rows,
+            &[],
+            &cov,
+            Some(&meta),
+            None,
+        );
+        let eval = report.phases.iter().find(|p| p.name == "eval").unwrap();
+        let teardown = report.phases.iter().find(|p| p.name == "teardown").unwrap();
+        assert!(!eval.unobserved);
+        assert!(eval.gpu_util_pct.is_some());
+        assert!(teardown.unobserved, "teardown must be unobserved");
+        assert_eq!(teardown.coverage_ratio, Some(0.0));
+        assert_eq!(
+            teardown.gpu_util_pct, None,
+            "unobserved teardown phase must withhold gpu_util_pct instead of emitting 0.0% from boundary sample"
+        );
+        assert_eq!(teardown.peak_gpu_memory_mib, None);
+        assert!(report.conservation.conserved_within_tolerance);
+
+        // Even without coverage.jsonl, a teardown phase with only a boundary
+        // sample at its start timestamp (no interior samples or covered pairs)
+        // must withhold gpu_util_pct.
+        let no_cov_report = integrate_phase_telemetry(
+            PhaseSourceKind::Declared,
+            &cands,
+            &[],
+            Some(base),
+            Some(base + 24),
+            5,
+            &rows,
+            &[],
+            &[],
+            None,
+            None,
+        );
+        let teardown_no_cov = no_cov_report
+            .phases
+            .iter()
+            .find(|p| p.name == "teardown")
+            .unwrap();
+        assert!(teardown_no_cov.unobserved);
+        assert_eq!(teardown_no_cov.gpu_util_pct, None);
     }
 }

@@ -10,8 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use hpc_compose::spec::{
-    CommandSpec, DependsOnSpec, EnvironmentSpec, ModuleEnvSpec, ReadinessSpec, ServiceSlurmConfig,
-    ServiceSpec,
+    CommandSpec, DependsOnSpec, EnvironmentSpec, ModuleEnvSpec, ReadinessSpec, RuntimeBackend,
+    ServiceSlurmConfig, ServiceSpec,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -29,6 +29,11 @@ pub(crate) enum NotebookKind {
     Jupyter,
     /// VS Code remote tunnel (`code tunnel`).
     VsCode,
+    /// Marimo reactive Python notebook server.
+    Marimo,
+    /// RStudio Server web IDE.
+    #[serde(rename = "rstudio")]
+    RStudio,
 }
 
 impl NotebookKind {
@@ -38,6 +43,20 @@ impl NotebookKind {
         match self {
             Self::Jupyter => "jupyter",
             Self::VsCode => "vscode",
+            Self::Marimo => "marimo",
+            Self::RStudio => "rstudio",
+        }
+    }
+
+    /// Returns the canonical HTTP listen port for this server preset (`0` when
+    /// no local port is used, as for VS Code remote tunnels).
+    #[must_use]
+    pub(crate) fn default_port(self) -> u16 {
+        match self {
+            Self::Jupyter => 8888,
+            Self::VsCode => 0,
+            Self::Marimo => 2718,
+            Self::RStudio => 8787,
         }
     }
 }
@@ -99,6 +118,27 @@ pub(crate) fn preset_for(kind: NotebookKind) -> NotebookPreset {
             scrape_url_regex: Some(r"https://vscode\.dev/tunnel/\S+"),
             needs_tunnel: false,
         },
+        NotebookKind::Marimo => NotebookPreset {
+            kind,
+            // No unpinned default container image is shipped; users either
+            // supply `--image <IMAGE>` with `marimo` installed or launch on
+            // `--backend host` where `marimo` is available in their env.
+            default_image: None,
+            readiness_log_pattern: r"http://[^\s]+:\d+",
+            scrape_url_regex: None,
+            needs_tunnel: true,
+        },
+        NotebookKind::RStudio => NotebookPreset {
+            kind,
+            default_image: Some("rocker/rstudio:latest"),
+            // `rserver` is quiet on stdout so readiness uses TCP probing
+            // (`readiness_spec` / `readiness_spec_for_args`); keep a narrow
+            // fallback pattern that never matches binary-missing diagnostics
+            // like `rserver: command not found`.
+            readiness_log_pattern: r"Listening on|http://",
+            scrape_url_regex: None,
+            needs_tunnel: true,
+        },
     }
 }
 
@@ -112,12 +152,78 @@ pub(crate) fn resolve_image(args: &NotebookArgs, preset: &NotebookPreset) -> Res
     }
     match preset.default_image {
         Some(image) => Ok(image.to_string()),
-        None => bail!(
-            "notebook --kind {} requires --image (no default image is shipped); supply an image containing the `code` CLI",
-            preset.kind.as_str()
-        ),
+        None => match preset.kind {
+            NotebookKind::VsCode => bail!(
+                "notebook --kind {} requires --image (no default image is shipped); supply an image containing the `code` CLI",
+                preset.kind.as_str()
+            ),
+            NotebookKind::Marimo => bail!(
+                "notebook --kind {} requires --image (no default image is shipped); supply an image with `marimo` installed (or use --backend host)",
+                preset.kind.as_str()
+            ),
+            _ => bail!(
+                "notebook --kind {} requires --image (no default image is shipped)",
+                preset.kind.as_str()
+            ),
+        },
     }
 }
+
+/// Resolves the effective image for `backend`, returning `Ok(None)` when
+/// running directly on `--backend host` without an explicit `--image`.
+pub(crate) fn resolve_image_for_backend(
+    args: &NotebookArgs,
+    preset: &NotebookPreset,
+    backend: RuntimeBackend,
+) -> Result<Option<String>> {
+    if backend == RuntimeBackend::Host {
+        return match args.image.as_deref() {
+            Some(image) if image.trim().is_empty() => bail!("--image requires a non-empty image"),
+            Some(image) => Ok(Some(image.to_string())),
+            None => Ok(None),
+        };
+    }
+    resolve_image(args, preset).map(Some)
+}
+
+/// Rootless-safe POSIX shell launcher for RStudio Server (`rserver`).
+///
+/// Running `rserver` directly bypasses Rocker's root-only `/init` `PASSWORD`
+/// setup. This launcher writes the `$PASSWORD` environment variable and
+/// expected username into owner-only `0600` files inside a `0700` temp
+/// directory and wires `--auth-pam-helper-path` to a tiny PAM helper that
+/// validates login submissions without exposing the password on argv or
+/// depending on PAM environment pass-through.
+const RSTUDIO_LAUNCH_SCRIPT: &str = r#"set -eu
+port="$1"
+shift
+auth_dir="$(mktemp -d "${TMPDIR:-/tmp}/hpc-compose-rstudio.XXXXXX")"
+chmod 700 "$auth_dir"
+printf '%s\n' "${PASSWORD:-}" >"$auth_dir/password"
+chmod 600 "$auth_dir/password"
+printf '%s\n' "${RSTUDIO_USER:-${USER:-$(id -un)}}" >"$auth_dir/username"
+chmod 600 "$auth_dir/username"
+cat >"$auth_dir/pam-helper" <<'EOF'
+#!/bin/sh
+set -eu
+if [ "$#" -ne 1 ]; then exit 1; fi
+helper_dir="$(dirname "$0")"
+IFS= read -r expected_user <"$helper_dir/username" || exit 1
+IFS= read -r expected_password <"$helper_dir/password" || exit 1
+if [ -z "$expected_user" ] || [ -z "$expected_password" ]; then exit 1; fi
+if [ "$1" != "$expected_user" ]; then exit 1; fi
+IFS= read -r submitted || true
+[ "$submitted" = "$expected_password" ]
+EOF
+chmod 700 "$auth_dir/pam-helper"
+exec rserver \
+  --www-address=0.0.0.0 \
+  --www-port "$port" \
+  --auth-none=0 \
+  --auth-pam-helper-path="$auth_dir/pam-helper" \
+  --server-user="$(id -un)" \
+  --server-daemonize=0 \
+  "$@""#;
 
 /// Builds the server command for the preset.
 #[must_use]
@@ -144,6 +250,24 @@ pub(crate) fn build_server_command(args: &NotebookArgs, token: &str) -> Vec<Stri
             "--name".to_string(),
             args.tunnel_name.clone(),
         ],
+        NotebookKind::Marimo => vec![
+            "marimo".to_string(),
+            "edit".to_string(),
+            "--headless".to_string(),
+            "--host".to_string(),
+            "0.0.0.0".to_string(),
+            "--port".to_string(),
+            args.port.to_string(),
+            "--token-password".to_string(),
+            token.to_string(),
+        ],
+        NotebookKind::RStudio => vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            RSTUDIO_LAUNCH_SCRIPT.to_string(),
+            "hpc-compose-rstudio".to_string(),
+            args.port.to_string(),
+        ],
     };
     command.extend(args.extra_args.iter().cloned());
     command
@@ -152,13 +276,40 @@ pub(crate) fn build_server_command(args: &NotebookArgs, token: &str) -> Vec<Stri
 /// Returns the readiness probe to attach to the synthesized service.
 #[must_use]
 pub(crate) fn readiness_spec(preset: &NotebookPreset) -> ReadinessSpec {
-    ReadinessSpec::Log {
-        pattern: preset.readiness_log_pattern.to_string(),
-        timeout: None,
+    match preset.kind {
+        NotebookKind::RStudio => ReadinessSpec::Tcp {
+            port: NotebookKind::RStudio.default_port(),
+            host: Some("127.0.0.1".to_string()),
+            timeout: None,
+        },
+        NotebookKind::Jupyter | NotebookKind::VsCode | NotebookKind::Marimo => ReadinessSpec::Log {
+            pattern: preset.readiness_log_pattern.to_string(),
+            timeout: None,
+        },
+    }
+}
+
+/// Returns the readiness probe using the explicit port from `args` (important
+/// for TCP-probed presets such as RStudio Server when `--port` overrides `8787`).
+#[must_use]
+pub(crate) fn readiness_spec_for_args(
+    args: &NotebookArgs,
+    preset: &NotebookPreset,
+) -> ReadinessSpec {
+    match preset.kind {
+        NotebookKind::RStudio => ReadinessSpec::Tcp {
+            port: args.port,
+            host: Some("127.0.0.1".to_string()),
+            timeout: None,
+        },
+        NotebookKind::Jupyter | NotebookKind::VsCode | NotebookKind::Marimo => {
+            readiness_spec(preset)
+        }
     }
 }
 
 /// Builds the synthesized notebook service spec.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn build_notebook_service_spec(
     args: &NotebookArgs,
@@ -166,12 +317,35 @@ pub(crate) fn build_notebook_service_spec(
     command: Vec<String>,
     readiness: ReadinessSpec,
 ) -> ServiceSpec {
+    build_notebook_service_spec_with_token(args, Some(image), command, readiness, None)
+}
+
+/// Builds the synthesized notebook service spec, supporting optional container
+/// `image` (`None` on `--backend host`) and preset auth environment variables
+/// (such as Rocker's `PASSWORD` for RStudio Server).
+#[must_use]
+pub(crate) fn build_notebook_service_spec_with_token(
+    args: &NotebookArgs,
+    image: Option<&str>,
+    command: Vec<String>,
+    readiness: ReadinessSpec,
+    token: Option<&str>,
+) -> ServiceSpec {
     let mut env: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-    if args.kind == NotebookKind::Jupyter {
-        env.insert("JUPYTER_PORT".to_string(), args.port.to_string());
+    match args.kind {
+        NotebookKind::Jupyter => {
+            env.insert("JUPYTER_PORT".to_string(), args.port.to_string());
+        }
+        NotebookKind::RStudio => {
+            env.insert("RSTUDIO_PORT".to_string(), args.port.to_string());
+            if let Some(password) = token.filter(|t| !t.is_empty()) {
+                env.insert("PASSWORD".to_string(), password.to_string());
+            }
+        }
+        NotebookKind::VsCode | NotebookKind::Marimo => {}
     }
     ServiceSpec {
-        image: Some(image.to_string()),
+        image: image.map(str::to_string),
         command: Some(CommandSpec::Vec(command)),
         entrypoint: None,
         wrap: None,
@@ -200,6 +374,12 @@ pub(crate) struct NotebookConnection {
     /// SSH port-forward for Jupyter-on-Slurm; `None` for `--local` and for
     /// VS Code tunnels, which need no forward.
     pub tunnel: Option<NotebookTunnel>,
+    /// Interactive login username for password-authenticated presets (such as
+    /// RStudio Server).
+    pub username: Option<String>,
+    /// Interactive login password for password-authenticated presets (such as
+    /// RStudio Server).
+    pub password: Option<String>,
 }
 
 /// The laptop-side SSH port-forward that reaches a notebook on a compute node.
@@ -248,7 +428,47 @@ pub(crate) fn build_connection(
             } else {
                 Some(jupyter_tunnel(args.port, compute_node, login_node))
             };
-            Ok(NotebookConnection { url, tunnel })
+            Ok(NotebookConnection {
+                url,
+                tunnel,
+                username: None,
+                password: None,
+            })
+        }
+        NotebookKind::Marimo => {
+            let url = format!(
+                "http://127.0.0.1:{port}/?access_token={token}",
+                port = args.port
+            );
+            let tunnel = if local || !preset.needs_tunnel {
+                None
+            } else {
+                Some(jupyter_tunnel(args.port, compute_node, login_node))
+            };
+            Ok(NotebookConnection {
+                url,
+                tunnel,
+                username: None,
+                password: None,
+            })
+        }
+        NotebookKind::RStudio => {
+            let url = format!("http://127.0.0.1:{port}/", port = args.port);
+            let tunnel = if local || !preset.needs_tunnel {
+                None
+            } else {
+                Some(jupyter_tunnel(args.port, compute_node, login_node))
+            };
+            let username = std::env::var("USER")
+                .ok()
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| "rstudio".to_string());
+            Ok(NotebookConnection {
+                url,
+                tunnel,
+                username: Some(username),
+                password: Some(token.to_string()),
+            })
         }
         NotebookKind::VsCode => {
             let regex = preset
@@ -264,7 +484,12 @@ pub(crate) fn build_connection(
                 .as_str()
                 .trim_end_matches(')')
                 .to_string();
-            Ok(NotebookConnection { url, tunnel: None })
+            Ok(NotebookConnection {
+                url,
+                tunnel: None,
+                username: None,
+                password: None,
+            })
         }
     }
 }
@@ -335,6 +560,15 @@ pub(crate) fn connection_lines(
         lines.push(format!("  {}", style.heading(&label)));
         lines.push(format!("{indent}{value}"));
     }
+    if connection.username.is_some() || connection.password.is_some() {
+        lines.push(format!("  {}", style.heading("Credentials:")));
+        if let Some(username) = connection.username.as_deref() {
+            lines.push(format!("    {} {username}", style.muted("Username:")));
+        }
+        if let Some(password) = connection.password.as_deref() {
+            lines.push(format!("    {} {password}", style.muted("Password:")));
+        }
+    }
     if let Some(tunnel) = &connection.tunnel {
         if !tunnel.compute_node_known {
             lines.push(format!(
@@ -381,6 +615,8 @@ pub(crate) fn build_connection_output(
     NotebookConnectionOutput {
         schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
         url: connection.url.clone(),
+        username: connection.username.clone(),
+        password: connection.password.clone(),
         tunnel_hint: connection.tunnel_hint(),
         compute_node: compute_node.map(str::to_string),
         login_host: login_host.map(str::to_string),
@@ -601,6 +837,8 @@ mod tests {
         let conn = NotebookConnection {
             url: "http://127.0.0.1:8888/lab?token=abc".to_string(),
             tunnel: Some(jupyter_tunnel(8888, Some("gpu07"), Some("login01"))),
+            username: None,
+            password: None,
         };
         assert_eq!(
             conn.tunnel_hint().expect("hint"),
@@ -615,6 +853,8 @@ mod tests {
         let conn = NotebookConnection {
             url: "http://127.0.0.1:8888/lab?token=abc".to_string(),
             tunnel: Some(jupyter_tunnel(8888, Some("gpu07"), Some("login01"))),
+            username: None,
+            password: None,
         };
         let manage = NotebookManageCommands {
             status: "hpc-compose status -f 'nb.yaml'",
@@ -642,6 +882,8 @@ mod tests {
         let conn = NotebookConnection {
             url: "http://127.0.0.1:8888/lab?token=t".to_string(),
             tunnel: None,
+            username: None,
+            password: None,
         };
         let manage = NotebookManageCommands {
             status: "hpc-compose status",
@@ -666,6 +908,8 @@ mod tests {
         let conn = NotebookConnection {
             url: "http://127.0.0.1:8888/lab?token=t".to_string(),
             tunnel: Some(jupyter_tunnel(8888, None, Some("login01"))),
+            username: None,
+            password: None,
         };
         let manage = NotebookManageCommands {
             status: "hpc-compose status",
@@ -739,6 +983,8 @@ mod tests {
         let conn = NotebookConnection {
             url: "http://127.0.0.1:8888/lab?token=abc".to_string(),
             tunnel: Some(jupyter_tunnel(8888, Some("gpu07"), Some("login01"))),
+            username: None,
+            password: None,
         };
         let out = build_connection_output(
             &conn,
@@ -769,6 +1015,8 @@ mod tests {
         let full = NotebookConnectionOutput {
             schema_version: 1,
             url: "http://127.0.0.1:8888/lab?token=abc".to_string(),
+            username: None,
+            password: None,
             tunnel_hint: Some("ssh -L 8888:gpu07:8888 login01".to_string()),
             compute_node: Some("gpu07".to_string()),
             login_host: Some("login01".to_string()),
@@ -797,6 +1045,8 @@ mod tests {
         let omitted = NotebookConnectionOutput {
             schema_version: 1,
             url: "https://vscode.dev/tunnel/demo".to_string(),
+            username: None,
+            password: None,
             tunnel_hint: None,
             compute_node: None,
             login_host: None,
@@ -905,6 +1155,309 @@ mod tests {
                     .into_iter()
                     .collect()
             )
+        );
+    }
+
+    #[test]
+    fn marimo_preset_builds_headless_token_command_url_and_host_backend_image() {
+        assert_eq!(NotebookKind::Marimo.as_str(), "marimo");
+        assert_eq!(NotebookKind::Marimo.default_port(), 2718);
+        let args = NotebookArgs {
+            kind: NotebookKind::Marimo,
+            image: None,
+            port: 2718,
+            token: Some("marimo-secret".into()),
+            working_dir: Some("/work".into()),
+            volumes: vec![],
+            tunnel_name: "t".into(),
+            extra_args: vec!["--watch".to_string()],
+        };
+        let preset = preset_for(NotebookKind::Marimo);
+        assert!(preset.needs_tunnel);
+        assert!(preset.scrape_url_regex.is_none());
+
+        // Container backends require an explicit --image; host backend allows None.
+        let err = resolve_image(&args, &preset).expect_err("marimo container requires --image");
+        assert!(err.to_string().contains("requires --image"), "{err}");
+        assert!(err.to_string().contains("--backend host"), "{err}");
+        assert_eq!(
+            resolve_image_for_backend(&args, &preset, RuntimeBackend::Host).expect("host image"),
+            None
+        );
+
+        let command = build_server_command(&args, "marimo-secret");
+        assert_eq!(
+            command,
+            vec![
+                "marimo",
+                "edit",
+                "--headless",
+                "--host",
+                "0.0.0.0",
+                "--port",
+                "2718",
+                "--token-password",
+                "marimo-secret",
+                "--watch",
+            ]
+        );
+        match readiness_spec_for_args(&args, &preset) {
+            ReadinessSpec::Log { pattern, .. } => {
+                let re = regex::Regex::new(&pattern).expect("valid marimo regex");
+                assert!(re.is_match("URL: http://0.0.0.0:2718/?access_token=abc"));
+            }
+            other => panic!("expected log readiness for marimo, got {other:?}"),
+        }
+
+        let conn = build_connection(
+            &args,
+            &preset,
+            "marimo-secret",
+            "",
+            Some("gpu-01"),
+            Some("login.cluster"),
+            false,
+        )
+        .expect("marimo conn");
+        assert_eq!(
+            conn.url,
+            "http://127.0.0.1:2718/?access_token=marimo-secret"
+        );
+        let tunnel = conn.tunnel.expect("marimo needs tunnel on slurm");
+        assert!(
+            tunnel
+                .command
+                .ends_with("-L 2718:gpu-01:2718 login.cluster")
+        );
+
+        let local_conn =
+            build_connection(&args, &preset, "marimo-secret", "", None, None, true).expect("local");
+        assert!(local_conn.tunnel.is_none());
+    }
+
+    #[test]
+    fn rstudio_preset_uses_rocker_image_auth_enabled_tcp_readiness_and_password_env() {
+        assert_eq!(NotebookKind::RStudio.as_str(), "rstudio");
+        assert_eq!(NotebookKind::RStudio.default_port(), 8787);
+        assert_eq!(
+            serde_json::to_string(&NotebookKind::RStudio).expect("serde"),
+            "\"rstudio\""
+        );
+        let args = NotebookArgs {
+            kind: NotebookKind::RStudio,
+            image: None,
+            port: 9797,
+            token: Some("r-pass-123".into()),
+            working_dir: Some("/work".into()),
+            volumes: vec![],
+            tunnel_name: "t".into(),
+            extra_args: vec![],
+        };
+        let preset = preset_for(NotebookKind::RStudio);
+        assert!(preset.needs_tunnel);
+        assert_eq!(
+            resolve_image(&args, &preset).expect("rocker default"),
+            "rocker/rstudio:latest"
+        );
+        assert_eq!(
+            resolve_image_for_backend(&args, &preset, RuntimeBackend::Host).expect("host image"),
+            None
+        );
+
+        let command = build_server_command(&args, "r-pass-123");
+        assert_eq!(command[0], "sh");
+        assert_eq!(command[1], "-c");
+        assert_eq!(command[3], "hpc-compose-rstudio");
+        assert_eq!(command[4], "9797");
+        let script = &command[2];
+        assert!(script.contains("exec rserver"), "{script}");
+        assert!(script.contains("--www-address=0.0.0.0"), "{script}");
+        assert!(script.contains("--www-port \"$port\""), "{script}");
+        assert!(script.contains("--auth-none=0"), "{script}");
+        assert!(
+            script.contains("--auth-pam-helper-path=\"$auth_dir/pam-helper\""),
+            "{script}"
+        );
+        assert!(script.contains("--server-daemonize=0"), "{script}");
+        assert!(
+            !script.contains("auth-none=1"),
+            "rstudio must never disable auth on 0.0.0.0"
+        );
+        assert!(
+            !script.contains("r-pass-123") && !command.iter().any(|arg| arg.contains("r-pass-123")),
+            "rstudio password must come from $PASSWORD env, not command argv"
+        );
+
+        let fallback_re = regex::Regex::new(preset.readiness_log_pattern).expect("valid regex");
+        assert!(
+            !fallback_re.is_match("sh: 1: rserver: command not found"),
+            "readiness fallback pattern must not match missing rserver diagnostics"
+        );
+
+        match readiness_spec_for_args(&args, &preset) {
+            ReadinessSpec::Tcp { port, host, .. } => {
+                assert_eq!(port, 9797);
+                assert_eq!(host.as_deref(), Some("127.0.0.1"));
+            }
+            other => panic!("expected TCP readiness for rstudio, got {other:?}"),
+        }
+        match readiness_spec(&preset) {
+            ReadinessSpec::Tcp { port, host, .. } => {
+                assert_eq!(port, 8787);
+                assert_eq!(host.as_deref(), Some("127.0.0.1"));
+            }
+            other => panic!("expected default TCP readiness for rstudio, got {other:?}"),
+        }
+
+        let spec = build_notebook_service_spec_with_token(
+            &args,
+            Some("rocker/rstudio:latest"),
+            command,
+            readiness_spec_for_args(&args, &preset),
+            Some("r-pass-123"),
+        );
+        assert_eq!(spec.image.as_deref(), Some("rocker/rstudio:latest"));
+        assert_eq!(
+            spec.environment,
+            EnvironmentSpec::Map(
+                [
+                    ("PASSWORD".to_string(), "r-pass-123".to_string()),
+                    ("RSTUDIO_PORT".to_string(), "9797".to_string()),
+                ]
+                .into_iter()
+                .collect()
+            )
+        );
+
+        let conn = build_connection(
+            &args,
+            &preset,
+            "r-pass-123",
+            "",
+            Some("cpu-12"),
+            Some("login.hpc"),
+            false,
+        )
+        .expect("rstudio conn");
+        assert_eq!(conn.url, "http://127.0.0.1:9797/");
+        assert!(
+            conn.username.as_deref().is_some_and(|u| !u.is_empty()),
+            "rstudio connection must expose login username"
+        );
+        assert_eq!(conn.password.as_deref(), Some("r-pass-123"));
+        let tunnel = conn.tunnel.as_ref().expect("rstudio tunnel");
+        assert!(tunnel.command.ends_with("-L 9797:cpu-12:9797 login.hpc"));
+
+        let lines = connection_lines(
+            &conn,
+            &NotebookManageCommands {
+                status: "hpc-compose status",
+                stop: "hpc-compose cancel",
+            },
+            &StyleContext::plain(),
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("Username:")),
+            "connection_lines must show RStudio username: {lines:#?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("Password: r-pass-123")),
+            "connection_lines must show RStudio password: {lines:#?}"
+        );
+
+        let out = build_connection_output(
+            &conn,
+            Some("cpu-12"),
+            Some("login.hpc"),
+            "777",
+            std::path::Path::new("nb.yaml"),
+        );
+        assert_eq!(out.username, conn.username);
+        assert_eq!(out.password.as_deref(), Some("r-pass-123"));
+        let json = serde_json::to_string(&out).expect("json");
+        assert!(json.contains("\"username\":"), "{json}");
+        assert!(json.contains("\"password\":\"r-pass-123\""), "{json}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rstudio_pam_helper_script_validates_syntax_and_enforces_password() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let syntax = Command::new("sh")
+            .args(["-n", "-c", RSTUDIO_LAUNCH_SCRIPT])
+            .status()
+            .expect("sh -n");
+        assert!(syntax.success(), "RSTUDIO_LAUNCH_SCRIPT must be valid sh");
+
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let fake_bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&fake_bin).expect("fake bin");
+        let helper_record = tmp.path().join("helper_path.txt");
+        let args_record = tmp.path().join("rserver_args.txt");
+        let fake_rserver = fake_bin.join("rserver");
+        std::fs::write(
+            &fake_rserver,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --auth-pam-helper-path=*) printf '%s' \"${{arg#*=}}\" > '{}' ;;\n  esac\ndone\n",
+                args_record.display(),
+                helper_record.display(),
+            ),
+        )
+        .expect("write fake rserver");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_rserver, PermissionsExt::from_mode(0o755))
+                .expect("chmod");
+        }
+        let path_env = format!(
+            "{}:{}",
+            fake_bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let status = Command::new("sh")
+            .args([
+                "-c",
+                RSTUDIO_LAUNCH_SCRIPT,
+                "hpc-compose-rstudio",
+                "9797",
+                "--extra-flag=1",
+            ])
+            .env("PATH", &path_env)
+            .env("TMPDIR", tmp.path())
+            .env("PASSWORD", "s3cr3t-pass")
+            .env("RSTUDIO_USER", "alice")
+            .status()
+            .expect("run launcher");
+        assert!(status.success(), "launcher exited with {status}");
+        let args_text = std::fs::read_to_string(&args_record).expect("read args");
+        assert!(args_text.contains("--extra-flag=1"), "{args_text}");
+        let helper_path = std::fs::read_to_string(&helper_record).expect("helper path");
+
+        let run_helper = |user: &str, pass: &str| {
+            let mut child = Command::new(&helper_path)
+                .arg(user)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .stdin(Stdio::piped())
+                .spawn()
+                .expect("spawn helper");
+            writeln!(child.stdin.as_mut().expect("stdin"), "{pass}").expect("write stdin");
+            child.wait().expect("wait helper").success()
+        };
+        assert!(
+            run_helper("alice", "s3cr3t-pass"),
+            "matching credentials must succeed even with scrubbed environment"
+        );
+        assert!(
+            !run_helper("alice", "wrong-pass"),
+            "wrong password must be rejected"
+        );
+        assert!(
+            !run_helper("bob", "s3cr3t-pass"),
+            "wrong username must be rejected"
         );
     }
 }

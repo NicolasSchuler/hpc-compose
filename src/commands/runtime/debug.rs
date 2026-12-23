@@ -2,14 +2,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::{
-    BinaryOverrides, ResolveRequest, ResolvedContext, resolve_with_compose_files,
-};
+use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
     observations::{SchedulerOptions, build_status_snapshot_from_record, ps_snapshot_from_status},
     repository::load_submission_record_from_archive_root,
 };
-use hpc_compose::preflight::Options as PreflightOptions;
 
 use super::{load_discovered_cluster_profile, resolve_tracked_record};
 use crate::commands::load;
@@ -26,6 +23,7 @@ pub(crate) fn debug(
     run_preflight_again: bool,
     format: Option<OutputFormat>,
     quiet: bool,
+    verbose: bool,
 ) -> Result<()> {
     let output_format = output::resolve_output_format(format);
     let mut notes = Vec::new();
@@ -70,26 +68,16 @@ pub(crate) fn debug(
         let runtime_plan =
             load::load_runtime_plan(load::LoadRequest::from_context(preflight_context))?;
         let cluster_profile = load_discovered_cluster_profile(preflight_context)?;
-        let report = load::run_preflight_checks(
+        let preflight_opts =
+            load::preflight_options(preflight_context, true, false, false, cluster_profile);
+        let report = load::run_preflight_checks_for_context(
             &runtime_plan,
-            &PreflightOptions {
-                enroot_bin: preflight_context.binaries.enroot.value.clone(),
-                apptainer_bin: preflight_context.binaries.apptainer.value.clone(),
-                singularity_bin: preflight_context.binaries.singularity.value.clone(),
-                sbatch_bin: preflight_context.binaries.sbatch.value.clone(),
-                scancel_bin: preflight_context.binaries.scancel.value.clone(),
-                srun_bin: preflight_context.binaries.srun.value.clone(),
-                scontrol_bin: preflight_context.binaries.scontrol.value.clone(),
-                require_submit_tools: true,
-                skip_prepare: false,
-                fs_probes: false,
-                fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                cluster_profile,
-            },
+            preflight_context,
+            &preflight_opts,
         );
         preflight_failed = report.has_errors();
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
-            output::print_report("Preflight", &report, true);
+            output::print_report("Preflight", &report, verbose);
         }
         preflight_json = Some(
             serde_json::to_value(report.grouped())
@@ -137,7 +125,7 @@ pub(crate) fn debug(
             recommendation,
             preflight: preflight_json,
         };
-        emit_debug_report(&report, output_format)?;
+        emit_debug_report(&report, output_format, archive_mode)?;
         if preflight_failed {
             return Err(crate::exit::already_reported(
                 crate::exit::EnvironmentError::new("preflight failed"),
@@ -160,15 +148,21 @@ pub(crate) fn debug(
         archive_mode,
     )?;
     let ps_snapshot = ps_snapshot_from_status(&status_snapshot);
+    let missing_archive_log_note =
+        "logs are not part of this export (re-export with jobs export --include-logs)";
     let batch_log = DebugLogTail {
         service_name: None,
         path: status_snapshot.batch_log.path.clone(),
         present: status_snapshot.batch_log.present,
         lines: tail_file_lines(&status_snapshot.batch_log.path, lines)?,
-        note: (!status_snapshot.batch_log.present).then_some(
-            "batch log is missing; the job may not have started or the scheduler wrote elsewhere"
-                .to_string(),
-        ),
+        note: (!status_snapshot.batch_log.present).then(|| {
+            if archive_mode {
+                missing_archive_log_note.to_string()
+            } else {
+                "batch log is missing; the job may not have started or the scheduler wrote elsewhere"
+                    .to_string()
+            }
+        }),
     };
     let selected_services = if let Some(service_name) = service.as_deref() {
         let matching = status_snapshot
@@ -203,9 +197,14 @@ pub(crate) fn debug(
             path: service.path.clone(),
             present: service.present,
             lines: tail_file_lines(&service.path, lines)?,
-            note: (!service.present).then_some(
-                "service log is missing; check the batch log for launch-time failures".to_string(),
-            ),
+            note: (!service.present).then(|| {
+                if archive_mode {
+                    missing_archive_log_note.to_string()
+                } else {
+                    "service log is missing; check the batch log for launch-time failures"
+                        .to_string()
+                }
+            }),
         });
     }
     let command_context = output::command_context_args(&context, &debug_compose_file);
@@ -242,7 +241,7 @@ pub(crate) fn debug(
         recommendation,
         preflight: preflight_json,
     };
-    emit_debug_report(&report, output_format)?;
+    emit_debug_report(&report, output_format, archive_mode)?;
     if preflight_failed {
         return Err(crate::exit::already_reported(
             crate::exit::EnvironmentError::new("preflight failed"),
@@ -251,46 +250,7 @@ pub(crate) fn debug(
     Ok(())
 }
 
-pub(super) fn resolve_context_for_tracked_compose(
-    context: &ResolvedContext,
-    compose_files: Vec<PathBuf>,
-) -> Result<ResolvedContext> {
-    if context.compose_input.is_some() && context.effective_compose_files() == compose_files {
-        return Ok(context.clone());
-    }
-    resolve_with_compose_files(
-        &ResolveRequest {
-            cwd: context.cwd.clone(),
-            profile: context.selected_profile.clone(),
-            settings_file: context.settings_path.clone(),
-            compose_file_override: None,
-            binary_overrides: resolved_binary_overrides(context),
-            huggingface_cli_bin: Some(context.huggingface_cli_bin.clone()),
-        },
-        &compose_files,
-    )
-}
-
-fn resolved_binary_overrides(context: &ResolvedContext) -> BinaryOverrides {
-    BinaryOverrides {
-        enroot: Some(context.binaries.enroot.value.clone()),
-        apptainer: Some(context.binaries.apptainer.value.clone()),
-        singularity: Some(context.binaries.singularity.value.clone()),
-        salloc: Some(context.binaries.salloc.value.clone()),
-        sbatch: Some(context.binaries.sbatch.value.clone()),
-        srun: Some(context.binaries.srun.value.clone()),
-        scontrol: Some(context.binaries.scontrol.value.clone()),
-        sinfo: Some(context.binaries.sinfo.value.clone()),
-        squeue: Some(context.binaries.squeue.value.clone()),
-        sacct: Some(context.binaries.sacct.value.clone()),
-        sstat: Some(context.binaries.sstat.value.clone()),
-        scancel: Some(context.binaries.scancel.value.clone()),
-        ssh: Some(context.binaries.ssh.value.clone()),
-        rsync: Some(context.binaries.rsync.value.clone()),
-        ssh_keygen: Some(context.binaries.ssh_keygen.value.clone()),
-        cosign: Some(context.binaries.cosign.value.clone()),
-    }
-}
+pub(super) use super::secrets::resolve_context_for_tracked_compose;
 
 fn build_debug_summary(
     status: &hpc_compose::job::observations::StatusSnapshot,
@@ -317,7 +277,11 @@ fn build_debug_summary(
     }
 }
 
-fn emit_debug_report(report: &DebugReport, output_format: OutputFormat) -> Result<()> {
+fn emit_debug_report(
+    report: &DebugReport,
+    output_format: OutputFormat,
+    archive_mode: bool,
+) -> Result<()> {
     match output_format {
         OutputFormat::Json => {
             println!(
@@ -327,14 +291,14 @@ fn emit_debug_report(report: &DebugReport, output_format: OutputFormat) -> Resul
             );
         }
         OutputFormat::Text => {
-            println!(
-                "{}",
-                hpc_compose::term::styled_label(
-                    "compose file",
-                    &report.compose_file.display().to_string()
-                )
-            );
             if !report.tracked {
+                println!(
+                    "{}",
+                    hpc_compose::term::styled_label(
+                        "compose file",
+                        &report.compose_file.display().to_string()
+                    )
+                );
                 println!("tracked job: none");
                 print_debug_summary(&report.summary);
                 for note in &report.notes {
@@ -343,13 +307,25 @@ fn emit_debug_report(report: &DebugReport, output_format: OutputFormat) -> Resul
                 println!("recommendation: {}", report.recommendation);
                 return Ok(());
             }
+            if let Some(verdict) = build_debug_verdict(report) {
+                println!("{verdict}");
+            }
             print_debug_summary(&report.summary);
             if let Some(status) = report.status.as_ref() {
-                // The diagnosis already leads the debug summary above.
-                output::print_status_snapshot(status, None)
+                // The verdict and diagnosis already lead the debug summary
+                // above; `status` renders the job header, service table, and
+                // compose file once (`ANA-17`, `CLI-20`), so we neither repeat
+                // `compose file:` above nor duplicate a second `ps` table here.
+                output::print_status_snapshot_for_mode(status, None, archive_mode)
                     .context("failed to write debug status output")?;
-            }
-            if let Some(ps) = report.ps.as_ref() {
+            } else if let Some(ps) = report.ps.as_ref() {
+                println!(
+                    "{}",
+                    hpc_compose::term::styled_label(
+                        "compose file",
+                        &report.compose_file.display().to_string()
+                    )
+                );
                 println!(
                     "{}",
                     hpc_compose::term::styled_section_header("Per-service state:")
@@ -377,6 +353,154 @@ fn emit_debug_report(report: &DebugReport, output_format: OutputFormat) -> Resul
         }
     }
     Ok(())
+}
+
+fn is_ascii_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn contains_ascii_word(lower: &str, needle: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let nlen = needle.len();
+    let mut offset = 0;
+    while let Some(rel) = lower[offset..].find(needle) {
+        let start = offset + rel;
+        let end = start + nlen;
+        let left_ok = start == 0 || !is_ascii_word_byte(bytes[start - 1]);
+        let right_ok = end == bytes.len() || !is_ascii_word_byte(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
+}
+
+fn is_zero_error_occurrence(lower: &str, start: usize, end: usize) -> bool {
+    let before = lower[..start].trim_end();
+    if let Some(prev_token) = before
+        .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .next()
+        && matches!(prev_token, "0" | "no" | "zero")
+        && before.ends_with(prev_token)
+    {
+        return true;
+    }
+    let after = lower[end..].trim_start();
+    if let Some(rest) = after.strip_prefix(':').or_else(|| after.strip_prefix('='))
+        && let Some(after_zero) = rest.trim_start().strip_prefix('0')
+    {
+        let next_is_word_or_dot = after_zero
+            .as_bytes()
+            .first()
+            .is_some_and(|&b| is_ascii_word_byte(b) || b == b'.');
+        if !next_is_word_or_dot {
+            return true;
+        }
+    }
+    false
+}
+
+fn contains_non_zero_error_word(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut offset = 0;
+    while let Some(rel) = lower[offset..].find("error") {
+        let start = offset + rel;
+        let mut end = start + "error".len();
+        if bytes.get(end) == Some(&b's') {
+            end += 1;
+        }
+        let left_ok = start == 0 || !is_ascii_word_byte(bytes[start - 1]);
+        let right_ok = end == bytes.len() || !is_ascii_word_byte(bytes[end]);
+        if left_ok && right_ok && !is_zero_error_occurrence(lower, start, end) {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
+}
+
+fn line_looks_like_failure_cause(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    contains_ascii_word(&lower, "fatal")
+        || contains_ascii_word(&lower, "traceback")
+        || contains_ascii_word(&lower, "oom")
+        || contains_ascii_word(&lower, "killed")
+        || contains_non_zero_error_word(&lower)
+}
+
+/// Concise top-line verdict for `debug` text output, answering whether anything
+/// actually failed before printing detailed evidence.
+fn build_debug_verdict(report: &DebugReport) -> Option<String> {
+    let status = report.status.as_ref()?;
+    let job_id = &status.record.job_id;
+    let style = hpc_compose::term::StyleContext::stdout();
+    if let Some(failed) = status.failed_service() {
+        let exit_detail = failed
+            .last_exit_code
+            .map(|code| format!(" (exit {code})"))
+            .unwrap_or_default();
+        let duration_detail = failed
+            .duration_seconds
+            .map(|secs| format!(" after {}", crate::time_util::format_duration_human(secs)))
+            .unwrap_or_default();
+        let first_err = report
+            .service_logs
+            .iter()
+            .find(|log| log.service_name.as_deref() == Some(failed.service_name.as_str()))
+            .and_then(|log| {
+                log.lines
+                    .iter()
+                    .rev()
+                    .find(|line| line_looks_like_failure_cause(line))
+            })
+            .map(|line| format!("; log: {}", line.trim()));
+        return Some(format!(
+            "{} service '{}' failed{exit_detail}{duration_detail}{}",
+            style.danger("Verdict:"),
+            failed.service_name,
+            first_err.unwrap_or_default(),
+        ));
+    }
+    if status.scheduler.terminal && !status.scheduler.failed {
+        let slowest = status
+            .services
+            .iter()
+            .filter_map(|svc| {
+                svc.duration_seconds
+                    .map(|secs| (svc.service_name.as_str(), secs))
+            })
+            .max_by_key(|(_, secs)| *secs)
+            .map(|(name, secs)| {
+                format!(
+                    " Longest service: {name} ({}).",
+                    crate::time_util::format_duration_human(secs)
+                )
+            })
+            .unwrap_or_default();
+        return Some(format!(
+            "{} job {job_id} completed normally (all services succeeded). Nothing to debug.{slowest}",
+            style.success("Verdict:"),
+        ));
+    }
+    if status.scheduler.failed {
+        let cause = report
+            .summary
+            .likely_cause
+            .as_deref()
+            .map(|c| format!(" — {c}"))
+            .unwrap_or_default();
+        return Some(format!(
+            "{} job {job_id} ended in {}{cause}",
+            style.danger("Verdict:"),
+            status.scheduler.state,
+        ));
+    }
+    Some(format!(
+        "{} job {job_id} is currently {}",
+        style.heading("Verdict:"),
+        status.scheduler.state,
+    ))
 }
 
 fn print_debug_summary(summary: &DebugSummary) {
@@ -450,19 +574,35 @@ fn debug_guidance(
     let command_context = match diagnosis_context {
         output::DiagnosisContext::Live(context) => context,
         output::DiagnosisContext::Archive(root) => {
+            let archive =
+                crate::shell_quote::quote_if_needed_for_display(&root.display().to_string());
+            let id = crate::shell_quote::quote_if_needed_for_display(&snapshot.record.job_id);
+            let logs_present =
+                snapshot.batch_log.present || snapshot.services.iter().any(|svc| svc.present);
+            let completed = snapshot.scheduler.terminal && !snapshot.scheduler.failed;
+            if completed && diagnosis.is_none() {
+                let next =
+                    format!("hpc-compose stats --archive-root {archive} --job-id {id} --receipt");
+                let recommendation = format!("Review the run summary with `{next}`.");
+                return (next, recommendation);
+            }
             let step = diagnosis.map_or(crate::terminal_state::NextStep::Logs, |d| d.next_step);
-            let next = output::diagnosis_next_command_for_context(
-                step,
-                diagnosis_context,
-                &snapshot.record.job_id,
-                failed_service,
-            )
-            .unwrap_or_else(|| {
-                let archive =
-                    crate::shell_quote::quote_if_needed_for_display(&root.display().to_string());
-                let id = crate::shell_quote::quote_if_needed_for_display(&snapshot.record.job_id);
+            let next = if step == crate::terminal_state::NextStep::Logs
+                && !logs_present
+                && failed_service.is_none()
+            {
                 format!("hpc-compose events --archive-root {archive} --job-id {id}")
-            });
+            } else {
+                output::diagnosis_next_command_for_context(
+                    step,
+                    diagnosis_context,
+                    &snapshot.record.job_id,
+                    failed_service,
+                )
+                .unwrap_or_else(|| {
+                    format!("hpc-compose events --archive-root {archive} --job-id {id}")
+                })
+            };
             let recommendation = format!("Review the archived evidence with `{next}`.");
             return (next, recommendation);
         }
@@ -620,5 +760,43 @@ mod tests {
 }"#;
         assert_eq!(actual, expected);
         assert!(!actual.ends_with('\n'));
+    }
+
+    #[test]
+    fn failure_cause_matcher_requires_word_boundaries_and_ignores_zero_error_summaries() {
+        for benign in [
+            "loading bloom weights from checkpoint",
+            "room temperature calibrated",
+            "completed build with 0 errors and 2 warnings",
+            "validation summary: errors: 0, skipped: 1",
+            "linter finished: errors=0",
+            "error: 0",
+            "no errors detected",
+            "zero errors found",
+            "skilledup worker ready",
+            "fatalistic heuristic disabled",
+        ] {
+            assert!(
+                !line_looks_like_failure_cause(benign),
+                "benign line must not match failure cause: {benign:?}"
+            );
+        }
+
+        for real_failure in [
+            "ERROR: connection refused on port 8000",
+            "slurmstepd: error: Detected 1 oom-kill event",
+            "OOM killer terminated rank 0",
+            "Traceback (most recent call last):",
+            "FATAL: checkpoint directory missing",
+            "Process killed by signal 9",
+            "finished with 3 errors",
+            "errors: 2 failed checks",
+            "ERROR: aborting (0 errors allowed)",
+        ] {
+            assert!(
+                line_looks_like_failure_cause(real_failure),
+                "failure line must match: {real_failure:?}"
+            );
+        }
     }
 }

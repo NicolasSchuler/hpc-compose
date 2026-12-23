@@ -63,6 +63,12 @@ use stats::{load_sampler_snapshot, parse_sstat_output, probe_step_stats};
 /// Build, persist and locate submission records and their provenance.
 pub mod repository {
     pub(crate) use super::config_snapshot::effective_config_snapshot_yaml;
+    pub use super::config_snapshot::{
+        TypedConfigSnapshot, TypedDependsOnEntry, TypedDeployReservations, TypedDeployResources,
+        TypedDeploySnapshot, TypedDeviceReservation, TypedHealthcheckSnapshot,
+        TypedHealthcheckTest, TypedPlacementSnapshot, TypedPortSnapshot, TypedReadinessSnapshot,
+        TypedServiceSlurmSnapshot, TypedServiceSnapshot, TypedSlurmSnapshot,
+    };
     pub use super::file_digest::sha256_bytes;
     pub(crate) use super::file_digest::sha256_file;
     #[cfg(test)]
@@ -86,9 +92,9 @@ pub mod repository {
         load_submission_record, load_submission_record_from_archive_root,
         load_submission_record_optional, load_submission_records_from_archive_root,
         log_dir_for_record, metadata_root_for, persist_submission_record, remove_submission_record,
-        runtime_job_root_for_record, scan_job_inventory, scan_job_records,
-        scan_submission_records_from_archive_root, state_path_for_record, write_submission_record,
-        write_submission_record_with_script_bytes,
+        runtime_job_root_for_record, scan_job_inventory, scan_job_inventory_from_archive_root,
+        scan_job_records, scan_submission_records_from_archive_root, state_path_for_record,
+        write_submission_record, write_submission_record_with_script_bytes,
     };
     pub(crate) use super::record::{
         find_submission_record_by_id, load_latest_submission_record, protected_image_paths,
@@ -107,7 +113,8 @@ pub mod observations {
         LogPrintOptions, NoopQueueWaitReporter, QueueWaitReporter, QueueWaitUpdate, WatchOutcome,
         parse_log_since_duration, parse_queue_warn_after_duration, pending_queue_warning_message,
         print_logs, queue_backoff_interval, queue_diagnostic_lines, selected_service_logs,
-        translate_pending_reason, wait_for_job_start, watch_submission,
+        translate_pending_reason, wait_for_job_start, watch_running_backoff_interval,
+        watch_submission,
     };
     pub(crate) use super::logs::{
         poll_interval as logs_poll_interval, print_logs_with_archive_mode, tail_lines,
@@ -208,16 +215,18 @@ pub mod diagnosis {
     };
     pub(crate) use super::diff::build_job_matrix_and_project;
     pub use super::diff::{
-        JobDiffChange, JobDiffReport, JobDiffServiceStatus, JobDiffSide, JobMatrixReport,
-        JobMatrixRow, JobMatrixRun, JobMatrixRunPhases, SpecDiffOptions, SpecDiffReport,
-        build_job_diff_report, build_job_diff_report_with_archive_mode, build_job_matrix_report,
+        JobDiffChange, JobDiffMetricChange, JobDiffReport, JobDiffServiceStatus, JobDiffSide,
+        JobMatrixReport, JobMatrixRow, JobMatrixRun, JobMatrixRunEvidence, JobMatrixRunPhases,
+        SpecDiffOptions, SpecDiffReport, build_job_diff_report,
+        build_job_diff_report_with_archive_mode, build_job_matrix_report,
         build_job_matrix_report_with_archive_mode, build_job_matrix_report_with_options,
         build_spec_diff_report, build_spec_diff_report_with_options, remote_comparison_yaml,
     };
     pub use super::history::submission_history_advice;
     pub use super::trends::{
-        JobTrendAppMetric, JobTrendEntry, JobTrendSparkline, JobTrendsOptions, JobTrendsReport,
-        MAX_TREND_RUNS, build_job_trends_report,
+        JobTrendAppMetric, JobTrendEntry, JobTrendGroup, JobTrendSparkline, JobTrendsOptions,
+        JobTrendsPeriodOptions, JobTrendsReport, JobTrendsTotals, MAX_TREND_RUNS,
+        build_job_trends_report, build_job_trends_report_with_period, parse_since_cutoff,
     };
     pub(crate) use super::verify::build_status_snapshot_with_verification;
     pub use super::verify::build_status_verification_report;

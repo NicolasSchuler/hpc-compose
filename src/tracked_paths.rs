@@ -22,6 +22,68 @@ pub(crate) const ANNOTATIONS_FILE_NAME: &str = "annotations.jsonl";
 pub(crate) const PHASES_DIR_NAME: &str = "phases";
 pub(crate) const HOST_FACTS_FILE_NAME: &str = "host.json";
 pub(crate) const COVERAGE_METRICS_FILE_NAME: &str = "coverage.jsonl";
+pub(crate) const STEP_MAP_FILE_NAME: &str = "steps.jsonl";
+
+/// Standard per-job telemetry files stored under `.hpc-compose/<job>/metrics/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum MetricsFile {
+    /// Sampler metadata and collector coverage summary (`meta.json`).
+    Meta,
+    /// Per-device GPU telemetry JSONL (`gpu.jsonl`).
+    Gpu,
+    /// Per-process GPU attribution JSONL (`gpu_processes.jsonl`).
+    GpuProcesses,
+    /// Per-node CPU telemetry JSONL (`cpu.jsonl`).
+    Cpu,
+    /// Per-step Slurm `sstat` telemetry JSONL (`slurm.jsonl`).
+    Slurm,
+    /// Per-interval collector coverage event log (`coverage.jsonl`).
+    Coverage,
+}
+
+impl MetricsFile {
+    /// All standard metrics files in canonical order.
+    #[allow(dead_code)] // Used by consumers/tests iterating the full metrics layout.
+    pub(crate) const ALL: &'static [Self] = &[
+        Self::Meta,
+        Self::Gpu,
+        Self::GpuProcesses,
+        Self::Cpu,
+        Self::Slurm,
+        Self::Coverage,
+    ];
+
+    /// File name within the job's `metrics/` directory.
+    #[must_use]
+    pub(crate) const fn file_name(&self) -> &'static str {
+        match self {
+            Self::Meta => "meta.json",
+            Self::Gpu => "gpu.jsonl",
+            Self::GpuProcesses => "gpu_processes.jsonl",
+            Self::Cpu => "cpu.jsonl",
+            Self::Slurm => "slurm.jsonl",
+            Self::Coverage => COVERAGE_METRICS_FILE_NAME,
+        }
+    }
+
+    /// Joins this file name onto `metrics_dir`.
+    #[must_use]
+    pub(crate) fn path_in(&self, metrics_dir: &Path) -> PathBuf {
+        metrics_dir.join(self.file_name())
+    }
+}
+
+/// Sidecar path storing `(path, size, mtime) -> sha256` metadata next to a
+/// prepared container image so `runtime.verify.at_launch` can reuse the digest
+/// recorded by `prepare` without re-hashing multi-GB images on every render.
+#[must_use]
+pub(crate) fn artifact_digest_cache_path(artifact_path: &Path) -> PathBuf {
+    let filename = artifact_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("artifact");
+    artifact_path.with_file_name(format!("{filename}.sha256-cache"))
+}
 pub(crate) const ALLOCATION_DIR_NAME: &str = "allocation";
 pub(crate) const PRIMARY_NODE_FILE_NAME: &str = "primary_node";
 pub(crate) const NODELIST_FILE_NAME: &str = "nodes.txt";
@@ -212,7 +274,7 @@ pub(crate) fn latest_state_path(job_root: &Path) -> PathBuf {
 
 #[must_use]
 pub(crate) fn coverage_metrics_path(metrics_dir: &Path) -> PathBuf {
-    metrics_dir.join(COVERAGE_METRICS_FILE_NAME)
+    MetricsFile::Coverage.path_in(metrics_dir)
 }
 
 #[must_use]
@@ -347,6 +409,33 @@ mod tests {
         assert_ne!(
             LEGACY_ACTIVE_ALLOCATION_NODELIST_FILE_NAME,
             NODELIST_FILE_NAME
+        );
+    }
+
+    #[test]
+    fn metrics_file_enum_lists_all_standard_files_and_digest_cache_path() {
+        let names: Vec<&str> = MetricsFile::ALL
+            .iter()
+            .map(MetricsFile::file_name)
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "meta.json",
+                "gpu.jsonl",
+                "gpu_processes.jsonl",
+                "cpu.jsonl",
+                "slurm.jsonl",
+                "coverage.jsonl",
+            ]
+        );
+        assert_eq!(
+            MetricsFile::Meta.path_in(Path::new("/job/metrics")),
+            Path::new("/job/metrics/meta.json")
+        );
+        assert_eq!(
+            artifact_digest_cache_path(Path::new("/cache/prepared/app.sqsh")),
+            Path::new("/cache/prepared/app.sqsh.sha256-cache")
         );
     }
 }

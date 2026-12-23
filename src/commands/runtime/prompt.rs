@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use hpc_compose::cli::{ColorPolicy, PromptFormat, PromptSource};
 use hpc_compose::job::observations::ServiceRuntimeStateFile;
-use hpc_compose::job::repository::{SubmissionRecord, latest_record_path_for};
+use hpc_compose::job::repository::{
+    SubmissionRecord, latest_record_path_for, runtime_job_root_for_record,
+};
 use serde::Deserialize;
 
 use crate::output::contract::{PromptOutput, PromptStateKind};
@@ -27,8 +29,12 @@ use crate::time_util::{format_duration_human, unix_timestamp_now};
 use crate::tracked_paths;
 
 const BAR_STATE_DIR_ENV: &str = "HPC_COMPOSE_BAR_STATE_DIR";
+const BAR_PROMPT_DIGEST_FILE: &str = "prompt.json";
+const BAR_SNAPSHOT_FILE: &str = "snapshot.json";
 const MAX_ANCESTOR_SCAN_DEPTH: usize = 12;
 const MAX_JSON_READ_BYTES: u64 = 1024 * 1024;
+const MAX_PROMPT_DIGEST_BYTES: u64 = 256 * 1024;
+const MAX_BAR_SNAPSHOT_FALLBACK_BYTES: u64 = 8 * 1024 * 1024;
 const METRICS_TAIL_READ_BYTES: u64 = 16 * 1024;
 const EVENTS_TAIL_READ_BYTES: u64 = 8 * 1024;
 const DEFAULT_STALE_FLOOR_SECONDS: u64 = 180;
@@ -48,11 +54,21 @@ pub(crate) struct PromptOptions {
 #[derive(Debug, Clone, Deserialize, Default)]
 struct CachedBarSnapshot {
     #[serde(default)]
+    schema_version: u32,
+    #[serde(default)]
     generated_at_unix: u64,
     #[serde(default)]
     poll_interval_seconds: u64,
     #[serde(default)]
     fleet_freshness: String,
+    #[serde(default)]
+    last_success_unix: Option<u64>,
+    #[serde(default)]
+    active_jobs: Option<usize>,
+    #[serde(default)]
+    failed_unseen_jobs: Option<usize>,
+    #[serde(default)]
+    total_jobs: Option<usize>,
     #[serde(default)]
     jobs: Vec<CachedBarJob>,
     #[serde(default)]
@@ -76,15 +92,21 @@ struct CachedBarJob {
     #[serde(default)]
     terminal: bool,
     #[serde(default)]
+    ended_in_failure: Option<bool>,
+    #[serde(default)]
     attention: String,
     #[serde(default)]
     freshness: String,
+    #[serde(default)]
+    observed_at_unix: Option<u64>,
     #[serde(default)]
     active_phase: Option<String>,
     #[serde(default)]
     wall_elapsed_seconds: Option<u64>,
     #[serde(default)]
     gpu_util_pct: Option<f64>,
+    #[serde(default)]
+    cpu_util_pct: Option<f64>,
     #[serde(default)]
     seen: bool,
     #[serde(default)]
@@ -217,14 +239,17 @@ fn strip_remote_user(raw: &str) -> String {
     sanitize_prompt_token(host)
 }
 
-fn bounded_meta_child(canonical_meta: &Path, relative: &Path) -> Option<PathBuf> {
-    let candidate = canonical_meta.join(relative);
-    let sym = fs::symlink_metadata(&candidate).ok()?;
-    if !sym.file_type().is_file() {
+/// Resolves `relative` beneath `canonical_root`, allowing symlinks (such as
+/// `state.json -> attempts/0/state.json` or `metrics -> attempts/0/metrics`)
+/// only when their canonical target is a regular file inside `canonical_root`.
+fn bounded_meta_child(canonical_root: &Path, relative: &Path) -> Option<PathBuf> {
+    let candidate = canonical_root.join(relative);
+    let canonical = candidate.canonicalize().ok()?;
+    if !canonical.starts_with(canonical_root) {
         return None;
     }
-    let canonical = candidate.canonicalize().ok()?;
-    canonical.starts_with(canonical_meta).then_some(canonical)
+    let meta = fs::symlink_metadata(&canonical).ok()?;
+    meta.file_type().is_file().then_some(canonical)
 }
 
 fn find_local_latest_record_path(cwd: &Path, explicit_file: Option<&Path>) -> Option<PathBuf> {
@@ -259,18 +284,22 @@ fn load_local_prompt(cwd: &Path, now: u64, options: &PromptOptions) -> Option<Pr
     if !is_safe_prompt_job_id(&record.job_id) {
         return None;
     }
-    let canonical_meta = record_path.parent()?.canonicalize().ok()?;
-    let job_rel = PathBuf::from(&record.job_id);
-    let state_path = bounded_meta_child(&canonical_meta, &job_rel.join("state.json"));
+    let canonical_job_root = runtime_job_root_for_record(&record).canonicalize().ok();
+    let child = |relative: &str| {
+        canonical_job_root
+            .as_deref()
+            .and_then(|root| bounded_meta_child(root, Path::new(relative)))
+    };
+    let state_path = child("state.json");
     let state: Option<ServiceRuntimeStateFile> = state_path
         .as_deref()
         .and_then(|p| read_bounded_regular_file(p, MAX_JSON_READ_BYTES))
         .and_then(|s| serde_json::from_str(&s).ok());
     let state_mtime = state_path.as_deref().and_then(file_mtime_unix);
 
-    let gpu_path = bounded_meta_child(&canonical_meta, &job_rel.join("metrics/gpu.jsonl"));
-    let cpu_path = bounded_meta_child(&canonical_meta, &job_rel.join("metrics/cpu.jsonl"));
-    let events_path = bounded_meta_child(&canonical_meta, &job_rel.join("events.jsonl"));
+    let gpu_path = child("metrics/gpu.jsonl");
+    let cpu_path = child("metrics/cpu.jsonl");
+    let events_path = child("events.jsonl");
 
     let gpu_sample = gpu_path.as_deref().and_then(read_latest_gpu_util_pct);
     let gpu_util_pct = gpu_sample.map(|(_, util)| util);
@@ -296,28 +325,13 @@ fn load_local_prompt(cwd: &Path, now: u64, options: &PromptOptions) -> Option<Pr
         });
         let terminal = state.job_finished_at.is_some()
             || state.lifecycle.as_ref().is_some_and(|l| l.is_terminal())
-            || status_raw.is_some_and(|s| {
-                matches!(
-                    s.to_ascii_uppercase().as_str(),
-                    "COMPLETED"
-                        | "FAILED"
-                        | "CANCELLED"
-                        | "TIMEOUT"
-                        | "OUT_OF_MEMORY"
-                        | "NODE_FAIL"
-                        | "BOOT_FAIL"
-                        | "PREEMPTED"
-                        | "DEADLINE"
-                )
-            });
+            || status_raw.is_some_and(scheduler_state_is_terminal);
         let failed = state.job_exit_code.is_some_and(|code| code != 0)
             || any_svc_failed
-            || status_raw.is_some_and(|s| {
-                matches!(
-                    s.to_ascii_uppercase().as_str(),
-                    "FAILED" | "TIMEOUT" | "OUT_OF_MEMORY" | "NODE_FAIL" | "BOOT_FAIL" | "DEADLINE"
-                )
-            });
+            || (terminal
+                && status_raw.is_some_and(|s| {
+                    scheduler_state_is_terminal(s) && terminal_scheduler_state_is_failure(s)
+                }));
         let start = state.job_started_at.unwrap_or(record.submitted_at);
         if options.max_age_seconds > 0 {
             let last_activity = if terminal {
@@ -431,9 +445,73 @@ fn resolve_bar_state_dir(explicit: Option<&Path>) -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".local/state/hpc-compose-bar"))
 }
 
+fn scheduler_state_word(state: &str) -> &str {
+    let word = state.split_whitespace().next().unwrap_or_default();
+    let end = word
+        .find(|c: char| !(c.is_alphabetic() || c == '_'))
+        .unwrap_or(word.len());
+    &word[..end]
+}
+
+fn scheduler_state_is_terminal(state: &str) -> bool {
+    matches!(
+        scheduler_state_word(state).to_ascii_uppercase().as_str(),
+        "COMPLETED"
+            | "CD"
+            | "FAILED"
+            | "F"
+            | "CANCELLED"
+            | "CA"
+            | "TIMEOUT"
+            | "TO"
+            | "OUT_OF_MEMORY"
+            | "OOM"
+            | "NODE_FAIL"
+            | "NF"
+            | "BOOT_FAIL"
+            | "BF"
+            | "PREEMPTED"
+            | "PR"
+            | "DEADLINE"
+            | "DL"
+            | "LAUNCH_FAILED"
+            | "RECONFIG_FAIL"
+            | "REVOKED"
+    )
+}
+
+/// Shared terminal-failure classifier used by both local `prompt` and bar
+/// snapshot fallback so states like `PREEMPTED` classify identically.
+fn terminal_scheduler_state_is_failure(state: &str) -> bool {
+    !matches!(
+        scheduler_state_word(state).to_ascii_uppercase().as_str(),
+        "COMPLETED" | "CD" | "CANCELLED" | "CA"
+    )
+}
+
+fn bar_job_is_terminal_failure(job: &CachedBarJob) -> bool {
+    if !job.terminal {
+        return false;
+    }
+    if let Some(ended_in_failure) = job.ended_in_failure {
+        return ended_in_failure;
+    }
+    job.attention == "action_required" || terminal_scheduler_state_is_failure(&job.scheduler_state)
+}
+
+fn bar_job_is_needs_action(job: &CachedBarJob) -> bool {
+    !job.terminal && job.attention == "action_required"
+}
+
 fn bar_job_rank(job: &CachedBarJob) -> u8 {
+    // Unseen terminal failures ALWAYS outrank running jobs (INT-5).
+    if bar_job_is_terminal_failure(job) && !job.seen {
+        return 6;
+    }
+    if bar_job_is_needs_action(job) {
+        return 5;
+    }
     match job.attention.as_str() {
-        "action_required" => 5,
         "degraded" => 4,
         "progressing" => 3,
         "healthy" => 2,
@@ -441,6 +519,8 @@ fn bar_job_rank(job: &CachedBarJob) -> u8 {
         _ => {
             if !job.terminal {
                 2
+            } else if bar_job_is_terminal_failure(job) {
+                1
             } else {
                 0
             }
@@ -451,28 +531,11 @@ fn bar_job_rank(job: &CachedBarJob) -> u8 {
 fn bar_job_is_queued(job: &CachedBarJob) -> bool {
     !job.terminal
         && matches!(
-            job.scheduler_state
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
+            scheduler_state_word(&job.scheduler_state)
                 .to_ascii_uppercase()
                 .as_str(),
             "PENDING" | "PD" | "CONFIGURING" | "CF" | "RESIZING"
         )
-}
-
-fn bar_job_is_failed(job: &CachedBarJob) -> bool {
-    job.attention == "action_required"
-        || (job.terminal
-            && !matches!(
-                job.scheduler_state
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .to_ascii_uppercase()
-                    .as_str(),
-                "COMPLETED" | "CD" | "CANCELLED" | "CA"
-            ))
 }
 
 fn bar_job_relevant(job: &CachedBarJob, show_completed: bool) -> bool {
@@ -482,21 +545,52 @@ fn bar_job_relevant(job: &CachedBarJob, show_completed: bool) -> bool {
     if !job.terminal {
         return true;
     }
-    if bar_job_is_failed(job) && !job.seen {
+    if bar_job_is_terminal_failure(job) && !job.seen {
         return true;
     }
     show_completed
 }
 
+fn is_stale_bar_freshness(freshness: &str) -> bool {
+    matches!(freshness, "stale" | "offline" | "auth_required")
+}
+
+fn read_bar_cached_state(state_dir: &Path) -> Option<CachedBarSnapshot> {
+    // Prefer the compact `prompt.json` digest written by `hpc-compose-bar` (PERF-12).
+    let digest_path = state_dir.join(BAR_PROMPT_DIGEST_FILE);
+    if let Some(raw) = read_bounded_regular_file(&digest_path, MAX_PROMPT_DIGEST_BYTES)
+        && let Ok(digest) = serde_json::from_str::<CachedBarSnapshot>(&raw)
+        && (digest.schema_version == 0 || digest.schema_version == 1)
+    {
+        return Some(digest);
+    }
+
+    // Fall back to `snapshot.json` with a higher cap and explicit warning if oversized.
+    let snapshot_path = state_dir.join(BAR_SNAPSHOT_FILE);
+    if let Ok(meta) = fs::symlink_metadata(&snapshot_path)
+        && meta.file_type().is_file()
+        && meta.len() > MAX_BAR_SNAPSHOT_FALLBACK_BYTES
+    {
+        eprintln!(
+            "hpc-compose prompt: warning: {} ({} bytes) exceeds {} byte read limit; run `hpc-compose-bar poll` to refresh compact {}",
+            snapshot_path.display(),
+            meta.len(),
+            MAX_BAR_SNAPSHOT_FALLBACK_BYTES,
+            BAR_PROMPT_DIGEST_FILE
+        );
+        return None;
+    }
+    let raw = read_bounded_regular_file(&snapshot_path, MAX_BAR_SNAPSHOT_FALLBACK_BYTES)?;
+    serde_json::from_str(&raw).ok()
+}
+
 fn load_bar_prompt(cwd: &Path, now: u64, options: &PromptOptions) -> Option<PromptOutput> {
     let state_dir = resolve_bar_state_dir(options.bar_state_dir.as_deref())?;
-    let snapshot_path = state_dir.join("snapshot.json");
-    let raw = read_bounded_regular_file(&snapshot_path, MAX_JSON_READ_BYTES)?;
-    let snap: CachedBarSnapshot = serde_json::from_str(&raw).ok()?;
+    let snap = read_bar_cached_state(&state_dir)?;
 
-    let age_seconds = now.saturating_sub(snap.generated_at_unix);
+    let poll_age_seconds = now.saturating_sub(snap.generated_at_unix);
     if options.max_age_seconds > 0
-        && (snap.generated_at_unix == 0 || age_seconds > options.max_age_seconds)
+        && (snap.generated_at_unix == 0 || poll_age_seconds > options.max_age_seconds)
     {
         return None;
     }
@@ -505,8 +599,8 @@ fn load_bar_prompt(cwd: &Path, now: u64, options: &PromptOptions) -> Option<Prom
         .poll_interval_seconds
         .saturating_mul(3)
         .max(DEFAULT_STALE_FLOOR_SECONDS);
-    let snapshot_stale = (snap.generated_at_unix == 0 || age_seconds > stale_threshold)
-        || matches!(snap.fleet_freshness.as_str(), "stale" | "offline");
+    let snapshot_stale = (snap.generated_at_unix == 0 || poll_age_seconds > stale_threshold)
+        || is_stale_bar_freshness(snap.fleet_freshness.as_str());
 
     let relevant: Vec<&CachedBarJob> = snap
         .jobs
@@ -522,9 +616,11 @@ fn load_bar_prompt(cwd: &Path, now: u64, options: &PromptOptions) -> Option<Prom
         let active_bonus = u8::from(!job.terminal);
         (cwd_match, bar_job_rank(job), active_bonus)
     }) {
-        let failed = bar_job_is_failed(best);
+        let failed = bar_job_is_terminal_failure(best);
         let kind = if failed {
             PromptStateKind::Failed
+        } else if bar_job_is_needs_action(best) {
+            PromptStateKind::NeedsAction
         } else if best.attention == "degraded" {
             PromptStateKind::Degraded
         } else if bar_job_is_queued(best) {
@@ -539,15 +635,42 @@ fn load_bar_prompt(cwd: &Path, now: u64, options: &PromptOptions) -> Option<Prom
             .or_else(|| best.telemetry.as_ref().and_then(|t| t.gpu_util_pct))
             .filter(|v| v.is_finite());
         let cpu_util_pct = if gpu_util_pct.is_none() {
-            best.telemetry
-                .as_ref()
-                .and_then(|t| t.cpu_util_pct)
+            best.cpu_util_pct
+                .or_else(|| best.telemetry.as_ref().and_then(|t| t.cpu_util_pct))
                 .filter(|v| v.is_finite())
         } else {
             None
         };
-        let stale = snapshot_stale || matches!(best.freshness.as_str(), "stale" | "offline");
-        let extra_jobs = relevant.len().saturating_sub(1);
+        let data_age_seconds = best
+            .observed_at_unix
+            .filter(|&ts| ts > 0)
+            .or_else(|| snap.last_success_unix.filter(|&ts| ts > 0))
+            .map_or(poll_age_seconds, |ts| now.saturating_sub(ts));
+        let stale = snapshot_stale
+            || data_age_seconds > stale_threshold
+            || is_stale_bar_freshness(best.freshness.as_str());
+        let effective_freshness =
+            if best.freshness == "auth_required" || snap.fleet_freshness == "auth_required" {
+                "auth_required"
+            } else if best.freshness == "offline" || snap.fleet_freshness == "offline" {
+                "offline"
+            } else if stale {
+                "stale"
+            } else {
+                "live"
+            };
+        let relevant_total = if options.show_completed {
+            snap.total_jobs
+                .unwrap_or(relevant.len())
+                .max(relevant.len())
+        } else if let (Some(active), Some(failed_unseen)) =
+            (snap.active_jobs, snap.failed_unseen_jobs)
+        {
+            active.saturating_add(failed_unseen).max(relevant.len())
+        } else {
+            relevant.len()
+        };
+        let extra_jobs = relevant_total.saturating_sub(1);
 
         let cluster = sanitize_optional_token(best.profile.clone()).or_else(|| {
             best.remote
@@ -573,6 +696,8 @@ fn load_bar_prompt(cwd: &Path, now: u64, options: &PromptOptions) -> Option<Prom
         out.extra_jobs = extra_jobs;
         out.stale = stale;
         out.failed = failed;
+        out.freshness = Some(effective_freshness.to_string());
+        out.age_seconds = stale.then_some(data_age_seconds);
         out.rendered = render_prompt_segment(&out, PromptFormat::Text, options.ascii);
         return Some(out);
     }
@@ -593,7 +718,9 @@ fn load_bar_prompt(cwd: &Path, now: u64, options: &PromptOptions) -> Option<Prom
         out.source = Some("bar".to_string());
         out.state = PromptStateKind::AuthRequired;
         out.cluster = (!label.is_empty()).then_some(label);
-        out.stale = snapshot_stale;
+        out.stale = true;
+        out.freshness = Some("auth_required".to_string());
+        out.age_seconds = Some(poll_age_seconds);
         out.rendered = render_prompt_segment(&out, PromptFormat::Text, options.ascii);
         return Some(out);
     }
@@ -764,6 +891,18 @@ fn read_active_phase(path: &Path) -> Option<String> {
     active
 }
 
+fn format_short_prompt_age(seconds: u64) -> String {
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds < 3600 {
+        format!("{}m", seconds / 60)
+    } else if seconds < 172_800 {
+        format!("{}h", seconds / 3600)
+    } else {
+        format!("{}d", seconds / 86_400)
+    }
+}
+
 pub(crate) fn render_prompt_segment(
     out: &PromptOutput,
     format: PromptFormat,
@@ -776,6 +915,7 @@ pub(crate) fn render_prompt_segment(
     let glyph = match (out.state, out.stale, ascii) {
         (PromptStateKind::Failed, _, false) => "✗",
         (PromptStateKind::Failed, _, true) => "x",
+        (PromptStateKind::NeedsAction, _, _) => "!",
         (PromptStateKind::Degraded, false, false) => "▲",
         (PromptStateKind::Degraded, true, false) => "△",
         (PromptStateKind::Degraded, _, true) => "!",
@@ -832,8 +972,10 @@ pub(crate) fn render_prompt_segment(
             PromptStateKind::Completed => {
                 parts.push("DONE".to_string());
             }
-            PromptStateKind::Running | PromptStateKind::Degraded => {
-                if out.state == PromptStateKind::Degraded {
+            PromptStateKind::NeedsAction | PromptStateKind::Running | PromptStateKind::Degraded => {
+                if out.state == PromptStateKind::NeedsAction {
+                    parts.push("NEEDS ACTION".to_string());
+                } else if out.state == PromptStateKind::Degraded {
                     parts.push("DEGRADED".to_string());
                 }
                 if let Some(gpu) = out.gpu_util_pct.filter(|v| v.is_finite()) {
@@ -860,7 +1002,16 @@ pub(crate) fn render_prompt_segment(
             parts.push(format_duration_human(elapsed));
         }
         if out.stale {
-            parts.push("(stale)".to_string());
+            let tag = if out.freshness.as_deref() == Some("auth_required") {
+                "(sign-in)".to_string()
+            } else if let Some(age) = out.age_seconds.filter(|&s| s >= 60) {
+                format!("({} old)", format_short_prompt_age(age))
+            } else if out.freshness.as_deref() == Some("offline") {
+                "(offline)".to_string()
+            } else {
+                "(stale)".to_string()
+            };
+            parts.push(tag);
         }
         if out.extra_jobs > 0 {
             parts.push(format!("(+{})", out.extra_jobs));
@@ -881,6 +1032,8 @@ pub(crate) fn render_prompt_segment(
             }
             let ansi = match (out.state, out.stale) {
                 (PromptStateKind::Failed, _) => "\x1b[1;31m",
+                (PromptStateKind::NeedsAction, false) => "\x1b[1;33m",
+                (PromptStateKind::NeedsAction, true) => "\x1b[33m",
                 (PromptStateKind::Degraded, _) => "\x1b[33m",
                 (PromptStateKind::AuthRequired, _) => "\x1b[34m",
                 (PromptStateKind::Queued, _) => "\x1b[36m",
@@ -894,6 +1047,8 @@ pub(crate) fn render_prompt_segment(
         PromptFormat::Tmux => {
             let color = match (out.state, out.stale) {
                 (PromptStateKind::Failed, _) => "red,bold",
+                (PromptStateKind::NeedsAction, false) => "yellow,bold",
+                (PromptStateKind::NeedsAction, true) => "yellow",
                 (PromptStateKind::Degraded, _) => "yellow",
                 (PromptStateKind::AuthRequired, _) => "blue",
                 (PromptStateKind::Queued, _) => "cyan",
@@ -1096,12 +1251,14 @@ mod tests {
             Some("● #9901 91% GPU 10m (+1)")
         );
 
-        // Stale snapshot (400s old > 180s floor) flips glyph to hollow ○ and tags (stale).
+        // Stale snapshot (400s old > 180s floor) flips glyph to hollow ○ and tags (6m old).
         let stale_out = build_prompt_output(Path::new("/work/vllm"), 1_700_000_900, &opts);
         assert!(stale_out.stale);
+        assert_eq!(stale_out.freshness.as_deref(), Some("stale"));
+        assert_eq!(stale_out.age_seconds, Some(400));
         assert_eq!(
             render_prompt_segment(&stale_out, PromptFormat::Text, false).as_deref(),
-            Some("○ #9901 91% GPU 10m (stale) (+1)")
+            Some("○ #9901 91% GPU 10m (6m old) (+1)")
         );
 
         // Auth-required session with no active jobs shows 2FA glyph.
@@ -1315,5 +1472,431 @@ mod tests {
                 "symlinked latest.json must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn prompt_ranks_terminal_failures_above_running_maps_live_action_to_needs_action_and_flags_auth_stale()
+     {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bar_dir = tmp.path().join("bar-state");
+        fs::create_dir_all(&bar_dir).expect("bar dir");
+
+        let opts = PromptOptions {
+            compose_file: None,
+            format: PromptFormat::Text,
+            source: PromptSource::Bar,
+            bar_state_dir: Some(bar_dir.clone()),
+            show_completed: false,
+            ascii: false,
+            max_age_seconds: 1800,
+        };
+
+        // 1. Terminal OOM failure beats a running job with action_required (walltime low).
+        fs::write(
+            bar_dir.join("prompt.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "generated_at_unix": 1_700_000_500u64,
+                "poll_interval_seconds": 30u64,
+                "worst_attention": "action_required",
+                "fleet_freshness": "live",
+                "active_jobs": 1,
+                "failed_unseen_jobs": 1,
+                "total_jobs": 2,
+                "jobs": [
+                    {
+                        "job_id": "4242149",
+                        "display_name": "esm2-walltime",
+                        "project_root": "/work/proj",
+                        "scheduler_state": "RUNNING",
+                        "terminal": false,
+                        "ended_in_failure": false,
+                        "attention": "action_required",
+                        "freshness": "live",
+                        "wall_elapsed_seconds": 13_380u64,
+                        "seen": false
+                    },
+                    {
+                        "job_id": "4242137",
+                        "display_name": "vllm-oom",
+                        "project_root": "/work/proj",
+                        "scheduler_state": "OUT_OF_MEMORY",
+                        "terminal": true,
+                        "ended_in_failure": true,
+                        "attention": "action_required",
+                        "freshness": "live",
+                        "wall_elapsed_seconds": 372u64,
+                        "seen": false
+                    }
+                ],
+                "sessions": []
+            })
+            .to_string(),
+        )
+        .expect("write prompt.json");
+
+        let out = build_prompt_output(Path::new("/work/other"), 1_700_000_510, &opts);
+        assert!(out.active);
+        assert_eq!(out.job_id.as_deref(), Some("4242137"));
+        assert_eq!(out.state, PromptStateKind::Failed);
+        assert!(out.failed);
+        assert_eq!(out.extra_jobs, 1);
+
+        // 2. Running job with action_required alone maps to state="needs_action", failed=false (never red failed).
+        fs::write(
+            bar_dir.join("prompt.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "generated_at_unix": 1_700_000_500u64,
+                "poll_interval_seconds": 30u64,
+                "worst_attention": "action_required",
+                "fleet_freshness": "live",
+                "active_jobs": 1,
+                "failed_unseen_jobs": 0,
+                "total_jobs": 1,
+                "jobs": [{
+                    "job_id": "4242149",
+                    "display_name": "esm2-walltime",
+                    "project_root": "/work/proj",
+                    "scheduler_state": "RUNNING",
+                    "terminal": false,
+                    "ended_in_failure": false,
+                    "attention": "action_required",
+                    "freshness": "live",
+                    "wall_elapsed_seconds": 13_380u64,
+                    "seen": false
+                }],
+                "sessions": []
+            })
+            .to_string(),
+        )
+        .expect("write live needs_action prompt.json");
+
+        let needs = build_prompt_output(Path::new("/work/proj"), 1_700_000_510, &opts);
+        assert_eq!(needs.state, PromptStateKind::NeedsAction);
+        assert!(!needs.failed);
+        let serialized = serde_json::to_value(&needs).expect("serialize");
+        assert_eq!(serialized["state"], "needs_action");
+        assert_eq!(serialized["failed"], false);
+        assert_eq!(
+            render_prompt_segment(&needs, PromptFormat::Text, false).as_deref(),
+            Some("! #4242149 NEEDS ACTION 3h 43m")
+        );
+
+        // 3. auth_required freshness (42m old carried-forward job) sets stale=true and renders (sign-in) with hollow glyph.
+        fs::write(
+            bar_dir.join("prompt.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "generated_at_unix": 1_700_003_000u64,
+                "poll_interval_seconds": 30u64,
+                "worst_attention": "healthy",
+                "fleet_freshness": "auth_required",
+                "last_success_unix": 1_700_000_480u64,
+                "active_jobs": 1,
+                "failed_unseen_jobs": 0,
+                "total_jobs": 1,
+                "jobs": [{
+                    "job_id": "3187219",
+                    "display_name": "train",
+                    "project_root": "/work/proj",
+                    "scheduler_state": "RUNNING",
+                    "terminal": false,
+                    "ended_in_failure": false,
+                    "attention": "healthy",
+                    "freshness": "auth_required",
+                    "observed_at_unix": 1_700_000_480u64,
+                    "active_phase": "warmup",
+                    "wall_elapsed_seconds": 180u64,
+                    "gpu_util_pct": 4.0,
+                    "seen": false
+                }],
+                "sessions": []
+            })
+            .to_string(),
+        )
+        .expect("write auth_required prompt.json");
+
+        let auth_stale = build_prompt_output(Path::new("/work/proj"), 1_700_003_010, &opts);
+        assert!(auth_stale.stale);
+        assert_eq!(auth_stale.freshness.as_deref(), Some("auth_required"));
+        assert_eq!(
+            render_prompt_segment(&auth_stale, PromptFormat::Text, false).as_deref(),
+            Some("○ #3187219 4% GPU warmup 3m (sign-in)")
+        );
+        let tmux_auth =
+            render_prompt_segment(&auth_stale, PromptFormat::Tmux, false).expect("tmux");
+        assert!(
+            tmux_auth.starts_with("#[fg=colour245]"),
+            "stale auth_required running job must not render green: {tmux_auth}"
+        );
+    }
+
+    #[test]
+    fn prompt_reads_compact_digest_even_when_snapshot_json_exceeds_one_mib() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bar_dir = tmp.path().join("bar-state");
+        fs::create_dir_all(&bar_dir).expect("bar dir");
+
+        // Write a >1.2 MiB legacy snapshot.json alongside compact prompt.json.
+        let big_pad = "x".repeat(1_300_000);
+        fs::write(
+            bar_dir.join("snapshot.json"),
+            format!(
+                "{{\"schema_version\":1,\"generated_at_unix\":1700000500,\"poll_interval_seconds\":30,\"fleet_freshness\":\"live\",\"pad\":\"{big_pad}\",\"jobs\":[{{\"job_id\":\"8801\",\"display_name\":\"big-fallback\",\"project_root\":\"/work/big\",\"scheduler_state\":\"RUNNING\",\"terminal\":false,\"attention\":\"healthy\",\"freshness\":\"live\",\"wall_elapsed_seconds\":120}}],\"sessions\":[]}}"
+            ),
+        )
+        .expect("big snapshot");
+
+        let opts = PromptOptions {
+            compose_file: None,
+            format: PromptFormat::Text,
+            source: PromptSource::Bar,
+            bar_state_dir: Some(bar_dir.clone()),
+            show_completed: false,
+            ascii: false,
+            max_age_seconds: 1800,
+        };
+
+        // Fallback reads >1 MiB snapshot.json cleanly up to the 8 MiB safety limit instead of silently showing idle!
+        let fallback_out = build_prompt_output(Path::new("/work/big"), 1_700_000_510, &opts);
+        assert!(fallback_out.active);
+        assert_eq!(fallback_out.job_id.as_deref(), Some("8801"));
+
+        // When prompt.json is present, it takes precedence over snapshot.json.
+        fs::write(
+            bar_dir.join("prompt.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "generated_at_unix": 1_700_000_500u64,
+                "poll_interval_seconds": 30u64,
+                "worst_attention": "healthy",
+                "fleet_freshness": "live",
+                "active_jobs": 35,
+                "failed_unseen_jobs": 0,
+                "total_jobs": 1000,
+                "jobs": [{
+                    "job_id": "8802",
+                    "display_name": "from-digest",
+                    "project_root": "/work/big",
+                    "scheduler_state": "RUNNING",
+                    "terminal": false,
+                    "ended_in_failure": false,
+                    "attention": "healthy",
+                    "freshness": "live",
+                    "wall_elapsed_seconds": 60u64,
+                    "gpu_util_pct": 88.0,
+                    "seen": false
+                }],
+                "sessions": []
+            })
+            .to_string(),
+        )
+        .expect("prompt.json");
+
+        let digest_out = build_prompt_output(Path::new("/work/big"), 1_700_000_510, &opts);
+        assert!(digest_out.active);
+        assert_eq!(digest_out.job_id.as_deref(), Some("8802"));
+        assert_eq!(
+            digest_out.extra_jobs, 34,
+            "extra_jobs reflects active_jobs count from digest"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_prompt_follows_runtime_root_and_in_root_symlinks_while_rejecting_escapes() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let project = tmp.path().join("project");
+        let custom_runtime_root = tmp.path().join("shared-runtime");
+        let job_id = "61234";
+        let job_root = custom_runtime_root.join(job_id);
+        let attempt0 = job_root.join("attempts/0");
+        fs::create_dir_all(project.join(".hpc-compose")).expect("meta dir");
+        fs::create_dir_all(attempt0.join("metrics")).expect("attempt metrics dir");
+
+        let compose = project.join("compose.yaml");
+        fs::write(&compose, "services:\n  app:\n    image: alpine\n").expect("compose");
+        fs::write(
+            project.join(".hpc-compose/latest.json"),
+            serde_json::json!({
+                "schema_version": 3,
+                "backend": "slurm",
+                "kind": "main",
+                "job_id": job_id,
+                "submitted_at": 1_700_000_000u64,
+                "compose_file": compose,
+                "submit_dir": project,
+                "script_path": project.join("hpc-compose.sbatch"),
+                "cache_dir": tmp.path().join("cache"),
+                "runtime_root": custom_runtime_root,
+                "batch_log": job_root.join("batch.out"),
+                "service_logs": {}
+            })
+            .to_string(),
+        )
+        .expect("latest.json");
+
+        fs::write(
+            attempt0.join("state.json"),
+            serde_json::json!({
+                "job_status": "RUNNING",
+                "job_started_at": 1_700_000_010u64,
+                "services": []
+            })
+            .to_string(),
+        )
+        .expect("attempt state.json");
+        fs::write(
+            attempt0.join("metrics/gpu.jsonl"),
+            "{\"ts\":1700000100,\"utilization_gpu\":77}\n",
+        )
+        .expect("gpu.jsonl");
+        fs::write(
+            attempt0.join("events.jsonl"),
+            "{\"kind\":\"phase.entered\",\"phase\":\"train\"}\n",
+        )
+        .expect("events.jsonl");
+
+        // Mirror live supervisor layout: symlinks inside job_root pointing into attempts/0.
+        symlink("attempts/0/state.json", job_root.join("state.json")).expect("symlink state");
+        symlink("attempts/0/metrics", job_root.join("metrics")).expect("symlink metrics");
+        symlink("attempts/0/events.jsonl", job_root.join("events.jsonl")).expect("symlink events");
+
+        let opts = PromptOptions {
+            compose_file: None,
+            format: PromptFormat::Text,
+            source: PromptSource::Local,
+            bar_state_dir: None,
+            show_completed: true,
+            ascii: false,
+            max_age_seconds: 1800,
+        };
+        let out = build_prompt_output(&project, 1_700_000_200, &opts);
+        assert!(out.active);
+        assert_eq!(out.state, PromptStateKind::Running);
+        assert_eq!(out.gpu_util_pct, Some(77.0));
+        assert_eq!(out.active_phase.as_deref(), Some("train"));
+
+        // Replacing state.json with a symlink escaping job_root must be rejected
+        // (falling back to no state.json -> Queued/PENDING rather than reading outside).
+        let outside = tmp.path().join("outside-state.json");
+        fs::write(
+            &outside,
+            r#"{"job_status":"FAILED","job_exit_code":1,"job_started_at":1700000010,"services":[]}"#,
+        )
+        .expect("write outside");
+        fs::remove_file(job_root.join("state.json")).expect("rm state symlink");
+        symlink(&outside, job_root.join("state.json")).expect("escape symlink");
+
+        let escaped = build_prompt_output(&project, 1_700_000_200, &opts);
+        assert_eq!(
+            escaped.state,
+            PromptStateKind::Queued,
+            "escaping symlink must be rejected rather than parsed as state.json"
+        );
+        assert!(!escaped.failed);
+    }
+
+    #[test]
+    fn local_and_bar_prompt_classify_preempted_identically() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let local_root = tmp.path().join("local-preempt");
+        let job_root = local_root.join(".hpc-compose/61235");
+        fs::create_dir_all(&job_root).expect("job root");
+        let compose = local_root.join("compose.yaml");
+        fs::write(&compose, "services:\n  app:\n    image: alpine\n").expect("compose");
+        fs::write(
+            local_root.join(".hpc-compose/latest.json"),
+            serde_json::json!({
+                "schema_version": 3,
+                "backend": "slurm",
+                "kind": "main",
+                "job_id": "61235",
+                "submitted_at": 1_700_000_000u64,
+                "compose_file": compose,
+                "submit_dir": local_root,
+                "script_path": local_root.join("hpc-compose.sbatch"),
+                "cache_dir": tmp.path().join("cache"),
+                "batch_log": job_root.join("batch.out"),
+                "service_logs": {}
+            })
+            .to_string(),
+        )
+        .expect("latest.json");
+        fs::write(
+            job_root.join("state.json"),
+            serde_json::json!({
+                "job_status": "PREEMPTED",
+                "job_started_at": 1_700_000_010u64,
+                "job_finished_at": 1_700_000_120u64,
+                "services": []
+            })
+            .to_string(),
+        )
+        .expect("state.json");
+
+        let local_out = build_prompt_output(
+            &local_root,
+            1_700_000_200,
+            &PromptOptions {
+                compose_file: None,
+                format: PromptFormat::Text,
+                source: PromptSource::Local,
+                bar_state_dir: None,
+                show_completed: false,
+                ascii: false,
+                max_age_seconds: 1800,
+            },
+        );
+
+        let bar_dir = tmp.path().join("bar-preempt");
+        fs::create_dir_all(&bar_dir).expect("bar dir");
+        fs::write(
+            bar_dir.join("snapshot.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "generated_at_unix": 1_700_000_190u64,
+                "poll_interval_seconds": 30u64,
+                "fleet_freshness": "live",
+                "jobs": [{
+                    "job_id": "61235",
+                    "display_name": "compose",
+                    "project_root": local_root,
+                    "scheduler_state": "PREEMPTED",
+                    "terminal": true,
+                    "attention": "completed",
+                    "freshness": "live",
+                    "wall_elapsed_seconds": 110u64,
+                    "seen": false
+                }],
+                "sessions": []
+            })
+            .to_string(),
+        )
+        .expect("snapshot.json");
+
+        let bar_out = build_prompt_output(
+            &local_root,
+            1_700_000_200,
+            &PromptOptions {
+                compose_file: None,
+                format: PromptFormat::Text,
+                source: PromptSource::Bar,
+                bar_state_dir: Some(bar_dir),
+                show_completed: false,
+                ascii: false,
+                max_age_seconds: 1800,
+            },
+        );
+
+        assert!(local_out.active);
+        assert!(bar_out.active);
+        assert_eq!(local_out.state, PromptStateKind::Failed);
+        assert_eq!(bar_out.state, PromptStateKind::Failed);
+        assert!(local_out.failed);
+        assert!(bar_out.failed);
     }
 }

@@ -1,0 +1,499 @@
+{
+  "$defs": {
+    "ContainerVerificationReceipt": {
+      "description": "Cryptographic receipt persisted when a container artifact is verified.",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/VerificationBackendKind",
+          "description": "Verification mechanism that produced this receipt."
+        },
+        "key_fingerprint": {
+          "description": "Signer public-key SHA-256 fingerprint (e.g. `SHA256:...`).",
+          "type": "string"
+        },
+        "namespace": {
+          "description": "Verification namespace or trust domain (e.g. `hpc-compose:container:v1`).",
+          "type": "string"
+        },
+        "offline": {
+          "description": "Whether verification completed without network access.",
+          "type": "boolean"
+        },
+        "principal": {
+          "description": "Signer principal or certificate identity.",
+          "type": "string"
+        },
+        "trust_root_sha256": {
+          "description": "Lowercase hex SHA-256 of the trust root (public key or `allowed_signers`) used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verified_artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the verified `.sqsh` or `.sif` artifact on disk.",
+          "type": "string"
+        },
+        "verified_artifact_size_bytes": {
+          "description": "Byte length of the verified artifact on disk.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verified_at_unix": {
+          "description": "Unix timestamp (seconds) when verification succeeded.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "backend",
+        "verified_artifact_sha256",
+        "verified_artifact_size_bytes",
+        "verified_at_unix",
+        "principal",
+        "key_fingerprint",
+        "namespace",
+        "offline"
+      ],
+      "type": "object"
+    },
+    "FirstFailure": {
+      "description": "Best-effort first service failure observed by the runtime supervisor.",
+      "properties": {
+        "at_unix": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "node": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rank": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "exit_code"
+      ],
+      "type": "object"
+    },
+    "GitProvenance": {
+      "description": "Git state captured at submit time; only populated inside a working tree.",
+      "properties": {
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dirty": {
+          "type": "boolean"
+        },
+        "sha": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha",
+        "dirty"
+      ],
+      "type": "object"
+    },
+    "JobDiffChange": {
+      "description": "One value-level difference.",
+      "properties": {
+        "left": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "right": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "JobDiffServiceStatus": {
+      "description": "Service status projected into a diff report.",
+      "properties": {
+        "last_exit_code": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "service_name": {
+          "type": "string"
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "service_name"
+      ],
+      "type": "object"
+    },
+    "JobDiffSide": {
+      "description": "One side of a tracked job diff.",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/SubmissionBackend"
+        },
+        "compose_file": {
+          "type": "string"
+        },
+        "first_failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FirstFailure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SubmissionKind"
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scheduler_failed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "scheduler_state": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "services": {
+          "items": {
+            "$ref": "#/$defs/JobDiffServiceStatus"
+          },
+          "type": "array"
+        },
+        "submitted_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "job_id",
+        "submitted_at",
+        "compose_file",
+        "backend",
+        "kind",
+        "services"
+      ],
+      "type": "object"
+    },
+    "JobProvenance": {
+      "description": "Provenance pinned into a tracked submission record. Descriptive only.",
+      "properties": {
+        "git": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "image_digests": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ResolvedImageDigest"
+          },
+          "description": "Per-service resolved container image digests captured during `prepare`\nor loaded from committed cache sidecar manifests.",
+          "type": "object"
+        },
+        "image_refs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "service_wraps": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ServiceWrapProvenance"
+          },
+          "description": "Per-service redaction-safe profiler/command wrapper provenance (`label`\nbasename + full `argv_sha256`) when `services.<svc>.wrap` or `--wrap`\nwas active at submit time.",
+          "type": "object"
+        },
+        "source_content_hash": {
+          "description": "Content hash of the working-tree source snapshot captured at submit (the\nCAS key from [`crate::cache::source::stage_source`]). Populated only on\nthe approval-gated submit path; `None` when source was not snapshotted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "staged_inputs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Staged dataset/model input provenance keyed by URI (`hf://...` or path)\nmapping to cache key or content digest when known.",
+          "type": "object"
+        },
+        "tool_version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_version"
+      ],
+      "type": "object"
+    },
+    "ResolvedImageDigest": {
+      "description": "Content-addressed digests captured for one service's container image at\nprepare/submit time.",
+      "properties": {
+        "artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the materialized runtime image artifact\n(`.sqsh` or `.sif`) on disk.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the base image artifact (`.sqsh` or `.sif`)\nfrom which a `prepare`-built runtime image was derived, when applicable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_verification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContainerVerificationReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Verification receipt recorded for the base image under `runtime.verify`."
+        },
+        "prepare_recipe_sha256": {
+          "description": "Lowercase hex SHA-256 of the canonical `services.<svc>.prepare` recipe when\nthe runtime image was customized during `prepare`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "registry_digest": {
+          "description": "Upstream OCI registry manifest digest (`sha256:...`) when pinned in the\nspec reference or reported by the container backend.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runtime_verification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContainerVerificationReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Verification receipt recorded for the final runtime image under\n`runtime.verify`."
+        }
+      },
+      "type": "object"
+    },
+    "ServiceWrapProvenance": {
+      "description": "Redaction-safe profiler/command wrapper provenance recorded per service.\n\nStores only the wrapper executable basename (`label`, never full host paths)\nand a SHA-256 digest over the full wrapper argv (`argv_sha256`) so `diff`\nand `diff --jobs` can flag profiled vs. unprofiled runs as confounders\nwithout leaking host paths or secrets.",
+      "properties": {
+        "argv_sha256": {
+          "description": "Lowercase hex SHA-256 digest of the full length-prefixed wrapper argv.",
+          "type": "string"
+        },
+        "label": {
+          "description": "Basename of `wrap[0]` (e.g. `nsys`, `perf`, `likwid-perfctr`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "argv_sha256"
+      ],
+      "type": "object"
+    },
+    "SubmissionBackend": {
+      "description": "Backend used to execute a tracked submission.",
+      "oneOf": [
+        {
+          "const": "slurm",
+          "description": "The job was submitted to Slurm.",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "The job was launched locally without Slurm.",
+          "type": "string"
+        }
+      ]
+    },
+    "SubmissionKind": {
+      "description": "High-level submission flow used to create a tracked job.",
+      "oneOf": [
+        {
+          "const": "main",
+          "description": "A normal compose application submission from `up`.",
+          "type": "string"
+        },
+        {
+          "const": "run",
+          "description": "A one-off `run` submission scoped to one service.",
+          "type": "string"
+        },
+        {
+          "const": "notebook",
+          "description": "A tracked interactive notebook server submitted by `notebook`.",
+          "type": "string"
+        }
+      ]
+    },
+    "VerificationBackendKind": {
+      "description": "Cryptographic verifier mechanism recorded on a [`ContainerVerificationReceipt`].",
+      "oneOf": [
+        {
+          "const": "digest_only",
+          "description": "Digest-only pin verification (`@sha256:` without external signature check).",
+          "type": "string"
+        },
+        {
+          "const": "ssh_sig",
+          "description": "Detached OpenSSH `SSHSIG` sidecar (`<image>.sshsig`).",
+          "type": "string"
+        },
+        {
+          "const": "apptainer_sif",
+          "description": "Native Apptainer/Singularity `.sif` embedded signature verification.",
+          "type": "string"
+        },
+        {
+          "const": "cosign_offline",
+          "description": "Air-gapped keyed Cosign verification (`cosign verify --key --insecure-ignore-tlog=true`).",
+          "type": "string"
+        },
+        {
+          "const": "cosign_keyless",
+          "description": "Keyless OIDC Cosign verification (`--certificate-identity` + `--certificate-oidc-issuer`).",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/diff.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`diff` two-run comparison (`--format json`).",
+  "properties": {
+    "config_changes": {
+      "items": {
+        "$ref": "#/$defs/JobDiffChange"
+      },
+      "type": "array"
+    },
+    "host_changes": {
+      "items": {
+        "$ref": "#/$defs/JobDiffChange"
+      },
+      "type": "array"
+    },
+    "left": {
+      "$ref": "#/$defs/JobDiffSide"
+    },
+    "notes": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "outcome_changes": {
+      "items": {
+        "$ref": "#/$defs/JobDiffChange"
+      },
+      "type": "array"
+    },
+    "provenance_changes": {
+      "items": {
+        "$ref": "#/$defs/JobDiffChange"
+      },
+      "type": "array"
+    },
+    "resource_changes": {
+      "items": {
+        "$ref": "#/$defs/JobDiffChange"
+      },
+      "type": "array"
+    },
+    "right": {
+      "$ref": "#/$defs/JobDiffSide"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "left",
+    "right",
+    "outcome_changes",
+    "provenance_changes",
+    "resource_changes",
+    "config_changes",
+    "notes"
+  ],
+  "title": "DiffOutput",
+  "type": "object"
+}

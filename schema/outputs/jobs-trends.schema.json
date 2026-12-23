@@ -77,6 +77,13 @@
           "description": "Selected application-reported numeric metrics for this run.",
           "type": "object"
         },
+        "compared_against_job_id": {
+          "description": "Job ID of the immediately preceding run in the same `spec_group`\nagainst which `config_changes_vs_prev` was computed, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "config_change_count": {
           "default": 0,
           "description": "Total number of config fields that differed relative to the previous run.",
@@ -177,6 +184,17 @@
             "null"
           ]
         },
+        "script_changed_vs_prev": {
+          "description": "`true` when `script_sha256` differed from the previous run in the same\ngroup even though visible config fields matched (e.g. redacted export).",
+          "type": "boolean"
+        },
+        "spec_group": {
+          "description": "Experiment / spec group name (derived from spec `name:`, service set,\nor compose file) so dissimilar experiments are not mixed (`ANA-25`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "state": {
           "description": "Derived local runtime state (`COMPLETED`, `FAILED`, `RUNNING`, `UNKNOWN`).",
           "type": "string"
@@ -211,6 +229,48 @@
         "kind",
         "state",
         "failed"
+      ],
+      "type": "object"
+    },
+    "JobTrendGroup": {
+      "description": "Per-spec experiment trend group preventing dissimilar workloads from being\nmixed into one sparkline or compared against unrelated runs (`ANA-25`).",
+      "properties": {
+        "gpu_energy_lower_bounds": {
+          "description": "Per-point lower-bound flags aligned 1:1 with `job_ids` for\n`gpu_energy_wh` (`true` when that run's energy is a `≥` lower bound).",
+          "items": {
+            "type": "boolean"
+          },
+          "type": "array"
+        },
+        "job_ids": {
+          "description": "Job IDs belonging to this group, ordered oldest → newest.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Experiment / spec group label (e.g. spec `name`).",
+          "type": "string"
+        },
+        "selected_app_metrics": {
+          "description": "Selected application metric columns observed in this group.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sparklines": {
+          "description": "Sparkline summaries computed strictly across the runs in this group.",
+          "items": {
+            "$ref": "#/$defs/JobTrendSparkline"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "job_ids"
       ],
       "type": "object"
     },
@@ -309,6 +369,100 @@
       ],
       "type": "object"
     },
+    "JobTrendsTotals": {
+      "description": "Aggregate period totals across the runs included in [`JobTrendsReport`]\n(`hpc-compose jobs trends --totals`).",
+      "properties": {
+        "allocated_gpu_hours": {
+          "description": "Sum of allocated GPU-hours (`gpu_count * wall_seconds / 3600`) across\nruns with known GPU count and wall time; `None` if no run had both.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "completed_runs": {
+          "description": "Number of included runs that finished in `COMPLETED` state without failure.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "energy_measured_runs": {
+          "default": 0,
+          "description": "Number of included runs that contributed measured energy to `gpu_energy_wh`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed_runs": {
+          "description": "Number of included runs marked failed.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gpu_energy_is_lower_bound": {
+          "description": "`true` when `gpu_energy_wh` is a lower bound because at least one\ncontributing run had `AllocationEvidence::LowerBound` or fewer than all\n`runs` had measured allocation-wide energy.",
+          "type": "boolean"
+        },
+        "gpu_energy_wh": {
+          "description": "Sum of measured allocation-wide GPU energy in watt-hours across included\nruns (excluding `partial_node_scope` runs); `None` if unmeasured.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_usage_measured_runs": {
+          "default": 0,
+          "description": "Number of included runs that contributed measured GPU usage to `used_gpu_hours`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runs": {
+          "description": "Total number of included runs in this period summary.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scope_note": {
+          "description": "Explicit provenance scope disclosure (`\"Includes hpc-compose tracked runs only.\"`).",
+          "type": "string"
+        },
+        "since": {
+          "description": "Original user-facing `--since` period filter label, when filtered.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "used_gpu_hours": {
+          "description": "Sum of active (non-idle) GPU-hours across runs with allocation-wide GPU\nusage measurements (`(observed_gpu_s - idle_gpu_s).max(0.0) / 3600` for\nlower-bound runs so unobserved outage hours never count as active usage);\n`None` if unmeasured.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "used_gpu_hours_is_lower_bound": {
+          "description": "`true` when `used_gpu_hours` is a lower bound because at least one\ncontributing run had `AllocationEvidence::LowerBound` or fewer than all\nGPU runs had measured allocation-wide usage.",
+          "type": "boolean"
+        },
+        "wall_seconds_total": {
+          "description": "Total wall-clock seconds summed across included runs with known wall time.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "runs",
+        "completed_runs",
+        "failed_runs",
+        "wall_seconds_total",
+        "scope_note"
+      ],
+      "type": "object"
+    },
     "SubmissionKind": {
       "description": "High-level submission flow used to create a tracked job.",
       "oneOf": [
@@ -334,6 +488,27 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "`jobs trends` local experiment trend ledger (`--format json`).",
   "properties": {
+    "gpu_energy_lower_bounds": {
+      "description": "Per-point lower-bound flags aligned 1:1 with `runs` for `gpu_energy_wh`\n(`true` when that run's energy is a `≥` lower bound).",
+      "items": {
+        "type": "boolean"
+      },
+      "type": "array"
+    },
+    "groups": {
+      "description": "Per-spec experiment groups with isolated sparklines and per-point\nlower-bound indicators (`ANA-25`).",
+      "items": {
+        "$ref": "#/$defs/JobTrendGroup"
+      },
+      "type": "array"
+    },
+    "non_empty_columns": {
+      "description": "Summary columns that contain at least one observed value across `runs`\n(omitting all-empty columns such as `git` when no commit SHA exists).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "runs": {
       "description": "Chronological runs (oldest first, newest last).",
       "items": {
@@ -354,7 +529,7 @@
       "type": "array"
     },
     "sparklines": {
-      "description": "Sparkline summaries across `runs` (oldest → newest).",
+      "description": "Sparkline summaries across `runs` (oldest → newest) when all included\nruns belong to one experiment group; empty when multiple dissimilar\ngroups exist (see [`Self::groups`]).",
       "items": {
         "$ref": "#/$defs/JobTrendSparkline"
       },
@@ -365,6 +540,17 @@
       "format": "uint",
       "minimum": 0,
       "type": "integer"
+    },
+    "totals": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JobTrendsTotals"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional aggregate period totals populated when `--totals` is requested."
     }
   },
   "required": [

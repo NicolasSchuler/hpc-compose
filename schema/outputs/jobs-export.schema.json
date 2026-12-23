@@ -418,7 +418,7 @@
       "type": "object"
     },
     "RunBundleExportReport": {
-      "description": "Result returned by [`export_run_bundle`].",
+      "description": "Result returned by `export_run_bundle`.",
       "properties": {
         "badge_path": {
           "description": "Path to `badge.svg` when `--badge` was enabled.",
@@ -566,7 +566,7 @@
           "type": "array"
         },
         "primary_job_id": {
-          "description": "Primary (first/latest) job ID pointed to by `.hpc-compose/latest.json`.",
+          "description": "Primary (newest) job ID pointed to by `.hpc-compose/latest.json`.",
           "type": "string"
         },
         "provenance_statement_included": {
@@ -616,7 +616,7 @@
       "type": "object"
     },
     "RunBundleVerifyReport": {
-      "description": "Result returned by [`verify_run_bundle`].",
+      "description": "Result returned by `verify_run_bundle`.",
       "properties": {
         "bundle_dir": {
           "description": "Verified bundle root directory.",

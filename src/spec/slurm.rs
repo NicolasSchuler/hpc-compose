@@ -44,8 +44,8 @@ pub struct ResourceProfile {
     /// Default Slurm `--qos` quality of service.
     #[serde(default)]
     pub qos: Option<String>,
-    /// Default Slurm `--time` walltime limit string.
-    #[serde(default)]
+    /// Default Slurm `--time` walltime limit string (also accepts non-negative integer minutes).
+    #[serde(default, deserialize_with = "deserialize_optional_slurm_time")]
     pub time: Option<String>,
     /// Default allocation node count (`--nodes`).
     #[serde(default)]
@@ -125,7 +125,7 @@ pub struct SlurmConfig {
     pub reservation: Option<String>,
     #[serde(default)]
     pub licenses: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_optional_slurm_time")]
     pub time: Option<String>,
     #[serde(default)]
     pub nodes: Option<u32>,
@@ -236,6 +236,70 @@ pub struct SlurmConfig {
 
 fn is_false_slurm(value: &bool) -> bool {
     !*value
+}
+
+/// Deserializes optional Slurm walltime values from either a string (`"30"`,
+/// `"00:30:00"`, `"1-00:00:00"`) or a non-negative integer number of minutes
+/// (`30` -> `"30"`).
+fn deserialize_optional_slurm_time<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct SlurmTimeVisitor;
+
+    impl<'de> de::Visitor<'de> for SlurmTimeVisitor {
+        type Value = Option<String>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str(
+                "a Slurm time string (e.g. \"00:30:00\" or \"30\") or non-negative integer minutes (e.g. 30)",
+            )
+        }
+
+        fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D2>(self, deserializer: D2) -> std::result::Result<Self::Value, D2::Error>
+        where
+            D2: Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_u64<E>(self, v: u64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v.to_string()))
+        }
+
+        fn visit_i64<E>(self, v: i64) -> std::result::Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            if v < 0 {
+                return Err(E::invalid_value(
+                    de::Unexpected::Signed(v),
+                    &"a non-negative integer number of minutes (e.g. 30) or a Slurm time string (e.g. \"00:30:00\")",
+                ));
+            }
+            Ok(Some(v.to_string()))
+        }
+
+        fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v.to_string()))
+        }
+
+        fn visit_string<E>(self, v: String) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+    }
+
+    deserializer.deserialize_option(SlurmTimeVisitor)
 }
 
 /// Unified Slurm job dependency configuration (`slurm.dependency`).
@@ -363,7 +427,7 @@ pub struct ServiceSlurmConfig {
     pub distribution: Option<String>,
     #[serde(default)]
     pub hint: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_optional_slurm_time")]
     pub time_limit: Option<String>,
     #[serde(default)]
     pub extra_srun_args: Vec<String>,
@@ -848,6 +912,31 @@ impl SlurmConfig {
             ]
         } else {
             metrics.collectors.clone()
+        }
+    }
+
+    /// Returns the effective runtime metrics collectors given whether the
+    /// allocation or any service requests GPUs (`ANA-21`).
+    ///
+    /// Explicit `slurm.metrics.collectors` lists are always preserved verbatim.
+    /// When `collectors` is defaulted and no GPUs are requested, the GPU
+    /// collector is omitted so CPU-only jobs do not emit false GPU degradation.
+    #[must_use]
+    pub fn effective_metrics_collectors(&self, gpu_requested: bool) -> Vec<MetricsCollector> {
+        let Some(metrics) = &self.metrics else {
+            return Vec::new();
+        };
+        if !metrics.collectors.is_empty() {
+            return metrics.collectors.clone();
+        }
+        if gpu_requested || self.requests_gpu() {
+            vec![
+                MetricsCollector::Gpu,
+                MetricsCollector::Slurm,
+                MetricsCollector::Cpu,
+            ]
+        } else {
+            vec![MetricsCollector::Slurm, MetricsCollector::Cpu]
         }
     }
 
@@ -1564,4 +1653,43 @@ fn validate_node_index_expr(value: Option<&str>, label: &str) -> Result<()> {
     };
     parse_node_index_ranges(value, label)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_metrics_collectors_skips_gpu_when_none_requested_unless_explicit() {
+        let mut cfg = SlurmConfig {
+            metrics: Some(MetricsConfig {
+                enabled: Some(true),
+                interval: None,
+                collectors: Vec::new(),
+            }),
+            ..SlurmConfig::default()
+        };
+        assert_eq!(
+            cfg.effective_metrics_collectors(false),
+            vec![MetricsCollector::Slurm, MetricsCollector::Cpu]
+        );
+        assert_eq!(
+            cfg.effective_metrics_collectors(true),
+            vec![
+                MetricsCollector::Gpu,
+                MetricsCollector::Slurm,
+                MetricsCollector::Cpu
+            ]
+        );
+
+        cfg.metrics = Some(MetricsConfig {
+            enabled: Some(true),
+            interval: None,
+            collectors: vec![MetricsCollector::Gpu, MetricsCollector::Cpu],
+        });
+        assert_eq!(
+            cfg.effective_metrics_collectors(false),
+            vec![MetricsCollector::Gpu, MetricsCollector::Cpu]
+        );
+    }
 }

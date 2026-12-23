@@ -254,7 +254,7 @@ pub(crate) fn emit_report_notices(report: &Report, show_limitations: bool) {
             remediation: finding.recommendation.clone(),
         });
     }
-    if show_limitations && !report.limitations.is_empty() {
+    if show_limitations && presentation::is_verbose() && !report.limitations.is_empty() {
         notice(format!(
             "Static analysis: {}; use lint --format json for affected services, fields and recommendations. Unknowns are not passed checks.",
             limitation_categories(report.limitations.len())
@@ -388,6 +388,11 @@ pub(crate) fn notice(message: impl Into<String>) {
     emit(Notice::informational(message));
 }
 
+/// Emits an informational notice with a stable machine-readable code.
+pub(crate) fn notice_with_code(code: &'static str, message: impl Into<String>) {
+    emit(Notice::informational(message).with_code(code));
+}
+
 /// Emits a full notice to stderr using the active notice format.
 pub(crate) fn emit(notice: Notice) {
     presentation::emit_notice(notice);
@@ -408,12 +413,13 @@ mod tests {
         assert!(!report.has_errors());
         assert!(!report.has_warnings());
         assert_eq!(report.grouped().summary.passed_checks, 0);
+        assert!(!report.render().contains("Limitations:"));
+        assert!(!report.render().contains("task count is inherited"));
         assert!(
             report
-                .render()
+                .render_verbose()
                 .contains("1 category of undetermined comparisons")
         );
-        assert!(!report.render().contains("task count is inherited"));
         assert!(report.render_verbose().contains("task count is inherited"));
 
         report.static_findings.push(LintFinding::warning(

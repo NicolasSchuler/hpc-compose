@@ -1,0 +1,1121 @@
+{
+  "$defs": {
+    "AnalysisLimitation": {
+      "description": "Non-failing explanation of an undetermined static comparison.",
+      "properties": {
+        "code": {
+          "description": "Stable, descriptive reason identifier, separate from warning codes.",
+          "type": "string"
+        },
+        "field": {
+          "description": "Full configuration field path associated with the missing information.",
+          "type": "string"
+        },
+        "message": {
+          "description": "Concrete reason the comparison remains undetermined.",
+          "type": "string"
+        },
+        "recommendation": {
+          "description": "What information would permit a comparison, without requiring a change.",
+          "type": "string"
+        },
+        "rule": {
+          "description": "The finding rule whose comparison is affected.",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/LimitationScope",
+          "description": "Comparison scope; a per-node unknown need not prevent a total comparison."
+        },
+        "service": {
+          "description": "Service whose declaration is unresolved; absent for allocation settings.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "rule",
+        "field",
+        "scope",
+        "message",
+        "recommendation"
+      ],
+      "type": "object"
+    },
+    "ClusterDriftChange": {
+      "description": "One detected difference between a baseline and probed cluster profile.",
+      "properties": {
+        "baseline": {
+          "description": "Formatted baseline value, if present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "field": {
+          "description": "Dot/bracket path identifying the changed field (e.g. `partitions[gpu].max_time`).",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ClusterDriftKind",
+          "description": "Added, removed, or changed."
+        },
+        "probed": {
+          "description": "Formatted live probed value, if present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "section": {
+          "description": "Logical profile section (e.g. `slurm`, `runtimes`, `partitions`, `mpi`, `qos`, `gpu_models`).",
+          "type": "string"
+        },
+        "volatile": {
+          "default": false,
+          "description": "`true` when this field is classified as volatile (`generated_at_unix`,\n`partitions[].state`, `shared_cache_paths`).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "section",
+        "field",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ClusterDriftKind": {
+      "description": "Direction of a capability drift change between a checked-in baseline profile\nand a freshly probed cluster profile.",
+      "oneOf": [
+        {
+          "const": "added",
+          "description": "Capability or partition was added on the live cluster.",
+          "type": "string"
+        },
+        {
+          "const": "removed",
+          "description": "Capability or partition disappeared from the live cluster.",
+          "type": "string"
+        },
+        {
+          "const": "changed",
+          "description": "Capability field value changed on the live cluster.",
+          "type": "string"
+        }
+      ]
+    },
+    "ClusterProfile": {
+      "additionalProperties": false,
+      "description": "Complete generated cluster profile.",
+      "properties": {
+        "containers": {
+          "$ref": "#/$defs/ContainerPolicyProfile",
+          "default": {
+            "approved_backends": [],
+            "registry_mirrors": {},
+            "required_bind_paths": [],
+            "required_env": {}
+          }
+        },
+        "distributed": {
+          "$ref": "#/$defs/DistributedProfile",
+          "default": {
+            "env": {},
+            "rdzv_port": null,
+            "rdzv_port_base": null,
+            "rdzv_port_span": null
+          }
+        },
+        "filesystems": {
+          "items": {
+            "$ref": "#/$defs/FilesystemProfile"
+          },
+          "type": "array"
+        },
+        "generated_at_unix": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "gpu": {
+          "$ref": "#/$defs/GpuProfile",
+          "default": {
+            "cuda_driver": null,
+            "mig_profiles": [],
+            "model": null,
+            "rocm_driver": null,
+            "vendor": null
+          }
+        },
+        "gpu_models": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mpi_installations": {
+          "items": {
+            "$ref": "#/$defs/MpiInstallationProfile"
+          },
+          "type": "array"
+        },
+        "mpi_types": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "network": {
+          "$ref": "#/$defs/NetworkProfile",
+          "default": {
+            "dask_env": {},
+            "nccl_env": {},
+            "ofi_env": {},
+            "preferred_interfaces": [],
+            "ray_env": {},
+            "ucx_env": {}
+          }
+        },
+        "partitions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PartitionProfile"
+          },
+          "type": "array"
+        },
+        "qos": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "runtimes": {
+          "$ref": "#/$defs/RuntimeAvailability",
+          "default": {
+            "apptainer": false,
+            "enroot": false,
+            "host": false,
+            "pyxis": false,
+            "singularity": false
+          }
+        },
+        "schema_version": {
+          "default": 1,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shared_cache_paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "site": {
+          "$ref": "#/$defs/SiteProfile",
+          "default": {
+            "contact": null,
+            "description": null,
+            "name": null,
+            "support_url": null
+          }
+        },
+        "slurm": {
+          "$ref": "#/$defs/SlurmPolicyProfile",
+          "default": {
+            "defaults": {},
+            "required": {}
+          }
+        },
+        "slurm_version": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "software": {
+          "$ref": "#/$defs/SoftwareProfile",
+          "default": {}
+        }
+      },
+      "type": "object"
+    },
+    "ClusterProfileDrift": {
+      "description": "Structured drift report comparing a checked-in cluster profile against a\nlive cluster probe (`doctor cluster-report --diff` / `--check`).",
+      "properties": {
+        "baseline_path": {
+          "description": "Path to the checked-in baseline profile that was compared, if loaded from disk.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "changes": {
+          "description": "Ordered list of detected drift changes.",
+          "items": {
+            "$ref": "#/$defs/ClusterDriftChange"
+          },
+          "type": "array"
+        },
+        "has_drift": {
+          "description": "`true` when any included (non-ignored) drift change was found.",
+          "type": "boolean"
+        },
+        "volatile_ignored_count": {
+          "description": "Number of volatile differences suppressed because `include_volatile` was `false`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "volatile_included": {
+          "description": "Whether volatile fields were included in `changes` and `has_drift`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "has_drift",
+        "volatile_included",
+        "changes",
+        "volatile_ignored_count"
+      ],
+      "type": "object"
+    },
+    "ContainerPolicyProfile": {
+      "additionalProperties": false,
+      "description": "Container runtime and registry policy hints.",
+      "properties": {
+        "approved_backends": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "registry_mirrors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "required_bind_paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "required_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "DistributedProfile": {
+      "additionalProperties": false,
+      "description": "Distributed ML launch defaults and fabric environment captured for a cluster.",
+      "properties": {
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "rdzv_port": {
+          "default": null,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rdzv_port_base": {
+          "default": null,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rdzv_port_span": {
+          "default": null,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "FilesystemProfile": {
+      "additionalProperties": false,
+      "description": "Shared filesystem or scratch hint advertised by a site profile.",
+      "properties": {
+        "description": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "quota_hint": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "GpuProfile": {
+      "additionalProperties": false,
+      "description": "GPU and accelerator facts that are stable enough to document for users.",
+      "properties": {
+        "cuda_driver": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mig_profiles": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "model": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rocm_driver": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vendor": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "GroupedReport": {
+      "description": "Preflight report grouped into blockers, warnings, and passes.",
+      "properties": {
+        "actionable_warnings": {
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "type": "array"
+        },
+        "blockers": {
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "type": "array"
+        },
+        "contextual_warnings": {
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "type": "array"
+        },
+        "limitation_details": {
+          "items": {
+            "$ref": "#/$defs/AnalysisLimitation"
+          },
+          "type": "array"
+        },
+        "limitations": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "passed_checks": {
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "type": "array"
+        },
+        "static_findings": {
+          "items": {
+            "$ref": "#/$defs/LintFinding"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "$ref": "#/$defs/ReportSummary"
+        }
+      },
+      "required": [
+        "summary",
+        "blockers",
+        "actionable_warnings",
+        "contextual_warnings",
+        "passed_checks"
+      ],
+      "type": "object"
+    },
+    "Item": {
+      "description": "One diagnostic finding.",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/Level"
+        },
+        "message": {
+          "type": "string"
+        },
+        "remediation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "level",
+        "message"
+      ],
+      "type": "object"
+    },
+    "Level": {
+      "description": "Severity level for one diagnostic finding.",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "The check passed.",
+          "type": "string"
+        },
+        {
+          "const": "warn",
+          "description": "The check found a non-fatal issue worth surfacing.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The check found a blocking issue.",
+          "type": "string"
+        }
+      ]
+    },
+    "LimitationScope": {
+      "description": "Which part of a static comparison could not be established.",
+      "oneOf": [
+        {
+          "const": "total",
+          "description": "The total request across the allocation.",
+          "type": "string"
+        },
+        {
+          "const": "per_node",
+          "description": "The request on an individual allocation node.",
+          "type": "string"
+        },
+        {
+          "const": "total_and_per_node",
+          "description": "Both total and per-node requests.",
+          "type": "string"
+        },
+        {
+          "const": "injected_threads",
+          "description": "The injected OpenMP setting compared with a service CPU request.",
+          "type": "string"
+        }
+      ]
+    },
+    "LintFinding": {
+      "description": "One stable lint finding emitted by `hpc-compose lint`.",
+      "properties": {
+        "code": {
+          "description": "Stable native rule code (for example `HPC001` or `HPC900`).",
+          "type": "string"
+        },
+        "field": {
+          "description": "Spec field associated with this finding, when applicable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fix": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SuggestedFix"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Machine-readable fix `lint --fix` can apply, when available."
+        },
+        "level": {
+          "$ref": "#/$defs/LintLevel",
+          "description": "Finding severity."
+        },
+        "message": {
+          "description": "Human-readable finding message.",
+          "type": "string"
+        },
+        "recommendation": {
+          "description": "Suggested remediation, when available.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "description": "Service associated with this finding, when applicable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "level",
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "LintLevel": {
+      "description": "Severity for a lint finding.",
+      "oneOf": [
+        {
+          "const": "warning",
+          "description": "Advisory finding that is worth reviewing.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Finding severe enough to reject a spec.",
+          "type": "string"
+        }
+      ]
+    },
+    "MpiImplementation": {
+      "description": "MPI implementation family used by a service image or host bind path.",
+      "oneOf": [
+        {
+          "const": "openmpi",
+          "description": "Open MPI.",
+          "type": "string"
+        },
+        {
+          "const": "mpich",
+          "description": "MPICH.",
+          "type": "string"
+        },
+        {
+          "const": "intel_mpi",
+          "description": "Intel MPI.",
+          "type": "string"
+        },
+        {
+          "const": "mvapich2",
+          "description": "MVAPICH2.",
+          "type": "string"
+        },
+        {
+          "const": "cray_mpi",
+          "description": "Cray MPI.",
+          "type": "string"
+        },
+        {
+          "const": "hpe_mpi",
+          "description": "HPE MPI.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "Implementation is intentionally unspecified.",
+          "type": "string"
+        }
+      ]
+    },
+    "MpiInstallationProfile": {
+      "additionalProperties": false,
+      "description": "Best-effort MPI installation snapshot discovered from the login-node environment.",
+      "properties": {
+        "bin_dir": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bind_paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "implementation": {
+          "$ref": "#/$defs/MpiImplementation",
+          "default": "unknown"
+        },
+        "lib_dir": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "manual": {
+          "description": "Marks a human-maintained (for example module-only) MPI installation that\nlive probing cannot auto-discover. Manual entries are preserved during\n`doctor cluster-report` refreshes and skipped during capability drift checks.",
+          "type": "boolean"
+        },
+        "mpi_types": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "pmi_library": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "NetworkProfile": {
+      "additionalProperties": false,
+      "description": "Network fabric hints for distributed frameworks and collectives.",
+      "properties": {
+        "dask_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "nccl_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "ofi_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "preferred_interfaces": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ray_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "ucx_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "PartitionProfile": {
+      "additionalProperties": false,
+      "description": "Per-partition capability snapshot.",
+      "properties": {
+        "cpus_per_node": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "default_qos": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default_time": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "features": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "gres": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_time": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "nodes": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "qos": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "state": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ReportSummary": {
+      "description": "Count summary for a grouped preflight report.",
+      "properties": {
+        "actionable_warnings": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "blockers": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "contextual_warnings": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "passed_checks": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "blockers",
+        "actionable_warnings",
+        "contextual_warnings",
+        "passed_checks"
+      ],
+      "type": "object"
+    },
+    "RuntimeAvailability": {
+      "additionalProperties": false,
+      "description": "Runtime backend availability snapshot.",
+      "properties": {
+        "apptainer": {
+          "default": false,
+          "type": "boolean"
+        },
+        "enroot": {
+          "default": false,
+          "type": "boolean"
+        },
+        "host": {
+          "default": true,
+          "type": "boolean"
+        },
+        "pyxis": {
+          "default": false,
+          "type": "boolean"
+        },
+        "singularity": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "SiteProfile": {
+      "additionalProperties": false,
+      "description": "Human-maintained site metadata for support-team distributed profiles.",
+      "properties": {
+        "contact": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "support_url": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SlurmPolicyProfile": {
+      "additionalProperties": false,
+      "description": "Slurm defaults and requirements recommended by the site profile.",
+      "properties": {
+        "defaults": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "required": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "SoftwareModuleProfile": {
+      "additionalProperties": false,
+      "description": "One module or software stack advertised by a site profile.",
+      "properties": {
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "implementation": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "SoftwareProfile": {
+      "additionalProperties": false,
+      "description": "Site software stacks that can be loaded through modules or path views.",
+      "properties": {
+        "modules": {
+          "items": {
+            "$ref": "#/$defs/SoftwareModuleProfile"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "SuggestedFix": {
+      "description": "A machine-readable remediation that `lint --fix` can apply to the source\ncompose file.\n\nOnly findings whose fix is deterministic and semantics-preserving carry a\n[`SuggestedFix`]; everything else stays advisory.",
+      "oneOf": [
+        {
+          "description": "Rewrite a `depends_on` edge so its condition is explicit instead of\nrelying on the implicit `service_started` default.",
+          "properties": {
+            "condition": {
+              "description": "Condition to write into the source file.",
+              "type": "string"
+            },
+            "dependency": {
+              "description": "Dependency edge whose condition should be made explicit.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "depends_on_condition",
+              "type": "string"
+            },
+            "service": {
+              "description": "Service that owns the `depends_on` block.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "service",
+            "dependency",
+            "condition"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/doctor-cluster-report.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`doctor cluster-report --format json` output. Hoisted from a\nfunction-local struct so it is a published-schema-ready named DTO.",
+  "properties": {
+    "diagnostics": {
+      "$ref": "#/$defs/GroupedReport"
+    },
+    "drift": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ClusterProfileDrift"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "profile": {
+      "$ref": "#/$defs/ClusterProfile"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "wrote": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema_version",
+    "wrote",
+    "profile",
+    "diagnostics"
+  ],
+  "title": "ClusterReportJsonOutput",
+  "type": "object"
+}

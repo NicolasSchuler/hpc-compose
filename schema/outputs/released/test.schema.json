@@ -1,0 +1,201 @@
+{
+  "$defs": {
+    "PreemptionTestSummary": {
+      "properties": {
+        "grace_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "observed_attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "observed_is_resume": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "signal": {
+          "type": "string"
+        },
+        "signal_target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "signal",
+        "signal_target",
+        "grace_seconds"
+      ],
+      "type": "object"
+    },
+    "SmokePhase": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "status"
+      ],
+      "type": "object"
+    },
+    "SmokeServiceResult": {
+      "properties": {
+        "appeared": {
+          "type": "boolean"
+        },
+        "completed_successfully": {
+          "type": "boolean"
+        },
+        "failures": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "last_exit_code": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "launched": {
+          "type": "boolean"
+        },
+        "readiness_configured": {
+          "type": "boolean"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "service_name": {
+          "type": "string"
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "service_name",
+        "appeared",
+        "launched",
+        "readiness_configured",
+        "ready",
+        "completed_successfully",
+        "failures"
+      ],
+      "type": "object"
+    },
+    "SmokeTestMode": {
+      "enum": [
+        "smoke",
+        "preemption"
+      ],
+      "type": "string"
+    },
+    "SubmissionBackend": {
+      "description": "Backend used to execute a tracked submission.",
+      "oneOf": [
+        {
+          "const": "slurm",
+          "description": "The job was submitted to Slurm.",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "The job was launched locally without Slurm.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/test.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "backend": {
+      "$ref": "#/$defs/SubmissionBackend"
+    },
+    "compose_file": {
+      "type": "string"
+    },
+    "failure_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "mode": {
+      "$ref": "#/$defs/SmokeTestMode"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "phases": {
+      "items": {
+        "$ref": "#/$defs/SmokePhase"
+      },
+      "type": "array"
+    },
+    "preemption": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PreemptionTestSummary"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "script_path": {
+      "type": "string"
+    },
+    "services": {
+      "items": {
+        "$ref": "#/$defs/SmokeServiceResult"
+      },
+      "type": "array"
+    },
+    "timeout_seconds": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "mode",
+    "ok",
+    "backend",
+    "compose_file",
+    "job_id",
+    "script_path",
+    "timeout_seconds",
+    "phases",
+    "services"
+  ],
+  "title": "SmokeTestOutput",
+  "type": "object"
+}

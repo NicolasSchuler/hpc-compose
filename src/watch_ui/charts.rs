@@ -5,14 +5,17 @@ use super::model::WatchFrameModel;
 use super::sampler::DEFAULT_SAMPLER_INTERVAL_SECONDS;
 use super::telemetry::{
     FinishedRun, LiveSeries, LiveUptime, TelemetryTickSample, TickPeaks, WatchTelemetry,
-    gpu_is_primary, history_offsets_from, live_chart_origin, live_uptime_for, merge_weighted,
+    gpu_is_primary, history_offsets_from, live_chart_origin, live_uptime_for,
     telemetry_history_interval,
 };
 use super::text::{pad_line, sanitize_plain_text, visible_width};
 use super::widgets::{
-    Glyphs, compose_left_right, ellipsize, ellipsize_start, framed_panel, gauge_bar,
+    Glyphs, Tint, compose_left_right, ellipsize, ellipsize_start, framed_panel, gauge_bar,
 };
-use crate::insight::run_telemetry::{best_observed_fraction, percentile_linear, window_is_partial};
+use crate::insight::run_telemetry::{
+    RunHealthInput, RunHealthTone, best_observed_fraction, derive_run_health, percentile_linear,
+    window_is_partial,
+};
 use crate::job::measurements::{UtilizationSummary, format_uptime_pct_floor};
 use crate::term::StyleContext;
 use crate::time_util::format_duration_human;
@@ -40,12 +43,16 @@ struct MetricSeries {
     /// The metric is a fleet sum, dropped where only part of the fleet
     /// reported: such stretches draw as partial, not as a gap or a dip.
     fleet_sum: bool,
+    /// Color of the series' meter and waveform.
+    tint: Tint,
 }
 
 /// Resamples bucket values onto `slots` evenly spaced points spanning
 /// `0..span` seconds (`offsets` are seconds after the chart start). A slot
-/// averages the buckets inside it, else holds the latest bucket within 1.5
-/// intervals; anything farther is a gap (`None`).
+/// averages the buckets inside it, else holds the latest bucket within 2.0
+/// intervals (matching the unified `> 2 * interval` stall threshold); anything
+/// farther is a gap (`None`). Leading slots before `offsets[0]` also tolerate
+/// normal startup alignment (`offsets[0] <= 2 * interval`).
 fn resample_span(
     offsets: &[f64],
     values: &[Option<f64>],
@@ -57,7 +64,7 @@ fn resample_span(
         return vec![None; slots];
     }
     let width = (span / slots as f64).max(f64::EPSILON);
-    let hold = interval as f64 * 1.5;
+    let hold = interval as f64 * 2.0;
     let mut out = Vec::with_capacity(slots);
     let mut cursor = 0usize;
     for slot in 0..slots {
@@ -65,81 +72,116 @@ fn resample_span(
         let hi = lo + width;
         let mut sum = 0.0;
         let mut count = 0usize;
+        let mut saw_any_bucket = false;
         let mut index = cursor;
         while index < offsets.len() && offsets[index] < hi {
-            if offsets[index] >= lo
-                && let Some(value) = values[index]
-            {
-                sum += value;
-                count += 1;
+            if offsets[index] >= lo {
+                saw_any_bucket = true;
+                if let Some(value) = values[index] {
+                    sum += value;
+                    count += 1;
+                }
             }
             index += 1;
         }
         if count > 0 {
             out.push(Some(sum / count as f64));
+        } else if saw_any_bucket {
+            // Explicit `None` gap bucket(s) landed in this slot: preserve the gap
+            // instead of holding the preceding reading across it.
+            out.push(None);
         } else {
             // Latest bucket at or before this slot.
             let latest = offsets[..index].partition_point(|offset| *offset <= lo);
-            out.push(latest.checked_sub(1).and_then(|prev| {
-                (lo - offsets[prev] <= hold)
+            let held = match latest.checked_sub(1) {
+                Some(prev) => (lo - offsets[prev] <= hold)
                     .then_some(values[prev])
-                    .flatten()
-            }));
+                    .flatten(),
+                None => (offsets[0] <= hold).then_some(values[0]).flatten(),
+            };
+            out.push(held);
         }
         cursor = index;
     }
     out
 }
 
-/// Braille cell drawing two samples as bars of 1–4 dots (a reading of 0
-/// still shows a baseline dot, so only gaps are blank).
-fn braille_cell(left: Option<f64>, right: Option<f64>) -> char {
-    const LEFT: [u32; 4] = [0x40, 0x04, 0x02, 0x01];
-    const RIGHT: [u32; 4] = [0x80, 0x20, 0x10, 0x08];
-    let dots = |value: Option<f64>, column: &[u32; 4]| {
-        value.map_or(0, |v| {
-            let height = 1 + (v.clamp(0.0, 1.0) * 3.0).round() as usize;
-            column[..height].iter().sum::<u32>()
-        })
-    };
-    char::from_u32(0x2800 + dots(left, &LEFT) + dots(right, &RIGHT)).unwrap_or(' ')
+/// What one plot cell shows, which decides its color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CellKind {
+    /// A reading, in the color of its series.
+    Reading,
+    /// Fully observed coverage: a quiet line that recedes behind the gaps.
+    Observed,
+    /// Only part of the fleet reported.
+    Partial,
+    /// Not observed, beside a chart's readings.
+    ChartGap,
+    /// Not observed, in the coverage track, where gaps are the message.
+    CoverageGap,
 }
 
-/// A waveform of exactly `cells` cells: Braille (two samples per cell) on
-/// UTF-8 terminals, the ASCII ramp otherwise. A cell without readings draws
-/// the shade where only part of the fleet reported (`partial`), else the
-/// hatch (not observed).
+/// Paints plot cells, one escape pair per run of equal kind, and pads the row
+/// to `total_cells`: columns after the newest sample stay blank so a short
+/// history is never stretched into false "not observed" gaps.
+fn paint_cells(
+    cells: &[(CellKind, &'static str)],
+    total_cells: usize,
+    tint: Tint,
+    style: &StyleContext,
+) -> String {
+    let mut out = String::new();
+    for run in cells.chunk_by(|left, right| left.0 == right.0) {
+        let text = run.iter().map(|(_, glyph)| *glyph).collect::<String>();
+        out.push_str(&match run[0].0 {
+            CellKind::Reading => tint(style, &text),
+            CellKind::Observed | CellKind::ChartGap => style.muted(&text),
+            CellKind::Partial | CellKind::CoverageGap => style.warning(&text),
+        });
+    }
+    out.push_str(&" ".repeat(total_cells.saturating_sub(cells.len())));
+    out
+}
+
+/// A waveform of `rows` rows (top row first), each `total_cells` wide, one
+/// column per entry of `slots`. The bars stack [`Glyphs::ramp`]'s eight levels
+/// per row; a reading of 0 still draws the lowest level, so only gaps lack a
+/// baseline.
 fn render_waveform(
     slots: &[Option<f64>],
     partial: &[bool],
-    scale: f64,
-    cells: usize,
+    metric: &MetricSeries,
+    rows: usize,
+    total_cells: usize,
     g: &Glyphs,
     style: &StyleContext,
-) -> String {
-    let scale = scale.max(f64::EPSILON);
-    let norm = |value: Option<f64>| value.map(|v| v / scale);
-    let mut out = String::new();
-    for cell in 0..cells {
-        let left = slots.get(cell * 2).copied().flatten();
-        let right = slots.get(cell * 2 + 1).copied().flatten();
-        if left.is_none() && right.is_none() {
-            let partial_cell = partial.get(cell * 2).copied().unwrap_or(false)
-                || partial.get(cell * 2 + 1).copied().unwrap_or(false);
-            out.push_str(&if partial_cell {
-                style.warning(g.shade)
-            } else {
-                style.muted(g.hatch)
-            });
-        } else if g.braille {
-            out.push_str(&style.info(&braille_cell(norm(left), norm(right)).to_string()));
-        } else {
-            let value = merge_weighted(norm(left), 1.0, norm(right), 1.0).unwrap_or(0.0);
-            let index = (value.clamp(0.0, 1.0) * 7.0).round() as usize;
-            out.push_str(&style.info(g.ramp[index.min(7)]));
-        }
-    }
-    out
+) -> Vec<String> {
+    let steps = g.ramp.len();
+    let top_level = (rows * steps).saturating_sub(1) as f64;
+    let scale = metric.scale.max(f64::EPSILON);
+    (0..rows)
+        .rev()
+        .map(|row| {
+            let cells = slots
+                .iter()
+                .enumerate()
+                .map(|(index, value)| match value {
+                    Some(value) => {
+                        let share = (value / scale).clamp(0.0, 1.0);
+                        let level = 1 + (share * top_level).round() as usize;
+                        let filled = level.saturating_sub(row * steps).min(steps);
+                        let glyph = filled.checked_sub(1).map_or(" ", |step| g.ramp[step]);
+                        (CellKind::Reading, glyph)
+                    }
+                    None if partial.get(index).copied().unwrap_or(false) => {
+                        (CellKind::Partial, g.shade)
+                    }
+                    None => (CellKind::ChartGap, g.hatch),
+                })
+                .collect::<Vec<_>>();
+            paint_cells(&cells, total_cells, metric.tint, style)
+        })
+        .collect()
 }
 
 /// A statistic such as `91%` or `2547W`; `—` when not stated, never `0`.
@@ -441,10 +483,48 @@ pub(super) fn telemetry_nodes_text(m: &WatchFrameModel<'_>, g: &Glyphs) -> Strin
     }
 }
 
+/// Colors a coverage statement by the shared run-health rules, so the one-row
+/// digest and the full panel agree: a run measured but for a short tail reads
+/// plain, a partly measured one is a warning. Coverage is judged on its own
+/// here; whether the job failed is the status row's message.
+fn toned_coverage(m: &WatchFrameModel<'_>, text: &str) -> String {
+    let (uptime, evidence, unobserved, nodes) = match m.finished {
+        Some(run) => (
+            run.headline.telemetry_uptime_pct,
+            Some(run.energy_evidence),
+            run.headline.unobserved_seconds,
+            (run.headline.observed_nodes, run.headline.expected_nodes),
+        ),
+        None => {
+            let uptime = live_uptime_for_model(m);
+            (
+                uptime.map(|uptime| uptime.percent),
+                None,
+                uptime.map(|uptime| uptime.missing_seconds as f64),
+                live_telemetry_node_counts(m),
+            )
+        }
+    };
+    let health = derive_run_health(&RunHealthInput {
+        scheduler_state: "COMPLETED",
+        terminal: true,
+        metrics_enabled: true,
+        cpu_only_job: job_is_cpu_only(m),
+        telemetry_uptime_pct: uptime,
+        allocation_evidence: evidence,
+        unobserved_seconds: unobserved,
+        ..RunHealthInput::default()
+    });
+    if health.tone == RunHealthTone::Warning || nodes.0 < nodes.1 {
+        m.style.warning(text)
+    } else {
+        text.to_string()
+    }
+}
+
 /// One row standing in for the telemetry panel where it does not fit by
 /// default (`P` shows it): the run's GPU and CPU p95 and the node coverage,
-/// which is where a problem in the hidden charts shows first. Incomplete
-/// coverage is marked as a warning.
+/// which is where a problem in the hidden charts shows first.
 pub(super) fn render_telemetry_digest(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
     let style = &m.style;
     let live = m.live_run_stats.filter(|_| m.finished.is_none());
@@ -485,29 +565,7 @@ pub(super) fn render_telemetry_digest(m: &WatchFrameModel<'_>, g: &Glyphs, width
         "CPU {p95_label} {}",
         format_metric_value(value, "%", g)
     ));
-    let complete = match m.finished {
-        Some(run) => {
-            let unobserved = run.headline.unobserved_seconds.unwrap_or(0.0);
-            run.headline.observed_nodes >= run.headline.expected_nodes
-                && unobserved <= 0.0
-                && run
-                    .headline
-                    .telemetry_uptime_pct
-                    .is_some_and(|pct| pct >= 100.0)
-        }
-        None => {
-            let (reporting, expected) = live_telemetry_node_counts(m);
-            live_uptime_for_model(m).is_some_and(|uptime| {
-                uptime.percent >= 100.0 && uptime.missing_seconds == 0 && reporting >= expected
-            })
-        }
-    };
-    let nodes = telemetry_nodes_text(m, g);
-    parts.push(if complete {
-        nodes
-    } else {
-        style.warning(&nodes)
-    });
+    parts.push(toned_coverage(m, &telemetry_nodes_text(m, g)));
     let left = format!(
         "{}  {}",
         style.heading("TELEMETRY"),
@@ -565,17 +623,20 @@ fn pick_live_now_sample(
 }
 
 /// Renders the finished-run NODES track directly from `run.coverage_windows`,
-/// matching the HTML report's coverage timeline.
+/// matching the HTML report's coverage timeline, left-aligned across
+/// `plot_cells` with trailing blank padding up to `total_cells`.
+#[allow(clippy::too_many_arguments)]
 fn render_finished_nodes_track(
     run: &FinishedRun,
     start_unix: u64,
     span: f64,
-    wave_cells: usize,
+    plot_cells: usize,
+    total_cells: usize,
     g: &Glyphs,
     style: &StyleContext,
 ) -> (String, bool) {
     let best = best_observed_fraction(&run.coverage_windows);
-    let slots = wave_cells * 2;
+    let slots = plot_cells * 2;
     let slot_width = (span / slots as f64).max(f64::EPSILON);
     let chart_end = start_unix as f64 + span;
     let nominal = run.headline.interval_seconds.max(1) as f64;
@@ -622,34 +683,22 @@ fn render_finished_nodes_track(
         };
         coverage_slots.push(level);
     }
-    let mut track = String::new();
-    let mut any_partial = false;
-    for cell in 0..wave_cells {
-        let worst = [cell * 2, cell * 2 + 1]
-            .iter()
-            .map(|slot| coverage_slots.get(*slot).copied().flatten())
-            .try_fold(f64::INFINITY, |worst, level| level.map(|l| worst.min(l)));
-        track.push_str(&match worst {
-            Some(level) if level >= 2.0 => style.success(g.full),
-            Some(level) if level >= 1.0 => {
-                any_partial = true;
-                style.warning(g.shade)
-            }
-            _ => style.muted(g.hatch),
-        });
-    }
-    (track, any_partial)
+    paint_coverage(&coverage_slots, total_cells, g, style)
 }
 
 /// Renders the live NODES track from history samples, ignoring standalone
 /// staggered CPU-only ticks on GPU-primary runs when a GPU tick exists strictly
-/// closer than `nominal_interval`.
+/// closer than `nominal_interval`, left-aligned across `plot_cells` with
+/// trailing blank padding up to `total_cells`.
+#[allow(clippy::too_many_arguments)]
 fn render_live_nodes_track(
     samples: &[TelemetryTickSample],
     view: &ChartView<'_>,
     gpu_primary: bool,
     nominal_interval: u64,
-    wave_cells: usize,
+    resample_interval: u64,
+    plot_cells: usize,
+    total_cells: usize,
     g: &Glyphs,
     style: &StyleContext,
 ) -> (String, bool) {
@@ -690,55 +739,61 @@ fn render_live_nodes_track(
             2.0
         }));
     }
-    let slots = wave_cells * 2;
-    let resample_interval = if filtered_offsets.len() < samples.len() {
-        view.interval.max(nominal_interval.max(1))
-    } else {
-        view.interval
-    };
+    let slots = plot_cells * 2;
     let coverage_slots = resample_span(
         &filtered_offsets,
         &coverage,
-        resample_interval,
+        resample_interval.max(1),
         view.span,
         slots,
     );
-    let mut track = String::new();
-    let mut any_partial = false;
-    for cell in 0..wave_cells {
-        // A cell is only as observed as its worse half: a half without
-        // readings makes the whole cell read not observed.
-        let worst = [cell * 2, cell * 2 + 1]
-            .iter()
-            .map(|slot| coverage_slots.get(*slot).copied().flatten())
-            .try_fold(f64::INFINITY, |worst, level| level.map(|l| worst.min(l)));
-        track.push_str(&match worst {
-            Some(level) if level >= 2.0 => style.success(g.full),
-            Some(level) if level >= 1.0 => {
-                any_partial = true;
-                style.warning(g.shade)
+    paint_coverage(&coverage_slots, total_cells, g, style)
+}
+
+/// Draws coverage levels, two per cell (2 observed, 1 partial, `None` not
+/// observed), as the NODES track, and says whether any cell is partial. A
+/// cell is only as observed as its worse half: a half without readings makes
+/// the whole cell read not observed.
+fn paint_coverage(
+    levels: &[Option<f64>],
+    total_cells: usize,
+    g: &Glyphs,
+    style: &StyleContext,
+) -> (String, bool) {
+    let cells = levels
+        .chunks(2)
+        .map(|halves| {
+            let worst = halves
+                .iter()
+                .try_fold(f64::INFINITY, |worst, level| level.map(|l| worst.min(l)));
+            match worst {
+                Some(level) if level >= 2.0 => (CellKind::Observed, g.hbar),
+                Some(level) if level >= 1.0 => (CellKind::Partial, g.shade),
+                _ => (CellKind::CoverageGap, g.hatch),
             }
-            _ => style.muted(g.hatch),
-        });
-    }
+        })
+        .collect::<Vec<_>>();
+    let any_partial = cells.iter().any(|(kind, _)| *kind == CellKind::Partial);
+    let track = paint_cells(&cells, total_cells, StyleContext::muted, style);
     (track, any_partial)
 }
 
-/// `╭─ Telemetry · last 15 min · 5s per column ─╮` with one row per metric
-/// (label, meter, statistics, waveform), the node track, and a time ruler.
-/// GPU jobs chart GPU %, VRAM, POWER, and CPU %; a CPU-only job charts CPU %
-/// and, on several nodes, each node's CPU.
 /// The framed telemetry panel and the time each chart column spans.
 pub(super) struct TelemetryPanel {
     pub(super) rows: Vec<String>,
     pub(super) seconds_per_column: u64,
 }
 
+/// `╭─ Telemetry · last 15 min · 5s per column ─╮` with one chart per metric
+/// (label, meter, statistics, and a waveform `chart_rows` rows high), the node
+/// track, and a time ruler. GPU jobs chart GPU %, VRAM, POWER, and CPU %; a
+/// CPU-only job charts CPU % and, on several nodes, each node's CPU.
 pub(super) fn render_telemetry_panel(
     m: &WatchFrameModel<'_>,
     g: &Glyphs,
     width: usize,
     used_live_tick: bool,
+    chart_rows: usize,
 ) -> TelemetryPanel {
     let style = &m.style;
     let view = chart_view(m);
@@ -855,6 +910,7 @@ pub(super) fn render_telemetry_panel(
             scale: 100.0,
             unit: "%",
             fleet_sum: false,
+            tint: StyleContext::metric_gpu,
         });
         series.push(MetricSeries {
             label: "VRAM".to_string(),
@@ -866,6 +922,7 @@ pub(super) fn render_telemetry_panel(
             scale: 100.0,
             unit: "%",
             fleet_sum: true,
+            tint: StyleContext::metric_vram,
         });
         series.push(MetricSeries {
             label: "POWER".to_string(),
@@ -877,6 +934,7 @@ pub(super) fn render_telemetry_panel(
             scale: power_scale,
             unit: "W",
             fleet_sum: true,
+            tint: StyleContext::metric_power,
         });
     }
     series.push(MetricSeries {
@@ -890,6 +948,7 @@ pub(super) fn render_telemetry_panel(
         scale: 100.0,
         unit: "%",
         fleet_sum: false,
+        tint: StyleContext::metric_cpu,
     });
     if cpu_only {
         // One row per node (up to three) when the job spans several.
@@ -927,6 +986,7 @@ pub(super) fn render_telemetry_panel(
                     scale: 100.0,
                     unit: "%",
                     fleet_sum: false,
+                    tint: StyleContext::metric_cpu,
                 });
             }
         }
@@ -992,7 +1052,16 @@ pub(super) fn render_telemetry_panel(
     let wave_cells = inner
         .saturating_sub(label_width + 1 + text_width + 1)
         .max(1);
-    let slots = wave_cells * 2;
+    // When history is shorter than `wave_cells * sample_interval`, plot one
+    // column per sample interval left-aligned and leave the remaining axis
+    // blank instead of stretching fewer samples across wider columns (which
+    // created phantom `/` gaps).
+    let bucket_ticks = u64::from(samples.first().map_or(1, TelemetryTickSample::tick_count));
+    let plot_interval = sampler_interval_seconds(m)
+        .map(|s| s.saturating_mul(bucket_ticks))
+        .unwrap_or(view.interval)
+        .max(1);
+    let plot_cells = ((view.span / plot_interval as f64).ceil() as usize).clamp(1, wave_cells);
     let partial_flags = samples
         .iter()
         .map(|sample| Some(f64::from(u8::from(!sample.is_gap() && sample.is_partial()))))
@@ -1000,45 +1069,49 @@ pub(super) fn render_telemetry_panel(
     let partial_slots = resample_span(
         &view.offsets,
         &partial_flags,
-        view.interval,
+        plot_interval,
         view.span,
-        slots,
+        plot_cells,
     )
     .into_iter()
     .map(|flag| flag.is_some_and(|flag| flag > 0.0))
     .collect::<Vec<_>>();
-    let no_partial = vec![false; slots];
 
-    let mut content = Vec::with_capacity(series.len() + 2);
+    let mut content = Vec::with_capacity(series.len() * chart_rows + 2);
     for (metric, (lead, text)) in series.iter().zip(&stats) {
         let meter_percent = lead.map_or(0, |v| {
             ((v / metric.scale.max(f64::EPSILON)) * 100.0).round() as u64
         });
         let meter = if lead.is_some() {
-            style.info(&gauge_bar(meter_percent, METER, g))
+            gauge_bar(meter_percent, METER, g, style, metric.tint)
         } else {
             style.muted(&g.hatch.repeat(METER))
         };
-        let wave = render_waveform(
+        let mut wave = render_waveform(
             &resample_span(
                 &view.offsets,
                 &metric.values,
-                view.interval,
+                plot_interval,
                 view.span,
-                slots,
+                plot_cells,
             ),
             if metric.fleet_sum {
                 &partial_slots
             } else {
-                &no_partial
+                &[]
             },
-            metric.scale,
+            metric,
+            chart_rows,
             wave_cells,
             g,
             style,
         );
+        // The label, meter, and statistics sit on the chart's baseline row.
+        let baseline = wave.pop().unwrap_or_default();
+        let margin = pad_line("", label_width + 1 + text_width);
+        content.extend(wave.into_iter().map(|row| format!("{margin} {row}")));
         content.push(format!(
-            "{} {meter} {} {wave}",
+            "{} {meter} {} {baseline}",
             style.muted(&pad_line(
                 &ellipsize_start(&metric.label, label_width, g),
                 label_width
@@ -1055,22 +1128,47 @@ pub(super) fn render_telemetry_panel(
         m.finished.filter(|run| !run.coverage_windows.is_empty())
         && let Some(start_unix) = view.start_unix
     {
-        render_finished_nodes_track(run, start_unix, view.span, wave_cells, g, style)
+        render_finished_nodes_track(run, start_unix, view.span, plot_cells, wave_cells, g, style)
     } else {
-        render_live_nodes_track(samples, &view, gpu_primary, nominal, wave_cells, g, style)
+        render_live_nodes_track(
+            samples,
+            &view,
+            gpu_primary,
+            nominal,
+            plot_interval,
+            plot_cells,
+            wave_cells,
+            g,
+            style,
+        )
     };
     content.push(format!(
         "{} {} {track}",
         style.muted(&pad_line("NODES", label_width)),
-        pad_line(&ellipsize(&nodes_text, text_width, g), text_width),
+        toned_coverage(
+            m,
+            &pad_line(&ellipsize(&nodes_text, text_width, g), text_width)
+        ),
     ));
+    let ruler_text = if plot_cells >= 5 || plot_cells == wave_cells {
+        pad_line(
+            &render_anchored_ruler(view.span, plot_cells, view.anchor),
+            wave_cells,
+        )
+    } else {
+        let start_label = match view.anchor {
+            RulerAnchor::Start => ruler_label(0.0),
+            RulerAnchor::End(end) => end.to_string(),
+        };
+        pad_line(&ellipsize(&start_label, wave_cells, g), wave_cells)
+    };
     content.push(format!(
         "{} {} {}",
         pad_line("", label_width + 1 + METER),
         style.muted(&pad_line(&stats_header, stats_width)),
-        style.muted(&render_anchored_ruler(view.span, wave_cells, view.anchor)),
+        style.muted(&ruler_text),
     ));
-    let per_column = ((view.span / wave_cells as f64).round() as u64).max(1);
+    let per_column = ((view.span / plot_cells as f64).round() as u64).max(1);
     let title = format!(
         "{} {} {} {} {} per column",
         style.heading("Telemetry"),
@@ -1096,5 +1194,44 @@ pub(super) fn render_telemetry_panel(
             style,
         ),
         seconds_per_column: per_column,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resample_span;
+
+    #[test]
+    fn resample_span_preserves_explicit_none_gap_buckets_while_holding_empty_slots() {
+        // 5s intervals over 30s span, 6 slots (5s per slot):
+        // bucket at 10.0s is an explicit `None` gap -> slot 2 MUST be `None`
+        // rather than holding the 5.0s reading across it.
+        let offsets = [0.0, 5.0, 10.0, 15.0, 20.0, 25.0];
+        let values = [
+            Some(80.0),
+            Some(85.0),
+            None,
+            Some(90.0),
+            Some(95.0),
+            Some(100.0),
+        ];
+        let resampled = resample_span(&offsets, &values, 5, 30.0, 6);
+        assert_eq!(
+            resampled,
+            vec![
+                Some(80.0),
+                Some(85.0),
+                None,
+                Some(90.0),
+                Some(95.0),
+                Some(100.0),
+            ]
+        );
+
+        // When slots are finer than the sample spacing (zero buckets in slot 1),
+        // empty inter-sample slots still hold the preceding reading within 2*interval.
+        let wide = resample_span(&[0.0, 10.0], &[Some(60.0), Some(80.0)], 5, 15.0, 6);
+        assert_eq!(wide[0], Some(60.0));
+        assert_eq!(wide[1], Some(60.0));
     }
 }

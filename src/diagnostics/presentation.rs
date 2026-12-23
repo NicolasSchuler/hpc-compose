@@ -63,6 +63,7 @@ impl miette::Diagnostic for CliError {
 
 thread_local! {
     static NOTICE_FORMAT: Cell<NoticeFormat> = const { Cell::new(NoticeFormat::Text) };
+    static VERBOSE_OUTPUT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Renders a grouped report under `title`. Layout: a one-line verdict
@@ -132,32 +133,25 @@ pub(super) fn render_report_with_style(
         ));
     }
 
-    if !grouped.limitations.is_empty() {
+    if verbose && !grouped.limitations.is_empty() {
         let categories = grouped.limitations.len();
         lines.push(format!(
-            "{} {} of undetermined comparisons, not counted as passed{}",
+            "{} {} of undetermined comparisons, not counted as passed.",
             style.heading("Limitations:"),
             count_noun(categories, "category", "categories"),
-            if verbose {
-                "."
-            } else {
-                "; use --verbose or --format json for details."
-            }
         ));
-        if verbose {
-            lines.extend(
-                grouped
-                    .limitations
-                    .iter()
-                    .map(|limitation| format!("- {limitation}")),
-            );
-            lines.extend(
-                grouped
-                    .limitation_details
-                    .iter()
-                    .map(|detail| format!("- {}", detail.render())),
-            );
-        }
+        lines.extend(
+            grouped
+                .limitations
+                .iter()
+                .map(|limitation| format!("- {limitation}")),
+        );
+        lines.extend(
+            grouped
+                .limitation_details
+                .iter()
+                .map(|detail| format!("- {}", detail.render())),
+        );
     }
 
     if verbose && summary.passed_checks > 0 {
@@ -325,6 +319,7 @@ impl CliErrorNotice {
 }
 
 pub(super) fn init_logging(verbose: u8, debug: bool) {
+    VERBOSE_OUTPUT.with(|cell| cell.set(verbose > 0));
     let default_filter = if debug || verbose > 1 {
         "hpc_compose=debug"
     } else if verbose > 0 {
@@ -363,6 +358,10 @@ pub(super) fn install_miette_handler() {
 
 /// Wrap width for Miette diagnostics written to a non-terminal stderr.
 const PIPED_DIAGNOSTIC_WIDTH: usize = 120;
+
+pub(super) fn is_verbose() -> bool {
+    VERBOSE_OUTPUT.with(Cell::get)
+}
 
 pub(super) fn current_notice_format() -> NoticeFormat {
     NOTICE_FORMAT.with(Cell::get)
@@ -594,15 +593,15 @@ mod tests {
             ),
             "{rendered}"
         );
-        assert!(rendered.contains("\nPassed: 0 checks\n"), "{rendered}");
-        assert!(
-            rendered.ends_with(
-                "Limitations: 1 category of undetermined comparisons, not counted as passed; use --verbose or --format json for details."
-            ),
-            "{rendered}"
-        );
-        // Verbose output without passed checks does not repeat the verdict.
+        assert!(rendered.ends_with("\nPassed: 0 checks"), "{rendered}");
+        // Verbose output lists limitations and does not repeat the verdict when passed == 0.
         let verbose = render_report_with_style("Preflight", &warnings, true, &ascii);
+        assert!(
+            verbose.contains(
+                "Limitations: 1 category of undetermined comparisons, not counted as passed.\n- one"
+            ),
+            "{verbose}"
+        );
         assert_eq!(
             verbose.matches("Preflight: warnings").count(),
             1,

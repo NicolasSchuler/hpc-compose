@@ -761,12 +761,19 @@ pub(super) fn validate_root(value: &Value) -> Result<()> {
         .into());
     };
     validate_spec_version(root)?;
-    validate_mapping_keys("root", root, ROOT_ALLOWED_KEYS)?;
+    let mut unsupported = Vec::new();
+    collect_unsupported_mapping_keys("root", root, ROOT_ALLOWED_KEYS, &mut unsupported)?;
     let services_key = Value::String("services".into());
     let Some(services) = root.get(&services_key) else {
+        if !unsupported.is_empty() {
+            return Err(unsupported_keys_error(unsupported));
+        }
         return Err(SpecError::MissingServices.into());
     };
     let Some(service_map) = services.as_mapping() else {
+        if !unsupported.is_empty() {
+            return Err(unsupported_keys_error(unsupported));
+        }
         return Err(SpecError::InvalidFieldType {
             field: "services".into(),
             got: "non-mapping".into(),
@@ -779,19 +786,34 @@ pub(super) fn validate_root(value: &Value) -> Result<()> {
         };
         validate_service_name(service_name)?;
         let Some(service_mapping) = service.as_mapping() else {
+            if !unsupported.is_empty() {
+                return Err(unsupported_keys_error(unsupported));
+            }
             return Err(SpecError::InvalidFieldType {
                 field: service_name.to_string(),
                 got: "non-mapping".into(),
             }
             .into());
         };
-        validate_mapping_keys(
+        collect_unsupported_mapping_keys(
             &format!("service '{service_name}'"),
             service_mapping,
             SERVICE_ALLOWED_KEYS,
+            &mut unsupported,
         )?;
-        validate_script_conflicts(service_name, service_mapping)?;
-        validate_service_slurm_allocation_routing_fields(service_name, service_mapping)?;
+        collect_service_slurm_allocation_routing_fields(
+            service_name,
+            service_mapping,
+            &mut unsupported,
+        );
+    }
+    if !unsupported.is_empty() {
+        return Err(unsupported_keys_error(unsupported));
+    }
+    for (name, service) in service_map {
+        if let (Some(service_name), Some(service_mapping)) = (name.as_str(), service.as_mapping()) {
+            validate_script_conflicts(service_name, service_mapping)?;
+        }
     }
     Ok(())
 }
@@ -964,38 +986,95 @@ fn validate_script_conflicts(service_name: &str, mapping: &Mapping) -> Result<()
     Ok(())
 }
 
+struct UnsupportedKeyFinding {
+    scope: String,
+    key: String,
+    hint: String,
+    single_help_text: String,
+    is_v1_key: bool,
+    is_compose_key: bool,
+}
+
+fn unsupported_keys_error(mut findings: Vec<UnsupportedKeyFinding>) -> anyhow::Error {
+    if findings.len() == 1 {
+        let finding = findings.pop().expect("checked len == 1");
+        return SpecError::UnsupportedServiceKey {
+            scope: finding.scope,
+            key: finding.key,
+            help_text: finding.single_help_text,
+        }
+        .into();
+    }
+    let has_v1 = findings.iter().any(|finding| finding.is_v1_key);
+    let has_compose = findings.iter().any(|finding| finding.is_compose_key);
+    let summary = findings
+        .iter()
+        .map(|finding| format!("  - {} ({}): {}", finding.key, finding.scope, finding.hint))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut help_parts = Vec::new();
+    if has_v1 {
+        help_parts.push(
+            "Run `hpc-compose lint --migrate --dry-run` to preview upgrading legacy v1 keys to v2."
+                .to_string(),
+        );
+    }
+    if has_compose {
+        help_parts.push(format!(
+            "See the Docker Compose migration guide: {COMPOSE_MIGRATION_GUIDE_URL}"
+        ));
+    }
+    if help_parts.is_empty() {
+        help_parts.push("See the spec reference for supported keys.".to_string());
+    }
+    SpecError::UnsupportedKeys {
+        count: findings.len(),
+        summary,
+        help_text: help_parts.join(" "),
+    }
+    .into()
+}
+
 /// Rejects per-service `slurm.partition`/`qos`/`account`. A single hpc-compose
 /// allocation runs in one partition/account/qos, so these cannot be routed per
 /// service. Descends only into the service's own `slurm` mapping and never
 /// touches the top-level `slurm` (where `SlurmConfig` legitimately owns these
 /// fields). Runs in `validate_root` on the raw YAML, before serde's
 /// `deny_unknown_fields` would emit an opaque "unknown field" error.
-fn validate_service_slurm_allocation_routing_fields(
+fn collect_service_slurm_allocation_routing_fields(
     service_name: &str,
     mapping: &Mapping,
-) -> Result<()> {
+    out: &mut Vec<UnsupportedKeyFinding>,
+) {
     let Some(slurm) = mapping.get(Value::String("slurm".into())) else {
-        return Ok(());
+        return;
     };
     let Some(slurm) = slurm.as_mapping() else {
-        return Ok(());
+        return;
     };
     for field in SERVICE_SLURM_ALLOCATION_ROUTING_FIELDS {
         if slurm.contains_key(Value::String((*field).to_string())) {
-            return Err(SpecError::UnsupportedServiceKey {
+            let hint = format!(
+                "service '{service_name}' sets slurm.{field}, but a single hpc-compose allocation runs in one partition/account/qos. Set slurm.{field} at the top level; components that need different partitions belong in separate compose files."
+            );
+            out.push(UnsupportedKeyFinding {
                 scope: format!("service '{service_name}'"),
                 key: format!("slurm.{field}"),
-                help_text: format!(
-                    "service '{service_name}' sets slurm.{field}, but a single hpc-compose allocation runs in one partition/account/qos. Set slurm.{field} at the top level; components that need different partitions belong in separate compose files."
-                ),
-            }
-            .into());
+                single_help_text: hint.clone(),
+                hint,
+                is_v1_key: false,
+                is_compose_key: false,
+            });
         }
     }
-    Ok(())
 }
 
-fn validate_mapping_keys(scope: &str, mapping: &Mapping, allowed: &[&str]) -> Result<()> {
+fn collect_unsupported_mapping_keys(
+    scope: &str,
+    mapping: &Mapping,
+    allowed: &[&str],
+    out: &mut Vec<UnsupportedKeyFinding>,
+) -> Result<()> {
     for key in mapping.keys() {
         let Some(key_name) = key.as_str() else {
             bail!("{scope} contains a non-string key");
@@ -1004,39 +1083,43 @@ fn validate_mapping_keys(scope: &str, mapping: &Mapping, allowed: &[&str]) -> Re
             continue;
         }
         if let Some(hint) = v1_spec_migration_hint(key_name) {
-            return Err(SpecError::UnsupportedServiceKey {
+            out.push(UnsupportedKeyFinding {
                 scope: scope.to_string(),
                 key: key_name.to_string(),
-                help_text: format!(
+                hint: hint.to_string(),
+                single_help_text: format!(
                     "{hint} Run `hpc-compose lint --migrate --dry-run` to preview upgrading this v1 spec to v2."
                 ),
-            }
-            .into());
+                is_v1_key: true,
+                is_compose_key: false,
+            });
+            continue;
         }
-        let message = match compose_migration_hint(key_name) {
-            Some(hint) => format!("{hint}. See {COMPOSE_MIGRATION_GUIDE_URL}"),
-            None => {
-                let other = key_name;
-                let help_text = match suggest::nearest_default(other, allowed) {
-                    Some(s) => {
-                        format!("See the spec reference for supported keys. Did you mean \"{s}\"?")
-                    }
-                    None => "See the spec reference for supported keys.".to_string(),
-                };
-                return Err(SpecError::UnsupportedServiceKey {
-                    scope: scope.to_string(),
-                    key: other.to_string(),
-                    help_text,
-                }
-                .into());
+        if let Some(hint) = compose_migration_hint(key_name) {
+            out.push(UnsupportedKeyFinding {
+                scope: scope.to_string(),
+                key: key_name.to_string(),
+                hint: hint.to_string(),
+                single_help_text: format!("{hint}. See {COMPOSE_MIGRATION_GUIDE_URL}"),
+                is_v1_key: false,
+                is_compose_key: true,
+            });
+            continue;
+        }
+        let help_text = match suggest::nearest_default(key_name, allowed) {
+            Some(s) => {
+                format!("See the spec reference for supported keys. Did you mean \"{s}\"?")
             }
+            None => "See the spec reference for supported keys.".to_string(),
         };
-        return Err(SpecError::UnsupportedServiceKey {
+        out.push(UnsupportedKeyFinding {
             scope: scope.to_string(),
             key: key_name.to_string(),
-            help_text: message,
-        }
-        .into());
+            hint: help_text.clone(),
+            single_help_text: help_text,
+            is_v1_key: false,
+            is_compose_key: false,
+        });
     }
     Ok(())
 }
@@ -1121,6 +1204,12 @@ fn compose_migration_hint(key: &str) -> Option<&'static str> {
         }
         "tty" | "stdin_open" => {
             "batch services have no interactive terminal; use `hpc-compose run` or `hpc-compose shell` for an interactive session"
+        }
+        "models" => {
+            "Docker Model Runner (`models:`) is not supported; run the model server (for example vLLM or llama.cpp) as a service under `services:` with a `readiness:` probe"
+        }
+        "volumes" => {
+            "top-level named volumes are not supported; bind-mount shared cluster paths directly under `services.<name>.volumes` (`host_path:container_path[:ro|rw]`)"
         }
         _ => return None,
     };

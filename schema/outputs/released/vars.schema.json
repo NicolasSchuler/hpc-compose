@@ -1,0 +1,30 @@
+{
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/vars.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "sources": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "variables": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema_version",
+    "variables",
+    "sources"
+  ],
+  "title": "InterpolationVarsOutput",
+  "type": "object"
+}

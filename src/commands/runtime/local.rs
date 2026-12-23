@@ -21,7 +21,6 @@ use hpc_compose::job::{
     },
 };
 use hpc_compose::planner::ServicePlacementMode;
-use hpc_compose::preflight::Options as PreflightOptions;
 use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
 use hpc_compose::render::{LocalRenderOptions, render_local_script_with_options};
 use hpc_compose::runtime_plan::RuntimePlan;
@@ -758,27 +757,10 @@ where
     };
 
     if !no_preflight {
+        let preflight_opts = load::preflight_options(context, false, skip_prepare, false, None);
         let report = progress.run_checked_result(
             "Running preflight checks",
-            || {
-                Ok::<_, anyhow::Error>(load::run_preflight_checks(
-                    &runtime_plan,
-                    &PreflightOptions {
-                        enroot_bin: context.binaries.enroot.value.clone(),
-                        apptainer_bin: context.binaries.apptainer.value.clone(),
-                        singularity_bin: context.binaries.singularity.value.clone(),
-                        sbatch_bin: context.binaries.sbatch.value.clone(),
-                        scancel_bin: context.binaries.scancel.value.clone(),
-                        srun_bin: context.binaries.srun.value.clone(),
-                        scontrol_bin: context.binaries.scontrol.value.clone(),
-                        require_submit_tools: false,
-                        skip_prepare,
-                        fs_probes: false,
-                        fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                        cluster_profile: None,
-                    },
-                ))
-            },
+            || Ok::<_, anyhow::Error>(load::run_preflight_checks(&runtime_plan, &preflight_opts)),
             |report| report.has_errors(),
         )?;
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {

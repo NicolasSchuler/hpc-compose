@@ -5,7 +5,10 @@ mod limitations;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cluster::ClusterProfile;
-use crate::findings::{LimitationScope, LintFinding, StaticAnalysis};
+use crate::findings::{
+    LimitationScope, LintFinding, LintRuleMeta, RULE_HPC008, RULE_HPC010, RULE_HPC011, RULE_HPC012,
+    RULE_HPC013, StaticAnalysis,
+};
 use crate::launch_environment::LaunchEnvironment;
 use crate::runtime_plan::{RuntimePlan, RuntimeService};
 use crate::spec::{DependencyCondition, ReadinessSpec, raw_options_are_opaque};
@@ -17,11 +20,12 @@ pub(crate) fn analyze(runtime: &RuntimePlan, profile: Option<&ClusterProfile>) -
     let mut limitations = Limitations::default();
     let mut reported = BTreeMap::new();
     lint_task_geometry(runtime, &mut result.findings);
-    let allocation = allocation_requests(runtime, &mut limitations);
+    let check_missing_gpu = any_gpu_declared(runtime);
+    let allocation = allocation_requests(runtime, check_missing_gpu, &mut limitations);
     let requests = runtime
         .ordered_services
         .iter()
-        .map(|service| service_requests(runtime, service, &mut limitations))
+        .map(|service| service_requests(runtime, service, check_missing_gpu, &mut limitations))
         .collect::<Vec<_>>();
     let mut active = Vec::<usize>::new();
     for (index, service) in runtime.ordered_services.iter().enumerate() {
@@ -115,14 +119,17 @@ fn check_task_geometry(
         return;
     }
     let scope = service.map_or_else(String::new, |name| format!("service '{name}' "));
-    findings.push(LintFinding::warning(
-        "HPC008",
+    findings.push(LintFinding::from_rule(
+        RULE_HPC008,
         format!(
             "Task geometry: {scope}requests ntasks({ntasks}), exceeding nodes({nodes}) * ntasks_per_node({ntasks_per_node}) = {expected}"
         ),
         service.map(str::to_string),
         Some(field.to_string()),
-        "Review the task count or per-node maximum. With ntasks set, ntasks_per_node is a maximum; a smaller total is valid.",
+        Some(
+            "Review the task count or per-node maximum. With ntasks set, ntasks_per_node is a maximum; a smaller total is valid."
+                .to_string(),
+        ),
     ));
 }
 
@@ -140,11 +147,15 @@ impl Resource {
         }
     }
 
-    fn code(self) -> &'static str {
+    fn rule(self) -> LintRuleMeta {
         match self {
-            Self::Cpu => "HPC010",
-            Self::Gpu => "HPC011",
+            Self::Cpu => RULE_HPC010,
+            Self::Gpu => RULE_HPC011,
         }
+    }
+
+    fn code(self) -> &'static str {
+        self.rule().code
     }
 
     /// What happens to oversubscribed requests: generated service steps run
@@ -306,10 +317,40 @@ struct GpuDeclaration<'a> {
     gres: Option<&'a str>,
 }
 
+fn slurm_declares_gpu(
+    gpus: Option<u32>,
+    gpus_per_node: Option<u32>,
+    gpus_per_task: Option<u32>,
+    gres: Option<&str>,
+) -> bool {
+    gpus.is_some()
+        || gpus_per_node.is_some()
+        || gpus_per_task.is_some()
+        || gres.is_some_and(crate::spec::gres_requests_gpu)
+}
+
+fn any_gpu_declared(runtime: &RuntimePlan) -> bool {
+    let slurm = &runtime.slurm;
+    slurm_declares_gpu(
+        slurm.gpus,
+        slurm.gpus_per_node,
+        slurm.gpus_per_task,
+        slurm.gres.as_deref(),
+    ) || runtime.ordered_services.iter().any(|service| {
+        slurm_declares_gpu(
+            service.slurm.gpus,
+            service.slurm.gpus_per_node,
+            service.slurm.gpus_per_task,
+            service.slurm.gres.as_deref(),
+        )
+    })
+}
+
 fn gpu_estimate(
     gpu: GpuDeclaration<'_>,
     tasks: &TaskGeometry,
     nodes: Option<u32>,
+    check_missing_gpu: bool,
     limitations: &mut LimitationContext<'_>,
 ) -> Estimate {
     let declarations = usize::from(gpu.gpus.is_some())
@@ -326,15 +367,19 @@ fn gpu_estimate(
         } else {
             "gres"
         };
-        limitations.record(
-            if declarations == 0 {
-                Reason::MissingGpuRequest
-            } else {
-                Reason::MixedGpuRequests
-            },
-            field,
-            LimitationScope::TotalAndPerNode,
-        );
+        if declarations > 0 {
+            limitations.record(
+                Reason::MixedGpuRequests,
+                field,
+                LimitationScope::TotalAndPerNode,
+            );
+        } else if check_missing_gpu {
+            limitations.record(
+                Reason::MissingGpuRequest,
+                field,
+                LimitationScope::TotalAndPerNode,
+            );
+        }
         return Estimate {
             field,
             ..Estimate::default()
@@ -493,7 +538,11 @@ fn product(
     result
 }
 
-fn allocation_requests(runtime: &RuntimePlan, limitations: &mut Limitations) -> Requests {
+fn allocation_requests(
+    runtime: &RuntimePlan,
+    check_missing_gpu: bool,
+    limitations: &mut Limitations,
+) -> Requests {
     let slurm = &runtime.slurm;
     if raw_options_are_opaque(&slurm.submit_args, &[]) {
         for resource in [Resource::Cpu, Resource::Gpu] {
@@ -515,7 +564,7 @@ fn allocation_requests(runtime: &RuntimePlan, limitations: &mut Limitations) -> 
             &tasks,
             slurm.cpus_per_task,
             slurm.cpus_per_gpu,
-            &mut limitations.context("HPC010", None),
+            &mut limitations.context(RULE_HPC010.code, None),
         ),
         gpu: gpu_estimate(
             GpuDeclaration {
@@ -526,7 +575,8 @@ fn allocation_requests(runtime: &RuntimePlan, limitations: &mut Limitations) -> 
             },
             &tasks,
             slurm.nodes,
-            &mut limitations.context("HPC011", None),
+            check_missing_gpu,
+            &mut limitations.context(RULE_HPC011.code, None),
         ),
         nodes: slurm
             .nodes
@@ -537,6 +587,7 @@ fn allocation_requests(runtime: &RuntimePlan, limitations: &mut Limitations) -> 
 fn service_requests(
     runtime: &RuntimePlan,
     service: &RuntimeService,
+    check_missing_gpu: bool,
     limitations: &mut Limitations,
 ) -> Requests {
     let slurm = &service.slurm;
@@ -564,18 +615,30 @@ fn service_requests(
         false,
     );
     if matches!(nodes, NodeSelection::Unknown) {
-        for resource in [Resource::Cpu, Resource::Gpu] {
-            limitations
-                .context(resource.code(), Some(&service.name))
-                .record(Reason::NodeSelection, "placement", LimitationScope::PerNode);
-        }
+        limitations
+            .context(Resource::Cpu.code(), Some(&service.name))
+            .record(Reason::NodeSelection, "placement", LimitationScope::PerNode);
     }
+    // Rendered batch scripts export `SRUN_CPUS_PER_TASK="$SLURM_CPUS_PER_TASK"`,
+    // so single-task services without their own cpus_per_task/cpus_per_gpu
+    // inherit top-level `slurm.cpus_per_task` directly.
+    let single_task_service = service.placement.nodes == 1
+        && service.placement.ntasks == Some(1)
+        && service.placement.ntasks_per_node.is_none_or(|n| n == 1);
+    let effective_cpus_per_task = slurm.cpus_per_task.or_else(|| {
+        (single_task_service
+            && slurm.cpus_per_gpu.is_none()
+            && runtime.slurm.cpus_per_gpu.is_none()
+            && !raw_options_are_opaque(&runtime.slurm.submit_args, &[]))
+        .then_some(runtime.slurm.cpus_per_task)
+        .flatten()
+    });
     Requests {
         cpu: cpu_estimate(
             &tasks,
-            slurm.cpus_per_task,
+            effective_cpus_per_task,
             slurm.cpus_per_gpu,
-            &mut limitations.context("HPC010", Some(&service.name)),
+            &mut limitations.context(RULE_HPC010.code, Some(&service.name)),
         ),
         gpu: gpu_estimate(
             GpuDeclaration {
@@ -586,7 +649,8 @@ fn service_requests(
             },
             &tasks,
             Some(service.placement.nodes),
-            &mut limitations.context("HPC011", Some(&service.name)),
+            check_missing_gpu,
+            &mut limitations.context(RULE_HPC011.code, Some(&service.name)),
         ),
         nodes,
     }
@@ -818,12 +882,15 @@ fn report_excess(
         existing.message = message;
         return;
     }
-    findings.push(LintFinding::warning(
-        resource.code(),
+    findings.push(LintFinding::from_rule(
+        resource.rule(),
         message,
         Some(launching.name.clone()),
         Some(format!("services.{}.slurm.{field}", launching.name)),
-        "Reduce simultaneous step requests, select disjoint node placements where appropriate, or increase the explicit allocation request. Use service_completed_successfully for one-shot services only when sequential execution fits the intended workflow.",
+        Some(
+            "Reduce simultaneous step requests, select disjoint node placements where appropriate, or increase the explicit allocation request. Use service_completed_successfully for one-shot services only when sequential execution fits the intended workflow."
+                .to_string(),
+        ),
     ));
 }
 
@@ -847,7 +914,7 @@ fn check_openmp(
         return;
     };
     let (field, source) = openmp_origin(runtime, service);
-    let mut limitations = limitations.context("HPC012", Some(&service.name));
+    let mut limitations = limitations.context(RULE_HPC012.code, Some(&service.name));
     let Some(threads) = positive_scalar(value) else {
         limitations.record_at(Reason::OpenmpValue, field, LimitationScope::InjectedThreads);
         return;
@@ -880,12 +947,12 @@ fn check_openmp(
     if threads <= u64::from(cpus) {
         return;
     }
-    findings.push(LintFinding::warning(
-        "HPC012",
+    findings.push(LintFinding::from_rule(
+        RULE_HPC012,
         format!("Explicit OpenMP threads: service '{}' injects OMP_NUM_THREADS={threads} from {source}, exceeding its explicit cpus_per_task={cpus}. This compares the injected launch setting; image startup, login shells, or application code may change it.", service.name),
         Some(service.name.clone()),
         Some(field),
-        "Set the injected OMP_NUM_THREADS no higher than the explicit service cpus_per_task, or increase that CPU request if the additional threads are intended. Slurm CPU units need not correspond to physical cores.",
+        Some("Set the injected OMP_NUM_THREADS no higher than the explicit service cpus_per_task, or increase that CPU request if the additional threads are intended. Slurm CPU units need not correspond to physical cores.".to_string()),
     ));
 }
 
@@ -958,12 +1025,12 @@ fn check_sleep_readiness(
             continue;
         };
         let seconds = duration.as_seconds();
-        findings.push(LintFinding::warning(
-            "HPC013",
+        findings.push(LintFinding::from_rule(
+            RULE_HPC013,
             format!("Fixed-delay readiness: service '{}' waits for service '{}' with service_healthy, but its sleep readiness only delays {seconds} second(s) and does not check readiness.", service.name, dependency.name),
             Some(service.name.clone()),
             Some(format!("services.{}.depends_on.{}.condition", service.name, dependency.name)),
-            "Use an upstream TCP, HTTP, or log readiness probe when the dependent requires observed readiness; retain sleep only when a fixed delay is intentional.",
+            Some("Use an upstream TCP, HTTP, or log readiness probe when the dependent requires observed readiness; retain sleep only when a fixed delay is intentional.".to_string()),
         ));
     }
 }

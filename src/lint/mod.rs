@@ -11,6 +11,11 @@ use crate::domain::{MountParts, is_sensitive_name, split_mount_parts};
 pub(crate) use crate::findings::{
     AnalysisLimitation, LintFinding, LintLevel, StaticAnalysis, SuggestedFix,
 };
+use crate::findings::{
+    RULE_HPC001, RULE_HPC002, RULE_HPC003, RULE_HPC004, RULE_HPC005, RULE_HPC006, RULE_HPC007,
+    RULE_HPC009, RULE_HPC015, RULE_HPC016, RULE_HPC017, RULE_HPC018, RULE_HPC019, RULE_HPC020,
+    RULE_HPC021, RULE_HPC022, RULE_HPC900,
+};
 use crate::memory::{format_binary_bytes, parse_slurm_memory_request_bytes};
 use crate::path_util::{cache_path_policy_issue, is_node_local_path};
 use crate::planner::{ExecutionSpec, ImageSource, Plan};
@@ -24,6 +29,13 @@ const LOW_MEMORY_PER_CPU_BYTES: u64 = 512 * 1_024 * 1_024;
 const HIGH_MEMORY_PER_CPU_BYTES: u64 = 512 * 1_024 * 1_024 * 1_024;
 const SLURM_DEFAULT_MAX_STEP_COUNT: u64 = 40_000;
 const METRICS_STEP_BUDGET_WARNING_THRESHOLD: u64 = 30_000;
+const SLURM_DEFAULT_MAX_SCRIPT_SIZE_MB: f64 = 4.0;
+/// Warn once the estimated rendered batch script exceeds 3.5 MB (~730+ services),
+/// approaching Slurm's default 4 MB `max_script_size`.
+const BATCH_SCRIPT_SIZE_WARNING_THRESHOLD_BYTES: usize = 3_500_000;
+const BASE_BATCH_SCRIPT_OVERHEAD_BYTES: usize = 67_000;
+const MULTI_NODE_METRICS_OVERHEAD_BYTES: usize = 83_000;
+const PER_SERVICE_SCRIPT_OVERHEAD_BYTES: usize = 4_700;
 
 /// Runs lint and the shared static checks, optionally inspecting the
 /// pre-interpolation [`ComposeSpec`] for literal credential leaks (`HPC017`).
@@ -46,21 +58,22 @@ pub(crate) fn analyze_plan_with_raw_spec(
     lint_metrics_step_budget(runtime_plan, findings);
     lint_phase_log_buffering(runtime_plan, findings);
     lint_read_only_writable_scratch(runtime_plan, findings);
+    lint_missing_complete_on(runtime_plan, findings);
+    lint_batch_script_size(runtime_plan, findings);
+    check_service_name_as_hostname_with_raw(plan, raw_spec, findings);
     if let Some(raw) = raw_spec {
         lint_plaintext_secrets(raw, findings);
         lint_script_double_dollar_vars(raw, findings);
     }
     if let Some(profile) = cluster_profile {
         for warning in profile.validate_runtime_plan(runtime_plan) {
-            findings.push(LintFinding {
-                level: LintLevel::Warning,
-                code: "HPC900".to_string(),
-                message: warning.message,
-                service: None,
-                field: None,
-                recommendation: warning.remediation,
-                fix: None,
-            });
+            findings.push(LintFinding::from_rule(
+                RULE_HPC900,
+                warning.message,
+                None,
+                None,
+                warning.remediation,
+            ));
         }
     }
     analysis
@@ -95,7 +108,9 @@ pub(crate) fn run_static_report(
 fn lint_dependency_readiness(plan: &Plan, findings: &mut Vec<LintFinding>) {
     for service in &plan.ordered_services {
         for dependency in &service.depends_on {
-            if dependency.condition != DependencyCondition::ServiceStarted {
+            // Implicit edges are already reported by HPC006 (fixable); avoid
+            // firing both HPC001 and HPC006 redundantly on the same edge.
+            if dependency.implicit || dependency.condition != DependencyCondition::ServiceStarted {
                 continue;
             }
             let Some(upstream) = plan
@@ -122,15 +137,15 @@ fn lint_dependency_readiness(plan: &Plan, findings: &mut Vec<LintFinding>) {
                     "If the dependent needs a ready upstream, add an upstream readiness probe and use service_healthy. Keep service_started if launch ordering alone is intentional; use service_completed_successfully for one-shot dependencies.",
                 )
             };
-            findings.push(LintFinding::warning(
-                "HPC001",
+            findings.push(LintFinding::from_rule(
+                RULE_HPC001,
                 message,
                 Some(service.name.clone()),
                 Some(format!(
                     "services.{}.depends_on.{}",
                     service.name, dependency.name
                 )),
-                recommendation,
+                Some(recommendation.to_string()),
             ));
         }
     }
@@ -146,15 +161,37 @@ fn lint_implicit_dependency_condition(plan: &Plan, findings: &mut Vec<LintFindin
                 continue;
             }
             let condition = dependency.condition.as_str();
-            findings.push(LintFinding::warning_with_fix(
-                "HPC006",
-                format!(
-                    "service '{}' depends on '{}' without an explicit condition; it currently resolves to '{}'",
-                    service.name, dependency.name, condition
-                ),
+            let upstream_has_readiness = plan
+                .ordered_services
+                .iter()
+                .find(|candidate| candidate.name == dependency.name)
+                .is_some_and(|upstream| upstream.readiness.is_some());
+            let (message, recommendation) = if upstream_has_readiness {
+                (
+                    format!(
+                        "service '{}' depends on '{}' without an explicit condition; it currently resolves to '{}' (waits for launch, not the upstream readiness probe)",
+                        service.name, dependency.name, condition
+                    ),
+                    "Make the condition explicit so author intent is unambiguous (use service_healthy to wait for the upstream readiness probe, or service_completed_successfully for one-shot dependencies). `lint --fix` writes the current default for you.",
+                )
+            } else {
+                (
+                    format!(
+                        "service '{}' depends on '{}' without an explicit condition; it currently resolves to '{}'",
+                        service.name, dependency.name, condition
+                    ),
+                    "Make the condition explicit so author intent is unambiguous. `lint --fix` writes the current default for you.",
+                )
+            };
+            findings.push(LintFinding::from_rule_with_fix(
+                RULE_HPC006,
+                message,
                 Some(service.name.clone()),
-                Some(format!("services.{}.depends_on.{}", service.name, dependency.name)),
-                "Make the condition explicit so author intent is unambiguous. `lint --fix` writes the current default for you.",
+                Some(format!(
+                    "services.{}.depends_on.{}",
+                    service.name, dependency.name
+                )),
+                recommendation,
                 SuggestedFix::DependsOnCondition {
                     service: service.name.clone(),
                     dependency: dependency.name.clone(),
@@ -163,6 +200,517 @@ fn lint_implicit_dependency_condition(plan: &Plan, findings: &mut Vec<LintFindin
             ));
         }
     }
+}
+
+/// Result of detecting a server + finite-client workflow missing `slurm.complete_on`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MissingCompleteOnAnalysis {
+    /// Persistent/server-like services (observable readiness probe, depended on
+    /// via `service_healthy`, and never awaited via `service_completed_successfully`).
+    pub(crate) persistent_services: Vec<String>,
+    /// Client/sink services with no dependents and no observable readiness probe.
+    pub(crate) sink_services: Vec<String>,
+    /// Unambiguous `--fix` driver when there is exactly one sink service and
+    /// every other service in the spec is depended on.
+    pub(crate) unambiguous_driver: Option<String>,
+    /// Configured `slurm.time` limit string, if present.
+    pub(crate) walltime: Option<String>,
+}
+
+impl MissingCompleteOnAnalysis {
+    pub(crate) fn servers_label(&self) -> String {
+        if self.persistent_services.len() == 1 {
+            format!("service '{}'", self.persistent_services[0])
+        } else {
+            let joined = self
+                .persistent_services
+                .iter()
+                .map(|name| format!("'{name}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("services {joined}")
+        }
+    }
+
+    pub(crate) fn clients_label(&self) -> String {
+        self.sink_services
+            .iter()
+            .map(|name| format!("'{name}'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    pub(crate) fn wait_clause(&self) -> String {
+        match self.walltime.as_deref() {
+            Some(time) => format!("until slurm.time ({time})"),
+            None => "until the Slurm time limit (slurm.time)".to_string(),
+        }
+    }
+}
+
+fn has_observable_readiness(readiness: Option<&ReadinessSpec>) -> bool {
+    matches!(
+        readiness,
+        Some(ReadinessSpec::Tcp { .. } | ReadinessSpec::Http { .. } | ReadinessSpec::Log { .. })
+    )
+}
+
+/// Detects specs that pair at least one persistent/server-like service
+/// (observable TCP/HTTP/log `readiness` probe with `service_healthy`
+/// dependents) with finite client sink service(s) without `slurm.complete_on`.
+pub(crate) fn detect_missing_complete_on(
+    runtime_plan: &RuntimePlan,
+) -> Option<MissingCompleteOnAnalysis> {
+    if !runtime_plan.slurm.complete_on_services().is_empty()
+        || runtime_plan.ordered_services.len() < 2
+    {
+        return None;
+    }
+
+    let mut has_any_dependent = std::collections::BTreeSet::new();
+    let mut has_healthy_dependent = std::collections::BTreeSet::new();
+    let mut has_completed_dependent = std::collections::BTreeSet::new();
+
+    for service in &runtime_plan.ordered_services {
+        for dep in &service.depends_on {
+            has_any_dependent.insert(dep.name.as_str());
+            match dep.condition {
+                DependencyCondition::ServiceHealthy => {
+                    has_healthy_dependent.insert(dep.name.as_str());
+                }
+                DependencyCondition::ServiceCompletedSuccessfully => {
+                    has_completed_dependent.insert(dep.name.as_str());
+                }
+                DependencyCondition::ServiceStarted => {}
+            }
+        }
+    }
+
+    let persistent_services: Vec<String> = runtime_plan
+        .ordered_services
+        .iter()
+        .filter(|svc| {
+            has_observable_readiness(svc.readiness.as_ref())
+                && has_healthy_dependent.contains(svc.name.as_str())
+                && !has_completed_dependent.contains(svc.name.as_str())
+        })
+        .map(|svc| svc.name.clone())
+        .collect();
+    if persistent_services.is_empty() {
+        return None;
+    }
+
+    let sink_services: Vec<String> = runtime_plan
+        .ordered_services
+        .iter()
+        .filter(|svc| {
+            !has_any_dependent.contains(svc.name.as_str())
+                && !has_observable_readiness(svc.readiness.as_ref())
+        })
+        .map(|svc| svc.name.clone())
+        .collect();
+    if sink_services.is_empty() {
+        return None;
+    }
+
+    let unambiguous_driver = if sink_services.len() == 1 {
+        let candidate = &sink_services[0];
+        let all_others_depended_on = runtime_plan
+            .ordered_services
+            .iter()
+            .all(|svc| svc.name == *candidate || has_any_dependent.contains(svc.name.as_str()));
+        all_others_depended_on.then(|| candidate.clone())
+    } else {
+        None
+    };
+
+    Some(MissingCompleteOnAnalysis {
+        persistent_services,
+        sink_services,
+        unambiguous_driver,
+        walltime: runtime_plan.slurm.time.clone(),
+    })
+}
+
+/// HPC020: warns when a server-like service with an observable readiness probe
+/// is paired with finite client service(s) without `slurm.complete_on`, so the
+/// allocation would keep running until `slurm.time` after the client exits.
+fn lint_missing_complete_on(runtime_plan: &RuntimePlan, findings: &mut Vec<LintFinding>) {
+    let Some(info) = detect_missing_complete_on(runtime_plan) else {
+        return;
+    };
+    let servers = info.servers_label();
+    let clients = info.clients_label();
+    let wait_clause = info.wait_clause();
+    let recommendation = match info.unambiguous_driver.as_deref() {
+        Some(driver) => format!(
+            "Add `slurm.complete_on: {driver}` so the supervisor stops persistent companion service(s) once '{driver}' finishes. `lint --fix` can write this for you."
+        ),
+        None => format!(
+            "Add `slurm.complete_on: [{}]` (or list the driving client service(s)) so the allocation ends cleanly once the client finishes.",
+            info.sink_services.join(", ")
+        ),
+    };
+    let service =
+        (info.persistent_services.len() == 1).then(|| info.persistent_services[0].clone());
+    findings.push(LintFinding::from_rule(
+        RULE_HPC020,
+        format!(
+            "{servers} defines a readiness probe with service_healthy dependent(s) and no slurm.complete_on; after {clients} finishes, the allocation will keep running {wait_clause}"
+        ),
+        service,
+        Some("slurm.complete_on".to_string()),
+        Some(recommendation),
+    ));
+}
+
+/// Estimates the rendered Slurm batch script byte size without invoking the
+/// renderer (keeping `lint` below `render` in the module DAG).
+fn estimate_rendered_batch_script_bytes(runtime_plan: &RuntimePlan) -> usize {
+    let mut total = BASE_BATCH_SCRIPT_OVERHEAD_BYTES;
+    if runtime_plan.slurm.is_multi_node() && runtime_plan.slurm.metrics_enabled() {
+        total = total.saturating_add(MULTI_NODE_METRICS_OVERHEAD_BYTES);
+    }
+    for line in &runtime_plan.slurm.setup {
+        total = total.saturating_add(line.len().saturating_add(1));
+    }
+    for arg in &runtime_plan.slurm.submit_args {
+        total = total.saturating_add(arg.len().saturating_add(16));
+    }
+    if let Some(bb) = &runtime_plan.slurm.burst_buffer {
+        for directive in &bb.directives {
+            total = total.saturating_add(directive.len().saturating_add(1));
+        }
+    }
+    for (k, v) in &runtime_plan.slurm.env {
+        total = total.saturating_add(k.len().saturating_add(v.len()).saturating_add(16));
+    }
+    for service in &runtime_plan.ordered_services {
+        total = total.saturating_add(PER_SERVICE_SCRIPT_OVERHEAD_BYTES);
+        total = total.saturating_add(service.name.len().saturating_mul(8));
+        match &service.execution {
+            ExecutionSpec::Shell(cmd) => total = total.saturating_add(cmd.len()),
+            ExecutionSpec::Exec(args) => {
+                for arg in args {
+                    total = total.saturating_add(arg.len().saturating_add(4));
+                }
+            }
+            ExecutionSpec::ImageDefault => {}
+        }
+        for (k, v) in &service.environment {
+            total = total.saturating_add(k.len().saturating_add(v.len()).saturating_add(16));
+        }
+        for mount in &service.volumes {
+            total = total.saturating_add(mount.len().saturating_add(8));
+        }
+        for (k, v) in &service.slurm.env {
+            total = total.saturating_add(k.len().saturating_add(v.len()).saturating_add(16));
+        }
+        for arg in &service.slurm.extra_srun_args {
+            total = total.saturating_add(arg.len().saturating_add(4));
+        }
+        if let Some(prologue) = &service.slurm.prologue {
+            total = total.saturating_add(prologue.script.len());
+        }
+        if let Some(epilogue) = &service.slurm.epilogue {
+            total = total.saturating_add(epilogue.script.len());
+        }
+        for hook in &service.slurm.hooks {
+            total = total.saturating_add(hook.script.len());
+        }
+    }
+    total
+}
+
+/// HPC021: warns when the estimated rendered batch script approaches Slurm's
+/// default 4 MB `max_script_size` limit.
+fn lint_batch_script_size(runtime_plan: &RuntimePlan, findings: &mut Vec<LintFinding>) {
+    let estimated_bytes = estimate_rendered_batch_script_bytes(runtime_plan);
+    if estimated_bytes < BATCH_SCRIPT_SIZE_WARNING_THRESHOLD_BYTES {
+        return;
+    }
+    let estimated_mb = estimated_bytes as f64 / 1_000_000.0;
+    findings.push(LintFinding::from_rule(
+        RULE_HPC021,
+        format!(
+            "estimated rendered batch script size (~{estimated_mb:.2} MB across {} service(s)) approaches or exceeds Slurm's default {SLURM_DEFAULT_MAX_SCRIPT_SIZE_MB:.0} MB max_script_size limit",
+            runtime_plan.ordered_services.len()
+        ),
+        None,
+        Some("services".to_string()),
+        Some(
+            "Reduce the number of services in one allocation, use `slurm.array` for homogeneous tasks, or move large inline `script:` payloads into executable files on shared storage."
+                .to_string(),
+        ),
+    ));
+}
+
+const HPC022_RECOMMENDATION: &str = "Use `127.0.0.1` for services sharing a node, or `${HPC_COMPOSE_PRIMARY_NODE}` in multi-node allocations targeting the primary node.";
+
+/// URL schemes whose authority segment is a container image, bucket, or local
+/// path rather than a network service hostname.
+const NON_NETWORK_HOST_SCHEMES: &[&str] = &[
+    "file",
+    "docker",
+    "dockerd",
+    "docker-daemon",
+    "podman",
+    "oci",
+    "oci-archive",
+    "docker-archive",
+    "oras",
+    "shub",
+    "library",
+    "s3",
+    "gs",
+    "hf",
+];
+
+/// HPC022: warns when a service's environment, command, or script uses a
+/// sibling service name as a Docker Compose-style network hostname.
+#[cfg_attr(not(test), allow(dead_code))]
+fn check_service_name_as_hostname(plan: &Plan, findings: &mut Vec<LintFinding>) {
+    check_service_name_as_hostname_with_raw(plan, None, findings);
+}
+
+fn check_service_name_as_hostname_with_raw(
+    plan: &Plan,
+    raw_spec: Option<&ComposeSpec>,
+    findings: &mut Vec<LintFinding>,
+) {
+    if plan.ordered_services.len() < 2 {
+        return;
+    }
+
+    let candidate_names: std::collections::BTreeSet<&str> = plan
+        .ordered_services
+        .iter()
+        .map(|svc| svc.name.as_str())
+        .filter(|name| {
+            !name.is_empty()
+                && !name.eq_ignore_ascii_case("localhost")
+                && name.parse::<std::net::IpAddr>().is_err()
+        })
+        .collect();
+    if candidate_names.is_empty() {
+        return;
+    }
+
+    for service in &plan.ordered_services {
+        let emit = |findings: &mut Vec<LintFinding>, field: String, target: &str| {
+            findings.push(LintFinding::from_rule(
+                RULE_HPC022,
+                format!(
+                    "service '{}' references sibling service '{}' as a network hostname in {field}; services in one Slurm allocation share the node network rather than Docker Compose DNS",
+                    service.name, target
+                ),
+                Some(service.name.clone()),
+                Some(field),
+                Some(HPC022_RECOMMENDATION.to_string()),
+            ));
+        };
+
+        for (key, value) in &service.environment {
+            let mut matched = std::collections::BTreeSet::new();
+            find_service_hostname_refs(value, &service.name, &candidate_names, &mut matched);
+            for target in matched {
+                emit(
+                    findings,
+                    format!("services.{}.environment.{key}", service.name),
+                    target,
+                );
+            }
+        }
+
+        let exec_is_script = raw_spec
+            .and_then(|raw| raw.services.get(&service.name))
+            .is_some_and(|raw_svc| raw_svc.script.is_some())
+            || matches!(
+                &service.execution,
+                ExecutionSpec::Exec(argv)
+                    if argv.len() == 3
+                        && argv[0] == "/bin/sh"
+                        && argv[1] == "-lc"
+                        && argv[2].contains('\n')
+            );
+        let exec_field = if exec_is_script {
+            format!("services.{}.script", service.name)
+        } else {
+            format!("services.{}.command", service.name)
+        };
+
+        let mut exec_matched = std::collections::BTreeSet::new();
+        match &service.execution {
+            ExecutionSpec::ImageDefault => {}
+            ExecutionSpec::Shell(cmd) => {
+                find_service_hostname_refs(cmd, &service.name, &candidate_names, &mut exec_matched);
+            }
+            ExecutionSpec::Exec(argv) => {
+                for arg in argv {
+                    find_service_hostname_refs(
+                        arg,
+                        &service.name,
+                        &candidate_names,
+                        &mut exec_matched,
+                    );
+                }
+            }
+        }
+        for target in exec_matched {
+            emit(findings, exec_field.clone(), target);
+        }
+    }
+}
+
+/// Scans `text` for Docker Compose-style hostname references to any sibling
+/// service name in `candidate_names` (excluding `current_service`).
+fn find_service_hostname_refs<'a>(
+    text: &str,
+    current_service: &str,
+    candidate_names: &std::collections::BTreeSet<&'a str>,
+    matched: &mut std::collections::BTreeSet<&'a str>,
+) {
+    // Pass 1: URL authority form (`scheme://[userinfo@]<other>[:port][/|?|#|end]`).
+    let bytes = text.as_bytes();
+    let mut search_from = 0;
+    while let Some(rel) = text[search_from..].find("://") {
+        let sep = search_from + rel;
+        search_from = sep + 3;
+
+        // Extract valid RFC 3986 scheme immediately preceding `://`.
+        let mut scheme_start = sep;
+        while scheme_start > 0 {
+            let b = bytes[scheme_start - 1];
+            if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.') {
+                scheme_start -= 1;
+            } else {
+                break;
+            }
+        }
+        let scheme = &text[scheme_start..sep];
+        if scheme.is_empty()
+            || !scheme.as_bytes()[0].is_ascii_alphabetic()
+            || NON_NETWORK_HOST_SCHEMES
+                .iter()
+                .any(|skip| scheme.eq_ignore_ascii_case(skip))
+        {
+            continue;
+        }
+
+        let after_sep = &text[sep + 3..];
+        let token_end = after_sep
+            .find(|ch: char| {
+                ch.is_whitespace()
+                    || matches!(
+                        ch,
+                        '\'' | '"' | '`' | ',' | ';' | ')' | ']' | '}' | '>' | '<' | '\\'
+                    )
+            })
+            .unwrap_or(after_sep.len());
+        let after_scheme = &after_sep[..token_end];
+        let authority_end = after_scheme
+            .find(['/', '?', '#'])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..authority_end];
+        let hostport = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host)| host);
+        if hostport.is_empty() || hostport.starts_with('[') {
+            continue;
+        }
+        let (host, port_valid) = match hostport.split_once(':') {
+            Some((h, port)) => (
+                h,
+                port.is_empty() || is_valid_port_digits(port) || port.starts_with('$'),
+            ),
+            None => (hostport, true),
+        };
+        if port_valid
+            && host != current_service
+            && let Some(&canonical) = candidate_names.get(host)
+        {
+            matched.insert(canonical);
+        }
+    }
+
+    // Pass 2: bare `<other>:<port>` (or `user@<other>:<port>`) at token boundaries.
+    for &candidate in candidate_names {
+        if candidate == current_service {
+            continue;
+        }
+        let needle_len = candidate.len();
+        let mut offset = 0;
+        while let Some(rel) = text[offset..].find(candidate) {
+            let start = offset + rel;
+            let after_name = start + needle_len;
+            offset = after_name;
+
+            if bytes.get(after_name) != Some(&b':') {
+                continue;
+            }
+            if !has_hostport_left_boundary(bytes, start) {
+                continue;
+            }
+            let port_start = after_name + 1;
+            let mut port_end = port_start;
+            while port_end < bytes.len() && bytes[port_end].is_ascii_digit() {
+                port_end += 1;
+            }
+            let port_str = &text[port_start..port_end];
+            if !is_valid_port_digits(port_str) {
+                continue;
+            }
+            if !has_hostport_right_boundary(bytes, port_end) {
+                continue;
+            }
+            matched.insert(candidate);
+            break;
+        }
+    }
+}
+
+fn is_valid_port_digits(port: &str) -> bool {
+    (1..=5).contains(&port.len())
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|num| num > 0)
+}
+
+fn has_hostport_left_boundary(bytes: &[u8], start: usize) -> bool {
+    if start == 0 {
+        return true;
+    }
+    let prev = bytes[start - 1];
+    // Reject shell parameter expansion `${name:offset:len}`.
+    if prev == b'{' && start >= 2 && bytes[start - 2] == b'$' {
+        return false;
+    }
+    prev.is_ascii_whitespace()
+        || matches!(
+            prev,
+            b'=' | b'"' | b'\'' | b'`' | b'(' | b'[' | b'{' | b',' | b';' | b'@'
+        )
+}
+
+fn has_hostport_right_boundary(bytes: &[u8], end: usize) -> bool {
+    let Some(&next) = bytes.get(end) else {
+        return true;
+    };
+    next.is_ascii_whitespace()
+        || matches!(
+            next,
+            b'"' | b'\''
+                | b'`'
+                | b')'
+                | b']'
+                | b'}'
+                | b','
+                | b';'
+                | b'/'
+                | b'?'
+                | b'#'
+                | b'&'
+                | b'|'
+        )
 }
 
 /// HPC019: warns when `services.<svc>.read_only: true` is configured without
@@ -183,15 +731,18 @@ fn lint_read_only_writable_scratch(runtime_plan: &RuntimePlan, findings: &mut Ve
             !is_ro && (container == "/tmp" || container.starts_with("/tmp/"))
         });
         if !has_scratch && !has_writable_tmp {
-            findings.push(LintFinding::warning(
-                "HPC019",
+            findings.push(LintFinding::from_rule(
+                RULE_HPC019,
                 format!(
                     "service '{}' sets read_only: true without slurm.scratch or a writable /tmp mount; temporary writes (Python tempfile, Triton, PyTorch caches) may fail with EROFS",
                     service.name
                 ),
                 Some(service.name.clone()),
                 Some(format!("services.{}.read_only", service.name)),
-                "Configure top-level `slurm.scratch` or mount a writable `/tmp` volume (e.g. `./tmp:/tmp:rw`) when running with `read_only: true`.",
+                Some(
+                    "Configure top-level `slurm.scratch` or mount a writable `/tmp` volume (e.g. `./tmp:/tmp:rw`) when running with `read_only: true`."
+                        .to_string(),
+                ),
             ));
         }
     }
@@ -201,12 +752,15 @@ fn lint_read_only_writable_scratch(runtime_plan: &RuntimePlan, findings: &mut Ve
 /// the right replacement is cluster-specific, so this is not auto-fixable.
 fn lint_cache_path_policy(runtime_plan: &RuntimePlan, findings: &mut Vec<LintFinding>) {
     if let Some(issue) = cache_path_policy_issue(&runtime_plan.cache_dir) {
-        findings.push(LintFinding::warning(
-            "HPC004",
+        findings.push(LintFinding::from_rule(
+            RULE_HPC004,
             issue,
             None,
             Some("slurm.cache_dir".to_string()),
-            "Set slurm.cache_dir to a shared workspace or another filesystem visible from both login and compute nodes. This finding is advisory; `lint --fix` will not rewrite paths.",
+            Some(
+                "Set slurm.cache_dir to a shared workspace or another filesystem visible from both login and compute nodes. This finding is advisory; `lint --fix` will not rewrite paths."
+                    .to_string(),
+            ),
         ));
     }
 }
@@ -223,15 +777,18 @@ fn lint_node_local_volumes(runtime_plan: &RuntimePlan, findings: &mut Vec<LintFi
             if !is_node_local_path(host) {
                 continue;
             }
-            findings.push(LintFinding::warning(
-                "HPC005",
+            findings.push(LintFinding::from_rule(
+                RULE_HPC005,
                 format!(
                     "service '{}' mounts host path '{}' which is typically node-local and not visible from compute nodes",
                     service.name, host
                 ),
                 Some(service.name.clone()),
                 Some(format!("services.{}.volumes", service.name)),
-                "Move the host path under shared storage visible from both login and compute nodes, or use job-local scratch. This finding is advisory; `lint --fix` will not rewrite paths.",
+                Some(
+                    "Move the host path under shared storage visible from both login and compute nodes, or use job-local scratch. This finding is advisory; `lint --fix` will not rewrite paths."
+                        .to_string(),
+                ),
             ));
         }
     }
@@ -251,15 +808,18 @@ fn lint_image_reproducibility(runtime_plan: &RuntimePlan, findings: &mut Vec<Lin
         if image_reference_is_reproducible(reference) {
             continue;
         }
-        findings.push(LintFinding::warning(
-            "HPC007",
+        findings.push(LintFinding::from_rule(
+            RULE_HPC007,
             format!(
                 "service '{}' uses image '{}' which relies on a mutable or missing tag",
                 service.name, reference
             ),
             Some(service.name.clone()),
             Some(format!("services.{}.image", service.name)),
-            "Pin the image by digest (e.g. repo/name@sha256:...), or at least an explicit non-`latest` version tag, for reproducible runs. This finding is advisory; `lint --fix` will not rewrite image references.",
+            Some(
+                "Pin the image by digest (e.g. repo/name@sha256:...), or at least an explicit non-`latest` version tag, for reproducible runs. This finding is advisory; `lint --fix` will not rewrite image references."
+                    .to_string(),
+            ),
         ));
     }
 }
@@ -321,12 +881,12 @@ fn lint_memory_cpu_ratio(plan: &Plan, findings: &mut Vec<LintFinding>) {
     } else {
         return;
     };
-    findings.push(LintFinding::warning(
-        "HPC002",
+    findings.push(LintFinding::from_rule(
+        RULE_HPC002,
         message,
         None,
         Some("slurm.mem".to_string()),
-        recommendation,
+        Some(recommendation.to_string()),
     ));
 }
 
@@ -368,15 +928,18 @@ fn check_bare_memory_unit(
         return;
     }
     let scope = service.map_or_else(String::new, |name| format!("service '{name}' "));
-    findings.push(LintFinding::warning(
-        "HPC009",
+    findings.push(LintFinding::from_rule(
+        RULE_HPC009,
         format!(
             "{scope}{field} is '{}', a bare number Slurm reads as megabytes (MB)",
             value.trim()
         ),
         service.map(str::to_string),
         Some(field.to_string()),
-        "Add an explicit unit suffix (e.g. '4G', '512M') so the memory request is unambiguous.",
+        Some(
+            "Add an explicit unit suffix (e.g. '4G', '512M') so the memory request is unambiguous."
+                .to_string(),
+        ),
     ));
 }
 
@@ -431,30 +994,36 @@ fn lint_ignore_shared_writes(
             if mode == Some("ro") || !host_looks_shared(host, shared_roots) {
                 continue;
             }
-            findings.push(LintFinding::warning(
-                "HPC003",
+            findings.push(LintFinding::from_rule(
+                RULE_HPC003,
                 format!(
                     "service '{}' ignores failures but has a writable mount from '{}' to '{}'",
                     service.name, host, container
                 ),
                 Some(service.name.clone()),
                 Some(format!("services.{}.volumes", service.name)),
-                "Use a read-only mount, write to job-local scratch, or avoid mode=ignore for services that can mutate shared state.",
+                Some(
+                    "Use a read-only mount, write to job-local scratch, or avoid mode=ignore for services that can mutate shared state."
+                        .to_string(),
+                ),
             ));
         }
         if let Some(scratch) = &plan.slurm.scratch
             && scratch.scope == ScratchScope::Shared
             && service_allows_configured_scratch(service)
         {
-            findings.push(LintFinding::warning(
-                "HPC003",
+            findings.push(LintFinding::from_rule(
+                RULE_HPC003,
                 format!(
                     "service '{}' ignores failures while shared scratch is enabled",
                     service.name
                 ),
                 Some(service.name.clone()),
                 Some("slurm.scratch".to_string()),
-                "Disable service scratch for this sidecar or avoid mode=ignore when it writes to shared scratch.",
+                Some(
+                    "Disable service scratch for this sidecar or avoid mode=ignore when it writes to shared scratch."
+                        .to_string(),
+                ),
             ));
         }
     }
@@ -512,14 +1081,17 @@ fn lint_metrics_step_budget(runtime_plan: &RuntimePlan, findings: &mut Vec<LintF
     if estimated_steps < METRICS_STEP_BUDGET_WARNING_THRESHOLD {
         return;
     }
-    findings.push(LintFinding::warning(
-        "HPC015",
+    findings.push(LintFinding::from_rule(
+        RULE_HPC015,
         format!(
             "multi-node metrics sampling ({nodes} nodes, interval {interval}s, {fanout_collectors} fan-out collector(s)) across walltime '{time_raw}' can emit ~{estimated_steps} cumulative srun steps, approaching or exceeding Slurm's default MaxStepCount ({SLURM_DEFAULT_MAX_STEP_COUNT})"
         ),
         None,
         Some("slurm.metrics.interval".to_string()),
-        "Increase slurm.metrics.interval (for example 15-30s on multi-hour multi-node runs) or narrow slurm.metrics.collectors so cumulative sampler steps stay safely below MaxStepCount.",
+        Some(
+            "Increase slurm.metrics.interval (for example 15-30s on multi-hour multi-node runs) or narrow slurm.metrics.collectors so cumulative sampler steps stay safely below MaxStepCount."
+                .to_string(),
+        ),
     ));
 }
 
@@ -563,12 +1135,15 @@ fn lint_phase_log_buffering(runtime_plan: &RuntimePlan, findings: &mut Vec<LintF
                     phase.name
                 )
             };
-            findings.push(LintFinding::warning(
-                "HPC016",
+            findings.push(LintFinding::from_rule(
+                RULE_HPC016,
                 message,
                 Some(service.clone()),
                 Some(format!("slurm.phases[{index}].{slot}")),
-                "Flush stdout per line (e.g. `stdbuf -oL` or explicit `fflush(stdout)`), or switch to a `type: marker` trigger writing JSON lines to `$HPC_COMPOSE_PHASE_FILE`.",
+                Some(
+                    "Flush stdout per line (e.g. `stdbuf -oL` or explicit `fflush(stdout)`), or switch to a `type: marker` trigger writing JSON lines to `$HPC_COMPOSE_PHASE_FILE`."
+                        .to_string(),
+                ),
             ));
         }
     }
@@ -760,15 +1335,18 @@ fn lint_script_double_dollar_vars(raw_spec: &ComposeSpec, findings: &mut Vec<Lin
             continue;
         };
         if let Some(matched) = re.find(script) {
-            findings.push(LintFinding::warning(
-                "HPC018",
+            findings.push(LintFinding::from_rule(
+                RULE_HPC018,
                 format!(
                     "service '{service_name}' script contains '{}', which POSIX sh expands as the shell PID (`$$`) followed by literal text because `script:` does not run submit-host interpolation",
                     matched.as_str()
                 ),
                 Some(service_name.clone()),
                 Some(format!("services.{service_name}.script")),
-                "Write single `$VAR` / `${VAR}` inside `script:` blocks; `$$` escaping is only needed in submit-host interpolated fields.",
+                Some(
+                    "Write single `$VAR` / `${VAR}` inside `script:` blocks; `$$` escaping is only needed in submit-host interpolated fields."
+                        .to_string(),
+                ),
             ));
         }
     }
@@ -813,24 +1391,24 @@ fn check_raw_env_entry(
     findings: &mut Vec<LintFinding>,
 ) {
     if let Some(kind) = detect_high_confidence_secret_text(raw_value) {
-        findings.push(LintFinding::warning(
-            "HPC017",
+        findings.push(LintFinding::from_rule(
+            RULE_HPC017,
             format!("{field} appears to contain {kind} written directly in the compose spec"),
             service.map(str::to_string),
             Some(field.to_string()),
-            HPC017_RECOMMENDATION,
+            Some(HPC017_RECOMMENDATION.to_string()),
         ));
         return;
     }
     if is_credential_env_key(key) && is_literal_secret_value(raw_value) {
-        findings.push(LintFinding::warning(
-            "HPC017",
+        findings.push(LintFinding::from_rule(
+            RULE_HPC017,
             format!(
                 "{field} sets a literal value for sensitive environment variable '{key}' in the compose spec"
             ),
             service.map(str::to_string),
             Some(field.to_string()),
-            HPC017_RECOMMENDATION,
+            Some(HPC017_RECOMMENDATION.to_string()),
         ));
     }
 }
@@ -844,12 +1422,12 @@ fn check_raw_text_secret(
     let Some(kind) = detect_high_confidence_secret_text(raw_text) else {
         return false;
     };
-    findings.push(LintFinding::warning(
-        "HPC017",
+    findings.push(LintFinding::from_rule(
+        RULE_HPC017,
         format!("{field} appears to contain {kind} written directly in the compose spec"),
         service.map(str::to_string),
         Some(field.to_string()),
-        HPC017_RECOMMENDATION,
+        Some(HPC017_RECOMMENDATION.to_string()),
     ));
     true
 }
@@ -1569,5 +2147,211 @@ services:
             !with_scratch.iter().any(|f| f.code == "HPC019"),
             "slurm.scratch should clear HPC019: {with_scratch:?}"
         );
+    }
+
+    #[test]
+    fn hpc021_warns_when_estimated_batch_script_approaches_slurm_max_script_size() {
+        use std::path::PathBuf;
+
+        use crate::runtime_plan::{RuntimePlan, RuntimeService};
+        use crate::spec::{RuntimeConfig, ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig};
+
+        let make_service = |name: String, execution: ExecutionSpec| RuntimeService {
+            read_only: false,
+            name,
+            runtime_image: PathBuf::from("/cache/x.sqsh"),
+            execution,
+            environment: Vec::new(),
+            volumes: Vec::new(),
+            working_dir: None,
+            wrap: None,
+            depends_on: Vec::new(),
+            readiness: None,
+            assertions: None,
+            failure_policy: ServiceFailurePolicy::default(),
+            placement: crate::planner::ServicePlacement::default(),
+            slurm: ServiceSlurmConfig::default(),
+            prepare: None,
+            source: ImageSource::Host,
+        };
+        let make_plan = |services: Vec<RuntimeService>| RuntimePlan {
+            name: "size-test".into(),
+            cache_dir: PathBuf::from("/cache"),
+            runtime: RuntimeConfig::default(),
+            slurm: SlurmConfig::default(),
+            ordered_services: services,
+        };
+
+        // 500 services (~2.4 MB) stay safely below the 3.5 MB warning threshold.
+        let medium = make_plan(
+            (0..500)
+                .map(|i| make_service(format!("svc{i}"), ExecutionSpec::ImageDefault))
+                .collect(),
+        );
+        let mut medium_findings = Vec::new();
+        lint_batch_script_size(&medium, &mut medium_findings);
+        assert!(
+            medium_findings.is_empty(),
+            "500 services should not trigger HPC021: {medium_findings:?}"
+        );
+
+        // 750 services (~3.6 MB) trigger HPC021 approaching Slurm's 4 MB max_script_size.
+        let large = make_plan(
+            (0..750)
+                .map(|i| make_service(format!("svc{i}"), ExecutionSpec::ImageDefault))
+                .collect(),
+        );
+        let mut large_findings = Vec::new();
+        lint_batch_script_size(&large, &mut large_findings);
+        assert_eq!(large_findings.len(), 1);
+        assert_eq!(large_findings[0].code, RULE_HPC021.code);
+        assert!(
+            large_findings[0].message.contains("max_script_size"),
+            "{}",
+            large_findings[0].message
+        );
+
+        // A single service with a 3.6 MB inline script also triggers HPC021.
+        let huge_script = make_plan(vec![make_service(
+            "big".into(),
+            ExecutionSpec::Exec(vec!["/bin/sh".into(), "-lc".into(), "a".repeat(3_600_000)]),
+        )]);
+        let mut script_findings = Vec::new();
+        lint_batch_script_size(&huge_script, &mut script_findings);
+        assert_eq!(script_findings.len(), 1);
+        assert_eq!(script_findings[0].code, RULE_HPC021.code);
+    }
+
+    #[test]
+    fn hpc022_flags_docker_style_service_hostnames_and_avoids_false_positives() {
+        let temp = tempfile::tempdir().expect("temporary project");
+        let path = temp.path().join("compose.yaml");
+        let yaml = r#"
+name: hostname-lint-test
+services:
+  redis:
+    image: redis:7-alpine
+    environment:
+      SELF_URL: "redis://redis:6379"
+  vllm:
+    image: python:3.12
+    command: ["python", "-m", "vllm"]
+  db:
+    image: postgres:16
+  api:
+    image: python:3.12
+    command: ["python", "-m", "api"]
+  worker:
+    image: python:3.12
+    volumes:
+      - ./redis:/data:ro
+    environment:
+      REDIS_URL: "redis://redis:6379"
+      LLM_BASE: "http://vllm:8000/v1"
+      DATABASE_URL: "postgresql://u:p@db:5432/app"
+      REDIS_ADDR: "redis:6379"
+      HEALTH_OK: "http://127.0.0.1:8000/health"
+      LOCALHOST_OK: "http://localhost:8000/health"
+      EXTERNAL_API: "https://api.openai.com/v1"
+      IMAGE_REF: "redis:7-alpine"
+      DOCKER_URI: "docker://redis:7"
+      LOCAL_PATH: "/path/to/redis:123"
+      MOUNT_LIKE: "./redis:/data:ro"
+      PROSE_MENTION: "waiting for redis and db"
+    command: ["python", "worker.py", "--host", "redis:6379"]
+  client:
+    image: python:3.12
+    script: |
+      curl -fsS http://vllm/health
+      echo "${redis:0:5}"
+"#;
+        std::fs::write(&path, yaml).expect("compose fixture");
+        let raw_spec: ComposeSpec = serde_norway::from_str(yaml).expect("raw spec");
+        let spec =
+            ComposeSpec::load_with_interpolation_vars_from_str(&path, yaml, &Default::default())
+                .expect("validated spec");
+        let plan = crate::planner::build_plan(&path, spec).expect("plan");
+        let runtime_plan = crate::runtime_plan::build_runtime_plan(&plan);
+
+        let analysis = analyze_plan_with_raw_spec(&plan, &runtime_plan, Some(&raw_spec), None);
+        let hpc022: Vec<_> = analysis
+            .findings
+            .iter()
+            .filter(|f| f.code == RULE_HPC022.code)
+            .collect();
+
+        let fields: Vec<(&str, &str)> = hpc022
+            .iter()
+            .map(|f| {
+                (
+                    f.service.as_deref().unwrap_or(""),
+                    f.field.as_deref().unwrap_or(""),
+                )
+            })
+            .collect();
+        assert_eq!(
+            fields,
+            vec![
+                ("client", "services.client.script"),
+                ("worker", "services.worker.environment.DATABASE_URL"),
+                ("worker", "services.worker.environment.LLM_BASE"),
+                ("worker", "services.worker.environment.REDIS_ADDR"),
+                ("worker", "services.worker.environment.REDIS_URL"),
+                ("worker", "services.worker.command"),
+            ],
+            "unexpected HPC022 findings: {hpc022:?}"
+        );
+        for finding in &hpc022 {
+            assert_eq!(finding.level, LintLevel::Warning);
+            assert!(
+                finding.message.contains("Docker Compose DNS"),
+                "{}",
+                finding.message
+            );
+            let rec = finding.recommendation.as_deref().unwrap_or("");
+            assert!(rec.contains("127.0.0.1"), "{rec}");
+            assert!(rec.contains("${HPC_COMPOSE_PRIMARY_NODE}"), "{rec}");
+        }
+
+        // Direct helper call (without raw_spec) also detects every pattern.
+        let mut direct = Vec::new();
+        check_service_name_as_hostname(&plan, &mut direct);
+        assert_eq!(direct.len(), hpc022.len());
+    }
+
+    #[test]
+    fn hpc022_triggers_on_zero_shipped_examples() {
+        let examples_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+
+        let mut checked = 0_usize;
+        for entry in std::fs::read_dir(&examples_dir).expect("read examples/") {
+            let path = entry.expect("example entry").path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("yaml") {
+                continue;
+            }
+            let input = crate::spec::ComposeInput::capture(std::slice::from_ref(&path));
+            let mut vars = std::collections::BTreeMap::new();
+            vars.insert("USER".to_string(), "ci".to_string());
+            vars.insert("HOME".to_string(), "/tmp/hpc-compose-ci-home".to_string());
+            if let Some(secrets) = input.secrets() {
+                for secret_name in secrets.keys() {
+                    vars.insert(secret_name.clone(), "placeholder".to_string());
+                }
+            }
+            let resolved = input
+                .resolve(&vars)
+                .unwrap_or_else(|err| panic!("failed to resolve {}: {err:#}", path.display()));
+            let plan = crate::planner::build_plan(&path, resolved.spec)
+                .unwrap_or_else(|err| panic!("failed to plan {}: {err:#}", path.display()));
+            let mut findings = Vec::new();
+            check_service_name_as_hostname_with_raw(&plan, Some(&resolved.raw_spec), &mut findings);
+            assert!(
+                findings.is_empty(),
+                "example {} unexpectedly triggered HPC022: {findings:?}",
+                path.display()
+            );
+            checked += 1;
+        }
+        assert!(checked > 20, "expected shipped examples, checked {checked}");
     }
 }

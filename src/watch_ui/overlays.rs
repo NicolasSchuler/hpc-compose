@@ -34,58 +34,30 @@ use crate::term::StyleContext;
 use crate::time_util::{format_duration_human, format_gpu_time};
 use unicode_width::UnicodeWidthStr;
 
-/// Keybindings the help overlay lists, in reading order; restart and stop
-/// only where the job supports them, and `q` in the words of its action.
-pub(super) fn help_entries(m: &WatchFrameModel<'_>) -> Vec<(&'static str, &'static str)> {
-    let mut entries = vec![
+/// One titled section of the keybinding help.
+struct HelpGroup {
+    title: &'static str,
+    /// Which side of the two-column layout shows the group.
+    right_column: bool,
+    entries: Vec<(&'static str, &'static str)>,
+}
+
+/// Keybindings the help overlay lists, grouped by what they act on; restart
+/// and stop only where the job supports them, and `q` in the words of its
+/// action. Keys that differ only in case are named by what each one does in
+/// its own group: `f` finds in LOGS while `F` lists files in ACTIONS.
+fn help_groups(m: &WatchFrameModel<'_>) -> Vec<HelpGroup> {
+    let mut nav = vec![
         ("Tab", "focus Services / Logs"),
         ("j k Up Down", "select / scroll"),
         ("1..9", "jump to service 1..9"),
         ("g G", "first / last"),
         ("Enter", "service details"),
         ("/", "filter services"),
-        ("f", "find in logs (live)"),
-        ("n N", "older / newer match"),
-        ("e E", "older / newer error"),
-        ("Space / p", "pause / follow logs"),
-        ("P", "cycle telemetry panel"),
-        ("t", "telemetry window"),
-        ("PgUp PgDn", "page the log"),
-        ("Home End", "oldest / live"),
-        ("a", "this / all services"),
-        ("w", "wrap long lines"),
-        ("z", "zoom pane (clean copy)"),
         ("o", "sort: graph / triage"),
-        ("v", "quality: gaps, patterns"),
-        ("L", "open log in $PAGER"),
-        // Not a key: the table's abbreviated columns, spelled out.
-        ("RST EXT", "restarts used/max, last exit code"),
     ];
-    // Copy keys only where they copy something: a replay has no cluster to
-    // pull from or open a shell on (the copy menu and footer agree), and
-    // its log ends where the recording does.
-    if m.archive_mode {
-        if let Some(entry) = entries.iter_mut().find(|(key, _)| *key == "Home End") {
-            entry.1 = "oldest / last recorded line";
-        }
-        entries.push(("y", "copy: l s d y"));
-        entries.push(("d l s x", "copy debug, logs, stats, export"));
-    } else {
-        entries.push(("y", "copy: l a p s d h y"));
-        entries.push(("d l s x X", "copy debug, logs, stats, export, shell"));
-    }
     if m.jobs.len() >= 2 {
-        entries.push(("< > J", "prev / next / recent jobs"));
-    }
-    entries.push(("D F", "service DAG / files"));
-    if !m.readonly
-        && !m.archive_mode
-        && !m.snapshot.scheduler.terminal
-        && m.hold_state.is_none()
-        && restart_supported(&m.snapshot.record)
-    {
-        entries.push(("r", "restart service (y confirm)"));
-        entries.push(("c", "graceful stop (y confirm)"));
+        nav.push(("< > J", "prev / next / job list"));
     }
     let quit = if m.archive_mode || m.hold_state.is_some() {
         "exit"
@@ -95,16 +67,93 @@ pub(super) fn help_entries(m: &WatchFrameModel<'_>) -> Vec<(&'static str, &'stat
             QuitAction::StopJob => "stop job & quit",
         }
     };
-    if !m.archive_mode {
-        entries.push(("R", "refresh scheduler now"));
-    }
-    entries.extend([
-        ("m", "mouse wheel / select"),
-        ("Ctrl-L", "redraw screen"),
+    nav.extend([
+        // Not a key: the table's abbreviated columns, spelled out.
+        ("RST EXT", "restarts, last exit code"),
         ("Esc", "close / clear / unzoom"),
         ("q", quit),
     ]);
-    entries
+    let logs = vec![
+        ("f", "find in logs (live)"),
+        ("n N", "older / newer match"),
+        ("e E", "older / newer error"),
+        ("Space / p", "pause / follow logs"),
+        ("PgUp PgDn", "page the log"),
+        // A replay's log ends where the recording does.
+        (
+            "Home End",
+            if m.archive_mode {
+                "oldest / last recorded"
+            } else {
+                "oldest / live"
+            },
+        ),
+        ("a", "this / all services"),
+        ("w", "wrap long lines"),
+        ("L", "open log in $PAGER"),
+    ];
+    let telemetry = vec![
+        ("P", "cycle telemetry panel"),
+        ("t", "telemetry window"),
+        ("v", "quality: gaps, patterns"),
+    ];
+    let mut actions = vec![("D F", "service DAG / files")];
+    if !m.readonly
+        && !m.archive_mode
+        && !m.snapshot.scheduler.terminal
+        && m.hold_state.is_none()
+        && restart_supported(&m.snapshot.record)
+    {
+        actions.push(("r", "restart service (asks)"));
+        actions.push(("c", "graceful stop (asks)"));
+    }
+    if !m.archive_mode {
+        actions.push(("R", "refresh scheduler now"));
+    }
+    actions.extend([
+        ("m", "mouse wheel / drag copy"),
+        ("Ctrl-L", "redraw screen"),
+    ]);
+    // Copy keys only where they copy something: a replay has no cluster to
+    // pull from or open a shell on (the copy menu and footer agree).
+    let copy = if m.archive_mode {
+        vec![
+            ("y", "copy: l s d y"),
+            ("d l s", "copy debug, logs, stats"),
+            ("x", "copy export"),
+            ("z", "zoom pane (clean copy)"),
+        ]
+    } else {
+        vec![
+            ("y", "copy: l a p s d h y"),
+            ("d l s", "copy debug, logs, stats"),
+            ("x X", "copy export / shell"),
+            ("z", "zoom pane (clean copy)"),
+        ]
+    };
+    [
+        ("NAV", false, nav),
+        ("LOGS", true, logs),
+        ("TELEMETRY", true, telemetry),
+        ("ACTIONS", false, actions),
+        ("COPY", true, copy),
+    ]
+    .into_iter()
+    .map(|(title, right_column, entries)| HelpGroup {
+        title,
+        right_column,
+        entries,
+    })
+    .collect()
+}
+
+/// Every keybinding of [`help_groups`], in reading order.
+#[cfg(test)]
+pub(super) fn help_entries(m: &WatchFrameModel<'_>) -> Vec<(&'static str, &'static str)> {
+    help_groups(m)
+        .into_iter()
+        .flat_map(|group| group.entries)
+        .collect()
 }
 
 /// Packs `segments` into overlay lines of at most `width` cells, joined by
@@ -166,68 +215,72 @@ fn wrap_words(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// Lays the keybindings out in `columns` columns of at most `max_inner`
-/// cells in total, wrapping long actions under their own text. Returns the
+/// How the keybinding help is laid out.
+#[derive(Debug, Clone, Copy)]
+struct HelpShape {
+    two_columns: bool,
+    /// A blank row between groups.
+    spaced: bool,
+}
+
+/// Lays the keybinding groups out within `max_inner` cells, each under a
+/// titled rule, wrapping long actions under their own text. Returns the
 /// content rows and the inner width, or `None` when an action would get
 /// fewer than 12 cells.
 fn help_layout(
-    entries: &[(&str, &str)],
-    columns: usize,
+    groups: &[HelpGroup],
+    shape: HelpShape,
     max_inner: usize,
+    g: &Glyphs,
     style: &StyleContext,
 ) -> Option<(Vec<String>, usize)> {
-    let key_width = entries
-        .iter()
+    const GUTTER: usize = 2;
+    let entries = || groups.iter().flat_map(|group| &group.entries);
+    let key_width = entries()
         .map(|(key, _)| UnicodeWidthStr::width(*key))
         .max()
         .unwrap_or(1);
-    let longest_action = entries
-        .iter()
+    let longest_action = entries()
         .map(|(_, action)| UnicodeWidthStr::width(*action))
         .max()
         .unwrap_or(1);
-    let gutter = 3;
-    let column = (key_width + 1 + longest_action)
-        .min(max_inner.saturating_sub(gutter * (columns - 1)) / columns);
+    let room = if shape.two_columns {
+        max_inner.saturating_sub(GUTTER) / 2
+    } else {
+        max_inner
+    };
+    let column = (key_width + 1 + longest_action).min(room);
     let action_width = column.checked_sub(key_width + 1)?;
     if action_width < 12 {
         return None;
     }
-    let blocks = entries
-        .iter()
-        .map(|(key, action)| {
-            wrap_words(action, action_width)
-                .into_iter()
-                .enumerate()
-                .map(|(index, part)| {
-                    let key = if index == 0 {
-                        style.heading(&pad_line(key, key_width))
-                    } else {
-                        " ".repeat(key_width)
-                    };
-                    pad_line(&format!("{key} {part}"), column)
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    let total = blocks.iter().map(Vec::len).sum::<usize>();
-    let per_column = total.div_ceil(columns);
-    // Fill columns in reading order without splitting an entry.
-    let mut filled: Vec<Vec<String>> = vec![Vec::new()];
-    for block in blocks {
-        let current = filled.last().map_or(0, Vec::len);
-        if current > 0 && current + block.len() > per_column && filled.len() < columns {
-            filled.push(Vec::new());
+    let mut columns = vec![Vec::new(); if shape.two_columns { 2 } else { 1 }];
+    for group in groups {
+        let lines = &mut columns[usize::from(shape.two_columns && group.right_column)];
+        if shape.spaced && !lines.is_empty() {
+            lines.push(pad_line("", column));
         }
-        if let Some(last) = filled.last_mut() {
-            last.extend(block);
+        let rule = g.hbar.repeat(column - visible_width(group.title) - 1);
+        lines.push(format!(
+            "{} {}",
+            style.info(group.title),
+            style.muted(&rule)
+        ));
+        for (key, action) in &group.entries {
+            for (index, part) in wrap_words(action, action_width).iter().enumerate() {
+                let key = if index == 0 {
+                    style.heading(&pad_line(key, key_width))
+                } else {
+                    " ".repeat(key_width)
+                };
+                lines.push(pad_line(&format!("{key} {part}"), column));
+            }
         }
     }
-    let rows = filled.iter().map(Vec::len).max().unwrap_or(0);
-    let separator = " ".repeat(gutter);
+    let rows = columns.iter().map(Vec::len).max().unwrap_or(0);
     let lines = (0..rows)
         .map(|row| {
-            filled
+            columns
                 .iter()
                 .map(|lines| {
                     lines
@@ -236,11 +289,10 @@ fn help_layout(
                         .unwrap_or_else(|| pad_line("", column))
                 })
                 .collect::<Vec<_>>()
-                .join(&separator)
+                .join(&" ".repeat(GUTTER))
         })
         .collect();
-    let inner = column * filled.len() + gutter * (filled.len() - 1);
-    Some((lines, inner))
+    Some((lines, column * columns.len() + GUTTER * (columns.len() - 1)))
 }
 
 /// The `rows` rows of an overlay's `content` from row `scroll` on, with a row
@@ -282,10 +334,13 @@ pub(super) fn scrolled_rows(
     (out, first)
 }
 
-/// Draws the keybinding help as a framed box centered over the body. The
-/// box uses as many columns as the width allows (two when they fit, so it
-/// reads as a table), wraps long actions instead of cutting them, and only
-/// lists fewer bindings when even the narrowest layout is too tall.
+/// Below this width the help prefers one column of groups, when it fits.
+const HELP_TWO_COLUMN_MIN_WIDTH: usize = 90;
+
+/// Draws the grouped keybinding help as a framed box centered over the body:
+/// two columns of groups on wide terminals or where one column is too tall,
+/// else one. Long actions wrap instead of being cut, and a list taller than
+/// the body scrolls.
 pub(super) fn overlay_help(
     mut body: Vec<String>,
     m: &WatchFrameModel<'_>,
@@ -294,15 +349,22 @@ pub(super) fn overlay_help(
 ) -> (Vec<String>, usize) {
     let style = &m.style;
     let height = body.len();
-    let entries = help_entries(m);
-    let copy_hint = "copy: m turns mouse capture off, then drag; z zooms for clean copies";
+    let groups = help_groups(m);
+    let plain_lines = || {
+        groups
+            .iter()
+            .flat_map(|group| {
+                let entries = group
+                    .entries
+                    .iter()
+                    .map(|(key, action)| format!("{} {action}", style.heading(key)));
+                std::iter::once(style.info(group.title)).chain(entries)
+            })
+            .collect::<Vec<_>>()
+    };
     if height < 5 || width < 30 {
         // No room for a frame: list the bindings from the scroll position.
-        let lines = entries
-            .iter()
-            .map(|(key, action)| format!("{} {action}", style.heading(key)))
-            .collect::<Vec<_>>();
-        let (lines, scroll) = scrolled_rows(lines, height, m.overlay_scroll, g, style);
+        let (lines, scroll) = scrolled_rows(plain_lines(), height, m.overlay_scroll, g, style);
         let mut lines = lines
             .into_iter()
             .map(|line| fit_line(&line, width))
@@ -312,27 +374,23 @@ pub(super) fn overlay_help(
     }
     let max_inner = width.saturating_sub(6);
     let max_rows = height - 2;
-    let layouts = [2, 3, 4, 1]
+    let wide = width >= HELP_TWO_COLUMN_MIN_WIDTH;
+    let layouts = [(wide, true), (wide, false), (!wide, true), (!wide, false)]
         .into_iter()
-        .filter_map(|columns| help_layout(&entries, columns, max_inner, style))
+        .filter_map(|(two_columns, spaced)| {
+            let shape = HelpShape {
+                two_columns,
+                spaced,
+            };
+            help_layout(&groups, shape, max_inner, g, style)
+        })
         .collect::<Vec<_>>();
     let (mut content, inner) = layouts
         .iter()
         .find(|(lines, _)| lines.len() <= max_rows)
         .or_else(|| layouts.iter().min_by_key(|(lines, _)| lines.len()))
         .cloned()
-        .unwrap_or_else(|| {
-            (
-                entries
-                    .iter()
-                    .map(|(key, action)| format!("{} {action}", style.heading(key)))
-                    .collect(),
-                max_inner,
-            )
-        });
-    // The copy hint closes the list; a list taller than the box scrolls.
-    let hint = wrap_words(copy_hint, inner);
-    content.extend(hint.iter().map(|line| style.muted(line)));
+        .unwrap_or_else(|| (plain_lines(), max_inner));
     let scroll;
     (content, scroll) = scrolled_rows(content, max_rows, m.overlay_scroll, g, style);
     let box_width = inner + 4;

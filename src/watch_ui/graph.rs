@@ -252,7 +252,9 @@ fn lifecycle_lines(
     else {
         return vec![style.muted("lifecycle: no service has started yet")];
     };
-    let live_end = (!m.archive_mode && !m.snapshot.scheduler.terminal).then_some(m.now);
+    let live_end = ((!m.archive_mode || m.replay_badge.is_some())
+        && !m.snapshot.scheduler.terminal)
+        .then_some(m.now);
     let end = services
         .iter()
         .flat_map(|service| [service.started_at, service.ready_at, service.finished_at])

@@ -1,16 +1,20 @@
 //! Service dependency graph for one tracked job, laid out in topological
 //! layers so presentation surfaces can draw `depends_on` edges top-down.
 //!
-//! The graph is read tolerantly from the job's effective config snapshot (or
-//! from its compose file when no snapshot was recorded) as untyped YAML, so a
-//! spec written by an older or newer `hpc-compose` still yields a graph.
+//! The graph is decoded through [`TypedConfigSnapshot`] from the job's
+//! effective config snapshot (or from its compose file when no snapshot was
+//! recorded), tolerating unknown fields from older or newer `hpc-compose`
+//! versions without untyped YAML map walks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::Serialize;
-use serde_norway::Value;
 
+use crate::job::repository::{
+    TypedConfigSnapshot, TypedHealthcheckSnapshot, TypedHealthcheckTest, TypedReadinessSnapshot,
+    TypedServiceSlurmSnapshot, TypedServiceSnapshot,
+};
 use crate::job::{PsServiceRow, ServiceStatus, SubmissionRecord, is_regular_file_within_boundary};
 
 /// Compose files larger than this are not parsed for the graph.
@@ -174,11 +178,11 @@ pub(crate) fn service_was_launched(row: &PsServiceRow) -> bool {
 fn load_config_document(
     record: &SubmissionRecord,
     archive_boundary: Option<&Path>,
-) -> Option<Value> {
+) -> Option<TypedConfigSnapshot> {
     if let Some(snapshot) = record.config_snapshot_yaml.as_deref()
-        && let Ok(value) = crate::spec::parse_upgraded_snapshot_yaml(snapshot)
+        && let Ok(parsed) = TypedConfigSnapshot::from_yaml_str(snapshot)
     {
-        return Some(value);
+        return Some(parsed);
     }
     if !is_regular_file_within_boundary(&record.compose_file, archive_boundary) {
         return None;
@@ -188,43 +192,39 @@ fn load_config_document(
         return None;
     }
     let raw = std::fs::read_to_string(&record.compose_file).ok()?;
-    crate::spec::parse_upgraded_snapshot_yaml(&raw)
-        .or_else(|_| serde_norway::from_str::<Value>(&raw).map_err(anyhow::Error::from))
-        .ok()
+    TypedConfigSnapshot::from_yaml_str(&raw).ok()
 }
 
-fn graph_from_document(document: Option<&Value>, fallback_services: &[String]) -> ServiceGraph {
+fn graph_from_document(
+    document: Option<&TypedConfigSnapshot>,
+    fallback_services: &[String],
+) -> ServiceGraph {
     let complete_on: BTreeSet<String> = document
-        .and_then(|doc| doc.get("slurm").or_else(|| doc.get("x-slurm")))
-        .and_then(|slurm| slurm.get("complete_on"))
-        .map(string_list)
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
+        .and_then(TypedConfigSnapshot::effective_slurm)
+        .map(|slurm| slurm.complete_on.iter().cloned().collect())
+        .unwrap_or_default();
 
     let mut nodes: BTreeMap<String, ServiceGraphNode> = BTreeMap::new();
     let mut edges: BTreeSet<ServiceGraphEdge> = BTreeSet::new();
     let mut cycle_broken = false;
-    if let Some(services) = document
-        .and_then(|doc| doc.get("services"))
-        .and_then(Value::as_mapping)
-    {
-        for (name, service) in services {
-            let Some(name) = name.as_str() else {
-                continue;
-            };
+    if let Some(doc) = document {
+        for (name, service) in &doc.services {
             nodes.insert(
-                name.to_string(),
+                name.clone(),
                 node_from_service(name, service, complete_on.contains(name)),
             );
-            for (upstream, condition) in depends_on_entries(service.get("depends_on")) {
-                if upstream == name {
+            for dep in &service.depends_on {
+                if dep.service == *name {
                     cycle_broken = true;
                     continue;
                 }
+                let condition = dep
+                    .condition
+                    .as_deref()
+                    .map_or("started", normalize_condition);
                 edges.insert(ServiceGraphEdge {
-                    from: upstream,
-                    to: name.to_string(),
+                    from: dep.service.clone(),
+                    to: name.clone(),
                     condition,
                 });
             }
@@ -257,16 +257,7 @@ fn graph_from_document(document: Option<&Value>, fallback_services: &[String]) -
             .cmp(&right.layer)
             .then_with(|| left.name.cmp(&right.name))
     });
-    let job_name = document.and_then(|doc| {
-        doc.get("slurm")
-            .or_else(|| doc.get("x-slurm"))
-            .and_then(|slurm| slurm.get("job_name"))
-            .or_else(|| doc.get("name"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_string)
-    });
+    let job_name = document.and_then(TypedConfigSnapshot::effective_job_name);
     ServiceGraph {
         nodes: ordered,
         edges,
@@ -355,46 +346,22 @@ fn bare_node(name: &str, completes_job: bool) -> ServiceGraphNode {
     }
 }
 
-fn node_from_service(name: &str, service: &Value, completes_job: bool) -> ServiceGraphNode {
-    let slurm = service.get("slurm").or_else(|| service.get("x-slurm"));
+fn node_from_service(
+    name: &str,
+    service: &TypedServiceSnapshot,
+    completes_job: bool,
+) -> ServiceGraphNode {
+    let slurm = service.effective_slurm();
     ServiceGraphNode {
-        image: service
-            .get("image")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        image: service.image.clone(),
         node_placement: slurm.and_then(placement_label),
         gpus: gpu_count(service),
         readiness_label: service
-            .get("readiness")
-            .or_else(|| slurm.and_then(|s| s.get("readiness")))
+            .effective_readiness()
             .and_then(readiness_label)
-            .or_else(|| service.get("healthcheck").and_then(healthcheck_label)),
+            .or_else(|| service.healthcheck.as_ref().and_then(healthcheck_label)),
         ports: port_labels(service),
         ..bare_node(name, completes_job)
-    }
-}
-
-/// Reads `depends_on` in list form (`[db]`, implying `started`) or mapping
-/// form (`{db: {condition: service_healthy}}`).
-fn depends_on_entries(value: Option<&Value>) -> Vec<(String, &'static str)> {
-    match value {
-        Some(Value::Sequence(items)) => items
-            .iter()
-            .filter_map(Value::as_str)
-            .map(|name| (name.to_string(), "started"))
-            .collect(),
-        Some(Value::Mapping(map)) => map
-            .iter()
-            .filter_map(|(name, spec)| {
-                let name = name.as_str()?;
-                let condition = spec
-                    .get("condition")
-                    .and_then(Value::as_str)
-                    .map_or("started", normalize_condition);
-                Some((name.to_string(), condition))
-            })
-            .collect(),
-        _ => Vec::new(),
     }
 }
 
@@ -406,22 +373,18 @@ fn normalize_condition(raw: &str) -> &'static str {
     }
 }
 
-fn readiness_label(readiness: &Value) -> Option<String> {
-    let kind = readiness.get("type").and_then(Value::as_str)?;
+fn readiness_label(readiness: &TypedReadinessSnapshot) -> Option<String> {
+    let kind = readiness.kind.as_deref()?;
     Some(match kind {
-        "tcp" => match readiness.get("port").and_then(scalar_text) {
+        "tcp" => match readiness.port.as_deref() {
             Some(port) => format!("tcp:{port}"),
             None => "tcp".to_string(),
         },
-        "http" => match readiness
-            .get("url")
-            .and_then(Value::as_str)
-            .and_then(url_port)
-        {
+        "http" => match readiness.url.as_deref().and_then(url_port) {
             Some(port) => format!("http:{port}"),
             None => "http".to_string(),
         },
-        "sleep" => match readiness.get("seconds").and_then(Value::as_u64) {
+        "sleep" => match readiness.seconds {
             Some(seconds) => format!("sleep:{seconds}s"),
             None => "sleep".to_string(),
         },
@@ -432,28 +395,25 @@ fn readiness_label(readiness: &Value) -> Option<String> {
 /// Summarizes a Compose `healthcheck` the way `hpc-compose` translates it:
 /// `curl`/`wget` URLs become `http:<port>`, `nc <host> <port>` becomes
 /// `tcp:<port>`, and anything else is an opaque `cmd` probe.
-fn healthcheck_label(healthcheck: &Value) -> Option<String> {
-    if healthcheck.get("disable").and_then(Value::as_bool) == Some(true) {
+fn healthcheck_label(healthcheck: &TypedHealthcheckSnapshot) -> Option<String> {
+    if healthcheck.disable == Some(true) {
         return None;
     }
-    let argv: Vec<String> = match healthcheck.get("test")? {
-        Value::Sequence(items) => {
-            if items.len() == 1
-                && items[0]
-                    .as_str()
-                    .is_some_and(|first| first.trim() == "NONE")
-            {
+    let argv: Vec<String> = match healthcheck.test.as_ref()? {
+        TypedHealthcheckTest::Sequence(items) => {
+            if items.len() == 1 && items[0].trim() == "NONE" {
                 return None;
             }
             items
                 .iter()
-                .filter_map(Value::as_str)
-                .flat_map(str::split_whitespace)
+                .flat_map(|item| item.split_whitespace())
                 .map(str::to_string)
                 .collect()
         }
-        Value::String(command) => command.split_whitespace().map(str::to_string).collect(),
-        _ => return Some("cmd".to_string()),
+        TypedHealthcheckTest::Shell(command) => {
+            command.split_whitespace().map(str::to_string).collect()
+        }
+        TypedHealthcheckTest::Opaque => return Some("cmd".to_string()),
     };
     if argv.is_empty() {
         return None;
@@ -493,25 +453,24 @@ fn url_port(url: &str) -> Option<u16> {
     }
 }
 
-fn placement_label(slurm: &Value) -> Option<String> {
-    let placement = slurm.get("placement");
-    let from_placement = |key: &str| placement.and_then(|p| p.get(key));
-    if let Some(range) = from_placement("node_range").and_then(scalar_text) {
+fn placement_label(slurm: &TypedServiceSlurmSnapshot) -> Option<String> {
+    let placement = slurm.placement.as_ref();
+    if let Some(range) = placement.and_then(|p| p.node_range.as_deref()) {
         return Some(format!("node {range}"));
     }
-    if let Some(index) = slurm.get("node_index").and_then(scalar_text) {
+    if let Some(index) = slurm.node_index.as_deref() {
         return Some(format!("node {index}"));
     }
-    if let Some(partner) = from_placement("share_with").and_then(Value::as_str) {
+    if let Some(partner) = placement.and_then(|p| p.share_with.as_deref()) {
         return Some(format!("with {partner}"));
     }
-    if let Some(count) = from_placement("node_count").and_then(Value::as_u64) {
+    if let Some(count) = placement.and_then(|p| p.node_count) {
         return Some(plural_nodes(count));
     }
-    if let Some(percent) = from_placement("node_percent").and_then(Value::as_u64) {
+    if let Some(percent) = placement.and_then(|p| p.node_percent) {
         return Some(format!("{percent}% of nodes"));
     }
-    slurm.get("nodes").and_then(Value::as_u64).map(plural_nodes)
+    slurm.nodes.map(plural_nodes)
 }
 
 fn plural_nodes(count: u64) -> String {
@@ -524,20 +483,14 @@ fn plural_nodes(count: u64) -> String {
 
 /// GPUs requested by a service: `slurm.gpus`, then `gpus_per_node`, then a
 /// `gres` count (`gpu:4`, `gpu:a100:4`), then a Compose device reservation.
-fn gpu_count(service: &Value) -> Option<u32> {
-    let slurm = service.get("slurm").or_else(|| service.get("x-slurm"));
-    let field = |key: &str| {
-        slurm
-            .and_then(|s| s.get(key))
-            .and_then(Value::as_u64)
-            .and_then(|n| u32::try_from(n).ok())
-    };
-    field("gpus")
-        .or_else(|| field("gpus_per_node"))
+fn gpu_count(service: &TypedServiceSnapshot) -> Option<u32> {
+    let slurm = service.effective_slurm();
+    slurm
+        .and_then(|s| s.gpus)
+        .or_else(|| slurm.and_then(|s| s.gpus_per_node))
         .or_else(|| {
             slurm
-                .and_then(|s| s.get("gres"))
-                .and_then(Value::as_str)
+                .and_then(|s| s.gres.as_deref())
                 .and_then(gres_gpu_count)
         })
         .or_else(|| reserved_device_gpus(service))
@@ -553,27 +506,20 @@ fn gres_gpu_count(gres: &str) -> Option<u32> {
     })
 }
 
-fn reserved_device_gpus(service: &Value) -> Option<u32> {
-    let devices = service
-        .get("deploy")?
-        .get("resources")?
-        .get("reservations")?
-        .get("devices")?
-        .as_sequence()?;
+fn reserved_device_gpus(service: &TypedServiceSnapshot) -> Option<u32> {
+    let devices = &service
+        .deploy
+        .as_ref()?
+        .resources
+        .as_ref()?
+        .reservations
+        .as_ref()?
+        .devices;
     let mut total: Option<u32> = None;
     for device in devices {
-        let is_gpu = device
-            .get("capabilities")
-            .map(string_list)
-            .is_some_and(|caps| caps.iter().any(|cap| cap == "gpu"))
-            || device.get("driver").and_then(Value::as_str) == Some("nvidia");
-        if let (true, Some(count)) = (
-            is_gpu,
-            device
-                .get("count")
-                .and_then(Value::as_u64)
-                .and_then(|n| u32::try_from(n).ok()),
-        ) {
+        let is_gpu = device.capabilities.iter().any(|cap| cap == "gpu")
+            || device.driver.as_deref() == Some("nvidia");
+        if let (true, Some(count)) = (is_gpu, device.count) {
             total = Some(total.unwrap_or(0).saturating_add(count));
         }
     }
@@ -581,53 +527,14 @@ fn reserved_device_gpus(service: &Value) -> Option<u32> {
 }
 
 /// Published and exposed ports in declaration order, deduplicated.
-fn port_labels(service: &Value) -> Vec<String> {
+fn port_labels(service: &TypedServiceSnapshot) -> Vec<String> {
     let mut labels: Vec<String> = Vec::new();
-    for key in ["ports", "expose"] {
-        let Some(items) = service.get(key).and_then(Value::as_sequence) else {
-            continue;
-        };
-        for item in items {
-            let label = match item {
-                Value::Mapping(_) => {
-                    let target = item.get("target").and_then(scalar_text);
-                    let published = item.get("published").and_then(scalar_text);
-                    match (published, target) {
-                        (Some(published), Some(target)) => Some(format!("{published}:{target}")),
-                        (None, Some(target)) => Some(target),
-                        _ => None,
-                    }
-                }
-                other => scalar_text(other),
-            };
-            if let Some(label) = label
-                && !labels.contains(&label)
-            {
-                labels.push(label);
-            }
+    for entry in service.ports.iter().chain(service.expose.iter()) {
+        if !labels.contains(&entry.label) {
+            labels.push(entry.label.clone());
         }
     }
     labels
-}
-
-fn scalar_text(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) => Some(text.clone()),
-        Value::Number(number) => Some(number.to_string()),
-        _ => None,
-    }
-}
-
-fn string_list(value: &Value) -> Vec<String> {
-    match value {
-        Value::Sequence(items) => items
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
-            .collect(),
-        Value::String(single) => vec![single.clone()],
-        _ => Vec::new(),
-    }
 }
 
 #[cfg(test)]
@@ -652,9 +559,9 @@ mod tests {
     }
 
     fn graph_from_yaml(yaml: &str, fallback: &[&str]) -> ServiceGraph {
-        let value: Value = serde_norway::from_str(yaml).expect("yaml");
+        let snapshot = TypedConfigSnapshot::from_yaml_str(yaml).expect("typed snapshot");
         let fallback: Vec<String> = fallback.iter().map(|s| s.to_string()).collect();
-        graph_from_document(Some(&value), &fallback)
+        graph_from_document(Some(&snapshot), &fallback)
     }
 
     #[test]
@@ -836,7 +743,10 @@ services:
         assert!(graph.nodes.iter().all(|n| n.layer == 0));
 
         let graph = graph_from_document(
-            Some(&serde_norway::from_str("services:\n  app: { depends_on: [ghost] }\n").unwrap()),
+            Some(
+                &TypedConfigSnapshot::from_yaml_str("services:\n  app: { depends_on: [ghost] }\n")
+                    .unwrap(),
+            ),
             &[],
         );
         assert!(graph.edges.is_empty());

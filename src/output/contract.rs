@@ -337,6 +337,7 @@ pub(crate) enum PromptStateKind {
     Idle,
     Queued,
     Running,
+    NeedsAction,
     Degraded,
     Failed,
     Completed,
@@ -374,6 +375,10 @@ pub(crate) struct PromptOutput {
     #[serde(default)]
     pub(crate) failed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) freshness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) age_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) rendered: Option<String>,
 }
 
@@ -397,6 +402,8 @@ impl PromptOutput {
             extra_jobs: 0,
             stale: false,
             failed: false,
+            freshness: None,
+            age_seconds: None,
             rendered: None,
         }
     }

@@ -16,6 +16,97 @@ use crate::cache::{
 use crate::planner::PreparedImageSpec;
 use crate::runtime_plan::{RuntimePlan, RuntimeService};
 use crate::time_util::unix_timestamp_nanos;
+use crate::tracked_paths::artifact_digest_cache_path;
+
+/// Persisted `(path, size, mtime, dev, ino, ctime) -> sha256` cache sidecar
+/// written alongside prepared container artifacts so `runtime.verify.at_launch`
+/// can reuse the digest without re-hashing unchanged multi-GB images on every
+/// render (`PERF-17`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct ArtifactDigestCacheEntry {
+    path: String,
+    size_bytes: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dev: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ino: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ctime_secs: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ctime_nanos: Option<i64>,
+    sha256: String,
+}
+
+fn artifact_mtime(meta: &fs::Metadata) -> Option<(u64, u32)> {
+    let modified = meta.modified().ok()?;
+    let dur = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((dur.as_secs(), dur.subsec_nanos()))
+}
+
+fn artifact_unix_identity(
+    meta: &fs::Metadata,
+) -> (Option<u64>, Option<u64>, Option<i64>, Option<i64>) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (
+            Some(meta.dev()),
+            Some(meta.ino()),
+            Some(meta.ctime()),
+            Some(meta.ctime_nsec()),
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        (None, None, None, None)
+    }
+}
+
+fn canonical_or_display_path(path: &Path) -> String {
+    fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .display()
+        .to_string()
+}
+
+pub(super) fn write_artifact_digest_cache(target: &Path, sha256: &str) {
+    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return;
+    }
+    let Ok(meta) = fs::metadata(target) else {
+        return;
+    };
+    if !meta.is_file() {
+        return;
+    }
+    let Some((mtime_secs, mtime_nanos)) = artifact_mtime(&meta) else {
+        return;
+    };
+    let (dev, ino, ctime_secs, ctime_nanos) = artifact_unix_identity(&meta);
+    let entry = ArtifactDigestCacheEntry {
+        path: canonical_or_display_path(target),
+        size_bytes: meta.len(),
+        mtime_secs,
+        mtime_nanos,
+        dev,
+        ino,
+        ctime_secs,
+        ctime_nanos,
+        sha256: sha256.to_ascii_lowercase(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&entry) {
+        let cache_path = artifact_digest_cache_path(target);
+        let _ = crate::secure_io::write_atomic(&cache_path, &bytes, true);
+    }
+}
+
+fn remove_artifact_digest_cache_if_exists(target: &Path) {
+    let cache_path = artifact_digest_cache_path(target);
+    let _ = fs::remove_file(cache_path);
+}
 
 /// Phase reported while another hpc-compose process holds the build lock for
 /// the same image artifact.
@@ -139,7 +230,7 @@ fn verify_cached_artifact_integrity_locked(
     expected_content_digest: Option<&str>,
     existing_verification: Option<&crate::trust::ContainerVerificationReceipt>,
     expected_trust_root_sha256: Option<&str>,
-) -> Result<()> {
+) -> Result<String> {
     let actual_sha256 = crate::cache::sha256_artifact_file(target).with_context(|| {
         format!(
             "cached container artifact '{}' is missing or unreadable during integrity check",
@@ -176,7 +267,7 @@ fn verify_cached_artifact_integrity_locked(
             );
         }
     }
-    Ok(())
+    Ok(actual_sha256)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -197,12 +288,19 @@ pub(super) fn run_base_artifact_transaction(
     let needs_build = !committed || (force_rebuild && !refreshed.contains(target));
     let action = if needs_build {
         crate::cache::remove_manifest_if_exists(target)?;
+        remove_artifact_digest_cache_if_exists(target);
         build_and_publish_artifact(target, build)?;
         refreshed.insert(target.to_path_buf());
         ArtifactAction::Built
     } else {
         ArtifactAction::Reused
     };
+    let had_existing_digest = !needs_build
+        && crate::cache::load_manifest_if_exists(target)
+            .ok()
+            .flatten()
+            .and_then(|manifest| manifest.content_digest)
+            .is_some();
     let manifest = upsert_base_manifest_with_digest(
         target,
         &service.name,
@@ -210,13 +308,22 @@ pub(super) fn run_base_artifact_transaction(
         cache_key,
         needs_build,
     )?;
-    if !needs_build && verify_cache_integrity {
-        verify_cached_artifact_integrity_locked(
+    let verified_sha = if !needs_build && verify_cache_integrity {
+        Some(verify_cached_artifact_integrity_locked(
             target,
             manifest.content_digest.as_deref(),
             manifest.verification.as_ref(),
             expected_trust_root_sha256,
-        )?;
+        )?)
+    } else {
+        None
+    };
+    if let Some(sha) = verified_sha.as_deref() {
+        write_artifact_digest_cache(target, sha);
+    } else if (needs_build || !had_existing_digest)
+        && let Some(sha) = manifest.content_digest.as_deref()
+    {
+        write_artifact_digest_cache(target, sha);
     }
     Ok(BaseArtifactOutcome {
         action,
@@ -256,6 +363,7 @@ pub(super) fn run_prepared_artifact_transaction(
     let should_rebuild = force_rebuild || forced_by_mounts || !committed;
     if should_rebuild {
         crate::cache::remove_manifest_if_exists(&service.runtime_image)?;
+        remove_artifact_digest_cache_if_exists(&service.runtime_image);
         build_and_publish_artifact(&service.runtime_image, build)?;
         let note = if force_rebuild {
             Some("rebuilt because --force/--force-rebuild was requested".to_string())
@@ -273,6 +381,9 @@ pub(super) fn run_prepared_artifact_transaction(
             base_artifact_sha256,
             true,
         )?;
+        if let Some(sha) = manifest.content_digest.as_deref() {
+            write_artifact_digest_cache(&service.runtime_image, sha);
+        }
         Ok(ArtifactStatus {
             path: service.runtime_image.clone(),
             action: ArtifactAction::Built,
@@ -284,14 +395,26 @@ pub(super) fn run_prepared_artifact_transaction(
             verification: manifest.verification,
         })
     } else {
+        let had_existing_digest = crate::cache::load_manifest_if_exists(&service.runtime_image)
+            .ok()
+            .flatten()
+            .and_then(|manifest| manifest.content_digest)
+            .is_some();
         let digests = touch_manifest_returning_digests(&service.runtime_image)?;
-        if tx.verify_cache_integrity {
-            verify_cached_artifact_integrity_locked(
+        let verified_sha = if tx.verify_cache_integrity {
+            Some(verify_cached_artifact_integrity_locked(
                 &service.runtime_image,
                 digests.content_digest.as_deref(),
                 digests.verification.as_ref(),
                 tx.expected_trust_root_sha256,
-            )?;
+            )?)
+        } else {
+            None
+        };
+        if let Some(sha) = verified_sha.as_deref() {
+            write_artifact_digest_cache(&service.runtime_image, sha);
+        } else if !had_existing_digest && let Some(sha) = digests.content_digest.as_deref() {
+            write_artifact_digest_cache(&service.runtime_image, sha);
         }
         Ok(ArtifactStatus {
             path: service.runtime_image.clone(),
@@ -474,5 +597,180 @@ mod tests {
         assert_eq!(interrupted.phase, "prepare");
         assert!(interrupted.detail.contains("'app'"), "{interrupted}");
         drop(held);
+    }
+
+    fn dummy_service(runtime_image: PathBuf) -> RuntimeService {
+        RuntimeService {
+            read_only: false,
+            name: "app".to_string(),
+            runtime_image,
+            execution: crate::planner::ExecutionSpec::ImageDefault,
+            environment: Vec::new(),
+            volumes: Vec::new(),
+            working_dir: None,
+            wrap: None,
+            depends_on: Vec::new(),
+            readiness: None,
+            assertions: None,
+            failure_policy: crate::spec::ServiceFailurePolicy::default(),
+            placement: crate::planner::ServicePlacement::default(),
+            slurm: crate::spec::ServiceSlurmConfig::default(),
+            prepare: None,
+            source: crate::planner::ImageSource::Remote("docker://alpine:3.20".to_string()),
+        }
+    }
+
+    #[test]
+    fn digest_cache_records_unix_identity_at_0600_and_never_stamps_unverified_reuse() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let target = tmpdir.path().join("base/app.sqsh");
+        let service = dummy_service(target.clone());
+        let cache_key = "a".repeat(64);
+        let mut refreshed = HashSet::new();
+        let reporter = super::super::options::NoopPrepareReporter;
+
+        // 1. Fresh build writes the digest cache sidecar with 0600 mode and Unix identity fields.
+        let built = run_base_artifact_transaction(
+            &target,
+            &service,
+            &cache_key,
+            false,
+            false,
+            None,
+            &mut refreshed,
+            &reporter,
+            |staging| {
+                fs::write(staging, b"original-image-bytes").expect("write staging");
+                Ok(())
+            },
+        )
+        .expect("initial build");
+        assert_eq!(built.action, ArtifactAction::Built);
+        let original_sha = built.artifact_sha256.expect("built sha");
+
+        let cache_path = artifact_digest_cache_path(&target);
+        assert!(cache_path.is_file(), "fresh build must write digest cache");
+        let entry: ArtifactDigestCacheEntry =
+            serde_json::from_slice(&fs::read(&cache_path).expect("read cache")).expect("parse");
+        assert_eq!(entry.sha256, original_sha);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let target_meta = fs::metadata(&target).expect("target meta");
+            assert_eq!(entry.dev, Some(target_meta.dev()));
+            assert_eq!(entry.ino, Some(target_meta.ino()));
+            assert_eq!(entry.ctime_secs, Some(target_meta.ctime()));
+            assert_eq!(entry.ctime_nanos, Some(target_meta.ctime_nsec()));
+            let cache_mode = fs::metadata(&cache_path)
+                .expect("cache meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(cache_mode, 0o600, "digest cache sidecar must be 0o600");
+        }
+
+        // 2. Remove the sidecar and tamper with the on-disk image; an unverified
+        //    reuse MUST NOT stamp the old unverified manifest digest onto the
+        //    tampered file's new metadata.
+        fs::remove_file(&cache_path).expect("remove cache");
+        fs::write(&target, b"tampered-image-bytes-longer").expect("tamper target");
+        let reused = run_base_artifact_transaction(
+            &target,
+            &service,
+            &cache_key,
+            false,
+            false,
+            None,
+            &mut refreshed,
+            &reporter,
+            |_| panic!("must not rebuild on reuse"),
+        )
+        .expect("unverified reuse");
+        assert_eq!(reused.action, ArtifactAction::Reused);
+        assert!(
+            !cache_path.exists(),
+            "unverified reuse must never stamp an unverified manifest digest onto disk metadata"
+        );
+
+        // 3. Verified reuse (`verify_cache_integrity = true`) detects the tampering
+        //    and refuses to write the sidecar; restoring the bytes lets verified
+        //    reuse succeed and refresh the digest cache sidecar.
+        let tamper_err = run_base_artifact_transaction(
+            &target,
+            &service,
+            &cache_key,
+            false,
+            true,
+            None,
+            &mut refreshed,
+            &reporter,
+            |_| panic!("must not rebuild"),
+        )
+        .err()
+        .expect("verified reuse must catch tampering");
+        assert!(tamper_err.to_string().contains("failed integrity check"));
+        assert!(!cache_path.exists());
+
+        fs::write(&target, b"original-image-bytes").expect("restore original bytes");
+        let verified = run_base_artifact_transaction(
+            &target,
+            &service,
+            &cache_key,
+            false,
+            true,
+            None,
+            &mut refreshed,
+            &reporter,
+            |_| panic!("must not rebuild"),
+        )
+        .expect("verified reuse after restore");
+        assert_eq!(verified.action, ArtifactAction::Reused);
+        assert!(
+            cache_path.is_file(),
+            "verified reuse should write fresh digest cache"
+        );
+
+        // 4. Prepared artifact unverified reuse likewise never stamps an old digest
+        //    onto tampered disk bytes.
+        let prepared_img = tmpdir.path().join("prepared/app.sqsh");
+        let prep_spec = PreparedImageSpec {
+            commands: vec!["echo prep".to_string()],
+            mounts: Vec::new(),
+            env: Vec::new(),
+            root: false,
+            force_rebuild: false,
+        };
+        let mut prep_service = dummy_service(prepared_img.clone());
+        prep_service.prepare = Some(prep_spec.clone());
+        let prep_tx = PreparedArtifactTransaction {
+            service: &prep_service,
+            prepare: &prep_spec,
+            cache_key: &cache_key,
+            base_artifact_sha256: Some(&original_sha),
+            force_rebuild: false,
+            verify_cache_integrity: false,
+            expected_trust_root_sha256: None,
+            reporter: &reporter,
+        };
+        let prep_built = run_prepared_artifact_transaction(&prep_tx, |staging| {
+            fs::write(staging, b"prepared-bytes").expect("write prepared staging");
+            Ok(())
+        })
+        .expect("build prepared");
+        assert_eq!(prep_built.action, ArtifactAction::Built);
+        let prep_cache = artifact_digest_cache_path(&prepared_img);
+        assert!(prep_cache.is_file());
+
+        fs::remove_file(&prep_cache).expect("remove prepared cache");
+        fs::write(&prepared_img, b"tampered-prepared-bytes").expect("tamper prepared");
+        let prep_reused = run_prepared_artifact_transaction(&prep_tx, |_| {
+            panic!("must not rebuild prepared on reuse")
+        })
+        .expect("unverified prepared reuse");
+        assert_eq!(prep_reused.action, ArtifactAction::Reused);
+        assert!(
+            !prep_cache.exists(),
+            "unverified prepared reuse must not stamp an unverified digest onto disk metadata"
+        );
     }
 }

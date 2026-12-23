@@ -8,7 +8,6 @@ use hpc_compose::job::repository::{jobs_dir_for, metadata_root_for};
 use hpc_compose::lint::{LintFinding, LintLevel};
 use hpc_compose::lint_fix::{self, AppliedFix, MigratedFileSummary};
 use hpc_compose::planner::ImageSource;
-use hpc_compose::preflight::Options as PreflightOptions;
 use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
 use hpc_compose::render::{
     ProvenanceSpan, RenderOptions, render_script_annotated, render_script_with_options,
@@ -25,7 +24,30 @@ use crate::output::table::{Cell, Column, Shrink, Table};
 use crate::output::{self, common as output_common, spec as output_spec};
 use crate::progress::{FsProbeProgress, PrepareProgress, ProgressReporter};
 
-pub(crate) fn schema(kind: Option<SchemaKind>, output: Option<String>) -> Result<()> {
+fn write_stdout_ignoring_broken_pipe(bytes: &[u8], context_msg: &str) -> Result<()> {
+    let mut stdout = io::stdout();
+    if let Err(err) = stdout.write_all(bytes) {
+        if err.kind() == io::ErrorKind::BrokenPipe {
+            return Ok(());
+        }
+        return Err(err).context(context_msg.to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn schema(
+    kind: Option<SchemaKind>,
+    output: Option<String>,
+    modeline: bool,
+) -> Result<()> {
+    if modeline {
+        let line = format!("{}\n", hpc_compose::schema::schema_modeline());
+        write_stdout_ignoring_broken_pipe(
+            line.as_bytes(),
+            "failed to write schema modeline to stdout",
+        )?;
+        return Ok(());
+    }
     if let Some(command) = output {
         let json = crate::output::contract::output_schema_json(&command).ok_or_else(|| {
             hpc_compose::exit::UsageError::new(format!(
@@ -33,14 +55,15 @@ pub(crate) fn schema(kind: Option<SchemaKind>, output: Option<String>) -> Result
                 crate::output::contract::output_schema_commands().join(", ")
             ))
         })?;
-        let mut stdout = io::stdout();
-        stdout
-            .write_all(json.as_bytes())
-            .context("failed to write output schema to stdout")?;
+        write_stdout_ignoring_broken_pipe(
+            json.as_bytes(),
+            "failed to write output schema to stdout",
+        )?;
         if !json.ends_with('\n') {
-            stdout
-                .write_all(b"\n")
-                .context("failed to write output schema newline to stdout")?;
+            write_stdout_ignoring_broken_pipe(
+                b"\n",
+                "failed to write output schema newline to stdout",
+            )?;
         }
         return Ok(());
     }
@@ -48,14 +71,9 @@ pub(crate) fn schema(kind: Option<SchemaKind>, output: Option<String>) -> Result
         Some(SchemaKind::Settings) => hpc_compose::schema::settings_schema_json(),
         _ => hpc_compose::schema::schema_json(),
     };
-    let mut stdout = io::stdout();
-    stdout
-        .write_all(json.as_bytes())
-        .context("failed to write schema to stdout")?;
+    write_stdout_ignoring_broken_pipe(json.as_bytes(), "failed to write schema to stdout")?;
     if !json.ends_with('\n') {
-        stdout
-            .write_all(b"\n")
-            .context("failed to write schema newline to stdout")?;
+        write_stdout_ignoring_broken_pipe(b"\n", "failed to write schema newline to stdout")?;
     }
     Ok(())
 }
@@ -129,6 +147,26 @@ pub(crate) struct LintOptions {
     pub dry_run: bool,
 }
 
+/// Clears auto-fix metadata on multi-file `-f` stacks where `lint --fix`
+/// cannot rewrite a single leaf file safely.
+fn clear_multi_file_fix_metadata(findings: &mut [LintFinding]) {
+    for finding in findings {
+        if finding.fix.take().is_some()
+            && let Some(rec) = finding.recommendation.as_mut()
+        {
+            let note = "Run `lint --fix` on the owning base or overlay file directly.";
+            if let Some(prefix) =
+                rec.strip_suffix(" `lint --fix` writes the current default for you.")
+            {
+                *rec = format!("{prefix} {note}");
+            } else if !rec.contains("owning base or overlay file") {
+                rec.push(' ');
+                rec.push_str(note);
+            }
+        }
+    }
+}
+
 pub(crate) fn lint(
     context: ResolvedContext,
     options: LintOptions,
@@ -171,25 +209,27 @@ pub(crate) fn lint(
     let mut limitations = analysis.limitations;
     let mut limitation_details = analysis.limitation_details;
     let mut findings = analysis.findings;
-    lint_fix::restrict_fixes_to_leaf_source(
-        &context.compose_file.value,
-        &original_text,
-        &plan,
-        &context.interpolation_vars,
-        &mut findings,
-    )?;
-    let fixable_count = findings.iter().filter(|f| f.fix.is_some()).count();
+    let (planned_fixes, mut fixable_indices) = if effective_files.len() > 1 {
+        clear_multi_file_fix_metadata(&mut findings);
+        (Vec::new(), std::collections::BTreeSet::new())
+    } else {
+        lint_fix::plan_leaf_fixes(
+            &context.compose_file.value,
+            &original_text,
+            &plan,
+            &runtime_plan,
+            &context.interpolation_vars,
+            &mut findings,
+        )?
+    };
+    let fixable_count = fixable_indices.len();
 
     let mut displayed_findings = findings;
     let mut applied_fixes: Vec<AppliedFix> = Vec::new();
     let mut dry_run_diff: Option<String> = None;
 
-    if fix && fixable_count > 0 {
-        let fixable: Vec<_> = displayed_findings
-            .iter()
-            .filter_map(|finding| finding.fix.clone())
-            .collect();
-        let (new_text, applied) = lint_fix::apply_fixes(&original_text, &fixable)
+    if fix && !planned_fixes.is_empty() {
+        let (new_text, applied) = lint_fix::apply_fix_actions(&original_text, &planned_fixes)
             .context("lint --fix could not apply a fix safely")?;
         lint_fix::validate_rewrite(
             &context.compose_file.value,
@@ -232,20 +272,22 @@ pub(crate) fn lint(
                             Some(&input2.raw_spec),
                             cluster_profile.as_ref(),
                         );
-                        lint_fix::restrict_fixes_to_leaf_source(
+                        let (_, remaining_fixable) = lint_fix::plan_leaf_fixes(
                             &context.compose_file.value,
                             &new_text,
                             &plan2,
+                            &runtime_plan2,
                             &context.interpolation_vars,
                             &mut analysis_after.findings,
                         )?;
-                        Ok(analysis_after)
+                        Ok((analysis_after, remaining_fixable))
                     });
             match reload {
-                Ok(analysis_after) => {
+                Ok((analysis_after, remaining_fixable)) => {
                     displayed_findings = analysis_after.findings;
                     limitations = analysis_after.limitations;
                     limitation_details = analysis_after.limitation_details;
+                    fixable_indices = remaining_fixable;
                 }
                 Err(err) => {
                     crate::secure_io::write_atomic_preserving_mode(
@@ -276,26 +318,32 @@ pub(crate) fn lint(
         .filter(|finding| finding.level == LintLevel::Error)
         .count();
     let passed = error_count == 0 && (allow_warnings || warning_count == 0);
+    let dry_run_resolves_blocking = fix
+        && dry_run
+        && !planned_fixes.is_empty()
+        && displayed_findings.iter().enumerate().all(|(idx, finding)| {
+            let blocking = finding.level == LintLevel::Error
+                || (!allow_warnings && finding.level == LintLevel::Warning);
+            !blocking || fixable_indices.contains(&idx)
+        });
 
     match output_common::resolve_output_format(format) {
         OutputFormat::Text => {
-            print_lint_findings(&displayed_findings, passed, !fix);
-            if !limitations.is_empty() {
+            print_lint_findings(&displayed_findings, &fixable_indices, passed, !fix);
+            if verbose && !limitations.is_empty() {
                 println!(
-                    "Limitations: {} of undetermined comparisons, not counted as passed; use -v or --format json for details.",
+                    "Limitations: {} of undetermined comparisons, not counted as passed.",
                     if limitations.len() == 1 {
                         "1 category".to_string()
                     } else {
                         format!("{} categories", limitations.len())
                     }
                 );
-                if verbose {
-                    for limitation in &limitations {
-                        println!("- {limitation}");
-                    }
-                    for detail in &limitation_details {
-                        println!("- {}", detail.render());
-                    }
+                for limitation in &limitations {
+                    println!("- {limitation}");
+                }
+                for detail in &limitation_details {
+                    println!("- {}", detail.render());
                 }
             }
             print_fix_summary(
@@ -333,7 +381,7 @@ pub(crate) fn lint(
         }
     }
 
-    if !passed {
+    if !passed && !dry_run_resolves_blocking {
         // Lint findings failed the gate: exit 4 so CI can distinguish advisory
         // findings from a spec error (2) or a generic failure (1). The
         // findings are already on stdout, so only the summary line follows.
@@ -342,6 +390,97 @@ pub(crate) fn lint(
         ));
     }
     Ok(())
+}
+
+fn backup_path_for_v1_migration(path: &Path) -> PathBuf {
+    let mut bak_os = path.as_os_str().to_os_string();
+    bak_os.push(".v1.bak");
+    PathBuf::from(bak_os)
+}
+
+fn rollback_migration_writes(written_files: &[(&Path, &str)], created_backups: &[PathBuf]) {
+    for &(path, original) in written_files.iter().rev() {
+        let _ = crate::secure_io::write_atomic_preserving_mode(path, original.as_bytes(), false);
+    }
+    for backup in created_backups.iter().rev() {
+        let _ = std::fs::remove_file(backup);
+    }
+}
+
+/// Applies planned v1 -> v2 migration writes atomically across all changed
+/// files, re-verifying original bytes before writing, creating `.v1.bak`
+/// backups exclusively matching the source file's mode, and rolling back all
+/// prior writes if any file fails.
+fn apply_migration_writes(
+    planned_writes: &[(PathBuf, String, lint_fix::MigrationOutcome)],
+) -> Result<Vec<Option<PathBuf>>> {
+    // Re-verify every changed file on disk matches the bytes we planned from.
+    for (path, original, outcome) in planned_writes {
+        if !outcome.changed {
+            continue;
+        }
+        let current = std::fs::read(path).with_context(|| {
+            format!(
+                "failed to re-read {} before applying lint --migrate",
+                path.display()
+            )
+        })?;
+        if current != original.as_bytes() {
+            bail!(
+                "{} changed on disk while planning lint --migrate; aborting without modifying files",
+                path.display()
+            );
+        }
+    }
+
+    let mut written_files: Vec<(&Path, &str)> = Vec::new();
+    let mut created_backups: Vec<PathBuf> = Vec::new();
+    let mut backups_by_file: Vec<Option<PathBuf>> = Vec::with_capacity(planned_writes.len());
+
+    for (path, original, outcome) in planned_writes {
+        if !outcome.changed {
+            backups_by_file.push(None);
+            continue;
+        }
+        let backup_path = if outcome.lost_comments_or_anchors {
+            let backup_path = backup_path_for_v1_migration(path);
+            if let Err(err) = crate::secure_io::write_new_file_matching_source_mode(
+                path.as_path(),
+                backup_path.as_path(),
+                original.as_bytes(),
+            ) {
+                rollback_migration_writes(&written_files, &created_backups);
+                if err.kind() == std::io::ErrorKind::AlreadyExists {
+                    bail!(
+                        "refusing to overwrite existing v1 backup {} before lossy migration; move or remove it and retry",
+                        backup_path.display()
+                    );
+                }
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to write v1 backup before lossy migration to {}",
+                        backup_path.display()
+                    )
+                });
+            }
+            created_backups.push(backup_path.clone());
+            Some(backup_path)
+        } else {
+            None
+        };
+
+        if let Err(err) =
+            crate::secure_io::write_atomic_preserving_mode(path, outcome.text.as_bytes(), false)
+        {
+            rollback_migration_writes(&written_files, &created_backups);
+            return Err(err)
+                .with_context(|| format!("failed to write migrated spec to {}", path.display()));
+        }
+        written_files.push((path.as_path(), original.as_str()));
+        backups_by_file.push(backup_path);
+    }
+
+    Ok(backups_by_file)
 }
 
 /// Runs `hpc-compose lint --migrate [--dry-run]`, upgrading v1 (`v0.4.x`)
@@ -354,38 +493,50 @@ fn lint_migrate(
     format: Option<OutputFormat>,
 ) -> Result<()> {
     let files = lint_fix::collect_migration_files(effective_files)?;
-    let mut planned_writes: Vec<(PathBuf, String, String, bool, Vec<String>)> = Vec::new();
+    let mut planned_writes = Vec::new();
     for path in &files {
         let original = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read compose file {}", path.display()))?;
-        let (migrated, changed, notes) = lint_fix::migrate_v1_yaml_text(&original)
+        let outcome = lint_fix::migrate_v1_yaml_text_detailed(&original)
             .with_context(|| format!("failed to migrate {}", path.display()))?;
-        if changed {
-            verify_migrated_sbatch_equivalence(path, &original, &migrated, context)?;
+        if outcome.changed {
+            verify_migrated_sbatch_equivalence(path, &original, &outcome.text, context)?;
         }
-        planned_writes.push((path.clone(), original, migrated, changed, notes));
+        planned_writes.push((path.clone(), original, outcome));
     }
+
+    let backups_by_file = if dry_run {
+        vec![None; planned_writes.len()]
+    } else {
+        apply_migration_writes(&planned_writes)?
+    };
 
     let style = term::StyleContext::stdout();
     let mut summaries = Vec::with_capacity(planned_writes.len());
-    for (path, original, migrated, changed, notes) in &planned_writes {
-        let diff = if *changed {
+    for ((path, original, outcome), backup_path) in planned_writes.iter().zip(backups_by_file) {
+        let diff = if outcome.changed {
             let label = diff_file_label(path, &context.cwd);
             Some(output_spec::unified_diff(
-                original, migrated, &label, &style,
+                original,
+                &outcome.text,
+                &label,
+                &style,
             ))
         } else {
             None
         };
-        if *changed && !dry_run {
-            crate::secure_io::write_atomic_preserving_mode(path, migrated.as_bytes(), false)
-                .with_context(|| format!("failed to write migrated spec to {}", path.display()))?;
+        let mut notes = outcome.notes.clone();
+        if let Some(backup_path) = backup_path {
+            notes.push(format!(
+                "wrote original v1 backup to {} because non-header comments or anchors could not be preserved",
+                backup_path.display()
+            ));
         }
         summaries.push(MigratedFileSummary {
             path: path.clone(),
-            changed: *changed,
+            changed: outcome.changed,
             diff,
-            notes: notes.clone(),
+            notes,
         });
     }
 
@@ -624,18 +775,23 @@ fn print_fix_summary(
 
 /// Prints lint findings, marking auto-fixable ones `[fixable]`, then a totals
 /// line such as `lint: 2 warnings (1 fixable with --fix)`.
-fn print_lint_findings(findings: &[LintFinding], passed: bool, suggest_fix: bool) {
+fn print_lint_findings(
+    findings: &[LintFinding],
+    fixable_indices: &std::collections::BTreeSet<usize>,
+    passed: bool,
+    suggest_fix: bool,
+) {
     if findings.is_empty() {
         println!("{}", term::styled_success("spec passed lint"));
         return;
     }
-    for finding in findings {
+    for (index, finding) in findings.iter().enumerate() {
         let level = match finding.level {
             LintLevel::Warning => term::styled_warning("WARN"),
             LintLevel::Error => term::styled_error("ERROR"),
         };
         let code = &finding.code;
-        let fixable = if finding.fix.is_some() {
+        let fixable = if fixable_indices.contains(&index) {
             format!(" {}", term::styled_dim("[fixable]"))
         } else {
             String::new()
@@ -655,7 +811,7 @@ fn print_lint_findings(findings: &[LintFinding], passed: bool, suggest_fix: bool
             println!("  recommendation: {recommendation}");
         }
     }
-    let totals = lint_totals_line(findings, suggest_fix);
+    let totals = lint_totals_line(findings, fixable_indices.len(), suggest_fix);
     if passed {
         println!(
             "{}",
@@ -668,7 +824,7 @@ fn print_lint_findings(findings: &[LintFinding], passed: bool, suggest_fix: bool
 
 /// `lint: 1 error, 2 warnings (1 fixable with --fix)`; zero counts are left
 /// out, and the fixable note only appears when `--fix` was not requested.
-fn lint_totals_line(findings: &[LintFinding], suggest_fix: bool) -> String {
+fn lint_totals_line(findings: &[LintFinding], fixable: usize, suggest_fix: bool) -> String {
     let count = |level: LintLevel| {
         findings
             .iter()
@@ -692,10 +848,6 @@ fn lint_totals_line(findings: &[LintFinding], suggest_fix: bool) -> String {
         parts.push(plural(warnings, "warning"));
     }
     let mut line = format!("lint: {}", parts.join(", "));
-    let fixable = findings
-        .iter()
-        .filter(|finding| finding.fix.is_some())
-        .count();
     if suggest_fix && fixable > 0 {
         line.push_str(&format!(" ({fixable} fixable with --fix)"));
     }
@@ -736,6 +888,13 @@ pub(crate) fn render(
         OutputFormat::Text => {
             if let Some(path) = output_path {
                 println!("{}", path.display());
+                let style = term::StyleContext::stderr();
+                eprintln!(
+                    "{}",
+                    style.muted(
+                        "note: rendered script contains #SBATCH directives, per-service launchers, and the generated runtime supervisor (inspect with 'hpc-compose explain --field <field>')"
+                    )
+                );
             } else {
                 print!("{script}");
             }
@@ -808,7 +967,13 @@ pub(crate) fn plan(
     // the submission artifact and is documented to carry secrets literally (see the
     // comment near the top of this module about the 0600 script write).
     let inspection = output::PlanInspection::new(&runtime_plan, &context.secret_values());
-    let explanations = build_plan_hints(&inspection, &cluster_warnings, &command_context);
+    let workspace_name = context.workspace.as_ref().and_then(|ws| ws.name.as_deref());
+    let explanations = build_plan_hints(
+        &inspection,
+        &cluster_warnings,
+        &command_context,
+        workspace_name,
+    );
 
     match output_common::resolve_output_format(format) {
         OutputFormat::Text => {
@@ -871,6 +1036,7 @@ fn build_plan_hints(
     inspection: &output::PlanInspection,
     cluster_warnings: &[String],
     command_context: &str,
+    workspace_name: Option<&str>,
 ) -> Vec<PlanHint> {
     let runtime_plan = &inspection.display;
     let mut hints = Vec::new();
@@ -880,13 +1046,30 @@ fn build_plan_hints(
             message: format!("cluster profile warning: {warning}"),
         });
     }
-    if cache_looks_home_local(&runtime_plan.cache_dir) {
+    if let Some(info) = hpc_compose::lint::detect_missing_complete_on(runtime_plan) {
+        let servers = info.servers_label();
+        let clients = info.clients_label();
+        let wait_clause = info.wait_clause();
+        let message = match info.unambiguous_driver.as_deref() {
+            Some(driver) => format!(
+                "{servers} has an observable readiness probe and no slurm.complete_on; after {clients} finishes, the allocation will keep running {wait_clause}. Add `slurm.complete_on: {driver}` (or run `hpc-compose lint --fix{command_context}`)"
+            ),
+            None => format!(
+                "{servers} has an observable readiness probe and no slurm.complete_on; after {clients} finishes, the allocation will keep running {wait_clause}. Add `slurm.complete_on` listing the driving client service(s) ({})",
+                info.sink_services.join(", ")
+            ),
+        };
         hints.push(PlanHint {
             level: "warn",
-            message: format!(
-                "cache directory '{}' appears to be under HOME; use shared storage if compute nodes cannot see this path",
-                runtime_plan.cache_dir.display()
-            ),
+            message,
+        });
+    }
+    if cache_looks_home_local(&runtime_plan.cache_dir) {
+        let (message, remediation) =
+            load::cache_dir_home_advice(&runtime_plan.cache_dir, false, workspace_name);
+        hints.push(PlanHint {
+            level: "warn",
+            message: format!("{message} ({remediation})"),
         });
     }
     if runtime_plan.slurm.resume_dir().is_some() {
@@ -1041,6 +1224,13 @@ pub(crate) fn explain(
     // submission artifact); `explain` output is a diagnostic surface, so every
     // echoed fragment is scrubbed like `runtime_plan` diagnostics are.
     let secret_values = context.secret_values();
+    let default_flags: Vec<bool> = selected
+        .iter()
+        .map(|span| {
+            span.source.starts_with("slurm.")
+                && overlay_provenance.source_file_for(&span.source).is_none()
+        })
+        .collect();
     let entries: Vec<ExplainEntry> = selected
         .into_iter()
         .map(|span| ExplainEntry {
@@ -1069,8 +1259,14 @@ pub(crate) fn explain(
         .collect();
 
     match output_common::resolve_output_format(format) {
-        OutputFormat::Text => print_explain_entries(&entries, echo_lines, &context.cwd)
-            .context("failed to write explain output")?,
+        OutputFormat::Text => print_explain_entries(
+            &entries,
+            &default_flags,
+            echo_lines,
+            &context.cwd,
+            script_lines.len(),
+        )
+        .context("failed to write explain output")?,
         OutputFormat::Json => {
             println!(
                 "{}",
@@ -1126,8 +1322,10 @@ fn select_spans_for_field<'a>(
 
 fn print_explain_entries(
     entries: &[ExplainEntry],
+    default_flags: &[bool],
     echo_lines: bool,
     cwd: &Path,
+    total_lines: usize,
 ) -> std::io::Result<()> {
     let show_file = entries.iter().any(|entry| entry.source_file.is_some());
     if echo_lines {
@@ -1145,13 +1343,18 @@ fn print_explain_entries(
                 .as_deref()
                 .map(|path| format!(" [from {}]", diff_file_label(path, cwd)))
                 .unwrap_or_default();
+            let default_tag = if default_flags.get(index).copied().unwrap_or(false) {
+                " (default)"
+            } else {
+                ""
+            };
             let noun = if entry.start_line == entry.end_line {
                 "line"
             } else {
                 "lines"
             };
             println!(
-                "{} ({noun} {}){section}{from_file}",
+                "{}{default_tag} ({noun} {}){section}{from_file}",
                 entry.source,
                 format_line_range(entry.start_line, entry.end_line)
             );
@@ -1169,11 +1372,38 @@ fn print_explain_entries(
     if show_file {
         columns.push(Column::new("file").shrink(Shrink::Middle));
     }
+    let style = term::StyleContext::stdout();
     let mut table = Table::new(columns);
-    for entry in entries {
+    let mut prev_end = 0_usize;
+    let mut mapped_lines = std::collections::BTreeSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        // Surface large unmapped spans as the generated runtime supervisor so
+        // readers see why the rendered script is longer than their spec (`CLI-34`).
+        if prev_end > 0 && entry.start_line > prev_end + 50 {
+            let gap_start = prev_end + 1;
+            let gap_end = entry.start_line - 1;
+            let mut gap_row = vec![
+                Cell::muted(format_line_range(gap_start, gap_end)),
+                Cell::muted("hpc-compose runtime supervisor (not from your spec)"),
+                Cell::muted("runtime supervisor"),
+            ];
+            if show_file {
+                gap_row.push(Cell::muted("—"));
+            }
+            table.push_row(gap_row);
+        }
+        for line_no in entry.start_line..=entry.end_line {
+            mapped_lines.insert(line_no);
+        }
+        prev_end = prev_end.max(entry.end_line);
+        let source_cell = if default_flags.get(index).copied().unwrap_or(false) {
+            Cell::plain(format!("{} (default)", entry.source))
+        } else {
+            Cell::plain(entry.source.clone())
+        };
         let mut row = vec![
             Cell::plain(format_line_range(entry.start_line, entry.end_line)),
-            Cell::plain(entry.source.clone()),
+            source_cell,
             Cell::optional(entry.section.clone()),
         ];
         if show_file {
@@ -1186,7 +1416,20 @@ fn print_explain_entries(
         }
         table.push_row(row);
     }
-    table.write(&mut std::io::stdout(), &term::StyleContext::stdout())
+    let mut stdout = std::io::stdout();
+    table.write(&mut stdout, &style)?;
+    if total_lines > 0 {
+        writeln!(
+            stdout,
+            "{}",
+            style.muted(&format!(
+                "note: your spec maps {} of {} lines (#SBATCH header + service launchers); remaining lines are the generated runtime supervisor (use 'hpc-compose explain --field <field>' to inspect specific lines)",
+                mapped_lines.len(),
+                total_lines
+            ))
+        )?;
+    }
+    Ok(())
 }
 
 fn format_line_range(start_line: usize, end_line: usize) -> String {
@@ -1250,27 +1493,16 @@ pub(crate) fn preflight(
     let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
     let runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
     let cluster_profile = load_discovered_cluster_profile(&context)?;
-    let preflight_options = PreflightOptions {
-        enroot_bin: context.binaries.enroot.value.clone(),
-        apptainer_bin: context.binaries.apptainer.value.clone(),
-        singularity_bin: context.binaries.singularity.value.clone(),
-        sbatch_bin: context.binaries.sbatch.value.clone(),
-        scancel_bin: context.binaries.scancel.value.clone(),
-        srun_bin: context.binaries.srun.value.clone(),
-        scontrol_bin: context.binaries.scontrol.value.clone(),
-        require_submit_tools: true,
-        skip_prepare: false,
-        fs_probes,
-        fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-        cluster_profile,
-    };
+    let preflight_options =
+        load::preflight_options(&context, true, false, fs_probes, cluster_profile);
     // Active probes submit Slurm jobs: Ctrl-C cancels the running probe job
     // instead of leaving it queued.
     let _interrupt_guard = fs_probes.then(crate::interrupt::InterruptGuard::install);
     let step = progress.start("Running preflight checks");
     let fs_probe_progress = FsProbeProgress::new(&step, preflight_options.fs_probe_timeout);
-    let report = load::run_preflight_checks_reporting_fs_probes(
+    let report = load::run_preflight_checks_reporting_fs_probes_for_context(
         &runtime_plan,
+        &context,
         &preflight_options,
         &fs_probe_progress,
     );
@@ -1319,10 +1551,20 @@ pub(crate) fn preflight(
     }
     // Reached only on a clean pass; point at the run.
     if output_format == OutputFormat::Text && !quiet {
-        output::print_next_steps(&output::ready_to_run_next_commands(
-            None,
-            &output::command_context_args(&context, &context.compose_file.value),
-        ));
+        let command_context = output::command_context_args(&context, &context.compose_file.value);
+        if crate::platform::is_macos() && context.binaries.sbatch.source == ValueSource::Builtin {
+            let login = context
+                .login_host
+                .as_deref()
+                .filter(|host| !host.trim().is_empty())
+                .unwrap_or("<login-host>");
+            output::print_next_steps(&[
+                format!("hpc-compose up --remote={login}{command_context}"),
+                format!("hpc-compose plan{command_context}"),
+            ]);
+        } else {
+            output::print_next_steps(&output::ready_to_run_next_commands(None, &command_context));
+        }
     }
     Ok(())
 }
@@ -1406,7 +1648,75 @@ pub(crate) fn config(
     variables: bool,
     show_values: bool,
 ) -> Result<()> {
-    let (input, plan) = load::LoadRequest::from_context(&context).resolve()?;
+    let output_format = output_common::resolve_output_format(format);
+    let request = load::LoadRequest::from_context(&context);
+    if variables {
+        request.validate_paths()?;
+        match request.clone().resolve() {
+            Ok((input, _plan)) => {
+                let (vars, sources) = scoped_interpolation_vars(
+                    &context.interpolation_vars,
+                    &context.interpolation_var_sources,
+                    &input.referenced,
+                    show_values,
+                );
+                match output_format {
+                    OutputFormat::Text => output_spec::print_interpolation_vars(&vars, &sources)
+                        .context("failed to write variables output")?,
+                    OutputFormat::Json => {
+                        println!(
+                            "{}",
+                            crate::output::to_pretty_json(&output_spec::InterpolationVarsOutput {
+                                schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
+                                variables: vars,
+                                sources: sources
+                                    .iter()
+                                    .map(|(k, v)| (k.clone(), format!("{v:?}").to_lowercase()))
+                                    .collect(),
+                            })
+                            .context("failed to serialize variables output")?
+                        );
+                    }
+                }
+                return Ok(());
+            }
+            Err(err) if is_missing_variable_error(&err) => {
+                // List all referenced variables, marking required missing ones
+                // as `<missing>` while distinguishing optional defaulted
+                // variables (`${OPT:-default}`) instead of aborting on the
+                // first unset variable.
+                let referenced = request.referenced_variables();
+                let required_missing = request.missing_required_variables();
+                let (vars, text_sources, json_sources) = scoped_interpolation_vars_with_missing(
+                    &context.interpolation_vars,
+                    &context.interpolation_var_sources,
+                    &referenced,
+                    &required_missing,
+                    show_values,
+                );
+                match output_format {
+                    OutputFormat::Text => {
+                        output::print_interpolation_vars_with_labels(&vars, &text_sources)
+                            .context("failed to write variables output")?
+                    }
+                    OutputFormat::Json => {
+                        println!(
+                            "{}",
+                            crate::output::to_pretty_json(&output_spec::InterpolationVarsOutput {
+                                schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
+                                variables: vars,
+                                sources: json_sources,
+                            })
+                            .context("failed to serialize variables output")?
+                        );
+                    }
+                }
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    let (input, plan) = request.resolve()?;
     let mut config = load::effective_config_from_spec_and_plan(input.spec, &plan)?;
     // Redact sensitive service env values before any output. Secrets declared
     // via the top-level `secrets:` block (ValueSource::Secret) and any value
@@ -1415,34 +1725,6 @@ pub(crate) fn config(
     for service in config.services.values_mut() {
         service.environment =
             crate::redaction::redact_env_map(&service.environment, &secret_values, show_values);
-    }
-    let output_format = output_common::resolve_output_format(format);
-    if variables {
-        let (vars, sources) = scoped_interpolation_vars(
-            &context.interpolation_vars,
-            &context.interpolation_var_sources,
-            &input.referenced,
-            show_values,
-        );
-        match output_format {
-            OutputFormat::Text => output_spec::print_interpolation_vars(&vars, &sources)
-                .context("failed to write variables output")?,
-            OutputFormat::Json => {
-                println!(
-                    "{}",
-                    crate::output::to_pretty_json(&output_spec::InterpolationVarsOutput {
-                        schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
-                        variables: vars,
-                        sources: sources
-                            .iter()
-                            .map(|(k, v)| (k.clone(), format!("{v:?}").to_lowercase()))
-                            .collect(),
-                    })
-                    .context("failed to serialize variables output")?
-                );
-            }
-        }
-        return Ok(());
     }
     match output_format {
         OutputFormat::Text => {
@@ -1467,6 +1749,66 @@ pub(crate) fn config(
         }
     }
     Ok(())
+}
+
+fn is_missing_variable_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<hpc_compose::spec_error::SpecError>()
+            .is_some_and(|spec_err| {
+                matches!(
+                    spec_err,
+                    hpc_compose::spec_error::SpecError::MissingVariable { .. }
+                        | hpc_compose::spec_error::SpecError::RequiredVariableUnset { .. }
+                )
+            })
+    })
+}
+
+fn scoped_interpolation_vars_with_missing(
+    vars: &std::collections::BTreeMap<String, String>,
+    sources: &std::collections::BTreeMap<String, ValueSource>,
+    referenced: &std::collections::BTreeSet<String>,
+    required_missing: &std::collections::BTreeSet<String>,
+    show_values: bool,
+) -> (
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, String>,
+) {
+    let secret_values = crate::context::secret_value_set(vars, sources);
+    let mut scoped_vars = std::collections::BTreeMap::new();
+    let mut text_sources = std::collections::BTreeMap::new();
+    let mut json_sources = std::collections::BTreeMap::new();
+    for key in referenced {
+        if required_missing.contains(key) {
+            scoped_vars.insert(key.clone(), "<missing>".to_string());
+            text_sources.insert(key.clone(), "missing".to_string());
+            json_sources.insert(key.clone(), "missing".to_string());
+            continue;
+        }
+        match vars.get(key) {
+            Some(value) => {
+                let source = sources.get(key).copied().unwrap_or(ValueSource::Builtin);
+                let redacted = crate::redaction::redact_value(
+                    key,
+                    value,
+                    Some(source),
+                    &secret_values,
+                    show_values,
+                );
+                scoped_vars.insert(key.clone(), redacted);
+                text_sources.insert(key.clone(), output::value_source_label(source).to_string());
+                json_sources.insert(key.clone(), format!("{source:?}").to_lowercase());
+            }
+            None => {
+                scoped_vars.insert(key.clone(), "<default>".to_string());
+                text_sources.insert(key.clone(), "default".to_string());
+                json_sources.insert(key.clone(), "default".to_string());
+            }
+        }
+    }
+    (scoped_vars, text_sources, json_sources)
 }
 
 /// Resolves the enroot prepare temp dir for display, tracking which layer won.
@@ -1624,203 +1966,7 @@ pub(crate) fn context(
             );
         }
         OutputFormat::Text => {
-            println!(
-                "{}",
-                term::styled_label("cwd", &output.cwd.display().to_string())
-            );
-            println!(
-                "{}",
-                term::styled_label(
-                    "settings file",
-                    &output
-                        .settings_path
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "<none>".to_string())
-                )
-            );
-            println!(
-                "{}",
-                term::styled_label(
-                    "settings base dir",
-                    &output
-                        .settings_base_dir
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "<none>".to_string())
-                )
-            );
-            println!(
-                "{}",
-                term::styled_label(
-                    "profile",
-                    output
-                        .selected_profile
-                        .as_deref()
-                        .unwrap_or("<none (builtin defaults)>")
-                )
-            );
-            println!(
-                "{}",
-                term::styled_label(
-                    "compose file",
-                    &format!(
-                        "{} ({:?})",
-                        output.compose_file.value.display(),
-                        output.compose_file.source
-                    )
-                )
-            );
-            if output.compose_files.len() > 1 {
-                let joined = output
-                    .compose_files
-                    .iter()
-                    .map(|p| p.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                println!("{}", term::styled_label("compose files", &joined));
-            }
-            if let Some(error) = output.compose_load_error.as_deref() {
-                println!(
-                    "{}",
-                    term::styled_label("compose load error", &term::styled_error(error))
-                );
-            }
-            println!(
-                "{}",
-                term::styled_label(
-                    "compose dir",
-                    &output.runtime_paths.compose_dir.display().to_string()
-                )
-            );
-            println!(
-                "{}",
-                term::styled_label(
-                    "current submit dir",
-                    &output
-                        .runtime_paths
-                        .current_submit_dir
-                        .display()
-                        .to_string()
-                )
-            );
-            println!(
-                "{}",
-                term::styled_label(
-                    "default script path",
-                    &output
-                        .runtime_paths
-                        .default_script_path
-                        .display()
-                        .to_string()
-                )
-            );
-            println!(
-                "{}",
-                term::styled_label(
-                    "runtime job root pattern",
-                    &output.runtime_paths.runtime_job_root_pattern
-                )
-            );
-            println!(
-                "{}",
-                term::styled_label(
-                    "binaries",
-                    &format!(
-                        "enroot={} ({:?}) sbatch={} ({:?}) srun={} ({:?}) squeue={} ({:?}) sacct={} ({:?}) sstat={} ({:?}) scancel={} ({:?})",
-                        output.binaries.enroot.value,
-                        output.binaries.enroot.source,
-                        output.binaries.sbatch.value,
-                        output.binaries.sbatch.source,
-                        output.binaries.srun.value,
-                        output.binaries.srun.source,
-                        output.binaries.squeue.value,
-                        output.binaries.squeue.source,
-                        output.binaries.sacct.value,
-                        output.binaries.sacct.source,
-                        output.binaries.sstat.value,
-                        output.binaries.sstat.source,
-                        output.binaries.scancel.value,
-                        output.binaries.scancel.source,
-                    )
-                )
-            );
-            println!("{}:", term::styled_section_header("runtime paths"));
-            if let Some(cache_dir) = &output.runtime_paths.cache_dir {
-                println!(
-                    "  {}",
-                    term::styled_label(
-                        "cache dir",
-                        &format!("{} ({:?})", cache_dir.value.display(), cache_dir.source)
-                    )
-                );
-            } else {
-                println!("  {}", term::styled_label("cache dir", "<unavailable>"));
-            }
-            println!(
-                "  {}",
-                term::styled_label(
-                    "enroot temp dir",
-                    &format!(
-                        "{} ({:?})",
-                        output.runtime_paths.enroot_temp_dir.value.display(),
-                        output.runtime_paths.enroot_temp_dir.source
-                    )
-                )
-            );
-            if let Some(resume) = &output.runtime_paths.resume_dir {
-                println!(
-                    "  {}",
-                    term::styled_label(
-                        "resume dir",
-                        &format!("{} ({:?})", resume.value.display(), resume.source)
-                    )
-                );
-            }
-            if let Some(export) = &output.runtime_paths.artifact_export_dir {
-                println!(
-                    "  {}",
-                    term::styled_label(
-                        "artifact export dir",
-                        &format!("{} ({:?})", export.value, export.source)
-                    )
-                );
-            }
-            println!(
-                "  {}",
-                term::styled_label(
-                    "metadata root",
-                    &format!(
-                        "{} ({:?})",
-                        output.runtime_paths.metadata_root.value.display(),
-                        output.runtime_paths.metadata_root.source
-                    )
-                )
-            );
-            println!(
-                "  {}",
-                term::styled_label(
-                    "jobs dir",
-                    &format!(
-                        "{} ({:?})",
-                        output.runtime_paths.jobs_dir.value.display(),
-                        output.runtime_paths.jobs_dir.source
-                    )
-                )
-            );
-            println!("{}:", term::styled_section_header("interpolation vars"));
-            for (key, value) in &output.interpolation_vars {
-                let source = output
-                    .interpolation_var_sources
-                    .get(key)
-                    .copied()
-                    .unwrap_or(ValueSource::Builtin);
-                println!(
-                    "  {}={}",
-                    term::styled_bold(key),
-                    term::styled_dim(&format!("{value} ({source:?})"))
-                );
-            }
+            output::print_context_output(&output).context("failed to write context output")?;
         }
     }
     Ok(())
@@ -1856,7 +2002,6 @@ mod tests {
     use super::*;
 
     use std::collections::BTreeMap;
-    use std::env;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
@@ -2396,90 +2541,38 @@ services:
         );
     }
 
-    fn tempdir_in_repo() -> tempfile::TempDir {
-        tempfile::Builder::new()
-            .prefix("hpc-compose-spec-command-tests-")
-            .tempdir_in(env::current_dir().expect("cwd"))
-            .expect("tmpdir")
-    }
-
     #[test]
-    fn command_wrappers_cover_json_and_text_paths() {
-        let tmpdir = tempdir_in_repo();
+    fn render_writes_owner_only_script_file_and_reports_missing_parent_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
         let compose = write_compose(tmpdir.path());
         let resolved_context = context_for(&compose, tmpdir.path());
 
-        validate(
-            resolved_context.clone(),
-            false,
-            false,
-            Some(OutputFormat::Json),
-        )
-        .expect("validate json");
+        let out_path = tmpdir.path().join("rendered.sbatch");
         render(
             resolved_context.clone(),
-            None,
+            Some(out_path.clone()),
             false,
             Vec::new(),
             Some(OutputFormat::Json),
         )
-        .expect("render json");
-        render(
-            resolved_context.clone(),
-            Some(tmpdir.path().join("rendered.sbatch")),
-            false,
-            Vec::new(),
-            Some(OutputFormat::Json),
-        )
-        .expect("render file json");
-        prepare(
-            resolved_context.clone(),
-            false,
-            true,
-            Some(OutputFormat::Json),
-            false,
-        )
-        .expect("prepare json");
-        preflight(
-            resolved_context.clone(),
-            false,
-            true,
-            false,
-            Some(OutputFormat::Json),
-            false,
-        )
-        .expect("preflight json");
-        inspect(
-            resolved_context.clone(),
-            false,
-            false,
-            false,
-            DependencyOutputFormat::Text,
-            Vec::new(),
-            Some(OutputFormat::Json),
-        )
-        .expect("inspect json");
-        context(resolved_context.clone(), Some(OutputFormat::Json), false).expect("context json");
-        context(resolved_context, None, false).expect("context text");
-    }
-
-    #[test]
-    fn context_succeeds_when_compose_cannot_be_loaded() {
-        let tmpdir = tempdir_in_repo();
-        let missing = tmpdir.path().join("missing.yaml");
-        let resolved_context = context_for(&missing, tmpdir.path());
-        context(resolved_context.clone(), Some(OutputFormat::Json), false).expect("context json");
-        context(resolved_context, None, false).expect("context text");
-    }
-
-    #[test]
-    fn render_preflight_and_context_cover_error_and_optional_text_paths() {
-        let tmpdir = tempdir_in_repo();
-        let compose = write_compose(tmpdir.path());
-        let resolved_context = context_for(&compose, tmpdir.path());
+        .expect("render to file");
+        let rendered = fs::read_to_string(&out_path).expect("read rendered script");
+        assert!(rendered.starts_with("#!/bin/bash"), "{rendered}");
+        assert!(rendered.contains("#SBATCH --job-name="), "{rendered}");
+        assert_eq!(
+            fs::metadata(&out_path)
+                .expect("script metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600,
+            "rendered scripts must be written owner-only (0600)"
+        );
 
         let render_err = render(
-            resolved_context.clone(),
+            resolved_context,
             Some(tmpdir.path().join("missing/output/rendered.sbatch")),
             false,
             Vec::new(),
@@ -2489,62 +2582,59 @@ services:
         assert!(
             render_err
                 .to_string()
-                .contains("failed to write rendered script")
+                .contains("failed to write rendered script"),
+            "{render_err:#}"
         );
+    }
+
+    #[test]
+    fn preflight_strict_rejects_warnings_and_missing_local_image_fails_with_environment_error() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+
+        let compose = write_compose(tmpdir.path());
+        let clean_context = context_for(&compose, tmpdir.path());
+        preflight(
+            clean_context,
+            false,
+            true,
+            false,
+            Some(OutputFormat::Json),
+            false,
+        )
+        .expect("clean local spec passes preflight");
 
         let remote_compose = write_remote_compose(tmpdir.path());
         let strict_warning_context = context_for(&remote_compose, tmpdir.path());
         let strict_warning = preflight(strict_warning_context, true, false, false, None, false)
-            .expect_err("warnings");
+            .expect_err("warnings fail under --strict");
         assert!(
             strict_warning
                 .to_string()
-                .contains("preflight reported warnings")
+                .contains("preflight reported warnings"),
+            "{strict_warning:#}"
+        );
+        assert_eq!(
+            crate::exit::exit_code_for(&strict_warning),
+            crate::exit::ExitCode::Environment.code()
         );
 
         let missing_compose = write_missing_image_compose(tmpdir.path());
         let missing_context = context_for(&missing_compose, tmpdir.path());
         let preflight_err = preflight(missing_context, false, false, false, None, false)
-            .expect_err("missing image");
-        assert!(preflight_err.to_string().contains("preflight failed"));
-
-        let context_compose = write_context_compose(tmpdir.path());
-        let mut context_with_vars = context_for(&context_compose, tmpdir.path());
-        context_with_vars
-            .interpolation_vars
-            .insert("EXTRA_VAR".into(), "value".into());
-        context_with_vars
-            .interpolation_var_sources
-            .insert("EXTRA_VAR".into(), ValueSource::Profile);
-        context(context_with_vars, None, false).expect("context text with optional fields");
+            .expect_err("missing image must block preflight");
+        assert!(
+            preflight_err.to_string().contains("preflight failed"),
+            "{preflight_err:#}"
+        );
+        assert_eq!(
+            crate::exit::exit_code_for(&preflight_err),
+            crate::exit::ExitCode::Environment.code()
+        );
     }
 
     #[test]
-    fn validate_render_and_inspect_cover_additional_text_and_strict_env_paths() {
-        let tmpdir = tempdir_in_repo();
-        let compose = write_compose(tmpdir.path());
-        let resolved_context = context_for(&compose, tmpdir.path());
-
-        validate(resolved_context.clone(), false, false, None).expect("validate text");
-        render(
-            resolved_context.clone(),
-            Some(tmpdir.path().join("rendered-text.sbatch")),
-            false,
-            Vec::new(),
-            None,
-        )
-        .expect("render text");
-        inspect(
-            resolved_context,
-            true,
-            false,
-            false,
-            DependencyOutputFormat::Text,
-            Vec::new(),
-            None,
-        )
-        .expect("inspect verbose text");
-
+    fn validate_strict_env_fails_when_missing_var_falls_back_to_default() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
         let strict_compose = tmpdir.path().join("compose-strict.yaml");
         fs::create_dir_all(tmpdir.path().join("cache-strict")).expect("strict cache");
         fs::write(
@@ -2564,12 +2654,386 @@ services:
         )
         .expect("strict compose");
         let strict_context = context_for(&strict_compose, tmpdir.path());
+        validate(strict_context.clone(), false, true, None)
+            .expect("default fallback succeeds without --strict-env");
         let strict_err = validate(strict_context, true, false, Some(OutputFormat::Json))
-            .expect_err("strict env");
+            .expect_err("strict env must reject fallback consumption");
         assert!(
             strict_err
                 .to_string()
-                .contains("strict env validation failed")
+                .contains("strict env validation failed"),
+            "{strict_err:#}"
         );
+        assert_eq!(
+            crate::exit::exit_code_for(&strict_err),
+            crate::exit::ExitCode::Usage.code()
+        );
+    }
+
+    #[test]
+    fn context_handles_missing_compose_and_optional_paths_without_failing() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let missing = tmpdir.path().join("missing.yaml");
+        let missing_context = context_for(&missing, tmpdir.path());
+        context(missing_context.clone(), Some(OutputFormat::Json), false)
+            .expect("context json tolerates missing compose");
+        context(missing_context, None, false).expect("context text tolerates missing compose");
+
+        let context_compose = write_context_compose(tmpdir.path());
+        let mut context_with_vars = context_for(&context_compose, tmpdir.path());
+        context_with_vars
+            .interpolation_vars
+            .insert("EXTRA_VAR".into(), "value".into());
+        context_with_vars
+            .interpolation_var_sources
+            .insert("EXTRA_VAR".into(), ValueSource::Profile);
+        context(context_with_vars, None, false)
+            .expect("context text renders optional paths and variables");
+    }
+
+    #[test]
+    fn schema_modeline_prints_yaml_language_server_header() {
+        schema(None, None, true).expect("schema --modeline succeeds");
+        assert!(
+            hpc_compose::schema::schema_modeline().starts_with("# yaml-language-server: $schema="),
+            "unexpected modeline: {}",
+            hpc_compose::schema::schema_modeline()
+        );
+    }
+
+    #[test]
+    fn config_variables_distinguishes_required_missing_from_optional_defaults() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let compose = tmpdir.path().join("missing-vars.yaml");
+        fs::write(
+            &compose,
+            r#"
+name: vars-demo
+services:
+  app:
+    image: alpine:3.20
+    environment:
+      SET_ONE: ${SET_ONE}
+      MISSING_A: ${MISSING_A}
+      MISSING_B: ${MISSING_B:?please set B}
+      OPT_DEFAULT: ${OPT_DEFAULT:-fallback}
+      OPT_UNSET: ${OPT_UNSET-other}
+      BOTH_OPT: ${BOTH:-fallback}
+      BOTH_REQ: ${BOTH}
+    command: [echo, hi]
+"#,
+        )
+        .expect("write compose");
+        let mut resolved_context = context_for(&compose, tmpdir.path());
+        resolved_context
+            .interpolation_vars
+            .insert("SET_ONE".into(), "ok".into());
+        resolved_context
+            .interpolation_var_sources
+            .insert("SET_ONE".into(), ValueSource::ProcessEnv);
+
+        let request = load::LoadRequest::from_context(&resolved_context);
+        let err = request.clone().resolve().err().expect("unresolved vars");
+        assert!(is_missing_variable_error(&err), "{err:#}");
+        let referenced = request.referenced_variables();
+        let required_missing = request.missing_required_variables();
+        let (vars, text_sources, json_sources) = scoped_interpolation_vars_with_missing(
+            &resolved_context.interpolation_vars,
+            &resolved_context.interpolation_var_sources,
+            &referenced,
+            &required_missing,
+            false,
+        );
+        assert_eq!(vars.get("SET_ONE").map(String::as_str), Some("ok"));
+        assert_eq!(vars.get("MISSING_A").map(String::as_str), Some("<missing>"));
+        assert_eq!(vars.get("MISSING_B").map(String::as_str), Some("<missing>"));
+        assert_eq!(vars.get("BOTH").map(String::as_str), Some("<missing>"));
+        assert_eq!(
+            vars.get("OPT_DEFAULT").map(String::as_str),
+            Some("<default>"),
+            "optional defaulted variable must not be labeled <missing>"
+        );
+        assert_eq!(
+            vars.get("OPT_UNSET").map(String::as_str),
+            Some("<default>"),
+            "optional unset-default variable must not be labeled <missing>"
+        );
+        assert_eq!(
+            text_sources.get("MISSING_A").map(String::as_str),
+            Some("missing")
+        );
+        assert_eq!(
+            json_sources.get("MISSING_B").map(String::as_str),
+            Some("missing")
+        );
+        assert_eq!(
+            text_sources.get("OPT_DEFAULT").map(String::as_str),
+            Some("default")
+        );
+        assert_eq!(
+            json_sources.get("OPT_DEFAULT").map(String::as_str),
+            Some("default")
+        );
+    }
+
+    #[test]
+    fn lint_fix_dry_run_exits_four_when_unfixable_warnings_remain() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let compose = tmpdir.path().join("unfixable.yaml");
+        fs::write(
+            &compose,
+            r#"
+slurm:
+  time: "00:10:00"
+services:
+  server:
+    image: python:3.11-slim
+    command: python -m http.server 8000
+    readiness:
+      type: tcp
+      port: 8000
+  client_a:
+    image: python:3.11-slim
+    depends_on:
+      server:
+        condition: service_healthy
+    command: echo a
+  client_b:
+    image: python:3.11-slim
+    depends_on:
+      server:
+        condition: service_healthy
+    command: echo b
+"#,
+        )
+        .expect("write compose");
+        let resolved_context = context_for(&compose, tmpdir.path());
+        let err = lint(
+            resolved_context,
+            LintOptions {
+                strict_env: false,
+                allow_warnings: false,
+                fix: true,
+                migrate: false,
+                dry_run: true,
+            },
+            Some(OutputFormat::Json),
+            false,
+        )
+        .expect_err("lint --fix --dry-run must fail when unfixable warnings remain");
+        assert_eq!(
+            hpc_compose::exit::exit_code_for(&err),
+            4,
+            "unfixable warnings under --fix --dry-run must exit 4: {err:#}"
+        );
+    }
+
+    #[test]
+    fn multi_file_lint_skips_leaf_fix_planning_without_false_extends_errors() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let base = tmpdir.path().join("base.yaml");
+        let overlay = tmpdir.path().join("overlay.yaml");
+        fs::write(
+            &base,
+            "slurm:\n  time: '00:10:00'\nservices:\n  redis:\n    image: redis:7\n    readiness:\n      type: sleep\n      duration: 1\n",
+        )
+        .expect("base");
+        fs::write(
+            &overlay,
+            "services:\n  app:\n    image: redis:7\n    depends_on:\n      - redis\n",
+        )
+        .expect("overlay");
+
+        let ctx = hpc_compose::context::resolve_with_compose_files(
+            &hpc_compose::context::ResolveRequest {
+                cwd: tmpdir.path().to_path_buf(),
+                profile: None,
+                settings_file: None,
+                compose_file_override: None,
+                binary_overrides: Default::default(),
+                huggingface_cli_bin: None,
+            },
+            &[base.clone(), overlay.clone()],
+        )
+        .expect("resolve multi-file context");
+
+        let (input, plan) = load::LoadRequest::from_context(&ctx)
+            .resolve()
+            .expect("resolve multi-file plan");
+        let runtime_plan = load::analysis_plan(&plan);
+        let mut analysis = hpc_compose::lint::analyze_plan_with_raw_spec(
+            &plan,
+            &runtime_plan,
+            Some(&input.raw_spec),
+            None,
+        );
+        assert!(
+            analysis.findings.iter().any(|f| f.fix.is_some()),
+            "precondition: merged stack has a finding with SuggestedFix"
+        );
+        clear_multi_file_fix_metadata(&mut analysis.findings);
+        assert!(
+            analysis.findings.iter().all(|f| f.fix.is_none()),
+            "multi-file lint must clear finding.fix"
+        );
+        assert!(
+            analysis.findings.iter().all(|f| {
+                f.recommendation
+                    .as_deref()
+                    .is_none_or(|r| !r.contains("after resolving extends"))
+            }),
+            "multi-file lint must not emit false extends errors: {:?}",
+            analysis.findings
+        );
+        assert!(
+            analysis.findings.iter().any(|f| {
+                f.recommendation
+                    .as_deref()
+                    .is_some_and(|r| r.contains("owning base or overlay file"))
+            }),
+            "multi-file lint should point users to the owning file: {:?}",
+            analysis.findings
+        );
+
+        // Multi-file lint with --allow-warnings must also run end-to-end cleanly.
+        lint(
+            ctx,
+            LintOptions {
+                strict_env: false,
+                allow_warnings: true,
+                fix: false,
+                migrate: false,
+                dry_run: false,
+            },
+            Some(OutputFormat::Json),
+            false,
+        )
+        .expect("multi-file lint succeeds");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_migration_writes_checks_unchanged_preserves_mode_and_rolls_back_on_failure() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let first = tmpdir.path().join("first.yaml");
+        let second = tmpdir.path().join("second.yaml");
+        let orig_first = "version: \"1\"\nx-slurm:\n  # comment\n  time: \"00:10:00\"\n";
+        let orig_second = "version: \"1\"\nx-slurm:\n  # comment 2\n  time: \"00:15:00\"\n";
+        fs::write(&first, orig_first).expect("write first");
+        fs::write(&second, orig_second).expect("write second");
+        fs::set_permissions(&first, fs::Permissions::from_mode(0o600)).expect("chmod first");
+
+        // 1. Mid-flight disk change aborts before modifying any file.
+        let planned_stale = vec![(
+            first.clone(),
+            "stale-bytes".to_string(),
+            lint_fix::MigrationOutcome {
+                text: "version: \"2\"\n".to_string(),
+                changed: true,
+                lost_comments_or_anchors: false,
+                notes: Vec::new(),
+            },
+        )];
+        let err = apply_migration_writes(&planned_stale)
+            .expect_err("changed file on disk must abort migration");
+        assert!(err.to_string().contains("changed on disk"), "{err:#}");
+        assert_eq!(fs::read_to_string(&first).unwrap(), orig_first);
+
+        // 2. Pre-existing `.v1.bak` on second file refuses to clobber and rolls
+        //    back first file + removes first file's newly created `.v1.bak`.
+        let second_bak = backup_path_for_v1_migration(&second);
+        fs::write(&second_bak, "precious-existing-backup").expect("write existing bak");
+        let planned_pair = vec![
+            (
+                first.clone(),
+                orig_first.to_string(),
+                lint_fix::MigrationOutcome {
+                    text: "version: \"2\"\nslurm:\n  time: \"00:10:00\"\n".to_string(),
+                    changed: true,
+                    lost_comments_or_anchors: true,
+                    notes: Vec::new(),
+                },
+            ),
+            (
+                second.clone(),
+                orig_second.to_string(),
+                lint_fix::MigrationOutcome {
+                    text: "version: \"2\"\nslurm:\n  time: \"00:15:00\"\n".to_string(),
+                    changed: true,
+                    lost_comments_or_anchors: true,
+                    notes: Vec::new(),
+                },
+            ),
+        ];
+        let err = apply_migration_writes(&planned_pair)
+            .expect_err("pre-existing .v1.bak must not be overwritten");
+        assert!(
+            err.to_string()
+                .contains("refusing to overwrite existing v1 backup"),
+            "{err:#}"
+        );
+        assert_eq!(
+            fs::read_to_string(&first).unwrap(),
+            orig_first,
+            "first file must be rolled back to original contents"
+        );
+        assert!(
+            !backup_path_for_v1_migration(&first).exists(),
+            "newly created backup for rolled-back first file must be removed"
+        );
+        assert_eq!(
+            fs::read_to_string(&second_bak).unwrap(),
+            "precious-existing-backup",
+            "pre-existing .v1.bak must stay untouched"
+        );
+
+        // 3. Removing conflicting backup lets migration succeed and keeps 0600 on `.v1.bak`.
+        fs::remove_file(&second_bak).expect("remove existing bak");
+        let backups = apply_migration_writes(&planned_pair).expect("migration succeeds");
+        let first_bak = backups[0].as_ref().expect("first backup path");
+        let bak_mode = fs::metadata(first_bak)
+            .expect("bak meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            bak_mode, 0o600,
+            "backup of 0600 compose file must keep 0600 mode"
+        );
+    }
+
+    #[test]
+    fn prepare_and_inspect_accept_local_image_spec() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let compose = write_compose(tmpdir.path());
+        let resolved_context = context_for(&compose, tmpdir.path());
+        prepare(
+            resolved_context.clone(),
+            false,
+            true,
+            Some(OutputFormat::Json),
+            false,
+        )
+        .expect("prepare json");
+        inspect(
+            resolved_context.clone(),
+            false,
+            false,
+            false,
+            DependencyOutputFormat::Text,
+            Vec::new(),
+            Some(OutputFormat::Json),
+        )
+        .expect("inspect json");
+        inspect(
+            resolved_context,
+            true,
+            false,
+            false,
+            DependencyOutputFormat::Text,
+            Vec::new(),
+            None,
+        )
+        .expect("inspect verbose text");
     }
 }

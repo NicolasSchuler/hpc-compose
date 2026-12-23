@@ -1,0 +1,47 @@
+{
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/validate.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "cluster_warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "compose_file": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "service_count": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "services": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "valid": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema_version",
+    "valid",
+    "compose_file",
+    "name",
+    "service_count",
+    "services"
+  ],
+  "title": "ValidateOutput",
+  "type": "object"
+}

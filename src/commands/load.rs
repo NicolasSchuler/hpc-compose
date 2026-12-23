@@ -7,11 +7,13 @@
 //! layer rather than the output module.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::env;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use hpc_compose::cluster::ClusterProfile;
-use hpc_compose::context::{ResolvedContext, ResourceProfile};
+use hpc_compose::context::{ResolvedContext, ResourceProfile, ValueSource};
+use hpc_compose::diagnostics::{Level, Report};
 use hpc_compose::planner::{Plan, PlanOptions, build_plan_with_options};
 use hpc_compose::prepare::PrepareOptions;
 use hpc_compose::runtime_plan::{RuntimePlan, build_runtime_plan};
@@ -171,11 +173,53 @@ impl<'a> LoadRequest<'a> {
     }
 
     pub(crate) fn resolve_spec(&self) -> Result<ResolvedSpec> {
+        validate_compose_input_paths(self.input.paths())?;
         self.input.resolve(self.vars)
     }
 
     pub(crate) fn referenced_variables(&self) -> std::collections::BTreeSet<String> {
         self.input.referenced_variables(self.vars)
+    }
+
+    /// Resolves which referenced interpolation variables are actually missing
+    /// (required and unset, or empty under `:?`), leaving optional defaulted
+    /// variables (`${OPT:-default}` / `${OPT-default}`) out of the returned set.
+    pub(crate) fn missing_required_variables(&self) -> std::collections::BTreeSet<String> {
+        let mut working = self.vars.clone();
+        let mut missing = std::collections::BTreeSet::new();
+        let max_iters = self.referenced_variables().len().saturating_add(2);
+        for _ in 0..max_iters {
+            match self.input.resolve(&working) {
+                Ok(_) => break,
+                Err(err) => {
+                    let Some(name) = err.chain().find_map(|cause| {
+                        cause
+                            .downcast_ref::<hpc_compose::spec_error::SpecError>()
+                            .and_then(|spec_err| match spec_err {
+                                hpc_compose::spec_error::SpecError::MissingVariable { name }
+                                | hpc_compose::spec_error::SpecError::RequiredVariableUnset {
+                                    name,
+                                    ..
+                                } => Some(name.clone()),
+                                _ => None,
+                            })
+                    }) else {
+                        break;
+                    };
+                    if !missing.insert(name.clone()) {
+                        break;
+                    }
+                    working.insert(name, "1".to_string());
+                }
+            }
+        }
+        missing
+    }
+
+    /// Validates that each compose input path is a non-empty regular file
+    /// (catching `-f <dir>` and blank/comment-only YAML before serde runs).
+    pub(crate) fn validate_paths(&self) -> Result<()> {
+        validate_compose_input_paths(self.input.paths())
     }
 
     /// Build the plan only after interpolating and applying any overrides.
@@ -226,6 +270,338 @@ pub(crate) fn prepare_options(
         force_rebuild,
         enroot_temp_dir: context.enroot_temp_dir.clone(),
         ..PrepareOptions::default()
+    }
+}
+
+/// Builds [`crate::preflight::Options`] from a [`ResolvedContext`] (`ARCH-13`),
+/// centralizing the 7 binary-path fields shared by every preflight caller.
+pub(crate) fn preflight_options(
+    context: &ResolvedContext,
+    require_submit_tools: bool,
+    skip_prepare: bool,
+    fs_probes: bool,
+    cluster_profile: Option<ClusterProfile>,
+) -> crate::preflight::Options {
+    crate::preflight::Options {
+        enroot_bin: context.binaries.enroot.value.clone(),
+        apptainer_bin: context.binaries.apptainer.value.clone(),
+        singularity_bin: context.binaries.singularity.value.clone(),
+        sbatch_bin: context.binaries.sbatch.value.clone(),
+        scancel_bin: context.binaries.scancel.value.clone(),
+        srun_bin: context.binaries.srun.value.clone(),
+        scontrol_bin: context.binaries.scontrol.value.clone(),
+        require_submit_tools,
+        skip_prepare,
+        fs_probes,
+        fs_probe_timeout: crate::preflight::Options::default().fs_probe_timeout,
+        cluster_profile,
+    }
+}
+
+fn validate_compose_input_paths(paths: &[PathBuf]) -> Result<()> {
+    for path in paths {
+        if path == Path::new("-") {
+            continue;
+        }
+        if path.is_dir() {
+            return Err(hpc_compose::exit::UsageError::new(format!(
+                "compose file path '{}' is a directory, not a YAML file; pass a compose file path with -f <path/to/compose.yaml>",
+                path.display()
+            ))
+            .into());
+        }
+        if path.is_file()
+            && let Ok(raw) = std::fs::read_to_string(path)
+            && is_yaml_effectively_empty(&raw)
+        {
+            return Err(hpc_compose::exit::UsageError::new(format!(
+                "compose file '{}' is empty; add a `services:` section (for example: services: {{ app: {{ image: alpine:3.20, command: [echo, hello] }} }})",
+                path.display()
+            ))
+            .into());
+        }
+    }
+    Ok(())
+}
+
+fn is_yaml_effectively_empty(raw: &str) -> bool {
+    raw.lines().all(|line| {
+        let trimmed = line.trim();
+        trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "---" || trimmed == "..."
+    })
+}
+
+/// Candidate non-node-local shared storage roots detected from the environment
+/// (`$WORK`, `$SCRATCH`, `$PROJECT`, `$LSDFPROJECTS`, `$BEEOND`) or configured
+/// hpc-workspace (`ws_find`), never suggesting node-local `/tmp`.
+fn detect_shared_cache_candidates(workspace_name: Option<&str>) -> Vec<String> {
+    let home = env::var_os("HOME").map(PathBuf::from);
+    let mut candidates = Vec::new();
+    for var in ["WORK", "SCRATCH", "PROJECT", "LSDFPROJECTS", "BEEOND"] {
+        let Ok(raw) = env::var(var) else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let path = Path::new(trimmed);
+        if !path.is_absolute() || path.starts_with("/tmp") || path.starts_with("/var/tmp") {
+            continue;
+        }
+        if home.as_deref().is_some_and(|h| path.starts_with(h)) {
+            continue;
+        }
+        candidates.push(format!(
+            "${var}/hpc-compose-cache ({})",
+            path.join("hpc-compose-cache").display()
+        ));
+    }
+    if let Some(ws) = workspace_name.filter(|name| !name.trim().is_empty()) {
+        candidates.push(format!("$(ws_find {ws})/hpc-compose-cache"));
+    } else if ws_find_on_path() {
+        candidates.push(
+            "a workspace allocated with `hpc-compose workspace allocate` (ws_find)".to_string(),
+        );
+    }
+    candidates
+}
+
+fn ws_find_on_path() -> bool {
+    let Some(path_var) = env::var_os("PATH") else {
+        return false;
+    };
+    env::split_paths(&path_var).any(|dir| dir.join("ws_find").is_file())
+}
+
+/// Detects whether `path` resides on a known cluster shared filesystem using
+/// `/proc/mounts` on Linux.
+fn detect_shared_fs_type(path: &Path) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let proc_mounts = std::fs::read_to_string("/proc/mounts").ok()?;
+        detect_shared_fs_from_mounts(path, &proc_mounts).map(str::to_string)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn detect_shared_fs_from_mounts<'a>(path: &Path, proc_mounts: &'a str) -> Option<&'a str> {
+    const SHARED_FS_TYPES: &[&str] = &[
+        "nfs",
+        "nfs4",
+        "lustre",
+        "gpfs",
+        "beegfs",
+        "fhgfs",
+        "ceph",
+        "panfs",
+        "wekafs",
+        "glusterfs",
+        "spectrumscale",
+    ];
+    let normalized = crate::path_util::normalize_path(path.to_path_buf());
+    let mut best: Option<(usize, &'a str)> = None;
+    for line in proc_mounts.lines() {
+        let mut fields = line.split_whitespace();
+        let _device = fields.next()?;
+        let Some(mount_point_raw) = fields.next() else {
+            continue;
+        };
+        let Some(fs_type) = fields.next() else {
+            continue;
+        };
+        let mount_point = Path::new(mount_point_raw);
+        if normalized.starts_with(mount_point) {
+            let depth = mount_point.as_os_str().len();
+            if best.is_none_or(|(best_depth, _)| depth >= best_depth) {
+                best = Some((depth, fs_type));
+            }
+        }
+    }
+    best.and_then(|(_, fs_type)| {
+        SHARED_FS_TYPES
+            .iter()
+            .copied()
+            .find(|known| known.eq_ignore_ascii_case(fs_type))
+    })
+}
+
+/// Produces the warning message and remediation text when `slurm.cache_dir`
+/// resolves under `$HOME` (`CLI-14`), naming concrete detected shared storage
+/// paths (`$WORK`, `$SCRATCH`, `ws_find`) and softening wording to quota
+/// advice when Linux confirms `$HOME` is already on a shared cluster FS.
+pub(crate) fn cache_dir_home_advice(
+    cache_dir: &Path,
+    defaulted: bool,
+    workspace_name: Option<&str>,
+) -> (String, String) {
+    let verb = if defaulted {
+        "defaults under HOME"
+    } else {
+        "resolves under HOME"
+    };
+    let shared_fs = detect_shared_fs_type(cache_dir);
+    let message = match shared_fs.as_deref() {
+        Some(fs_type) => format!(
+            "cache directory {verb}: {} (mounted on {fs_type}; shared across nodes, but HOME quotas are often small for container images)",
+            cache_dir.display()
+        ),
+        None => format!(
+            "cache directory {verb}: {}; use shared storage visible to compute nodes with adequate quota",
+            cache_dir.display()
+        ),
+    };
+    let candidates = detect_shared_cache_candidates(workspace_name);
+    let remediation = if !candidates.is_empty() {
+        format!(
+            "Set `slurm.cache_dir` to shared storage with enough quota, for example: {}",
+            candidates.join(" or ")
+        )
+    } else if shared_fs.is_some() {
+        "HOME is on a shared filesystem, but container images can exhaust HOME quotas; set `slurm.cache_dir` to a larger shared directory such as `$WORK/hpc-compose-cache` or `$SCRATCH/hpc-compose-cache`.".to_string()
+    } else {
+        "Prepare runs on the login node, but compute nodes must reuse the same cache at runtime. Set `slurm.cache_dir` to shared storage such as `$WORK/hpc-compose-cache`, `$SCRATCH/hpc-compose-cache`, or an allocated workspace.".to_string()
+    };
+    (message, remediation)
+}
+
+/// Enriches a preflight report with context-aware ergonomics (`CLI-14`, `CLI-27`):
+/// - Names concrete detected shared storage candidates (`$WORK`, `$SCRATCH`,
+///   `ws_find`) and Linux shared-FS quota wording for `$HOME` cache-dir warnings.
+/// - On macOS, classifies missing default (`Builtin`) Slurm/container runtime
+///   tools as expected (`contextual`) instead of hard blockers, suggesting
+///   `hpc-compose up --remote=<login-host>`.
+/// - Suppresses anonymous Docker Hub pull warnings when checking purely on an
+///   authoring-only macOS laptop or when the service's base image is already
+///   present in the cache.
+pub(crate) fn enrich_preflight_report(
+    plan: &RuntimePlan,
+    context: &ResolvedContext,
+    report: &mut Report,
+) {
+    let workspace_name = context.workspace.as_ref().and_then(|ws| ws.name.as_deref());
+    let login_target = context
+        .login_host
+        .as_deref()
+        .filter(|h| !h.trim().is_empty())
+        .unwrap_or("<login-host>");
+    let macos_authoring_only = crate::platform::is_macos()
+        && context.binaries.sbatch.source == ValueSource::Builtin
+        && context.binaries.srun.source == ValueSource::Builtin
+        && context.binaries.enroot.source == ValueSource::Builtin
+        && context.binaries.apptainer.source == ValueSource::Builtin
+        && context.binaries.singularity.source == ValueSource::Builtin;
+
+    let cached_services: std::collections::BTreeSet<&str> = plan
+        .ordered_services
+        .iter()
+        .filter(|service| {
+            let base = hpc_compose::runtime_plan::base_image_path_for_backend(
+                &plan.cache_dir,
+                service,
+                plan.runtime.backend,
+            );
+            matches!(
+                crate::cache::observation::base_image_presence(&base, service),
+                crate::cache::observation::ArtifactPresence::Present
+            )
+        })
+        .map(|service| service.name.as_str())
+        .collect();
+
+    let mut retained = Vec::with_capacity(report.items.len());
+    for mut item in std::mem::take(&mut report.items) {
+        // CLI-14: enrich HOME cache_dir warning with concrete shared storage candidates.
+        if item.level == Level::Warn
+            && (item
+                .message
+                .starts_with("cache directory defaults under HOME:")
+                || item
+                    .message
+                    .starts_with("cache directory resolves under HOME:"))
+        {
+            let defaulted = item
+                .message
+                .starts_with("cache directory defaults under HOME:");
+            let (message, remediation) =
+                cache_dir_home_advice(&plan.cache_dir, defaulted, workspace_name);
+            item.message = message;
+            item.remediation = Some(remediation);
+            retained.push(item);
+            continue;
+        }
+
+        // CLI-27: suppress noisy anonymous Docker Hub warning on macOS authoring-only
+        // checks or when the service's base image is already cached locally.
+        if item.level == Level::Warn
+            && item
+                .message
+                .starts_with("Docker Hub credentials not found for service '")
+        {
+            let service_cached = item
+                .message
+                .strip_prefix("Docker Hub credentials not found for service '")
+                .and_then(|rest| rest.split('\'').next())
+                .is_some_and(|svc| cached_services.contains(svc));
+            if macos_authoring_only || service_cached {
+                continue;
+            }
+        }
+
+        // CLI-27: on macOS, missing default Builtin cluster/runtime binaries are
+        // expected on an authoring laptop (consistent with `doctor`). Explicit
+        // CLI/settings overrides still stay blockers.
+        if crate::platform::is_macos() && item.level == Level::Error {
+            if let Some(binary) = missing_default_cluster_binary(&item.message, context) {
+                item.level = Level::Warn;
+                item.contextual = true;
+                item.message = format!("{binary} not found (expected on macOS authoring host)");
+                item.remediation = Some(format!(
+                    "Run from a Linux Slurm login node or submit remotely with `hpc-compose up --remote={login_target}`."
+                ));
+            } else if context.binaries.srun.source == ValueSource::Builtin
+                && (item.message.contains("srun --help") || item.message.contains("Pyxis support"))
+            {
+                item.level = Level::Warn;
+                item.contextual = true;
+                item.remediation = Some(format!(
+                    "Slurm/Pyxis probes require a Linux login node; submit remotely with `hpc-compose up --remote={login_target}`."
+                ));
+            }
+        }
+
+        retained.push(item);
+    }
+    report.items = retained;
+}
+
+fn missing_default_cluster_binary<'a>(
+    message: &'a str,
+    context: &ResolvedContext,
+) -> Option<&'a str> {
+    let binary = message
+        .strip_prefix("required binary '")
+        .and_then(|rest| rest.strip_suffix("' was not found"))?;
+    let b = &context.binaries;
+    let is_builtin = |resolved: &hpc_compose::context::ResolvedValue<String>| {
+        resolved.source == ValueSource::Builtin && resolved.value == binary
+    };
+    if is_builtin(&b.sbatch)
+        || is_builtin(&b.srun)
+        || is_builtin(&b.scontrol)
+        || is_builtin(&b.scancel)
+        || is_builtin(&b.enroot)
+        || is_builtin(&b.apptainer)
+        || is_builtin(&b.singularity)
+    {
+        Some(binary)
+    } else {
+        None
     }
 }
 
@@ -364,20 +740,34 @@ fn run_preflight_with_static_reporting(
     report
 }
 
+pub(crate) fn run_preflight_checks_for_context(
+    plan: &RuntimePlan,
+    context: &ResolvedContext,
+    options: &crate::preflight::Options,
+) -> crate::diagnostics::Report {
+    let mut report = run_preflight_with_static(plan, options, options.require_submit_tools);
+    enrich_preflight_report(plan, context, &mut report);
+    report
+}
+
+/// [`run_preflight_checks_for_context`], reporting `--fs-probes` progress to `reporter`.
+pub(crate) fn run_preflight_checks_reporting_fs_probes_for_context(
+    plan: &RuntimePlan,
+    context: &ResolvedContext,
+    options: &crate::preflight::Options,
+    reporter: &dyn crate::preflight::FsProbeReporter,
+) -> crate::diagnostics::Report {
+    let mut report =
+        run_preflight_with_static_reporting(plan, options, options.require_submit_tools, reporter);
+    enrich_preflight_report(plan, context, &mut report);
+    report
+}
+
 pub(crate) fn run_preflight_checks(
     plan: &RuntimePlan,
     options: &crate::preflight::Options,
 ) -> crate::diagnostics::Report {
     run_preflight_with_static(plan, options, options.require_submit_tools)
-}
-
-/// [`run_preflight_checks`], reporting `--fs-probes` progress to `reporter`.
-pub(crate) fn run_preflight_checks_reporting_fs_probes(
-    plan: &RuntimePlan,
-    options: &crate::preflight::Options,
-    reporter: &dyn crate::preflight::FsProbeReporter,
-) -> crate::diagnostics::Report {
-    run_preflight_with_static_reporting(plan, options, options.require_submit_tools, reporter)
 }
 
 #[cfg(test)]

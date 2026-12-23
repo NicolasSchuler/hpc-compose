@@ -19,10 +19,21 @@ fn validate_and_render_commands_work() {
     assert_success(&validate);
     let validate_stdout = stdout_text(&validate);
     assert!(validate_stdout.contains("spec is valid"));
-    // Success output points along the authoring -> run funnel.
+    // Success output points along the authoring -> run funnel, omitting
+    // redundant `-f <abs>` when the default ./compose.yaml matches cwd (`CLI-07`).
     assert!(validate_stdout.contains("Next:"));
-    assert!(validate_stdout.contains(&format!("hpc-compose plan -f '{}'", compose.display())));
-    assert!(validate_stdout.contains(&format!("hpc-compose up -f '{}'", compose.display())));
+    assert!(
+        validate_stdout.contains("hpc-compose plan"),
+        "{validate_stdout}"
+    );
+    assert!(
+        validate_stdout.contains("hpc-compose up"),
+        "{validate_stdout}"
+    );
+    assert!(
+        !validate_stdout.contains(&format!("-f '{}'", compose.display())),
+        "default ./compose.yaml should omit redundant absolute -f:\n{validate_stdout}"
+    );
 
     let quiet_validate = run_cli(
         tmpdir.path(),
@@ -662,7 +673,8 @@ services:
   app:
     image: redis:7
     depends_on:
-      - redis
+      redis:
+        condition: service_started
   redis:
     image: redis:7
   sidecar:
@@ -980,7 +992,11 @@ services:
         &["lint", "-f", compose.to_str().expect("path")],
     );
     assert_success(&text);
-    assert!(stdout_text(&text).to_lowercase().contains("limitation"));
+    assert!(
+        !stdout_text(&text).to_lowercase().contains("limitation"),
+        "default non-verbose lint should omit Limitations block:\n{}",
+        stdout_text(&text)
+    );
 }
 
 #[test]
@@ -1269,12 +1285,14 @@ fn lint_fix_dry_run_preserves_exact_stdout() {
         ],
     );
 
-    assert_eq!(dry.status.code(), Some(4));
+    assert_eq!(dry.status.code(), Some(0));
     // The diff names the file relative to the working directory, so the
-    // proposed patch applies with `git apply` from there.
+    // proposed patch applies with `git apply` from there. Implicit edges report
+    // only HPC006 (not redundant HPC001), default non-verbose lint omits
+    // Limitations, and --fix --dry-run exits 0 when previewing fixes.
     assert_eq!(
         stdout_text(&dry),
-        "WARN HPC001 service=app: service 'app' depends on 'redis' with service_started; this waits for launch, not the upstream readiness probe\n  field: services.app.depends_on.redis\n  recommendation: Use service_healthy to wait for the upstream readiness probe, or keep service_started if launch ordering alone is intentional. Use service_completed_successfully for one-shot dependencies.\nWARN HPC006 [fixable] service=app: service 'app' depends on 'redis' without an explicit condition; it currently resolves to 'service_started'\n  field: services.app.depends_on.redis\n  recommendation: Make the condition explicit so author intent is unambiguous. `lint --fix` writes the current default for you.\nlint: 2 warnings\nLimitations: 2 categories of undetermined comparisons, not counted as passed; use -v or --format json for details.\n\nProposed changes (--dry-run):\n--- a/compose.yaml\n+++ b/compose.yaml\n@@ -4,7 +4,8 @@\n   app:\n     image: redis:7\n     depends_on:\n-      - redis\n+      redis:\n+        condition: service_started\n   redis:\n     image: redis:7\n     readiness:\n"
+        "WARN HPC006 [fixable] service=app: service 'app' depends on 'redis' without an explicit condition; it currently resolves to 'service_started' (waits for launch, not the upstream readiness probe)\n  field: services.app.depends_on.redis\n  recommendation: Make the condition explicit so author intent is unambiguous (use service_healthy to wait for the upstream readiness probe, or service_completed_successfully for one-shot dependencies). `lint --fix` writes the current default for you.\nlint: 1 warning\n\nProposed changes (--dry-run):\n--- a/compose.yaml\n+++ b/compose.yaml\n@@ -4,7 +4,8 @@\n   app:\n     image: redis:7\n     depends_on:\n-      - redis\n+      redis:\n+        condition: service_started\n   redis:\n     image: redis:7\n     readiness:\n"
     );
 }
 
@@ -1331,7 +1349,7 @@ fn lint_reports_inherited_dependency_as_advisory_and_dry_run_is_noop() {
     assert_success(&dry);
     let stdout = stdout_text(&dry);
     assert!(
-        stdout.contains("lint: 2 warnings; passed with --allow-warnings"),
+        stdout.contains("lint: 1 warning; passed with --allow-warnings"),
         "{stdout}"
     );
     assert!(
@@ -1553,7 +1571,9 @@ fn lint_does_not_restore_dependencies_overridden_by_a_leaf_list() {
 
         let rewritten = fs::read_to_string(&compose).expect("rewritten leaf");
         assert!(
-            rewritten.contains("!override {cache: {condition: service_started}}"),
+            rewritten.contains(
+                "depends_on: !override\n      cache:\n        condition: service_started\n"
+            ),
             "{name}: {rewritten}"
         );
 
@@ -1699,8 +1719,10 @@ fn lint_fix_quotes_dependency_names_when_converting_a_list() {
     assert_success(&fixed);
     let rewritten = fs::read_to_string(&compose).expect("rewritten source");
     assert!(
-        rewritten.contains("depends_on: {db.primary: {condition: service_started}}")
-            || rewritten.contains("depends_on: {\"db.primary\": {condition: service_started}}"),
+        rewritten.contains("depends_on:\n      db.primary:\n        condition: service_started\n")
+            || rewritten.contains(
+                "depends_on:\n      \"db.primary\":\n        condition: service_started\n"
+            ),
         "{rewritten}"
     );
     let validated = run_cli(
@@ -2655,10 +2677,6 @@ fn config_variables_preserves_interpolation_and_authoring_diagnostics() {
             "working_dir: 'é${BROKEN'",
             "unterminated variable expression",
         ),
-        (
-            "working_dir: '${REQUIRED_DIR:?choose a directory}'",
-            "choose a directory",
-        ),
         ("command: [echo, 123]", "services.app.command[1]"),
     ] {
         let compose = write_compose(
@@ -2680,6 +2698,28 @@ fn config_variables_preserves_interpolation_and_authoring_diagnostics() {
         let diagnostic = stderr_text(&output);
         assert!(diagnostic.contains(expected), "{field}: {diagnostic}");
     }
+
+    // CLI-32: `config --variables` lists missing required variables with
+    // `<missing>` markers instead of aborting on the first unset variable.
+    let missing_compose = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        "services:\n  app:\n    image: alpine:3.20\n    working_dir: '${REQUIRED_DIR:?choose a directory}'\n",
+    );
+    let output = run_cli_with_env(
+        tmpdir.path(),
+        &[
+            "config",
+            "-f",
+            missing_compose.to_str().expect("path"),
+            "--variables",
+        ],
+        &[("REQUIRED_DIR", "")],
+    );
+    assert_success(&output);
+    let stdout = stdout_text(&output);
+    assert!(stdout.contains("REQUIRED_DIR"), "{stdout}");
+    assert!(stdout.contains("<missing>"), "{stdout}");
 }
 
 #[test]
@@ -6172,5 +6212,872 @@ services:
         stderr_text(&bad_op).contains("not allowed in wrap"),
         "stderr: {}",
         stderr_text(&bad_op)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn broken_pipe_on_stdout_terminates_cleanly_without_panic_or_error_spam() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let compose = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        r#"
+name: pipe-test
+slurm:
+  time: "00:10:00"
+  mem: 4G
+  cpus_per_task: 2
+services:
+  app:
+    image: python:3.11-slim
+    command: python -c "print('hello')"
+"#,
+    );
+    let f = compose.to_str().unwrap();
+
+    for args in [
+        vec!["plan", "-f", f],
+        vec!["render", "-f", f],
+        vec!["validate", "-f", f],
+        vec!["config", "-f", f],
+        vec!["context", "-f", f],
+        vec!["lint", "-f", f],
+        vec!["inspect", "-f", f],
+        vec!["schema"],
+    ] {
+        // Create an OS pipe and close the read end BEFORE spawning so the very
+        // first stdout write deterministically hits EPIPE / SIGPIPE.
+        let mut fds = [0_i32; 2];
+        // SAFETY: `fds` is a valid 2-element i32 array for pipe(2).
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: `fds[0]` is a valid newly created read fd.
+        unsafe { libc::close(fds[0]) };
+        // SAFETY: `fds[1]` is a valid newly created write fd transferred into OwnedFd.
+        let write_end = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+
+        let output = Command::new(bin_path())
+            .current_dir(tmpdir.path())
+            .args(&args)
+            .stdout(Stdio::from(write_end))
+            .stderr(Stdio::piped())
+            .output()
+            .expect("spawn command with closed stdout pipe");
+
+        let stderr = stderr_text(&output);
+        assert!(
+            stderr.is_empty(),
+            "command {args:?} should not emit panic or broken-pipe error spam on stderr, got:\n{stderr}"
+        );
+        assert!(
+            output.status.signal() == Some(libc::SIGPIPE) || output.status.success(),
+            "command {args:?} should terminate via SIGPIPE or exit 0 (not panic 101 or error 1), got status {:?}",
+            output.status
+        );
+    }
+}
+
+#[test]
+fn minimal_batch_lint_omits_limitations_by_default_and_prunes_false_unknowns_in_verbose_and_json() {
+    let repo = repo_root();
+    let minimal = repo.join("examples/minimal-batch.yaml");
+    let minimal_str = minimal.to_str().unwrap();
+
+    let default_lint = Command::new(bin_path())
+        .current_dir(&repo)
+        .args(["lint", "-f", minimal_str])
+        .output()
+        .expect("default lint");
+    assert_success(&default_lint);
+    let default_stdout = stdout_text(&default_lint);
+    assert!(
+        default_stdout.contains("spec passed lint"),
+        "expected pass line:\n{default_stdout}"
+    );
+    assert!(
+        !default_stdout.contains("Limitations:"),
+        "default lint must not print Limitations block:\n{default_stdout}"
+    );
+
+    let verbose_lint = Command::new(bin_path())
+        .current_dir(&repo)
+        .args(["-v", "lint", "-f", minimal_str])
+        .output()
+        .expect("verbose lint");
+    assert_success(&verbose_lint);
+    let verbose_stdout = stdout_text(&verbose_lint);
+    assert!(
+        verbose_stdout.contains("Limitations:"),
+        "verbose lint should show Limitations:\n{verbose_stdout}"
+    );
+    assert!(
+        !verbose_stdout.contains("missing_cpu_request"),
+        "single-task service inheriting slurm.cpus_per_task must not report missing_cpu_request:\n{verbose_stdout}"
+    );
+    assert!(
+        !verbose_stdout.contains("missing_gpu_request"),
+        "CPU-only spec must not report missing_gpu_request:\n{verbose_stdout}"
+    );
+    assert_eq!(
+        verbose_stdout.matches("unresolved_node_selection").count(),
+        1,
+        "unresolved_node_selection must be deduplicated per service:\n{verbose_stdout}"
+    );
+
+    let json_lint = Command::new(bin_path())
+        .current_dir(&repo)
+        .args(["lint", "-f", minimal_str, "--format", "json"])
+        .output()
+        .expect("json lint");
+    assert_success(&json_lint);
+    let payload: Value = serde_json::from_str(&stdout_text(&json_lint)).expect("lint json");
+    assert_eq!(payload["schema_version"], Value::from(1));
+    let details = payload["limitation_details"]
+        .as_array()
+        .expect("limitation_details array");
+    assert!(
+        !details.iter().any(|d| d["code"] == "missing_gpu_request"),
+        "{details:?}"
+    );
+    assert!(
+        !details.iter().any(|d| d["code"] == "missing_cpu_request"),
+        "{details:?}"
+    );
+    assert_eq!(
+        details
+            .iter()
+            .filter(|d| d["code"] == "unresolved_node_selection" && d["service"] == "app")
+            .count(),
+        1,
+        "{details:?}"
+    );
+}
+
+#[test]
+fn server_client_without_complete_on_triggers_hpc020_plan_hint_and_unambiguous_fix() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let compose = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        r#"
+name: server-client
+slurm:
+  time: "00:10:00"
+  mem: 4G
+  cpus_per_task: 2
+services:
+  server:
+    image: python:3.11-slim
+    command: python -m http.server 8000
+    readiness:
+      type: tcp
+      port: 8000
+  client:
+    image: python:3.11-slim
+    depends_on:
+      server:
+        condition: service_healthy
+    command: python -c "print('done')"
+"#,
+    );
+
+    // 1. `plan --explain` warns about holding the allocation until slurm.time.
+    let plan = run_cli(
+        tmpdir.path(),
+        &["plan", "--explain", "-f", compose.to_str().unwrap()],
+    );
+    assert_success(&plan);
+    let plan_stdout = stdout_text(&plan);
+    assert!(
+        plan_stdout.contains("slurm.complete_on: client") && plan_stdout.contains("00:10:00"),
+        "expected complete_on plan hint:\n{plan_stdout}"
+    );
+
+    // 2. `lint` emits HPC020 and marks it fixable.
+    let lint_json = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            compose.to_str().unwrap(),
+            "--allow-warnings",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&lint_json);
+    let payload: Value = serde_json::from_str(&stdout_text(&lint_json)).expect("lint json");
+    assert_eq!(payload["fixable_count"], Value::from(1));
+    let hpc020 = payload["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .find(|f| f["code"] == "HPC020")
+        .expect("HPC020 finding");
+    assert_eq!(hpc020["field"], Value::from("slurm.complete_on"));
+    assert!(
+        hpc020["message"].as_str().unwrap().contains("00:10:00"),
+        "{hpc020}"
+    );
+
+    // 3. `lint --fix --dry-run` exits 0 and previews adding `complete_on: client`.
+    let dry = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            compose.to_str().unwrap(),
+            "--fix",
+            "--dry-run",
+        ],
+    );
+    assert_success(&dry);
+    let dry_stdout = stdout_text(&dry);
+    assert!(
+        dry_stdout.contains("+  complete_on: client"),
+        "expected complete_on diff:\n{dry_stdout}"
+    );
+    assert!(
+        !fs::read_to_string(&compose)
+            .unwrap()
+            .contains("complete_on"),
+        "dry-run must not modify file"
+    );
+
+    // 4. `lint --fix` writes `complete_on: client` and clears HPC020 cleanly.
+    let fixed = run_cli(
+        tmpdir.path(),
+        &["lint", "-f", compose.to_str().unwrap(), "--fix"],
+    );
+    assert_success(&fixed);
+    let fixed_text = fs::read_to_string(&compose).unwrap();
+    assert!(
+        fixed_text.contains("  complete_on: client\n"),
+        "expected written complete_on:\n{fixed_text}"
+    );
+
+    let recheck = run_cli(tmpdir.path(), &["lint", "-f", compose.to_str().unwrap()]);
+    assert_success(&recheck);
+
+    // 5. Ambiguous multi-sink spec warns HPC020 but is NOT auto-fixable.
+    let multi = write_compose(
+        tmpdir.path(),
+        "multi.yaml",
+        r#"
+slurm:
+  time: "00:10:00"
+services:
+  server:
+    image: python:3.11-slim
+    command: python -m http.server 8000
+    readiness:
+      type: tcp
+      port: 8000
+  client_a:
+    image: python:3.11-slim
+    depends_on:
+      server:
+        condition: service_healthy
+    command: echo a
+  client_b:
+    image: python:3.11-slim
+    depends_on:
+      server:
+        condition: service_healthy
+    command: echo b
+"#,
+    );
+    let multi_json = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            multi.to_str().unwrap(),
+            "--allow-warnings",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&multi_json);
+    let multi_payload: Value = serde_json::from_str(&stdout_text(&multi_json)).expect("json");
+    assert_eq!(multi_payload["fixable_count"], Value::from(0));
+    assert!(
+        multi_payload["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "HPC020")
+    );
+}
+
+#[test]
+fn lint_fix_emits_block_style_preserves_trailing_comments_and_avoids_duplicate_hpc001() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let compose = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        "services:\n  a:\n    image: redis:7\n  app:\n    image: redis:7\n    depends_on: [a]   # wait for a\n",
+    );
+
+    // Implicit edge reports HPC006 only, never both HPC001 and HPC006 on the same edge.
+    let lint_json = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            compose.to_str().unwrap(),
+            "--allow-warnings",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&lint_json);
+    let payload: Value = serde_json::from_str(&stdout_text(&lint_json)).expect("lint json");
+    let codes: Vec<&str> = payload["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["code"].as_str())
+        .collect();
+    assert_eq!(codes, vec!["HPC006"]);
+
+    // --fix --dry-run exits 0 and proposes block style with trailing comment kept.
+    let dry = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            compose.to_str().unwrap(),
+            "--fix",
+            "--dry-run",
+        ],
+    );
+    assert_success(&dry);
+    let dry_stdout = stdout_text(&dry);
+    assert!(
+        dry_stdout.contains(
+            "+    depends_on:   # wait for a\n+      a:\n+        condition: service_started"
+        ),
+        "expected block style preserving trailing comment:\n{dry_stdout}"
+    );
+    assert!(
+        !dry_stdout.contains("{a: {condition:"),
+        "must not emit flow style:\n{dry_stdout}"
+    );
+}
+
+#[test]
+fn lint_migrate_warns_and_creates_backup_only_when_ast_fallback_drops_comments_or_anchors() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let lossy = write_compose(
+        tmpdir.path(),
+        "lossy.yaml",
+        r#"# Header preserved
+version: "1"
+x-slurm:
+  time: "00:15:00"
+  # Mid-file comment lost on AST fallback
+  after_job: "999"
+services:
+  app: &base_app
+    image: python:3.11-slim
+    command: ["python", "-V"]
+"#,
+    );
+    let bak = tmpdir.path().join("lossy.yaml.v1.bak");
+
+    // Dry-run warns about lost comment + anchor, quotes time, and writes no backup.
+    let dry = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            lossy.to_str().unwrap(),
+            "--migrate",
+            "--dry-run",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&dry);
+    let dry_payload: Value = serde_json::from_str(&stdout_text(&dry)).expect("dry json");
+    let notes = dry_payload["migrated_files"][0]["notes"]
+        .as_array()
+        .expect("notes");
+    assert!(
+        notes.iter().any(|n| {
+            n.as_str()
+                .is_some_and(|s| s.contains("1 comment and 1 anchor outside the file header"))
+        }),
+        "expected comment+anchor loss note: {notes:?}"
+    );
+    assert!(
+        dry_payload["migrated_files"][0]["diff"]
+            .as_str()
+            .unwrap()
+            .contains("time: \"00:15:00\""),
+        "HH:MM:SS time string must stay quoted in migrated output"
+    );
+    assert!(!bak.exists(), "dry-run must not write backup file");
+
+    // In-place migrate writes <file>.v1.bak before overwriting.
+    let original_bytes = fs::read_to_string(&lossy).unwrap();
+    let applied = run_cli(
+        tmpdir.path(),
+        &["lint", "-f", lossy.to_str().unwrap(), "--migrate"],
+    );
+    assert_success(&applied);
+    assert!(bak.exists(), "lossy AST migration must write .v1.bak");
+    assert_eq!(fs::read_to_string(&bak).unwrap(), original_bytes);
+    let migrated = fs::read_to_string(&lossy).unwrap();
+    assert!(migrated.contains("time: \"00:15:00\""), "{migrated}");
+
+    // Non-lossy AST migration (only header comment, no mid-file comments/anchors) writes NO backup.
+    let lossless = write_compose(
+        tmpdir.path(),
+        "lossless.yaml",
+        "# Header only\nversion: \"1\"\nx-slurm:\n  time: \"00:10:00\"\n  after_job: \"777\"\nservices:\n  app:\n    image: python:3.11-slim\n    command: [\"python\", \"-V\"]\n",
+    );
+    let lossless_bak = tmpdir.path().join("lossless.yaml.v1.bak");
+    assert_success(&run_cli(
+        tmpdir.path(),
+        &["lint", "-f", lossless.to_str().unwrap(), "--migrate"],
+    ));
+    assert!(
+        !lossless_bak.exists(),
+        "non-lossy migration must not create .v1.bak"
+    );
+}
+
+#[test]
+fn lint_migrate_keeps_dependency_semantics_and_exact_v2_yaml_for_every_v1_form() {
+    struct Case {
+        name: &'static str,
+        v1_yaml: &'static str,
+        expected_v2_yaml: &'static str,
+        expected_dependency_cli: Option<&'static str>,
+    }
+
+    let cases = [
+        Case {
+            name: "after_job_string_defaults_to_afterany",
+            v1_yaml: "version: \"1\"\nx-slurm:\n  time: \"00:10:00\"\n  after_job: \"12345\"\nservices:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n",
+            expected_v2_yaml: "services:\n  app:\n    image: alpine:3.20\n    command:\n    - 'true'\nslurm:\n  time: \"00:10:00\"\n  dependency:\n    id: '12345'\n    condition: afterany\n",
+            expected_dependency_cli: Some("afterany:12345"),
+        },
+        Case {
+            name: "after_job_number_defaults_to_afterany",
+            v1_yaml: "version: \"1\"\nx-slurm:\n  time: \"00:10:00\"\n  after_job: 12345\nservices:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n",
+            expected_v2_yaml: "services:\n  app:\n    image: alpine:3.20\n    command:\n    - 'true'\nslurm:\n  time: \"00:10:00\"\n  dependency:\n    id: '12345'\n    condition: afterany\n",
+            expected_dependency_cli: Some("afterany:12345"),
+        },
+        Case {
+            name: "after_job_mapping_without_condition_defaults_to_afterany",
+            v1_yaml: "version: \"1\"\nx-slurm:\n  time: \"00:10:00\"\n  after_job:\n    id: 12345\nservices:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n",
+            expected_v2_yaml: "services:\n  app:\n    image: alpine:3.20\n    command:\n    - 'true'\nslurm:\n  time: \"00:10:00\"\n  dependency:\n    id: '12345'\n    condition: afterany\n",
+            expected_dependency_cli: Some("afterany:12345"),
+        },
+        Case {
+            name: "after_job_mapping_with_explicit_afterok",
+            v1_yaml: "version: \"1\"\nx-slurm:\n  time: \"00:10:00\"\n  after_job:\n    id: \"12345\"\n    condition: afterok\nservices:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n",
+            expected_v2_yaml: "services:\n  app:\n    image: alpine:3.20\n    command:\n    - 'true'\nslurm:\n  time: \"00:10:00\"\n  dependency:\n    id: '12345'\n    condition: afterok\n",
+            expected_dependency_cli: Some("afterok:12345"),
+        },
+        Case {
+            name: "dependency_singleton",
+            v1_yaml: "version: \"1\"\nx-slurm:\n  time: \"00:10:00\"\n  dependency: singleton\nservices:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n",
+            expected_v2_yaml: "services:\n  app:\n    image: alpine:3.20\n    command:\n    - 'true'\nslurm:\n  time: \"00:10:00\"\n  dependency:\n    singleton: true\n",
+            expected_dependency_cli: Some("singleton"),
+        },
+        Case {
+            name: "after_job_combined_with_singleton",
+            v1_yaml: "version: \"1\"\nx-slurm:\n  time: \"00:10:00\"\n  after_job: \"12345\"\n  dependency: singleton\nservices:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n",
+            expected_v2_yaml: "services:\n  app:\n    image: alpine:3.20\n    command:\n    - 'true'\nslurm:\n  time: \"00:10:00\"\n  dependency:\n    id: '12345'\n    condition: afterany\n    singleton: true\n",
+            expected_dependency_cli: Some("afterany:12345,singleton"),
+        },
+        Case {
+            name: "x_env_root_and_service_modules_spack_env",
+            v1_yaml: "version: \"1\"\nx-env:\n  modules:\n    - cuda/12.4\n  spack:\n    view: /opt/spack/view\n  env:\n    FOO: bar\nservices:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n    x-env:\n      modules:\n        - openmpi/5.0\n      spack: /opt/spack/svc\n      env:\n        BAZ: qux\n",
+            expected_v2_yaml: "services:\n  app:\n    image: alpine:3.20\n    command:\n    - 'true'\n    modules:\n    - openmpi/5.0\n    spack: /opt/spack/svc\n    slurm:\n      env:\n        BAZ: qux\nmodules:\n- cuda/12.4\nspack: /opt/spack/view\nslurm:\n  env:\n    FOO: bar\n",
+            expected_dependency_cli: None,
+        },
+        Case {
+            name: "healthcheck_tcp_http_wget_and_disable",
+            v1_yaml: "version: \"1\"\nservices:\n  tcp_svc:\n    image: redis:7\n    healthcheck:\n      test: [\"CMD\", \"nc\", \"-z\", \"127.0.0.1\", \"6379\"]\n      timeout: 30s\n  http_svc:\n    image: python:3.11-slim\n    healthcheck:\n      test: [\"CMD-SHELL\", \"curl -f http://127.0.0.1:8000/health\"]\n      timeout: 60\n  wget_svc:\n    image: python:3.11-slim\n    healthcheck:\n      test: \"wget --spider http://127.0.0.1:8080/ready\"\n  disabled_svc:\n    image: alpine:3.20\n    healthcheck:\n      disable: true\n",
+            expected_v2_yaml: "services:\n  tcp_svc:\n    image: redis:7\n    readiness:\n      type: tcp\n      host: 127.0.0.1\n      port: 6379\n      timeout: 30s\n  http_svc:\n    image: python:3.11-slim\n    readiness:\n      type: http\n      url: http://127.0.0.1:8000/health\n      status_code: 200\n      timeout: 1m\n  wget_svc:\n    image: python:3.11-slim\n    readiness:\n      type: http\n      url: http://127.0.0.1:8080/ready\n      status_code: 200\n  disabled_svc:\n    image: alpine:3.20\n",
+            expected_dependency_cli: None,
+        },
+    ];
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    for case in cases {
+        let path = write_compose(tmpdir.path(), &format!("{}.yaml", case.name), case.v1_yaml);
+
+        // Compute the pre-migration upgraded spec + rendered script to assert
+        // identical sbatch `--dependency=` semantics and rendered script before
+        // and after `lint --migrate`.
+        let mut pre_val: serde_norway::Value =
+            serde_norway::from_str(case.v1_yaml).expect("parse v1");
+        hpc_compose::spec::upgrade_v1_authoring_yaml_value(&mut pre_val).expect("upgrade v1 AST");
+        let pre_yaml = serde_norway::to_string(&pre_val).expect("serialize pre v2");
+        let pre_spec = hpc_compose::spec::ComposeSpec::load_with_interpolation_vars_from_str(
+            &path,
+            &pre_yaml,
+            &Default::default(),
+        )
+        .expect("load pre spec");
+        let pre_dep = pre_spec.slurm.dependency_cli_value();
+        let pre_plan = hpc_compose::planner::build_plan(&path, pre_spec).expect("pre plan");
+        let pre_script = hpc_compose::render::render_script(
+            &hpc_compose::runtime_plan::build_runtime_plan(&pre_plan),
+        )
+        .expect("pre script");
+
+        let migrate = run_cli(
+            tmpdir.path(),
+            &["lint", "-f", path.to_str().unwrap(), "--migrate"],
+        );
+        assert_success(&migrate);
+        let actual = fs::read_to_string(&path).expect("read migrated");
+        assert_eq!(actual, case.expected_v2_yaml, "case {}", case.name);
+
+        let post_spec = hpc_compose::spec::ComposeSpec::load(&path).expect("load migrated v2");
+        let post_dep = post_spec.slurm.dependency_cli_value();
+        assert_eq!(
+            post_dep.as_deref(),
+            case.expected_dependency_cli,
+            "case {}: sbatch --dependency mismatch",
+            case.name
+        );
+        assert_eq!(
+            post_dep, pre_dep,
+            "case {}: sbatch --dependency changed across migration",
+            case.name
+        );
+
+        let post_plan = hpc_compose::planner::build_plan(&path, post_spec).expect("post plan");
+        let post_script = hpc_compose::render::render_script(
+            &hpc_compose::runtime_plan::build_runtime_plan(&post_plan),
+        )
+        .expect("post script");
+        assert_eq!(
+            post_script, pre_script,
+            "case {}: rendered .sbatch script changed across migration",
+            case.name
+        );
+
+        let render = run_cli(tmpdir.path(), &["render", "-f", path.to_str().unwrap()]);
+        assert_success(&render);
+    }
+}
+
+#[test]
+fn validate_collects_all_unsupported_docker_keys_including_models_in_one_pass() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let compose = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        r#"
+networks:
+  backend: {}
+volumes:
+  pgdata: {}
+models:
+  llm:
+    model: ai/llama3.2
+services:
+  web:
+    build: .
+    ports:
+      - "8080:8080"
+    restart: always
+  db:
+    image: postgres:16
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "5432"]
+"#,
+    );
+
+    let validate = run_cli(
+        tmpdir.path(),
+        &["validate", "-f", compose.to_str().unwrap()],
+    );
+    assert_eq!(validate.status.code(), Some(2));
+    let stderr = stderr_text(&validate);
+    for expected in [
+        "networks (root)",
+        "volumes (root)",
+        "models (root)",
+        "Docker Model Runner",
+        "build (service 'web')",
+        "ports (service 'web')",
+        "restart (service 'web')",
+        "healthcheck (service 'db')",
+        "docker-compose-migration",
+        "lint --migrate",
+    ] {
+        assert!(
+            stderr.contains(expected),
+            "expected '{expected}' in single-pass unsupported-keys output:\n{stderr}"
+        );
+    }
+
+    let validate_json = run_cli(
+        tmpdir.path(),
+        &[
+            "validate",
+            "-f",
+            compose.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(validate_json.status.code(), Some(2));
+    let err_json: Value = serde_json::from_str(stderr_text(&validate_json).trim()).expect("ndjson");
+    assert_eq!(
+        err_json["code"],
+        Value::from("hpc_compose::spec::unsupported_key")
+    );
+    assert_eq!(err_json["exit_code"], Value::from(2));
+}
+
+#[test]
+fn missing_spec_error_includes_minimal_snippet_and_raw_github_url() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let output = run_cli(tmpdir.path(), &["validate"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = stderr_text(&output);
+    assert!(
+        stderr.contains("cpus_per_task: 2") && stderr.contains("image: python:3.11-slim"),
+        "missing-spec hint should contain copyable minimal spec snippet:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/examples/minimal-batch.yaml"),
+        "missing-spec hint should contain raw GitHub URL for examples/minimal-batch.yaml:\n{stderr}"
+    );
+}
+
+#[test]
+fn cli_discovers_hpc_compose_yaml_before_compose_yaml() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        "name: docker-fallback\nservices:\n  legacy:\n    image: alpine:3.20\n",
+    );
+    write_compose(
+        tmpdir.path(),
+        "hpc-compose.yaml",
+        "name: hpc-preferred\nservices:\n  preferred:\n    image: alpine:3.20\n",
+    );
+
+    let output = run_cli(tmpdir.path(), &["plan", "--format", "json"]);
+    assert_success(&output);
+    let payload: Value = serde_json::from_slice(&output.stdout).expect("plan json");
+    assert!(
+        payload["compose_file"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("hpc-compose.yaml")),
+        "expected hpc-compose.yaml to win discovery: {payload}"
+    );
+    assert_eq!(
+        payload["runtime_plan"]["name"],
+        Value::from("hpc-preferred")
+    );
+    assert_eq!(
+        payload["runtime_plan"]["ordered_services"][0]["name"],
+        Value::from("preferred")
+    );
+}
+
+#[test]
+fn cli_accepts_integer_minutes_for_slurm_time_in_validate_and_render() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let compose = write_compose(
+        tmpdir.path(),
+        "hpc-compose.yaml",
+        "slurm:\n  time: 30\nservices:\n  app:\n    image: python:3.11-slim\n    command: [\"python\", \"-V\"]\n",
+    );
+    let validate = run_cli(
+        tmpdir.path(),
+        &["validate", "-f", compose.to_str().unwrap()],
+    );
+    assert_success(&validate);
+
+    let render = run_cli(tmpdir.path(), &["render", "-f", compose.to_str().unwrap()]);
+    assert_success(&render);
+    assert!(
+        stdout_text(&render).contains("#SBATCH --time=30"),
+        "rendered script should emit #SBATCH --time=30:\n{}",
+        stdout_text(&render)
+    );
+}
+
+#[test]
+fn cli_renders_unified_miette_spec_errors_with_suggestions_plain_types_and_json_codes() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+
+    // 1. Nested unknown key (`slurm.memory`) suggests `"mem"` and preserves JSON code + exit 2.
+    let bad_key = write_compose(
+        tmpdir.path(),
+        "bad-key.yaml",
+        "slurm:\n  memory: 4G\nservices:\n  app:\n    image: alpine:3.20\n",
+    );
+    let text_out = run_cli(
+        tmpdir.path(),
+        &["validate", "-f", bad_key.to_str().unwrap()],
+    );
+    assert_eq!(text_out.status.code(), Some(2));
+    let stderr = stderr_text(&text_out);
+    assert!(
+        stderr.contains("hpc_compose::spec::deserialize")
+            && stderr.contains("Did you mean \"mem\"?")
+            && stderr.contains("memory: 4G"),
+        "expected miette diagnostic with snippet and suggestion:\n{stderr}"
+    );
+    let json_out = run_cli(
+        tmpdir.path(),
+        &[
+            "validate",
+            "--format",
+            "json",
+            "-f",
+            bad_key.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(json_out.status.code(), Some(2));
+    let err_json: Value = serde_json::from_str(stderr_text(&json_out).trim()).expect("ndjson");
+    assert_eq!(
+        err_json["code"],
+        Value::from("hpc_compose::spec::deserialize")
+    );
+    assert_eq!(err_json["exit_code"], Value::from(2));
+    assert!(
+        err_json["remediation"]
+            .as_str()
+            .is_some_and(|r| r.contains("Did you mean \"mem\"?"))
+    );
+
+    // 2. `gpus: two` renders plain English without raw `u32`.
+    let bad_type = write_compose(
+        tmpdir.path(),
+        "bad-type.yaml",
+        "slurm:\n  gpus: two\nservices:\n  app:\n    image: alpine:3.20\n",
+    );
+    let type_out = run_cli(
+        tmpdir.path(),
+        &["validate", "-f", bad_type.to_str().unwrap()],
+    );
+    assert_eq!(type_out.status.code(), Some(2));
+    let stderr = stderr_text(&type_out);
+    assert!(
+        stderr.contains("expected a whole number, e.g. gpus: 2")
+            && !stderr.contains("expected u32"),
+        "expected plain-English type error:\n{stderr}"
+    );
+
+    // 3. `runtime.backend: docker` gives HPC cluster explanation.
+    let bad_backend = write_compose(
+        tmpdir.path(),
+        "bad-backend.yaml",
+        "runtime:\n  backend: docker\nservices:\n  app:\n    image: alpine:3.20\n",
+    );
+    let backend_out = run_cli(
+        tmpdir.path(),
+        &["validate", "-f", bad_backend.to_str().unwrap()],
+    );
+    assert_eq!(backend_out.status.code(), Some(2));
+    let stderr = stderr_text(&backend_out);
+    assert!(
+        stderr.contains("Docker daemon does not run") && stderr.contains("pyxis"),
+        "expected Docker backend cluster hint:\n{stderr}"
+    );
+
+    // 4. Tab indentation explains YAML tabs.
+    let bad_tabs = write_compose(
+        tmpdir.path(),
+        "bad-tabs.yaml",
+        "services:\n\tapp:\n\t\timage: alpine:3.20\n",
+    );
+    let tabs_out = run_cli(
+        tmpdir.path(),
+        &["validate", "-f", bad_tabs.to_str().unwrap()],
+    );
+    assert_eq!(tabs_out.status.code(), Some(2));
+    let stderr = stderr_text(&tabs_out);
+    assert!(
+        stderr.contains("hpc_compose::spec::yaml_syntax")
+            && stderr.to_ascii_lowercase().contains("tab"),
+        "expected YAML tab diagnostic:\n{stderr}"
+    );
+}
+
+#[test]
+fn lint_emits_hpc022_for_sibling_service_hostname_references() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let spec = write_compose(
+        tmpdir.path(),
+        "compose.yaml",
+        &format!(
+            concat!(
+                "version: \"2\"\n",
+                "name: redis-hostname-check\n",
+                "slurm:\n",
+                "  cache_dir: {}\n",
+                "  complete_on: [app]\n",
+                "services:\n",
+                "  redis:\n",
+                "    image: redis:7.2\n",
+                "    readiness:\n",
+                "      type: tcp\n",
+                "      port: 6379\n",
+                "  app:\n",
+                "    image: python:3.12\n",
+                "    depends_on:\n",
+                "      redis:\n",
+                "        condition: service_healthy\n",
+                "    environment:\n",
+                "      REDIS_URL: redis://redis:6379\n",
+                "    command: [\"python\", \"-c\", \"print('ok')\"]\n",
+            ),
+            cache.path().display()
+        ),
+    );
+
+    let out = run_cli(
+        tmpdir.path(),
+        &[
+            "--offline",
+            "lint",
+            "-f",
+            spec.to_str().expect("spec"),
+            "--format",
+            "json",
+        ],
+    );
+    // Warnings fail lint by default (exit code 4).
+    assert_eq!(out.status.code(), Some(4), "{}", stderr_text(&out));
+    let payload: Value = serde_json::from_str(&stdout_text(&out)).expect("lint json");
+    let findings = payload["findings"].as_array().expect("findings");
+    let hpc022 = findings
+        .iter()
+        .find(|f| f["code"] == "HPC022")
+        .unwrap_or_else(|| panic!("expected HPC022 finding in: {payload}"));
+    assert!(
+        hpc022["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("redis")),
+        "{hpc022}"
+    );
+    assert!(
+        hpc022["recommendation"]
+            .as_str()
+            .is_some_and(|r| r.contains("127.0.0.1")),
+        "{hpc022}"
     );
 }

@@ -46,6 +46,37 @@ pub enum NotebookKindArg {
     Jupyter,
     /// VS Code remote tunnel (`code tunnel`).
     Vscode,
+    /// Marimo reactive Python notebook server.
+    Marimo,
+    /// RStudio Server web IDE.
+    Rstudio,
+}
+
+/// Runtime backend override for synthetic commands such as `notebook`.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, ValueEnum)]
+pub enum RuntimeBackendArg {
+    /// Pyxis/Enroot container runtime (default).
+    #[default]
+    Pyxis,
+    /// Apptainer container runtime.
+    Apptainer,
+    /// Singularity container runtime.
+    Singularity,
+    /// Host runtime without a container image.
+    Host,
+}
+
+impl RuntimeBackendArg {
+    /// Converts this CLI backend selector into [`crate::spec::RuntimeBackend`].
+    #[must_use]
+    pub fn into_runtime_backend(self) -> crate::spec::RuntimeBackend {
+        match self {
+            Self::Pyxis => crate::spec::RuntimeBackend::Pyxis,
+            Self::Apptainer => crate::spec::RuntimeBackend::Apptainer,
+            Self::Singularity => crate::spec::RuntimeBackend::Singularity,
+            Self::Host => crate::spec::RuntimeBackend::Host,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]
@@ -54,16 +85,17 @@ pub enum StatsOutputFormat {
     Json,
     Csv,
     Jsonl,
+    Markdown,
 }
 
-/// Output format for tabular commands that additionally support CSV, i.e. the
-/// N-way `diff --jobs` matrix (column-per-run). CSV is table-specific and
-/// cannot live on the shared [`OutputFormat`] (which is Text/Json only).
+/// Output format for tabular/comparison commands that additionally support CSV
+/// and GitHub-Flavored Markdown (`diff`, `jobs trends`).
 #[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]
 pub enum CsvOutputFormat {
     Text,
     Json,
     Csv,
+    Markdown,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]
@@ -203,7 +235,16 @@ pub fn parse_cli_from(raw_args: &[OsString]) -> Cli {
     }
     let matches = command
         .try_get_matches_from_mut(raw_args)
-        .unwrap_or_else(|err| err.exit());
+        .unwrap_or_else(|err| {
+            if is_bare_logs_follow_mistake(raw_args, &err) {
+                let _ = err.print();
+                eprintln!(
+                    "\ntip: in hpc-compose, -f selects the compose file; use --follow to stream logs (for example: hpc-compose logs --follow)"
+                );
+                std::process::exit(err.exit_code());
+            }
+            err.exit()
+        });
     let mut cli =
         Cli::from_arg_matches(&matches).expect("Clap matches must construct the derived CLI");
     cli.invocation = invocation;
@@ -632,7 +673,7 @@ fn parse_early_color_value(value: &str) -> Option<ColorPolicy> {
 pub fn build_cli_command() -> clap::Command {
     let command = Cli::command().styles(HELP_STYLES);
     let long_help = help::top_level_long_help(&command, &HELP_STYLES);
-    command
+    let command = command
         .help_template(help::root_help_template(&HELP_STYLES))
         .after_help(help::top_level_short_help(&HELP_STYLES))
         .after_long_help(long_help)
@@ -650,7 +691,69 @@ pub fn build_cli_command() -> clap::Command {
                     .value_parser(clap::value_parser!(PathBuf))
                     .hide(true),
             )
+        });
+    compact_short_help(command, true)
+}
+
+/// Keeps `-h` concise by hiding repetitive `Global options`, `Tool overrides`,
+/// and `Remote` blocks from short help while preserving every option in
+/// `--help`, completions, and generated manpages (`CLI-13`).
+fn compact_short_help(mut cmd: clap::Command, is_root: bool) -> clap::Command {
+    let is_remote_cmd = cmd.get_name() == "remote";
+    let ids_to_hide: Vec<clap::Id> = cmd
+        .get_arguments()
+        .filter(|arg| {
+            let heading = arg.get_help_heading();
+            if is_root {
+                heading == Some(commands::GLOBAL_OPTIONS_HEADING)
+            } else {
+                heading == Some(commands::TOOL_OVERRIDES_HEADING)
+                    || (!is_remote_cmd && heading == Some(commands::REMOTE_HEADING))
+            }
         })
+        .map(|arg| arg.get_id().clone())
+        .collect();
+    for id in ids_to_hide {
+        cmd = cmd.mut_arg(id, |arg| arg.hide_short_help(true));
+    }
+    if !is_root && !cmd.is_hide_set() {
+        let existing = cmd.get_after_help().map(ToString::to_string);
+        if cmd.get_after_long_help().is_none() {
+            cmd = cmd.after_long_help(existing.clone().unwrap_or_default());
+        }
+        let note = "Global options: hpc-compose --help (run with --help for tool overrides and remote flags)";
+        let updated = match existing {
+            Some(text) if !text.contains("Global options: hpc-compose --help") => {
+                format!("{text}\n\n{note}")
+            }
+            Some(text) => text,
+            None => note.to_string(),
+        };
+        cmd = cmd.after_help(updated);
+    }
+    let sub_names: Vec<String> = cmd
+        .get_subcommands()
+        .map(|sub| sub.get_name().to_string())
+        .collect();
+    for name in sub_names {
+        cmd = cmd.mut_subcommand(name, |sub| compact_short_help(sub, false));
+    }
+    cmd
+}
+
+/// Detects Docker-reflex `hpc-compose logs -f` (bare `-f` with no value) so
+/// users get a direct pointer to `--follow` instead of only Clap's missing
+/// `--file <FILE>` value error (`CLI-29`).
+fn is_bare_logs_follow_mistake(raw_args: &[OsString], err: &clap::Error) -> bool {
+    let has_logs = raw_args.iter().skip(1).any(|arg| arg == "logs");
+    let has_bare_f = raw_args.iter().skip(1).any(|arg| arg == "-f");
+    if !has_logs || !has_bare_f {
+        return false;
+    }
+    let rendered = err.to_string();
+    rendered.contains("--file <FILE>")
+        && (rendered.contains("a value is required")
+            || err.kind() == clap::error::ErrorKind::InvalidValue)
 }
 
 #[cfg(test)]
@@ -1026,5 +1129,54 @@ mod tests {
             find_trailing_payload_start(&to_vec(&["shell", "--service", "app", "-h"])),
             None
         );
+    }
+
+    #[test]
+    fn subcommand_long_help_omits_short_help_hint_and_preserves_examples() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let mut root = build_cli_command();
+                root.build();
+                let short_hint = "run with --help for tool overrides and remote flags";
+
+                for name in ["up", "plan", "render", "cache"] {
+                    let sub = root
+                        .find_subcommand_mut(name)
+                        .unwrap_or_else(|| panic!("missing subcommand {name}"));
+                    let short = sub.render_help().to_string();
+                    let long = sub.render_long_help().to_string();
+                    assert!(
+                        short.contains(short_hint),
+                        "short help for `{name}` should include compact-help hint:\n{short}"
+                    );
+                    assert!(
+                        !long.contains(short_hint),
+                        "long help for `{name}` must not tell users to run --help:\n{long}"
+                    );
+                }
+
+                // Subcommands with existing after-help examples still preserve them in `--help`.
+                let plan = root.find_subcommand_mut("plan").expect("plan");
+                let plan_long = plan.render_long_help().to_string();
+                assert!(
+                    plan_long.contains("Examples:"),
+                    "long help for `plan` should preserve its examples section:\n{plan_long}"
+                );
+
+                // Nested subcommands (such as `cache prune`) also keep the hint out of `--help`.
+                let prune = root
+                    .find_subcommand_mut("cache")
+                    .expect("cache")
+                    .find_subcommand_mut("prune")
+                    .expect("cache prune");
+                let prune_short = prune.render_help().to_string();
+                let prune_long = prune.render_long_help().to_string();
+                assert!(prune_short.contains(short_hint), "{prune_short}");
+                assert!(!prune_long.contains(short_hint), "{prune_long}");
+            })
+            .expect("spawn help test thread")
+            .join()
+            .expect("help test thread panicked");
     }
 }

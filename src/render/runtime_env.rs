@@ -8,7 +8,12 @@ use crate::spec::{
     ArtifactCollectPolicy, MetricsCollector, RuntimeCacheCleanupPolicy, ScratchCleanupPolicy,
     ScratchScope,
 };
-use crate::tracked_paths;
+use crate::tracked_paths::{self, MetricsFile};
+
+const JSON_HELPERS: &str = include_str!("shell/json.bash");
+const RUNTIME_STATIC_HELPERS: &str = include_str!("shell/runtime_helpers.bash");
+const POLL_SLEEP_HELPER: &str = include_str!("shell/poll_sleep.bash");
+const RESUME_METADATA_HELPER: &str = include_str!("shell/resume_metadata.bash");
 
 pub(super) fn render_runtime_variables(
     out: &mut String,
@@ -181,17 +186,36 @@ pub(super) fn render_runtime_variables(
             "METRICS_DIR=\"$JOB_TMP/{}\"\n",
             tracked_paths::METRICS_DIR_NAME
         ));
-        out.push_str("METRICS_META_FILE=\"$METRICS_DIR/meta.json\"\n");
-        out.push_str("GPU_METRICS_FILE=\"$METRICS_DIR/gpu.jsonl\"\n");
-        out.push_str("GPU_PROCESSES_FILE=\"$METRICS_DIR/gpu_processes.jsonl\"\n");
-        out.push_str("STEP_MAP_FILE=\"$METRICS_DIR/steps.jsonl\"\n");
-        out.push_str("SLURM_METRICS_FILE=\"$METRICS_DIR/slurm.jsonl\"\n");
-        out.push_str("CPU_METRICS_FILE=\"$METRICS_DIR/cpu.jsonl\"\n");
+        out.push_str(&format!(
+            "METRICS_META_FILE=\"$METRICS_DIR/{}\"\n",
+            MetricsFile::Meta.file_name()
+        ));
+        out.push_str(&format!(
+            "GPU_METRICS_FILE=\"$METRICS_DIR/{}\"\n",
+            MetricsFile::Gpu.file_name()
+        ));
+        out.push_str(&format!(
+            "GPU_PROCESSES_FILE=\"$METRICS_DIR/{}\"\n",
+            MetricsFile::GpuProcesses.file_name()
+        ));
+        out.push_str(&format!(
+            "STEP_MAP_FILE=\"$METRICS_DIR/{}\"\n",
+            tracked_paths::STEP_MAP_FILE_NAME
+        ));
+        out.push_str(&format!(
+            "SLURM_METRICS_FILE=\"$METRICS_DIR/{}\"\n",
+            MetricsFile::Slurm.file_name()
+        ));
+        out.push_str(&format!(
+            "CPU_METRICS_FILE=\"$METRICS_DIR/{}\"\n",
+            MetricsFile::Cpu.file_name()
+        ));
         out.push_str(&format!(
             "COVERAGE_METRICS_FILE=\"$METRICS_DIR/{}\"\n",
-            tracked_paths::COVERAGE_METRICS_FILE_NAME
+            MetricsFile::Coverage.file_name()
         ));
         out.push_str("METRICS_DIAGNOSTICS_DIR=\"$METRICS_DIR/diagnostics\"\n");
+        out.push_str("METRICS_SUPERVISOR_DIR=\"\"\n");
     }
     out.push_str(&format!(
         "CACHE_ROOT={}\n",
@@ -405,6 +429,11 @@ pub(super) fn render_service_state_arrays(
         out.push_str("CPU_WARNING_EMITTED=0\n");
         out.push_str("STEPS_WARNING_EMITTED=0\n");
         out.push_str("LAST_STEP_MAP=\"\"\n");
+        out.push_str("LAST_STEP_MAP_AT=0\n");
+        out.push_str("LAST_STEP_MAP_STATE_SIG=\"\"\n");
+        out.push_str("METRICS_META_DEFER=0\n");
+        out.push_str("METRICS_META_DIRTY=0\n");
+        out.push_str("COVERAGE_STATE_DIRTY=0\n");
         out.push_str(&format!(
             "GPU_COLLECTOR_ENABLED={}\n",
             flag(
@@ -439,6 +468,9 @@ pub(super) fn render_service_state_arrays(
         out.push_str("GPU_COVERAGE_OBSERVED_NODES=0\n");
         out.push_str("GPU_COVERAGE_DEGRADED=0\n");
         out.push_str("GPU_COVERAGE_DEGRADED_TICKS=0\n");
+        out.push_str("GPU_COVERAGE_TOTAL_TICKS=0\n");
+        out.push_str("GPU_COVERAGE_CLEAN_STREAK=0\n");
+        out.push_str("GPU_COVERAGE_CURRENTLY_DEGRADED=\"\"\n");
         out.push_str("GPU_COVERAGE_FIRST_DEGRADED_REASON=\"\"\n");
         out.push_str("GPU_COVERAGE_REASON=\"\"\n");
         out.push_str("CPU_COVERAGE_SCOPE=unknown\n");
@@ -446,6 +478,9 @@ pub(super) fn render_service_state_arrays(
         out.push_str("CPU_COVERAGE_OBSERVED_NODES=0\n");
         out.push_str("CPU_COVERAGE_DEGRADED=0\n");
         out.push_str("CPU_COVERAGE_DEGRADED_TICKS=0\n");
+        out.push_str("CPU_COVERAGE_TOTAL_TICKS=0\n");
+        out.push_str("CPU_COVERAGE_CLEAN_STREAK=0\n");
+        out.push_str("CPU_COVERAGE_CURRENTLY_DEGRADED=\"\"\n");
         out.push_str("CPU_COVERAGE_FIRST_DEGRADED_REASON=\"\"\n");
         out.push_str("CPU_COVERAGE_REASON=\"\"\n\n");
         out.push_str("if [[ -n \"${HPC_COMPOSE_SLURM_COLLECTOR_ENABLED_OVERRIDE:-}\" ]]; then\n");
@@ -467,112 +502,30 @@ pub(super) fn render_mount_helpers(out: &mut String) {
 }
 
 pub(super) fn render_json_and_link_helpers(out: &mut String, features: &ScriptFeatures) {
-    out.push_str("json_escape() {\n");
-    out.push_str("  local value=$1\n");
-    out.push_str("  value=${value//\\\\/\\\\\\\\}\n");
-    out.push_str("  value=${value//\\\"/\\\\\\\"}\n");
-    out.push_str("  value=${value//$'\\n'/\\\\n}\n");
-    out.push_str("  value=${value//$'\\r'/\\\\r}\n");
-    out.push_str("  value=${value//$'\\t'/\\\\t}\n");
-    out.push_str("  printf '%s' \"$value\"\n");
-    out.push_str("}\n\n");
-
-    out.push_str("trim_whitespace() {\n");
-    out.push_str("  local value=${1-}\n");
-    out.push_str("  value=${value#\"${value%%[![:space:]]*}\"}\n");
-    out.push_str("  value=${value%\"${value##*[![:space:]]}\"}\n");
-    out.push_str("  printf '%s' \"$value\"\n");
-    out.push_str("}\n\n");
-
-    out.push_str("json_string_or_null() {\n");
-    out.push_str("  local value=${1-}\n");
-    out.push_str("  if [[ -z \"$value\" ]]; then\n");
-    out.push_str("    printf 'null'\n");
-    out.push_str("  else\n");
-    out.push_str("    printf '\"'\n");
-    out.push_str("    json_escape \"$value\"\n");
-    out.push_str("    printf '\"'\n");
-    out.push_str("  fi\n");
-    out.push_str("}\n\n");
-
-    out.push_str("json_number_or_null() {\n");
-    out.push_str("  local value=${1-}\n");
-    out.push_str("  if [[ -z \"$value\" ]]; then\n");
-    out.push_str("    printf 'null'\n");
-    out.push_str("  else\n");
-    out.push_str("    printf '%s' \"$value\"\n");
-    out.push_str("  fi\n");
-    out.push_str("}\n\n");
-
-    out.push_str("json_number_array() {\n");
-    out.push_str("  local raw_values=${1-}\n");
-    out.push_str("  local -a values=()\n");
-    out.push_str("  local value\n");
-    out.push_str("  printf '['\n");
-    out.push_str("  if [[ -n \"$raw_values\" ]]; then\n");
-    out.push_str("    read -r -a values <<< \"$raw_values\"\n");
-    out.push_str("    local first=1\n");
-    out.push_str("    for value in \"${values[@]+\"${values[@]}\"}\"; do\n");
-    out.push_str("      [[ -z \"$value\" ]] && continue\n");
-    out.push_str("      if (( first == 0 )); then\n");
-    out.push_str("        printf ','\n");
-    out.push_str("      fi\n");
-    out.push_str("      printf '%s' \"$value\"\n");
-    out.push_str("      first=0\n");
-    out.push_str("    done\n");
-    out.push_str("  fi\n");
-    out.push_str("  printf ']'\n");
-    out.push_str("}\n\n");
+    out.push_str(JSON_HELPERS);
+    out.push('\n');
 
     if features.assertions_enabled {
         out.push_str("json_lines_array() {\n");
         out.push_str("  local raw=${1-}\n");
         out.push_str("  local first=1\n");
-        out.push_str("  local line\n");
+        out.push_str("  local line esc=\"\"\n");
         out.push_str("  printf '['\n");
         out.push_str("  while IFS= read -r line; do\n");
         out.push_str("    [[ -z \"$line\" ]] && continue\n");
         out.push_str("    if (( first == 0 )); then\n");
         out.push_str("      printf ','\n");
         out.push_str("    fi\n");
-        out.push_str("    printf '\"'\n");
-        out.push_str("    json_escape \"$line\"\n");
-        out.push_str("    printf '\"'\n");
+        out.push_str("    json_escape_into esc \"$line\"\n");
+        out.push_str("    printf '\"%s\"' \"$esc\"\n");
         out.push_str("    first=0\n");
         out.push_str("  done <<< \"$raw\"\n");
         out.push_str("  printf ']'\n");
         out.push_str("}\n\n");
     }
 
-    out.push_str("reset_wait_helper_exit_state() {\n");
-    out.push_str("  WAIT_HELPER_EXITED=0\n");
-    out.push_str("  WAIT_HELPER_EXIT_STATUS=\"\"\n");
-    out.push_str("  WAIT_HELPER_RESTARTED=0\n");
-    out.push_str("}\n\n");
-
-    out.push_str("record_wait_helper_exit() {\n");
-    out.push_str("  local pid=$1\n");
-    out.push_str("  local status=0\n");
-    out.push_str("  wait \"$pid\" || status=$?\n");
-    out.push_str("  WAIT_HELPER_EXITED=1\n");
-    out.push_str("  WAIT_HELPER_EXIT_STATUS=\"$status\"\n");
-    out.push_str("}\n\n");
-
-    out.push_str("replace_with_symlink() {\n");
-    out.push_str("  local link_path=$1\n");
-    out.push_str("  local target=$2\n");
-    out.push_str("  if [[ -d \"$link_path\" && ! -L \"$link_path\" ]]; then\n");
-    out.push_str("    rm -rf \"$link_path\"\n");
-    out.push_str("  fi\n");
-    out.push_str("  local tmp_link=\"${link_path}.tmp.${BASHPID:-$$}\"\n");
-    out.push_str("  rm -f \"$tmp_link\"\n");
-    out.push_str("  ln -s \"$target\" \"$tmp_link\"\n");
-    out.push_str("  if mv -Tf \"$tmp_link\" \"$link_path\" 2>/dev/null || mv -fh \"$tmp_link\" \"$link_path\" 2>/dev/null; then\n");
-    out.push_str("    return 0\n");
-    out.push_str("  fi\n");
-    out.push_str("  rm -f \"$tmp_link\"\n");
-    out.push_str("  ln -sfn \"$target\" \"$link_path\"\n");
-    out.push_str("}\n\n");
+    out.push_str(RUNTIME_STATIC_HELPERS);
+    out.push('\n');
 
     out.push_str("update_latest_runtime_links() {\n");
     out.push_str("  [[ \"$RESUME_ENABLED\" == \"1\" ]] || return 0\n");
@@ -678,73 +631,9 @@ pub(super) fn render_allocation_helpers(
     out.push_str("  export HPC_COMPOSE_PRIMARY_NODE HPC_COMPOSE_NODE_COUNT HPC_COMPOSE_NODELIST HPC_COMPOSE_NODELIST_FILE\n");
     out.push_str("}\n\n");
 
-    out.push_str("nodes_for_indices() {\n");
-    out.push_str("  local -a nodes=()\n");
-    out.push_str("  local index\n");
-    out.push_str("  for index in \"$@\"; do\n");
-    out.push_str("    if [[ -z \"$index\" ]]; then\n");
-    out.push_str("      continue\n");
-    out.push_str("    fi\n");
-    out.push_str("    if (( index < 0 || index >= ${#ALLOCATION_NODES[@]} )); then\n");
-    out.push_str("      echo \"service placement references allocation node index $index, but ${#ALLOCATION_NODES[@]} node(s) are available\" >&2\n");
-    out.push_str("      exit 1\n");
-    out.push_str("    fi\n");
-    out.push_str("    nodes+=(\"${ALLOCATION_NODES[index]}\")\n");
-    out.push_str("  done\n");
-    out.push_str("  printf '%s' \"${nodes[*]}\"\n");
-    out.push_str("}\n\n");
-
-    out.push_str("comma_join_words() {\n");
-    out.push_str("  local raw=${1:-}\n");
-    out.push_str("  local -a words=()\n");
-    out.push_str("  local joined=\"\"\n");
-    out.push_str("  local word\n");
-    out.push_str("  read -r -a words <<< \"$raw\"\n");
-    out.push_str("  for word in \"${words[@]+\"${words[@]}\"}\"; do\n");
-    out.push_str("    [[ -z \"$word\" ]] && continue\n");
-    out.push_str("    if [[ -n \"$joined\" ]]; then\n");
-    out.push_str("      joined+=\",\"\n");
-    out.push_str("    fi\n");
-    out.push_str("    joined+=\"$word\"\n");
-    out.push_str("  done\n");
-    out.push_str("  printf '%s' \"$joined\"\n");
-    out.push_str("}\n\n");
-
-    out.push_str("word_count() {\n");
-    out.push_str("  local raw=${1:-}\n");
-    out.push_str("  local -a words=()\n");
-    out.push_str("  if [[ -z \"$raw\" ]]; then\n");
-    out.push_str("    printf '0'\n");
-    out.push_str("    return 0\n");
-    out.push_str("  fi\n");
-    out.push_str("  read -r -a words <<< \"$raw\"\n");
-    out.push_str("  printf '%s' \"${#words[@]}\"\n");
-    out.push_str("}\n\n");
-
-    out.push_str("first_word() {\n");
-    out.push_str("  local raw=${1:-}\n");
-    out.push_str("  local -a words=()\n");
-    out.push_str("  read -r -a words <<< \"$raw\"\n");
-    out.push_str("  printf '%s' \"${words[0]:-}\"\n");
-    out.push_str("}\n\n");
-
     if features.distributed_env_enabled {
         render_distributed_port_helper(out);
     }
-
-    out.push_str("write_nodelist_file() {\n");
-    out.push_str("  local path=$1\n");
-    out.push_str("  local nodelist=$2\n");
-    out.push_str("  local -a nodes=()\n");
-    out.push_str("  local node\n");
-    out.push_str("  mkdir -p \"$(dirname \"$path\")\" || return $?\n");
-    out.push_str("  : > \"$path\" || return $?\n");
-    out.push_str("  read -r -a nodes <<< \"$nodelist\"\n");
-    out.push_str("  for node in \"${nodes[@]+\"${nodes[@]}\"}\"; do\n");
-    out.push_str("    [[ -z \"$node\" ]] && continue\n");
-    out.push_str("    printf '%s\\n' \"$node\" >> \"$path\" || return $?\n");
-    out.push_str("  done\n");
-    out.push_str("}\n\n");
 
     if features.mpi_enabled || features.distributed_env_enabled {
         render_mpi_hostfile_helper(out);
@@ -752,57 +641,11 @@ pub(super) fn render_allocation_helpers(
 }
 
 pub(super) fn render_poll_sleep_helper(out: &mut String) {
-    out.push_str("internal_poll_sleep() {\n");
-    out.push_str("  local interval=\"${HPC_COMPOSE_INTERNAL_POLL_SECONDS:-1}\"\n");
-    out.push_str("  if [[ \"$interval\" =~ ^([1-9][0-9]?(\\.[0-9]+)?|0\\.[0-9]*[1-9][0-9]*)$ ]] && (( 10#${interval%%.*} <= 60 )); then\n");
-    out.push_str("    if sleep \"$interval\" 2>/dev/null; then\n");
-    out.push_str("      return 0\n");
-    out.push_str("    fi\n");
-    out.push_str("  fi\n");
-    out.push_str("  sleep 1\n");
-    out.push_str("}\n\n");
+    out.push_str(POLL_SLEEP_HELPER);
+    out.push('\n');
 }
 
 pub(super) fn render_resume_metadata_writer(out: &mut String) {
-    out.push_str("write_resume_metadata() {\n");
-    out.push_str("  [[ \"$RESUME_ENABLED\" == \"1\" ]] || return 0\n");
-    out.push_str("  local prev_job_id=\"\"\n");
-    out.push_str("  if [[ -f \"$RESUME_META_FILE\" ]]; then\n");
-    out.push_str("    local existing_job_id=\"\"\n");
-    out.push_str("    local existing_prev_id=\"\"\n");
-    out.push_str("    local meta_line\n");
-    out.push_str("    while IFS= read -r meta_line; do\n");
-    out.push_str("      if [[ \"$meta_line\" =~ \\\"job_id\\\"[[:space:]]*:[[:space:]]*\\\"([^\\\"]+)\\\" ]]; then\n");
-    out.push_str("        existing_job_id=\"${BASH_REMATCH[1]}\"\n");
-    out.push_str("      elif [[ \"$meta_line\" =~ \\\"previous_job_id\\\"[[:space:]]*:[[:space:]]*\\\"([^\\\"]+)\\\" ]]; then\n");
-    out.push_str("        existing_prev_id=\"${BASH_REMATCH[1]}\"\n");
-    out.push_str("      fi\n");
-    out.push_str("    done < \"$RESUME_META_FILE\"\n");
-    out.push_str(
-        "    if [[ -n \"$existing_job_id\" && \"$existing_job_id\" != \"$SLURM_JOB_ID\" ]]; then\n",
-    );
-    out.push_str("      prev_job_id=\"$existing_job_id\"\n");
-    out.push_str("    elif [[ -n \"$existing_prev_id\" ]]; then\n");
-    out.push_str("      prev_job_id=\"$existing_prev_id\"\n");
-    out.push_str("    fi\n");
-    out.push_str("  fi\n");
-    out.push_str("  local tmp_resume=\"$RESUME_META_FILE.tmp.${BASHPID:-$$}\"\n");
-    out.push_str("  {\n");
-    out.push_str("    printf '{\\n'\n");
-    out.push_str("    printf '  \"schema_version\": 1,\\n'\n");
-    out.push_str(
-        "    printf '  \"compose_name\": \"%s\",\\n' \"$(json_escape \"$RESUME_COMPOSE_NAME\")\"\n",
-    );
-    out.push_str("    printf '  \"job_id\": \"%s\",\\n' \"$(json_escape \"$SLURM_JOB_ID\")\"\n");
-    out.push_str("    if [[ -n \"$prev_job_id\" ]]; then\n");
-    out.push_str(
-        "      printf '  \"previous_job_id\": \"%s\",\\n' \"$(json_escape \"$prev_job_id\")\"\n",
-    );
-    out.push_str("    fi\n");
-    out.push_str("    printf '  \"attempt\": %s,\\n' \"$ATTEMPT\"\n");
-    out.push_str("    printf '  \"updated_at\": \"%s\"\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"\n");
-    out.push_str("    printf '}\\n'\n");
-    out.push_str("  } > \"$tmp_resume\"\n");
-    out.push_str("  mv \"$tmp_resume\" \"$RESUME_META_FILE\"\n");
-    out.push_str("}\n\n");
+    out.push_str(RESUME_METADATA_HELPER);
+    out.push('\n');
 }

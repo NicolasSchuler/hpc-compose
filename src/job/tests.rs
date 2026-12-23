@@ -1216,7 +1216,7 @@ fn tail_and_follow_helpers_cover_missing_and_growth() {
         service_name: "svc".into(),
         path: log.clone(),
         offset: 0,
-        pending: String::new(),
+        pending: Vec::new(),
     };
     let lines = read_new_lines(&mut cursor).expect("initial");
     assert_eq!(lines, vec!["one", "two", "three"]);

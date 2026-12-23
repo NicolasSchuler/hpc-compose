@@ -15,63 +15,58 @@ pub(super) const FILE_ARG_LONG_HELP: &str = "Compose specification file(s) to re
 /// `reach`). Every non-hidden top-level command must appear in exactly one group.
 pub(super) const WORKFLOW_GROUPS: &[(&str, &str, &[&str])] = &[
     (
-        "Plan/Run",
-        "inspect statically, then submit or launch",
-        &["plan", "up", "alloc", "run", "shell"],
+        "Everyday",
+        "plan, submit, monitor, and stop jobs",
+        &["plan", "up", "status", "logs", "watch", "debug", "cancel"],
     ),
     (
-        "Develop/Test",
-        "iterate and smoke-test on a single host",
-        &["test", "dev", "notebook"],
-    ),
-    (
-        "Observe/Debug",
-        "monitor, inspect, and diagnose runs",
+        "Check setup",
+        "validate specs, lint, and verify cluster tooling",
         &[
             "doctor",
-            "debug",
-            "watch",
-            "prompt",
-            "status",
-            "events",
-            "logs",
-            "ps",
-            "stats",
-            "diff",
-            "artifacts",
-            "reach",
-            "pull",
-        ],
-    ),
-    (
-        "Maintain",
-        "clean up tracked state and resources",
-        &[
-            "cache",
-            "workspace",
-            "jobs",
-            "remote",
-            "clean",
-            "restart",
-            "down",
-            "cancel",
-        ],
-    ),
-    (
-        "Advanced",
-        "low-level spec authoring, settings context, and tooling",
-        &[
+            "preflight",
             "validate",
             "lint",
-            "inspect",
-            "config",
             "context",
+            "config",
+        ],
+    ),
+    (
+        "Results",
+        "inspect services, metrics, comparisons, and outputs",
+        &[
+            "ps",
+            "stats",
+            "events",
+            "diff",
+            "jobs",
+            "artifacts",
+            "pull",
+            "reach",
+        ],
+    ),
+    (
+        "Interactive",
+        "one-off jobs, allocations, shells, notebooks, and local tests",
+        &["alloc", "run", "shell", "notebook", "dev", "test"],
+    ),
+    (
+        "Plumbing",
+        "low-level rendering, caches, workspaces, remotes, and cleanup",
+        &[
+            "inspect",
             "render",
             "explain",
             "prepare",
-            "preflight",
             "schema",
             "completions",
+            "cache",
+            "workspace",
+            "remote",
+            "clean",
+            "restart",
+            "prompt",
+            "down",
         ],
     ),
 ];
@@ -278,6 +273,7 @@ and context for settings/profile selection and resolved paths.";
 pub(super) const SCHEMA_HELP: &str = "\
 Examples:
   hpc-compose schema
+  hpc-compose schema --modeline
   hpc-compose schema > hpc-compose.schema.json";
 
 pub(super) const PLAN_HELP: &str = "\
@@ -354,6 +350,7 @@ pub(super) const STATS_HELP: &str = "\
 Examples:
   hpc-compose stats -f compose.yaml
   hpc-compose stats -f compose.yaml --format json
+  hpc-compose stats -f compose.yaml --receipt --format markdown
   hpc-compose stats -f compose.yaml --accounting --format csv
   hpc-compose stats -f compose.yaml --format csv";
 
@@ -361,6 +358,7 @@ pub(super) const DIFF_HELP: &str = "\
 Examples:
   hpc-compose diff 12345 12346 -f compose.yaml
   hpc-compose diff 12345 12346 --format json
+  hpc-compose diff 12345 12346 --format markdown
   hpc-compose diff --jobs 12345,12346,12347 --format csv
   hpc-compose diff --against-spec --job-id 12345 -f compose.yaml
   hpc-compose diff --against-spec --fail-on-change && hpc-compose up";
@@ -378,11 +376,11 @@ Examples:
   hpc-compose logs app --follow
   hpc-compose logs --remote -f compose.yaml app
   hpc-compose logs -f compose.yaml --grep 'error|oom' --since 30m
-  hpc-compose logs -f compose.yaml --job-id 12345 --lines 200
+  hpc-compose logs -f compose.yaml --job-id 12345 -n 200
   hpc-compose logs -f compose.yaml --tmux
   hpc-compose logs -f compose.yaml --tmux --service app --session demo --no-attach
 
-With --tmux, panes tail tracked service logs without managing service processes.";
+Without --follow, multi-service logs are grouped cleanly per service. With --tmux, panes tail tracked service logs without managing service processes.";
 
 pub(super) const PS_HELP: &str = "\
 Examples:
@@ -476,6 +474,8 @@ pub(super) const NOTEBOOK_HELP: &str = "\
 Examples:
   hpc-compose notebook --kind jupyter --gpus 1 --volume ./project:/workspace
   hpc-compose notebook --kind jupyter --local --volume ./src:/workspace
+  hpc-compose notebook --kind marimo --backend host --gpus 1
+  hpc-compose notebook --kind rstudio --cpus-per-task 4 --mem 16G
   hpc-compose notebook --kind vscode --image ghcr.io/example/code:1 --gpus 1
   hpc-compose notebook --dry-run --script-out notebook.sbatch
   hpc-compose notebook --follow --kind jupyter
@@ -486,6 +486,7 @@ Stop the server with the management command printed after launch.";
 pub(super) const REACH_HELP: &str = "\
 Examples:
   hpc-compose reach api -f compose.yaml
+  hpc-compose reach api -f compose.yaml --ssh-config
   hpc-compose reach api -f compose.yaml --format json
   hpc-compose reach jupyter --port 8888 --open
   hpc-compose reach api --local-port 18080
@@ -615,6 +616,8 @@ Examples:
 pub(super) const JOBS_TRENDS_HELP: &str = "\
 Examples:
   hpc-compose jobs trends
+  hpc-compose jobs trends --since 30d --totals
+  hpc-compose jobs trends --since 2026-12-01 --totals --format markdown
   hpc-compose jobs trends --limit 20 --metric tokens_per_sec --metric val_loss
   hpc-compose jobs trends --archive-root ./bundle --format csv
   hpc-compose jobs trends --format json";
@@ -781,7 +784,7 @@ mod tests {
         assert!(long.contains("  4    lint findings failed the gate"));
         assert!(long.contains("  130  interrupted by Ctrl-C (SIGINT)"));
         assert!(short.starts_with("Start here:"));
-        assert!(!short.contains("Plan/Run:"));
+        assert!(!short.contains("Everyday:"));
         assert!(!short.contains("Exit codes:"));
         assert!(
             !long.contains('\u{1b}'),

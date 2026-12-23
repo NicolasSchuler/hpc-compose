@@ -1,0 +1,1 @@
+{"direction":"higher_is_better","metric":"tokens_per_s","service":"trainer","source":"sidecar","time_basis":"wall_clock","ts":1765003640.0,"unit":"tok/s","value":1420.5}

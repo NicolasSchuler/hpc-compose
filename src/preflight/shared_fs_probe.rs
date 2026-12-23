@@ -394,18 +394,9 @@ fn format_probe_output_detail(label: &str, bytes: &[u8]) -> String {
 }
 
 fn parse_sbatch_job_id(stdout: &[u8]) -> Option<String> {
-    String::from_utf8_lossy(stdout)
-        .lines()
-        .find_map(parse_sbatch_job_id_line)
-}
-
-fn parse_sbatch_job_id_line(line: &str) -> Option<String> {
-    let candidate = line
-        .trim()
-        .split_once(';')
-        .map_or(line.trim(), |(id, _)| id);
-    (!candidate.is_empty() && candidate.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| candidate.to_string())
+    let text = String::from_utf8_lossy(stdout);
+    crate::domain::parse_sbatch_ack(&text, crate::domain::SbatchAckMode::Parsable)
+        .map(str::to_string)
 }
 
 fn read_failed_probe_message(probe_root: &Path) -> Option<String> {

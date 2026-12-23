@@ -33,6 +33,9 @@ const FULL_CHROME_MIN_HEIGHT: usize = 12;
 /// With `P` on auto, the telemetry panel needs this much room.
 const TELEMETRY_PANEL_MIN_WIDTH: usize = 100;
 const TELEMETRY_PANEL_MIN_HEIGHT: usize = 30;
+/// Terminal heights from which each telemetry chart gets two and three rows.
+const TWO_ROW_CHARTS_MIN_HEIGHT: usize = 36;
+const THREE_ROW_CHARTS_MIN_HEIGHT: usize = 50;
 /// With `P` forced on, the telemetry panel still needs this much room.
 const TELEMETRY_PANEL_FORCED_MIN_WIDTH: usize = 60;
 const TELEMETRY_PANEL_FORCED_MIN_HEIGHT: usize = 20;
@@ -93,14 +96,20 @@ pub(super) fn render_watch_frame_model(
             BandMode::On => height >= FULL_CHROME_MIN_HEIGHT,
             BandMode::Auto => height >= PHASE_STRIP_MIN_HEIGHT,
         };
-        if show_phase {
-            rows.push(fit_line(&render_phase_strip(m, &g, width), width));
-        }
         if m.jobs.len() >= 2 && height >= JOBS_STRIP_MIN_HEIGHT {
             rows.push(fit_line(&render_jobs_strip(m, &g, width), width));
         }
-        if show_telemetry_panel(m, width, height) {
-            let panel = render_telemetry_panel(m, &g, width, live.is_some());
+        let show_panel = show_telemetry_panel(m, width, height);
+        // The phases sit directly above the charts, `PHASE` in line with the
+        // chart labels inside the panel's border.
+        if show_phase {
+            let indent = if show_panel { 2 } else { 0 };
+            let strip = render_phase_strip(m, &g, width.saturating_sub(indent));
+            rows.push(fit_line(&format!("{}{strip}", " ".repeat(indent)), width));
+        }
+        if show_panel {
+            let panel =
+                render_telemetry_panel(m, &g, width, live.is_some(), telemetry_chart_rows(height));
             chart_seconds_per_column = Some(panel.seconds_per_column);
             rows.extend(panel.rows);
         } else if show_telemetry_digest(m, width, height) {
@@ -200,6 +209,17 @@ fn show_telemetry_panel(m: &WatchFrameModel<'_>, width: usize, height: usize) ->
                 width >= TELEMETRY_PANEL_MIN_WIDTH && height >= TELEMETRY_PANEL_MIN_HEIGHT
             }
         }
+}
+
+/// Rows of each telemetry chart: taller terminals resolve more levels.
+const fn telemetry_chart_rows(height: usize) -> usize {
+    if height >= THREE_ROW_CHARTS_MIN_HEIGHT {
+        3
+    } else if height >= TWO_ROW_CHARTS_MIN_HEIGHT {
+        2
+    } else {
+        1
+    }
 }
 
 /// Whether one telemetry row stands in for the panel: on auto, where the

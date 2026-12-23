@@ -5,6 +5,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use crate::time_util::{parse_rfc3339_utc_unix, unix_timestamp_now};
+use crate::tracked_paths::MetricsFile;
 
 use super::events::{
     JobEvent, JobEventsQuery, JobEventsReport, load_job_events_bounded, load_polled_events,
@@ -207,7 +208,7 @@ fn latest_observation(
 }
 
 fn measurement_timestamp(metrics: &Path, boundary: Option<&Path>) -> Option<u64> {
-    let meta = metrics.join("meta.json");
+    let meta = MetricsFile::Meta.path_in(metrics);
     let last_collector = if is_regular_file_within_boundary(&meta, boundary) {
         read_json::<SamplerMetaFile>(&meta).ok().and_then(|meta| {
             meta.collectors
@@ -218,9 +219,14 @@ fn measurement_timestamp(metrics: &Path, boundary: Option<&Path>) -> Option<u64>
     } else {
         None
     };
-    let samples = ["gpu.jsonl", "cpu.jsonl", "coverage.jsonl", "slurm.jsonl"]
-        .into_iter()
-        .filter_map(|name| last_sample(&metrics.join(name), boundary));
+    let samples = [
+        MetricsFile::Gpu,
+        MetricsFile::Cpu,
+        MetricsFile::Coverage,
+        MetricsFile::Slurm,
+    ]
+    .into_iter()
+    .filter_map(|file| last_sample(&file.path_in(metrics), boundary));
     samples.chain(last_collector).max()
 }
 

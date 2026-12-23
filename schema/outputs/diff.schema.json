@@ -142,6 +142,82 @@
       ],
       "type": "object"
     },
+    "JobDiffMetricChange": {
+      "description": "Numeric comparison of one runtime, telemetry, or application metric\nbetween two jobs in [`JobDiffReport`].",
+      "properties": {
+        "app_reported": {
+          "description": "`true` when sourced from application-reported metrics.",
+          "type": "boolean"
+        },
+        "delta": {
+          "description": "Signed difference (`right - left`), when both sides are present and comparable.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "delta_pct": {
+          "description": "Relative percentage change (`(right - left) / |left| * 100`), when\n`left` is non-zero and the metric is not itself a percentage.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "Human-readable metric label (e.g. `wall time`, `GPU energy`).",
+          "type": "string"
+        },
+        "left": {
+          "description": "Value on the left (baseline) run, when observed.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "left_lower_bound": {
+          "description": "`true` when the left value is a lower bound (`≥`).",
+          "type": "boolean"
+        },
+        "metric": {
+          "description": "Stable metric identifier (e.g. `wall_seconds`, `gpu_energy_wh`,\n`gpu_util_mean_pct`, `idle_gpu_seconds`, `time_to_ready_seconds`,\n`peak_gpu_memory_mib`, or `app.<name>`).",
+          "type": "string"
+        },
+        "not_comparable_reason": {
+          "description": "Explanation when the two values should not be compared directly\n(e.g. different sampling intervals or telemetry uptime spread > 5 pp).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "right": {
+          "description": "Value on the right (candidate) run, when observed.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "right_lower_bound": {
+          "description": "`true` when the right value is a lower bound (`≥`).",
+          "type": "boolean"
+        },
+        "unit": {
+          "description": "Optional display unit (`s`, `Wh`, `%`, `GPU-s`, `MiB`, `tok/s`, etc.).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "metric",
+        "label"
+      ],
+      "type": "object"
+    },
     "JobDiffServiceStatus": {
       "description": "Service status projected into a diff report.",
       "properties": {
@@ -450,6 +526,13 @@
     },
     "left": {
       "$ref": "#/$defs/JobDiffSide"
+    },
+    "metric_changes": {
+      "description": "Runtime, GPU, energy, and application-reported metric comparisons\nbetween the two runs (`ANA-05`).",
+      "items": {
+        "$ref": "#/$defs/JobDiffMetricChange"
+      },
+      "type": "array"
     },
     "notes": {
       "items": {

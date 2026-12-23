@@ -1,0 +1,26 @@
+{
+  "schema_version": 2,
+  "backend": "slurm",
+  "kind": "main",
+  "job_id": "4002",
+  "submitted_at": 1730003600,
+  "compose_file": "compose.yaml",
+  "submit_dir": ".",
+  "script_path": "hpc-compose.sbatch",
+  "cache_dir": "<redacted-cache-dir>",
+  "batch_log": ".hpc-compose/4002/logs/hpc-compose-4002.out",
+  "service_logs": {
+    "trainer": ".hpc-compose/4002/logs/trainer.log"
+  },
+  "requested_walltime": {
+    "original": "01:00:00",
+    "seconds": 3600
+  },
+  "config_snapshot_yaml": "version: \"1\"\nname: compat-v04-train\nx-env:\n  modules:\n  - cuda/12.4\n  env:\n    NCCL_DEBUG: INFO\nx-slurm:\n  job_name: compat-v04\n  time: 01:00:00\n  cpus_per_task: 8\n  mem: 64G\n  gpus: 1\n  after_job: \"4001\"\n  cache_dir: <redacted-cache-dir>\n  metrics:\n    enabled: true\n    interval: 5\n    collectors:\n    - gpu\n    - cpu\nservices:\n  trainer:\n    image: docker://nvcr.io/nvidia/pytorch:24.08-py3\n    command:\n    - python3\n    - train.py\n    x-slurm:\n      cpus_per_task: 8\n      gpus: 1\n",
+  "provenance": {
+    "tool_version": "0.4.1",
+    "image_refs": {
+      "trainer": "docker://nvcr.io/nvidia/pytorch:24.08-py3"
+    }
+  }
+}

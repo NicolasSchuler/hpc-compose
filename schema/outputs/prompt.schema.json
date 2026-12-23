@@ -6,6 +6,7 @@
         "idle",
         "queued",
         "running",
+        "needs_action",
         "degraded",
         "failed",
         "completed",
@@ -24,6 +25,14 @@
     "active_phase": {
       "type": [
         "string",
+        "null"
+      ]
+    },
+    "age_seconds": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
         "null"
       ]
     },
@@ -63,6 +72,12 @@
     "failed": {
       "default": false,
       "type": "boolean"
+    },
+    "freshness": {
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "gpu_util_pct": {
       "format": "double",

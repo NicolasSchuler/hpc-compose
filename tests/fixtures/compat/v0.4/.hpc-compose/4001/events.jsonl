@@ -1,0 +1,5 @@
+{"seq":1,"ts_unix":1730000005,"attempt":0,"kind":"job.started"}
+{"seq":2,"ts_unix":1730000005,"attempt":0,"kind":"service.started","service":"trainer","log_offset":0}
+{"seq":3,"ts_unix":1730000010,"attempt":0,"kind":"service.ready","service":"trainer"}
+{"seq":4,"ts_unix":1730000028,"attempt":0,"kind":"service.exited","service":"trainer","exit_code":0,"node":"node-01"}
+{"seq":5,"ts_unix":1730000030,"attempt":0,"kind":"job.finished","exit_code":0,"job_status":"COMPLETED"}

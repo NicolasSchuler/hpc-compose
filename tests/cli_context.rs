@@ -1048,9 +1048,11 @@ services:
     let output = run_cli(tmpdir.path(), &["context", "--format", "text"]);
     assert_success(&output);
     let stdout = stdout_text(&output);
-    assert!(stdout.contains("compose file:"));
-    assert!(stdout.contains("runtime paths:"));
-    assert!(stdout.contains("interpolation vars:"));
+    assert!(stdout.contains("Settings:"), "{stdout}");
+    assert!(stdout.contains("Compose:"), "{stdout}");
+    assert!(stdout.contains("compose file"), "{stdout}");
+    assert!(stdout.contains("Paths:"), "{stdout}");
+    assert!(stdout.contains("Interpolation vars:"), "{stdout}");
 }
 
 #[test]

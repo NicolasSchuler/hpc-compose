@@ -14,12 +14,15 @@ use crate::time_util::{system_time_to_unix, unix_timestamp_now};
 use super::model::{SchedulerSource, SubmissionBackend, SubmissionRecord};
 use super::observation::JobObservation;
 use super::record::is_regular_file_within_boundary;
-use super::runtime_state::load_runtime_state_bounded;
+use super::runtime_state::{
+    AssertionStatus, ServiceRuntimeStateEntry, ServiceStatus, load_runtime_state_bounded,
+};
 use super::scheduler::{
-    JobState, QueueDiagnostics, SchedulerOptions, SchedulerStatus, format_walltime_duration,
-    format_walltime_summary, is_transitional_local_only,
-    probe_scheduler_status_with_queue_diagnostics, reconcile_scheduler_status,
-    scheduler_source_label, walltime_progress, walltime_progress_percent,
+    JobState, QueueDiagnostics, SchedulerOptions, SchedulerStatus, WatchSchedulerProbe,
+    accounting_gap_grace_for_poll_interval, derive_service_status_with_mode,
+    format_walltime_duration, format_walltime_summary, is_transitional_local_only,
+    reconcile_scheduler_status_with_accounting_grace, scheduler_source_label, walltime_progress,
+    walltime_progress_percent,
 };
 use super::status::build_status_snapshot;
 
@@ -40,6 +43,56 @@ fn poll_interval_override() -> Option<Duration> {
         .and_then(|raw| raw.parse::<u64>().ok())
         .filter(|ms| *ms > 0)
         .map(|ms| Duration::from_millis(ms.clamp(10, 60_000)))
+}
+
+/// Explicit watch scheduler refresh override (`HPC_COMPOSE_WATCH_REFRESH_MS`),
+/// matching the TUI watch refresh env override.
+fn watch_scheduler_refresh_override() -> Option<Duration> {
+    std::env::var("HPC_COMPOSE_WATCH_REFRESH_MS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map(|ms| Duration::from_millis(ms.clamp(100, 60_000)))
+}
+
+/// Progressive scheduler polling schedule for a running job in line-mode watch:
+/// poll every 5 s for the first 10 minutes (matching TUI cadence), then back off
+/// to 15 s until 30 minutes and 30 s thereafter so long jobs do not hammer
+/// `squeue` on shared login nodes while local log tailing stays at ~1 s.
+#[must_use]
+pub fn watch_running_backoff_interval(running_for: Duration) -> Duration {
+    match running_for.as_secs() {
+        0..600 => Duration::from_secs(5),
+        600..1800 => Duration::from_secs(15),
+        _ => Duration::from_secs(30),
+    }
+}
+
+/// Scheduler polling interval for line-mode watch, decoupled from local log
+/// tailing so file reads stay responsive (~1 s) while Slurm RPCs stay bounded.
+fn line_watch_scheduler_poll_interval(
+    status: Option<&SchedulerStatus>,
+    state_elapsed: Duration,
+) -> Duration {
+    if let Some(explicit) = watch_scheduler_refresh_override() {
+        return explicit;
+    }
+    if let Some(internal) = poll_interval_override() {
+        return internal;
+    }
+    match status {
+        None => DEFAULT_POLL_INTERVAL,
+        Some(status)
+            if status.source == SchedulerSource::LocalOnly
+                && is_transitional_local_only(status) =>
+        {
+            DEFAULT_POLL_INTERVAL
+        }
+        Some(status) if JobState::parse(&status.state).is_queued() => {
+            queue_backoff_interval(state_elapsed)
+        }
+        Some(_) => watch_running_backoff_interval(state_elapsed),
+    }
 }
 
 /// Progressive queue polling schedule: poll every second for the first ten
@@ -222,10 +275,13 @@ impl QueueWaitReporter for NoopQueueWaitReporter {}
 struct LogPrefixer {
     style: StyleContext,
     width: usize,
+    /// Every service of the job in its recorded order, so a service keeps its
+    /// color when only some services are selected.
+    services: Vec<String>,
 }
 
 impl LogPrefixer {
-    fn for_stdout(selected: &[(String, PathBuf)]) -> Self {
+    fn for_stdout(record: &SubmissionRecord, selected: &[(String, PathBuf)]) -> Self {
         let width = if io::stdout().is_terminal() {
             selected
                 .iter()
@@ -238,23 +294,31 @@ impl LogPrefixer {
         Self {
             style: StyleContext::stdout(),
             width,
+            services: record.service_logs.keys().cloned().collect(),
         }
     }
 
     fn prefix(&self, service: &str) -> String {
-        padded_service_prefix(&self.style, service, self.width)
+        let index = self.services.iter().position(|name| name == service);
+        padded_service_prefix(&self.style, service, index, self.width)
     }
 }
 
-/// `[service]` (colored with the non-status palette) followed by enough spaces
-/// to align bodies when `width` exceeds the service name's display width.
-fn padded_service_prefix(style: &StyleContext, service: &str, width: usize) -> String {
+/// `[service]` (colored by its `index` in the job, or by its name when the
+/// index is unknown) followed by enough spaces to align bodies when `width`
+/// exceeds the service name's display width.
+fn padded_service_prefix(
+    style: &StyleContext,
+    service: &str,
+    index: Option<usize>,
+    width: usize,
+) -> String {
     let padding = width.saturating_sub(service.width());
-    format!(
-        "{}{}",
-        style.service_log_prefix(service),
-        " ".repeat(padding)
-    )
+    let prefix = match index {
+        Some(index) => style.service_log_prefix_indexed(service, index),
+        None => style.service_log_prefix(service),
+    };
+    format!("{prefix}{}", " ".repeat(padding))
 }
 
 /// A styled `scheduler state: STATE (source)` transition line for line-mode
@@ -302,8 +366,10 @@ pub(super) struct LogCursor {
     pub(super) service_name: String,
     pub(super) path: PathBuf,
     pub(super) offset: u64,
-    pub(super) pending: String,
+    pub(super) pending: Vec<u8>,
 }
+
+const MAX_PENDING_LOG_LINE_BYTES: usize = 64 * 1024;
 
 /// Options for printing tracked service logs.
 #[derive(Debug, Clone, Default)]
@@ -340,8 +406,10 @@ pub fn wait_for_job_start(
     let started = Instant::now();
     let mut last_state: Option<(String, SchedulerSource)> = None;
     let mut last_diagnostics: Option<QueueDiagnostics> = None;
-    let mut last_visible_at: Option<u64> = None;
+    let mut was_visible = false;
+    let mut first_accounting_miss_at: Option<u64> = None;
     let mut pending_warning_emitted = false;
+    let mut scheduler_probe = WatchSchedulerProbe::new();
 
     loop {
         if crate::interrupt::is_interrupted() {
@@ -350,14 +418,24 @@ pub fn wait_for_job_start(
                 last_state.as_ref().map(|(state, _)| state.as_str()),
             ));
         }
-        let (raw_status, queue_diagnostics) =
-            probe_scheduler_status_with_queue_diagnostics(&record.job_id, options);
+        let (raw_status, queue_diagnostics) = scheduler_probe.probe(&record.job_id, options);
         let now = unix_timestamp_now();
         if raw_status.source != SchedulerSource::LocalOnly {
-            last_visible_at = Some(now);
+            was_visible = true;
+            first_accounting_miss_at = None;
+        } else if was_visible && first_accounting_miss_at.is_none() {
+            first_accounting_miss_at = Some(now);
         }
-        let status =
-            reconcile_scheduler_status(raw_status, record.submitted_at, last_visible_at, now);
+        let grace_secs = accounting_gap_grace_for_poll_interval(
+            queue_wait_poll_interval(started.elapsed()).as_secs(),
+        );
+        let status = reconcile_scheduler_status_with_accounting_grace(
+            raw_status,
+            record.submitted_at,
+            first_accounting_miss_at,
+            grace_secs,
+            now,
+        );
         let pending = JobState::parse(&status.state) == JobState::Pending;
         let update = QueueWaitUpdate {
             job_id: &record.job_id,
@@ -447,6 +525,7 @@ pub(crate) fn print_logs_with_archive_mode(
     });
     let mut selected = selected_service_logs(record, options.service.as_deref())?;
     if archive_mode {
+        let mut any_present = false;
         for (_, path) in &mut selected {
             if path
                 .symlink_metadata()
@@ -463,24 +542,46 @@ pub(crate) fn print_logs_with_archive_mode(
             *path = path
                 .canonicalize()
                 .with_context(|| format!("failed to resolve archived log {}", path.display()))?;
+            any_present = true;
+        }
+        if !any_present && !options.follow {
+            let mut stdout = io::stdout();
+            writeln!(
+                stdout,
+                "This archive has no service logs (publish-safe export omits them; re-export with `hpc-compose jobs export --include-logs`)."
+            )
+            .context("failed to write log output")?;
+            stdout.flush().context("failed to flush log output")?;
+            return Ok(());
         }
     }
-    let prefixer = LogPrefixer::for_stdout(&selected);
+    let prefixer = LogPrefixer::for_stdout(record, &selected);
     let mut stdout = io::stdout();
-    emit_initial_tail_filtered(
-        &selected,
-        options.lines,
-        grep.as_ref(),
-        since_cutoff,
-        &prefixer,
-        &mut stdout,
-    )?;
+    let mut cursors = if !options.follow && selected.len() > 1 {
+        emit_grouped_initial_tail_filtered(
+            &selected,
+            options.lines,
+            grep.as_ref(),
+            since_cutoff,
+            &prefixer,
+            &mut stdout,
+        )?;
+        Vec::new()
+    } else {
+        emit_initial_tail_filtered(
+            &selected,
+            options.lines,
+            grep.as_ref(),
+            since_cutoff,
+            &prefixer,
+            &mut stdout,
+        )?
+    };
     if !options.follow {
         stdout.flush().context("failed to flush log output")?;
         return Ok(());
     }
 
-    let mut cursors = build_cursors(&selected);
     loop {
         let emitted =
             drain_log_cursors_filtered(&mut cursors, grep.as_ref(), &prefixer, &mut stdout)?;
@@ -514,7 +615,36 @@ pub fn watch_submission(
     )
 }
 
-fn runtime_state_notify_signals(record: &SubmissionRecord) -> (bool, Option<String>) {
+fn service_entry_is_failed(
+    entry: &ServiceRuntimeStateEntry,
+    scheduler: &SchedulerStatus,
+    backend: SubmissionBackend,
+) -> bool {
+    if entry
+        .assertions
+        .as_ref()
+        .is_some_and(|a| a.status == Some(AssertionStatus::Failed))
+    {
+        return true;
+    }
+    let status = derive_service_status_with_mode(scheduler, Some(entry), backend, false);
+    if entry.stop_reason.is_some()
+        || entry.completed_successfully == Some(true)
+        || status.is_active()
+    {
+        return false;
+    }
+    status == ServiceStatus::Failed
+        || entry.last_exit_code.is_some_and(|code| code != 0)
+        || (entry.completed_successfully == Some(false)
+            && status == ServiceStatus::Exited
+            && entry.last_exit_code != Some(0))
+}
+
+fn runtime_state_notify_signals(
+    record: &SubmissionRecord,
+    scheduler: &SchedulerStatus,
+) -> (bool, Option<String>) {
     let Ok(Some(state)) = super::runtime_state::try_load_runtime_state(record) else {
         return (false, None);
     };
@@ -531,14 +661,7 @@ fn runtime_state_notify_signals(record: &SubmissionRecord) -> (bool, Option<Stri
     let alert = state
         .services
         .iter()
-        .find(|s| {
-            (s.stop_reason.is_none()
-                && (s.last_exit_code.is_some_and(|c| c != 0)
-                    || s.first_failure_exit_code.is_some_and(|c| c != 0)))
-                || s.assertions.as_ref().is_some_and(|a| {
-                    a.status == Some(super::runtime_state::AssertionStatus::Failed)
-                })
-        })
+        .find(|s| service_entry_is_failed(s, scheduler, record.backend))
         .map(|s| format!("service {} failed", s.service_name));
     (all_ready, alert)
 }
@@ -565,14 +688,15 @@ pub(crate) fn watch_submission_with_notify(
     }
 
     let selected = selected_service_logs(record, service)?;
-    let prefixer = LogPrefixer::for_stdout(&selected);
+    let prefixer = LogPrefixer::for_stdout(record, &selected);
     let style = prefixer.style;
     let mut stdout = io::stdout();
     writeln!(stdout, "watching job {}...", record.job_id).ok();
-    emit_initial_tail_filtered(&selected, lines, None, None, &prefixer, &mut stdout)?;
-    let mut cursors = build_cursors(&selected);
+    let mut cursors =
+        emit_initial_tail_filtered(&selected, lines, None, None, &prefixer, &mut stdout)?;
     let mut last_state: Option<(String, SchedulerSource)> = None;
-    let mut last_visible_at: Option<u64> = None;
+    let mut was_visible = false;
+    let mut first_accounting_miss_at: Option<u64> = None;
     let mut last_progress_minute: Option<u64> = None;
     let mut last_queue_diagnostics = None;
     let mut notifier = if assume_new_submission {
@@ -583,21 +707,51 @@ pub(crate) fn watch_submission_with_notify(
     // The most recent (always non-terminal) status, reported when Ctrl-C
     // arrives between polls so detaching never waits on another scheduler RPC.
     let mut last_status: Option<SchedulerStatus> = None;
+    let mut scheduler_probe = WatchSchedulerProbe::new();
+    let mut last_scheduler_probe: Option<Instant> = None;
+    let mut current_state_since = Instant::now();
+    let mut last_state_name: Option<String> = None;
 
     loop {
-        let _ = drain_log_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
+        let emitted_logs = drain_log_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
+        if emitted_logs {
+            stdout.flush().ok();
+        }
         if let Some(outcome) = detach_before_next_poll(&mut last_status) {
             stdout.flush().ok();
             return Ok(outcome);
         }
-        let (raw_status, queue_diagnostics) =
-            probe_scheduler_status_with_queue_diagnostics(&record.job_id, options);
+        let scheduler_interval =
+            line_watch_scheduler_poll_interval(last_status.as_ref(), current_state_since.elapsed());
+        if let Some(probed_at) = last_scheduler_probe {
+            let elapsed = probed_at.elapsed();
+            if elapsed < scheduler_interval {
+                let remaining = scheduler_interval.saturating_sub(elapsed);
+                sleep_unless_interrupted(poll_interval().min(remaining));
+                continue;
+            }
+        }
+        let (raw_status, queue_diagnostics) = scheduler_probe.probe(&record.job_id, options);
+        last_scheduler_probe = Some(Instant::now());
         let now = unix_timestamp_now();
         if raw_status.source != SchedulerSource::LocalOnly {
-            last_visible_at = Some(now);
+            was_visible = true;
+            first_accounting_miss_at = None;
+        } else if was_visible && first_accounting_miss_at.is_none() {
+            first_accounting_miss_at = Some(now);
         }
-        let status =
-            reconcile_scheduler_status(raw_status, record.submitted_at, last_visible_at, now);
+        let grace_secs = accounting_gap_grace_for_poll_interval(scheduler_interval.as_secs());
+        let status = reconcile_scheduler_status_with_accounting_grace(
+            raw_status,
+            record.submitted_at,
+            first_accounting_miss_at,
+            grace_secs,
+            now,
+        );
+        if last_state_name.as_deref() != Some(status.state.as_str()) {
+            current_state_since = Instant::now();
+            last_state_name = Some(status.state.clone());
+        }
         if crate::interrupt::is_interrupted() && !status.terminal {
             stdout.flush().ok();
             return Ok(WatchOutcome::Interrupted(status));
@@ -618,7 +772,7 @@ pub(crate) fn watch_submission_with_notify(
             last_state = Some(state_key);
         }
         let (all_ready, alert) = if notify.is_enabled() {
-            runtime_state_notify_signals(record)
+            runtime_state_notify_signals(record, &status)
         } else {
             (false, None)
         };
@@ -667,17 +821,23 @@ pub(crate) fn watch_submission_with_notify(
             SchedulerSource::LocalOnly => return Ok(WatchOutcome::Unknown(status)),
             _ if status.terminal && status.failed => {
                 let _ = drain_log_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
+                let _ = flush_pending_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
                 stdout.flush().ok();
                 return Ok(WatchOutcome::Failed(status));
             }
             _ if status.terminal => {
                 let _ = drain_log_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
+                let _ = flush_pending_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
                 stdout.flush().ok();
                 return Ok(WatchOutcome::Completed(status));
             }
             _ => {
                 last_status = Some(status);
-                sleep_unless_interrupted(poll_interval());
+                let next_scheduler = line_watch_scheduler_poll_interval(
+                    last_status.as_ref(),
+                    current_state_since.elapsed(),
+                );
+                sleep_unless_interrupted(poll_interval().min(next_scheduler));
             }
         }
     }
@@ -727,12 +887,12 @@ fn watch_local_submission(
     assume_new_submission: bool,
 ) -> Result<WatchOutcome> {
     let selected = selected_service_logs(record, service)?;
-    let prefixer = LogPrefixer::for_stdout(&selected);
+    let prefixer = LogPrefixer::for_stdout(record, &selected);
     let style = prefixer.style;
     let mut stdout = io::stdout();
     writeln!(stdout, "watching job {}...", record.job_id).ok();
-    emit_initial_tail_filtered(&selected, lines, None, None, &prefixer, &mut stdout)?;
-    let mut cursors = build_cursors(&selected);
+    let mut cursors =
+        emit_initial_tail_filtered(&selected, lines, None, None, &prefixer, &mut stdout)?;
     let mut last_state: Option<String> = None;
     let mut last_progress_minute: Option<u64> = None;
     let mut last_status: Option<SchedulerStatus> = None;
@@ -780,12 +940,7 @@ fn watch_local_submission(
         let alert = snapshot
             .services
             .iter()
-            .find(|s| {
-                s.status
-                    .as_deref()
-                    .is_some_and(|st| st.eq_ignore_ascii_case("failed"))
-                    || (s.stop_reason.is_none() && s.last_exit_code.is_some_and(|c| c != 0))
-            })
+            .find(|s| s.is_failed())
             .map(|s| format!("service {} failed", s.service_name));
         notifier.notify_on_change(
             &snapshot.scheduler.state,
@@ -819,6 +974,7 @@ fn watch_local_submission(
 
         if snapshot.scheduler.terminal {
             let _ = drain_log_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
+            let _ = flush_pending_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
             stdout.flush().ok();
             return Ok(if snapshot.scheduler.failed {
                 WatchOutcome::Failed(snapshot.scheduler)
@@ -865,11 +1021,16 @@ fn emit_initial_tail(
     let prefixer = LogPrefixer {
         style: StyleContext::plain(),
         width: 0,
+        services: Vec::new(),
     };
-    emit_initial_tail_filtered(selected, lines, None, None, &prefixer, writer)
+    let _ = emit_initial_tail_filtered(selected, lines, None, None, &prefixer, writer)?;
+    Ok(())
 }
 
-fn emit_initial_tail_filtered(
+/// Emits non-following multi-service logs grouped into one clean section per
+/// service (`── <service> (<N> lines) ──`) so chatty and quiet services are not
+/// interleaved by arbitrary line index (`CLI-16`).
+fn emit_grouped_initial_tail_filtered(
     selected: &[(String, PathBuf)],
     lines: usize,
     grep: Option<&Regex>,
@@ -891,6 +1052,65 @@ fn emit_initial_tail_filtered(
             Ok((service.clone(), lines))
         })
         .collect::<Result<Vec<_>>>()?;
+    let rule = if prefixer.style.unicode() {
+        "──"
+    } else {
+        "--"
+    };
+    let mut emitted_section = false;
+    for (service, svc_lines) in &tailed {
+        if svc_lines.is_empty() {
+            continue;
+        }
+        if emitted_section {
+            writeln!(writer).context("failed to write log output")?;
+        }
+        emitted_section = true;
+        let noun = if svc_lines.len() == 1 {
+            "line"
+        } else {
+            "lines"
+        };
+        let header = format!("{rule} {service} ({} {noun}) {rule}", svc_lines.len());
+        writeln!(writer, "{}", prefixer.style.heading(&header))
+            .context("failed to write log output")?;
+        for line in svc_lines {
+            writeln!(writer, "{line}").context("failed to write log output")?;
+        }
+    }
+    Ok(())
+}
+
+fn emit_initial_tail_filtered(
+    selected: &[(String, PathBuf)],
+    lines: usize,
+    grep: Option<&Regex>,
+    since_cutoff: Option<u64>,
+    prefixer: &LogPrefixer,
+    writer: &mut impl Write,
+) -> Result<Vec<LogCursor>> {
+    let mut tailed = Vec::with_capacity(selected.len());
+    let mut cursors = Vec::with_capacity(selected.len());
+    for (service, path) in selected {
+        let (svc_lines, end_offset) = if log_file_is_recent_enough(path, since_cutoff) {
+            let (raw_lines, end_offset) = tail_lines_with_end_offset(path, lines)?;
+            let filtered = raw_lines
+                .into_iter()
+                .filter(|line| grep.is_none_or(|grep| grep.is_match(line)))
+                .collect::<Vec<_>>();
+            (filtered, end_offset)
+        } else {
+            let offset = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            (Vec::new(), offset)
+        };
+        tailed.push((service.clone(), svc_lines));
+        cursors.push(LogCursor {
+            service_name: service.clone(),
+            path: path.clone(),
+            offset: end_offset,
+            pending: Vec::new(),
+        });
+    }
     let max_len = tailed
         .iter()
         .map(|(_, lines)| lines.len())
@@ -904,7 +1124,7 @@ fn emit_initial_tail_filtered(
             }
         }
     }
-    Ok(())
+    Ok(cursors)
 }
 
 fn log_file_is_recent_enough(path: &Path, since_cutoff: Option<u64>) -> bool {
@@ -918,6 +1138,7 @@ fn log_file_is_recent_enough(path: &Path, since_cutoff: Option<u64>) -> bool {
         .is_some_and(|updated_at| updated_at >= since_cutoff)
 }
 
+#[cfg(test)]
 fn build_cursors(selected: &[(String, PathBuf)]) -> Vec<LogCursor> {
     let mut cursors = Vec::with_capacity(selected.len());
     for (service_name, path) in selected {
@@ -927,9 +1148,9 @@ fn build_cursors(selected: &[(String, PathBuf)]) -> Vec<LogCursor> {
         };
         cursors.push(LogCursor {
             service_name: service_name.clone(),
-            offset,
             path: path.clone(),
-            pending: String::new(),
+            offset,
+            pending: Vec::new(),
         });
     }
     cursors
@@ -940,6 +1161,7 @@ fn drain_log_cursors(cursors: &mut [LogCursor], writer: &mut impl Write) -> Resu
     let prefixer = LogPrefixer {
         style: StyleContext::plain(),
         width: 0,
+        services: Vec::new(),
     };
     drain_log_cursors_filtered(cursors, None, &prefixer, writer)
 }
@@ -962,6 +1184,56 @@ fn drain_log_cursors_filtered(
         }
     }
     Ok(emitted)
+}
+
+fn flush_pending_cursor_line(cursor: &mut LogCursor) -> Option<String> {
+    let mut pending = std::mem::take(&mut cursor.pending);
+    while pending.last() == Some(&b'\r') {
+        pending.pop();
+    }
+    (!pending.is_empty()).then(|| String::from_utf8_lossy(&pending).into_owned())
+}
+
+fn flush_pending_cursors_filtered(
+    cursors: &mut [LogCursor],
+    grep: Option<&Regex>,
+    prefixer: &LogPrefixer,
+    writer: &mut impl Write,
+) -> Result<bool> {
+    let mut emitted = false;
+    for cursor in cursors {
+        if let Some(line) = flush_pending_cursor_line(cursor) {
+            if grep.is_some_and(|grep| !grep.is_match(&line)) {
+                continue;
+            }
+            writeln!(writer, "{} {line}", prefixer.prefix(&cursor.service_name))
+                .context("failed to write log output")?;
+            emitted = true;
+        }
+    }
+    Ok(emitted)
+}
+
+/// Finds a byte index `<= max_len` that does not split a trailing multi-byte
+/// UTF-8 codepoint (walking back at most 3 bytes for an incomplete UTF-8 lead
+/// sequence).
+fn utf8_safe_split_point(bytes: &[u8], max_len: usize) -> usize {
+    let limit = max_len.min(bytes.len());
+    if limit == 0 {
+        return 0;
+    }
+    let inspect_start = limit.saturating_sub(4);
+    match std::str::from_utf8(&bytes[inspect_start..limit]) {
+        Ok(_) => limit,
+        Err(err) => {
+            if err.error_len().is_none() {
+                let split = inspect_start + err.valid_up_to();
+                if split > 0 { split } else { limit }
+            } else {
+                limit
+            }
+        }
+    }
 }
 
 pub(crate) fn read_new_lines(cursor: &mut LogCursor) -> Result<Vec<String>> {
@@ -988,43 +1260,77 @@ pub(crate) fn read_new_lines(cursor: &mut LogCursor) -> Result<Vec<String>> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .context(format!("failed to read {}", cursor.path.display()))?;
-    cursor.offset = len;
+    cursor.offset = cursor.offset.saturating_add(bytes.len() as u64);
 
     let mut combined = std::mem::take(&mut cursor.pending);
-    combined.push_str(&String::from_utf8_lossy(&bytes));
+    combined.extend_from_slice(&bytes);
     let mut lines = Vec::new();
 
     if combined.is_empty() {
         return Ok(lines);
     }
 
-    let ends_with_newline = combined.ends_with('\n');
-    for segment in combined.split_inclusive('\n') {
-        lines.push(
-            segment
-                .trim_end_matches('\n')
-                .trim_end_matches('\r')
-                .to_string(),
-        );
+    let mut line_start = 0usize;
+    let mut idx = 0usize;
+    while idx < combined.len() {
+        match combined[idx] {
+            b'\n' => {
+                let line_end = if idx > line_start && combined[idx - 1] == b'\r' {
+                    idx - 1
+                } else {
+                    idx
+                };
+                lines.push(String::from_utf8_lossy(&combined[line_start..line_end]).into_owned());
+                line_start = idx + 1;
+                idx += 1;
+            }
+            b'\r' => {
+                if idx + 1 < combined.len() {
+                    if combined[idx + 1] == b'\n' {
+                        // Let the `\n` branch emit this `\r\n` line cleanly.
+                        idx += 1;
+                    } else {
+                        // Standalone `\r` progress update followed by more bytes.
+                        lines
+                            .push(String::from_utf8_lossy(&combined[line_start..idx]).into_owned());
+                        line_start = idx + 1;
+                        idx += 1;
+                    }
+                } else {
+                    // Trailing `\r` at buffer end may be the start of `\r\n`
+                    // split across polls; retain it in `cursor.pending`.
+                    break;
+                }
+            }
+            _ => idx += 1,
+        }
     }
 
-    if !ends_with_newline {
-        cursor.pending = lines.pop().unwrap_or_default();
+    let mut remaining = &combined[line_start..];
+    while remaining.len() > MAX_PENDING_LOG_LINE_BYTES {
+        let split = utf8_safe_split_point(remaining, MAX_PENDING_LOG_LINE_BYTES);
+        let chunk = remaining[..split]
+            .strip_suffix(b"\r")
+            .unwrap_or(&remaining[..split]);
+        lines.push(String::from_utf8_lossy(chunk).into_owned());
+        remaining = &remaining[split..];
     }
+    cursor.pending = remaining.to_vec();
 
     Ok(lines)
 }
 
 pub(crate) fn tail_lines(path: &Path, lines: usize) -> Result<Vec<String>> {
-    if lines == 0 {
-        return Ok(Vec::new());
-    }
+    tail_lines_with_end_offset(path, lines).map(|(collected, _)| collected)
+}
+
+fn tail_lines_with_end_offset(path: &Path, lines: usize) -> Result<(Vec<String>, u64)> {
     if fs::metadata(path).is_ok_and(|meta| !meta.is_file()) {
         bail!("expected a regular log file: {}", path.display());
     }
     let mut file = match File::open(path) {
         Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
         Err(err) => {
             return Err(err).with_context(|| format!("failed to open {}", path.display()));
         }
@@ -1033,8 +1339,8 @@ pub(crate) fn tail_lines(path: &Path, lines: usize) -> Result<Vec<String>> {
         .metadata()
         .with_context(|| format!("failed to read metadata for {}", path.display()))?
         .len();
-    if file_len == 0 {
-        return Ok(Vec::new());
+    if lines == 0 || file_len == 0 {
+        return Ok((Vec::new(), file_len));
     }
 
     const TAIL_CHUNK_SIZE: u64 = 16 * 1024;
@@ -1063,7 +1369,7 @@ pub(crate) fn tail_lines(path: &Path, lines: usize) -> Result<Vec<String>> {
     if collected.len() > lines {
         collected.drain(0..(collected.len() - lines));
     }
-    Ok(collected)
+    Ok((collected, file_len))
 }
 
 /// Parses a compact positive duration string (`30s`, `15m`, `1h30m`, or bare
@@ -1347,14 +1653,14 @@ mod tests {
             service_name: "api".into(),
             path: log.clone(),
             offset: 0,
-            pending: String::new(),
+            pending: Vec::new(),
         };
 
         assert_eq!(
             read_new_lines(&mut cursor).expect("first read"),
             vec!["one".to_string()]
         );
-        assert_eq!(cursor.pending, "two");
+        assert_eq!(cursor.pending, b"two");
 
         std::fs::OpenOptions::new()
             .append(true)
@@ -1378,14 +1684,14 @@ mod tests {
             service_name: "api".into(),
             path: tmpdir.path().join("gone.log"),
             offset: 42,
-            pending: "partial".into(),
+            pending: b"partial".to_vec(),
         };
         assert!(
             read_new_lines(&mut missing)
                 .expect("missing read")
                 .is_empty()
         );
-        assert_eq!(missing.pending, "partial");
+        assert_eq!(missing.pending, b"partial");
     }
 
     #[test]
@@ -1529,17 +1835,34 @@ mod tests {
     #[test]
     fn line_mode_prefixes_pad_to_a_shared_column() {
         let style = StyleContext::plain();
-        assert_eq!(padded_service_prefix(&style, "api", 6), "[api]   ");
-        assert_eq!(padded_service_prefix(&style, "worker", 6), "[worker]");
+        assert_eq!(padded_service_prefix(&style, "api", None, 6), "[api]   ");
+        assert_eq!(padded_service_prefix(&style, "worker", None, 6), "[worker]");
         // Unpadded (non-terminal stdout) output stays byte-identical to the
         // historical `[service]` prefix that scripts grep for.
-        assert_eq!(padded_service_prefix(&style, "api", 0), "[api]");
+        assert_eq!(padded_service_prefix(&style, "api", None, 0), "[api]");
         let state = scheduler_state_line(&style, "RUNNING", SchedulerSource::Squeue);
         assert_eq!(state, "* scheduler state: RUNNING (squeue)");
         let unknown = scheduler_state_line(&style, "local-only", SchedulerSource::LocalOnly);
         assert!(
             unknown.starts_with("scheduler state: local-only"),
             "{unknown}"
+        );
+    }
+
+    #[test]
+    fn line_mode_prefixes_color_services_by_their_index_in_the_job() {
+        let prefixer = LogPrefixer {
+            style: StyleContext::for_test(true, false),
+            width: 0,
+            services: vec!["client".into(), "server".into()],
+        };
+        let client = prefixer.prefix("client").replace("client", "");
+        let server = prefixer.prefix("server").replace("server", "");
+        assert_ne!(client, server);
+        // A name the job does not record still gets a stable prefix.
+        assert_eq!(
+            prefixer.prefix("other"),
+            prefixer.style.service_log_prefix("other")
         );
     }
 
@@ -1594,5 +1917,423 @@ mod tests {
                 None => std::env::remove_var("HPC_COMPOSE_INTERNAL_POLL_MS"),
             }
         }
+    }
+
+    #[test]
+    fn watch_running_backoff_and_line_watch_scheduler_interval_schedules() {
+        let _guard = crate::test_support::env_lock().lock().expect("env lock");
+        let prev_internal = std::env::var_os("HPC_COMPOSE_INTERNAL_POLL_MS");
+        let prev_refresh = std::env::var_os("HPC_COMPOSE_WATCH_REFRESH_MS");
+        unsafe {
+            std::env::remove_var("HPC_COMPOSE_INTERNAL_POLL_MS");
+            std::env::remove_var("HPC_COMPOSE_WATCH_REFRESH_MS");
+        }
+
+        for (secs, expected) in [
+            (0, 5),
+            (599, 5),
+            (600, 15),
+            (1_799, 15),
+            (1_800, 30),
+            (86_400, 30),
+        ] {
+            assert_eq!(
+                watch_running_backoff_interval(Duration::from_secs(secs)),
+                Duration::from_secs(expected),
+                "running for {secs}s"
+            );
+        }
+
+        let running = SchedulerStatus {
+            state: "RUNNING".into(),
+            source: SchedulerSource::Squeue,
+            terminal: false,
+            failed: false,
+            detail: None,
+        };
+        let pending = SchedulerStatus {
+            state: "PENDING".into(),
+            source: SchedulerSource::Squeue,
+            terminal: false,
+            failed: false,
+            detail: None,
+        };
+        assert_eq!(
+            line_watch_scheduler_poll_interval(None, Duration::from_secs(0)),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            line_watch_scheduler_poll_interval(Some(&pending), Duration::from_secs(5)),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            line_watch_scheduler_poll_interval(Some(&pending), Duration::from_secs(15)),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
+            line_watch_scheduler_poll_interval(Some(&running), Duration::from_secs(30)),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
+            line_watch_scheduler_poll_interval(Some(&running), Duration::from_secs(700)),
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            line_watch_scheduler_poll_interval(Some(&running), Duration::from_secs(2_000)),
+            Duration::from_secs(30)
+        );
+
+        unsafe {
+            std::env::set_var("HPC_COMPOSE_WATCH_REFRESH_MS", "250");
+        }
+        assert_eq!(
+            line_watch_scheduler_poll_interval(Some(&running), Duration::from_secs(2_000)),
+            Duration::from_millis(250)
+        );
+
+        unsafe {
+            match prev_internal {
+                Some(v) => std::env::set_var("HPC_COMPOSE_INTERNAL_POLL_MS", v),
+                None => std::env::remove_var("HPC_COMPOSE_INTERNAL_POLL_MS"),
+            }
+            match prev_refresh {
+                Some(v) => std::env::set_var("HPC_COMPOSE_WATCH_REFRESH_MS", v),
+                None => std::env::remove_var("HPC_COMPOSE_WATCH_REFRESH_MS"),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watch_submission_decouples_log_tailing_from_scheduler_polling_and_avoids_per_tick_sacct() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _guard = crate::test_support::env_lock().lock().expect("env lock");
+        let prev_internal = std::env::var_os("HPC_COMPOSE_INTERNAL_POLL_MS");
+        let prev_refresh = std::env::var_os("HPC_COMPOSE_WATCH_REFRESH_MS");
+        unsafe {
+            std::env::set_var("HPC_COMPOSE_INTERNAL_POLL_MS", "25");
+            std::env::set_var("HPC_COMPOSE_WATCH_REFRESH_MS", "200");
+        }
+
+        let tmp = tempfile::tempdir().expect("tmp");
+        let compose = tmp.path().join("compose.yaml");
+        let local_image = tmp.path().join("local.sqsh");
+        fs::write(&local_image, "sqsh").expect("local image");
+        fs::write(
+            &compose,
+            format!(
+                "name: demo\nservices:\n  api:\n    image: {}\n    command: /bin/true\nslurm:\n  cache_dir: {}\n",
+                local_image.display(),
+                tmp.path().join("cache").display()
+            ),
+        )
+        .expect("write compose");
+        let plan =
+            crate::commands::load::load_runtime_plan_from_path(&compose).expect("runtime plan");
+        let record = build_submission_record_with_backend(
+            &compose,
+            tmp.path(),
+            &tmp.path().join("job.sbatch"),
+            &plan,
+            "99901",
+            SubmissionBackend::Slurm,
+        )
+        .expect("record");
+        write_submission_record(&record).expect("write record");
+        let log_path = record.service_logs.get("api").expect("api log").clone();
+        fs::create_dir_all(log_path.parent().expect("log parent")).expect("log dir");
+        fs::write(&log_path, "boot\n").expect("seed log");
+
+        let squeue_calls = tmp.path().join("squeue.calls");
+        let sacct_calls = tmp.path().join("sacct.calls");
+        let squeue = tmp.path().join("squeue");
+        let sacct = tmp.path().join("sacct");
+
+        // Report RUNNING for the first 3 squeue calls, then exit queue on call 4.
+        fs::write(
+            &squeue,
+            format!(
+                "#!/bin/sh\necho call >> '{}'\ncount=$(wc -l < '{}')\nif [ \"$count\" -le 3 ]; then\n  echo 'RUNNING|None|2026-12-06T10:01:00'\nfi\n",
+                squeue_calls.display(),
+                squeue_calls.display()
+            ),
+        )
+        .expect("write squeue");
+        fs::write(
+            &sacct,
+            format!(
+                "#!/bin/sh\necho call >> '{}'\ncount=$(wc -l < '{}')\nif [ \"$count\" -le 3 ]; then\n  echo 'RUNNING|2026-12-06T10:00:00|2026-12-06T10:01:00|None'\nelse\n  echo 'COMPLETED|2026-12-06T10:00:00|2026-12-06T10:01:00|None'\nfi\n",
+                sacct_calls.display(),
+                squeue_calls.display()
+            ),
+        )
+        .expect("write sacct");
+        for bin in [&squeue, &sacct] {
+            fs::set_permissions(bin, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+
+        let options = SchedulerOptions {
+            squeue_bin: squeue.display().to_string(),
+            sacct_bin: sacct.display().to_string(),
+        };
+
+        let started = Instant::now();
+        let outcome = watch_submission_with_notify(
+            &record,
+            None,
+            &options,
+            10,
+            crate::term::TerminalNotificationMode::Off,
+            false,
+        );
+
+        unsafe {
+            match prev_internal {
+                Some(v) => std::env::set_var("HPC_COMPOSE_INTERNAL_POLL_MS", v),
+                None => std::env::remove_var("HPC_COMPOSE_INTERNAL_POLL_MS"),
+            }
+            match prev_refresh {
+                Some(v) => std::env::set_var("HPC_COMPOSE_WATCH_REFRESH_MS", v),
+                None => std::env::remove_var("HPC_COMPOSE_WATCH_REFRESH_MS"),
+            }
+        }
+
+        let outcome = outcome.expect("watch completed");
+        assert!(
+            matches!(outcome, WatchOutcome::Completed(ref s) if s.state == "COMPLETED"),
+            "unexpected outcome: {outcome:?}"
+        );
+        let squeue_count = fs::read_to_string(&squeue_calls)
+            .expect("squeue calls")
+            .lines()
+            .count();
+        let sacct_count = fs::read_to_string(&sacct_calls)
+            .expect("sacct calls")
+            .lines()
+            .count();
+        assert_eq!(squeue_count, 4, "expected 3 RUNNING polls + 1 exit poll");
+        assert_eq!(
+            sacct_count, 2,
+            "sacct must run only once while RUNNING and once on terminal transition (not every tick)"
+        );
+        assert!(
+            started.elapsed() >= Duration::from_millis(450),
+            "scheduler probes must honor the 200ms refresh cadence independently of the 25ms log poll interval (elapsed: {:?})",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn emit_grouped_initial_tail_groups_each_service_into_its_own_section() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let server = tmpdir.path().join("server.log");
+        let client = tmpdir.path().join("client.log");
+        fs::write(&server, "booting\nready\nstopping\n").expect("server log");
+        fs::write(&client, "connecting\ndone\n").expect("client log");
+        let selected = vec![
+            ("server".to_string(), server),
+            ("client".to_string(), client),
+        ];
+        let prefixer = LogPrefixer {
+            style: StyleContext::plain(),
+            width: 0,
+            services: Vec::new(),
+        };
+        let mut out = Vec::new();
+        emit_grouped_initial_tail_filtered(&selected, 10, None, None, &prefixer, &mut out)
+            .expect("grouped tail");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("server (3 lines)"), "{text}");
+        assert!(text.contains("client (2 lines)"), "{text}");
+        // All server lines appear together before the client section starts.
+        assert!(
+            text.find("stopping").unwrap() < text.find("client (2 lines)").unwrap(),
+            "services must not be interleaved line-by-line:\n{text}"
+        );
+        assert!(
+            text.find("client (2 lines)").unwrap() < text.find("connecting").unwrap(),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn read_new_lines_preserves_split_utf8_handles_cr_progress_bounds_pending_and_flushes_terminal()
+    {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let log = tmpdir.path().join("utf8.log");
+        // Write first half of 4-byte UTF-8 emoji '🚀' (F0 9F 9A 80) across polls.
+        let part1 = [b'o', b'k', b' ', 0xF0, 0x9F];
+        let part2 = [0x9A, 0x80, b'\n'];
+        fs::write(&log, part1).expect("part1");
+        let mut cursor = LogCursor {
+            service_name: "train".into(),
+            path: log.clone(),
+            offset: 0,
+            pending: Vec::new(),
+        };
+        assert!(read_new_lines(&mut cursor).expect("poll1").is_empty());
+        assert_eq!(cursor.offset, part1.len() as u64);
+
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .expect("open")
+            .write_all(&part2)
+            .expect("part2");
+        assert_eq!(
+            read_new_lines(&mut cursor).expect("poll2"),
+            vec!["ok 🚀".to_string()]
+        );
+        assert_eq!(cursor.offset, (part1.len() + part2.len()) as u64);
+
+        // CR-only progress bar lines split cleanly and trailing partial flushes on terminal.
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .expect("open")
+            .write_all(b"10%\r20%\r30%")
+            .expect("progress");
+        assert_eq!(
+            read_new_lines(&mut cursor).expect("poll progress"),
+            vec!["10%".to_string(), "20%".to_string()]
+        );
+        assert_eq!(
+            flush_pending_cursor_line(&mut cursor),
+            Some("30%".to_string())
+        );
+        assert!(cursor.pending.is_empty());
+
+        // Overlong line without newline stays bounded in `cursor.pending`.
+        let huge = vec![b'x'; MAX_PENDING_LOG_LINE_BYTES + 128];
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .expect("open")
+            .write_all(&huge)
+            .expect("huge");
+        let emitted = read_new_lines(&mut cursor).expect("poll huge");
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].len(), MAX_PENDING_LOG_LINE_BYTES);
+        assert_eq!(cursor.pending.len(), 128);
+    }
+
+    #[test]
+    fn initial_tail_returns_exact_read_offset_cursor_without_re_stating() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let log = tmpdir.path().join("api.log");
+        fs::write(&log, "line1\nline2\n").expect("write");
+        let selected = vec![("api".to_string(), log.clone())];
+        let prefixer = LogPrefixer {
+            style: StyleContext::plain(),
+            width: 0,
+            services: Vec::new(),
+        };
+        let mut out = Vec::new();
+        let mut cursors = emit_initial_tail_filtered(&selected, 1, None, None, &prefixer, &mut out)
+            .expect("tail");
+        assert_eq!(cursors.len(), 1);
+        assert_eq!(cursors[0].offset, 12);
+
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .expect("open")
+            .write_all(b"line3\n")
+            .expect("append");
+        assert_eq!(
+            read_new_lines(&mut cursors[0]).expect("follow"),
+            vec!["line3".to_string()]
+        );
+    }
+
+    #[test]
+    fn runtime_state_notify_signals_ignores_historical_failure_after_recovery() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let compose = tmpdir.path().join("compose.yaml");
+        fs::write(&compose, "services: {}\n").expect("compose");
+        let record = super::super::record::tracked_record(&compose, "4441", 100, "main");
+        let state_path = super::super::record::state_path_for_record(&record);
+        fs::create_dir_all(state_path.parent().unwrap()).expect("dir");
+        let completed_sched = SchedulerStatus {
+            state: "COMPLETED".into(),
+            source: SchedulerSource::Sacct,
+            terminal: true,
+            failed: false,
+            detail: None,
+        };
+        let running_sched = SchedulerStatus {
+            state: "RUNNING".into(),
+            source: SchedulerSource::Squeue,
+            terminal: false,
+            failed: false,
+            detail: None,
+        };
+
+        // Service had a historical failure, restarted, and recovered cleanly with exit 0.
+        fs::write(
+            &state_path,
+            serde_json::json!({
+                "job_status": "COMPLETED",
+                "job_exit_code": 0,
+                "services": [{
+                    "service_name": "worker",
+                    "completed_successfully": true,
+                    "last_exit_code": 0,
+                    "first_failure_at": 110,
+                    "first_failure_exit_code": 1
+                }]
+            })
+            .to_string(),
+        )
+        .expect("write state");
+        let (_, alert) = runtime_state_notify_signals(&record, &completed_sched);
+        assert_eq!(
+            alert, None,
+            "recovered service with historical first_failure_exit_code must not alert"
+        );
+
+        // Service currently in restart backoff after a transient failure must not alert as failed.
+        fs::write(
+            &state_path,
+            serde_json::json!({
+                "job_status": "RUNNING",
+                "services": [{
+                    "service_name": "worker",
+                    "completed_successfully": false,
+                    "last_exit_code": 1,
+                    "backoff_until_unix": 200,
+                    "first_failure_at": 110,
+                    "first_failure_exit_code": 1
+                }]
+            })
+            .to_string(),
+        )
+        .expect("write retrying state");
+        let (_, alert) = runtime_state_notify_signals(&record, &running_sched);
+        assert_eq!(
+            alert, None,
+            "service actively restarting in backoff must not trigger failed alert"
+        );
+
+        // Currently failed service (exited non-zero, no active launcher or backoff) still triggers alert.
+        fs::write(
+            &state_path,
+            serde_json::json!({
+                "job_status": "FAILED",
+                "job_exit_code": 1,
+                "services": [{
+                    "service_name": "worker",
+                    "completed_successfully": false,
+                    "last_exit_code": 1,
+                    "first_failure_at": 110,
+                    "first_failure_exit_code": 1
+                }]
+            })
+            .to_string(),
+        )
+        .expect("write failed state");
+        let (_, alert) = runtime_state_notify_signals(&record, &running_sched);
+        assert_eq!(alert.as_deref(), Some("service worker failed"));
     }
 }

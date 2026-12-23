@@ -22,15 +22,16 @@ append_event() {
   printf -v ts_unix '%(%s)T' -1
   local attempt_num=${ATTEMPT:-0}
   [[ "$attempt_num" =~ ^[0-9]+$ ]] || attempt_num=0
-  local escaped_kind=$kind
-  escaped_kind=${escaped_kind//\\/\\\\}
-  escaped_kind=${escaped_kind//\"/\\\"}
-  escaped_kind=${escaped_kind//$'\n'/\\n}
-  escaped_kind=${escaped_kind//$'\r'/\\r}
-  escaped_kind=${escaped_kind//$'\t'/\\t}
+  local escaped_kind=""
+  json_escape_into escaped_kind "$kind"
   local line
-  printf -v line '{"seq":%s,"ts_unix":%s,"attempt":%s,"kind":"%s"' \
-    "$EVENT_SEQ" "$ts_unix" "$attempt_num" "$escaped_kind"
+  if (( EVENT_SEQ == 1 )); then
+    printf -v line '{"sampler_protocol":1,"seq":%s,"ts_unix":%s,"attempt":%s,"kind":"%s"' \
+      "$EVENT_SEQ" "$ts_unix" "$attempt_num" "$escaped_kind"
+  else
+    printf -v line '{"seq":%s,"ts_unix":%s,"attempt":%s,"kind":"%s"' \
+      "$EVENT_SEQ" "$ts_unix" "$attempt_num" "$escaped_kind"
+  fi
   if [[ -n "$service" ]]; then
     local svc_idx=${SERVICE_INDEX_BY_NAME["$service"]:-}
     local svc_log=""
@@ -39,12 +40,8 @@ append_event() {
     fi
     local log_offset
     log_offset=$(service_log_offset "$svc_log")
-    local escaped_service=$service
-    escaped_service=${escaped_service//\\/\\\\}
-    escaped_service=${escaped_service//\"/\\\"}
-    escaped_service=${escaped_service//$'\n'/\\n}
-    escaped_service=${escaped_service//$'\r'/\\r}
-    escaped_service=${escaped_service//$'\t'/\\t}
+    local escaped_service=""
+    json_escape_into escaped_service "$service"
     local svc_part
     printf -v svc_part ',"service":"%s","log_offset":%s' "$escaped_service" "$log_offset"
     line+="$svc_part"

@@ -5,6 +5,9 @@ use crate::term::StyleContext;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+/// A [`StyleContext`] token, passed to widgets drawn in a caller's color.
+pub(super) type Tint = fn(&StyleContext, &str) -> String;
+
 /// Glyph set chosen once per frame: UTF-8 on capable terminals, ASCII
 /// otherwise.
 #[derive(Debug, Clone, Copy)]
@@ -21,6 +24,8 @@ pub(super) struct Glyphs {
     pub(super) dash: &'static str,
     pub(super) full: &'static str,
     pub(super) empty: &'static str,
+    /// Filled gauge cell: half height, so gauges on adjacent rows stay apart.
+    gauge_fill: &'static str,
     pub(super) more: &'static str,
     /// Points back at items that did not fit before the shown ones.
     pub(super) earlier: &'static str,
@@ -51,8 +56,6 @@ pub(super) struct Glyphs {
     pub(super) delayed: &'static str,
     pub(super) final_state: &'static str,
     pub(super) replay: &'static str,
-    /// Waveforms use Braille cells; ASCII falls back to `ramp`.
-    pub(super) braille: bool,
 }
 
 impl Glyphs {
@@ -71,6 +74,7 @@ impl Glyphs {
                 dash: "\u{2013}",
                 full: "\u{2588}",
                 empty: "\u{2591}",
+                gauge_fill: "\u{2584}",
                 more: "\u{203a}",
                 earlier: "\u{2039}",
                 times: "\u{00d7}",
@@ -99,7 +103,6 @@ impl Glyphs {
                 delayed: "\u{25cb}",
                 final_state: "\u{25a0}",
                 replay: "\u{25b6}",
-                braille: true,
             }
         } else {
             Self {
@@ -108,13 +111,14 @@ impl Glyphs {
                 select: ">",
                 ok: "ok",
                 busy: "..",
-                fail: "!!",
+                fail: "x",
                 warn: "!",
                 starting: "~",
                 dot: "-",
                 dash: "-",
                 full: "#",
                 empty: "-",
+                gauge_fill: "=",
                 more: ">",
                 earlier: "<",
                 times: "x",
@@ -140,7 +144,6 @@ impl Glyphs {
                 delayed: "o",
                 final_state: "#",
                 replay: ">",
-                braille: false,
             }
         }
     }
@@ -354,12 +357,19 @@ pub(super) fn memory_usage_text(
     }
 }
 
-pub(super) fn gauge_bar(percent: u64, cells: usize, g: &Glyphs) -> String {
-    let filled = ((percent.min(100) as usize * cells) + 50) / 100;
+/// `▄▄▄▄▄▄░░░░`: the filled cells in `tint`, the rest dimmed.
+pub(super) fn gauge_bar(
+    percent: u64,
+    cells: usize,
+    g: &Glyphs,
+    style: &StyleContext,
+    tint: Tint,
+) -> String {
+    let filled = (((percent.min(100) as usize * cells) + 50) / 100).min(cells);
     format!(
         "{}{}",
-        g.full.repeat(filled.min(cells)),
-        g.empty.repeat(cells - filled.min(cells))
+        tint(style, &g.gauge_fill.repeat(filled)),
+        style.muted(&g.empty.repeat(cells - filled))
     )
 }
 

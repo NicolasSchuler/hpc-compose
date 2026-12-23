@@ -17,9 +17,15 @@ const MIN_WATCH_REFRESH_MS: u64 = 100;
 const MIN_WATCH_METRICS_REFRESH_MS: u64 = 500;
 
 const DEFAULT_COMPOSE_FILE: &str = "compose.yaml";
-/// Tried after [`DEFAULT_COMPOSE_FILE`] when no compose file is configured, so
-/// projects that use the `.yml` spelling work without `-f`.
-const FALLBACK_COMPOSE_FILE: &str = "compose.yml";
+/// Default compose filenames searched in order when `-f` and settings omit one.
+/// `hpc-compose.yaml|yml` take priority so editors match the SchemaStore entry
+/// without colliding with Docker Compose's `compose.yaml` schema.
+const BUILTIN_COMPOSE_CANDIDATES: &[&str] = &[
+    "hpc-compose.yaml",
+    "hpc-compose.yml",
+    DEFAULT_COMPOSE_FILE,
+    "compose.yml",
+];
 const DEFAULT_HUGGINGFACE_CLI_BIN: &str = "huggingface-cli";
 const DEFAULT_ENROOT_BIN: &str = "enroot";
 const DEFAULT_APPTAINER_BIN: &str = "apptainer";
@@ -394,11 +400,17 @@ fn default_settings_schema_version() -> u32 {
 
 fn validate_settings_compose_files(settings: &Settings) -> Result<()> {
     if settings.defaults.compose_file.is_some() && !settings.defaults.compose_files.is_empty() {
-        bail!("[defaults] sets both 'compose_file' and 'compose_files'; use only one");
+        return Err(crate::exit::UsageError::new(
+            "[defaults] sets both 'compose_file' and 'compose_files'; use only one",
+        )
+        .into());
     }
     for (name, profile) in &settings.profiles {
         if profile.compose_file.is_some() && !profile.compose_files.is_empty() {
-            bail!("[profiles.{name}] sets both 'compose_file' and 'compose_files'; use only one");
+            return Err(crate::exit::UsageError::new(format!(
+                "[profiles.{name}] sets both 'compose_file' and 'compose_files'; use only one"
+            ))
+            .into());
         }
     }
     Ok(())
@@ -419,19 +431,26 @@ fn validate_watch_settings(settings: &WatchSettings) -> Result<()> {
     if let Some(sort) = settings.sort.as_deref()
         && !matches!(sort, "spec" | "triage")
     {
-        bail!("invalid [watch].sort '{sort}'; expected 'spec' or 'triage'");
+        return Err(crate::exit::UsageError::new(format!(
+            "invalid [watch].sort '{sort}'; expected 'spec' or 'triage'"
+        ))
+        .into());
     }
     if let Some(refresh_ms) = settings.refresh_ms
         && refresh_ms < MIN_WATCH_REFRESH_MS
     {
-        bail!("invalid [watch].refresh_ms {refresh_ms}; expected at least {MIN_WATCH_REFRESH_MS}");
+        return Err(crate::exit::UsageError::new(format!(
+            "invalid [watch].refresh_ms {refresh_ms}; expected at least {MIN_WATCH_REFRESH_MS}"
+        ))
+        .into());
     }
     if let Some(refresh_ms) = settings.metrics_refresh_ms
         && refresh_ms < MIN_WATCH_METRICS_REFRESH_MS
     {
-        bail!(
+        return Err(crate::exit::UsageError::new(format!(
             "invalid [watch].metrics_refresh_ms {refresh_ms}; expected at least {MIN_WATCH_METRICS_REFRESH_MS}"
-        );
+        ))
+        .into());
     }
     Ok(())
 }
@@ -465,6 +484,21 @@ pub struct ResolvedBinaries {
     /// `cosign` binary for opt-in OCI image verification.
     #[serde(default = "default_cosign_resolved")]
     pub cosign: ResolvedValue<String>,
+}
+
+impl ResolvedBinaries {
+    /// Returns the configured executable path for a container runtime backend,
+    /// or `None` for the containerless [`crate::spec::RuntimeBackend::Host`]
+    /// backend.
+    #[must_use]
+    pub fn container_runtime(&self, backend: crate::spec::RuntimeBackend) -> Option<&str> {
+        match backend {
+            crate::spec::RuntimeBackend::Pyxis => Some(self.enroot.value.as_str()),
+            crate::spec::RuntimeBackend::Apptainer => Some(self.apptainer.value.as_str()),
+            crate::spec::RuntimeBackend::Singularity => Some(self.singularity.value.as_str()),
+            crate::spec::RuntimeBackend::Host => None,
+        }
+    }
 }
 
 fn default_ssh_keygen_resolved() -> ResolvedValue<String> {
@@ -691,6 +725,47 @@ pub fn repo_root_or_cwd(start: &Path) -> PathBuf {
     crate::path_util::repo_root_or_cwd(start)
 }
 
+/// Returns the nearest (deepest) ancestor of `cwd` containing either
+/// `.hpc-compose/settings.toml` or `.git`, falling back to `cwd` when neither
+/// marker exists.
+fn nearest_project_boundary(cwd: &Path) -> PathBuf {
+    for dir in cwd.ancestors() {
+        if dir.join(SETTINGS_RELATIVE_PATH).is_file() || dir.join(".git").exists() {
+            return dir.to_path_buf();
+        }
+    }
+    cwd.to_path_buf()
+}
+
+/// Discovers the default Compose file from `cwd` when neither `-f` nor
+/// settings selects one. Searches `cwd` and ancestor directories up to the
+/// nearest `.hpc-compose/settings.toml` root or git repository root (never
+/// escaping outside that project boundary), falling back to
+/// `<cwd>/compose.yaml` when no candidate exists.
+#[must_use]
+pub fn default_discovered_compose_file(cwd: &Path) -> PathBuf {
+    let boundary = nearest_project_boundary(cwd);
+    discover_compose_file_within(cwd, &boundary)
+}
+
+fn discover_compose_file_within(cwd: &Path, boundary: &Path) -> PathBuf {
+    let normalized_cwd = crate::path_util::normalize_path(cwd.to_path_buf());
+    let normalized_boundary = crate::path_util::normalize_path(boundary.to_path_buf());
+    let within_boundary = normalized_cwd.starts_with(&normalized_boundary);
+    for dir in normalized_cwd.ancestors() {
+        for name in BUILTIN_COMPOSE_CANDIDATES {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        if !within_boundary || dir == normalized_boundary {
+            break;
+        }
+    }
+    crate::path_util::absolute_path(Path::new(DEFAULT_COMPOSE_FILE), cwd)
+}
+
 /// Loads settings if a path exists.
 ///
 /// # Errors
@@ -700,14 +775,24 @@ pub fn repo_root_or_cwd(start: &Path) -> PathBuf {
 pub fn load_settings(path: &Path) -> Result<Settings> {
     let raw = fs::read_to_string(path)
         .with_context(|| format!("failed to read settings file {}", path.display()))?;
-    let settings: Settings = toml::from_str(&raw)
-        .with_context(|| format!("failed to parse settings file {}", path.display()))?;
+    let settings: Settings = toml::from_str(&raw).map_err(|err| {
+        let err_text = err.to_string();
+        let inner = if err_text.contains("unknown field `compose_files`")
+            || err_text.contains("unknown field `compose_file`")
+        {
+            format!("{err_text}\nhint: compose_files belongs under [defaults] or [profiles.<name>]")
+        } else {
+            err_text
+        };
+        anyhow::Error::from(crate::exit::UsageError::new(inner))
+            .context(format!("failed to parse settings file {}", path.display()))
+    })?;
     if settings.version != SETTINGS_SCHEMA_VERSION {
-        bail!(
+        return Err(crate::exit::UsageError::new(format!(
             "unsupported settings schema version {}; expected {}",
-            settings.version,
-            SETTINGS_SCHEMA_VERSION
-        );
+            settings.version, SETTINGS_SCHEMA_VERSION
+        ))
+        .into());
     }
     validate_watch_settings(&settings.watch)?;
     validate_settings_compose_files(&settings)?;
@@ -806,7 +891,11 @@ fn select_settings(request: &ResolveRequest) -> Result<SelectedSettings> {
     let path = if let Some(path) = request.settings_file.as_ref() {
         let resolved = crate::path_util::absolute_path(path, &request.cwd);
         if !resolved.exists() {
-            bail!("settings file does not exist: {}", path.display());
+            return Err(crate::exit::UsageError::new(format!(
+                "settings file does not exist: {}",
+                path.display()
+            ))
+            .into());
         }
         Some(resolved)
     } else {
@@ -835,18 +924,23 @@ fn select_settings(request: &ResolveRequest) -> Result<SelectedSettings> {
                     Some(path) => format!("settings file {}", path.display()),
                     None => "settings".to_string(),
                 };
-                bail!(
-                    "{}",
-                    crate::suggest::unknown_name_in("profile", name, &location, &candidates)
+                return Err(
+                    crate::exit::UsageError::new(crate::suggest::unknown_name_in(
+                        "profile",
+                        name,
+                        &location,
+                        &candidates,
+                    ))
+                    .into(),
                 );
             }
         }
         (None, Some(name)) => {
-            bail!(
+            return Err(crate::exit::UsageError::new(format!(
                 "profile '{}' was requested, but no settings file was found (expected {} in this repository tree)",
-                name,
-                SETTINGS_RELATIVE_PATH
-            );
+                name, SETTINGS_RELATIVE_PATH
+            ))
+            .into());
         }
         _ => {}
     }
@@ -872,6 +966,7 @@ fn resolve_inner(
         .map(settings_base_dir)
         .unwrap_or_else(|| request.cwd.clone());
 
+    let discovery_boundary = nearest_project_boundary(&request.cwd);
     let compose_files = resolve_compose_files(
         compose_files_override,
         request.compose_file_override.as_deref(),
@@ -879,6 +974,7 @@ fn resolve_inner(
         defaults_cfg,
         &request.cwd,
         &settings_base,
+        &discovery_boundary,
     );
     let compose_file = ResolvedValue {
         value: compose_files.value[0].clone(),
@@ -1111,6 +1207,7 @@ fn resolve_compose_files(
     defaults_cfg: Option<&SettingsDefaults>,
     cwd: &Path,
     settings_base: &Path,
+    discovery_boundary: &Path,
 ) -> ResolvedValue<Vec<PathBuf>> {
     if !cli_files_override.is_empty() {
         return ResolvedValue {
@@ -1163,15 +1260,12 @@ fn resolve_compose_files(
             };
         }
     }
-    let default = crate::path_util::absolute_path(Path::new(DEFAULT_COMPOSE_FILE), cwd);
-    let fallback = crate::path_util::absolute_path(Path::new(FALLBACK_COMPOSE_FILE), cwd);
-    // Keep compose.yaml as the reported path when neither exists so the
-    // missing-spec error names the primary spelling.
-    let value = if !default.exists() && fallback.exists() {
-        fallback
-    } else {
-        default
-    };
+    // Prefer hpc-compose.yaml|yml (matches SchemaStore without colliding with
+    // Docker Compose's compose.yaml schema), then compose.yaml|yml, walking
+    // upward to `discovery_boundary` (settings root or git root) when invoked
+    // from a subdirectory. Keep `<cwd>/compose.yaml` as the reported path when
+    // none exist so missing-spec diagnostics stay backwards compatible.
+    let value = discover_compose_file_within(cwd, discovery_boundary);
     ResolvedValue {
         value: vec![value],
         source: ValueSource::Builtin,
@@ -1843,7 +1937,7 @@ mod tests {
     }
 
     #[test]
-    fn builtin_compose_discovery_prefers_compose_yaml_then_compose_yml() {
+    fn builtin_compose_discovery_prefers_hpc_compose_before_compose_yaml_and_yml() {
         let tmp = tempfile::tempdir().expect("tmp");
         let resolve_in = |dir: &Path| {
             resolve(&ResolveRequest {
@@ -1865,11 +1959,38 @@ mod tests {
         fs::write(yml_only.join("compose.yml"), "services: {}\n").expect("write yml");
         assert!(resolve_in(&yml_only).value.ends_with("compose.yml"));
 
-        let both = tmp.path().join("both");
-        fs::create_dir_all(&both).expect("mkdir");
-        fs::write(both.join("compose.yml"), "services: {}\n").expect("write yml");
-        fs::write(both.join("compose.yaml"), "services: {}\n").expect("write yaml");
-        assert!(resolve_in(&both).value.ends_with("compose.yaml"));
+        let compose_both = tmp.path().join("compose-both");
+        fs::create_dir_all(&compose_both).expect("mkdir");
+        fs::write(compose_both.join("compose.yml"), "services: {}\n").expect("write yml");
+        fs::write(compose_both.join("compose.yaml"), "services: {}\n").expect("write yaml");
+        assert!(resolve_in(&compose_both).value.ends_with("compose.yaml"));
+
+        let hpc_yml_over_compose = tmp.path().join("hpc-yml-over-compose");
+        fs::create_dir_all(&hpc_yml_over_compose).expect("mkdir");
+        fs::write(hpc_yml_over_compose.join("compose.yaml"), "services: {}\n")
+            .expect("write compose.yaml");
+        fs::write(
+            hpc_yml_over_compose.join("hpc-compose.yml"),
+            "services: {}\n",
+        )
+        .expect("write hpc-compose.yml");
+        assert!(
+            resolve_in(&hpc_yml_over_compose)
+                .value
+                .ends_with("hpc-compose.yml")
+        );
+
+        let all_four = tmp.path().join("all-four");
+        fs::create_dir_all(&all_four).expect("mkdir");
+        for name in [
+            "compose.yml",
+            "compose.yaml",
+            "hpc-compose.yml",
+            "hpc-compose.yaml",
+        ] {
+            fs::write(all_four.join(name), "services: {}\n").expect("write");
+        }
+        assert!(resolve_in(&all_four).value.ends_with("hpc-compose.yaml"));
     }
 
     #[test]
@@ -2504,5 +2625,61 @@ mod tests {
             Some(config_dir.join("cluster.toml"))
         );
         assert_eq!(resolved.login_host.as_deref(), Some("login.example.edu"));
+    }
+
+    #[test]
+    fn compose_discovery_stops_at_nearest_git_root_even_with_ancestor_home_settings() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let fake_home = tmp.path().join("home");
+        fs::create_dir_all(fake_home.join(".hpc-compose")).expect("home settings dir");
+        write_settings(
+            &fake_home.join(".hpc-compose/settings.toml"),
+            &Settings::default(),
+        )
+        .expect("write home settings");
+        fs::write(
+            fake_home.join("compose.yaml"),
+            "services:\n  home_app:\n    image: alpine:3.20\n",
+        )
+        .expect("write home compose");
+
+        let nested_repo = fake_home.join("projects/my-repo");
+        let subdir = nested_repo.join("src/nested");
+        fs::create_dir_all(nested_repo.join(".git")).expect("nested git dir");
+        fs::create_dir_all(&subdir).expect("subdir");
+
+        // Neither helper nor full `resolve` may escape the nested git repo into
+        // `~/compose.yaml`, even though `~/.hpc-compose/settings.toml` was discovered.
+        let discovered = default_discovered_compose_file(&subdir);
+        assert_eq!(discovered, subdir.join("compose.yaml"));
+        assert_ne!(discovered, fake_home.join("compose.yaml"));
+
+        let resolved = resolve(&ResolveRequest {
+            cwd: subdir.clone(),
+            ..ResolveRequest::default()
+        })
+        .expect("resolve inside nested git repo");
+        assert_eq!(
+            resolved.settings_path,
+            Some(fake_home.join(".hpc-compose/settings.toml"))
+        );
+        assert_eq!(resolved.compose_file.value, subdir.join("compose.yaml"));
+        assert_eq!(resolved.compose_file.source, ValueSource::Builtin);
+
+        // Once the nested repo itself contains a compose file, discovery finds it
+        // within the repo boundary without escaping above `.git`.
+        let repo_compose = nested_repo.join("compose.yaml");
+        fs::write(
+            &repo_compose,
+            "services:\n  repo_app:\n    image: alpine:3.20\n",
+        )
+        .expect("write repo compose");
+        assert_eq!(default_discovered_compose_file(&subdir), repo_compose);
+        let resolved_in_repo = resolve(&ResolveRequest {
+            cwd: subdir,
+            ..ResolveRequest::default()
+        })
+        .expect("resolve finds repo compose");
+        assert_eq!(resolved_in_repo.compose_file.value, repo_compose);
     }
 }

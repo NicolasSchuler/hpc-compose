@@ -40,18 +40,36 @@ pub(crate) const MIN_NAME_MATCHED_SECRET_VALUE_LEN: usize = 8;
 
 /// The values of credential-named variables in `vars` that are long enough to
 /// be credentials (see [`MIN_NAME_MATCHED_SECRET_VALUE_LEN`]), for
-/// value-based redaction.
+/// value-based redaction. Also registers each value's trimmed form and every
+/// trimmed line of multiline secrets (such as PEM private keys) meeting the
+/// minimum length threshold.
 #[must_use]
 pub(crate) fn name_matched_secret_values<'a>(
     vars: impl IntoIterator<Item = (&'a String, &'a String)>,
 ) -> BTreeSet<String> {
-    vars.into_iter()
-        .filter(|(name, value)| {
-            is_sensitive_name(name)
-                && value.trim().chars().count() >= MIN_NAME_MATCHED_SECRET_VALUE_LEN
-        })
-        .map(|(_, value)| value.clone())
-        .collect()
+    let mut values = BTreeSet::new();
+    for (name, value) in vars {
+        if !is_sensitive_name(name) {
+            continue;
+        }
+        let trimmed = value.trim();
+        if trimmed.chars().count() < MIN_NAME_MATCHED_SECRET_VALUE_LEN {
+            continue;
+        }
+        values.insert(value.clone());
+        if trimmed != value.as_str() {
+            values.insert(trimmed.to_string());
+        }
+        if value.contains('\n') || value.contains('\r') {
+            for line in value.lines() {
+                let line_trimmed = line.trim();
+                if line_trimmed.chars().count() >= MIN_NAME_MATCHED_SECRET_VALUE_LEN {
+                    values.insert(line_trimmed.to_string());
+                }
+            }
+        }
+    }
+    values
 }
 
 /// Include credentials interpolated from the environment under an ordinary
@@ -242,7 +260,7 @@ pub(crate) fn redact_json_value(
     if show_values {
         return;
     }
-    redact_json_value_inner(value, secret_values, None);
+    redact_json_value_inner(value, secret_values, None, false);
 }
 
 /// Redacts sensitive strings in a YAML value in place.
@@ -254,30 +272,41 @@ pub(crate) fn redact_yaml_value(
     if show_values {
         return;
     }
-    redact_yaml_value_inner(value, secret_values, None);
+    redact_yaml_value_inner(value, secret_values, None, false);
 }
 
 fn redact_json_value_inner(
     value: &mut serde_json::Value,
     secret_values: &BTreeSet<String>,
     parent_key: Option<&str>,
+    parent_sensitive: bool,
 ) {
+    let sensitive = parent_sensitive || parent_key.is_some_and(is_sensitive_name);
     match value {
         serde_json::Value::String(current) => {
-            *current = redact_string_for_key(parent_key, current, secret_values);
+            *current = if sensitive {
+                REDACTED_PLACEHOLDER.to_string()
+            } else {
+                redact_secret_value(current, secret_values)
+            };
+        }
+        serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+            if sensitive {
+                *value = serde_json::Value::String(REDACTED_PLACEHOLDER.to_string());
+            }
         }
         serde_json::Value::Array(items) => {
             redact_json_env_pairs(items, parent_key, secret_values);
             for item in items {
-                redact_json_value_inner(item, secret_values, None);
+                redact_json_value_inner(item, secret_values, None, sensitive);
             }
         }
         serde_json::Value::Object(entries) => {
             for (key, child) in entries {
-                redact_json_value_inner(child, secret_values, Some(key));
+                redact_json_value_inner(child, secret_values, Some(key), false);
             }
         }
-        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
+        serde_json::Value::Null => {}
     }
 }
 
@@ -297,10 +326,19 @@ fn redact_json_env_pairs(
             continue;
         };
         let env_key = env_key.to_string();
-        let Some(serde_json::Value::String(env_value)) = pair.get_mut(1) else {
-            continue;
-        };
-        *env_value = redact_string_for_key(Some(&env_key), env_value, secret_values);
+        if let Some(env_value) = pair.get_mut(1) {
+            match env_value {
+                serde_json::Value::String(current) => {
+                    *current = redact_string_for_key(Some(&env_key), current, secret_values);
+                }
+                serde_json::Value::Bool(_) | serde_json::Value::Number(_)
+                    if is_sensitive_name(&env_key) =>
+                {
+                    *env_value = serde_json::Value::String(REDACTED_PLACEHOLDER.to_string());
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -308,28 +346,42 @@ fn redact_yaml_value_inner(
     value: &mut serde_norway::Value,
     secret_values: &BTreeSet<String>,
     parent_key: Option<&str>,
+    parent_sensitive: bool,
 ) {
+    let sensitive = parent_sensitive || parent_key.is_some_and(is_sensitive_name);
     match value {
         serde_norway::Value::String(current) => {
-            *current = redact_string_for_key(parent_key, current, secret_values);
+            *current = if sensitive {
+                REDACTED_PLACEHOLDER.to_string()
+            } else {
+                redact_secret_value(current, secret_values)
+            };
+        }
+        serde_norway::Value::Bool(_) | serde_norway::Value::Number(_) => {
+            if sensitive {
+                *value = serde_norway::Value::String(REDACTED_PLACEHOLDER.to_string());
+            }
         }
         serde_norway::Value::Sequence(items) => {
             redact_yaml_env_pairs(items, parent_key, secret_values);
             for item in items {
-                redact_yaml_value_inner(item, secret_values, None);
+                redact_yaml_value_inner(item, secret_values, None, sensitive);
             }
         }
         serde_norway::Value::Mapping(entries) => {
             for (key, child) in entries {
-                redact_yaml_value_inner(child, secret_values, key.as_str());
+                redact_yaml_value_inner(child, secret_values, key.as_str(), false);
             }
         }
         serde_norway::Value::Tagged(tagged) => {
-            redact_yaml_value_inner(&mut tagged.value, secret_values, parent_key);
+            redact_yaml_value_inner(
+                &mut tagged.value,
+                secret_values,
+                parent_key,
+                parent_sensitive,
+            );
         }
-        serde_norway::Value::Null
-        | serde_norway::Value::Bool(_)
-        | serde_norway::Value::Number(_) => {}
+        serde_norway::Value::Null => {}
     }
 }
 
@@ -349,10 +401,19 @@ fn redact_yaml_env_pairs(
             continue;
         };
         let env_key = env_key.to_string();
-        let Some(serde_norway::Value::String(env_value)) = pair.get_mut(1) else {
-            continue;
-        };
-        *env_value = redact_string_for_key(Some(&env_key), env_value, secret_values);
+        if let Some(env_value) = pair.get_mut(1) {
+            match env_value {
+                serde_norway::Value::String(current) => {
+                    *current = redact_string_for_key(Some(&env_key), current, secret_values);
+                }
+                serde_norway::Value::Bool(_) | serde_norway::Value::Number(_)
+                    if is_sensitive_name(&env_key) =>
+                {
+                    *env_value = serde_norway::Value::String(REDACTED_PLACEHOLDER.to_string());
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -383,6 +444,83 @@ fn redact_secret_value(value: &str, secret_values: &BTreeSet<String>) -> String 
 /// redacted regardless of length (that path does not call this function).
 const MIN_SUBSTRING_REDACTION_LEN: usize = 4;
 
+fn replace_secret_substrings_with_sorted<S: AsRef<str>>(
+    text: &str,
+    secrets: &[S],
+) -> Option<(String, usize)> {
+    if secrets.is_empty() || !secrets.iter().any(|secret| text.contains(secret.as_ref())) {
+        return None;
+    }
+
+    // Never re-redact an existing redaction placeholder even when a declared
+    // secret happens to be `"redacted"` or another substring of it.
+    let mut protected: Vec<(usize, usize)> = Vec::new();
+    let mut scan = 0usize;
+    while let Some(rel) = text[scan..].find('<') {
+        let pos = scan + rel;
+        let rest = &text[pos..];
+        if rest.starts_with(REDACTED_PLACEHOLDER) {
+            let end = pos + REDACTED_PLACEHOLDER.len();
+            protected.push((pos, end));
+            scan = end;
+        } else if rest.starts_with("<redacted-path>") {
+            let end = pos + "<redacted-path>".len();
+            protected.push((pos, end));
+            scan = end;
+        } else {
+            scan = pos + 1;
+        }
+    }
+
+    // Collect every match range across all secrets so overlapping secrets
+    // (e.g. `abcdef` and `cdefgh12345` in `abcdefgh12345`) merge and leave no
+    // unredacted tail.
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for secret in secrets {
+        let secret = secret.as_ref();
+        if secret.is_empty() {
+            continue;
+        }
+        let mut search = 0usize;
+        while let Some(rel) = text[search..].find(secret) {
+            let start = search + rel;
+            let end = start + secret.len();
+            let overlaps_protected = protected.iter().any(|&(ps, pe)| start < pe && end > ps);
+            if !overlaps_protected {
+                ranges.push((start, end));
+            }
+            let step = text[start..].chars().next().map_or(1, char::len_utf8);
+            search = start + step;
+        }
+    }
+
+    if ranges.is_empty() {
+        return None;
+    }
+    ranges.sort_unstable();
+
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        if let Some(last) = merged.last_mut()
+            && start < last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for &(start, end) in &merged {
+        out.push_str(&text[cursor..start]);
+        out.push_str(REDACTED_PLACEHOLDER);
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    Some((out, merged.len()))
+}
+
 fn replace_secret_substrings_single_pass(
     text: &str,
     secret_values: &BTreeSet<String>,
@@ -398,43 +536,7 @@ fn replace_secret_substrings_single_pass(
         return (text.to_string(), 0);
     }
     secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-
-    let mut out = String::with_capacity(text.len());
-    let mut hits = 0usize;
-    let mut i = 0usize;
-    let bytes = text.as_bytes();
-    while i < bytes.len() {
-        let rest = &text[i..];
-        // Never re-redact an existing redaction placeholder even when a
-        // declared secret happens to be `"redacted"` or another substring of it.
-        if rest.starts_with(REDACTED_PLACEHOLDER) {
-            out.push_str(REDACTED_PLACEHOLDER);
-            i += REDACTED_PLACEHOLDER.len();
-            continue;
-        }
-        if rest.starts_with("<redacted-path>") {
-            out.push_str("<redacted-path>");
-            i += "<redacted-path>".len();
-            continue;
-        }
-        let mut matched_len = None;
-        for &secret in &secrets {
-            if rest.starts_with(secret) {
-                matched_len = Some(secret.len());
-                break;
-            }
-        }
-        if let Some(len) = matched_len {
-            out.push_str(REDACTED_PLACEHOLDER);
-            hits += 1;
-            i += len;
-        } else {
-            let ch = rest.chars().next().expect("valid char boundary");
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    (out, hits)
+    replace_secret_substrings_with_sorted(text, &secrets).unwrap_or_else(|| (text.to_string(), 0))
 }
 
 fn redact_secret_substrings(value: &str, secret_values: &BTreeSet<String>) -> String {
@@ -520,6 +622,19 @@ pub(crate) struct PublishRedactor {
     /// Every alias handed out, across all categories.
     aliases: BTreeSet<String>,
     sensitive_path_roots: BTreeSet<String>,
+    /// Pre-sorted path roots (longest-first), rebuilt lazily when `path_roots_dirty`.
+    sorted_path_roots: Vec<String>,
+    path_roots_dirty: bool,
+    /// Pre-sorted exact token replacements (longest-first), rebuilt lazily when
+    /// `exact_replacements_dirty`.
+    sorted_exact_replacements: Vec<(String, String, &'static str)>,
+    exact_replacements_dirty: bool,
+    has_numeric_or_ts_exact_replacement: bool,
+    /// Pre-sorted known secret substrings cached for the last `known_secrets` set.
+    cached_secrets_source: BTreeSet<String>,
+    cached_substring_secrets: Vec<String>,
+    cached_secrets_has_numeric_or_ts: bool,
+    cached_secrets_initialized: bool,
     paths_scrubbed: usize,
     secret_values_scrubbed: usize,
     credential_patterns_scrubbed: usize,
@@ -570,7 +685,9 @@ impl PublishRedactor {
         ) {
             return;
         }
-        self.sensitive_path_roots.insert(trimmed.to_string());
+        if self.sensitive_path_roots.insert(trimmed.to_string()) {
+            self.path_roots_dirty = true;
+        }
     }
 
     /// Reserves a raw hostname, GPU UUID or site identifier present in the
@@ -622,6 +739,7 @@ impl PublishRedactor {
         self.aliases.insert(pseudonym.clone());
         self.hostnames
             .insert(trimmed.to_string(), pseudonym.clone());
+        self.exact_replacements_dirty = true;
         self.rules_applied.insert("hostname_pseudonymization");
         pseudonym
     }
@@ -672,6 +790,7 @@ impl PublishRedactor {
         self.aliases.insert(pseudonym.clone());
         self.gpu_uuids
             .insert(trimmed.to_string(), pseudonym.clone());
+        self.exact_replacements_dirty = true;
         self.rules_applied.insert("gpu_uuid_pseudonymization");
         pseudonym
     }
@@ -699,6 +818,7 @@ impl PublishRedactor {
         self.identifier_counters.insert(kind, counter);
         self.aliases.insert(pseudonym.clone());
         self.identifiers.insert(key, pseudonym.clone());
+        self.exact_replacements_dirty = true;
         self.rules_applied
             .insert("site_identifier_pseudonymization");
         pseudonym
@@ -713,6 +833,82 @@ impl PublishRedactor {
         replacement.to_string()
     }
 
+    fn ensure_sorted_path_roots(&mut self) {
+        if !self.path_roots_dirty {
+            return;
+        }
+        self.sorted_path_roots = self.sensitive_path_roots.iter().cloned().collect();
+        self.sorted_path_roots
+            .sort_by_key(|p| std::cmp::Reverse(p.len()));
+        self.path_roots_dirty = false;
+    }
+
+    fn ensure_sorted_exact_replacements(&mut self) {
+        if !self.exact_replacements_dirty {
+            return;
+        }
+        self.sorted_exact_replacements.clear();
+        for (raw, pseudo) in &self.gpu_uuids {
+            if raw.len() >= MIN_SUBSTRING_REDACTION_LEN && raw != pseudo {
+                self.sorted_exact_replacements.push((
+                    raw.clone(),
+                    pseudo.clone(),
+                    "gpu_uuid_pseudonymization",
+                ));
+            }
+        }
+        for (raw, pseudo) in &self.hostnames {
+            if raw.len() >= MIN_SUBSTRING_REDACTION_LEN && raw != pseudo {
+                self.sorted_exact_replacements.push((
+                    raw.clone(),
+                    pseudo.clone(),
+                    "hostname_pseudonymization",
+                ));
+            }
+        }
+        for ((_, raw), pseudo) in &self.identifiers {
+            if raw.len() >= MIN_SUBSTRING_REDACTION_LEN && raw != pseudo {
+                self.sorted_exact_replacements.push((
+                    raw.clone(),
+                    pseudo.clone(),
+                    "site_identifier_pseudonymization",
+                ));
+            }
+        }
+        self.sorted_exact_replacements
+            .sort_by_key(|(raw, _, _)| std::cmp::Reverse(raw.len()));
+        self.has_numeric_or_ts_exact_replacement = self
+            .sorted_exact_replacements
+            .iter()
+            .any(|(raw, _, _)| could_overlap_numeric_or_timestamp(raw));
+        self.exact_replacements_dirty = false;
+    }
+
+    fn ensure_cached_secrets(&mut self, known_secrets: &BTreeSet<String>) {
+        if known_secrets.is_empty() {
+            return;
+        }
+        if self.cached_secrets_initialized && self.cached_secrets_source == *known_secrets {
+            return;
+        }
+        self.cached_secrets_source = known_secrets.clone();
+        self.cached_substring_secrets = known_secrets
+            .iter()
+            .filter(|secret| {
+                secret.len() >= MIN_SUBSTRING_REDACTION_LEN
+                    && secret.as_str() != REDACTED_PLACEHOLDER
+            })
+            .cloned()
+            .collect();
+        self.cached_substring_secrets
+            .sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+        self.cached_secrets_has_numeric_or_ts = self
+            .cached_substring_secrets
+            .iter()
+            .any(|secret| could_overlap_numeric_or_timestamp(secret));
+        self.cached_secrets_initialized = true;
+    }
+
     /// Scrubs known secret values, credential patterns, `#SBATCH` site
     /// directives, absolute user/cluster path prefixes, and already-registered
     /// raw hostnames / GPU UUIDs / accounts from free-form text.
@@ -721,22 +917,45 @@ impl PublishRedactor {
         text: &str,
         known_secrets: &BTreeSet<String>,
     ) -> (String, usize) {
+        if text.is_empty() {
+            return (String::new(), 0);
+        }
+
         // 1a. Exact whole-string match against known secrets (catches 1..3 char
         //     declared `secrets:` values on exact values and argv tokens).
-        if !text.is_empty() && text != REDACTED_PLACEHOLDER && known_secrets.contains(text) {
+        if !known_secrets.is_empty() && text != REDACTED_PLACEHOLDER && known_secrets.contains(text)
+        {
             self.secret_values_scrubbed += 1;
             self.rules_applied.insert("known_secret_scrubbing");
             return (REDACTED_PLACEHOLDER.to_string(), 1);
         }
 
-        let mut out = text.to_string();
+        self.ensure_cached_secrets(known_secrets);
+        self.ensure_sorted_exact_replacements();
+
+        // Fast path: plain numeric values and RFC 3339 timestamps cannot match
+        // `#SBATCH`, credential patterns, inline env assignments, or filesystem
+        // paths. Skip regex passes unless a known secret or registered raw token
+        // could overlap their character alphabet.
+        let secrets_may_overlap_num_ts =
+            !known_secrets.is_empty() && self.cached_secrets_has_numeric_or_ts;
+        if !secrets_may_overlap_num_ts
+            && !self.has_numeric_or_ts_exact_replacement
+            && (is_plain_numeric(text) || is_rfc3339_timestamp(text))
+        {
+            return (text.to_string(), 0);
+        }
+
+        let mut out = std::borrow::Cow::Borrowed(text);
         let mut changes = 0usize;
 
         // 1b. Known secret substrings (single-pass longest-first, never
         //     re-redacting existing `<redacted>` placeholders).
-        let (replaced, secret_hits) = replace_secret_substrings_single_pass(&out, known_secrets);
-        if secret_hits > 0 {
-            out = replaced;
+        if !known_secrets.is_empty()
+            && let Some((replaced, secret_hits)) =
+                replace_secret_substrings_with_sorted(&out, &self.cached_substring_secrets)
+        {
+            out = std::borrow::Cow::Owned(replaced);
             self.secret_values_scrubbed += secret_hits;
             self.rules_applied.insert("known_secret_scrubbing");
             changes += secret_hits;
@@ -744,127 +963,137 @@ impl PublishRedactor {
 
         // 2. #SBATCH site directives (account, partition, qos, reservation, mail-user,
         //    chdir, output, error, nodelist, exclude, constraint).
-        let sbatch_rules = sbatch_directive_regexes();
-        for (action, re) in sbatch_rules {
-            let mut local_hits = 0usize;
-            let replaced = re.replace_all(&out, |caps: &regex::Captures<'_>| {
-                local_hits += 1;
-                let prefix = caps.get(1).map_or("", |m| m.as_str());
-                let val = caps.get(2).map_or("", |m| m.as_str());
-                let replacement = match action {
-                    SbatchDirectiveAction::Pseudonymize(kind) => {
-                        self.pseudonymize_identifier(*kind, val)
-                    }
-                    SbatchDirectiveAction::Nodelist => self.pseudonymize_nodelist(val),
-                    SbatchDirectiveAction::RedactPath => {
-                        self.paths_scrubbed += 1;
-                        self.rules_applied.insert("host_path_scrubbing");
-                        "<redacted-path>".to_string()
-                    }
-                    SbatchDirectiveAction::RedactValue(rule_name) => {
-                        self.credential_patterns_scrubbed += 1;
-                        self.rules_applied.insert(rule_name);
-                        REDACTED_PLACEHOLDER.to_string()
-                    }
-                };
-                format!("{prefix}{replacement}")
-            });
-            if local_hits > 0 {
-                out = replaced.into_owned();
-                changes += local_hits;
+        let has_sbatch = out.contains("#SBATCH");
+        if has_sbatch {
+            let sbatch_rules = sbatch_directive_regexes();
+            for (action, re) in sbatch_rules {
+                let mut local_hits = 0usize;
+                let replaced = re.replace_all(&out, |caps: &regex::Captures<'_>| {
+                    local_hits += 1;
+                    let prefix = caps.get(1).map_or("", |m| m.as_str());
+                    let val = caps.get(2).map_or("", |m| m.as_str());
+                    let replacement = match action {
+                        SbatchDirectiveAction::Pseudonymize(kind) => {
+                            self.pseudonymize_identifier(*kind, val)
+                        }
+                        SbatchDirectiveAction::Nodelist => self.pseudonymize_nodelist(val),
+                        SbatchDirectiveAction::RedactPath => {
+                            self.paths_scrubbed += 1;
+                            self.rules_applied.insert("host_path_scrubbing");
+                            "<redacted-path>".to_string()
+                        }
+                        SbatchDirectiveAction::RedactValue(rule_name) => {
+                            self.credential_patterns_scrubbed += 1;
+                            self.rules_applied.insert(rule_name);
+                            REDACTED_PLACEHOLDER.to_string()
+                        }
+                    };
+                    format!("{prefix}{replacement}")
+                });
+                if local_hits > 0 {
+                    out = std::borrow::Cow::Owned(replaced.into_owned());
+                    changes += local_hits;
+                }
             }
         }
 
         // 3. Credential and token patterns (including CLI flags like `--ServerApp.token <hex>`).
-        for (rule_name, re, replacement) in credential_regexes() {
-            let count = re.find_iter(&out).count();
-            if count > 0 {
-                out = re.replace_all(&out, *replacement).into_owned();
-                self.credential_patterns_scrubbed += count;
-                self.rules_applied.insert(rule_name);
-                changes += count;
-            }
-        }
-
-        // 4. Sensitive inline env assignments (single-quoted, double-quoted, and unquoted
-        //    KEY=VALUE entries matching all `domain::SENSITIVE_NAME_NEEDLES`, case-insensitively).
-        for (re, replacement) in sensitive_env_assignment_regexes() {
-            let env_hits = re.find_iter(&out).count();
-            if env_hits > 0 {
-                out = re.replace_all(&out, *replacement).into_owned();
-                self.credential_patterns_scrubbed += env_hits;
-                self.rules_applied
-                    .insert("sensitive_env_assignment_scrubbing");
-                changes += env_hits;
-            }
-        }
-
-        // 5a. Known exact absolute path roots registered from submission metadata / $HOME.
-        if !self.sensitive_path_roots.is_empty() {
-            let mut roots: Vec<String> = self.sensitive_path_roots.iter().cloned().collect();
-            roots.sort_by_key(|p| std::cmp::Reverse(p.len()));
-            for root in roots {
-                let (replaced, count) = replace_path_prefix(&out, &root, "<redacted-path>");
+        if out.len() >= 8 {
+            for rule in credential_regexes() {
+                if !credential_rule_might_match(rule.trigger, &out) {
+                    continue;
+                }
+                let count = rule.regex.find_iter(&out).count();
                 if count > 0 {
-                    out = replaced;
-                    self.paths_scrubbed += count;
-                    self.rules_applied.insert("host_path_scrubbing");
+                    out = std::borrow::Cow::Owned(
+                        rule.regex.replace_all(&out, rule.replacement).into_owned(),
+                    );
+                    self.credential_patterns_scrubbed += count;
+                    self.rules_applied.insert(rule.name);
                     changes += count;
                 }
             }
         }
 
+        // 4. Sensitive inline env assignments (single-quoted, double-quoted, and unquoted
+        //    KEY=VALUE entries matching all `domain::SENSITIVE_NAME_NEEDLES`, case-insensitively).
+        if out.contains('=') {
+            for (re, replacement) in sensitive_env_assignment_regexes() {
+                let env_hits = re.find_iter(&out).count();
+                if env_hits > 0 {
+                    out = std::borrow::Cow::Owned(re.replace_all(&out, *replacement).into_owned());
+                    self.credential_patterns_scrubbed += env_hits;
+                    self.rules_applied
+                        .insert("sensitive_env_assignment_scrubbing");
+                    changes += env_hits;
+                }
+            }
+        }
+
+        // 5a. Known exact absolute path roots registered from submission metadata / $HOME.
         // 5b. Fallback anchored absolute user home / cluster scratch path prefixes.
-        let path_re = user_path_prefix_regex();
-        let path_hits = path_re.find_iter(&out).count();
-        if path_hits > 0 {
-            out = path_re
-                .replace_all(&out, "${1}<redacted-path>")
-                .into_owned();
-            self.paths_scrubbed += path_hits;
-            self.rules_applied.insert("host_path_scrubbing");
-            changes += path_hits;
+        if out.contains('/') {
+            if !self.sensitive_path_roots.is_empty() {
+                self.ensure_sorted_path_roots();
+                for root_idx in 0..self.sorted_path_roots.len() {
+                    let root = &self.sorted_path_roots[root_idx];
+                    if !out.contains(root.as_str()) {
+                        continue;
+                    }
+                    let (replaced, count) = replace_path_prefix(&out, root, "<redacted-path>");
+                    if count > 0 {
+                        out = std::borrow::Cow::Owned(replaced);
+                        self.paths_scrubbed += count;
+                        self.rules_applied.insert("host_path_scrubbing");
+                        changes += count;
+                    }
+                }
+            }
+
+            let path_re = user_path_prefix_regex();
+            let path_hits = path_re.find_iter(&out).count();
+            if path_hits > 0 {
+                out = std::borrow::Cow::Owned(
+                    path_re
+                        .replace_all(&out, "${1}<redacted-path>")
+                        .into_owned(),
+                );
+                self.paths_scrubbed += path_hits;
+                self.rules_applied.insert("host_path_scrubbing");
+                changes += path_hits;
+            }
         }
 
         // 6. Single-pass token-boundary replacement of already-registered raw GPU UUIDs,
         //    hostnames, and site identifiers (longest-first so replacements never chain
         //    and ordinary words such as `sbatch` or `batch-worker` are never corrupted).
-        let mut exact_replacements: Vec<(String, String, &'static str)> = Vec::new();
-        for (raw, pseudo) in &self.gpu_uuids {
-            if raw.len() >= MIN_SUBSTRING_REDACTION_LEN && raw != pseudo {
-                exact_replacements.push((raw.clone(), pseudo.clone(), "gpu_uuid_pseudonymization"));
-            }
-        }
-        for (raw, pseudo) in &self.hostnames {
-            if raw.len() >= MIN_SUBSTRING_REDACTION_LEN && raw != pseudo {
-                exact_replacements.push((raw.clone(), pseudo.clone(), "hostname_pseudonymization"));
-            }
-        }
-        for ((_, raw), pseudo) in &self.identifiers {
-            if raw.len() >= MIN_SUBSTRING_REDACTION_LEN && raw != pseudo {
-                exact_replacements.push((
-                    raw.clone(),
-                    pseudo.clone(),
-                    "site_identifier_pseudonymization",
-                ));
-            }
-        }
-        if !exact_replacements.is_empty() {
-            exact_replacements.sort_by_key(|(raw, _, _)| std::cmp::Reverse(raw.len()));
+        self.ensure_sorted_exact_replacements();
+        if !self.sorted_exact_replacements.is_empty()
+            && self
+                .sorted_exact_replacements
+                .iter()
+                .any(|(raw, _, _)| out.contains(raw.as_str()))
+        {
             // The `#SBATCH` values rewritten in step 2 are already aliases or
             // placeholders; a raw name that happens to equal one of them must
             // not map it a second time.
-            let mut rewritten_directive_values: Vec<std::ops::Range<usize>> =
+            let mut rewritten_directive_values: Vec<std::ops::Range<usize>> = if has_sbatch {
                 sbatch_directive_regexes()
                     .iter()
                     .flat_map(|(_, re)| re.captures_iter(&out))
                     .filter_map(|caps| caps.get(2).map(|value| value.range()))
-                    .collect();
+                    .collect()
+            } else {
+                Vec::new()
+            };
             rewritten_directive_values.sort_by_key(|range| range.start);
-            let (replaced, hit_rules) =
-                replace_tokens_single_pass(&out, &exact_replacements, &rewritten_directive_values);
+            let (replaced, hit_rules) = replace_tokens_single_pass(
+                &out,
+                &self.sorted_exact_replacements,
+                &rewritten_directive_values,
+            );
             if !hit_rules.is_empty() {
-                out = replaced;
+                out = std::borrow::Cow::Owned(replaced);
                 changes += hit_rules.len();
                 for rule in hit_rules {
                     self.rules_applied.insert(rule);
@@ -872,7 +1101,7 @@ impl PublishRedactor {
             }
         }
 
-        (out, changes)
+        (out.into_owned(), changes)
     }
 
     pub(crate) fn summary(&self) -> RedactionSummary {
@@ -900,8 +1129,14 @@ impl PublishRedactor {
     }
 }
 
-/// Expands basic Slurm hostlist syntax (`prefix[01-03,05]suffix,other`) into
-/// individual hostnames without calling `scontrol` (pure, offline, bounded).
+/// Maximum number of hostnames expanded from bracketed Slurm hostlist ranges,
+/// preventing Cartesian OOM explosions on huge multi-group ranges.
+const MAX_HOSTLIST_EXPANSION: usize = 1024;
+
+/// Expands Slurm hostlist syntax (including multiple bracket groups such as
+/// `rack[1-2]node[1-4]` and comma-separated expressions like
+/// `prefix[01-03,05]suffix,other`) into individual hostnames without calling
+/// `scontrol` (pure, offline, bounded by [`MAX_HOSTLIST_EXPANSION`]).
 pub(crate) fn expand_slurm_hostlist(raw: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
@@ -933,38 +1168,88 @@ pub(crate) fn expand_slurm_hostlist(raw: &str) -> Vec<String> {
 
     let mut expanded = Vec::new();
     for part in parts {
-        if let Some((prefix, rest)) = part.split_once('[')
-            && let Some((inner, suffix)) = rest.split_once(']')
-        {
-            let mut local_count = 0usize;
-            for seg in inner.split(',') {
-                let seg = seg.trim();
-                if seg.is_empty() {
-                    continue;
-                }
-                if let Some((lo_s, hi_s)) = seg.split_once('-')
-                    && let (Ok(lo), Ok(hi)) = (lo_s.parse::<u64>(), hi_s.parse::<u64>())
-                    && lo <= hi
-                    && hi - lo <= 1024
-                {
-                    let width = lo_s.len();
-                    for n in lo..=hi {
-                        expanded.push(format!("{prefix}{n:0width$}{suffix}"));
-                        local_count += 1;
-                    }
-                } else {
-                    expanded.push(format!("{prefix}{seg}{suffix}"));
-                    local_count += 1;
-                }
-            }
-            if local_count == 0 {
-                expanded.push(part);
-            }
+        let remaining = MAX_HOSTLIST_EXPANSION.saturating_sub(expanded.len());
+        let mut part_out = Vec::new();
+        if remaining > 0 && expand_slurm_hostlist_part(&part, remaining, &mut part_out) {
+            expanded.extend(part_out);
         } else {
             expanded.push(part);
         }
     }
     expanded
+}
+
+fn expand_slurm_hostlist_part(part: &str, cap: usize, out: &mut Vec<String>) -> bool {
+    let Some((prefix, rest)) = part.split_once('[') else {
+        if out.len() >= cap {
+            return false;
+        }
+        out.push(part.to_string());
+        return true;
+    };
+    let Some((inner, suffix)) = rest.split_once(']') else {
+        if out.len() >= cap {
+            return false;
+        }
+        out.push(part.to_string());
+        return true;
+    };
+    if inner.contains('[') {
+        if out.len() >= cap {
+            return false;
+        }
+        out.push(part.to_string());
+        return true;
+    }
+
+    let mut segments = Vec::new();
+    for seg in inner.split(',') {
+        let seg = seg.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        if let Some((lo_s, hi_s)) = seg.split_once('-')
+            && let (Ok(lo), Ok(hi)) = (lo_s.parse::<u64>(), hi_s.parse::<u64>())
+            && lo <= hi
+        {
+            let span = hi - lo;
+            if span >= cap as u64 || segments.len().saturating_add(span as usize + 1) > cap {
+                return false;
+            }
+            let width = lo_s.len();
+            for n in lo..=hi {
+                segments.push(format!("{n:0width$}"));
+            }
+        } else {
+            if segments.len() >= cap {
+                return false;
+            }
+            segments.push(seg.to_string());
+        }
+    }
+
+    if segments.is_empty() {
+        if out.len() >= cap {
+            return false;
+        }
+        out.push(part.to_string());
+        return true;
+    }
+
+    let mut expanded_suffixes = Vec::new();
+    if !expand_slurm_hostlist_part(suffix, cap, &mut expanded_suffixes) {
+        return false;
+    }
+    let total_new = segments.len().saturating_mul(expanded_suffixes.len());
+    if out.len().saturating_add(total_new) > cap {
+        return false;
+    }
+    for val in &segments {
+        for suf in &expanded_suffixes {
+            out.push(format!("{prefix}{val}{suf}"));
+        }
+    }
+    true
 }
 
 /// Returns `true` when a CLI flag name carries a credential/token value in its
@@ -1188,83 +1473,186 @@ fn sbatch_directive_regexes() -> &'static [(SbatchDirectiveAction, Regex)] {
     })
 }
 
-fn credential_regexes() -> &'static [(&'static str, Regex, &'static str)] {
-    static RULES: OnceLock<Vec<(&'static str, Regex, &'static str)>> = OnceLock::new();
+fn could_overlap_numeric_or_timestamp(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_digit()
+                || matches!(
+                    b,
+                    b'.' | b'-' | b'+' | b':' | b'T' | b't' | b'Z' | b'z' | b'e' | b'E'
+                )
+        })
+}
+
+fn is_plain_numeric(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut has_digit = false;
+    for &b in bytes {
+        if b.is_ascii_digit() {
+            has_digit = true;
+        } else if !matches!(b, b'.' | b'-' | b'+' | b'e' | b'E') {
+            return false;
+        }
+    }
+    has_digit
+}
+
+fn is_rfc3339_timestamp(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() < 20 || b.len() > 35 {
+        return false;
+    }
+    b[0..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b'-'
+        && b[8..10].iter().all(u8::is_ascii_digit)
+        && matches!(b[10], b'T' | b't')
+        && b[11..13].iter().all(u8::is_ascii_digit)
+        && b[13] == b':'
+        && b[14..16].iter().all(u8::is_ascii_digit)
+        && b[16] == b':'
+        && b[17..19].iter().all(u8::is_ascii_digit)
+        && b[19..]
+            .iter()
+            .all(|&c| c.is_ascii_digit() || matches!(c, b'.' | b'Z' | b'z' | b'+' | b'-' | b':'))
+}
+
+#[derive(Clone, Copy)]
+enum CredentialTrigger {
+    Hf,
+    GitHub,
+    Aws,
+    Sk,
+    Bearer,
+    UrlAt,
+    CliDoubleDash,
+}
+
+struct CredentialRule {
+    name: &'static str,
+    trigger: CredentialTrigger,
+    regex: Regex,
+    replacement: &'static str,
+}
+
+fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &[u8]) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle_lower.len())
+        .any(|window| {
+            window
+                .iter()
+                .zip(needle_lower)
+                .all(|(h, n)| h.to_ascii_lowercase() == *n)
+        })
+}
+
+fn credential_rule_might_match(trigger: CredentialTrigger, text: &str) -> bool {
+    match trigger {
+        CredentialTrigger::Hf => text.contains("hf_"),
+        CredentialTrigger::GitHub => text.contains("gh") || text.contains("github_pat_"),
+        CredentialTrigger::Aws => text.contains("AKIA"),
+        CredentialTrigger::Sk => text.contains("sk-"),
+        CredentialTrigger::Bearer => {
+            text.len() >= 15 && contains_ascii_case_insensitive(text, b"bearer")
+        }
+        CredentialTrigger::UrlAt => text.contains("://") && text.contains('@'),
+        CredentialTrigger::CliDoubleDash => text.contains("--"),
+    }
+}
+
+fn credential_regexes() -> &'static [CredentialRule] {
+    static RULES: OnceLock<Vec<CredentialRule>> = OnceLock::new();
     RULES.get_or_init(|| {
         const CLI_FLAG_NAMES: &str = "token|password|passwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|client[-_]?secret|bearer[-_]?token";
         vec![
-            (
-                "huggingface_token_scrubbing",
-                Regex::new(r"\bhf_[A-Za-z0-9]{20,}\b").expect("hf regex"),
-                "<redacted>",
-            ),
-            (
-                "github_token_scrubbing",
-                Regex::new(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")
+            CredentialRule {
+                name: "huggingface_token_scrubbing",
+                trigger: CredentialTrigger::Hf,
+                regex: Regex::new(r"\bhf_[A-Za-z0-9]{20,}\b").expect("hf regex"),
+                replacement: "<redacted>",
+            },
+            CredentialRule {
+                name: "github_token_scrubbing",
+                trigger: CredentialTrigger::GitHub,
+                regex: Regex::new(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")
                     .expect("gh regex"),
-                "<redacted>",
-            ),
-            (
-                "aws_key_scrubbing",
-                Regex::new(r"\bAKIA[0-9A-Z]{16}\b").expect("aws regex"),
-                "<redacted>",
-            ),
-            (
-                "api_token_scrubbing",
-                Regex::new(r"\bsk-[A-Za-z0-9_-]{20,}\b").expect("sk regex"),
-                "<redacted>",
-            ),
-            (
-                "bearer_header_scrubbing",
-                Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}").expect("bearer regex"),
-                "Bearer <redacted>",
-            ),
-            (
-                "url_credential_scrubbing",
-                Regex::new(r#"([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@"'`<>]+:)([^/\s@"'`<>]+)(@)"#)
+                replacement: "<redacted>",
+            },
+            CredentialRule {
+                name: "aws_key_scrubbing",
+                trigger: CredentialTrigger::Aws,
+                regex: Regex::new(r"\bAKIA[0-9A-Z]{16}\b").expect("aws regex"),
+                replacement: "<redacted>",
+            },
+            CredentialRule {
+                name: "api_token_scrubbing",
+                trigger: CredentialTrigger::Sk,
+                regex: Regex::new(r"\bsk-[A-Za-z0-9_-]{20,}\b").expect("sk regex"),
+                replacement: "<redacted>",
+            },
+            CredentialRule {
+                name: "bearer_header_scrubbing",
+                trigger: CredentialTrigger::Bearer,
+                regex: Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}").expect("bearer regex"),
+                replacement: "Bearer <redacted>",
+            },
+            CredentialRule {
+                name: "url_credential_scrubbing",
+                trigger: CredentialTrigger::UrlAt,
+                regex: Regex::new(r#"([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@"'`<>]*:)([^/\s@"'`<>]+)(@)"#)
                     .expect("url credential regex"),
-                "${1}<redacted>${3}",
-            ),
-            (
-                "cli_credential_flag_scrubbing",
-                Regex::new(&format!(
+                replacement: "${1}<redacted>${3}",
+            },
+            CredentialRule {
+                name: "cli_credential_flag_scrubbing",
+                trigger: CredentialTrigger::CliDoubleDash,
+                regex: Regex::new(&format!(
                     r#"(?i)'(--(?:[A-Za-z0-9_.-]*\.)?(?:{CLI_FLAG_NAMES})=)(?:[^']|'\\''|'"'"')*'"#,
                 ))
                 .expect("cli single-quoted eq credential regex"),
-                "'$1<redacted>'",
-            ),
-            (
-                "cli_credential_flag_scrubbing",
-                Regex::new(&format!(
+                replacement: "'$1<redacted>'",
+            },
+            CredentialRule {
+                name: "cli_credential_flag_scrubbing",
+                trigger: CredentialTrigger::CliDoubleDash,
+                regex: Regex::new(&format!(
                     r#"(?i)"(--(?:[A-Za-z0-9_.-]*\.)?(?:{CLI_FLAG_NAMES})=)(?:[^"\\]|\\.)*""#,
                 ))
                 .expect("cli double-quoted eq credential regex"),
-                "\"$1<redacted>\"",
-            ),
-            (
-                "cli_credential_flag_scrubbing",
-                Regex::new(&format!(
+                replacement: "\"$1<redacted>\"",
+            },
+            CredentialRule {
+                name: "cli_credential_flag_scrubbing",
+                trigger: CredentialTrigger::CliDoubleDash,
+                regex: Regex::new(&format!(
                     r#"(?mi)(^|[^'"A-Za-z0-9_-])(--(?:[A-Za-z0-9_.-]*\.)?(?:{CLI_FLAG_NAMES})=)(?:'(?:[^']|'\\''|'"'"')*'|"(?:[^"\\]|\\.)*"|[^\s'"`]+)"#,
                 ))
                 .expect("cli eq credential regex"),
-                "$1$2<redacted>",
-            ),
-            (
-                "cli_credential_flag_scrubbing",
-                Regex::new(&format!(
+                replacement: "$1$2<redacted>",
+            },
+            CredentialRule {
+                name: "cli_credential_flag_scrubbing",
+                trigger: CredentialTrigger::CliDoubleDash,
+                regex: Regex::new(&format!(
                     r#"(?i)('--(?:[A-Za-z0-9_.-]*\.)?(?:{CLI_FLAG_NAMES})'\s+)'(?:[^']|'\\''|'"'"')*'"#,
                 ))
                 .expect("cli single-quoted pair credential regex"),
-                "$1'<redacted>'",
-            ),
-            (
-                "cli_credential_flag_scrubbing",
-                Regex::new(&format!(
+                replacement: "$1'<redacted>'",
+            },
+            CredentialRule {
+                name: "cli_credential_flag_scrubbing",
+                trigger: CredentialTrigger::CliDoubleDash,
+                regex: Regex::new(&format!(
                     r#"(?i)(--(?:[A-Za-z0-9_.-]*\.)?(?:{CLI_FLAG_NAMES})\s+)(?:'(?:[^']|'\\''|'"'"')*'|"(?:[^"\\]|\\.)*"|[^\s"'`]+)"#,
                 ))
                 .expect("cli space pair credential regex"),
-                "$1<redacted>",
-            ),
+                replacement: "$1<redacted>",
+            },
         ]
     })
 }
@@ -1838,6 +2226,163 @@ mod tests {
                 "tool --bearer-token=<redacted> --bearer_token <redacted> --bearer-token=<redacted>"
             ),
             "{scrubbed}"
+        );
+    }
+
+    #[test]
+    fn publish_redactor_fast_paths_numeric_and_rfc3339_while_redacting_matching_secrets_and_invalidating_caches()
+     {
+        let mut r = PublishRedactor::new();
+        r.pseudonymize_hostname("hkn0101");
+        r.register_sensitive_path_root(Path::new("/scratch/alice/project"));
+
+        let empty = BTreeSet::new();
+        assert_eq!(r.scrub_text("85.42", &empty), ("85.42".to_string(), 0));
+        assert_eq!(
+            r.scrub_text("2026-12-10T01:50:18Z", &empty),
+            ("2026-12-10T01:50:18Z".to_string(), 0)
+        );
+        assert_eq!(
+            r.scrub_text("2026-12-10T01:50:18.123+00:00", &empty),
+            ("2026-12-10T01:50:18.123+00:00".to_string(), 0)
+        );
+
+        // Numeric secrets (exact or substring) must still be redacted.
+        let numeric_secrets = BTreeSet::from(["42".to_string(), "123456".to_string()]);
+        assert_eq!(
+            r.scrub_text("42", &numeric_secrets),
+            ("<redacted>".to_string(), 1)
+        );
+        assert_eq!(
+            r.scrub_text("9912345600", &numeric_secrets),
+            ("99<redacted>00".to_string(), 1)
+        );
+
+        // Registering new roots and hostnames after earlier scrubs invalidates cached tables.
+        r.pseudonymize_hostname("hkn0202");
+        r.register_sensitive_path_root(Path::new("/scratch/alice/project/sub"));
+        let (scrubbed, hits) =
+            r.scrub_text("host=hkn0202 dir=/scratch/alice/project/sub/out", &empty);
+        assert_eq!(hits, 2);
+        assert_eq!(scrubbed, "host=node-02 dir=<redacted-path>/out");
+    }
+
+    #[test]
+    fn name_matched_secret_values_registers_trimmed_and_multiline_secret_lines() {
+        let pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\nshort\n-----END PRIVATE KEY-----\n";
+        let vars = BTreeMap::from([
+            (
+                "API_TOKEN".to_string(),
+                "  trimmed-secret-value\n".to_string(),
+            ),
+            ("SSH_PRIVATE_KEY".to_string(), pem.to_string()),
+        ]);
+
+        let secrets = name_matched_secret_values(&vars);
+        assert!(secrets.contains("  trimmed-secret-value\n"));
+        assert!(secrets.contains("trimmed-secret-value"));
+        assert!(secrets.contains("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw"));
+        assert!(
+            !secrets.contains("short"),
+            "short lines under threshold must not be registered"
+        );
+
+        let scrubbed = redact_freeform_string(
+            "leaked trimmed-secret-value and MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw",
+            &secrets,
+            false,
+        );
+        assert_eq!(scrubbed, "leaked <redacted> and <redacted>");
+    }
+
+    #[test]
+    fn url_credential_scrubbing_handles_empty_username_urls() {
+        let mut r = PublishRedactor::new();
+        let (scrubbed, hits) = r.scrub_text(
+            "connect redis://:s3cret@cache:6379 and postgres://user:pw@db:5432/app",
+            &BTreeSet::new(),
+        );
+        assert_eq!(hits, 2);
+        assert_eq!(
+            scrubbed,
+            "connect redis://:<redacted>@cache:6379 and postgres://user:<redacted>@db:5432/app"
+        );
+    }
+
+    #[test]
+    fn expand_slurm_hostlist_handles_multiple_bracket_groups_and_caps_huge_ranges() {
+        assert_eq!(
+            expand_slurm_hostlist("rack[1-2]node[1-4]"),
+            vec![
+                "rack1node1",
+                "rack1node2",
+                "rack1node3",
+                "rack1node4",
+                "rack2node1",
+                "rack2node2",
+                "rack2node3",
+                "rack2node4",
+            ]
+        );
+        assert_eq!(
+            expand_slurm_hostlist("rack[1-2]node[01-02],solo"),
+            vec![
+                "rack1node01",
+                "rack1node02",
+                "rack2node01",
+                "rack2node02",
+                "solo"
+            ]
+        );
+        // Huge Cartesian range must not OOM; it falls back cleanly to the raw token.
+        let huge = expand_slurm_hostlist("rack[1-1000]node[1-1000]");
+        assert_eq!(huge, vec!["rack[1-1000]node[1-1000]"]);
+    }
+
+    #[test]
+    fn overlapping_secret_substrings_merge_without_leaving_unredacted_tail() {
+        let secrets = BTreeSet::from(["abcdef".to_string(), "cdefgh12345".to_string()]);
+        let scrubbed = redact_freeform_string("prefix-abcdefgh12345-suffix", &secrets, false);
+        assert_eq!(scrubbed, "prefix-<redacted>-suffix");
+        assert!(!scrubbed.contains("gh12345"));
+    }
+
+    #[test]
+    fn structured_json_and_yaml_redaction_scrubs_sensitive_scalars_and_sequence_items() {
+        let mut json_val = serde_json::json!({
+            "password": 12345678,
+            "auth_enabled": true,
+            "tokens": ["abc", 999999, false],
+            "services": {
+                "auth": {
+                    "image": "my-auth:1.0",
+                    "cpus": 4
+                }
+            }
+        });
+        redact_json_value(&mut json_val, &BTreeSet::new(), false);
+        assert_eq!(json_val["password"], "<redacted>");
+        assert_eq!(json_val["auth_enabled"], "<redacted>");
+        assert_eq!(
+            json_val["tokens"],
+            serde_json::json!(["<redacted>", "<redacted>", "<redacted>"])
+        );
+        // Mapping children keep their own keys so a service named `auth` is not wiped out.
+        assert_eq!(json_val["services"]["auth"]["image"], "my-auth:1.0");
+        assert_eq!(json_val["services"]["auth"]["cpus"], 4);
+
+        let mut yaml_val: serde_norway::Value = serde_norway::from_str(
+            "password: 12345678\nauth_enabled: true\ntokens:\n  - abc\n  - 999999\nservices:\n  auth:\n    image: my-auth:1.0\n",
+        )
+        .expect("parse yaml");
+        redact_yaml_value(&mut yaml_val, &BTreeSet::new(), false);
+        assert_eq!(yaml_val["password"].as_str(), Some("<redacted>"));
+        assert_eq!(yaml_val["auth_enabled"].as_str(), Some("<redacted>"));
+        assert_eq!(yaml_val["tokens"][0].as_str(), Some("<redacted>"));
+        assert_eq!(yaml_val["tokens"][1].as_str(), Some("<redacted>"));
+        assert_eq!(
+            yaml_val["services"]["auth"]["image"].as_str(),
+            Some("my-auth:1.0")
         );
     }
 }

@@ -5,12 +5,15 @@ use super::telemetry::{
     FinishedRun, WatchTelemetry, finished_run_from_loaded, watch_telemetry_from_stats,
 };
 use super::widgets::Glyphs;
-use crate::insight::run_telemetry::run_telemetry_from_measurement;
+use crate::insight::run_telemetry::{
+    RunHealthInput, RunHealthTone, derive_run_health, run_telemetry_from_measurement,
+};
 use crate::insight::service_graph::{ServiceGraph, build_service_graph};
 use crate::job::measurements::MeasuredRun;
 use crate::job::observations::{
-    JobObservation, JobState, PsSnapshot, SchedulerOptions, ServiceRuntimeStateFile,
-    build_ps_snapshot_from_observation, load_runtime_state_bounded,
+    JobEvent, JobEventsQuery, JobObservation, JobState, PsSnapshot, SchedulerOptions,
+    ServiceRuntimeStateFile, build_ps_snapshot_from_observation, load_job_events_bounded,
+    load_runtime_state_bounded,
 };
 use crate::job::repository::{
     SubmissionRecord, load_submission_record, load_submission_record_from_archive_root,
@@ -25,6 +28,7 @@ pub(super) struct WatchObservation {
     pub(super) snapshot: PsSnapshot,
     pub(super) telemetry: Option<WatchTelemetry>,
     pub(super) finished_run: Option<FinishedRun>,
+    pub(super) events: Vec<JobEvent>,
     pub(super) archive_time: Option<u64>,
     /// Unreadable `state.json` captured while loading the observation, surfaced
     /// in the session status area instead of leaking a raw stderr warning.
@@ -37,6 +41,7 @@ impl WatchObservation {
             snapshot,
             telemetry: None,
             finished_run: None,
+            events: Vec::new(),
             archive_time: None,
             state_error: None,
         }
@@ -74,6 +79,14 @@ impl WatchObservation {
         let observed_at = measured.observed_at();
         // A missing telemetry stream should still allow service and log inspection.
         let loaded = run_telemetry_from_measurement(record, measured).ok();
+        let events = loaded
+            .as_ref()
+            .map(|run| run.events.clone())
+            .unwrap_or_else(|| {
+                load_job_events_bounded(record, &JobEventsQuery::default(), Some(boundary))
+                    .map(|report| report.events)
+                    .unwrap_or_default()
+            });
         let telemetry = loaded
             .as_ref()
             .and_then(|run| watch_telemetry_from_stats(&run.snapshot, observed_at, false));
@@ -84,6 +97,7 @@ impl WatchObservation {
             snapshot,
             telemetry,
             finished_run: loaded.as_ref().map(finished_run_from_loaded),
+            events,
             archive_time: Some(observed_at),
             state_error,
         })
@@ -107,20 +121,28 @@ pub(super) enum ListedJobState {
 
 impl ListedJobState {
     pub(super) fn classify(state: &str, failed: bool) -> Self {
-        let parsed = JobState::parse(state);
-        if failed || (parsed.is_terminal() && !parsed.is_success()) {
-            Self::Failed
-        } else if parsed.is_success() {
-            Self::Completed
-        } else if matches!(
-            parsed,
-            JobState::Pending | JobState::Configuring | JobState::WaitingForScheduler
-        ) {
-            Self::Pending
-        } else if parsed.is_live() {
-            Self::Running
-        } else {
-            Self::Unknown
+        let health = derive_run_health(&RunHealthInput {
+            scheduler_state: state,
+            terminal: false,
+            failed,
+            ..RunHealthInput::default()
+        });
+        match health.tone {
+            RunHealthTone::Failed => Self::Failed,
+            RunHealthTone::Healthy | RunHealthTone::Warning => Self::Completed,
+            RunHealthTone::Progressing => {
+                let parsed = JobState::parse(state);
+                if matches!(
+                    parsed,
+                    JobState::Pending | JobState::Configuring | JobState::WaitingForScheduler
+                ) {
+                    Self::Pending
+                } else if parsed.is_live() {
+                    Self::Running
+                } else {
+                    Self::Unknown
+                }
+            }
         }
     }
 
@@ -129,7 +151,7 @@ impl ListedJobState {
             Self::Running => g.active,
             Self::Pending => g.starting,
             Self::Completed => g.ok,
-            Self::Failed => g.warn,
+            Self::Failed => g.fail,
             Self::Unknown => g.dot,
         }
     }

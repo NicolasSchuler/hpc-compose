@@ -1,0 +1,30 @@
+{
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/render.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "compose_file": {
+      "type": "string"
+    },
+    "output_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "script": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "compose_file",
+    "script"
+  ],
+  "title": "RenderOutput",
+  "type": "object"
+}

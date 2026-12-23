@@ -37,6 +37,9 @@ pub(crate) struct ReachOutput {
     pub(crate) remote_port: u16,
     pub(crate) url: String,
     pub(crate) ssh_command: String,
+    /// Loopback host targeted by the readiness probe when the service binds to loopback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) loopback_host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) loopback_warning: Option<String>,
 }
@@ -73,6 +76,12 @@ pub(crate) struct NotebookConnectionOutput {
     pub(crate) login_host: Option<String>,
     /// Tracked Slurm (or local) job id.
     pub(crate) job_id: String,
+    /// Login username when the notebook backend uses credential-based sign-in (for example RStudio).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) username: Option<String>,
+    /// Login password when the notebook backend uses credential-based sign-in (for example RStudio).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) password: Option<String>,
     /// Suggested follow-up commands an agent can run next.
     pub(crate) next_commands: Vec<String>,
 }

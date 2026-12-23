@@ -2284,3 +2284,193 @@ fn scoped_selection_down_keeps_the_job_shown_during_confirmation() {
         "4002"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn duplicate_submission_guard_detects_requeued_pending_job_despite_terminal_state_and_honors_yes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("project");
+    let root = tmp.path();
+    let compose = write_compose(root);
+    let plan = load::load_runtime_plan_from_path(&compose).expect("plan");
+    let record = build_submission_record_with_backend(
+        &compose,
+        root,
+        &root.join("hpc-compose.sbatch"),
+        &plan,
+        "55001",
+        SubmissionBackend::Slurm,
+    )
+    .expect("record");
+    write_submission_record(&record).expect("write record");
+    // Local state.json from an earlier attempt says COMPLETED, while Slurm
+    // reports the job PENDING (requeued).
+    let state_path = state_path_for_record(&record);
+    fs::create_dir_all(state_path.parent().expect("state dir")).expect("mkdir state");
+    fs::write(&state_path, r#"{"job_status":"COMPLETED"}"#).expect("write state");
+
+    let squeue_bin = root.join("fake-squeue");
+    let sacct_bin = root.join("fake-sacct");
+    fs::write(&squeue_bin, "#!/bin/sh\necho 'PENDING'\n").expect("write squeue");
+    fs::write(&sacct_bin, "#!/bin/sh\nexit 0\n").expect("write sacct");
+    for bin in [&squeue_bin, &sacct_bin] {
+        fs::set_permissions(bin, PermissionsExt::from_mode(0o755)).expect("chmod");
+    }
+
+    let mut context = context_for(&compose, root);
+    context.binaries.squeue = resolved_string(squeue_bin.to_str().unwrap());
+    context.binaries.sacct = resolved_string(sacct_bin.to_str().unwrap());
+
+    // Without --yes on an interactive TTY, declining aborts the submission.
+    let mut prompted = false;
+    let err = guard_against_active_duplicate_submission_with_prompt(
+        &context,
+        &compose,
+        OutputFormat::Text,
+        false,
+        false,
+        true,
+        |prompt| {
+            prompted = true;
+            assert!(
+                prompt.contains("55001") && prompt.contains("PENDING"),
+                "{prompt}"
+            );
+            Ok(false)
+        },
+        |_| panic!("interactive decline must not fall through to non-interactive warning"),
+    )
+    .expect_err("declining interactive duplicate confirmation must abort");
+    assert!(prompted, "must prompt on interactive TTY without --yes");
+    assert!(
+        err.to_string().contains("aborted duplicate submission"),
+        "{err}"
+    );
+
+    // With --yes on an interactive TTY, skip the prompt and still emit the warning.
+    let mut warned = None;
+    guard_against_active_duplicate_submission_with_prompt(
+        &context,
+        &compose,
+        OutputFormat::Text,
+        false,
+        true,
+        true,
+        |_| panic!("--yes must skip the interactive confirmation prompt"),
+        |warning| warned = Some(warning),
+    )
+    .expect("--yes must allow submission");
+    let warning = warned.expect("--yes must still emit an informational warning");
+    assert!(
+        warning.contains("Job 55001 for this spec is still PENDING"),
+        "{warning}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn duplicate_submission_guard_runs_before_prepare_and_script_write_and_up_releases_lock() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("project");
+    let root = tmp.path();
+    let compose = write_compose(root);
+    let plan = load::load_runtime_plan_from_path(&compose).expect("plan");
+    let record = build_submission_record_with_backend(
+        &compose,
+        root,
+        &root.join("earlier.sbatch"),
+        &plan,
+        "55002",
+        SubmissionBackend::Slurm,
+    )
+    .expect("record");
+    write_submission_record(&record).expect("write record");
+
+    let script_out = root.join("submitted.sbatch");
+    let order_marker = root.join("guard-order.txt");
+    let lock_marker = root.join("sbatch-lock.txt");
+    let lock_path = up_invocation_lock_path(&compose);
+
+    let squeue_bin = root.join("fake-squeue");
+    let sacct_bin = root.join("fake-sacct");
+    let sbatch_bin = root.join("fake-sbatch");
+    fs::write(
+        &squeue_bin,
+        format!(
+            "#!/bin/sh\nif [ -e '{}' ]; then echo SCRIPT_ALREADY_EXISTS > '{}'; else echo BEFORE_SCRIPT > '{}'; fi\necho 'RUNNING'\n",
+            script_out.display(),
+            order_marker.display(),
+            order_marker.display(),
+        ),
+    )
+    .expect("write squeue");
+    fs::write(&sacct_bin, "#!/bin/sh\nexit 0\n").expect("write sacct");
+    fs::write(
+        &sbatch_bin,
+        format!(
+            "#!/bin/sh\nif [ -e '{}' ]; then echo LOCK_HELD > '{}'; else echo LOCK_MISSING > '{}'; fi\necho 'Submitted batch job 55003'\n",
+            lock_path.display(),
+            lock_marker.display(),
+            lock_marker.display(),
+        ),
+    )
+    .expect("write sbatch");
+    for bin in [&squeue_bin, &sacct_bin, &sbatch_bin] {
+        fs::set_permissions(bin, PermissionsExt::from_mode(0o755)).expect("chmod");
+    }
+
+    let mut context = context_for(&compose, root);
+    context.binaries.squeue = resolved_string(squeue_bin.to_str().unwrap());
+    context.binaries.sacct = resolved_string(sacct_bin.to_str().unwrap());
+    context.binaries.sbatch = resolved_string(sbatch_bin.to_str().unwrap());
+
+    // When up runs with --yes --detach, the duplicate guard probes Slurm BEFORE
+    // script rendering/writing, the invocation lock is held across sbatch, and
+    // the lock is dropped once submission persistence completes.
+    up(
+        context,
+        Some(script_out.clone()),
+        PrepareFlags {
+            keep_failed_prep: false,
+            skip_prepare: true,
+            force_rebuild: false,
+            no_preflight: true,
+        },
+        UpOptions {
+            detach: true,
+            quiet: true,
+            yes: true,
+            ..UpOptions::default()
+        },
+        Some(OutputFormat::Json),
+        MetricsOverrides::default(),
+    )
+    .expect("up --yes --detach");
+    assert_eq!(
+        fs::read_to_string(&order_marker)
+            .expect("order marker")
+            .trim(),
+        "BEFORE_SCRIPT",
+        "duplicate submission guard must run before rendering and writing script_out"
+    );
+    assert_eq!(
+        fs::read_to_string(&lock_marker)
+            .expect("lock marker")
+            .trim(),
+        "LOCK_HELD",
+        "invocation lock must remain held across sbatch"
+    );
+    assert!(script_out.is_file(), "submitted script written");
+    assert_eq!(
+        load_submission_record(&compose, None)
+            .expect("latest")
+            .job_id,
+        "55003"
+    );
+    assert!(
+        !lock_path.exists(),
+        "invocation lock must be dropped after submission persistence"
+    );
+}

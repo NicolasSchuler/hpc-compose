@@ -1,0 +1,57 @@
+{
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/notebook.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Machine-readable form of [`NotebookConnection`] for `--format json`.\n\nMirrors the human-readable output. `compute_node` and `login_host` are the\nresolved hosts used to render the tunnel hint; they are descriptive only —\nnothing here opens a connection.",
+  "properties": {
+    "compute_node": {
+      "description": "Resolved compute node the server runs on.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "job_id": {
+      "description": "Tracked Slurm (or local) job id.",
+      "type": "string"
+    },
+    "login_host": {
+      "description": "Resolved SSH login/jump host.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "next_commands": {
+      "description": "Suggested follow-up commands an agent can run next.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "schema_version": {
+      "description": "Version of this output document's schema.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "tunnel_hint": {
+      "description": "SSH tunnel hint, when one is needed.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "url": {
+      "description": "The URL to open (localhost for Jupyter, scraped link for VS Code).",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "url",
+    "job_id",
+    "next_commands"
+  ],
+  "title": "NotebookConnectionOutput",
+  "type": "object"
+}

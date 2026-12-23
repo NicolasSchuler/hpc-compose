@@ -2267,7 +2267,7 @@ fn remote_diff_against_spec_gates_older_remote_and_enriches_unsupported_flag_err
         "",
         Some("42".to_string()),
         false,
-        Some(OutputFormat::Json),
+        Some(crate::commands::runtime::DiffOutputFormat::Json),
         true,
     )
     .expect_err("older remote must be rejected");
@@ -2318,7 +2318,7 @@ fn remote_diff_against_spec_gates_older_remote_and_enriches_unsupported_flag_err
         "",
         Some("42".to_string()),
         false,
-        Some(OutputFormat::Json),
+        Some(crate::commands::runtime::DiffOutputFormat::Json),
         true,
     )
     .expect_err("unsupported --for-spec-diff must error");
@@ -2427,7 +2427,7 @@ fn remote_diff_against_spec_redacts_name_matched_env_secrets_with_diagnostic_val
         "",
         Some("555".to_string()),
         true,
-        Some(OutputFormat::Json),
+        Some(crate::commands::runtime::DiffOutputFormat::Json),
         true,
     )
     .expect("remote_diff_against_spec should match redacted snapshot with no spurious diff");

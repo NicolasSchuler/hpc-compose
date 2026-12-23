@@ -7621,3 +7621,199 @@ services:
         Some("host-val")
     );
 }
+
+#[test]
+fn slurm_time_and_service_time_limit_accept_non_negative_integer_minutes() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let path = write_spec(
+        tmpdir.path(),
+        r#"
+slurm:
+  time: 30
+services:
+  app:
+    image: python:3.11-slim
+    command: ["python", "-V"]
+    slurm:
+      time_limit: 15
+"#,
+    );
+    let spec = ComposeSpec::load(&path).expect("integer minutes should load");
+    assert_eq!(spec.slurm.time.as_deref(), Some("30"));
+    assert_eq!(spec.services["app"].slurm.time_limit.as_deref(), Some("15"));
+
+    let zero_path = write_spec(
+        tmpdir.path(),
+        r#"
+slurm:
+  time: 0
+services:
+  app:
+    image: python:3.11-slim
+"#,
+    );
+    let zero_spec = ComposeSpec::load(&zero_path).expect("zero minutes should load");
+    assert_eq!(zero_spec.slurm.time.as_deref(), Some("0"));
+
+    let negative_path = write_spec(
+        tmpdir.path(),
+        r#"
+slurm:
+  time: -5
+services:
+  app:
+    image: python:3.11-slim
+"#,
+    );
+    let neg_err = ComposeSpec::load(&negative_path).expect_err("negative time must fail");
+    assert!(neg_err.downcast_ref::<SpecError>().is_some());
+    assert_eq!(crate::exit::exit_code_for(&neg_err), 2);
+}
+
+#[test]
+fn unified_miette_spec_errors_cover_unknown_keys_types_docker_tabs_and_undefined_deps() {
+    use miette::{Diagnostic, GraphicalReportHandler, GraphicalTheme};
+
+    let render_diag = |err: &anyhow::Error| -> (String, String, String) {
+        let spec_err = err
+            .downcast_ref::<SpecError>()
+            .unwrap_or_else(|| panic!("expected SpecError, got: {err:#}"));
+        let code = spec_err.code().expect("code").to_string();
+        let help = spec_err.help().expect("help").to_string();
+        let mut rendered = String::new();
+        GraphicalReportHandler::new_themed(GraphicalTheme::unicode_nocolor())
+            .with_width(160)
+            .render_report(&mut rendered, spec_err)
+            .expect("render miette");
+        (code, help, rendered)
+    };
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+
+    // 1. Nested unknown key (`slurm.memory`) suggests `"mem"` and includes source span.
+    let mem_path = write_spec(
+        tmpdir.path(),
+        "slurm:\n  memory: 4G\nservices:\n  app:\n    image: alpine:3.20\n",
+    );
+    let err = ComposeSpec::load(&mem_path).expect_err("slurm.memory");
+    assert_eq!(crate::exit::exit_code_for(&err), 2);
+    let (code, help, rendered) = render_diag(&err);
+    assert_eq!(code, "hpc_compose::spec::deserialize");
+    assert!(help.contains("Did you mean \"mem\"?"), "help: {help}");
+    assert!(
+        rendered.contains("memory: 4G"),
+        "missing source snippet:\n{rendered}"
+    );
+
+    // 2. Raw serde integer type error translates `u32` into plain English.
+    let gpus_path = write_spec(
+        tmpdir.path(),
+        "slurm:\n  gpus: two\nservices:\n  app:\n    image: alpine:3.20\n",
+    );
+    let err = ComposeSpec::load(&gpus_path).expect_err("gpus: two");
+    assert_eq!(crate::exit::exit_code_for(&err), 2);
+    let (code, help, rendered) = render_diag(&err);
+    assert_eq!(code, "hpc_compose::spec::deserialize");
+    assert!(
+        err.to_string()
+            .contains("expected a whole number, e.g. gpus: 2"),
+        "msg: {err}"
+    );
+    assert!(!err.to_string().contains("u32"), "must not leak u32: {err}");
+    assert!(help.contains("gpus: 2"), "help: {help}");
+    assert!(
+        rendered.contains("gpus: two"),
+        "missing snippet:\n{rendered}"
+    );
+
+    // 3. `runtime.backend: docker` explains Docker daemon does not run on clusters.
+    let docker_path = write_spec(
+        tmpdir.path(),
+        "runtime:\n  backend: docker\nservices:\n  app:\n    image: alpine:3.20\n",
+    );
+    let err = ComposeSpec::load(&docker_path).expect_err("docker backend");
+    assert_eq!(crate::exit::exit_code_for(&err), 2);
+    let (code, help, rendered) = render_diag(&err);
+    assert_eq!(code, "hpc_compose::spec::deserialize");
+    assert!(
+        help.contains("Docker daemon does not run")
+            && help.contains("pyxis")
+            && help.contains("apptainer")
+            && help.contains("host"),
+        "help: {help}"
+    );
+    assert!(
+        rendered.contains("backend: docker"),
+        "missing snippet:\n{rendered}"
+    );
+
+    // 4. YAML tab indentation mentions tabs and renders a source snippet.
+    let tab_path = write_spec(tmpdir.path(), "services:\n\tapp:\n\t\timage: alpine:3.20\n");
+    let err = ComposeSpec::load(&tab_path).expect_err("tab indentation");
+    assert_eq!(crate::exit::exit_code_for(&err), 2);
+    let (code, help, rendered) = render_diag(&err);
+    assert_eq!(code, "hpc_compose::spec::yaml_syntax");
+    assert!(help.to_ascii_lowercase().contains("tab"), "help: {help}");
+    assert!(
+        rendered.contains("tab indentation"),
+        "missing label:\n{rendered}"
+    );
+
+    // 5. Undefined `depends_on` lists defined services and suggests close matches.
+    let dep_single = write_spec(
+        tmpdir.path(),
+        "services:\n  app:\n    image: alpine:3.20\n    depends_on:\n      - db\n",
+    );
+    let err = ComposeSpec::load(&dep_single).expect_err("undefined dep single");
+    assert_eq!(crate::exit::exit_code_for(&err), 2);
+    let (code, help, _) = render_diag(&err);
+    assert_eq!(code, "hpc_compose::spec::undefined_dependency");
+    assert!(help.contains("Defined services: app"), "help: {help}");
+
+    let dep_typo = write_spec(
+        tmpdir.path(),
+        "services:\n  redis:\n    image: redis:7\n  app:\n    image: alpine:3.20\n    depends_on:\n      - redsi\n",
+    );
+    let err = ComposeSpec::load(&dep_typo).expect_err("undefined dep typo");
+    let (code, help, _) = render_diag(&err);
+    assert_eq!(code, "hpc_compose::spec::undefined_dependency");
+    assert!(
+        help.contains("Did you mean \"redis\"?") && help.contains("Defined services: app, redis"),
+        "help: {help}"
+    );
+}
+
+#[test]
+fn yaml_syntax_error_spans_handle_multibyte_utf8_and_eof_without_panicking() {
+    use miette::{Diagnostic, GraphicalReportHandler, GraphicalTheme};
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    for (name, content) in [
+        ("box-drawing-prefix", "# ────\na: [\n"),
+        ("eof-two-byte-utf8", "services:\n  app:\n    image: \"café"),
+        ("eof-four-byte-emoji", "a: [🚀"),
+    ] {
+        let path = tmpdir.path().join(format!("{name}.yaml"));
+        std::fs::write(&path, content).expect("write malformed utf8 spec");
+        let Err(err) = ComposeSpec::load(&path) else {
+            panic!("{name}: malformed YAML must return an error");
+        };
+        assert_eq!(crate::exit::exit_code_for(&err), 2);
+        let spec_err = err
+            .downcast_ref::<SpecError>()
+            .unwrap_or_else(|| panic!("{name}: expected SpecError, got: {err:#}"));
+        assert_eq!(
+            spec_err.code().expect("code").to_string(),
+            "hpc_compose::spec::yaml_syntax"
+        );
+        let mut rendered = String::new();
+        GraphicalReportHandler::new_themed(GraphicalTheme::unicode_nocolor())
+            .with_width(160)
+            .render_report(&mut rendered, spec_err)
+            .unwrap_or_else(|render_err| panic!("{name}: miette render failed: {render_err}"));
+        assert!(
+            !rendered.is_empty(),
+            "{name}: expected non-empty rendered diagnostic"
+        );
+    }
+}

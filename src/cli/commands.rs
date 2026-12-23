@@ -176,8 +176,8 @@ const TARGET_HEADING: &str = "Target";
 const LAUNCH_HEADING: &str = "Launch";
 const WATCH_HEADING: &str = "Watch";
 const OUTPUT_HEADING: &str = "Output";
-const REMOTE_HEADING: &str = "Remote";
-const TOOL_OVERRIDES_HEADING: &str = "Tool overrides";
+pub(super) const REMOTE_HEADING: &str = "Remote";
+pub(super) const TOOL_OVERRIDES_HEADING: &str = "Tool overrides";
 
 /// The `--remote[=HOST]` follow-up delegation flag shared by the tracked-job
 /// commands (`status`, `stats`, `pull`, `logs`, `ps`, `watch`, `debug`,
@@ -576,6 +576,12 @@ pub enum AuthoringCommand {
             help = "Print the JSON Schema for a command's --format json output (e.g. status, jobs-list)"
         )]
         output: Option<String>,
+        #[arg(
+            long,
+            conflicts_with_all = ["kind", "output"],
+            help = "Print the YAML Language Server $schema modeline header for compose files"
+        )]
+        modeline: bool,
     },
     #[command(
         display_order = 100,
@@ -1287,8 +1293,8 @@ pub enum SubmissionCommand {
     },
     #[command(
         display_order = 126,
-        about = "Launch a tracked JupyterLab or VS Code notebook server",
-        long_about = "Submit a long-running, tracked interactive server (JupyterLab or VS Code `code tunnel`) as a single-service Slurm job, wait for it to become ready, and print the connection URL. Use --local to run on the current host through the local supervisor. Manage the session with `hpc-compose status` and stop it with `hpc-compose cancel`.",
+        about = "Launch a tracked JupyterLab, Marimo, RStudio, or VS Code server",
+        long_about = "Submit a long-running, tracked interactive server (JupyterLab, Marimo, RStudio Server, or VS Code `code tunnel`) as a single-service Slurm job, wait for it to become ready, and print the connection URL. Use --local to run on the current host through the local supervisor, or --backend host to launch without a container image. Manage the session with `hpc-compose status` and stop it with `hpc-compose cancel`.",
         after_help = NOTEBOOK_HELP
     )]
     Notebook {
@@ -1299,26 +1305,33 @@ pub enum SubmissionCommand {
             value_enum,
             default_value_t = super::NotebookKindArg::Jupyter,
             value_name = "KIND",
-            help = "Interactive server preset"
+            help = "Interactive server preset (jupyter, marimo, rstudio, or vscode)"
         )]
         kind: super::NotebookKindArg,
         #[arg(
             long,
+            value_enum,
+            default_value_t = super::RuntimeBackendArg::Pyxis,
+            value_name = "BACKEND",
+            help = "Runtime backend for the notebook service (use host to run without a container image)"
+        )]
+        backend: super::RuntimeBackendArg,
+        #[arg(
+            long,
             value_name = "IMAGE",
-            help = "Container image override (required for --kind vscode)"
+            help = "Container image override (required for --kind vscode, and for --kind marimo unless --backend host)"
         )]
         image: Option<String>,
         #[arg(
             long,
             value_name = "PORT",
-            default_value_t = 8888,
-            help = "Jupyter port (ignored for --kind vscode)"
+            help = "Server HTTP port override (defaults: jupyter=8888, marimo=2718, rstudio=8787; ignored for --kind vscode)"
         )]
-        port: u16,
+        port: Option<u16>,
         #[arg(
             long,
             value_name = "TOKEN",
-            help = "Jupyter auth token; a random token is generated when omitted"
+            help = "Server auth token/password (Jupyter token, Marimo token password, or RStudio PASSWORD; random when omitted)"
         )]
         token: Option<String>,
         #[arg(
@@ -1593,6 +1606,7 @@ pub enum ObservationCommand {
         )]
         since: Option<String>,
         #[arg(
+            short = 'n',
             long,
             value_name = "LINES",
             default_value_t = 100,
@@ -2261,8 +2275,8 @@ pub enum ReportsCommand {
             value_enum,
             value_name = "FORMAT",
             help_heading = OUTPUT_HEADING,
-            help = "Output format: text, json, or csv (csv only for --jobs matrices)",
-            long_help = "Output format. text and json work for every comparison mode; csv is only available for the N-way --jobs matrix and is rejected for pairwise and --against-spec comparisons."
+            help = "Output format: text, json, markdown, or csv (csv only for --jobs matrices)",
+            long_help = "Output format. text, json, and markdown work for every comparison mode; csv is only available for the N-way --jobs matrix and is rejected for pairwise and --against-spec comparisons."
         )]
         format: Option<CsvOutputFormat>,
         /// Deprecated spelling of `--format` kept so existing matrix scripts keep working.
@@ -2505,7 +2519,7 @@ pub enum LifecycleCommand {
         #[arg(
             short = 'y',
             long,
-            help = "Confirm this destructive action without prompting. An explicit --job-id that matches a tracked submission skips the prompt unless --purge-cache is also set; the prompt appears when targeting the latest tracked job or a job id with no tracked metadata"
+            help = "Confirm this destructive action without prompting. Required in non-interactive shells whenever logs or tracked metadata will be removed (including with an explicit --job-id)"
         )]
         yes: bool,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
@@ -2772,6 +2786,11 @@ pub enum AccessCommand {
             help = "Run the port-forward in the foreground (Ctrl-C to stop) instead of printing the command"
         )]
         open: bool,
+        #[arg(
+            long,
+            help = "Print an OpenSSH ~/.ssh/config Host block with ProxyJump instead of an ssh -L command"
+        )]
+        ssh_config: bool,
         #[command(flatten)]
         remote: RemoteArgs,
         #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
@@ -3200,6 +3219,29 @@ pub enum JobsCommands {
         lineage: bool,
         #[arg(
             long,
+            value_name = "DIR",
+            conflicts_with_all = ["remote", "all_profiles"],
+            help_heading = TARGET_HEADING,
+            help = "Read tracked jobs offline from an unpacked --archive-root directory"
+        )]
+        archive_root: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "N",
+            conflicts_with = "all",
+            help = "Maximum number of newest jobs to display (default: 20 in text output)"
+        )]
+        limit: Option<usize>,
+        #[arg(
+            long,
+            conflicts_with = "limit",
+            help = "Show all discovered jobs without truncating to the default display limit"
+        )]
+        all: bool,
+        #[arg(long, help = "Show only active (non-terminal) jobs")]
+        active: bool,
+        #[arg(
+            long,
             help = "Query tracked jobs across the local repo and every settings.toml profile that defines login_host"
         )]
         all_profiles: bool,
@@ -3364,6 +3406,17 @@ pub enum JobsCommands {
         all_kinds: bool,
         #[arg(
             long,
+            value_name = "DURATION|DATE",
+            help = "Only include runs submitted within this period (e.g. 30d, 2w, 2026-12-01)"
+        )]
+        since: Option<String>,
+        #[arg(
+            long,
+            help = "Print period totals (runs, allocated vs used GPU-hours, measured GPU energy with coverage)"
+        )]
+        totals: bool,
+        #[arg(
+            long,
             value_name = "DIR",
             help_heading = TARGET_HEADING,
             help = "Read tracked runs offline from an unpacked --archive-root directory"
@@ -3374,7 +3427,7 @@ pub enum JobsCommands {
             value_enum,
             value_name = "FORMAT",
             help_heading = OUTPUT_HEADING,
-            help = "Output format (text, json, or csv)"
+            help = "Output format (text, json, csv, or markdown)"
         )]
         format: Option<CsvOutputFormat>,
     },

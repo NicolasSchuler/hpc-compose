@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use crate::time_util::parse_rfc3339_utc_unix;
 use crate::tracked_paths;
 
-use super::analytics::{parse_f64, parse_u64};
 use super::model::SubmissionRecord;
 use super::record::{path_within_boundary, runtime_job_root_for_record};
 use super::runtime_state::ServiceRuntimeStateFile;
@@ -143,6 +142,9 @@ pub struct RunTelemetrySummary {
     pub gpu_util_pct: Option<UtilizationSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_gpu_memory_mib: Option<u64>,
+    /// Peak summed GPU memory across all active devices in a single sampling tick (MiB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_fleet_gpu_memory_mib: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_gpu_seconds: Option<f64>,
     pub idle_gpu_threshold_pct: f64,
@@ -157,6 +159,10 @@ pub struct RunTelemetrySummary {
     /// Time-weighted mean per-device physical GPU power draw across covered intervals (watts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_power_mean_w: Option<f64>,
+    /// Wall-clock seconds covered by the paired power intervals integrated for
+    /// `gpu_energy_joules` and `gpu_power_mean_w` (union across active devices).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_power_paired_wall_seconds: Option<f64>,
     /// Methodology and device/interval basis for `gpu_energy_joules` / `gpu_energy_wh`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_energy_basis: Option<String>,
@@ -191,6 +197,48 @@ pub struct RunTelemetrySummary {
     /// cover only the latest requeue attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt_scope: Option<String>,
+}
+
+impl RunTelemetrySummary {
+    /// Device-seconds integrated for `gpu_energy_joules` and `gpu_power_mean_w`
+    /// (`joules / mean_watts`), which can differ from `observed_seconds` when
+    /// sample pairs straddling an interior gap are excluded from trapezoidal
+    /// integration (`ANA-12`).
+    #[must_use]
+    pub fn gpu_energy_integrated_seconds(&self) -> Option<f64> {
+        let joules = self
+            .gpu_energy_joules
+            .filter(|v| v.is_finite() && *v > 0.0)?;
+        let mean_w = self
+            .gpu_power_mean_w
+            .filter(|v| v.is_finite() && *v > 0.0)?;
+        Some(round2(joules / mean_w))
+    }
+
+    /// Plain note explaining when `gpu_power_mean_w` was averaged over fewer
+    /// wall-clock seconds than `observed_seconds` (for example, because a
+    /// sample pair straddling an interior outage gap was excluded from
+    /// trapezoidal energy integration, `ANA-12`). Compares wall-seconds against
+    /// wall-seconds so gapless multi-GPU runs never emit false notes and gapped
+    /// multi-GPU runs never mask gaps by comparing GPU-seconds to wall-seconds.
+    #[must_use]
+    pub fn power_denominator_note(&self) -> Option<String> {
+        let paired_wall = self
+            .gpu_power_paired_wall_seconds
+            .filter(|v| v.is_finite() && *v > 0.0)?;
+        let observed = self.observed_seconds;
+        if observed <= 0.0 || (observed - paired_wall).abs() < 1.0 {
+            return None;
+        }
+        if paired_wall < observed {
+            Some(format!(
+                "mean power is averaged over {:.0}s of paired power intervals ({:.0}s total observed; intervals crossing an interior gap are excluded from trapezoidal integration)",
+                paired_wall, observed
+            ))
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Default)]
@@ -246,7 +294,12 @@ pub(super) fn summarize_observations(
     let skipped_jsonl_lines = samples.skipped();
     let sampler_interval_seconds = meta.as_ref().map(|meta| meta.interval_seconds);
 
-    let (gpu_series, peak_gpu_memory_mib) = aggregate_gpu_ticks(gpu_rows, window);
+    // Single-pass parsed & string-interned GPU sample table (`PERF-08`):
+    // parses RFC 3339 timestamps and metrics ONCE and interns repeated node/UUID
+    // strings to u32 IDs instead of allocating nested `BTreeMap<(String, String), BTreeMap<u64, f64>>`.
+    let parsed_gpu = ParsedGpuTable::from_rows(gpu_rows);
+    let (gpu_series, peak_gpu_memory_mib, peak_fleet_gpu_memory_mib) =
+        parsed_gpu.aggregate_gpu_ticks(window);
     let cpu_series = aggregate_cpu_ticks(cpu_rows);
 
     let (queue_wait_seconds, time_to_ready_seconds, execution_span, job_end_unix) =
@@ -329,23 +382,34 @@ pub(super) fn summarize_observations(
         integrate_coverage(view, &gpu_series, &cpu_series, wall_seconds);
     let cpu_util_pct = summarize_cpu_utilization(cpu_rows, window);
     let gpu_util_pct = summarize_series(&gpu_series, sampler_interval_seconds, window);
-    let (idle_gpu_seconds, idle_gpu_basis, idle_samples_stalled) = compute_idle_gpu_seconds(
-        gpu_rows,
+    let IdleGpuRollup {
+        idle_gpu_seconds,
+        idle_gpu_basis,
+        idle_samples_stalled,
+        ..
+    } = compute_idle_gpu_seconds_parsed(
+        &parsed_gpu,
         coverage_events,
         DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT,
         sampler_interval_seconds,
         window,
     );
-    let (
+    let GpuEnergyRollup {
         gpu_energy_joules,
         gpu_energy_wh,
         gpu_power_mean_w,
+        gpu_power_paired_wall_seconds,
         gpu_energy_basis,
         power_samples_stalled,
-    ) = compute_gpu_energy(gpu_rows, coverage_events, sampler_interval_seconds, window);
-    let allocation_evidence = classify_allocation_evidence_with_gaps(
+    } = compute_gpu_energy_parsed(
+        &parsed_gpu,
         coverage_events,
-        gpu_rows,
+        sampler_interval_seconds,
+        window,
+    );
+    let allocation_evidence = classify_allocation_evidence_with_gaps_parsed(
+        coverage_events,
+        &parsed_gpu,
         sampler_interval_seconds,
         idle_samples_stalled || power_samples_stalled || legacy_samples_stalled,
         (uncovered_seconds, unobserved_tail_seconds),
@@ -360,12 +424,14 @@ pub(super) fn summarize_observations(
         cpu_util_pct,
         gpu_util_pct,
         peak_gpu_memory_mib,
+        peak_fleet_gpu_memory_mib,
         idle_gpu_seconds,
         idle_gpu_threshold_pct: DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT,
         idle_gpu_basis,
         gpu_energy_joules,
         gpu_energy_wh,
         gpu_power_mean_w,
+        gpu_power_paired_wall_seconds,
         gpu_energy_basis,
         queue_wait_seconds,
         time_to_ready_seconds,
@@ -435,9 +501,10 @@ fn classify_allocation_evidence(
     sampler_interval_seconds: Option<u64>,
     device_samples_stalled: bool,
 ) -> Option<AllocationEvidence> {
-    classify_allocation_evidence_with_gaps(
+    let parsed = ParsedGpuTable::from_rows(gpu_rows);
+    classify_allocation_evidence_with_gaps_parsed(
         coverage_events,
-        gpu_rows,
+        &parsed,
         sampler_interval_seconds,
         device_samples_stalled,
         (0.0, None),
@@ -449,31 +516,9 @@ fn classify_allocation_evidence(
 /// unobserved leading/trailing gaps, and the nodes the GPU rows name. Returns
 /// `Some(AllocationEvidence::LowerBound)` without coverage events when device
 /// samples experienced a stall, or `None` otherwise.
-///
-/// The events of one collector decide: `gpu` when it has events, otherwise
-/// the collector with the most events. As in [`integrate_coverage`], a
-/// collector that never observed any node is skipped when another collector
-/// did, so the unavailable `gpu` collector of a CPU-only node does not decide
-/// for a run whose `cpu` collector reported.
-///
-/// With `expected` the largest allocation size those events name (at least
-/// one node), the class is:
-///
-/// - [`AllocationEvidence::PartialNodeScope`] when no tick observed all
-///   `expected` nodes (with allocation scope, or with any scope on a single
-///   node), or when the GPU rows name fewer than `expected` distinct nodes.
-///   Rows without a node name count as one node, and only when no row is
-///   named, so they never make up for a missing node. Rows naming more nodes
-///   than expected are not partial.
-/// - [`AllocationEvidence::LowerBound`] when some tick was incomplete
-///   ([`coverage_event_is_incomplete`]), when the run has a stalled stretch
-///   ([`coverage_event_credited_seconds`]) or `device_samples_stalled`, or
-///   when known unobserved leading/trailing gaps exceed normal sampler-interval
-///   jitter.
-/// - [`AllocationEvidence::Complete`] otherwise.
-fn classify_allocation_evidence_with_gaps(
+fn classify_allocation_evidence_with_gaps_parsed(
     coverage_events: &[CoverageEvent],
-    gpu_rows: &[GpuDeviceSampleRow],
+    parsed_gpu: &ParsedGpuTable<'_>,
     sampler_interval_seconds: Option<u64>,
     device_samples_stalled: bool,
     gaps: (f64, Option<u64>),
@@ -531,46 +576,48 @@ fn classify_allocation_evidence_with_gaps(
         event.observed_nodes >= expected_nodes
             && (expected_nodes == 1 || event.scope == CollectorCoverageScope::Allocation)
     });
-    let filtered_gpu_rows: Vec<&GpuDeviceSampleRow> = match window {
-        None => gpu_rows.iter().collect(),
-        Some((w_start, w_end)) => {
-            let mut by_dev: BTreeMap<(String, String), Vec<(u64, &GpuDeviceSampleRow)>> =
-                BTreeMap::new();
-            for row in gpu_rows {
-                if let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) {
-                    let node = row.node.clone().unwrap_or_default();
-                    let dev = row
-                        .uuid
-                        .clone()
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| row.index.clone().filter(|s| !s.trim().is_empty()))
-                        .unwrap_or_else(|| "0".to_string());
-                    by_dev.entry((node, dev)).or_default().push((ts, row));
+    let (has_gpu_rows, named_gpu_node_count) = match window {
+        None => {
+            let mut named = BTreeSet::new();
+            for row in &parsed_gpu.rows {
+                if !parsed_gpu.interner.resolve(row.node).trim().is_empty() {
+                    named.insert(row.node);
                 }
             }
-            let mut kept = Vec::new();
+            (!parsed_gpu.rows.is_empty(), named.len())
+        }
+        Some((w_start, w_end)) => {
+            let mut by_dev: BTreeMap<(u32, u32), Vec<(u64, u32)>> = BTreeMap::new();
+            for row in &parsed_gpu.rows {
+                if let Some(ts) = row.ts {
+                    by_dev
+                        .entry((row.node, row.device))
+                        .or_default()
+                        .push((ts, row.node));
+                }
+            }
+            let mut kept_any = false;
+            let mut named = BTreeSet::new();
             for mut rows in by_dev.into_values() {
                 rows.sort_by_key(|(ts, _)| *ts);
-                for (idx, &(ts, row)) in rows.iter().enumerate() {
+                for (idx, &(ts, node_id)) in rows.iter().enumerate() {
                     let in_win = ts >= w_start && ts <= w_end;
                     let governs_win = rows
                         .get(idx + 1)
                         .is_some_and(|&(next_ts, _)| clip_interval(ts, next_ts, window).is_some());
                     if in_win || governs_win {
-                        kept.push(row);
+                        kept_any = true;
+                        if !parsed_gpu.interner.resolve(node_id).trim().is_empty() {
+                            named.insert(node_id);
+                        }
                     }
                 }
             }
-            kept
+            (kept_any, named.len())
         }
     };
-    let named_gpu_nodes = filtered_gpu_rows
-        .iter()
-        .filter_map(|row| row.node.as_deref())
-        .filter(|node| !node.trim().is_empty())
-        .collect::<BTreeSet<_>>();
     let gpu_rows_miss_a_node =
-        !filtered_gpu_rows.is_empty() && named_gpu_nodes.len().max(1) < expected_nodes as usize;
+        has_gpu_rows && named_gpu_node_count.max(1) < expected_nodes as usize;
     let partial_node_scope = !whole_allocation_observed || gpu_rows_miss_a_node;
     let full_deciding_events = full_events_by_collector
         .get(deciding_collector)
@@ -696,7 +743,7 @@ fn resolve_attempt_disclosure(
 
 /// Whether a GPU sample row describes a MIG slice rather than a physical GPU.
 pub(crate) fn is_mig_slice_row(row: &GpuDeviceSampleRow) -> bool {
-    row.device_kind.as_deref() == Some("mig")
+    row.is_mig()
 }
 
 pub(super) type MigParentKeySet = std::collections::BTreeSet<(u64, String, String)>;
@@ -711,83 +758,21 @@ pub(super) fn mig_covered_parents_with_compute(
     let mut util_parents = std::collections::BTreeSet::new();
     let mut mem_parents = std::collections::BTreeSet::new();
     for row in rows {
-        if !is_mig_slice_row(row) {
+        let Some(parent) = row.mig_parent_uuid() else {
             continue;
-        }
+        };
         let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) else {
             continue;
         };
-        let Some(parent) = row.parent_uuid.as_deref().filter(|s| !s.trim().is_empty()) else {
-            continue;
-        };
         let key = (ts, row.node.clone().unwrap_or_default(), parent.to_string());
-        if parse_f64(row.utilization_gpu.as_deref()).is_some_and(f64::is_finite) {
+        if row.utilization_gpu_reading().non_negative().is_some() {
             util_parents.insert(key.clone());
         }
-        if parse_u64(row.memory_used_mib.as_deref()).is_some() {
+        if row.memory_used_mib_reading().as_u64_rounded().is_some() {
             mem_parents.insert(key);
         }
     }
     (util_parents, mem_parents)
-}
-
-fn aggregate_gpu_ticks(
-    rows: &[GpuDeviceSampleRow],
-    window: Option<(u64, u64)>,
-) -> (Vec<(u64, f64)>, Option<u64>) {
-    let (util_parents, mem_parents) = mig_covered_parents_with_compute(rows);
-    let mut by_ts: BTreeMap<u64, Vec<f64>> = BTreeMap::new();
-    let mut peak_mem: Option<u64> = None;
-    for row in rows {
-        let parsed_ts = parse_rfc3339_utc_unix(&row.sampled_at);
-        let parent_key = (!is_mig_slice_row(row))
-            .then(|| {
-                parsed_ts.and_then(|ts| {
-                    row.uuid
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .map(|uuid| (ts, row.node.clone().unwrap_or_default(), uuid.to_string()))
-                })
-            })
-            .flatten();
-        let skip_mem = parent_key
-            .as_ref()
-            .is_some_and(|key| mem_parents.contains(key));
-        let skip_util = parent_key
-            .as_ref()
-            .is_some_and(|key| util_parents.contains(key));
-        let mem_in_window = match window {
-            None => true,
-            Some((w_start, w_end)) => parsed_ts.is_some_and(|ts| ts >= w_start && ts <= w_end),
-        };
-        if mem_in_window
-            && !skip_mem
-            && let Some(mem) = parse_u64(row.memory_used_mib.as_deref())
-        {
-            peak_mem = Some(peak_mem.map_or(mem, |curr| curr.max(mem)));
-        }
-        let Some(ts) = parsed_ts else {
-            continue;
-        };
-        if !skip_util
-            && let Some(util) = parse_f64(row.utilization_gpu.as_deref())
-            && util.is_finite()
-        {
-            by_ts.entry(ts).or_default().push(util);
-        }
-    }
-    let series = by_ts
-        .into_iter()
-        .filter_map(|(ts, values)| {
-            if values.is_empty() {
-                None
-            } else {
-                let mean = values.iter().sum::<f64>() / values.len() as f64;
-                Some((ts, mean))
-            }
-        })
-        .collect();
-    (series, peak_mem)
 }
 
 fn aggregate_cpu_ticks(rows: &[CpuSampleRow]) -> Vec<(u64, f64)> {
@@ -1424,13 +1409,251 @@ pub(super) fn gpu_node_coverage_gaps(
     (outages, unobserved_ticks)
 }
 
+/// Borrowed string interner for compact GPU rollup tables (`PERF-08`).
+#[derive(Default)]
+struct StrInterner<'a> {
+    to_id: BTreeMap<&'a str, u32>,
+    strings: Vec<&'a str>,
+}
+
+impl<'a> StrInterner<'a> {
+    fn intern(&mut self, value: &'a str) -> u32 {
+        if let Some(&id) = self.to_id.get(value) {
+            return id;
+        }
+        let id = self.strings.len() as u32;
+        self.strings.push(value);
+        self.to_id.insert(value, id);
+        id
+    }
+
+    fn resolve(&self, id: u32) -> &'a str {
+        self.strings[id as usize]
+    }
+}
+
+struct CompactGpuRow {
+    ts: Option<u64>,
+    node: u32,
+    device: u32,
+    uuid: Option<u32>,
+    is_mig: bool,
+    util: Option<f64>,
+    mem_mib: Option<u64>,
+    power_w: Option<f64>,
+}
+
+/// Single-pass parsed & string-interned GPU sample table shared by all
+/// `summarize_observations` rollups (`PERF-08`).
+struct ParsedGpuTable<'a> {
+    interner: StrInterner<'a>,
+    rows: Vec<CompactGpuRow>,
+    mig_util_parents: BTreeSet<(u64, u32, u32)>,
+    mig_mem_parents: BTreeSet<(u64, u32, u32)>,
+    node_timestamps: BTreeMap<u32, Vec<u64>>,
+}
+
+impl<'a> ParsedGpuTable<'a> {
+    fn from_rows(gpu_rows: &'a [GpuDeviceSampleRow]) -> Self {
+        let mut interner = StrInterner::default();
+        let mut rows = Vec::with_capacity(gpu_rows.len());
+        let mut mig_util_parents = BTreeSet::new();
+        let mut mig_mem_parents = BTreeSet::new();
+        let mut node_timestamps: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
+
+        for row in gpu_rows {
+            let ts = parse_rfc3339_utc_unix(&row.sampled_at);
+            let node_str = row.node.as_deref().unwrap_or("");
+            let node = interner.intern(node_str);
+            let uuid_str = row.uuid.as_deref().filter(|s| !s.trim().is_empty());
+            let uuid = uuid_str.map(|s| interner.intern(s));
+            let dev_str = uuid_str
+                .or_else(|| row.index.as_deref().filter(|s| !s.trim().is_empty()))
+                .unwrap_or("0");
+            let device = interner.intern(dev_str);
+            let is_mig = is_mig_slice_row(row);
+            let util = row.utilization_gpu_reading().non_negative();
+            let mem_mib = row.memory_used_mib_reading().as_u64_rounded();
+            let power_w = row.power_draw_w_reading().non_negative();
+
+            if let Some(ts) = ts {
+                node_timestamps.entry(node).or_default().push(ts);
+                if let Some(parent) = row.mig_parent_uuid() {
+                    let parent_id = interner.intern(parent);
+                    if util.is_some() {
+                        mig_util_parents.insert((ts, node, parent_id));
+                    }
+                    if mem_mib.is_some() {
+                        mig_mem_parents.insert((ts, node, parent_id));
+                    }
+                }
+            }
+
+            rows.push(CompactGpuRow {
+                ts,
+                node,
+                device,
+                uuid,
+                is_mig,
+                util,
+                mem_mib,
+                power_w,
+            });
+        }
+
+        for stamps in node_timestamps.values_mut() {
+            stamps.sort_unstable();
+            stamps.dedup();
+        }
+
+        Self {
+            interner,
+            rows,
+            mig_util_parents,
+            mig_mem_parents,
+            node_timestamps,
+        }
+    }
+
+    fn aggregate_gpu_ticks(
+        &self,
+        window: Option<(u64, u64)>,
+    ) -> (Vec<(u64, f64)>, Option<u64>, Option<u64>) {
+        let mut by_ts: BTreeMap<u64, (f64, usize)> = BTreeMap::new();
+        let mut mem_by_ts: BTreeMap<u64, BTreeMap<(u32, u32), u64>> = BTreeMap::new();
+        let mut peak_mem: Option<u64> = None;
+        for row in &self.rows {
+            let parent_key = (!row.is_mig)
+                .then(|| row.ts.zip(row.uuid).map(|(ts, uuid)| (ts, row.node, uuid)))
+                .flatten();
+            let skip_mem = parent_key
+                .as_ref()
+                .is_some_and(|key| self.mig_mem_parents.contains(key));
+            let skip_util = parent_key
+                .as_ref()
+                .is_some_and(|key| self.mig_util_parents.contains(key));
+            let mem_in_window = match window {
+                None => true,
+                Some((w_start, w_end)) => row.ts.is_some_and(|ts| ts >= w_start && ts <= w_end),
+            };
+            if mem_in_window
+                && !skip_mem
+                && let Some(mem) = row.mem_mib
+            {
+                peak_mem = Some(peak_mem.map_or(mem, |curr| curr.max(mem)));
+                if let Some(ts) = row.ts {
+                    mem_by_ts
+                        .entry(ts)
+                        .or_default()
+                        .insert((row.node, row.device), mem);
+                }
+            }
+            let Some(ts) = row.ts else {
+                continue;
+            };
+            if !skip_util && let Some(util) = row.util {
+                let entry = by_ts.entry(ts).or_insert((0.0, 0));
+                entry.0 += util;
+                entry.1 += 1;
+            }
+        }
+        let peak_fleet_mem = mem_by_ts
+            .values()
+            .map(|devs| devs.values().copied().fold(0_u64, u64::saturating_add))
+            .max();
+        let series = by_ts
+            .into_iter()
+            .filter(|&(_, (_, count))| count > 0)
+            .map(|(ts, (sum, count))| (ts, sum / count as f64))
+            .collect();
+        (series, peak_mem, peak_fleet_mem)
+    }
+
+    fn node_observed_near(&self, node_id: u32, target_ts: u64) -> bool {
+        let Some(stamps) = self.node_timestamps.get(&node_id) else {
+            return false;
+        };
+        let lo = target_ts.saturating_sub(2);
+        let hi = target_ts.saturating_add(2);
+        let idx = stamps.partition_point(|&ts| ts < lo);
+        stamps.get(idx).is_some_and(|&ts| ts <= hi)
+    }
+
+    fn node_coverage_gaps(
+        &self,
+        node_id: u32,
+        sorted_gpu_events: &[&CoverageEvent],
+    ) -> (Vec<(u64, u64)>, Vec<u64>) {
+        let mut outages = Vec::new();
+        let mut unobserved_ticks = Vec::new();
+        for event in sorted_gpu_events {
+            let is_full_outage =
+                event.observed_nodes == 0 || event.scope == CollectorCoverageScope::Unknown;
+            let is_partial_for_node = (event.scope == CollectorCoverageScope::BatchNode
+                || event.degraded
+                || (event.expected_nodes > 1 && event.observed_nodes < event.expected_nodes))
+                && !self.node_observed_near(node_id, event.ts);
+            if is_full_outage || is_partial_for_node {
+                unobserved_ticks.push(event.ts);
+            }
+        }
+        for pair in sorted_gpu_events.windows(2) {
+            let left = pair[0];
+            let right = pair[1];
+            if right.ts <= left.ts {
+                continue;
+            }
+            let is_full_outage =
+                left.observed_nodes == 0 || left.scope == CollectorCoverageScope::Unknown;
+            let is_partial_for_node = (left.scope == CollectorCoverageScope::BatchNode
+                || left.degraded
+                || (left.expected_nodes > 1 && left.observed_nodes < left.expected_nodes))
+                && !self.node_observed_near(node_id, left.ts);
+            if is_full_outage || is_partial_for_node {
+                outages.push((left.ts, right.ts));
+            }
+        }
+        (outages, unobserved_ticks)
+    }
+}
+
+type NodeCoverageGaps = (Vec<(u64, u64)>, Vec<u64>);
+
+/// Stable-sorts `(ts, val)` samples by timestamp and keeps the last value for
+/// each duplicate `ts` (matching `BTreeMap::insert` semantics with flat Vec
+/// layout and zero per-node heap allocations).
+fn sort_dedup_last_by_ts(series: &mut Vec<(u64, f64)>) {
+    if series.len() <= 1 {
+        return;
+    }
+    series.sort_by_key(|(ts, _)| *ts);
+    let mut write = 0usize;
+    for read in 1..series.len() {
+        if series[read].0 == series[write].0 {
+            series[write].1 = series[read].1;
+        } else {
+            write += 1;
+            series[write] = series[read];
+        }
+    }
+    series.truncate(write + 1);
+}
+
 pub(super) fn has_interior_gap(start: u64, end: u64, unobserved_ticks: &[u64]) -> bool {
-    unobserved_ticks.iter().any(|&ts| ts > start && ts < end)
+    let idx = unobserved_ticks.partition_point(|&ts| ts <= start);
+    unobserved_ticks.get(idx).is_some_and(|&ts| ts < end)
 }
 
 pub(super) fn uncovered_overlap_seconds(start: u64, end: u64, outages: &[(u64, u64)]) -> u64 {
+    if outages.is_empty() || end <= start {
+        return 0;
+    }
+    let first = outages.partition_point(|&(_, out_end)| out_end <= start);
     let mut overlap = 0u64;
-    for &(out_start, out_end) in outages {
+    for &(out_start, out_end) in &outages[first..] {
+        if out_start >= end {
+            break;
+        }
         let lo = start.max(out_start);
         let hi = end.min(out_end);
         if hi > lo {
@@ -1440,62 +1663,85 @@ pub(super) fn uncovered_overlap_seconds(start: u64, end: u64, outages: &[(u64, u
     overlap.min(end.saturating_sub(start))
 }
 
-/// Sums, per device, the covered seconds of every consecutive sample pair
-/// whose earlier sample is at or below `threshold_pct` utilization.
-///
-/// A pair with an unobserved tick of its node strictly inside is skipped, and
-/// outage stretches are subtracted (the per-node gap rule). A pair that
-/// survives and is a stalled stretch ([`credited_sample_pair`]) counts for one
-/// sampler interval only. Returns `(idle seconds, basis, stalled)`, where
-/// `stalled` says at least one pair was credited as a stalled stretch.
-fn compute_idle_gpu_seconds(
+struct IdleGpuRollup {
+    idle_gpu_seconds: Option<f64>,
+    observed_gpu_device_seconds: Option<f64>,
+    idle_gpu_basis: Option<String>,
+    idle_samples_stalled: bool,
+}
+
+/// Total observed GPU device-seconds across the exact same covered intervals
+/// integrated for `idle_gpu_seconds`. Used by trend totals so `LowerBound` runs
+/// never credit GPU outage gaps as active GPU-hours even when other collectors
+/// (such as `coverage.jsonl` or `cpu.jsonl`) kept emitting rows.
+pub(super) fn observed_gpu_utilization_device_seconds(
     gpu_rows: &[GpuDeviceSampleRow],
+    coverage_events: &[CoverageEvent],
+    sampler_interval_seconds: Option<u64>,
+) -> Option<f64> {
+    let parsed_gpu = ParsedGpuTable::from_rows(gpu_rows);
+    compute_idle_gpu_seconds_parsed(
+        &parsed_gpu,
+        coverage_events,
+        DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT,
+        sampler_interval_seconds,
+        None,
+    )
+    .observed_gpu_device_seconds
+}
+
+fn compute_idle_gpu_seconds_parsed(
+    parsed_gpu: &ParsedGpuTable<'_>,
     coverage_events: &[CoverageEvent],
     threshold_pct: f64,
     sampler_interval_seconds: Option<u64>,
     window: Option<(u64, u64)>,
-) -> (Option<f64>, Option<String>, bool) {
-    let (util_parents, _) = mig_covered_parents_with_compute(gpu_rows);
-    let mut by_device: BTreeMap<(String, String), BTreeMap<u64, f64>> = BTreeMap::new();
-    for row in gpu_rows {
-        let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) else {
+) -> IdleGpuRollup {
+    let mut by_device: BTreeMap<(u32, u32), Vec<(u64, f64)>> = BTreeMap::new();
+    for row in &parsed_gpu.rows {
+        let Some(ts) = row.ts else {
             continue;
         };
-        if !is_mig_slice_row(row)
-            && let Some(uuid) = row.uuid.as_deref().filter(|s| !s.trim().is_empty())
-            && util_parents.contains(&(ts, row.node.clone().unwrap_or_default(), uuid.to_string()))
+        if !row.is_mig
+            && let Some(uuid) = row.uuid
+            && parsed_gpu.mig_util_parents.contains(&(ts, row.node, uuid))
         {
             continue;
         }
-        let Some(util) = parse_f64(row.utilization_gpu.as_deref()).filter(|v| v.is_finite()) else {
+        let Some(util) = row.util else {
             continue;
         };
-        let node = row.node.clone().unwrap_or_default();
-        let dev = row
-            .uuid
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| row.index.clone().filter(|s| !s.trim().is_empty()))
-            .unwrap_or_else(|| "0".to_string());
-        by_device.entry((node, dev)).or_default().insert(ts, util);
+        by_device
+            .entry((row.node, row.device))
+            .or_default()
+            .push((ts, util));
     }
 
-    let node_timestamps = node_sample_timestamps_from_gpu_rows(gpu_rows);
+    let mut sorted_gpu_events: Vec<&CoverageEvent> = coverage_events
+        .iter()
+        .filter(|e| e.collector == "gpu")
+        .collect();
+    sorted_gpu_events.sort_by_key(|e| e.ts);
+    let mut node_gaps_cache: BTreeMap<u32, NodeCoverageGaps> = BTreeMap::new();
+
     let mut idle_seconds = 0.0;
+    let mut observed_device_seconds = 0.0;
     let mut interval_count = 0usize;
     let mut stalled_stretch = false;
-    let mut active_devices: BTreeSet<(&str, &str)> = BTreeSet::new();
-    for ((node, dev), samples) in &by_device {
-        let (outages, unobserved_ticks) =
-            gpu_node_coverage_gaps(node, &node_timestamps, coverage_events);
-        let series: Vec<(u64, f64)> = samples.iter().map(|(&ts, &u)| (ts, u)).collect();
+    let mut active_devices: BTreeSet<(u32, u32)> = BTreeSet::new();
+    let total_devices = by_device.len();
+    for ((node_id, dev_id), mut series) in by_device {
+        sort_dedup_last_by_ts(&mut series);
+        let (outages, unobserved_ticks) = node_gaps_cache
+            .entry(node_id)
+            .or_insert_with(|| parsed_gpu.node_coverage_gaps(node_id, &sorted_gpu_events));
         for pair in series.windows(2) {
             let start = pair[0].0;
             let end = pair[1].0;
             if end <= start {
                 continue;
             }
-            if has_interior_gap(start, end, &unobserved_ticks) {
+            if has_interior_gap(start, end, unobserved_ticks) {
                 continue;
             }
             let (credited_end, stalled) =
@@ -1507,101 +1753,125 @@ fn compute_idle_gpu_seconds(
                 continue;
             };
             let covered = (seg_end - seg_start)
-                .saturating_sub(uncovered_overlap_seconds(seg_start, seg_end, &outages));
+                .saturating_sub(uncovered_overlap_seconds(seg_start, seg_end, outages));
             if covered == 0 {
                 continue;
             }
             interval_count += 1;
-            active_devices.insert((node.as_str(), dev.as_str()));
+            active_devices.insert((node_id, dev_id));
+            observed_device_seconds += covered as f64;
             if pair[0].1 <= threshold_pct {
                 idle_seconds += covered as f64;
             }
         }
     }
     if interval_count == 0 {
-        return (None, None, stalled_stretch);
+        return IdleGpuRollup {
+            idle_gpu_seconds: None,
+            observed_gpu_device_seconds: None,
+            idle_gpu_basis: None,
+            idle_samples_stalled: stalled_stretch,
+        };
     }
     let device_count = if window.is_some() {
         active_devices.len()
     } else {
-        by_device.len()
+        total_devices
     };
-    (
-        Some(round2(idle_seconds)),
-        Some(format!(
+    IdleGpuRollup {
+        idle_gpu_seconds: Some(round2(idle_seconds)),
+        observed_gpu_device_seconds: Some(round2(observed_device_seconds)),
+        idle_gpu_basis: Some(format!(
             "observed_gpu_intervals (util <= {threshold_pct:.0}%, per-device time-weighted across {device_count} GPU(s) and {interval_count} intervals)"
         )),
-        stalled_stretch,
-    )
+        idle_samples_stalled: stalled_stretch,
+    }
 }
 
-/// Integrates physical-GPU board power (`power_draw_w`) over covered sampling
-/// intervals via the trapezoidal rule (`0.5 * (p0 + p1) * dt_covered`).
-///
-/// MIG slice rows (`device_kind == "mig"`) are explicitly excluded because
-/// board wattage is reported at physical-GPU granularity; skipping slice rows
-/// prevents multiplying board energy by the number of MIG instances.
-///
-/// A pair with an unobserved tick of its node strictly inside is skipped, and
-/// outage stretches are subtracted (the per-node gap rule). A pair that
-/// survives and is a stalled stretch ([`credited_sample_pair`]) contributes
-/// one sampler interval at the earlier sample's power, never a trapezoid
-/// towards a sample taken after the stall; the basis then reads
-/// `outage_excluded` like any other run whose total leaves a stretch out.
-///
-/// Returns `(joules, watt-hours, mean watts, basis, stalled)`, where `stalled`
-/// says at least one pair was credited as a stalled stretch.
-fn compute_gpu_energy(
-    gpu_rows: &[GpuDeviceSampleRow],
+struct GpuEnergyRollup {
+    gpu_energy_joules: Option<f64>,
+    gpu_energy_wh: Option<f64>,
+    gpu_power_mean_w: Option<f64>,
+    gpu_power_paired_wall_seconds: Option<f64>,
+    gpu_energy_basis: Option<String>,
+    power_samples_stalled: bool,
+}
+
+fn union_interval_seconds(intervals: &mut [(u64, u64)]) -> f64 {
+    if intervals.is_empty() {
+        return 0.0;
+    }
+    intervals.sort_by_key(|&(start, end)| (start, end));
+    let mut total = 0_u64;
+    let mut cur_start = intervals[0].0;
+    let mut cur_end = intervals[0].1;
+    for &(start, end) in &intervals[1..] {
+        if end <= start {
+            continue;
+        }
+        if start <= cur_end {
+            cur_end = cur_end.max(end);
+        } else {
+            total = total.saturating_add(cur_end.saturating_sub(cur_start));
+            cur_start = start;
+            cur_end = end;
+        }
+    }
+    total = total.saturating_add(cur_end.saturating_sub(cur_start));
+    total as f64
+}
+
+fn compute_gpu_energy_parsed(
+    parsed_gpu: &ParsedGpuTable<'_>,
     coverage_events: &[CoverageEvent],
     sampler_interval_seconds: Option<u64>,
     window: Option<(u64, u64)>,
-) -> (Option<f64>, Option<f64>, Option<f64>, Option<String>, bool) {
-    let mut by_device: BTreeMap<(String, String), BTreeMap<u64, f64>> = BTreeMap::new();
-    for row in gpu_rows {
-        if is_mig_slice_row(row) {
+) -> GpuEnergyRollup {
+    let mut by_device: BTreeMap<(u32, u32), Vec<(u64, f64)>> = BTreeMap::new();
+    for row in &parsed_gpu.rows {
+        if row.is_mig {
             continue;
         }
-        let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) else {
+        let Some(ts) = row.ts else {
             continue;
         };
-        let Some(power_w) =
-            parse_f64(row.power_draw_w.as_deref()).filter(|v| v.is_finite() && *v >= 0.0)
-        else {
+        let Some(power_w) = row.power_w else {
             continue;
         };
-        let node = row.node.clone().unwrap_or_default();
-        let dev = row
-            .uuid
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| row.index.clone().filter(|s| !s.trim().is_empty()))
-            .unwrap_or_else(|| "0".to_string());
         by_device
-            .entry((node, dev))
+            .entry((row.node, row.device))
             .or_default()
-            .insert(ts, power_w);
+            .push((ts, power_w));
     }
 
-    let node_timestamps = node_sample_timestamps_from_gpu_rows(gpu_rows);
+    let mut sorted_gpu_events: Vec<&CoverageEvent> = coverage_events
+        .iter()
+        .filter(|e| e.collector == "gpu")
+        .collect();
+    sorted_gpu_events.sort_by_key(|e| e.ts);
+    let mut node_gaps_cache: BTreeMap<u32, NodeCoverageGaps> = BTreeMap::new();
+
     let mut total_joules = 0.0_f64;
     let mut total_covered_device_seconds = 0.0_f64;
+    let mut paired_wall_intervals: Vec<(u64, u64)> = Vec::new();
     let mut interval_count = 0usize;
     let mut excluded_outage = false;
     let mut stalled_stretch = false;
-    let mut active_devices: BTreeSet<(&str, &str)> = BTreeSet::new();
+    let mut active_devices: BTreeSet<(u32, u32)> = BTreeSet::new();
+    let total_devices = by_device.len();
 
-    for ((node, dev), samples) in &by_device {
-        let (outages, unobserved_ticks) =
-            gpu_node_coverage_gaps(node, &node_timestamps, coverage_events);
-        let series: Vec<(u64, f64)> = samples.iter().map(|(&ts, &p)| (ts, p)).collect();
+    for ((node_id, dev_id), mut series) in by_device {
+        sort_dedup_last_by_ts(&mut series);
+        let (outages, unobserved_ticks) = node_gaps_cache
+            .entry(node_id)
+            .or_insert_with(|| parsed_gpu.node_coverage_gaps(node_id, &sorted_gpu_events));
         for pair in series.windows(2) {
             let start = pair[0].0;
             let end = pair[1].0;
             if end <= start {
                 continue;
             }
-            if has_interior_gap(start, end, &unobserved_ticks) {
+            if has_interior_gap(start, end, unobserved_ticks) {
                 if clip_interval(start, end, window).is_some() {
                     excluded_outage = true;
                 }
@@ -1618,11 +1888,11 @@ fn compute_gpu_energy(
                 continue;
             };
             if window.is_none() {
-                let overlap = uncovered_overlap_seconds(start, credited_end, &outages);
-                if overlap > 0 {
+                let covered_segs = subtract_outage_intervals(start, credited_end, outages);
+                let covered: u64 = covered_segs.iter().map(|(a, b)| b - a).sum();
+                if covered < (credited_end - start) {
                     excluded_outage = true;
                 }
-                let covered = (credited_end - start).saturating_sub(overlap);
                 if covered == 0 {
                     continue;
                 }
@@ -1632,10 +1902,11 @@ fn compute_gpu_energy(
                 let later_power = if stalled { pair[0].1 } else { pair[1].1 };
                 total_joules += 0.5 * (pair[0].1 + later_power) * covered_f;
                 total_covered_device_seconds += covered_f;
+                paired_wall_intervals.extend(covered_segs);
                 interval_count += 1;
-                active_devices.insert((node.as_str(), dev.as_str()));
+                active_devices.insert((node_id, dev_id));
             } else {
-                let covered_segs = subtract_outage_intervals(seg_start, seg_end, &outages);
+                let covered_segs = subtract_outage_intervals(seg_start, seg_end, outages);
                 let covered_len: u64 = covered_segs.iter().map(|(a, b)| b - a).sum();
                 if covered_len < (seg_end - seg_start) {
                     excluded_outage = true;
@@ -1644,7 +1915,7 @@ fn compute_gpu_energy(
                     continue;
                 }
                 let span_f = (end - start) as f64;
-                for (a, b) in covered_segs {
+                for &(a, b) in &covered_segs {
                     let dt = (b - a) as f64;
                     let (pa, pb) = if stalled {
                         (pair[0].1, pair[0].1)
@@ -1659,37 +1930,47 @@ fn compute_gpu_energy(
                     total_joules += 0.5 * (pa + pb) * dt;
                     total_covered_device_seconds += dt;
                 }
+                paired_wall_intervals.extend(covered_segs);
                 interval_count += 1;
-                active_devices.insert((node.as_str(), dev.as_str()));
+                active_devices.insert((node_id, dev_id));
             }
         }
     }
 
     if interval_count == 0 || total_covered_device_seconds <= 0.0 {
-        return (None, None, None, None, stalled_stretch);
+        return GpuEnergyRollup {
+            gpu_energy_joules: None,
+            gpu_energy_wh: None,
+            gpu_power_mean_w: None,
+            gpu_power_paired_wall_seconds: None,
+            gpu_energy_basis: None,
+            power_samples_stalled: stalled_stretch,
+        };
     }
 
     let device_count = if window.is_some() {
         active_devices.len()
     } else {
-        by_device.len()
+        total_devices
     };
     let wh = total_joules / 3600.0;
     let mean_w = total_joules / total_covered_device_seconds;
+    let paired_wall_s = union_interval_seconds(&mut paired_wall_intervals);
     let outage_suffix = if excluded_outage {
         ", outage_excluded"
     } else {
         ""
     };
-    (
-        Some(round2(total_joules)),
-        Some(round4(wh)),
-        Some(round2(mean_w)),
-        Some(format!(
+    GpuEnergyRollup {
+        gpu_energy_joules: Some(round2(total_joules)),
+        gpu_energy_wh: Some(round4(wh)),
+        gpu_power_mean_w: Some(round2(mean_w)),
+        gpu_power_paired_wall_seconds: Some(round2(paired_wall_s)),
+        gpu_energy_basis: Some(format!(
             "trapezoidal_power_draw_w_covered ({device_count} physical GPU(s), {interval_count} intervals{outage_suffix})"
         )),
-        stalled_stretch,
-    )
+        power_samples_stalled: stalled_stretch,
+    }
 }
 
 pub(super) fn round2(value: f64) -> f64 {
@@ -3228,5 +3509,155 @@ mod tests {
         assert!(tail.unobserved_tail_known);
         assert_eq!(tail.observed_seconds, 5.0);
         assert_eq!(tail.uncovered_seconds, 10.0);
+    }
+
+    #[test]
+    fn energy_integrated_seconds_and_power_denominator_note_flag_interior_gaps_and_parse_unit_suffixes()
+     {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let record = write_stall_run(tmpdir.path(), "9206", &[], &[], 10);
+        let meta: SamplerMetaFile = serde_json::from_str(
+            r#"{"sampler_protocol":1,"interval_seconds":10,"collectors":[{"name":"gpu","enabled":true,"available":true}]}"#,
+        )
+        .expect("meta");
+
+        // Unit-suffixed GPU rows ("85 %", "4096 MiB", "200.0 W") and "[N/A]"
+        // parse cleanly, and a gapless run needs no denominator note.
+        let clean = RecordedTelemetry::from_lines(
+            Some(meta.clone()),
+            &[
+                r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n0","index":"0","uuid":"GPU-0","utilization_gpu":"85 %","memory_used_mib":"4096 MiB","memory_total_mib":"81920 MiB","power_draw_w":"200.0 W"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:10Z","node":"n0","index":"0","uuid":"GPU-0","utilization_gpu":"85 %","memory_used_mib":"4096 MiB","memory_total_mib":"81920 MiB","power_draw_w":"200.0 W"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:10Z","node":"n0","index":"1","uuid":"GPU-1","utilization_gpu":"[N/A]","memory_used_mib":"n/a","power_draw_w":"[N/A]"}"#.to_string(),
+            ],
+            &[],
+            &[],
+        );
+        let clean_view = TelemetryView::new(&clean, None);
+        let clean_summary =
+            summarize_observations(&record, None, None, (None, None), None, &clean_view, None)
+                .summary
+                .expect("clean summary");
+        assert_eq!(
+            clean_summary.gpu_util_pct.as_ref().and_then(|d| d.mean),
+            Some(85.0)
+        );
+        assert_eq!(clean_summary.gpu_energy_joules, Some(2000.0));
+        assert_eq!(clean_summary.gpu_energy_integrated_seconds(), Some(10.0));
+        assert_eq!(clean_summary.power_denominator_note(), None);
+
+        // Explicit interior outage at 10:00:20 (`observed_nodes: 0`) splits the
+        // sample pair (10:00:10, 10:00:30), so trapezoidal power integrates
+        // [0, 10] + [30, 40] = 20s while coverage credits [0, 10] + [10, 20] + [30, 40] = 30s.
+        let gapped = RecordedTelemetry::from_lines(
+            Some(meta),
+            &[
+                r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n0","index":"0","uuid":"GPU-0","utilization_gpu":"80","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:10Z","node":"n0","index":"0","uuid":"GPU-0","utilization_gpu":"80","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:30Z","node":"n0","index":"0","uuid":"GPU-0","utilization_gpu":"80","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:40Z","node":"n0","index":"0","uuid":"GPU-0","utilization_gpu":"80","power_draw_w":"200.0"}"#.to_string(),
+            ],
+            &[],
+            &[
+                r#"{"ts":1775815200,"collector":"gpu","scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false}"#.to_string(),
+                r#"{"ts":1775815210,"collector":"gpu","scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false}"#.to_string(),
+                r#"{"ts":1775815220,"collector":"gpu","scope":"unknown","expected_nodes":1,"observed_nodes":0,"degraded":true,"reason":"sampler_timeout"}"#.to_string(),
+                r#"{"ts":1775815230,"collector":"gpu","scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false}"#.to_string(),
+                r#"{"ts":1775815240,"collector":"gpu","scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false}"#.to_string(),
+            ],
+        );
+        let gapped_view = TelemetryView::new(&gapped, None);
+        let gapped_summary =
+            summarize_observations(&record, None, None, (None, None), None, &gapped_view, None)
+                .summary
+                .expect("gapped summary");
+        assert_eq!(gapped_summary.observed_seconds, 30.0);
+        assert_eq!(gapped_summary.gpu_energy_integrated_seconds(), Some(20.0));
+        let note = gapped_summary
+            .power_denominator_note()
+            .expect("expected denominator note when integrated < observed");
+        assert!(note.contains("20s") && note.contains("30s"), "{note}");
+    }
+
+    #[test]
+    fn multi_gpu_summary_tracks_peak_fleet_memory_and_compares_paired_wall_seconds_not_gpu_seconds()
+    {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let record = write_stall_run(tmpdir.path(), "9207", &[], &[], 10);
+        let meta: SamplerMetaFile = serde_json::from_str(
+            r#"{"sampler_protocol":1,"interval_seconds":10,"collectors":[{"name":"gpu","enabled":true,"available":true}]}"#,
+        )
+        .expect("meta");
+
+        // Gapless 4-GPU run for 20s wall: 4 * 20s = 80 GPU-seconds, 20s paired wall-seconds.
+        // GPU 0..3 hold 10000, 12000, 15000, 20000 MiB at tick 1 -> single-GPU peak 20000, fleet peak 57000.
+        let clean_multi = RecordedTelemetry::from_lines(
+            Some(meta.clone()),
+            &[
+                r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n0","index":"0","uuid":"GPU-0","utilization_gpu":"80","memory_used_mib":"10000","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n0","index":"1","uuid":"GPU-1","utilization_gpu":"80","memory_used_mib":"12000","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n0","index":"2","uuid":"GPU-2","utilization_gpu":"80","memory_used_mib":"15000","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n0","index":"3","uuid":"GPU-3","utilization_gpu":"80","memory_used_mib":"20000","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:10Z","node":"n0","index":"0","uuid":"GPU-0","utilization_gpu":"80","memory_used_mib":"8000","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:10Z","node":"n0","index":"1","uuid":"GPU-1","utilization_gpu":"80","memory_used_mib":"8000","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:10Z","node":"n0","index":"2","uuid":"GPU-2","utilization_gpu":"80","memory_used_mib":"8000","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:10Z","node":"n0","index":"3","uuid":"GPU-3","utilization_gpu":"80","memory_used_mib":"8000","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:20Z","node":"n0","index":"0","uuid":"GPU-0","utilization_gpu":"80","memory_used_mib":"5000","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:20Z","node":"n0","index":"1","uuid":"GPU-1","utilization_gpu":"80","memory_used_mib":"5000","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:20Z","node":"n0","index":"2","uuid":"GPU-2","utilization_gpu":"80","memory_used_mib":"5000","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:20Z","node":"n0","index":"3","uuid":"GPU-3","utilization_gpu":"80","memory_used_mib":"5000","power_draw_w":"200.0"}"#.to_string(),
+            ],
+            &[],
+            &[],
+        );
+        let view = TelemetryView::new(&clean_multi, None);
+        let summary = summarize_observations(&record, None, None, (None, None), None, &view, None)
+            .summary
+            .expect("summary");
+        assert_eq!(summary.peak_gpu_memory_mib, Some(20_000));
+        assert_eq!(summary.peak_fleet_gpu_memory_mib, Some(57_000));
+        assert_eq!(summary.observed_seconds, 20.0);
+        assert_eq!(summary.gpu_energy_integrated_seconds(), Some(80.0));
+        assert_eq!(summary.gpu_power_paired_wall_seconds, Some(20.0));
+        assert_eq!(
+            summary.power_denominator_note(),
+            None,
+            "gapless multi-GPU run must not emit a bogus GPU-seconds vs wall-seconds note"
+        );
+
+        // Gapped 2-GPU run: 30s wall observed, 20s paired wall (40 GPU-seconds!).
+        // Must STILL emit the gap note (comparing 20s paired wall vs 30s observed wall).
+        let gapped_multi = RecordedTelemetry::from_lines(
+            Some(meta),
+            &[
+                r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n0","index":"0","uuid":"GPU-0","utilization_gpu":"80","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n0","index":"1","uuid":"GPU-1","utilization_gpu":"80","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:10Z","node":"n0","index":"0","uuid":"GPU-0","utilization_gpu":"80","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:10Z","node":"n0","index":"1","uuid":"GPU-1","utilization_gpu":"80","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:30Z","node":"n0","index":"0","uuid":"GPU-0","utilization_gpu":"80","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:30Z","node":"n0","index":"1","uuid":"GPU-1","utilization_gpu":"80","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:40Z","node":"n0","index":"0","uuid":"GPU-0","utilization_gpu":"80","power_draw_w":"200.0"}"#.to_string(),
+                r#"{"sampled_at":"2026-04-10T10:00:40Z","node":"n0","index":"1","uuid":"GPU-1","utilization_gpu":"80","power_draw_w":"200.0"}"#.to_string(),
+            ],
+            &[],
+            &[
+                r#"{"ts":1775815200,"collector":"gpu","scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false}"#.to_string(),
+                r#"{"ts":1775815210,"collector":"gpu","scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false}"#.to_string(),
+                r#"{"ts":1775815220,"collector":"gpu","scope":"unknown","expected_nodes":1,"observed_nodes":0,"degraded":true,"reason":"sampler_timeout"}"#.to_string(),
+                r#"{"ts":1775815230,"collector":"gpu","scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false}"#.to_string(),
+                r#"{"ts":1775815240,"collector":"gpu","scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false}"#.to_string(),
+            ],
+        );
+        let gapped_view = TelemetryView::new(&gapped_multi, None);
+        let gapped_summary =
+            summarize_observations(&record, None, None, (None, None), None, &gapped_view, None)
+                .summary
+                .expect("gapped multi summary");
+        assert_eq!(gapped_summary.observed_seconds, 30.0);
+        assert_eq!(gapped_summary.gpu_power_paired_wall_seconds, Some(20.0));
+        let note = gapped_summary
+            .power_denominator_note()
+            .expect("gapped multi-GPU run must report paired wall-seconds shortfall");
+        assert!(note.contains("20s") && note.contains("30s"), "{note}");
     }
 }

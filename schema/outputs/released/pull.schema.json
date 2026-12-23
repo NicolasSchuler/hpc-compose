@@ -1,0 +1,65 @@
+{
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/pull.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Machine-readable output for `pull --format json`.",
+  "properties": {
+    "bundles": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "bytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "cluster_path": {
+      "type": "string"
+    },
+    "exported": {
+      "type": "boolean"
+    },
+    "files": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "into": {
+      "type": "string"
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "login_host": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "ssh_multiplex_hint": {
+      "type": "string"
+    },
+    "suggested_command": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "job_id",
+    "bundles",
+    "cluster_path",
+    "into",
+    "files",
+    "bytes",
+    "suggested_command",
+    "ssh_multiplex_hint"
+  ],
+  "title": "PullOutput",
+  "type": "object"
+}

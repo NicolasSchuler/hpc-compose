@@ -6,15 +6,19 @@ use crate::insight::run_telemetry::{
     mig_slice_has_parent, parse_metric_f64,
 };
 use crate::job::measurements::{
-    CoverageEvent, CpuSampleRow, GpuDeviceSampleRow, metrics_dir_for_record,
+    CoverageEvent, CpuSampleRow, GpuDeviceSampleRow, RecordedTelemetry, StatsOptions,
+    StatsSnapshot, live_stats_from_observation, metrics_dir_for_record,
 };
+use crate::job::observations::{JobObservation, SchedulerStatus};
 use crate::job::repository::SubmissionRecord;
 use crate::time_util::parse_rfc3339_utc_unix;
+use crate::tracked_paths::MetricsFile;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// Bytes one poll reads from one sampler file at most; a long run's files
 /// are caught up over several polls.
@@ -58,6 +62,21 @@ fn sampler_file_identity(_metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
 /// the next read. Non-regular files (such as FIFOs) are skipped without
 /// opening so the UI thread never hangs.
 pub(super) fn read_sampler_lines(path: &Path, cursor: &mut SamplerFileCursor) -> SamplerFileRead {
+    read_sampler_lines_with_limit(path, cursor, MAX_SAMPLER_READ_BYTES, false)
+}
+
+/// Reads complete appended lines up to `max_bytes`. When `seek_tail_on_attach`
+/// is `true` and the cursor is attaching fresh (`offset == 0`, no prior file
+/// identity) to a file already larger than `max_bytes`, seeks to the final
+/// `max_bytes` window and discards the partial leading line so the first poll
+/// catches up to current EOF telemetry immediately instead of reading stale
+/// chunks from the beginning of a long-running job.
+fn read_sampler_lines_with_limit(
+    path: &Path,
+    cursor: &mut SamplerFileCursor,
+    max_bytes: u64,
+    seek_tail_on_attach: bool,
+) -> SamplerFileRead {
     match std::fs::metadata(path) {
         Ok(meta) if meta.is_file() => {}
         Ok(_) => {
@@ -97,13 +116,21 @@ pub(super) fn read_sampler_lines(path: &Path, cursor: &mut SamplerFileCursor) ->
     {
         return SamplerFileRead::Restart;
     }
+    let attaching = cursor.identity.is_none() && cursor.offset == 0;
     cursor.identity = identity;
-    let available = metadata.len() - cursor.offset;
+    let file_len = metadata.len();
+    let skip_first_partial = if attaching && seek_tail_on_attach && file_len > max_bytes {
+        cursor.offset = file_len - max_bytes;
+        true
+    } else {
+        false
+    };
+    let available = file_len.saturating_sub(cursor.offset);
     if available == 0 {
         cursor.at_end = true;
         return SamplerFileRead::Lines(Vec::new());
     }
-    let wanted = available.min(MAX_SAMPLER_READ_BYTES);
+    let wanted = available.min(max_bytes);
     let mut buffer = Vec::with_capacity(wanted as usize);
     if file.seek(SeekFrom::Start(cursor.offset)).is_err()
         || Read::by_ref(&mut file)
@@ -114,15 +141,23 @@ pub(super) fn read_sampler_lines(path: &Path, cursor: &mut SamplerFileCursor) ->
         cursor.at_end = false;
         return SamplerFileRead::Lines(Vec::new());
     }
-    let consumed = match buffer.iter().rposition(|byte| *byte == b'\n') {
-        Some(position) => position + 1,
+    let start_idx = if skip_first_partial {
+        match buffer.iter().position(|&byte| byte == b'\n') {
+            Some(position) => position + 1,
+            None => buffer.len(),
+        }
+    } else {
+        0
+    };
+    let consumed = match buffer[start_idx..].iter().rposition(|byte| *byte == b'\n') {
+        Some(rel_pos) => start_idx + rel_pos + 1,
         // A single line longer than a whole read is skipped, not retried.
-        None if buffer.len() as u64 >= MAX_SAMPLER_READ_BYTES => buffer.len(),
-        None => 0,
+        None if start_idx == 0 && buffer.len() as u64 >= max_bytes => buffer.len(),
+        None => start_idx,
     };
     cursor.offset += consumed as u64;
     cursor.at_end = buffer.len() as u64 == available;
-    let lines = buffer[..consumed]
+    let lines = buffer[start_idx..consumed]
         .split(|&byte| byte == b'\n')
         .filter_map(|line| std::str::from_utf8(line).ok())
         .filter(|line| !line.trim().is_empty())
@@ -136,7 +171,7 @@ pub(super) fn read_sampler_lines(path: &Path, cursor: &mut SamplerFileCursor) ->
 pub(super) const DEFAULT_SAMPLER_INTERVAL_SECONDS: u64 = 5;
 
 fn read_sampler_interval_from_meta(dir: &Path) -> Option<u64> {
-    let path = dir.join("meta.json");
+    let path = MetricsFile::Meta.path_in(dir);
     if !std::fs::metadata(&path).is_ok_and(|meta| meta.is_file()) {
         return None;
     }
@@ -146,6 +181,195 @@ fn read_sampler_interval_from_meta(dir: &Path) -> Option<u64> {
         .get("interval_seconds")
         .and_then(serde_json::Value::as_u64)
         .filter(|&seconds| seconds > 0)
+}
+
+/// Incremental byte-offset reader for the background watch worker's periodic
+/// live-stats projection (`PERF-09`). Keeps one [`SamplerFileCursor`] per
+/// sampler file (`gpu.jsonl`, `cpu.jsonl`, `coverage.jsonl`, `slurm.jsonl`) and
+/// caches `meta.json` by `(len, mtime)` so steady-state 5 s watch ticks only
+/// read newly appended bytes instead of re-reading multi-MB tails.
+pub(super) struct WatchMetricsTail {
+    record: SubmissionRecord,
+    dir: Option<PathBuf>,
+    meta_stamp: Option<(u64, SystemTime)>,
+    gpu: SamplerFileCursor,
+    cpu: SamplerFileCursor,
+    coverage: SamplerFileCursor,
+    slurm: SamplerFileCursor,
+    watchdog_window_seconds: u64,
+    max_read_bytes: u64,
+    telemetry: RecordedTelemetry,
+}
+
+impl WatchMetricsTail {
+    pub(super) fn new(record: SubmissionRecord) -> Self {
+        let watchdog_window_seconds = max_configured_watchdog_window_seconds(&record);
+        Self {
+            record,
+            dir: None,
+            meta_stamp: None,
+            gpu: SamplerFileCursor::default(),
+            cpu: SamplerFileCursor::default(),
+            coverage: SamplerFileCursor::default(),
+            slurm: SamplerFileCursor::default(),
+            watchdog_window_seconds,
+            max_read_bytes: MAX_SAMPLER_READ_BYTES,
+            telemetry: RecordedTelemetry::new_incremental(),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.meta_stamp = None;
+        self.gpu = SamplerFileCursor::default();
+        self.cpu = SamplerFileCursor::default();
+        self.coverage = SamplerFileCursor::default();
+        self.slurm = SamplerFileCursor::default();
+        self.telemetry.reset_incremental();
+    }
+
+    /// Reads any newly appended sampler lines (and refreshed `meta.json`) and
+    /// projects a live [`StatsSnapshot`] from the incremental telemetry buffer.
+    pub(super) fn poll_live_stats(
+        &mut self,
+        now_unix: u64,
+        options: &StatsOptions,
+        prefetched: SchedulerStatus,
+        observation: &JobObservation,
+    ) -> anyhow::Result<StatsSnapshot> {
+        self.refresh_files(now_unix);
+        if !self.telemetry.has_meta() {
+            return live_stats_from_observation(&self.record, options, prefetched, observation);
+        }
+        self.telemetry
+            .live_stats_from_observation(&self.record, options, prefetched, observation)
+    }
+
+    fn refresh_files(&mut self, now_unix: u64) {
+        let dir = metrics_dir_for_record(&self.record);
+        if self.dir.as_ref() != Some(&dir) {
+            self.reset();
+            self.dir = Some(dir.clone());
+        }
+        self.refresh_meta(&dir);
+        if !self.read_appended(&dir, now_unix) {
+            self.reset();
+            self.refresh_meta(&dir);
+            let _ = self.read_appended(&dir, now_unix);
+        }
+    }
+
+    fn refresh_meta(&mut self, dir: &Path) {
+        let path = MetricsFile::Meta.path_in(dir);
+        let Ok(meta) = std::fs::metadata(&path) else {
+            if self.meta_stamp.is_some() {
+                self.meta_stamp = None;
+                self.telemetry.clear_meta();
+            }
+            return;
+        };
+        if !meta.is_file() {
+            return;
+        }
+        let stamp = meta.modified().ok().map(|mtime| (meta.len(), mtime));
+        if stamp.is_some() && stamp == self.meta_stamp {
+            return;
+        }
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            self.telemetry.update_meta_json(&path, &raw);
+            self.meta_stamp = stamp;
+        }
+    }
+
+    fn read_appended(&mut self, dir: &Path, now_unix: u64) -> bool {
+        let limit = self.max_read_bytes;
+        let SamplerFileRead::Lines(gpu_lines) = read_sampler_lines_with_limit(
+            &MetricsFile::Gpu.path_in(dir),
+            &mut self.gpu,
+            limit,
+            true,
+        ) else {
+            return false;
+        };
+        let SamplerFileRead::Lines(cpu_lines) = read_sampler_lines_with_limit(
+            &MetricsFile::Cpu.path_in(dir),
+            &mut self.cpu,
+            limit,
+            true,
+        ) else {
+            return false;
+        };
+        let SamplerFileRead::Lines(coverage_lines) = read_sampler_lines_with_limit(
+            &MetricsFile::Coverage.path_in(dir),
+            &mut self.coverage,
+            limit,
+            true,
+        ) else {
+            return false;
+        };
+        let SamplerFileRead::Lines(slurm_lines) = read_sampler_lines_with_limit(
+            &MetricsFile::Slurm.path_in(dir),
+            &mut self.slurm,
+            limit,
+            true,
+        ) else {
+            return false;
+        };
+        if gpu_lines.is_empty()
+            && cpu_lines.is_empty()
+            && coverage_lines.is_empty()
+            && slurm_lines.is_empty()
+        {
+            return true;
+        }
+        // Retain at least the configured watchdog window (including any phase
+        // watchdog overrides), 30 minutes, or 6 sampler intervals while always
+        // preserving the latest timestamp group.
+        let keep_window = self
+            .telemetry
+            .interval_seconds_or_default()
+            .saturating_mul(6)
+            .max(self.watchdog_window_seconds)
+            .max(30 * 60);
+        let cutoff = now_unix.checked_sub(keep_window);
+        self.telemetry.append_incremental_lines(
+            &gpu_lines,
+            &cpu_lines,
+            &coverage_lines,
+            &slurm_lines,
+            cutoff,
+        );
+        true
+    }
+}
+
+/// Largest active watchdog window configured on the job or any declared phase
+/// override so live `watch` retains enough history for watchdog windows > 30 min.
+fn max_configured_watchdog_window_seconds(record: &SubmissionRecord) -> u64 {
+    let base = record
+        .config_snapshot_yaml
+        .as_deref()
+        .and_then(|yaml| crate::spec::EffectiveComposeConfig::snapshot_watchdog_config(yaml).ok())
+        .flatten()
+        .or_else(|| {
+            let paths = record.compose_files();
+            crate::spec::ComposeSpec::load_many_with_interpolation_vars(&paths, &BTreeMap::new())
+                .ok()
+                .and_then(|spec| spec.slurm.effective_watchdog_config())
+        })
+        .filter(|cfg| cfg.enabled)
+        .map_or(0, |cfg| cfg.gpu.window.max(cfg.cpu.window));
+    if base == 0 {
+        return 0;
+    }
+    let phase_max = crate::job::measurements::load_declared_phases_for_record(None, record, false)
+        .into_iter()
+        .filter_map(|phase| phase.watchdog)
+        .flat_map(|wd| [wd.gpu, wd.cpu])
+        .flatten()
+        .filter_map(|res| res.window.map(crate::spec::SpecDuration::as_seconds))
+        .max()
+        .unwrap_or(0);
+    base.max(phase_max)
 }
 
 fn spec_sampler_interval(record: &SubmissionRecord) -> Option<u64> {
@@ -352,7 +576,7 @@ impl SamplerTail {
     /// Reads all three files; `false` when one of them asks for a restart.
     fn read_files(&mut self, dir: &Path) -> bool {
         let SamplerFileRead::Lines(lines) =
-            read_sampler_lines(&dir.join("coverage.jsonl"), &mut self.coverage)
+            read_sampler_lines(&MetricsFile::Coverage.path_in(dir), &mut self.coverage)
         else {
             return false;
         };
@@ -374,7 +598,7 @@ impl SamplerTail {
             );
         }
         let SamplerFileRead::Lines(lines) =
-            read_sampler_lines(&dir.join("gpu.jsonl"), &mut self.gpu)
+            read_sampler_lines(&MetricsFile::Gpu.path_in(dir), &mut self.gpu)
         else {
             return false;
         };
@@ -391,7 +615,7 @@ impl SamplerTail {
             }
         }
         let SamplerFileRead::Lines(lines) =
-            read_sampler_lines(&dir.join("cpu.jsonl"), &mut self.cpu)
+            read_sampler_lines(&MetricsFile::Cpu.path_in(dir), &mut self.cpu)
         else {
             return false;
         };
@@ -761,5 +985,204 @@ impl SamplerTail {
             gpu_nodes: Vec::new(),
             partial_node_ticks: 0.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WatchMetricsTail;
+    use crate::job::measurements::StatsOptions;
+    use crate::job::observations::{JobObservation, SchedulerStatus};
+    use crate::job::repository::{
+        SchedulerSource, SubmissionBackend, SubmissionKind, SubmissionRecord,
+    };
+    use crate::tracked_paths::MetricsFile;
+    use std::collections::BTreeMap;
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
+
+    #[test]
+    fn watch_metrics_tail_reads_only_appended_bytes_and_updates_live_stats() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let metrics_dir = root.join(".hpc-compose/88001/metrics");
+        fs::create_dir_all(&metrics_dir).expect("metrics dir");
+        fs::write(
+            MetricsFile::Meta.path_in(&metrics_dir),
+            r#"{"sampler_protocol":1,"interval_seconds":5,"coverage_summary_complete":true,"collectors":[{"name":"gpu","enabled":true,"available":true}]}"#,
+        )
+        .expect("meta");
+        let gpu_path = MetricsFile::Gpu.path_in(&metrics_dir);
+        let first_line = "{\"sampled_at\":\"2026-06-01T00:00:00Z\",\"node\":\"n1\",\"index\":\"0\",\"uuid\":\"gpu-01\",\"utilization_gpu\":\"40\",\"memory_used_mib\":\"1024\",\"memory_total_mib\":\"81920\",\"power_draw_w\":\"150\"}\n";
+        fs::write(&gpu_path, first_line).expect("gpu 1");
+
+        let record = SubmissionRecord {
+            schema_version: 3,
+            backend: SubmissionBackend::Slurm,
+            kind: SubmissionKind::Main,
+            job_id: "88001".to_string(),
+            submitted_at: 1_780_272_000,
+            compose_file: root.join("compose.yaml"),
+            overlay_files: Vec::new(),
+            submit_dir: root.to_path_buf(),
+            script_path: root.join("job.sbatch"),
+            cache_dir: root.join("cache"),
+            runtime_root: None,
+            batch_log: root.join("batch.out"),
+            batch_log_managed: false,
+            service_logs: BTreeMap::new(),
+            artifact_export_dir: None,
+            resume_dir: None,
+            service_name: None,
+            command_override: None,
+            requested_walltime: None,
+            slurm_array: None,
+            config_snapshot_yaml: None,
+            cached_artifacts: Vec::new(),
+            provenance: None,
+            script_sha256: None,
+            archived_script_path: None,
+            lineage: None,
+            cluster_profile: None,
+        };
+        let obs = JobObservation::for_polling(&record, 1_780_272_010);
+        let sched = SchedulerStatus {
+            state: "RUNNING".to_string(),
+            source: SchedulerSource::Squeue,
+            terminal: false,
+            failed: false,
+            detail: None,
+        };
+
+        let mut tail = WatchMetricsTail::new(record);
+        let snap1 = tail
+            .poll_live_stats(1_780_272_010, &StatsOptions::default(), sched.clone(), &obs)
+            .expect("poll 1");
+        assert_eq!(tail.gpu.offset, first_line.len() as u64);
+        assert_eq!(
+            snap1
+                .sampler
+                .as_ref()
+                .and_then(|s| s.gpu.as_ref())
+                .map(|g| g.sampled_at.as_str()),
+            Some("2026-06-01T00:00:00Z")
+        );
+
+        // Append a second tick; offset advances by ONLY the newly appended bytes.
+        let second_line = "{\"sampled_at\":\"2026-06-01T00:00:05Z\",\"node\":\"n1\",\"index\":\"0\",\"uuid\":\"gpu-01\",\"utilization_gpu\":\"95\",\"memory_used_mib\":\"2048\",\"memory_total_mib\":\"81920\",\"power_draw_w\":\"280\"}\n";
+        let mut f = OpenOptions::new().append(true).open(&gpu_path).unwrap();
+        f.write_all(second_line.as_bytes()).unwrap();
+        let snap2 = tail
+            .poll_live_stats(1_780_272_015, &StatsOptions::default(), sched, &obs)
+            .expect("poll 2");
+        assert_eq!(
+            tail.gpu.offset,
+            (first_line.len() + second_line.len()) as u64
+        );
+        let gpu2 = snap2
+            .sampler
+            .as_ref()
+            .and_then(|s| s.gpu.as_ref())
+            .expect("gpu2");
+        assert_eq!(gpu2.sampled_at, "2026-06-01T00:00:05Z");
+        assert_eq!(gpu2.gpus[0].utilization_gpu.as_deref(), Some("95"));
+    }
+
+    #[test]
+    fn watch_metrics_tail_retains_long_watchdog_windows_and_catches_up_large_files_on_attach() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let metrics_dir = root.join(".hpc-compose/88002/metrics");
+        fs::create_dir_all(&metrics_dir).expect("metrics dir");
+        fs::write(
+            MetricsFile::Meta.path_in(&metrics_dir),
+            r#"{"sampler_protocol":1,"interval_seconds":5,"coverage_summary_complete":true,"collectors":[{"name":"gpu","enabled":true,"available":true}]}"#,
+        )
+        .expect("meta");
+        let gpu_path = MetricsFile::Gpu.path_in(&metrics_dir);
+        // Write 30 old lines (hour 0) plus a final current line (hour 1),
+        // totaling well over a 1 KiB test read cap so attach must seek to EOF.
+        let mut content = String::new();
+        for i in 0..30u64 {
+            content.push_str(&format!(
+                "{{\"sampled_at\":\"2026-06-01T00:00:{:02}Z\",\"node\":\"n1\",\"index\":\"0\",\"uuid\":\"gpu-01\",\"utilization_gpu\":\"10\",\"memory_used_mib\":\"1024\",\"memory_total_mib\":\"81920\",\"power_draw_w\":\"100\"}}\n",
+                i % 60
+            ));
+        }
+        // Sample 45 minutes before now_unix (within a 2h watchdog window, outside 30m).
+        content.push_str("{\"sampled_at\":\"2026-06-01T00:15:00Z\",\"node\":\"n1\",\"index\":\"0\",\"uuid\":\"gpu-01\",\"utilization_gpu\":\"55\",\"memory_used_mib\":\"2048\",\"memory_total_mib\":\"81920\",\"power_draw_w\":\"210\"}\n");
+        // Final current sample at hour 1.
+        content.push_str("{\"sampled_at\":\"2026-06-01T01:00:00Z\",\"node\":\"n1\",\"index\":\"0\",\"uuid\":\"gpu-01\",\"utilization_gpu\":\"99\",\"memory_used_mib\":\"4096\",\"memory_total_mib\":\"81920\",\"power_draw_w\":\"310\"}\n");
+        fs::write(&gpu_path, &content).expect("gpu large");
+
+        let record = SubmissionRecord {
+            schema_version: 3,
+            backend: SubmissionBackend::Slurm,
+            kind: SubmissionKind::Main,
+            job_id: "88002".to_string(),
+            submitted_at: 1_780_272_000,
+            compose_file: root.join("compose.yaml"),
+            overlay_files: Vec::new(),
+            submit_dir: root.to_path_buf(),
+            script_path: root.join("job.sbatch"),
+            cache_dir: root.join("cache"),
+            runtime_root: None,
+            batch_log: root.join("batch.out"),
+            batch_log_managed: false,
+            service_logs: BTreeMap::new(),
+            artifact_export_dir: None,
+            resume_dir: None,
+            service_name: None,
+            command_override: None,
+            requested_walltime: None,
+            slurm_array: None,
+            config_snapshot_yaml: Some(
+                "version: \"2\"\nslurm:\n  watchdog:\n    enabled: true\n    action: warn\n    grace_period: 600\n    gpu:\n      window: 7200\n      compute_below_pct: 2\n      memory_resident_above_pct: 20\n    cpu:\n      window: 1800\n      compute_below_pct: 5\n      memory_resident_above_pct: 20\nservices:\n  app:\n    image: busybox\n"
+                    .to_string(),
+            ),
+            cached_artifacts: Vec::new(),
+            provenance: None,
+            script_sha256: None,
+            archived_script_path: None,
+            lineage: None,
+            cluster_profile: None,
+        };
+        let now_unix = 1_780_275_600; // 2026-06-01T01:00:00Z
+        let obs = JobObservation::for_polling(&record, now_unix);
+        let sched = SchedulerStatus {
+            state: "RUNNING".to_string(),
+            source: SchedulerSource::Squeue,
+            terminal: false,
+            failed: false,
+            detail: None,
+        };
+
+        let mut tail = WatchMetricsTail::new(record);
+        assert_eq!(tail.watchdog_window_seconds, 7_200);
+        // Force a small per-read byte budget (< file size) so attach exercises
+        // tail-seek catch-up to EOF while fitting the recent two lines cleanly.
+        tail.max_read_bytes = 700;
+        let snap = tail
+            .poll_live_stats(now_unix, &StatsOptions::default(), sched, &obs)
+            .expect("poll on large file attach");
+        let gpu = snap
+            .sampler
+            .as_ref()
+            .and_then(|s| s.gpu.as_ref())
+            .expect("gpu snapshot");
+        assert_eq!(
+            gpu.sampled_at, "2026-06-01T01:00:00Z",
+            "initial attach to a large file must catch up to current EOF telemetry"
+        );
+        assert_eq!(gpu.gpus[0].utilization_gpu.as_deref(), Some("99"));
+        assert!(tail.gpu.at_end);
+        // The 45-minute-old sample (within the 2h watchdog window) was retained!
+        assert!(
+            tail.telemetry
+                .gpu_rows
+                .iter()
+                .any(|row| row.sampled_at == "2026-06-01T00:15:00Z"),
+            "watchdog windows > 30m must keep samples older than 30 minutes"
+        );
     }
 }

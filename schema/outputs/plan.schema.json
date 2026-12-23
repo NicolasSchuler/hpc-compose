@@ -458,7 +458,7 @@
       "oneOf": [
         {
           "const": "gpu",
-          "description": "Collect GPU telemetry through `nvidia-smi`.",
+          "description": "Collect GPU telemetry through NVIDIA (`nvidia-smi`) or AMD (`amd-smi` / `rocm-smi`) tooling.",
           "type": "string"
         },
         {

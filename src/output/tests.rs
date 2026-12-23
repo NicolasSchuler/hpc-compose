@@ -1,11 +1,15 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use super::table::Cell;
 use super::*;
-use crate::cache::observation::artifact_presence;
+use crate::cache::observation::{
+    artifact_presence, rebuild_reason as cache_rebuild_reason, reuse_expectation,
+};
 use crate::commands::{run_command, run_command_with_file};
+use crate::shell_quote::quote_if_needed_for_display;
 use crate::spec::RuntimeBackend;
 use crate::tracked_paths::log_file_name_for_service;
 use hpc_compose::cache::{CacheEntryKind, CacheEntryManifest};
@@ -13,19 +17,28 @@ use hpc_compose::cli::{
     AuthoringCommand, CacheCommands, Commands, HoldOnExit, LifecycleCommand, OutputFormat,
     RemoteInstallMode, RuntimeLaunchArgs, StatsOutputFormat, SubmissionCommand, WatchMode,
 };
+use hpc_compose::context::ValueSource;
+use hpc_compose::diagnostics::Report;
 use hpc_compose::job::{
     ArtifactExportReport, ArtifactManifest, BatchLogStatus, CleanupJobReport, CleanupReport,
     CollectorCoverage, CollectorCoverageScope, CollectorCoverageSummary, CollectorStatus,
     CpuNodeSample, CpuSnapshot, CpuSummary, GpuDeviceSample, GpuProcessSample, GpuSnapshot,
-    JobInventoryEntry, JobInventoryScan, QueueDiagnostics, SamplerSnapshot, SchedulerSource,
-    SchedulerStatus, ServiceAssertionStatus, ServiceLogStatus, StatsSnapshot, StatusSnapshot,
-    StatusVerificationCheck, StatusVerificationReport, StepStats, SubmissionKind, SubmissionRecord,
+    JobInventoryEntry, JobInventoryScan, JobMatrixReport, JobMatrixRow, PsSnapshot,
+    QueueDiagnostics, SamplerSnapshot, SchedulerSource, SchedulerStatus, ServiceAssertionStatus,
+    ServiceLogStatus, StatsSnapshot, StatusSnapshot, StatusVerificationCheck,
+    StatusVerificationReport, StepStats, SubmissionBackend, SubmissionKind, SubmissionRecord,
+    WatchOutcome, WatchdogSnapshot, WatchdogStatus,
 };
-use hpc_compose::planner::{ExecutionSpec, ImageSource, PreparedImageSpec, ServicePlacement};
+use hpc_compose::planner::{
+    ExecutionSpec, ImageSource, PreparedImageSpec, ServicePlacement, ServicePlacementMode,
+};
+use hpc_compose::prepare::{ArtifactAction, PrepareSummary};
+use hpc_compose::runtime_plan::{RuntimePlan, RuntimeService, base_image_path_for_backend};
 use hpc_compose::spec::{
     DependencyCondition, ReadinessSpec, ServiceDependency, ServiceFailurePolicy,
     ServiceSlurmConfig, SlurmConfig,
 };
+use hpc_compose::term::StyleContext;
 
 #[test]
 fn pretty_json_boundary_preserves_serde_shape_and_trailing_newline_policy() {
@@ -1251,24 +1264,26 @@ fn stats_summary_names_telemetry_uptime_and_prints_durations_and_gpu_time_in_the
     let text = stats_text(&complete, &StyleContext::plain());
     assert_eq!(
         kv_value(&text, "telemetry uptime").as_deref(),
-        Some("100.0% (55m 10s observed, 0s not observed)"),
+        Some("100.0% (55m 10s observed, 0s not observed; complete (no gaps))"),
         "{text}"
     );
     // GPU time (GPU count x time) reads in its natural unit, and a complete
-    // total is stated as it is.
+    // total is stated plainly without raw internal basis strings (`ANA-13`).
     assert_eq!(
-        kv_value(&text, "idle gpu").as_deref(),
-        Some("2.5 GPU-h (<= 5.0%, observed_gpu_intervals)"),
+        kv_value(&text, "GPU idle").as_deref(),
+        Some("2.5 GPU-h (GPU busy <= 5%)"),
         "{text}"
     );
     assert_eq!(
-        kv_value(&text, "gpu energy").as_deref(),
-        Some("5483713.75 J (1523.2538 Wh, mean 214.9 W)"),
+        kv_value(&text, "GPU energy").as_deref(),
+        Some("1.52 kWh (average 215 W)"),
         "{text}"
     );
     let lowercase = text.to_ascii_lowercase();
     assert!(!lowercase.contains("coverage"), "{text}");
     assert!(!lowercase.contains("uncovered"), "{text}");
+    assert!(!lowercase.contains("observed_gpu_intervals"), "{text}");
+    assert!(!lowercase.contains("exact"), "{text}");
 
     // Fractional seconds are rounded to whole seconds; without a ratio the
     // line states the two durations alone.
@@ -1286,7 +1301,7 @@ fn stats_summary_names_telemetry_uptime_and_prints_durations_and_gpu_time_in_the
             "telemetry uptime"
         )
         .as_deref(),
-        Some("53m 18s observed, 1m 53s not observed")
+        Some("53m 18s observed, 1m 53s not observed; complete")
     );
 
     // The machine-readable forms keep the recorded numbers.
@@ -1308,8 +1323,8 @@ fn stats_summary_states_the_allocation_wide_totals_by_their_evidence_class() {
     };
     let idle_and_energy = |text: &str| {
         (
-            kv_value(text, "idle gpu").expect("idle gpu line"),
-            kv_value(text, "gpu energy").expect("gpu energy line"),
+            kv_value(text, "GPU idle").expect("GPU idle line"),
+            kv_value(text, "GPU energy").expect("GPU energy line"),
         )
     };
 
@@ -1323,10 +1338,8 @@ fn stats_summary_states_the_allocation_wide_totals_by_their_evidence_class() {
     assert_eq!(
         idle_and_energy(&lower_bound),
         (
-            "≥ 2.5 GPU-h (lower bound, telemetry uptime 97.0%; <= 5.0%, observed_gpu_intervals)"
-                .to_string(),
-            "≥ 5483713.75 J (lower bound, telemetry uptime 97.0%; 1523.2538 Wh, mean 214.9 W)"
-                .to_string()
+            "≥ 2.5 GPU-h (lower bound, telemetry uptime 97.0%; GPU busy <= 5%)".to_string(),
+            "≥ 1.52 kWh (lower bound, telemetry uptime 97.0%; average 215 W)".to_string()
         ),
         "{lower_bound}"
     );
@@ -1351,7 +1364,7 @@ fn stats_summary_states_the_allocation_wide_totals_by_their_evidence_class() {
     );
     assert_eq!(
         idle_and_energy(&no_ratio).1,
-        "≥ 5483713.75 J (lower bound, gaps excluded; 1523.2538 Wh, mean 214.9 W)",
+        "≥ 1.52 kWh (lower bound, gaps excluded; average 215 W)",
         "{no_ratio}"
     );
 
@@ -1365,9 +1378,9 @@ fn stats_summary_states_the_allocation_wide_totals_by_their_evidence_class() {
     assert_eq!(
         idle_and_energy(&partial),
         (
-            "not stated (allocation only partly observed; the observed GPUs were idle for 2.5 GPU-h; <= 5.0%, observed_gpu_intervals)"
+            "not stated (allocation only partly observed; the observed GPUs were idle for 2.5 GPU-h; GPU busy <= 5%)"
                 .to_string(),
-            "not stated (allocation only partly observed; the observed GPUs used 5483713.75 J; 1523.2538 Wh, mean 214.9 W)"
+            "not stated (allocation only partly observed; the observed GPUs used 1.52 kWh; average 215 W)"
                 .to_string()
         ),
         "{partial}"
@@ -1378,10 +1391,7 @@ fn stats_summary_states_the_allocation_wide_totals_by_their_evidence_class() {
     let gaps_without_class = text_for(serde_json::json!({}), None, true);
     let (idle, energy) = idle_and_energy(&gaps_without_class);
     assert!(idle.starts_with("≥ 2.5 GPU-h (lower bound, "), "{idle}");
-    assert!(
-        energy.starts_with("≥ 5483713.75 J (lower bound, "),
-        "{energy}"
-    );
+    assert!(energy.starts_with("≥ 1.52 kWh (lower bound, "), "{energy}");
     // ... a run without gaps states them as they are ...
     let complete_without_class = text_for(
         serde_json::json!({"coverage_ratio": 1.0, "uncovered_seconds": 0.0}),
@@ -1395,8 +1405,8 @@ fn stats_summary_states_the_allocation_wide_totals_by_their_evidence_class() {
     assert_eq!(
         idle_and_energy(&complete_without_class),
         (
-            "2.5 GPU-h (<= 5.0%, observed_gpu_intervals)".to_string(),
-            "5483713.75 J (1523.2538 Wh, mean 214.9 W)".to_string()
+            "2.5 GPU-h (GPU busy <= 5%)".to_string(),
+            "1.52 kWh (average 215 W)".to_string()
         ),
         "{complete_without_class}"
     );
@@ -1417,7 +1427,7 @@ fn stats_summary_states_the_allocation_wide_totals_by_their_evidence_class() {
         "{idle}"
     );
     assert!(
-        energy.starts_with("≥ 5483713.75 J (lower bound, telemetry uptime 100.0%; "),
+        energy.starts_with("≥ 1.52 kWh (lower bound, telemetry uptime 100.0%; "),
         "{energy}"
     );
 }
@@ -1552,13 +1562,13 @@ fn stats_phase_table_prints_durations_gpu_time_and_telemetry_uptime() {
     );
     let lines = normalized_lines(&text);
     for expected in [
-        "Phases (declared, sampler 5s):",
-        "PHASE TRACK DUR TELEMETRY UPTIME GPU MEAN IDLE (DECL/UNDECL) ENERGY WH FLAGS",
+        "Phases (declared; sampled every 5s):",
+        "PHASE TRACK DUR TELEMETRY UPTIME GPU MEAN IDLE (PLANNED/UNPLANNED) ENERGY WH FLAGS",
         "queue main 44s unobserved - - - —",
-        "stage_weights main 16m 49s 100% 0.6% 2.2 GPU-h / 0 GPU-s 132.3374 overrun",
-        "train main 38m 95% 74.3% 0 GPU-s / 12 GPU-min 1388.0499 partial_telemetry",
-        "checkpoint main 3s 100% - - — (<5s) sub_interval",
-        "conservation: ok total_wh=1523.2538 unattributed=1m 05s",
+        "stage_weights main 16m 49s 100% 0.6% 2.2 GPU-h / 0 GPU-s 132.34 overrun",
+        "train main 38m 95% 74.3% 0 GPU-s / 12 GPU-min 1388.05 partly measured",
+        "checkpoint main 3s 100% - - — (<5s) too short to measure",
+        "phases add up to the run total (1.52 kWh); 1m 05s unattributed",
     ] {
         assert!(
             lines.iter().any(|line| line == expected),
@@ -1570,16 +1580,16 @@ fn stats_phase_table_prints_durations_gpu_time_and_telemetry_uptime() {
     assert!(!lowercase.contains("partial_cov"), "{text}");
 
     // A sampler interval of a minute or more reads as a duration too, and a
-    // residual left by partly observed phases is named after telemetry.
+    // residual left by partly observed phases is named in plain language.
     let slow_sampler = stats_text(
         &stats_snapshot_of(None, Some(report_with(90, 0.5)), None),
         &StyleContext::plain(),
     );
     let lines = normalized_lines(&slow_sampler);
     for expected in [
-        "Phases (declared, sampler 1m 30s):",
-        "checkpoint main 3s 100% - - — (<1m 30s) sub_interval",
-        "conservation: ok total_wh=1523.2538 partial_telemetry_residual_wh=0.5000 unattributed=1m 05s",
+        "Phases (declared; sampled every 1m 30s):",
+        "checkpoint main 3s 100% - - — (<1m 30s) too short to measure",
+        "phases add up to the run total (1.52 kWh); 0.50 Wh residual from partly measured phases; 1m 05s unattributed",
     ] {
         assert!(
             lines.iter().any(|line| line == expected),
@@ -2046,12 +2056,20 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
         "{stats_text}"
     );
     assert!(
-        has_line(&|line| line.starts_with("STEP NTASKS AVE CPU AVE RSS MAX RSS GPUS GPU UTIL")),
+        has_line(&|line| line.starts_with("STEP NTASKS AVG CPU/TASK AVE RSS MAX RSS GPUS GPU UTIL")),
         "{stats_text}"
     );
     assert!(
-        has_line(&|line| line.starts_with("12345.0 1 00:00:03 128M 256M 1 87 4096M")),
+        has_line(&|line| line.starts_with("12345.0 1 3s 128.0 MiB 256.0 MiB 1 87 4096M")),
         "{stats_text}"
+    );
+    assert!(
+        !stats_text.contains("TRES USAGE"),
+        "raw TRES usage column must be omitted from human text output:\n{stats_text}"
+    );
+    assert!(
+        stats_text.contains("MEM BANDWIDTH %"),
+        "GPU device table should label memory bandwidth clearly:\n{stats_text}"
     );
     // Available stats keep the reason as plain context rather than a warning.
     assert_eq!(
@@ -2580,7 +2598,7 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
     assert!(
         inventory_lines
             .iter()
-            .any(|line| line.starts_with("JOB KIND COMPOSE AGE") && line.ends_with(" DISK")),
+            .any(|line| line.starts_with("JOB NAME STATE AGE WALL DIR") && line.ends_with(" DISK")),
         "{inventory_text}"
     );
     assert!(
@@ -3432,7 +3450,7 @@ fn submit_endpoints_preserve_service_order_variants_and_original_url_bytes() {
 }
 
 #[test]
-fn submit_next_commands_parameterizes_job_id_and_orders_pull_before_down() {
+fn submit_next_commands_parameterizes_job_id_and_suggests_cancel_not_down() {
     let with_id = submit_next_commands(Some("12345"), true, "");
     assert_eq!(
         with_id,
@@ -3442,11 +3460,15 @@ fn submit_next_commands_parameterizes_job_id_and_orders_pull_before_down() {
             "hpc-compose stats --job-id 12345".to_string(),
             "hpc-compose artifacts --job-id 12345".to_string(),
             "hpc-compose pull --job-id 12345".to_string(),
-            "hpc-compose down --job-id 12345".to_string(),
+            "hpc-compose cancel --job-id 12345".to_string(),
         ]
     );
-    // artifacts (cluster export) and pull (laptop) both precede the destructive
-    // down so results are secured first.
+    // Routine hints must never suggest destructive `down` (which deletes logs).
+    assert!(
+        with_id.iter().all(|c| !c.starts_with("hpc-compose down")),
+        "routine hints must not suggest destructive down: {with_id:?}"
+    );
+    // artifacts (cluster export) and pull (laptop) both precede cancel.
     let artifacts = with_id
         .iter()
         .position(|c| c.starts_with("hpc-compose artifacts"))
@@ -3455,12 +3477,12 @@ fn submit_next_commands_parameterizes_job_id_and_orders_pull_before_down() {
         .iter()
         .position(|c| c.starts_with("hpc-compose pull"))
         .expect("pull present");
-    let down = with_id
+    let cancel = with_id
         .iter()
-        .position(|c| c == "hpc-compose down --job-id 12345")
-        .expect("down present");
+        .position(|c| c == "hpc-compose cancel --job-id 12345")
+        .expect("cancel present");
     assert!(artifacts < pull, "artifacts must precede pull");
-    assert!(pull < down, "pull must precede down");
+    assert!(pull < cancel, "pull must precede cancel");
 
     // Without a configured export_dir the export step is omitted (it would bail).
     let no_export = submit_next_commands(Some("12345"), false, "");
@@ -3476,6 +3498,7 @@ fn submit_next_commands_parameterizes_job_id_and_orders_pull_before_down() {
     assert!(without_id.iter().all(|c| !c.contains("--job-id")));
     assert!(without_id.contains(&"hpc-compose status".to_string()));
     assert!(without_id.contains(&"hpc-compose artifacts".to_string()));
+    assert!(without_id.contains(&"hpc-compose cancel".to_string()));
 }
 
 #[test]
@@ -3485,23 +3508,42 @@ fn print_next_steps_is_noop_when_empty() {
 }
 
 #[test]
-fn inspect_next_commands_omit_status_and_parameterize_job_id() {
+fn inspect_next_commands_omit_status_and_down_and_omit_cancel_when_terminal() {
     let cmds = inspect_next_commands(Some("777"), true, "");
     assert!(
         cmds.iter().all(|c| !c.starts_with("hpc-compose status")),
         "inspect hints must not re-suggest status: {cmds:?}"
     );
+    assert!(
+        cmds.iter().all(|c| !c.starts_with("hpc-compose down")),
+        "inspect hints must never suggest destructive down: {cmds:?}"
+    );
     assert!(cmds.contains(&"hpc-compose stats --job-id 777".to_string()));
     assert!(cmds.contains(&"hpc-compose artifacts --job-id 777".to_string()));
     assert!(cmds.contains(&"hpc-compose pull --job-id 777".to_string()));
     assert!(cmds.contains(&"hpc-compose logs --job-id 777 --follow".to_string()));
-    assert!(cmds.contains(&"hpc-compose down --job-id 777".to_string()));
+    assert!(cmds.contains(&"hpc-compose cancel --job-id 777".to_string()));
     assert!(
         inspect_next_commands(Some("777"), false, "")
             .iter()
             .all(|c| !c.starts_with("hpc-compose artifacts") && !c.starts_with("hpc-compose pull")),
         "artifacts hint must be gated on a configured export_dir"
     );
+
+    // Terminal jobs omit --follow, cancel, and down while keeping post-run inspection.
+    let terminal = inspect_next_commands_for_state(Some("777"), true, "", true);
+    assert!(
+        terminal.iter().all(|c| {
+            !c.contains("--follow")
+                && !c.starts_with("hpc-compose cancel")
+                && !c.starts_with("hpc-compose down")
+        }),
+        "terminal hints must not suggest follow, cancel, or down: {terminal:?}"
+    );
+    assert!(terminal.contains(&"hpc-compose logs --job-id 777".to_string()));
+    assert!(terminal.contains(&"hpc-compose stats --job-id 777".to_string()));
+    assert!(terminal.contains(&"hpc-compose artifacts --job-id 777".to_string()));
+    assert!(terminal.contains(&"hpc-compose pull --job-id 777".to_string()));
 }
 
 #[test]
@@ -4301,5 +4343,832 @@ fn remote_status_and_logout_text_handle_empty_lists_lower_bound_and_details() {
     assert_eq!(
         String::from_utf8(logout_out).expect("utf8"),
         "No remote profiles configured.\n"
+    );
+}
+
+#[test]
+fn write_job_inventory_scan_with_total_renders_compact_columns_and_truncation_footer() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let submit = tmpdir.path().join("experiments/train");
+    let compose = submit.join("compose.yaml");
+    let scan = JobInventoryScan {
+        scan_root: tmpdir.path().to_path_buf(),
+        jobs: vec![JobInventoryEntry {
+            compose_file: compose.clone(),
+            compose_metadata_root: submit.join(".hpc-compose"),
+            job_id: "98765".to_string(),
+            kind: SubmissionKind::Main,
+            is_latest: true,
+            submitted_at: 100,
+            age_seconds: 120,
+            submit_dir: submit.clone(),
+            record_path: submit.join(".hpc-compose/jobs/98765.json"),
+            archived_script_path: None,
+            runtime_job_root: submit.join(".hpc-compose/98765"),
+            runtime_job_root_present: true,
+            legacy_runtime_job_root: submit.join(".hpc-compose/legacy/98765"),
+            legacy_runtime_job_root_present: false,
+            runtime_cache_dir: submit.join("cache/runtime/98765"),
+            runtime_cache_dir_present: false,
+            batch_log: submit.join(".hpc-compose/logs/hpc-compose-98765.out"),
+            batch_log_managed: true,
+            disk_usage_bytes: None,
+            lineage: None,
+            scheduler_state: Some("COMPLETED".to_string()),
+            scheduler_terminal: Some(true),
+            attention: None,
+            freshness: None,
+            display_name: Some("resnet-train".to_string()),
+            active_phase: None,
+            wall_elapsed_seconds: Some(125),
+            wall_limit_seconds: Some(3_600),
+            services: Vec::new(),
+            telemetry: None,
+            failure: None,
+        }],
+    };
+    let mut rendered = Vec::new();
+    write_job_inventory_scan_with_total(
+        &mut rendered,
+        &StyleContext::plain(),
+        &scan,
+        false,
+        false,
+        25,
+    )
+    .expect("render inventory");
+    let text = String::from_utf8(rendered).expect("utf8");
+    let lines = normalized_lines(&text);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "JOB NAME STATE AGE WALL DIR"),
+        "{text}"
+    );
+    assert!(
+        lines.iter().any(|line| {
+            line.contains("98765 resnet-train COMPLETED")
+                && line.contains("2m 05s / 1h")
+                && line.ends_with(" experiments/train")
+        }),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "Showing 1 of 25 tracked jobs (newest first). Pass --all or --limit N to view more."
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn pairwise_diff_text_renders_exit_status_and_metrics_with_bounds_and_notes() {
+    use hpc_compose::job::{JobDiffMetricChange, JobDiffReport, JobDiffSide};
+
+    let side = |job_id: &str| JobDiffSide {
+        job_id: job_id.to_string(),
+        submitted_at: 100,
+        compose_file: PathBuf::from("compose.yaml"),
+        backend: SubmissionBackend::Slurm,
+        kind: SubmissionKind::Main,
+        scheduler_state: Some("COMPLETED".to_string()),
+        scheduler_failed: Some(false),
+        first_failure: None,
+        services: Vec::new(),
+        provenance: None,
+    };
+    let report = JobDiffReport {
+        left: side("201"),
+        right: side("202"),
+        outcome_changes: Vec::new(),
+        provenance_changes: Vec::new(),
+        host_changes: Vec::new(),
+        resource_changes: Vec::new(),
+        config_changes: Vec::new(),
+        metric_changes: vec![
+            JobDiffMetricChange {
+                metric: "wall_seconds".to_string(),
+                label: "wall time".to_string(),
+                unit: Some("s".to_string()),
+                app_reported: false,
+                left: Some(222.0),
+                right: Some(127.0),
+                left_lower_bound: false,
+                right_lower_bound: false,
+                delta: Some(-95.0),
+                delta_pct: Some(-42.79),
+                not_comparable_reason: None,
+            },
+            JobDiffMetricChange {
+                metric: "gpu_energy_wh".to_string(),
+                label: "GPU energy".to_string(),
+                unit: Some("Wh".to_string()),
+                app_reported: false,
+                left: Some(14.3),
+                right: Some(6.2),
+                left_lower_bound: true,
+                right_lower_bound: false,
+                delta: None,
+                delta_pct: None,
+                not_comparable_reason: Some("measured with different sampling (5s vs 30s)".into()),
+            },
+            JobDiffMetricChange {
+                metric: "gpu_util_mean_pct".to_string(),
+                label: "GPU utilization".to_string(),
+                unit: Some("%".to_string()),
+                app_reported: false,
+                left: Some(60.0),
+                right: Some(57.2),
+                left_lower_bound: false,
+                right_lower_bound: false,
+                delta: Some(-2.8),
+                delta_pct: None,
+                not_comparable_reason: None,
+            },
+            JobDiffMetricChange {
+                metric: "peak_gpu_memory_mib".to_string(),
+                label: "peak VRAM".to_string(),
+                unit: Some("MiB".to_string()),
+                app_reported: false,
+                left: Some(21_042.0),
+                right: Some(21_042.0),
+                left_lower_bound: false,
+                right_lower_bound: false,
+                delta: Some(0.0),
+                delta_pct: Some(0.0),
+                not_comparable_reason: None,
+            },
+            JobDiffMetricChange {
+                metric: "app.lm_eval_acc".to_string(),
+                label: "lm_eval_acc".to_string(),
+                unit: Some("ratio".to_string()),
+                app_reported: true,
+                left: Some(0.688),
+                right: Some(0.56),
+                left_lower_bound: false,
+                right_lower_bound: false,
+                delta: Some(-0.128),
+                delta_pct: Some(-18.6),
+                not_comparable_reason: None,
+            },
+        ],
+        notes: Vec::new(),
+    };
+    let mut out = Vec::new();
+    write_job_diff_report(&mut out, &StyleContext::for_test(false, true), &report)
+        .expect("diff text");
+    let text = String::from_utf8(out).expect("utf8");
+    assert!(text.contains("\nExit status:\n"), "{text}");
+    assert!(!text.contains("\nOutcome:\n"), "{text}");
+    assert!(text.contains("\nMetrics:\n"), "{text}");
+    assert!(
+        text.contains("3m 42s") && text.contains("2m 07s") && text.contains("(-43%)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("≥ 14.3 Wh")
+            && text.contains("6.2 Wh")
+            && text.contains("not comparable: measured with different sampling (5s vs 30s)"),
+        "{text}"
+    );
+    assert!(text.contains("(-2.8 percentage points)"), "{text}");
+    assert!(text.contains("20.5 GiB"), "{text}");
+    assert!(
+        text.contains("0.688") && text.contains("0.560") && !text.contains("ratio"),
+        "{text}"
+    );
+}
+
+#[test]
+fn diff_matrix_formats_coverage_ratio_as_percentage_in_text_while_csv_keeps_raw() {
+    let report = JobMatrixReport {
+        runs: vec![
+            hpc_compose::job::JobMatrixRun {
+                job_id: "205".into(),
+                submitted_at: 100,
+                compose_file: PathBuf::from("compose.yaml"),
+                backend: SubmissionBackend::Slurm,
+                kind: SubmissionKind::Main,
+                scheduler_state: Some("COMPLETED".into()),
+                scheduler_failed: Some(false),
+            },
+            hpc_compose::job::JobMatrixRun {
+                job_id: "206".into(),
+                submitted_at: 200,
+                compose_file: PathBuf::from("compose.yaml"),
+                backend: SubmissionBackend::Slurm,
+                kind: SubmissionKind::Main,
+                scheduler_state: Some("COMPLETED".into()),
+                scheduler_failed: Some(false),
+            },
+        ],
+        rows: vec![JobMatrixRow {
+            section: "evidence".into(),
+            path: "coverage_ratio".into(),
+            values: vec![Some("0.9763779527559056".into()), Some("1.00".into())],
+        }],
+        phase_summaries: Vec::new(),
+        notes: Vec::new(),
+        evidence: Vec::new(),
+    };
+    let mut out = Vec::new();
+    write_job_matrix_report(&mut out, &StyleContext::plain(), &report).expect("matrix text");
+    let text = String::from_utf8(out).expect("utf8");
+    assert!(text.contains("97.6%"), "{text}");
+    assert!(text.contains("100.0%"), "{text}");
+    assert!(!text.contains("0.9763779527559056"), "{text}");
+
+    let csv = job_matrix_csv(&report);
+    assert!(csv.contains("\"0.9763779527559056\""), "{csv}");
+}
+
+#[test]
+fn stats_text_context_surfaces_cpu_breakdown_sampling_warning_window_and_no_metrics() {
+    use crate::insight::run_telemetry::{
+        SamplingAdequacy, SamplingAdequacyTier, derive_cpu_breakdown,
+    };
+
+    let summary = run_summary_with(serde_json::json!({
+        "observed_seconds": 120.0,
+        "uncovered_seconds": 0.0,
+        "coverage_ratio": 1.0,
+        "allocation_evidence": "complete",
+        "queue_wait_seconds": 15,
+        "time_to_ready_seconds": 58,
+        "wall_seconds": 60,
+        "peak_gpu_memory_mib": 21042,
+        "cpu_util_pct": {"min": 1.0, "mean": 2.1, "p95": 3.0, "max": 4.0, "sample_count": 20},
+        "gpu_energy_joules": 22091.4,
+        "gpu_energy_wh": 6.1365,
+        "gpu_power_mean_w": 179.6
+    }));
+    let snapshot = stats_snapshot_of(Some(summary), None, None);
+    let breakdown = derive_cpu_breakdown(Some(2.1), Some(32), Some(55.0), Some(99), Some(4));
+    let adequacy = SamplingAdequacy {
+        tier: SamplingAdequacyTier::Coarse,
+        sample_count: 6,
+        interval_seconds: 30,
+        wall_seconds: Some(120),
+        interval_to_wall_ratio: Some(0.25),
+        rapid_swing_reversals: 0,
+        reversal_rate: 0.0,
+        warning: Some(
+            "Only 6 samples (every 30s) for a 2m job: short bursts can be missed.".into(),
+        ),
+        totals_quality_label: "complete (no gaps)",
+    };
+
+    let mut out = Vec::new();
+    write_stats_snapshot_with_context(
+        &mut out,
+        &StyleContext::plain(),
+        &snapshot,
+        &StatsTextContext {
+            cpu_breakdown: Some(&breakdown),
+            sampling_adequacy: Some(&adequacy),
+            cpu_only_job: false,
+            windowed: true,
+        },
+    )
+    .expect("windowed stats");
+    let text = String::from_utf8(out).expect("utf8");
+    assert_eq!(
+        kv_value(&text, "window length").as_deref(),
+        Some("1m"),
+        "{text}"
+    );
+    assert!(kv_value(&text, "wall time").is_none(), "{text}");
+    assert!(kv_value(&text, "queue wait").is_none(), "{text}");
+    assert!(kv_value(&text, "time to ready").is_none(), "{text}");
+    assert_eq!(
+        kv_value(&text, "CPU").as_deref(),
+        Some("about 0.6 of 4 booked cores busy (14%)"),
+        "{text}"
+    );
+    assert!(
+        kv_value(&text, "node CPU (all 32 cores)").is_some(),
+        "{text}"
+    );
+    assert_eq!(
+        kv_value(&text, "peak VRAM").as_deref(),
+        Some("20.5 GiB"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Only 6 samples (every 30s) for a 2m job"),
+        "{text}"
+    );
+
+    // Summary CSV emits metric,value,unit,notes rows and honors windowed mode (`ANA-27`).
+    let mut csv_out = Vec::new();
+    write_stats_snapshot_csv_with_window(&mut csv_out, &snapshot, true).expect("summary csv");
+    let csv = String::from_utf8(csv_out).expect("utf8");
+    assert!(csv.starts_with("metric,value,unit,notes\n"), "{csv}");
+    assert!(
+        csv.contains("\"window_length_seconds\",\"60\",\"s\",\"window\""),
+        "{csv}"
+    );
+    assert!(!csv.contains("\"queue_wait_seconds\""), "{csv}");
+    assert!(
+        csv.contains("\"peak_gpu_memory_mib\",\"21042\",\"MiB\",\"20.5 GiB\""),
+        "{csv}"
+    );
+
+    // No-metrics run says "metrics were off for this run" instead of 0.0% telemetry uptime (`ANA-28`).
+    let no_metrics = stats_snapshot_of(
+        Some(
+            serde_json::from_value(serde_json::json!({
+                "observed_seconds": 0.0,
+                "uncovered_seconds": 600.0,
+                "coverage_ratio": 0.0,
+                "idle_gpu_threshold_pct": 5.0,
+                "wall_seconds": 600,
+                "parsed_jsonl_lines": 0
+            }))
+            .expect("no-metrics summary"),
+        ),
+        None,
+        None,
+    );
+    let no_metrics_text = stats_text(&no_metrics, &StyleContext::plain());
+    assert_eq!(
+        kv_value(&no_metrics_text, "telemetry").as_deref(),
+        Some("metrics were off for this run"),
+        "{no_metrics_text}"
+    );
+    assert!(
+        kv_value(&no_metrics_text, "telemetry uptime").is_none(),
+        "{no_metrics_text}"
+    );
+
+    // Lower-bound idle GPU of 0 seconds prints "unknown (only X% measured)" (`ANA-28`).
+    let zero_idle_lb = stats_snapshot_of(
+        Some(run_summary_with(serde_json::json!({
+            "observed_seconds": 40.0,
+            "uncovered_seconds": 60.0,
+            "coverage_ratio": 0.4,
+            "allocation_evidence": "lower_bound",
+            "idle_gpu_seconds": 0.0
+        }))),
+        None,
+        None,
+    );
+    let zero_idle_text = stats_text(&zero_idle_lb, &StyleContext::plain());
+    assert_eq!(
+        kv_value(&zero_idle_text, "GPU idle").as_deref(),
+        Some("unknown (only 40.0% measured)"),
+        "{zero_idle_text}"
+    );
+
+    // CPU-only run suppresses GPU degraded warnings (`ANA-21`).
+    let cpu_only_snap = stats_snapshot_of(
+        None,
+        None,
+        Some(sampler_with_gpu_collector(
+            CollectorCoverageScope::Unknown,
+            1,
+            0,
+        )),
+    );
+    let mut cpu_only_out = Vec::new();
+    write_stats_snapshot_with_context(
+        &mut cpu_only_out,
+        &StyleContext::plain(),
+        &cpu_only_snap,
+        &StatsTextContext {
+            cpu_only_job: true,
+            ..StatsTextContext::default()
+        },
+    )
+    .expect("cpu-only stats");
+    let cpu_only_text = String::from_utf8(cpu_only_out).expect("utf8");
+    assert!(
+        !cpu_only_text.contains("TELEMETRY DEGRADED"),
+        "{cpu_only_text}"
+    );
+}
+
+#[test]
+fn events_text_renders_human_clock_relative_elapsed_delta_and_gates_offsets_on_verbose() {
+    let report = hpc_compose::job::JobEventsReport {
+        job_id: "205".into(),
+        events_path: PathBuf::from(".hpc-compose/205/events.jsonl"),
+        present: true,
+        attempt: Some(0),
+        latest_seq: 3,
+        parsed_jsonl_lines: 3,
+        truncated: false,
+        skipped_jsonl_lines: 0,
+        events: vec![
+            hpc_compose::job::JobEvent {
+                seq: 1,
+                ts_unix: 1_797_521_168, // 2026-12-17T15:26:08Z
+                attempt: 0,
+                kind: "job.started".into(),
+                service: None,
+                log_offset: None,
+                exit_code: None,
+                signal: None,
+                stop_reason: None,
+                job_status: None,
+                node: None,
+                phase: None,
+                track: None,
+                phase_iteration: None,
+                not_before_unix: None,
+                trigger_type: None,
+                elapsed_seconds: None,
+                warn_after_seconds: None,
+                min_seconds: None,
+                request_id: None,
+                restart_count: None,
+                failure_restart_count: None,
+                backoff_seconds: None,
+                backoff_until_unix: None,
+                is_resume: Some(false),
+            },
+            hpc_compose::job::JobEvent {
+                seq: 2,
+                ts_unix: 1_797_521_169,
+                attempt: 0,
+                kind: "service.started".into(),
+                service: Some("vllm".into()),
+                log_offset: Some(0),
+                exit_code: None,
+                signal: None,
+                stop_reason: None,
+                job_status: None,
+                node: None,
+                phase: None,
+                track: None,
+                phase_iteration: None,
+                not_before_unix: None,
+                trigger_type: None,
+                elapsed_seconds: None,
+                warn_after_seconds: None,
+                min_seconds: None,
+                request_id: None,
+                restart_count: None,
+                failure_restart_count: None,
+                backoff_seconds: None,
+                backoff_until_unix: None,
+                is_resume: None,
+            },
+            hpc_compose::job::JobEvent {
+                seq: 3,
+                ts_unix: 1_797_521_226, // +0:58, 15:27:06Z, (+57s)
+                attempt: 0,
+                kind: "service.ready".into(),
+                service: Some("vllm".into()),
+                log_offset: Some(10_757),
+                exit_code: None,
+                signal: None,
+                stop_reason: None,
+                job_status: None,
+                node: None,
+                phase: None,
+                track: None,
+                phase_iteration: None,
+                not_before_unix: None,
+                trigger_type: None,
+                elapsed_seconds: None,
+                warn_after_seconds: None,
+                min_seconds: None,
+                request_id: None,
+                restart_count: None,
+                failure_restart_count: None,
+                backoff_seconds: None,
+                backoff_until_unix: None,
+                is_resume: None,
+            },
+        ],
+    };
+
+    let mut plain_out = Vec::new();
+    write_events_report(&mut plain_out, &StyleContext::plain(), &report, false)
+        .expect("events plain");
+    let plain = String::from_utf8(plain_out).expect("utf8");
+    assert!(plain.contains("+0:58"), "{plain}");
+    assert!(plain.contains("15:27:06Z"), "{plain}");
+    assert!(plain.contains("(+57s)"), "{plain}");
+    assert!(plain.contains("vllm ready"), "{plain}");
+    assert!(!plain.contains("log_offset="), "{plain}");
+    assert!(!plain.contains("ts=1797521226"), "{plain}");
+
+    let mut verbose_out = Vec::new();
+    write_events_report(&mut verbose_out, &StyleContext::plain(), &report, true)
+        .expect("events verbose");
+    let verbose = String::from_utf8(verbose_out).expect("utf8");
+    assert!(verbose.contains("log_offset=10757"), "{verbose}");
+    assert!(verbose.contains("ts=1797521226"), "{verbose}");
+}
+
+#[test]
+fn watchdog_omits_disabled_and_renders_retrospective_terminal_cleanly() {
+    let disabled = WatchdogSnapshot {
+        enabled: false,
+        action: hpc_compose::spec::WatchdogAction::Warn,
+        status: WatchdogStatus::Ok,
+        message: "disabled".into(),
+        grace_period_seconds: 600,
+        observations: Vec::new(),
+        telemetry_coverage: Vec::new(),
+        confidence_notes: Vec::new(),
+    };
+    let mut out = Vec::new();
+    write_watchdog_snapshot(&mut out, &StyleContext::plain(), &disabled).expect("disabled");
+    assert!(out.is_empty(), "disabled watchdog must emit nothing");
+
+    let retrospective = WatchdogSnapshot {
+        enabled: true,
+        action: hpc_compose::spec::WatchdogAction::Warn,
+        status: WatchdogStatus::Ok,
+        message: "did not run: job ended before the 10m grace period".into(),
+        grace_period_seconds: 600,
+        observations: Vec::new(),
+        telemetry_coverage: Vec::new(),
+        confidence_notes: Vec::new(),
+    };
+    let mut retro_out = Vec::new();
+    write_watchdog_snapshot(&mut retro_out, &StyleContext::plain(), &retrospective).expect("retro");
+    let text = String::from_utf8(retro_out).expect("utf8");
+    assert!(
+        text.contains("did not run: job ended before the 10m grace period"),
+        "{text}"
+    );
+    assert!(!text.contains("pending"), "{text}");
+}
+
+#[test]
+fn requested_vs_used_gpu_memory_uses_fleet_peak_and_falls_back_to_per_gpu_capacity() {
+    let four_gpu_host = hpc_compose::job::HostFacts {
+        schema_version: 1,
+        captured_at_unix: None,
+        nodelist: Some("node-01".into()),
+        node_count: Some(1),
+        primary_node: Some("node-01".into()),
+        kernel: None,
+        arch: None,
+        slurm_version: None,
+        runtime_backend: None,
+        runtime_version: None,
+        gpus: (0..4)
+            .map(|_| hpc_compose::job::HostGpuFact {
+                vendor: Some("nvidia".into()),
+                name: Some("NVIDIA A100-80GB".into()),
+                driver_version: None,
+                memory_total_mib: Some(81_920),
+                mig_mode: None,
+                mig_profile: None,
+            })
+            .collect(),
+    };
+
+    // Fleet peak (240 GiB) vs 4x80 GiB fleet total (320 GiB) = 75%.
+    let mut fleet_snap = stats_snapshot_of(
+        Some(run_summary_with(serde_json::json!({
+            "peak_gpu_memory_mib": 61_440,
+            "peak_fleet_gpu_memory_mib": 245_760
+        }))),
+        None,
+        None,
+    );
+    fleet_snap.host_facts = Some(four_gpu_host.clone());
+    let fleet_text = stats_text(&fleet_snap, &StyleContext::plain());
+    assert_eq!(
+        kv_value(&fleet_text, "GPU memory").as_deref(),
+        Some("240.0 of 320.0 GiB (75%)"),
+        "{fleet_text}"
+    );
+
+    // Legacy summary without `peak_fleet_gpu_memory_mib` compares single-device
+    // peak against single-GPU capacity and labels it `per GPU`.
+    let mut legacy_snap = stats_snapshot_of(
+        Some(run_summary_with(serde_json::json!({
+            "peak_gpu_memory_mib": 40_960
+        }))),
+        None,
+        None,
+    );
+    legacy_snap.host_facts = Some(four_gpu_host);
+    let legacy_text = stats_text(&legacy_snap, &StyleContext::plain());
+    assert_eq!(
+        kv_value(&legacy_text, "GPU memory").as_deref(),
+        Some("40.0 of 80.0 GiB (50%, per GPU)"),
+        "{legacy_text}"
+    );
+}
+
+#[test]
+fn telemetry_summary_csv_and_text_omit_no_gaps_when_uncovered_seconds_is_nonzero() {
+    let gapped_complete = stats_snapshot_of(
+        Some(run_summary_with(serde_json::json!({
+            "observed_seconds": 300.0,
+            "uncovered_seconds": 10.0,
+            "coverage_ratio": 0.9677,
+            "allocation_evidence": "complete"
+        }))),
+        None,
+        None,
+    );
+    let text = stats_text(&gapped_complete, &StyleContext::plain());
+    assert!(text.contains("; complete)"), "{text}");
+    assert!(!text.contains("complete (no gaps)"), "{text}");
+
+    let mut csv_buf = Vec::new();
+    write_stats_snapshot_csv(&mut csv_buf, &gapped_complete).expect("csv");
+    let csv = String::from_utf8(csv_buf).expect("utf8");
+    assert!(csv.contains(",\"complete\"\n"), "{csv}");
+    assert!(!csv.contains("complete (no gaps)"), "{csv}");
+}
+
+#[test]
+fn sampler_telemetry_only_labels_after_work_ended_when_sample_reaches_work_end() {
+    let sampler = SamplerSnapshot {
+        interval_seconds: 5,
+        collectors: Vec::new(),
+        gpu: Some(hpc_compose::job::GpuSnapshot {
+            sampled_at: "2026-12-10T10:05:00Z".into(),
+            nodes: Vec::new(),
+            gpus: Vec::new(),
+            processes: Vec::new(),
+        }),
+        cpu: Some(hpc_compose::job::CpuSnapshot {
+            sampled_at: "2026-12-10T10:05:00Z".into(),
+            nodes: Vec::new(),
+            summary: hpc_compose::job::CpuSummary {
+                node_count: 1,
+                mean_util_pct: Some(50.0),
+                max_util_pct: Some(50.0),
+                total_core_count: Some(8),
+            },
+        }),
+        slurm: None,
+    };
+
+    // Sample predates teardown/work end (unobserved tail > 0): plain "Last sample".
+    let mut early_summary = run_summary_with(serde_json::json!({
+        "unobserved_tail_seconds": 300
+    }));
+    early_summary.unobserved_tail_known = true;
+    let early_snap = stats_snapshot_of(Some(early_summary), None, Some(sampler.clone()));
+    let early_text = stats_text(&early_snap, &StyleContext::plain());
+    assert!(
+        early_text.contains("Last sample 2026-12-10T10:05:00Z"),
+        "{early_text}"
+    );
+    assert!(
+        early_text.contains("Last CPU sample 2026-12-10T10:05:00Z"),
+        "{early_text}"
+    );
+    assert!(
+        !early_text.contains("(after the work ended)"),
+        "{early_text}"
+    );
+
+    // Sample at/after work end (unobserved_tail_known && tail == 0): "(after the work ended)".
+    let mut after_summary = run_summary_with(serde_json::json!({}));
+    after_summary.unobserved_tail_known = true;
+    after_summary.unobserved_tail_seconds = None;
+    let after_snap = stats_snapshot_of(Some(after_summary), None, Some(sampler));
+    let after_text = stats_text(&after_snap, &StyleContext::plain());
+    assert!(
+        after_text.contains("Last sample (after the work ended) 2026-12-10T10:05:00Z"),
+        "{after_text}"
+    );
+    assert!(
+        after_text.contains("Last CPU sample (after the work ended) 2026-12-10T10:05:00Z"),
+        "{after_text}"
+    );
+}
+
+#[test]
+fn submit_next_commands_for_record_always_keeps_explicit_job_id_on_cancel_and_hint_context_respects_settings_file()
+ {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let compose = write_valid_compose(tmpdir.path(), cache.path());
+    let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("runtime plan");
+    let record = submission_record(tmpdir.path(), &plan, "55443");
+    hpc_compose::job::write_submission_record(&record).expect("persist latest");
+
+    // Even when `record` is currently latest (so read hints omit `--job-id`),
+    // destructive `cancel` MUST carry explicit `--job-id 55443`.
+    let cmds = submit_next_commands_for_record(&record, false, "");
+    assert!(cmds.contains(&"hpc-compose status".to_string()), "{cmds:?}");
+    assert!(
+        cmds.contains(&"hpc-compose logs --follow".to_string()),
+        "{cmds:?}"
+    );
+    assert!(
+        cmds.contains(&"hpc-compose cancel --job-id 55443".to_string()),
+        "cancel must always include explicit --job-id: {cmds:?}"
+    );
+
+    // HintContext omits `-f` when no settings file exists in cwd and default
+    // discovery matches `compose.yaml`, but keeps `-f` once `.hpc-compose/settings.toml` exists.
+    let hint_ctx = HintContext::from_record(&record);
+    let without_settings =
+        hint_ctx.format_command_in_cwd("stats", Some("55443"), &[], tmpdir.path());
+    assert_eq!(without_settings, "hpc-compose stats --job-id 55443");
+
+    let settings_path = tmpdir.path().join(".hpc-compose/settings.toml");
+    fs::create_dir_all(settings_path.parent().unwrap()).expect("settings dir");
+    fs::write(&settings_path, "version = 1\n").expect("settings");
+    let with_settings = hint_ctx.format_command_in_cwd("stats", Some("55443"), &[], tmpdir.path());
+    assert_eq!(
+        with_settings,
+        "hpc-compose stats -f compose.yaml --job-id 55443"
+    );
+}
+
+#[test]
+fn exit_code_cell_only_marks_zero_and_sigterm_as_expected_during_teardown() {
+    let make_row = |code: i32, stop_reason: Option<&str>| ServiceLogStatus {
+        service_name: "server".into(),
+        status: Some("stopped".into()),
+        last_exit_code: Some(code),
+        stop_reason: stop_reason.map(str::to_string),
+        ..sample_service_status(PathBuf::from("server.log"))
+    };
+
+    assert_eq!(
+        exit_code_cell_for_service(&make_row(0, Some("completed_trigger"))),
+        Cell::plain("0")
+    );
+    assert_eq!(
+        exit_code_cell_for_service(&make_row(143, Some("completed_trigger"))),
+        Cell::muted("SIGTERM (expected)")
+    );
+    for crash_code in [1, 137, 139] {
+        assert_eq!(
+            exit_code_cell_for_service(&make_row(crash_code, Some("completed_trigger"))),
+            Cell::danger(crash_code.to_string()),
+            "crash/SIGKILL exit code {crash_code} must stay highlighted as danger, not expected"
+        );
+    }
+}
+
+#[test]
+fn write_events_report_keeps_delta_columns_aligned_when_ansi_color_is_enabled() {
+    let make_event = |seq: u64, ts_unix: u64, kind: &str| hpc_compose::job::JobEvent {
+        seq,
+        ts_unix,
+        attempt: 0,
+        kind: kind.into(),
+        service: None,
+        log_offset: None,
+        exit_code: None,
+        signal: None,
+        stop_reason: None,
+        job_status: None,
+        node: None,
+        phase: None,
+        track: None,
+        phase_iteration: None,
+        not_before_unix: None,
+        trigger_type: None,
+        elapsed_seconds: None,
+        warn_after_seconds: None,
+        min_seconds: None,
+        request_id: None,
+        restart_count: None,
+        failure_restart_count: None,
+        backoff_seconds: None,
+        backoff_until_unix: None,
+        is_resume: None,
+    };
+    let report = hpc_compose::job::JobEventsReport {
+        job_id: "701".into(),
+        events_path: PathBuf::from(".hpc-compose/701/events.jsonl"),
+        present: true,
+        attempt: Some(0),
+        latest_seq: 3,
+        truncated: false,
+        parsed_jsonl_lines: 3,
+        skipped_jsonl_lines: 0,
+        events: vec![
+            make_event(1, 1_797_521_168, "job.started"),
+            make_event(2, 1_797_521_173, "job.complete_on_triggered"),
+            make_event(3, 1_797_521_295, "job.finished"),
+        ],
+    };
+    let mut plain_buf = Vec::new();
+    write_events_report(&mut plain_buf, &StyleContext::plain(), &report, false).expect("plain");
+    let plain = String::from_utf8(plain_buf).expect("utf8");
+
+    let mut color_buf = Vec::new();
+    write_events_report(
+        &mut color_buf,
+        &StyleContext::for_test(true, true),
+        &report,
+        false,
+    )
+    .expect("color");
+    let colored = String::from_utf8(color_buf).expect("utf8");
+    let stripped = crate::insight::files::strip_ansi_sequences(&colored);
+    assert_eq!(
+        stripped, plain,
+        "ANSI-styled event rows must align identically to plain rows:\n{stripped}"
     );
 }

@@ -43,6 +43,7 @@ fn observation_record(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn status(
     context: ResolvedContext,
     job_id: Option<String>,
@@ -51,6 +52,29 @@ pub(crate) fn status(
     array: bool,
     verify: bool,
     quiet: bool,
+) -> Result<()> {
+    status_with_offline(
+        context,
+        job_id,
+        archive_root,
+        format,
+        array,
+        verify,
+        quiet,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn status_with_offline(
+    context: ResolvedContext,
+    job_id: Option<String>,
+    archive_root: Option<PathBuf>,
+    format: Option<OutputFormat>,
+    array: bool,
+    verify: bool,
+    quiet: bool,
+    offline: bool,
 ) -> Result<()> {
     let lookup_job_id = if array {
         job_id
@@ -70,15 +94,26 @@ pub(crate) fn status(
         observation_record(&context, lookup_job_id.as_deref())?
             .with_context(|| tracked_job_hint(lookup_job_id.as_deref()))?
     };
+    let local_only = archive_root.is_some() || offline;
     let task_requested = array && job_id != lookup_job_id;
     let mut snapshot = build_status_snapshot_with_verification(
         record,
         &scheduler_options,
         array && !task_requested,
-        archive_root.is_some(),
+        local_only,
         verify,
     )?;
-    if task_requested && archive_root.is_none() {
+    if offline && archive_root.is_none() {
+        let offline_note = "scheduler not queried (--offline)";
+        snapshot.scheduler.detail = match snapshot.scheduler.detail.take() {
+            Some(existing) if !existing.contains(offline_note) => {
+                Some(format!("{existing}; {offline_note}"))
+            }
+            Some(existing) => Some(existing),
+            None => Some(offline_note.to_string()),
+        };
+    }
+    if task_requested && !local_only {
         snapshot.array = Some(build_array_status_snapshot(
             &snapshot.record,
             job_id.as_deref(),
@@ -96,17 +131,26 @@ pub(crate) fn status(
                     output::DiagnosisContext::Live(live_command_context.as_deref().unwrap_or(""))
                 }
             };
-            output::print_status_snapshot(&snapshot, Some(diagnosis_context))
-                .context("failed to write status output")?;
+            output::print_status_snapshot_for_mode(
+                &snapshot,
+                Some(diagnosis_context),
+                archive_root.is_some(),
+            )
+            .context("failed to write status output")?;
             if quiet {
                 return Ok(());
             }
             let job_id = snapshot.record.job_id.as_str();
             let job_id_opt = (!job_id.is_empty()).then_some(job_id);
             if let Some(archive_root) = archive_root.as_deref() {
-                output::print_next_steps(&output::archive_inspect_next_commands(
+                let logs_present =
+                    snapshot.batch_log.present || snapshot.services.iter().any(|svc| svc.present);
+                let completed = snapshot.scheduler.terminal && !snapshot.scheduler.failed;
+                output::print_next_steps(&output::archive_inspect_next_commands_for_snapshot(
                     job_id_opt,
                     archive_root,
+                    logs_present,
+                    completed,
                 ));
             } else {
                 let export_dir_configured = snapshot
@@ -114,10 +158,12 @@ pub(crate) fn status(
                     .artifact_export_dir
                     .as_deref()
                     .is_some_and(|export_dir| !export_dir.trim().is_empty());
-                output::print_next_steps(&output::inspect_next_commands(
-                    job_id_opt,
+                let hinted_job_id = output::job_id_hint_for_record(&snapshot.record);
+                output::print_next_steps(&output::inspect_next_commands_for_state(
+                    hinted_job_id,
                     export_dir_configured,
                     live_command_context.as_deref().unwrap_or(""),
+                    snapshot.scheduler.terminal,
                 ));
             }
         }
@@ -174,6 +220,7 @@ pub(crate) struct StatsRenderOptions {
     pub(crate) receipt_options: crate::report::ReceiptOptions,
     pub(crate) badge_out: Option<PathBuf>,
     pub(crate) include_annotations: bool,
+    pub(crate) offline: bool,
 }
 
 impl StatsRenderOptions {
@@ -274,6 +321,14 @@ fn open_html_in_browser(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+/// Output formats accepted by pairwise `diff` and `diff --against-spec`.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) enum DiffOutputFormat {
+    Text,
+    Json,
+    Markdown,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn stats(
     context: ResolvedContext,
@@ -286,6 +341,20 @@ pub(crate) fn stats(
     window: Option<String>,
     render: StatsRenderOptions,
 ) -> Result<()> {
+    let resolved_format = output::resolve_stats_output_format(format);
+    let wants_markdown_receipt = resolved_format == StatsOutputFormat::Markdown;
+    if wants_markdown_receipt
+        && (render.html_out.is_some()
+            || render.svg_out.is_some()
+            || render.open
+            || render.receipt_svg_out.is_some()
+            || render.badge_out.is_some())
+    {
+        return Err(crate::exit::UsageError::new(
+            "stats --format markdown prints a Markdown run receipt to stdout and cannot be combined with --html, --svg, --open, --receipt-svg, or --badge",
+        )
+        .into());
+    }
     let receipt_options = crate::report::ReceiptOptions {
         co2_g_per_kwh: validate_co2_intensity(render.receipt_options.co2_g_per_kwh)?,
         ..render.receipt_options
@@ -301,7 +370,7 @@ pub(crate) fn stats(
     };
     // Report/receipt/badge rendering reads local evidence from the selected
     // record. It does not consume a live stats snapshot or require a scheduler.
-    if render.wants_artifacts() {
+    if render.wants_artifacts() || wants_markdown_receipt {
         let rec = record.as_ref().with_context(|| {
             format!(
                 "job {} has no tracked submission record for offline report/receipt/badge export",
@@ -313,13 +382,22 @@ pub(crate) fn stats(
             (None, true) => Some(private_open_html_path("stats", &rec.job_id)?),
             (None, false) => None,
         };
-        let known_secrets = super::lifecycle::collect_publish_secrets(
+        let known_secrets = super::secrets::collect_publish_secrets(
             Some(&context),
             std::slice::from_ref(rec),
             archive_root.is_some(),
         );
         let quoted_job_id = crate::shell_quote::quote_if_needed_for_display(&rec.job_id);
         let cli_base = format!("hpc-compose stats --job-id {quoted_job_id} --summary --by-phase");
+        let receipt_stdout = if wants_markdown_receipt {
+            Some(crate::report::ReceiptStdoutFormat::Markdown)
+        } else if render.receipt {
+            Some(crate::report::ReceiptStdoutFormat::Text(
+                super::run_receipt::charset_for_stdout(),
+            ))
+        } else {
+            None
+        };
         let receipt_text = crate::report::write_single_run_artifacts(
             rec,
             archive_root.as_deref(),
@@ -331,9 +409,8 @@ pub(crate) fn stats(
                 svg: render.svg_out.as_deref(),
                 badge: render.badge_out.as_deref(),
                 receipt_svg: render.receipt_svg_out.as_deref(),
-                receipt_text: render.receipt,
+                receipt_stdout,
                 receipt: receipt_options,
-                receipt_charset: super::run_receipt::charset_for_stdout(),
                 command: &cli_base,
             },
         )?;
@@ -360,20 +437,52 @@ pub(crate) fn stats(
         }
         return Ok(());
     }
-    let stats_options = StatsOptions {
+    let default_no_flags = !summary && !by_phase && !accounting && parsed_window.is_none();
+    let offline_mode = archive_root.is_some() || render.offline;
+    let local_state_terminal = record.as_ref().is_some_and(|rec| {
+        hpc_compose::job::observations::load_runtime_state_bounded(rec, archive_root.as_deref())
+            .is_some_and(|state| hpc_compose::job::observations::runtime_state_is_terminal(&state))
+    });
+    let auto_promote_summary =
+        default_no_flags && resolved_format != StatsOutputFormat::Csv && local_state_terminal;
+    let mut stats_options = StatsOptions {
         scheduler: SchedulerOptions {
             squeue_bin: context.binaries.squeue.value.clone(),
             sacct_bin: context.binaries.sacct.value.clone(),
         },
         sstat_bin: context.binaries.sstat.value.clone(),
         accounting,
-        summary: summary || parsed_window.is_some(),
+        summary: summary || parsed_window.is_some() || auto_promote_summary,
         by_phase,
         window: parsed_window,
     };
-    let snapshot = match record {
+    let record_for_insight = record.clone();
+    let mut snapshot = match record {
         Some(record) => {
-            build_stats_snapshot_from_record(record, &stats_options, archive_root.is_some())?
+            let mut snap = build_stats_snapshot_from_record(
+                record.clone(),
+                &stats_options,
+                archive_root.is_some(),
+            )?;
+            // ANA-09: if the live scheduler revealed a terminal job (even when
+            // `state.json` was absent or stale), promote default `stats` to the
+            // run summary so post-run 0% snapshots do not dominate the output.
+            if default_no_flags
+                && resolved_format != StatsOutputFormat::Csv
+                && snap.scheduler.terminal
+                && snap.summary.is_none()
+            {
+                stats_options.summary = true;
+                let promoted = build_stats_snapshot_from_record(
+                    record,
+                    &stats_options,
+                    archive_root.is_some(),
+                )?;
+                if promoted.summary.is_some() {
+                    snap = promoted;
+                }
+            }
+            snap
         }
         None => build_untracked_stats_snapshot(
             &context.compose_file.value,
@@ -381,9 +490,51 @@ pub(crate) fn stats(
             &stats_options,
         )?,
     };
-    match output::resolve_stats_output_format(format) {
+    if accounting && offline_mode && snapshot.accounting.is_none() {
+        snapshot
+            .notes
+            .push("accounting needs sacct (not available offline)".to_string());
+    }
+    match resolved_format {
         StatsOutputFormat::Text => {
-            output::print_stats_snapshot(&snapshot).context("failed to write stats output")?;
+            let loaded_insight = record_for_insight
+                .as_ref()
+                .filter(|_| snapshot.summary.is_some())
+                .and_then(|rec| {
+                    crate::insight::run_telemetry::load_run_telemetry_in_window(
+                        rec,
+                        archive_root.as_deref(),
+                        parsed_window,
+                    )
+                    .ok()
+                });
+            let sampling_adequacy = loaded_insight
+                .as_ref()
+                .map(crate::insight::run_telemetry::LoadedRunTelemetry::sampling_adequacy);
+            let cpu_only_job = loaded_insight
+                .as_ref()
+                .map(|loaded| loaded.cpu_only_job)
+                .unwrap_or_else(|| {
+                    record_for_insight.as_ref().is_some_and(|rec| {
+                        crate::insight::run_telemetry::is_cpu_only_job(
+                            rec,
+                            snapshot.host_facts.as_ref(),
+                            &[],
+                        ) && snapshot
+                            .sampler
+                            .as_ref()
+                            .and_then(|s| s.gpu.as_ref())
+                            .is_none()
+                    })
+                });
+            let text_ctx = output::StatsTextContext {
+                cpu_breakdown: loaded_insight.as_ref().map(|l| &l.cpu_breakdown),
+                sampling_adequacy: sampling_adequacy.as_ref(),
+                cpu_only_job,
+                windowed: parsed_window.is_some(),
+            };
+            output::print_stats_snapshot_with_context(&snapshot, &text_ctx)
+                .context("failed to write stats output")?;
         }
         StatsOutputFormat::Json => {
             println!(
@@ -392,11 +543,18 @@ pub(crate) fn stats(
                     .context("failed to serialize stats output")?
             );
         }
-        StatsOutputFormat::Csv => output::write_stats_snapshot_csv(&mut io::stdout(), &snapshot)
-            .context("failed to write csv stats output")?,
+        StatsOutputFormat::Csv => output::write_stats_snapshot_csv_with_window(
+            &mut io::stdout(),
+            &snapshot,
+            parsed_window.is_some(),
+        )
+        .context("failed to write csv stats output")?,
         StatsOutputFormat::Jsonl => {
             output::write_stats_snapshot_jsonl(&mut io::stdout(), &snapshot)
                 .context("failed to write jsonl stats output")?;
+        }
+        StatsOutputFormat::Markdown => {
+            unreachable!("markdown stats format returns via the receipt rendering path above");
         }
     }
     Ok(())
@@ -432,7 +590,7 @@ pub(crate) fn artifacts(
     quiet: bool,
 ) -> Result<()> {
     let output_format = output::resolve_output_format(format);
-    let mut report = super::export_artifacts_with_progress(
+    let mut report = match super::export_artifacts_with_progress(
         !quiet && output_format == OutputFormat::Text,
         &context.compose_file.value,
         job_id.as_deref(),
@@ -440,7 +598,32 @@ pub(crate) fn artifacts(
             selected_bundles: bundles,
             tarball,
         },
-    )?;
+    ) {
+        Ok(report) => report,
+        Err(err) => {
+            // CLI-17: running `artifacts` inside an unpacked exported archive
+            // directory hits portable relative runtime roots; surface a clear
+            // archive-specific explanation instead of a low-level path-safety
+            // error.
+            let msg = format!("{err:#}");
+            let looks_like_archive = context.cwd.join("manifest.json").is_file()
+                || context.cwd.join("SHA256SUMS").is_file()
+                || context
+                    .compose_file
+                    .value
+                    .parent()
+                    .is_some_and(|dir| dir.join("manifest.json").is_file());
+            if looks_like_archive
+                && (msg.contains("unsafe runtime root") || msg.contains("belongs to metadata root"))
+            {
+                return Err(crate::exit::UsageError::new(
+                    "artifacts export is only available for live tracked runs, not unpacked read-only archives (inspect exported runs with `hpc-compose status --archive-root .` or `hpc-compose stats --archive-root . --summary`)",
+                )
+                .into());
+            }
+            return Err(err);
+        }
+    };
     if sign || sign_key.is_some() || context.trust.sign {
         let key_source = crate::signing::discover_signing_key(
             sign_key.as_deref(),
@@ -528,7 +711,7 @@ pub(crate) fn diff(
     html_out: Option<PathBuf>,
     svg_out: Option<PathBuf>,
     open: bool,
-    format: Option<OutputFormat>,
+    format: Option<DiffOutputFormat>,
 ) -> Result<()> {
     let (Some(job_id_1), Some(job_id_2)) = (job_id_1, job_id_2) else {
         return Err(crate::exit::UsageError::new(
@@ -572,16 +755,20 @@ pub(crate) fn diff(
         },
         archive_mode,
     );
-    match output::resolve_output_format(format) {
-        OutputFormat::Text => {
+    match format.unwrap_or(DiffOutputFormat::Text) {
+        DiffOutputFormat::Text => {
             output::print_job_diff_report(&report).context("failed to write diff output")?;
         }
-        OutputFormat::Json => {
+        DiffOutputFormat::Json => {
             println!(
                 "{}",
                 crate::output::to_pretty_json(&output::contract::DiffOutput::new(report))
                     .context("failed to serialize diff output")?
             );
+        }
+        DiffOutputFormat::Markdown => {
+            output::print_job_diff_markdown(&report)
+                .context("failed to write diff markdown output")?;
         }
     }
     Ok(())
@@ -601,7 +788,7 @@ pub(crate) fn diff_against_spec(
     job_id: Option<String>,
     archive_root: Option<PathBuf>,
     fail_on_change: bool,
-    format: Option<OutputFormat>,
+    format: Option<DiffOutputFormat>,
 ) -> Result<()> {
     let record = if let Some(archive_root) = archive_root.as_deref() {
         load_submission_record_from_archive_root(archive_root, job_id.as_deref())?
@@ -635,16 +822,20 @@ pub(crate) fn diff_against_spec(
         ));
     }
     let changed = report.has_changes();
-    match output::resolve_output_format(format) {
-        OutputFormat::Text => {
+    match format.unwrap_or(DiffOutputFormat::Text) {
+        DiffOutputFormat::Text => {
             output::print_spec_diff_report(&report).context("failed to write diff output")?;
         }
-        OutputFormat::Json => {
+        DiffOutputFormat::Json => {
             println!(
                 "{}",
                 crate::output::to_pretty_json(&output::contract::DiffSpecOutput::new(report))
                     .context("failed to serialize diff output")?
             );
+        }
+        DiffOutputFormat::Markdown => {
+            output::print_spec_diff_markdown(&report)
+                .context("failed to write diff markdown output")?;
         }
     }
     if fail_on_change && changed {
@@ -661,7 +852,7 @@ pub(crate) fn diff_against_spec(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn diff_matrix(
     context: ResolvedContext,
-    jobs: Vec<String>,
+    mut jobs: Vec<String>,
     archive_root: Option<PathBuf>,
     by_phase: bool,
     factor: Option<String>,
@@ -670,6 +861,18 @@ pub(crate) fn diff_matrix(
     open: bool,
     format: Option<CsvOutputFormat>,
 ) -> Result<()> {
+    for item in &mut jobs {
+        let trimmed = item.trim();
+        if trimmed.len() != item.len() {
+            *item = trimmed.to_string();
+        }
+    }
+    while jobs.last().is_some_and(String::is_empty) {
+        jobs.pop();
+    }
+    if jobs.is_empty() || jobs.iter().any(String::is_empty) {
+        return Err(crate::exit::UsageError::new("--jobs: empty job id after ','").into());
+    }
     let options = SchedulerOptions {
         squeue_bin: context.binaries.squeue.value.clone(),
         sacct_bin: context.binaries.sacct.value.clone(),
@@ -699,15 +902,22 @@ pub(crate) fn diff_matrix(
             (None, true) => Some(private_open_html_path("diff", &joined_jobs)?),
             (None, false) => None,
         };
-        let known_secrets = super::lifecycle::collect_publish_secrets(
+        let known_secrets = super::secrets::collect_publish_secrets(
             Some(&context),
             &records,
             archive_root.is_some(),
         );
-        let cli_base = format!(
-            "hpc-compose diff --jobs {} --by-phase",
-            quote_job_list_for_display(&joined_jobs)
-        );
+        let cli_base = if by_phase {
+            format!(
+                "hpc-compose diff --jobs {} --by-phase",
+                quote_job_list_for_display(&joined_jobs)
+            )
+        } else {
+            format!(
+                "hpc-compose diff --jobs {}",
+                quote_job_list_for_display(&joined_jobs)
+            )
+        };
         crate::report::write_comparison(
             &records,
             archive_root.as_deref(),
@@ -750,6 +960,10 @@ pub(crate) fn diff_matrix(
                 crate::output::to_pretty_json(&output::contract::DiffMatrixOutput::new(report))
                     .context("failed to serialize diff matrix")?
             );
+        }
+        CsvOutputFormat::Markdown => {
+            output::print_job_matrix_markdown(&report)
+                .context("failed to write diff matrix markdown")?;
         }
     }
     Ok(())
@@ -1012,6 +1226,7 @@ pub(crate) fn events(
     attempt: Option<u32>,
     limit: Option<usize>,
     format: Option<OutputFormat>,
+    verbose: bool,
 ) -> Result<()> {
     let (record, boundary) = if let Some(archive_root) = archive_root.as_deref() {
         let canonical = std::fs::canonicalize(archive_root).with_context(|| {
@@ -1037,7 +1252,8 @@ pub(crate) fn events(
     let report = load_job_events_bounded(&record, &query, boundary.as_deref())?;
     match output::resolve_output_format(format) {
         OutputFormat::Text => {
-            output::print_events_report(&report).context("failed to write events output")?;
+            output::print_events_report(&report, verbose)
+                .context("failed to write events output")?;
         }
         OutputFormat::Json => {
             println!(
@@ -1163,7 +1379,7 @@ mod tests {
             Some("9001".to_string()),
             None,
             true,
-            Some(OutputFormat::Json),
+            Some(DiffOutputFormat::Json),
         )
         .expect("diff_against_spec should see no change after diagnostic secret redaction");
     }

@@ -248,6 +248,7 @@ impl TrackedImagePurge {
                 let sidecar = manifest_path_for(path);
                 fs::remove_file(&sidecar)
                     .with_context(|| format!("failed to remove {}", sidecar.display()))?;
+                remove_artifact_digest_cache_if_exists(path)?;
                 removed.push(path.to_owned());
                 Ok(())
             })?;
@@ -494,11 +495,21 @@ fn remove_manifest_and_artifact_unlocked(
         fs::remove_file(&manifest_path)
             .context(format!("failed to remove {}", manifest_path.display()))?;
     }
+    remove_artifact_digest_cache_if_exists(artifact)?;
     // Advisory lock sidecars are permanent by contract. Unlinking one while a
     // writer holds it lets another process lock a different inode and defeats
     // mutual exclusion. The empty file is harmless after its entry is pruned.
     prune_empty_parents(cache_dir, artifact.parent());
     Ok(())
+}
+
+fn remove_artifact_digest_cache_if_exists(artifact: &Path) -> Result<()> {
+    let digest_cache = crate::tracked_paths::artifact_digest_cache_path(artifact);
+    match fs::remove_file(&digest_cache) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).context(format!("failed to remove {}", digest_cache.display())),
+    }
 }
 
 /// Resolves the sidecar-manifest path for an artifact given its kind. Image
@@ -671,4 +682,91 @@ fn artifact_path_from_manifest_path(path: &Path) -> PathBuf {
     // `<artifact>.json` and strip only the trailing `.json`.
     let artifact_filename = filename.strip_suffix(".json").unwrap_or(filename);
     path.with_file_name(artifact_filename)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_and_tracked_purge_remove_artifact_digest_cache_sidecars() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let cache_dir = tmpdir.path().join("cache");
+        let key = "a".repeat(64);
+        let prefix = crate::domain::short_digest_prefix(&key);
+
+        // 1. `remove_manifest_and_artifact_unlocked` deletes the digest cache
+        //    sidecar so `prune_empty_parents` can remove now-empty subdirs.
+        let nested_dir = cache_dir.join("base/sub");
+        fs::create_dir_all(&nested_dir).expect("nested dir");
+        let pruned_img = nested_dir.join(format!("{prefix}-app.sqsh"));
+        fs::write(&pruned_img, b"pruned-image").expect("write pruned img");
+        let pruned_manifest = manifest_path_for(&pruned_img);
+        fs::write(&pruned_manifest, "{}").expect("write manifest");
+        let pruned_digest_cache = crate::tracked_paths::artifact_digest_cache_path(&pruned_img);
+        fs::write(&pruned_digest_cache, "{}").expect("write digest cache");
+
+        let entry = CacheEntryManifest {
+            kind: CacheEntryKind::Base,
+            artifact_path: pruned_img.display().to_string(),
+            service_names: vec!["app".to_string()],
+            cache_key: key.clone(),
+            source_image: "docker://alpine:3.20".to_string(),
+            registry: None,
+            prepare_commands: Vec::new(),
+            prepare_env: Vec::new(),
+            prepare_root: None,
+            prepare_mounts: Vec::new(),
+            force_rebuild_due_to_mounts: false,
+            created_at: 1,
+            last_used_at: 1,
+            tool_version: env!("CARGO_PKG_VERSION").to_string(),
+            uri: None,
+            revision: None,
+            content_digest: None,
+            registry_digest: None,
+            base_content_digest: None,
+            prepare_recipe_sha256: None,
+            verification: None,
+        };
+        remove_manifest_and_artifact_unlocked(&cache_dir, &entry).expect("remove unlocked");
+        assert!(!pruned_img.exists());
+        assert!(!pruned_manifest.exists());
+        assert!(
+            !pruned_digest_cache.exists(),
+            "prune must delete artifact digest cache sidecar"
+        );
+        assert!(
+            !nested_dir.exists(),
+            "empty parent dir should be removed once digest cache sidecar is deleted"
+        );
+
+        // 2. `TrackedImagePurge::execute` also deletes the digest cache sidecar.
+        let base_dir = cache_dir.join("base");
+        fs::create_dir_all(&base_dir).expect("base dir");
+        let purged_img = base_dir.join(format!("{prefix}-purged.sqsh"));
+        fs::write(&purged_img, b"purged-image").expect("write purged img");
+        let _manifest = super::super::manifest::upsert_base_manifest_with_digest(
+            &purged_img,
+            "app",
+            &ImageSource::Remote("docker://alpine:3.20".to_string()),
+            &key,
+            true,
+        )
+        .expect("upsert manifest");
+        let purged_digest_cache = crate::tracked_paths::artifact_digest_cache_path(&purged_img);
+        fs::write(&purged_digest_cache, "{}").expect("write digest cache");
+
+        let purge = TrackedImagePurge::plan(&cache_dir, std::slice::from_ref(&purged_img), &[])
+            .expect("plan purge");
+        assert_eq!(purge.paths(), vec![purged_img.clone()]);
+        let removed = purge.execute(&[]).expect("execute purge");
+        assert_eq!(removed, vec![purged_img.clone()]);
+        assert!(!purged_img.exists());
+        assert!(!manifest_path_for(&purged_img).exists());
+        assert!(
+            !purged_digest_cache.exists(),
+            "tracked purge must delete artifact digest cache sidecar"
+        );
+    }
 }

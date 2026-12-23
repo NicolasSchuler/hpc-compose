@@ -27,6 +27,7 @@ use super::telemetry::{
     push_recent_sample, push_telemetry_sample, spec_requests_gpu,
 };
 use super::text::{skip_cells, strip_ansi, visible_width, wrapped_row_count};
+use super::widgets::Glyphs;
 use super::worker::{DrainedWorker, ProbeEvent, probe_failure};
 use crate::insight::files::{
     JobFilesInventory, LogSeverity, build_job_files_inventory, build_job_files_inventory_with,
@@ -35,6 +36,7 @@ use crate::insight::files::{
 use crate::insight::patterns::PatternFinding;
 use crate::insight::run_telemetry::{PhaseInterval, declared_idle_gpu_intervals};
 use crate::insight::service_graph::ServiceGraph;
+use crate::job::measurements::load_declared_phases_for_record;
 use crate::job::observations::{
     PsServiceRow, PsSnapshot, SchedulerStatus, WalltimeProgress, WatchOutcome,
     try_load_runtime_state,
@@ -229,6 +231,10 @@ pub(super) struct WatchSession<'r> {
     tail_has_data: bool,
     /// Shared derivation of the finished or archived run, loaded once.
     finished_run: Option<FinishedRun>,
+    /// Authoritative final snapshot retained for archive DVR replay so
+    /// scrubbing reconstructs intermediate states and returning to summary
+    /// restores the full recorded outcome.
+    base_snapshot: PsSnapshot,
     /// Unsliced base telemetry snapshot retained for archive DVR replay.
     base_telemetry: Option<WatchTelemetry>,
     /// Interactive archive DVR playback controller (`watch --archive-root --replay`).
@@ -324,6 +330,7 @@ impl<'r> WatchSession<'r> {
                     mut snapshot,
                     telemetry: mut initial_telemetry,
                     finished_run,
+                    events,
                     mut archive_time,
                     state_error,
                 },
@@ -399,26 +406,56 @@ impl<'r> WatchSession<'r> {
             telemetry_history.push(tick);
         }
         live_run_stats.refresh();
+        let base_snapshot = snapshot.clone();
         let base_telemetry = initial_telemetry.clone();
-        let replay_active = archive_mode && prefs.archive_replay && finished_run.is_some();
         let replay = if archive_mode {
-            finished_run.as_ref().map(|run| {
-                ArchiveReplayState::new(
+            let declared_phases = load_declared_phases_for_record(None, record, true);
+            if let Some(run) = finished_run.as_ref() {
+                let ev_min = events.iter().map(|e| e.ts_unix).min();
+                let ev_max = events.iter().map(|e| e.ts_unix).max();
+                let t0 = ev_min.map_or(run.t0_unix, |m| run.t0_unix.min(m));
+                let t_end = ev_max.map_or(run.t_end_unix, |m| run.t_end_unix.max(m));
+                Some(ArchiveReplayState::new(
                     run.ticks.clone(),
-                    run.t0_unix,
-                    run.t_end_unix,
+                    events,
+                    declared_phases,
+                    t0,
+                    t_end,
                     prefs.archive_replay,
-                )
-            })
+                ))
+            } else if !events.is_empty() {
+                let t0 = events
+                    .iter()
+                    .map(|e| e.ts_unix)
+                    .min()
+                    .unwrap_or(record.submitted_at);
+                let t_end = events.iter().map(|e| e.ts_unix).max().unwrap_or(t0);
+                Some(ArchiveReplayState::new(
+                    Vec::new(),
+                    events,
+                    declared_phases,
+                    t0,
+                    t_end,
+                    prefs.archive_replay,
+                ))
+            } else {
+                None
+            }
         } else {
             None
         };
+        let replay_active = archive_mode && prefs.archive_replay && replay.is_some();
         if replay_active && let Some(state) = replay.as_ref() {
             let (hist, rec, stats, tel) = state.materialize(base_telemetry.as_ref());
             telemetry_history = hist;
             telemetry_recent = rec;
             live_run_stats = stats;
             initial_telemetry = tel;
+            snapshot = state.materialize_snapshot(&base_snapshot);
+            if let Some(job) = jobs.iter_mut().find(|job| same_job(&job.record, record)) {
+                job.state =
+                    ListedJobState::classify(&snapshot.scheduler.state, snapshot.scheduler.failed);
+            }
             archive_time = Some(state.cursor_unix());
         }
         let gpu_requested = spec_requests_gpu(record);
@@ -448,6 +485,7 @@ impl<'r> WatchSession<'r> {
             sampler_tail,
             tail_has_data,
             finished_run,
+            base_snapshot,
             base_telemetry,
             replay,
             replay_active,
@@ -814,11 +852,23 @@ impl<'r> WatchSession<'r> {
     fn sync_replay_projection(&mut self) {
         if let Some(state) = self.replay.as_ref() {
             let (hist, rec, stats, tel) = state.materialize(self.base_telemetry.as_ref());
+            let snapshot = state.materialize_snapshot(&self.base_snapshot);
+            let cursor = state.cursor_unix();
             self.telemetry_history = hist;
             self.telemetry_recent = rec;
             self.live_run_stats = stats;
             self.telemetry = tel;
-            self.archive_time = Some(state.cursor_unix());
+            self.archive_time = Some(cursor);
+            self.snapshot = snapshot;
+            if let Some(index) = self.current_job_index() {
+                self.jobs[index].state = ListedJobState::classify(
+                    &self.snapshot.scheduler.state,
+                    self.snapshot.scheduler.failed,
+                );
+            }
+            let anchor = self.anchor_name();
+            let fallback = self.selected_index;
+            self.select_service(anchor.as_deref(), fallback);
         }
     }
 
@@ -849,11 +899,23 @@ impl<'r> WatchSession<'r> {
     /// Restores the full finished-run summary projection for the closing `.cast` frame.
     pub(super) fn finish_replay_to_final_summary(&mut self) {
         self.replay_active = false;
+        self.snapshot = self.base_snapshot.clone();
+        if let Some(index) = self.current_job_index() {
+            self.jobs[index].state = ListedJobState::classify(
+                &self.snapshot.scheduler.state,
+                self.snapshot.scheduler.failed,
+            );
+        }
+        let anchor = self.anchor_name();
+        let fallback = self.selected_index;
+        self.select_service(anchor.as_deref(), fallback);
         if let Some(run) = self.finished_run.as_ref() {
             let (hist, rec) = finished_run_history(run);
             self.telemetry_history = hist;
             self.telemetry_recent = rec;
             self.archive_time = Some(run.t_end_unix);
+        } else if let Some(replay) = self.replay.as_ref() {
+            self.archive_time = Some(replay.bounds().1);
         }
         self.telemetry = self.base_telemetry.clone();
     }
@@ -1122,6 +1184,12 @@ impl<'r> WatchSession<'r> {
         let telemetry_max_node_gap_s = self.sampler_tail.as_ref().map_or(0, |tail| {
             tail.max_per_node_gap_seconds(gpu_primary, current_ts)
         });
+        let replay_at_end = self.replay_active
+            && self
+                .replay
+                .as_ref()
+                .is_some_and(|r| r.cursor_unix() >= r.bounds().1)
+            && self.snapshot.scheduler.terminal;
         WatchFrameModel {
             snapshot: &self.snapshot,
             selected_index: self.selected_index,
@@ -1138,11 +1206,11 @@ impl<'r> WatchSession<'r> {
             telemetry_history: &self.telemetry_history,
             telemetry_recent: &self.telemetry_recent,
             live_run_stats: ((self.finished_run.is_none() && !self.archive_mode)
-                || self.replay_active)
+                || (self.replay_active && !replay_at_end))
                 .then_some(&self.live_run_stats),
             telemetry_window: self.telemetry_window,
             telemetry_max_node_gap_s,
-            finished: (!self.replay_active)
+            finished: (!self.replay_active || replay_at_end)
                 .then_some(self.finished_run.as_ref())
                 .flatten(),
             live_findings: &self.live_findings,
@@ -1646,11 +1714,12 @@ impl<'r> WatchSession<'r> {
                     self.replay_active = true;
                     let playing = replay.toggle_play();
                     let badge = replay.badge();
+                    let dot = Glyphs::for_style(&self.style).dot;
                     self.sync_replay_projection();
                     self.set_notice(format!(
                         "replay {}: {}",
                         if playing { "playing" } else { "paused" },
-                        badge.summary_text()
+                        badge.summary_text(dot)
                     ));
                 } else if self.follow_logs {
                     self.follow_logs = false;
@@ -1666,8 +1735,9 @@ impl<'r> WatchSession<'r> {
                     let delta = if key == WatchKey::ReplayBack { -1 } else { 1 };
                     replay.step(delta);
                     let badge = replay.badge();
+                    let dot = Glyphs::for_style(&self.style).dot;
                     self.sync_replay_projection();
-                    self.set_notice(format!("replay scrub: {}", badge.summary_text()));
+                    self.set_notice(format!("replay scrub: {}", badge.summary_text(dot)));
                 }
             }
             WatchKey::ReplayFaster | WatchKey::ReplaySlower => {
@@ -1678,10 +1748,11 @@ impl<'r> WatchSession<'r> {
                     let delta = if key == WatchKey::ReplayFaster { 1 } else { -1 };
                     let speed = replay.adjust_speed(delta);
                     let badge = replay.badge();
+                    let dot = Glyphs::for_style(&self.style).dot;
                     self.sync_replay_projection();
                     self.set_notice(format!(
                         "replay speed: {speed:.0}x ({})",
-                        badge.summary_text()
+                        badge.summary_text(dot)
                     ));
                 }
             }

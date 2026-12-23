@@ -1,0 +1,39 @@
+{
+  "schema_version": 3,
+  "backend": "slurm",
+  "kind": "main",
+  "job_id": "5002",
+  "submitted_at": 1765003600,
+  "compose_file": "compose.yaml",
+  "submit_dir": ".",
+  "script_path": "hpc-compose.sbatch",
+  "cache_dir": "<redacted-cache-dir>",
+  "runtime_root": ".hpc-compose",
+  "batch_log": ".hpc-compose/5002/logs/hpc-compose-5002.out",
+  "service_logs": {
+    "trainer": ".hpc-compose/5002/logs/trainer.log"
+  },
+  "requested_walltime": {
+    "original": "01:00:00",
+    "seconds": 3600
+  },
+  "config_snapshot_yaml": "name: compat-v05-train\nruntime:\n  backend: pyxis\n  gpu: auto\nslurm:\n  job_name: compat-v05\n  time: 01:00:00\n  cpus_per_task: 8\n  mem: 64G\n  gpus: 1\n  cache_dir: <redacted-cache-dir>\n  metrics:\n    enabled: true\n    interval: 5\n    collectors:\n    - gpu\n    - cpu\n  watchdog:\n    enabled: true\n    action: warn\n    grace_period: 600\n    gpu:\n      window: 1800\n      compute_below_pct: 2\n      memory_resident_above_pct: 20\n    cpu:\n      window: 1800\n      compute_below_pct: 5\n      memory_resident_above_pct: 20\n  phases:\n  - name: train\n    enter:\n      type: service\n      service: trainer\n      on: started\n    exit:\n      type: service\n      service: trainer\n      on: exited\n    expect: 30\nservices:\n  trainer:\n    image: docker://nvcr.io/nvidia/pytorch@sha256:1111111111111111111111111111111111111111111111111111111111111111\n    command:\n    - python3\n    - train.py\n    slurm:\n      cpus_per_task: 8\n      gpus: 1\n      failure_policy:\n        mode: fail_job\n",
+  "provenance": {
+    "tool_version": "0.5.3",
+    "image_refs": {
+      "trainer": "docker://nvcr.io/nvidia/pytorch@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    "image_digests": {
+      "trainer": {
+        "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "registry_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      }
+    }
+  },
+  "script_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+  "lineage": {
+    "root_job_id": "5001",
+    "parent_job_id": "5001",
+    "relation": "rerun"
+  }
+}

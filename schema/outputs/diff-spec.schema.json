@@ -49,6 +49,19 @@
       },
       "type": "array"
     },
+    "redacted_uncomparable_count": {
+      "description": "Count of fields omitted from comparison because they were redacted or\nstripped when the archived run was exported (`FEAT-25`).",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "redacted_uncomparable_paths": {
+      "description": "Paths of fields omitted from comparison because they were redacted or\nstripped in the archive snapshot (`FEAT-25`).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "resource_changes": {
       "items": {
         "$ref": "#/$defs/JobDiffChange"

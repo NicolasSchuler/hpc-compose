@@ -16,7 +16,11 @@ use super::runtime_state::{
 use super::scheduler_command::{SchedulerCommandError, run_scheduler_command};
 
 const INITIAL_SCHEDULER_LOOKUP_GRACE_SECONDS: u64 = 15;
-const ACCOUNTING_GAP_GRACE_SECONDS: u64 = 15;
+pub(super) const ACCOUNTING_GAP_GRACE_SECONDS: u64 = 15;
+
+pub(super) fn accounting_gap_grace_for_poll_interval(poll_interval_secs: u64) -> u64 {
+    ACCOUNTING_GAP_GRACE_SECONDS.max(poll_interval_secs.saturating_mul(2))
+}
 
 /// Live walltime progress derived from a tracked job record and scheduler diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -268,7 +272,7 @@ pub struct QueueDiagnostics {
     pub start_time: Option<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct QueueDiagnosticsProbe {
     pub(super) state: Option<String>,
     /// The raw state text when Slurm appended an attribution to it, such as
@@ -404,9 +408,10 @@ pub(super) fn active_launcher_pid(
     backend: SubmissionBackend,
 ) -> Option<u32> {
     let pid = state.launcher_pid.filter(|pid| *pid > 0)?;
-    match backend {
-        SubmissionBackend::Slurm => Some(pid),
-        SubmissionBackend::Local => pid_is_running(pid).then_some(pid),
+    if backend.is_local() {
+        pid_is_running(pid).then_some(pid)
+    } else {
+        Some(pid)
     }
 }
 
@@ -443,7 +448,7 @@ pub(super) fn derive_service_status_with_mode(
             } else {
                 ServiceStatus::Exited
             }
-        } else if !archive_mode && backend == SubmissionBackend::Local {
+        } else if !archive_mode && backend.is_local() {
             ServiceStatus::Starting
         } else {
             ServiceStatus::Unknown
@@ -451,7 +456,7 @@ pub(super) fn derive_service_status_with_mode(
     };
 
     let launcher_active = !archive_mode
-        && !(backend == SubmissionBackend::Slurm && scheduler.terminal)
+        && !(backend.observes_scheduler() && scheduler.terminal)
         && active_launcher_pid(state, backend).is_some();
     if launcher_active {
         if state.healthy.unwrap_or(false) {
@@ -476,7 +481,7 @@ pub(super) fn derive_service_status_with_mode(
         return ServiceStatus::Stopped;
     }
 
-    if backend == SubmissionBackend::Slurm
+    if backend.observes_scheduler()
         && scheduler.terminal
         && scheduler.failed
         && state.finished_at.is_none()
@@ -499,7 +504,7 @@ pub(super) fn derive_service_status_with_mode(
         } else {
             ServiceStatus::Exited
         }
-    } else if backend == SubmissionBackend::Local {
+    } else if backend.is_local() {
         ServiceStatus::Starting
     } else {
         ServiceStatus::Unknown
@@ -530,6 +535,56 @@ pub fn probe_scheduler_status_with_queue_diagnostics(
     options: &SchedulerOptions,
 ) -> (SchedulerStatus, Option<QueueDiagnostics>) {
     probe_status_components(job_id, options)
+}
+
+/// Session-scoped scheduler probe for long-running watch loops.
+///
+/// Calls `sacct` at most once while `squeue` reports a live state so the
+/// immutable `eligible_time` diagnostic can be cached for the session, then
+/// skips `sacct` on subsequent live ticks and only invokes it again once
+/// `squeue` no longer lists the job or reports a terminal state.
+#[derive(Debug, Default, Clone)]
+pub(super) struct WatchSchedulerProbe {
+    sacct_eligible_probed: bool,
+    cached_eligible_time: Option<String>,
+}
+
+impl WatchSchedulerProbe {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn probe(
+        &mut self,
+        job_id: &str,
+        options: &SchedulerOptions,
+    ) -> (SchedulerStatus, Option<QueueDiagnostics>) {
+        let need_initial_sacct = !self.sacct_eligible_probed;
+        let (status, mut diagnostics) =
+            probe_status_components_inner(job_id, options, need_initial_sacct);
+        if need_initial_sacct {
+            if status.source != SchedulerSource::LocalOnly {
+                self.sacct_eligible_probed = true;
+                self.cached_eligible_time =
+                    diagnostics.as_ref().and_then(|d| d.eligible_time.clone());
+            }
+        } else if let Some(cached) = self.cached_eligible_time.clone() {
+            match diagnostics.as_mut() {
+                Some(diag) if diag.eligible_time.is_none() => {
+                    diag.eligible_time = Some(cached);
+                }
+                None => {
+                    diagnostics = Some(QueueDiagnostics {
+                        pending_reason: None,
+                        eligible_time: Some(cached),
+                        start_time: None,
+                    });
+                }
+                _ => {}
+            }
+        }
+        (status, diagnostics)
+    }
 }
 
 /// Returns the human-readable label for a scheduler source.
@@ -832,7 +887,7 @@ fn probe_sacct_array_tasks(
         "-j",
         parent_job_id,
         "--parsable2",
-        "--format=JobIDRaw,State,ExitCode,ElapsedRaw",
+        "--format=JobID,State,ExitCode,ElapsedRaw",
     ]);
     let output = match run_scheduler_command(&mut command, "sacct", binary) {
         Ok(output) => output,
@@ -935,6 +990,26 @@ pub(crate) fn reconcile_scheduler_status(
     last_visible_at: Option<u64>,
     now: u64,
 ) -> SchedulerStatus {
+    reconcile_scheduler_status_with_accounting_grace(
+        status,
+        submitted_at,
+        last_visible_at,
+        ACCOUNTING_GAP_GRACE_SECONDS,
+        now,
+    )
+}
+
+/// Reconciles a `LocalOnly` scheduler miss using an explicit accounting-gap
+/// anchor timestamp (such as the first empty probe after the job was visible)
+/// and grace duration (`ACCOUNTING_GAP_GRACE_SECONDS.max(2 * poll_interval)`),
+/// so long-interval polling never exhausts grace on the first miss.
+pub(super) fn reconcile_scheduler_status_with_accounting_grace(
+    status: SchedulerStatus,
+    submitted_at: u64,
+    accounting_gap_since: Option<u64>,
+    grace_seconds: u64,
+    now: u64,
+) -> SchedulerStatus {
     if status.source != SchedulerSource::LocalOnly {
         return status;
     }
@@ -959,8 +1034,9 @@ pub(crate) fn reconcile_scheduler_status(
         };
     }
 
-    if let Some(last_visible_at) = last_visible_at
-        && now.saturating_sub(last_visible_at) <= ACCOUNTING_GAP_GRACE_SECONDS
+    let effective_grace = grace_seconds.max(ACCOUNTING_GAP_GRACE_SECONDS);
+    if let Some(gap_since) = accounting_gap_since
+        && now.saturating_sub(gap_since) <= effective_grace
     {
         return SchedulerStatus {
             state: JobState::WaitingForAccounting.as_str().to_string(),
@@ -1116,10 +1192,15 @@ pub fn probe_scheduler_status_many(
     }
 
     let (squeue_map, squeue_unavailable) = probe_squeue_batch(&unique, &options.squeue_bin);
+    let squeue_resolved: BTreeMap<&str, QueueDiagnosticsProbe> = unique
+        .iter()
+        .copied()
+        .filter_map(|id| lookup_batch_probe(&squeue_map, id).map(|probe| (id, probe)))
+        .collect();
     let sacct_ids = unique
         .iter()
         .copied()
-        .filter(|id| squeue_state_needs_sacct(squeue_map.get(*id)))
+        .filter(|id| squeue_state_needs_sacct(squeue_resolved.get(id)))
         .collect::<Vec<_>>();
     let (sacct_map, sacct_unavailable) = if sacct_ids.is_empty() {
         (BTreeMap::new(), None)
@@ -1132,11 +1213,94 @@ pub fn probe_scheduler_status_many(
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
+        let sacct_probe = lookup_batch_probe(&sacct_map, id);
         let components =
-            assemble_status_components(squeue_map.get(id), sacct_map.get(id), &unavailable);
+            assemble_status_components(squeue_resolved.get(id), sacct_probe.as_ref(), &unavailable);
         result.insert(id.to_string(), components);
     }
     result
+}
+
+/// Priority rank for aggregating multiple Slurm array task rows under one
+/// tracked parent job ID: active running > other active non-terminal >
+/// pending > failed terminal > completed > unknown.
+fn array_probe_state_rank(probe: &QueueDiagnosticsProbe) -> u8 {
+    let Some(state) = probe.state.as_deref() else {
+        return 0;
+    };
+    let parsed = JobState::parse(state);
+    if parsed == JobState::Running {
+        5
+    } else if !parsed.is_terminal() && parsed != JobState::Pending && parsed != JobState::Unknown {
+        4
+    } else if parsed == JobState::Pending {
+        3
+    } else if parsed.is_terminal() && !parsed.is_success() {
+        2
+    } else if parsed.is_success() {
+        1
+    } else {
+        0
+    }
+}
+
+fn merge_array_probes(
+    mut current: QueueDiagnosticsProbe,
+    candidate: &QueueDiagnosticsProbe,
+) -> QueueDiagnosticsProbe {
+    if array_probe_state_rank(candidate) > array_probe_state_rank(&current) {
+        let fallback_eligible = current.eligible_time;
+        let fallback_start = current.start_time;
+        let fallback_reason = current.pending_reason;
+        current = candidate.clone();
+        if current.eligible_time.is_none() {
+            current.eligible_time = fallback_eligible;
+        }
+        if current.start_time.is_none() {
+            current.start_time = fallback_start;
+        }
+        if current.pending_reason.is_none() {
+            current.pending_reason = fallback_reason;
+        }
+    } else {
+        if current.eligible_time.is_none() {
+            current.eligible_time = candidate.eligible_time.clone();
+        }
+        if current.start_time.is_none() {
+            current.start_time = candidate.start_time.clone();
+        }
+        if current.pending_reason.is_none() {
+            current.pending_reason = candidate.pending_reason.clone();
+        }
+        if current.attributed_state.is_none() && current.state == candidate.state {
+            current.attributed_state = candidate.attributed_state.clone();
+        }
+    }
+    current
+}
+
+/// Resolves a tracked job ID from a batched probe table, falling back to
+/// aggregating array task rows whose prefix before `_` equals `job_id`
+/// (e.g. `123_1`, `123_[2-4]`) when no exact row exists.
+fn lookup_batch_probe(
+    map: &BTreeMap<String, QueueDiagnosticsProbe>,
+    job_id: &str,
+) -> Option<QueueDiagnosticsProbe> {
+    if let Some(exact) = map.get(job_id) {
+        return Some(exact.clone());
+    }
+    let array_prefix = format!("{job_id}_");
+    let mut aggregated: Option<QueueDiagnosticsProbe> = None;
+    for (row_id, probe) in map.range(array_prefix.clone()..) {
+        if !row_id.starts_with(&array_prefix) {
+            break;
+        }
+        aggregated = Some(match aggregated {
+            None => probe.clone(),
+            Some(current) => merge_array_probes(current, probe),
+        });
+    }
+    aggregated
 }
 
 fn probe_squeue_batch(
@@ -1534,7 +1698,7 @@ pub enum JobState {
     LaunchFailed,
     /// Hardware or node failure during the run (`NODE_FAIL`).
     NodeFail,
-    /// Killed due to exceeding memory limits (`OUT_OF_MEMORY`).
+    /// Killed due to exceeding memory limits (`OUT_OF_MEMORY` / `OOM`).
     OutOfMemory,
     /// Preempted by a higher-priority workload (`PREEMPTED`).
     Preempted,
@@ -1552,6 +1716,26 @@ pub enum JobState {
     Configuring,
     /// Tearing down steps and epilog (`COMPLETING`).
     Completing,
+    /// Execution suspended by the scheduler (`SUSPENDED`).
+    Suspended,
+    /// Job was requeued and is awaiting restart (`REQUEUED`).
+    Requeued,
+    /// Requeued and held by scheduler or admin (`REQUEUE_HOLD`).
+    RequeueHold,
+    /// Requeued in a federated cluster (`REQUEUE_FED`).
+    RequeueFed,
+    /// Held pending deletion of a reservation (`RESV_DEL_HOLD`).
+    ResvDelHold,
+    /// Allocation size is being changed (`RESIZING`).
+    Resizing,
+    /// Outgoing signal is being delivered (`SIGNALING`).
+    Signaling,
+    /// Requeued in a special exit state (`SPECIAL_EXIT`).
+    SpecialExit,
+    /// Staging out files/burst buffers (`STAGE_OUT`).
+    StageOut,
+    /// Execution stopped with resources retained (`STOPPED`).
+    Stopped,
     /// Local synthetic state while newly submitted job is not yet visible in `squeue`/`sacct`.
     WaitingForScheduler,
     /// Local synthetic state after leaving `squeue` before `sacct` records appear.
@@ -1582,7 +1766,7 @@ impl JobState {
             "FAILED" => Self::Failed,
             "LAUNCH_FAILED" => Self::LaunchFailed,
             "NODE_FAIL" => Self::NodeFail,
-            "OUT_OF_MEMORY" => Self::OutOfMemory,
+            "OUT_OF_MEMORY" | "OOM" => Self::OutOfMemory,
             "PREEMPTED" => Self::Preempted,
             "RECONFIG_FAIL" => Self::ReconfigFail,
             "REVOKED" => Self::Revoked,
@@ -1591,6 +1775,16 @@ impl JobState {
             "RUNNING" => Self::Running,
             "CONFIGURING" => Self::Configuring,
             "COMPLETING" => Self::Completing,
+            "SUSPENDED" => Self::Suspended,
+            "REQUEUED" => Self::Requeued,
+            "REQUEUE_HOLD" => Self::RequeueHold,
+            "REQUEUE_FED" => Self::RequeueFed,
+            "RESV_DEL_HOLD" => Self::ResvDelHold,
+            "RESIZING" => Self::Resizing,
+            "SIGNALING" => Self::Signaling,
+            "SPECIAL_EXIT" => Self::SpecialExit,
+            "STAGE_OUT" => Self::StageOut,
+            "STOPPED" => Self::Stopped,
             "WAITING_FOR_SCHEDULER" => Self::WaitingForScheduler,
             "WAITING_FOR_ACCOUNTING" => Self::WaitingForAccounting,
             "WAITING_FOR_LOCAL_RUNTIME" => Self::WaitingForLocalRuntime,
@@ -1620,6 +1814,16 @@ impl JobState {
             Self::Running => "RUNNING",
             Self::Configuring => "CONFIGURING",
             Self::Completing => "COMPLETING",
+            Self::Suspended => "SUSPENDED",
+            Self::Requeued => "REQUEUED",
+            Self::RequeueHold => "REQUEUE_HOLD",
+            Self::RequeueFed => "REQUEUE_FED",
+            Self::ResvDelHold => "RESV_DEL_HOLD",
+            Self::Resizing => "RESIZING",
+            Self::Signaling => "SIGNALING",
+            Self::SpecialExit => "SPECIAL_EXIT",
+            Self::StageOut => "STAGE_OUT",
+            Self::Stopped => "STOPPED",
             Self::WaitingForScheduler => "WAITING_FOR_SCHEDULER",
             Self::WaitingForAccounting => "WAITING_FOR_ACCOUNTING",
             Self::WaitingForLocalRuntime => "WAITING_FOR_LOCAL_RUNTIME",
@@ -1628,8 +1832,7 @@ impl JobState {
         }
     }
 
-    /// Returns `true` for terminal Slurm states (the job has stopped). Matches
-    /// the historic `is_terminal_state` set exactly.
+    /// Returns `true` for terminal Slurm states (the job has stopped).
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,
@@ -1648,24 +1851,93 @@ impl JobState {
         )
     }
 
-    /// Returns `true` for live Slurm states (the job is queued or executing).
+    /// Returns `true` for live Slurm states (the job is queued, executing,
+    /// suspended, requeued, or in a non-terminal scheduler transition).
     pub fn is_live(&self) -> bool {
         matches!(
             self,
-            Self::Pending | Self::Running | Self::Configuring | Self::Completing
+            Self::Pending
+                | Self::Running
+                | Self::Configuring
+                | Self::Completing
+                | Self::Suspended
+                | Self::Requeued
+                | Self::RequeueHold
+                | Self::RequeueFed
+                | Self::ResvDelHold
+                | Self::Resizing
+                | Self::Signaling
+                | Self::SpecialExit
+                | Self::StageOut
+                | Self::Stopped
         )
     }
 
     /// Returns `true` while the job waits for its allocation to start
-    /// (`PENDING`, or `CONFIGURING` while the nodes boot): nothing of this
-    /// attempt has run yet.
+    /// (`PENDING`, `CONFIGURING`, or requeue/hold states): nothing of this
+    /// attempt has started yet.
     pub fn is_queued(&self) -> bool {
-        matches!(self, Self::Pending | Self::Configuring)
+        matches!(
+            self,
+            Self::Pending
+                | Self::Configuring
+                | Self::Requeued
+                | Self::RequeueHold
+                | Self::RequeueFed
+                | Self::ResvDelHold
+                | Self::SpecialExit
+        )
+    }
+
+    /// Returns `true` for non-terminal, non-running Slurm states (queued,
+    /// suspended, held, requeued, completing, resizing, signaling, staging out,
+    /// or stopped).
+    pub fn is_waiting(&self) -> bool {
+        self.is_live() && !matches!(self, Self::Running)
     }
 
     /// Returns `true` only for the successful terminal state (`COMPLETED`).
     pub fn is_success(&self) -> bool {
         matches!(self, Self::Completed)
+    }
+
+    /// Returns the canonical presentation tone for this scheduler state,
+    /// matching [`crate::term::classify_scheduler_state`] (`TST-09`).
+    #[allow(dead_code)] // Cross-checked against term::classify_scheduler_state and ready for Wave 2.2 consumers.
+    pub(crate) fn scheduler_tone(&self) -> crate::term::SchedulerTone {
+        use crate::term::SchedulerTone;
+        match self {
+            Self::Running => SchedulerTone::Running,
+            Self::Completed => SchedulerTone::Completed,
+            Self::Pending
+            | Self::Configuring
+            | Self::Completing
+            | Self::Suspended
+            | Self::Requeued
+            | Self::RequeueHold
+            | Self::RequeueFed
+            | Self::ResvDelHold
+            | Self::Resizing
+            | Self::Signaling
+            | Self::SpecialExit
+            | Self::StageOut
+            | Self::Stopped => SchedulerTone::Waiting,
+            Self::Cancelled | Self::Preempted => SchedulerTone::Interrupted,
+            Self::BootFail
+            | Self::Deadline
+            | Self::Failed
+            | Self::LaunchFailed
+            | Self::NodeFail
+            | Self::OutOfMemory
+            | Self::ReconfigFail
+            | Self::Revoked
+            | Self::Timeout => SchedulerTone::Failed,
+            Self::WaitingForScheduler
+            | Self::WaitingForAccounting
+            | Self::WaitingForLocalRuntime
+            | Self::Unknown
+            | Self::Other(_) => SchedulerTone::Other,
+        }
     }
 }
 
@@ -1719,10 +1991,11 @@ fn scancel_detail_means_job_gone(detail: &str) -> bool {
 }
 
 pub(crate) fn cancel_job(job_id: &str, scancel_bin: &str) -> Result<String> {
-    let output = Command::new(scancel_bin)
-        .arg(job_id)
-        .output()
-        .context(format!("failed to execute '{scancel_bin}'"))?;
+    let mut command = Command::new(scancel_bin);
+    command.arg(job_id);
+    let output = run_scheduler_command(&mut command, "scancel", scancel_bin)
+        .map_err(SchedulerCommandError::into_anyhow)
+        .with_context(|| format!("failed to execute '{scancel_bin}'"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -2657,12 +2930,22 @@ done
             JobState::Running,
             JobState::Configuring,
             JobState::Completing,
+            JobState::Suspended,
+            JobState::Requeued,
+            JobState::RequeueHold,
+            JobState::RequeueFed,
+            JobState::ResvDelHold,
+            JobState::Resizing,
+            JobState::Signaling,
+            JobState::SpecialExit,
+            JobState::StageOut,
+            JobState::Stopped,
             JobState::WaitingForScheduler,
             JobState::WaitingForAccounting,
             JobState::WaitingForLocalRuntime,
             JobState::Unknown,
             // Other must carry the uppercased form parse would produce.
-            JobState::Other("SUSPENDED".to_string()),
+            JobState::Other("CUSTOM_SITE_STATE".to_string()),
         ];
         for variant in variants {
             assert_eq!(
@@ -2682,21 +2965,109 @@ done
         assert_eq!(JobState::parse("running"), JobState::Running);
         assert_eq!(JobState::parse("RUNNING+"), JobState::Running);
         assert_eq!(JobState::parse("CANCELLED by 43"), JobState::Cancelled);
+        assert_eq!(JobState::parse("suspended"), JobState::Suspended);
+        assert_eq!(JobState::parse("OOM"), JobState::OutOfMemory);
         // Unmodeled states round-trip verbatim (uppercased), exactly as the old
         // normalize_scheduler_state produced them.
         assert_eq!(
-            JobState::parse("suspended"),
-            JobState::Other("SUSPENDED".to_string())
+            JobState::parse("custom_site_state"),
+            JobState::Other("CUSTOM_SITE_STATE".to_string())
         );
         assert_eq!(
-            JobState::parse("suspended").as_str(),
-            normalize_scheduler_state("suspended")
+            JobState::parse("custom_site_state").as_str(),
+            normalize_scheduler_state("custom_site_state")
         );
     }
 
     #[test]
+    fn slurm_state_classifiers_agree_on_every_documented_state() {
+        use crate::term::{SchedulerTone, classify_scheduler_state};
+        use crate::terminal_state::diagnose_run;
+
+        let documented_states = [
+            "BOOT_FAIL",
+            "CANCELLED",
+            "CANCELLED by 1234",
+            "CANCELLED+",
+            "COMPLETED",
+            "COMPLETING",
+            "CONFIGURING",
+            "DEADLINE",
+            "FAILED",
+            "LAUNCH_FAILED",
+            "NODE_FAIL",
+            "OOM",
+            "OUT_OF_MEMORY",
+            "PENDING",
+            "PREEMPTED",
+            "RECONFIG_FAIL",
+            "REQUEUED",
+            "REQUEUE_FED",
+            "REQUEUE_HOLD",
+            "RESIZING",
+            "RESV_DEL_HOLD",
+            "REVOKED",
+            "RUNNING",
+            "SIGNALING",
+            "SPECIAL_EXIT",
+            "STAGE_OUT",
+            "STOPPED",
+            "SUSPENDED",
+            "TIMEOUT",
+            // Internal sentinels and unknown states.
+            "WAITING_FOR_SCHEDULER",
+            "WAITING_FOR_ACCOUNTING",
+            "WAITING_FOR_LOCAL_RUNTIME",
+            "unknown",
+            "STAGING",
+        ];
+
+        for state in documented_states {
+            let parsed = JobState::parse(state);
+            let tone = classify_scheduler_state(state);
+            assert_eq!(
+                parsed.scheduler_tone(),
+                tone,
+                "JobState::scheduler_tone and term::classify_scheduler_state disagreed for {state:?}"
+            );
+            assert_eq!(is_terminal_state(state), parsed.is_terminal());
+
+            if tone == SchedulerTone::Failed {
+                assert!(
+                    parsed.is_terminal() && !parsed.is_success(),
+                    "Failed tone must imply is_terminal() && !is_success() for {state:?}"
+                );
+            }
+            if tone == SchedulerTone::Interrupted {
+                assert!(
+                    parsed.is_terminal() && !parsed.is_success(),
+                    "Interrupted tone must imply is_terminal() && !is_success() for {state:?}"
+                );
+            }
+            if tone == SchedulerTone::Waiting {
+                assert!(
+                    !parsed.is_terminal() && parsed.is_waiting(),
+                    "Waiting tone must imply !is_terminal() && is_waiting() for {state:?}"
+                );
+            }
+            if tone == SchedulerTone::Running {
+                assert!(
+                    !parsed.is_terminal() && parsed.is_live(),
+                    "Running tone must imply !is_terminal() && is_live() for {state:?}"
+                );
+            }
+            if parsed.is_terminal() {
+                assert!(
+                    parsed.is_success() || diagnose_run(state, None, None).is_some(),
+                    "every terminal state must either be COMPLETED or have a diagnosis: {state:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn job_state_terminal_and_live_agree_with_legacy_oracle() {
-        // Oracle: the exact literal list the historic is_terminal_state matched.
+        // Oracle: the exact literal list of terminal Slurm states (plus OOM alias).
         fn legacy_is_terminal(state: &str) -> bool {
             matches!(
                 state,
@@ -2707,6 +3078,7 @@ done
                     | "FAILED"
                     | "LAUNCH_FAILED"
                     | "NODE_FAIL"
+                    | "OOM"
                     | "OUT_OF_MEMORY"
                     | "PREEMPTED"
                     | "RECONFIG_FAIL"
@@ -2722,6 +3094,7 @@ done
             "FAILED",
             "LAUNCH_FAILED",
             "NODE_FAIL",
+            "OOM",
             "OUT_OF_MEMORY",
             "PREEMPTED",
             "RECONFIG_FAIL",
@@ -2731,11 +3104,20 @@ done
             "RUNNING",
             "CONFIGURING",
             "COMPLETING",
+            "SUSPENDED",
+            "REQUEUED",
+            "REQUEUE_HOLD",
+            "REQUEUE_FED",
+            "RESV_DEL_HOLD",
+            "RESIZING",
+            "SIGNALING",
+            "SPECIAL_EXIT",
+            "STAGE_OUT",
+            "STOPPED",
             "WAITING_FOR_SCHEDULER",
             "WAITING_FOR_ACCOUNTING",
             "WAITING_FOR_LOCAL_RUNTIME",
             "unknown",
-            "SUSPENDED",
         ];
         for state in all_states {
             let parsed = JobState::parse(state);
@@ -2747,16 +3129,25 @@ done
             // The is_terminal_state wrapper must agree with the enum too.
             assert_eq!(is_terminal_state(state), parsed.is_terminal());
         }
-        for state in ["PENDING", "RUNNING", "CONFIGURING", "COMPLETING"] {
+        for state in [
+            "PENDING",
+            "RUNNING",
+            "CONFIGURING",
+            "COMPLETING",
+            "SUSPENDED",
+            "REQUEUED",
+            "REQUEUE_HOLD",
+            "REQUEUE_FED",
+            "RESV_DEL_HOLD",
+            "RESIZING",
+            "SIGNALING",
+            "SPECIAL_EXIT",
+            "STAGE_OUT",
+            "STOPPED",
+        ] {
             assert!(JobState::parse(state).is_live(), "{state} should be live");
         }
-        for state in [
-            "COMPLETED",
-            "FAILED",
-            "WAITING_FOR_SCHEDULER",
-            "unknown",
-            "SUSPENDED",
-        ] {
+        for state in ["COMPLETED", "FAILED", "WAITING_FOR_SCHEDULER", "unknown"] {
             assert!(
                 !JobState::parse(state).is_live(),
                 "{state} should not be live"
@@ -2764,5 +3155,301 @@ done
         }
         assert!(JobState::parse("COMPLETED").is_success());
         assert!(!JobState::parse("FAILED").is_success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watch_scheduler_probe_caches_eligible_time_and_skips_sacct_while_live() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tmp");
+        let squeue_calls = tmp.path().join("squeue.calls");
+        let sacct_calls = tmp.path().join("sacct.calls");
+        let squeue_state = tmp.path().join("squeue.state");
+        let squeue = tmp.path().join("squeue");
+        let sacct = tmp.path().join("sacct");
+
+        fs::write(&squeue_state, "RUNNING|None|2026-12-06T10:01:00\n").expect("state");
+        fs::write(
+            &squeue,
+            format!(
+                "#!/bin/sh\necho call >> '{}'\ncat '{}'\n",
+                squeue_calls.display(),
+                squeue_state.display()
+            ),
+        )
+        .expect("write squeue");
+        fs::write(
+            &sacct,
+            format!(
+                "#!/bin/sh\necho call >> '{}'\nif [ -s '{}' ]; then\n  echo 'RUNNING|2026-12-06T10:00:00|2026-12-06T10:01:00|None'\nelse\n  echo 'COMPLETED|2026-12-06T10:00:00|2026-12-06T10:01:00|None'\nfi\n",
+                sacct_calls.display(),
+                squeue_state.display()
+            ),
+        )
+        .expect("write sacct");
+        for bin in [&squeue, &sacct] {
+            fs::set_permissions(bin, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+
+        let options = SchedulerOptions {
+            squeue_bin: squeue.display().to_string(),
+            sacct_bin: sacct.display().to_string(),
+        };
+        let mut probe = WatchSchedulerProbe::new();
+
+        // First live tick probes sacct once to cache eligible_time.
+        let (st1, diag1) = probe.probe("555", &options);
+        assert_eq!(st1.state, "RUNNING");
+        assert_eq!(st1.source, SchedulerSource::Squeue);
+        assert_eq!(
+            diag1.as_ref().and_then(|d| d.eligible_time.as_deref()),
+            Some("2026-12-06T10:00:00")
+        );
+
+        // Subsequent live ticks skip sacct entirely and still surface cached eligible_time.
+        for _ in 0..3 {
+            let (st, diag) = probe.probe("555", &options);
+            assert_eq!(st.state, "RUNNING");
+            assert_eq!(
+                diag.as_ref().and_then(|d| d.eligible_time.as_deref()),
+                Some("2026-12-06T10:00:00")
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(&squeue_calls)
+                .expect("squeue calls")
+                .lines()
+                .count(),
+            4
+        );
+        assert_eq!(
+            fs::read_to_string(&sacct_calls)
+                .expect("sacct calls")
+                .lines()
+                .count(),
+            1,
+            "sacct must be probed at most once while squeue keeps reporting a live job"
+        );
+
+        // Once squeue no longer lists the job, WatchSchedulerProbe consults sacct for final state.
+        fs::write(&squeue_state, "").expect("clear squeue");
+        let (final_st, _) = probe.probe("555", &options);
+        assert_eq!(final_st.state, "COMPLETED");
+        assert!(final_st.terminal);
+        assert_eq!(final_st.source, SchedulerSource::Sacct);
+        assert_eq!(
+            fs::read_to_string(&sacct_calls)
+                .expect("sacct calls")
+                .lines()
+                .count(),
+            2
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn array_sacct_probe_requests_job_id_format_and_populates_rerun_indices() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let sacct_argv = tmpdir.path().join("sacct.argv");
+        let sacct = write_fake_script(
+            tmpdir.path(),
+            "sacct",
+            &format!(
+                r#"#!/bin/bash
+set -euo pipefail
+printf '%s\n' "$*" >> '{}'
+if [[ "$*" != *"--format=JobID,State,ExitCode,ElapsedRaw"* ]]; then
+  echo "expected JobID format, got: $*" >&2
+  exit 1
+fi
+printf '500_0|COMPLETED|0:0|60\n500_1|FAILED|1:0|45\n500_2|TIMEOUT|0:15|120\n'
+"#,
+                sacct_argv.display()
+            ),
+        );
+        let squeue = write_fake_script(
+            tmpdir.path(),
+            "squeue",
+            "#!/bin/bash\nprintf '500_3|RUNNING|00:00:30|node01\\n'\n",
+        );
+        let options = SchedulerOptions {
+            squeue_bin: squeue.display().to_string(),
+            sacct_bin: sacct.display().to_string(),
+        };
+        let mut record = sample_record_for_scheduler_tests(tmpdir.path(), "500");
+        record.slurm_array = Some("0-3".to_string());
+
+        let snapshot = build_array_status_snapshot(&record, None, &options).expect("array snap");
+        assert!(snapshot.available);
+        assert_eq!(snapshot.tasks.len(), 4);
+        assert_eq!(
+            snapshot.tasks.iter().map(|t| t.task_id).collect::<Vec<_>>(),
+            vec![Some(0), Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(snapshot.rerun_array.as_deref(), Some("1-2"));
+
+        let filtered =
+            build_array_status_snapshot(&record, Some("500_1"), &options).expect("filtered");
+        assert_eq!(filtered.filtered_task_id, Some(1));
+        assert_eq!(filtered.tasks.len(), 1);
+        assert_eq!(filtered.tasks[0].state, "FAILED");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn batched_scheduler_probes_aggregate_array_task_rows_under_parent_id() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let sacct_log = tmpdir.path().join("sacct.argv");
+        let squeue = write_fake_script(
+            tmpdir.path(),
+            "squeue",
+            r#"#!/bin/bash
+printf '123_1|RUNNING|N/A|N/A\n'
+printf '123_[2-4]|PENDING|Resources|2026-04-10T12:00:00\n'
+printf '124_[0-3]|PENDING|Priority|2026-04-10T13:00:00\n'
+"#,
+        );
+        let sacct = write_fake_script(
+            tmpdir.path(),
+            "sacct",
+            &format!(
+                r#"#!/bin/bash
+printf '%s\n' "$*" >> '{}'
+printf '125_0|COMPLETED|2026-04-10T10:00:00|2026-04-10T10:01:00|None\n'
+printf '125_1|FAILED|2026-04-10T10:00:00|2026-04-10T10:02:00|None\n'
+printf '126_0|COMPLETED|2026-04-10T10:00:00|2026-04-10T10:01:00|None\n'
+printf '126_1|COMPLETED|2026-04-10T10:00:00|2026-04-10T10:01:00|None\n'
+"#,
+                sacct_log.display()
+            ),
+        );
+        let options = SchedulerOptions {
+            squeue_bin: squeue.display().to_string(),
+            sacct_bin: sacct.display().to_string(),
+        };
+
+        let result = probe_scheduler_status_many(&["123", "124", "125", "126"], &options);
+        assert_eq!(result["123"].0.state, "RUNNING");
+        assert_eq!(result["123"].0.source, SchedulerSource::Squeue);
+        assert_eq!(result["124"].0.state, "PENDING");
+        assert_eq!(
+            result["124"]
+                .1
+                .as_ref()
+                .and_then(|d| d.pending_reason.as_deref()),
+            Some("Priority")
+        );
+        assert_eq!(result["125"].0.state, "FAILED");
+        assert!(result["125"].0.failed);
+        assert_eq!(result["125"].0.source, SchedulerSource::Sacct);
+        assert_eq!(result["126"].0.state, "COMPLETED");
+        assert!(!result["126"].0.failed);
+        assert_eq!(result["126"].0.source, SchedulerSource::Sacct);
+
+        let sacct_calls = fs::read_to_string(&sacct_log).expect("sacct log");
+        assert!(
+            !sacct_calls.contains("123") && !sacct_calls.contains("124"),
+            "live array parents resolved by squeue should skip sacct: {sacct_calls}"
+        );
+    }
+
+    #[test]
+    fn accounting_gap_grace_measured_from_first_miss_survives_long_poll_interval() {
+        let unknown = SchedulerStatus {
+            state: JobState::Unknown.as_str().to_string(),
+            source: SchedulerSource::LocalOnly,
+            terminal: false,
+            failed: false,
+            detail: Some("not found".to_string()),
+        };
+        let poll_grace = accounting_gap_grace_for_poll_interval(30);
+        assert_eq!(poll_grace, 60);
+
+        // First miss at t=1030 after 30s poll interval keeps WaitingForAccounting.
+        let on_first_miss = reconcile_scheduler_status_with_accounting_grace(
+            unknown.clone(),
+            100,
+            Some(1030),
+            poll_grace,
+            1030,
+        );
+        assert_eq!(on_first_miss.state, JobState::WaitingForAccounting.as_str());
+
+        // Still within 2 * 30s grace at t=1085.
+        let within_grace = reconcile_scheduler_status_with_accounting_grace(
+            unknown.clone(),
+            100,
+            Some(1030),
+            poll_grace,
+            1085,
+        );
+        assert_eq!(within_grace.state, JobState::WaitingForAccounting.as_str());
+
+        // Past grace at t=1091 -> falls back to unknown.
+        let expired = reconcile_scheduler_status_with_accounting_grace(
+            unknown,
+            100,
+            Some(1030),
+            poll_grace,
+            1091,
+        );
+        assert_eq!(expired.state, JobState::Unknown.as_str());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_job_times_out_bounded_on_wedged_scancel() {
+        let _guard = crate::test_support::env_lock().lock().expect("env lock");
+        let prev = std::env::var_os("HPC_COMPOSE_SCHEDULER_COMMAND_TIMEOUT_MS");
+        unsafe {
+            std::env::set_var("HPC_COMPOSE_SCHEDULER_COMMAND_TIMEOUT_MS", "150");
+        }
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let hung_scancel = write_fake_script(tmpdir.path(), "scancel", "#!/bin/sh\nsleep 10\n");
+        let err = cancel_job("42", hung_scancel.to_str().expect("path"))
+            .expect_err("hung scancel must time out");
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var("HPC_COMPOSE_SCHEDULER_COMMAND_TIMEOUT_MS", v),
+                None => std::env::remove_var("HPC_COMPOSE_SCHEDULER_COMMAND_TIMEOUT_MS"),
+            }
+        }
+        assert!(
+            format!("{err:#}").contains("timed out"),
+            "expected timeout detail in error chain: {err:#}"
+        );
+    }
+
+    fn sample_record_for_scheduler_tests(root: &Path, job_id: &str) -> SubmissionRecord {
+        SubmissionRecord {
+            schema_version: SUBMISSION_SCHEMA_VERSION,
+            backend: SubmissionBackend::Slurm,
+            kind: SubmissionKind::Main,
+            job_id: job_id.to_string(),
+            submitted_at: 1_700_000_000,
+            compose_file: root.join("compose.yaml"),
+            overlay_files: Vec::new(),
+            submit_dir: root.to_path_buf(),
+            script_path: root.join("hpc-compose.sbatch"),
+            archived_script_path: None,
+            script_sha256: None,
+            cache_dir: root.join("cache"),
+            runtime_root: None,
+            batch_log: root.join("hpc-compose.out"),
+            batch_log_managed: false,
+            service_logs: BTreeMap::new(),
+            artifact_export_dir: None,
+            resume_dir: None,
+            service_name: None,
+            command_override: None,
+            requested_walltime: None,
+            slurm_array: None,
+            config_snapshot_yaml: None,
+            cached_artifacts: Vec::new(),
+            provenance: None,
+            lineage: None,
+            cluster_profile: None,
+        }
     }
 }

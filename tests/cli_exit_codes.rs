@@ -160,7 +160,7 @@ fn manual_semantic_guards_share_the_usage_exit_code() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let cases: &[&[&str]] = &[
         &["--offline", "preflight"],
-        &["--offline", "status"],
+        &["--offline", "cancel"],
         &["clean"],
         &["validate", "--strict-env", "-f", "definitely-missing.yaml"],
         &["schema", "--output", "definitely-unknown"],
@@ -184,7 +184,7 @@ fn manual_semantic_guards_share_the_usage_exit_code() {
 #[test]
 fn offline_environment_variable_rejects_scheduler_commands() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let output = run_cli_with_env(tmpdir.path(), &["status"], &[("HPC_COMPOSE_OFFLINE", "1")]);
+    let output = run_cli_with_env(tmpdir.path(), &["cancel"], &[("HPC_COMPOSE_OFFLINE", "1")]);
     assert_eq!(output.status.code(), Some(2), "{}", stderr_text(&output));
     assert!(
         stderr_text(&output).contains("--offline forbids"),
@@ -192,9 +192,9 @@ fn offline_environment_variable_rejects_scheduler_commands() {
         stderr_text(&output)
     );
 
-    // A falsey value leaves offline mode off: `status` proceeds past the guard
+    // A falsey value leaves offline mode off: `cancel` proceeds past the guard
     // (and fails later for lack of a tracked job, which is fine here).
-    let output = run_cli_with_env(tmpdir.path(), &["status"], &[("HPC_COMPOSE_OFFLINE", "0")]);
+    let output = run_cli_with_env(tmpdir.path(), &["cancel"], &[("HPC_COMPOSE_OFFLINE", "0")]);
     assert!(
         !stderr_text(&output).contains("--offline forbids"),
         "{}",

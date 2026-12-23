@@ -1,0 +1,316 @@
+{
+  "$defs": {
+    "AnalysisLimitation": {
+      "description": "Non-failing explanation of an undetermined static comparison.",
+      "properties": {
+        "code": {
+          "description": "Stable, descriptive reason identifier, separate from warning codes.",
+          "type": "string"
+        },
+        "field": {
+          "description": "Full configuration field path associated with the missing information.",
+          "type": "string"
+        },
+        "message": {
+          "description": "Concrete reason the comparison remains undetermined.",
+          "type": "string"
+        },
+        "recommendation": {
+          "description": "What information would permit a comparison, without requiring a change.",
+          "type": "string"
+        },
+        "rule": {
+          "description": "The finding rule whose comparison is affected.",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/LimitationScope",
+          "description": "Comparison scope; a per-node unknown need not prevent a total comparison."
+        },
+        "service": {
+          "description": "Service whose declaration is unresolved; absent for allocation settings.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "rule",
+        "field",
+        "scope",
+        "message",
+        "recommendation"
+      ],
+      "type": "object"
+    },
+    "Item": {
+      "description": "One diagnostic finding.",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/Level"
+        },
+        "message": {
+          "type": "string"
+        },
+        "remediation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "level",
+        "message"
+      ],
+      "type": "object"
+    },
+    "Level": {
+      "description": "Severity level for one diagnostic finding.",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "The check passed.",
+          "type": "string"
+        },
+        {
+          "const": "warn",
+          "description": "The check found a non-fatal issue worth surfacing.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The check found a blocking issue.",
+          "type": "string"
+        }
+      ]
+    },
+    "LimitationScope": {
+      "description": "Which part of a static comparison could not be established.",
+      "oneOf": [
+        {
+          "const": "total",
+          "description": "The total request across the allocation.",
+          "type": "string"
+        },
+        {
+          "const": "per_node",
+          "description": "The request on an individual allocation node.",
+          "type": "string"
+        },
+        {
+          "const": "total_and_per_node",
+          "description": "Both total and per-node requests.",
+          "type": "string"
+        },
+        {
+          "const": "injected_threads",
+          "description": "The injected OpenMP setting compared with a service CPU request.",
+          "type": "string"
+        }
+      ]
+    },
+    "LintFinding": {
+      "description": "One stable lint finding emitted by `hpc-compose lint`.",
+      "properties": {
+        "code": {
+          "description": "Stable native rule code (for example `HPC001` or `HPC900`).",
+          "type": "string"
+        },
+        "field": {
+          "description": "Spec field associated with this finding, when applicable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fix": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SuggestedFix"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Machine-readable fix `lint --fix` can apply, when available."
+        },
+        "level": {
+          "$ref": "#/$defs/LintLevel",
+          "description": "Finding severity."
+        },
+        "message": {
+          "description": "Human-readable finding message.",
+          "type": "string"
+        },
+        "recommendation": {
+          "description": "Suggested remediation, when available.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "description": "Service associated with this finding, when applicable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "level",
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "LintLevel": {
+      "description": "Severity for a lint finding.",
+      "oneOf": [
+        {
+          "const": "warning",
+          "description": "Advisory finding that is worth reviewing.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Finding severe enough to reject a spec.",
+          "type": "string"
+        }
+      ]
+    },
+    "ReportSummary": {
+      "description": "Count summary for a grouped preflight report.",
+      "properties": {
+        "actionable_warnings": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "blockers": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "contextual_warnings": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "passed_checks": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "blockers",
+        "actionable_warnings",
+        "contextual_warnings",
+        "passed_checks"
+      ],
+      "type": "object"
+    },
+    "SuggestedFix": {
+      "description": "A machine-readable remediation that `lint --fix` can apply to the source\ncompose file.\n\nOnly findings whose fix is deterministic and semantics-preserving carry a\n[`SuggestedFix`]; everything else stays advisory.",
+      "oneOf": [
+        {
+          "description": "Rewrite a `depends_on` edge so its condition is explicit instead of\nrelying on the implicit `service_started` default.",
+          "properties": {
+            "condition": {
+              "description": "Condition to write into the source file.",
+              "type": "string"
+            },
+            "dependency": {
+              "description": "Dependency edge whose condition should be made explicit.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "depends_on_condition",
+              "type": "string"
+            },
+            "service": {
+              "description": "Service that owns the `depends_on` block.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "service",
+            "dependency",
+            "condition"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/preflight.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`spec preflight` grouped readiness report (`--format json`).",
+  "properties": {
+    "actionable_warnings": {
+      "items": {
+        "$ref": "#/$defs/Item"
+      },
+      "type": "array"
+    },
+    "blockers": {
+      "items": {
+        "$ref": "#/$defs/Item"
+      },
+      "type": "array"
+    },
+    "contextual_warnings": {
+      "items": {
+        "$ref": "#/$defs/Item"
+      },
+      "type": "array"
+    },
+    "limitation_details": {
+      "items": {
+        "$ref": "#/$defs/AnalysisLimitation"
+      },
+      "type": "array"
+    },
+    "limitations": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "passed_checks": {
+      "items": {
+        "$ref": "#/$defs/Item"
+      },
+      "type": "array"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "static_findings": {
+      "items": {
+        "$ref": "#/$defs/LintFinding"
+      },
+      "type": "array"
+    },
+    "summary": {
+      "$ref": "#/$defs/ReportSummary"
+    }
+  },
+  "required": [
+    "schema_version",
+    "summary",
+    "blockers",
+    "actionable_warnings",
+    "contextual_warnings",
+    "passed_checks"
+  ],
+  "title": "PreflightOutput",
+  "type": "object"
+}

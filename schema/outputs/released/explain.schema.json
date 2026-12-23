@@ -1,0 +1,85 @@
+{
+  "$defs": {
+    "ExplainEntry": {
+      "description": "One provenance span: a spec field and the preview-script line range it\nproduced.",
+      "properties": {
+        "end_line": {
+          "description": "Last script line of the span (1-based, inclusive).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lines": {
+          "description": "The matching script lines, secret-redacted. Empty in full-map mode,\nwhich reports line ranges without echoing contents.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "section": {
+          "description": "Feature-block section name for banner-level entries, e.g.\n`artifact helpers`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "Spec path that produced the lines, e.g. `slurm.mem` or\n`services.app.readiness.tcp`.",
+          "type": "string"
+        },
+        "source_file": {
+          "description": "Winning compose file that defined or overrode `source` when multi-file\noverlays (`-f base.yaml -f site.yaml`) are active.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start_line": {
+          "description": "First script line of the span (1-based, inclusive).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source",
+        "start_line",
+        "end_line",
+        "lines"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/explain.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`explain --format json` output: the provenance entries selected by the\nquery (or the full map when no query is given).",
+  "properties": {
+    "compose_file": {
+      "type": "string"
+    },
+    "compose_files": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "entries": {
+      "items": {
+        "$ref": "#/$defs/ExplainEntry"
+      },
+      "type": "array"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "compose_file",
+    "entries"
+  ],
+  "title": "ExplainOutput",
+  "type": "object"
+}

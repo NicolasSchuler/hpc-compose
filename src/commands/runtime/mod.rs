@@ -1,5 +1,6 @@
 use std::env;
 use std::fs;
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -21,7 +22,6 @@ use hpc_compose::job::{
     },
 };
 use hpc_compose::planner::ImageSource;
-use hpc_compose::preflight::Options as PreflightOptions;
 use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
 use hpc_compose::render::{
     RenderOptions, render_local_script_with_options, render_script_with_options,
@@ -45,7 +45,7 @@ use local::{
     print_tracked_submission, rollback_local_tracking, spawn_local_supervisor,
     warn_local_ignored_scheduler_settings, write_local_runtime_state_stub,
 };
-use lock::acquire_up_invocation_lock;
+use lock::{UpInvocationLock, acquire_up_invocation_lock};
 
 pub(crate) mod notebook;
 pub(crate) mod notebook_promote;
@@ -69,6 +69,7 @@ pub(crate) mod pull;
 pub(crate) mod reach;
 mod remote;
 mod run_receipt;
+mod secrets;
 mod smoke_test;
 mod ssh_hint;
 mod tmux;
@@ -104,9 +105,33 @@ pub(crate) struct PrepareFlags {
     pub no_preflight: bool,
 }
 
-/// The eight boolean toggles that drive the internal `launch` core. Bundling
-/// them into a named struct keeps the constructor sites self-documenting instead
-/// of an unlabeled positional-bool run.
+/// Watch and end-of-run receipt preferences that travel together through
+/// `up -> launch -> maybe_watch_slurm_submission` (`ARCH-13`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WatchOptions {
+    pub mode: WatchMode,
+    pub hold_on_exit: HoldOnExit,
+    pub queue_warn_after_seconds: Option<u64>,
+    pub notify: hpc_compose::cli::TerminalNotificationMode,
+    /// Do not print the run receipt after a watched run (`--no-receipt`).
+    pub no_receipt: bool,
+}
+
+impl Default for WatchOptions {
+    fn default() -> Self {
+        Self {
+            mode: WatchMode::Auto,
+            hold_on_exit: HoldOnExit::Failure,
+            queue_warn_after_seconds: None,
+            notify: hpc_compose::cli::TerminalNotificationMode::Auto,
+            no_receipt: false,
+        }
+    }
+}
+
+/// The toggles that drive the internal `launch` core. Bundling them into a
+/// named struct keeps the constructor sites self-documenting instead of an
+/// unlabeled positional-bool run.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LaunchOptions {
     pub watch: bool,
@@ -117,9 +142,9 @@ pub(crate) struct LaunchOptions {
     pub dry_run: bool,
     pub print_endpoints: bool,
     pub quiet: bool,
-    /// Do not print the run receipt after a watched run (`--no-receipt`).
-    pub no_receipt: bool,
-    pub notify: hpc_compose::cli::TerminalNotificationMode,
+    pub yes: bool,
+    /// Watch, queue-warning, notification, and end-of-run receipt preferences.
+    pub watch_options: WatchOptions,
     pub parent_job: Option<String>,
     pub relation: hpc_compose::job::repository::LineageRelation,
     pub wrap: Vec<String>,
@@ -138,9 +163,9 @@ pub(crate) struct UpOptions {
     pub watch_queue: bool,
     pub print_endpoints: bool,
     pub quiet: bool,
-    /// Do not print the run receipt after a watched run (`--no-receipt`).
-    pub no_receipt: bool,
-    pub notify: hpc_compose::cli::TerminalNotificationMode,
+    pub yes: bool,
+    /// Watch, queue-warning, notification, and end-of-run receipt preferences.
+    pub watch: WatchOptions,
     pub parent_job: Option<String>,
     pub relation: hpc_compose::job::repository::LineageRelation,
     pub wrap: Vec<String>,
@@ -1208,23 +1233,15 @@ fn print_slurm_submit_outcome(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn maybe_watch_slurm_submission(
+fn watch_slurm_submission(
     context: &ResolvedContext,
     outcome: &SlurmSubmitOutcome,
-    watch: bool,
     watch_queue: bool,
-    queue_warn_after_seconds: Option<u64>,
-    watch_mode: WatchMode,
-    hold_on_exit: HoldOnExit,
-    notify: hpc_compose::cli::TerminalNotificationMode,
+    watch_options: &WatchOptions,
     emit_progress: bool,
     receipt: &run_receipt::EndOfRunReceiptOptions,
     watch_step: Option<StepIndex>,
 ) -> Result<()> {
-    if !watch {
-        return Ok(());
-    }
     let Some(record) = outcome
         .tracked_submission
         .as_ref()
@@ -1244,7 +1261,7 @@ fn maybe_watch_slurm_submission(
         let waited = wait_for_job_start(
             record,
             &scheduler_options,
-            queue_warn_after_seconds,
+            watch_options.queue_warn_after_seconds,
             &queue_progress,
         );
         if let Err(err) = waited {
@@ -1259,7 +1276,7 @@ fn maybe_watch_slurm_submission(
         }
     }
     let mut watch_prefs = watch_ui::WatchPrefs::from_context(context);
-    watch_prefs.notify = notify;
+    watch_prefs.notify = watch_options.notify;
     watch_prefs.assume_new_submission = true;
     run_receipt::finish_watch_with_receipt(
         context,
@@ -1269,8 +1286,8 @@ fn maybe_watch_slurm_submission(
             &scheduler_options,
             None,
             100,
-            watch_mode,
-            hold_on_exit,
+            watch_options.mode,
+            watch_options.hold_on_exit,
             watch_prefs,
         )?,
         receipt,
@@ -1376,27 +1393,11 @@ where
 
     let cluster_profile = load_discovered_cluster_profile(context)?;
     if !no_preflight {
+        let preflight_opts =
+            load::preflight_options(context, true, skip_prepare, false, cluster_profile.clone());
         let report = progress.run_checked_result(
             "Running preflight checks",
-            || {
-                Ok::<_, anyhow::Error>(load::run_preflight_checks(
-                    &runtime_plan,
-                    &PreflightOptions {
-                        enroot_bin: context.binaries.enroot.value.clone(),
-                        apptainer_bin: context.binaries.apptainer.value.clone(),
-                        singularity_bin: context.binaries.singularity.value.clone(),
-                        sbatch_bin: context.binaries.sbatch.value.clone(),
-                        scancel_bin: context.binaries.scancel.value.clone(),
-                        srun_bin: context.binaries.srun.value.clone(),
-                        scontrol_bin: context.binaries.scontrol.value.clone(),
-                        require_submit_tools: true,
-                        skip_prepare,
-                        fs_probes: false,
-                        fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                        cluster_profile: cluster_profile.clone(),
-                    },
-                ))
-            },
+            || Ok::<_, anyhow::Error>(load::run_preflight_checks(&runtime_plan, &preflight_opts)),
             |report| report.has_errors(),
         )?;
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
@@ -1474,17 +1475,60 @@ where
     })
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn launch(
     context: ResolvedContext,
     script_out: Option<PathBuf>,
     flags: PrepareFlags,
-    options: LaunchOptions,
+    mut options: LaunchOptions,
     queue_warn_after_seconds: Option<u64>,
     format: Option<OutputFormat>,
     watch_mode: WatchMode,
     hold_on_exit: HoldOnExit,
     metrics_overrides: MetricsOverrides,
+) -> Result<()> {
+    options.watch_options.queue_warn_after_seconds = queue_warn_after_seconds;
+    options.watch_options.mode = watch_mode;
+    options.watch_options.hold_on_exit = hold_on_exit;
+    launch_with_options(
+        context,
+        script_out,
+        flags,
+        options,
+        format,
+        metrics_overrides,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn launch_with_options(
+    context: ResolvedContext,
+    script_out: Option<PathBuf>,
+    flags: PrepareFlags,
+    options: LaunchOptions,
+    format: Option<OutputFormat>,
+    metrics_overrides: MetricsOverrides,
+) -> Result<()> {
+    launch_with_options_and_lock(
+        context,
+        script_out,
+        flags,
+        options,
+        format,
+        metrics_overrides,
+        None,
+    )
+}
+
+fn launch_with_options_and_lock(
+    context: ResolvedContext,
+    script_out: Option<PathBuf>,
+    flags: PrepareFlags,
+    options: LaunchOptions,
+    format: Option<OutputFormat>,
+    metrics_overrides: MetricsOverrides,
+    up_lock: Option<UpInvocationLock>,
 ) -> Result<()> {
     let PrepareFlags {
         keep_failed_prep,
@@ -1501,8 +1545,8 @@ pub(crate) fn launch(
         dry_run,
         print_endpoints,
         quiet,
-        no_receipt,
-        notify,
+        yes,
+        watch_options,
         parent_job,
         relation,
         wrap,
@@ -1566,6 +1610,13 @@ pub(crate) fn launch(
         }
     }
 
+    // Warn (or confirm on an interactive TTY unless `--yes`) before running
+    // preflight/prepare, writing the rendered script, or staging provenance so
+    // declining leaves disk and cache untouched.
+    if !dry_run && !local && !resume_diff_only {
+        guard_against_active_duplicate_submission(&context, &file, output_format, quiet, yes)?;
+    }
+
     let cluster_profile = if local {
         None
     } else {
@@ -1583,6 +1634,13 @@ pub(crate) fn launch(
     stepper.print_overview();
 
     if !dry_run && !no_preflight {
+        let preflight_opts = load::preflight_options(
+            &context,
+            !local,
+            skip_prepare,
+            false,
+            cluster_profile.clone(),
+        );
         let report = progress
             .with_step(stepper.step("preflight"))
             .run_checked_result(
@@ -1590,20 +1648,7 @@ pub(crate) fn launch(
                 || {
                     Ok::<_, anyhow::Error>(load::run_preflight_checks(
                         &runtime_plan,
-                        &PreflightOptions {
-                            enroot_bin: context.binaries.enroot.value.clone(),
-                            apptainer_bin: context.binaries.apptainer.value.clone(),
-                            singularity_bin: context.binaries.singularity.value.clone(),
-                            sbatch_bin: context.binaries.sbatch.value.clone(),
-                            scancel_bin: context.binaries.scancel.value.clone(),
-                            srun_bin: context.binaries.srun.value.clone(),
-                            scontrol_bin: context.binaries.scontrol.value.clone(),
-                            require_submit_tools: !local,
-                            skip_prepare,
-                            fs_probes: false,
-                            fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                            cluster_profile: cluster_profile.clone(),
-                        },
+                        &preflight_opts,
                     ))
                 },
                 |report| report.has_errors(),
@@ -1802,6 +1847,9 @@ pub(crate) fn launch(
             rollback_local_tracking(&record, Some(supervisor_pid));
             return Err(err);
         }
+        // Release the invocation lock once the local launch and tracking record
+        // are durable so piping stdout or holding `watch` never leaks `.up.lock`.
+        drop(up_lock);
 
         match output_format {
             OutputFormat::Text => {
@@ -1852,7 +1900,7 @@ pub(crate) fn launch(
 
         if watch {
             let mut watch_prefs = watch_ui::WatchPrefs::from_context(&context);
-            watch_prefs.notify = notify;
+            watch_prefs.notify = watch_options.notify;
             watch_prefs.assume_new_submission = true;
             run_receipt::finish_watch_with_receipt(
                 &context,
@@ -1865,11 +1913,11 @@ pub(crate) fn launch(
                     },
                     None,
                     100,
-                    watch_mode,
-                    hold_on_exit,
+                    watch_options.mode,
+                    watch_options.hold_on_exit,
                     watch_prefs,
                 )?,
-                &run_receipt::EndOfRunReceiptOptions::for_up(quiet, no_receipt),
+                &run_receipt::EndOfRunReceiptOptions::for_up(quiet, watch_options.no_receipt),
             )?;
         }
         return Ok(());
@@ -1889,6 +1937,9 @@ pub(crate) fn launch(
         &prepared,
         &progress.with_step(stepper.step("submit")),
     )?;
+    // Release the invocation lock immediately after submission persistence so
+    // piping stdout or entering `watch` never leaks or holds `.up.lock`.
+    drop(up_lock);
     if print_endpoints {
         outcome.submit_output.endpoints = output::build_submit_endpoints(&prepared.runtime_plan);
         outcome.submit_output.next_commands = output::submit_next_commands(
@@ -1905,30 +1956,133 @@ pub(crate) fn launch(
         )
         .into());
     }
-    maybe_watch_slurm_submission(
+    if !watch {
+        return Ok(());
+    }
+    watch_slurm_submission(
         &context,
         &outcome,
-        watch,
         watch_queue,
-        queue_warn_after_seconds,
-        watch_mode,
-        hold_on_exit,
-        notify,
+        &watch_options,
         !quiet,
-        &run_receipt::EndOfRunReceiptOptions::for_up(quiet, no_receipt),
+        &run_receipt::EndOfRunReceiptOptions::for_up(quiet, watch_options.no_receipt),
         stepper.step("watch"),
     )
 }
 
+/// Warns or prompts before submitting another Slurm job when the latest tracked
+/// submission for `compose_file` is still active in Slurm.
+fn guard_against_active_duplicate_submission(
+    context: &ResolvedContext,
+    compose_file: &Path,
+    output_format: OutputFormat,
+    quiet: bool,
+    yes: bool,
+) -> Result<()> {
+    let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
+    guard_against_active_duplicate_submission_with_prompt(
+        context,
+        compose_file,
+        output_format,
+        quiet,
+        yes,
+        interactive,
+        |prompt| {
+            eprint!("{prompt}");
+            let _ = io::stderr().flush();
+            let mut answer = String::new();
+            io::stdin()
+                .read_line(&mut answer)
+                .context("failed to read duplicate-submission confirmation")?;
+            let trimmed = answer.trim();
+            Ok(trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes"))
+        },
+        hpc_compose::diagnostics::warn,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
+fn guard_against_active_duplicate_submission_with_prompt(
+    context: &ResolvedContext,
+    compose_file: &Path,
+    output_format: OutputFormat,
+    quiet: bool,
+    yes: bool,
+    interactive: bool,
+    confirm: impl FnOnce(&str) -> Result<bool>,
+    warn: impl FnOnce(String),
+) -> Result<()> {
+    let Some(latest) =
+        hpc_compose::job::repository::load_submission_record_optional(compose_file, None)
+    else {
+        return Ok(());
+    };
+    if latest.backend != SubmissionBackend::Slurm {
+        return Ok(());
+    }
+    // Always query Slurm rather than trusting local `state.json`: a requeued
+    // job or job array can still be PENDING or RUNNING in Slurm after an
+    // earlier attempt wrote a terminal local state file.
+    let status = hpc_compose::job::observations::probe_scheduler_status(
+        &latest.job_id,
+        &SchedulerOptions {
+            squeue_bin: context.binaries.squeue.value.clone(),
+            sacct_bin: context.binaries.sacct.value.clone(),
+        },
+    );
+    let state = hpc_compose::job::observations::JobState::parse(&status.state);
+    if !matches!(
+        state,
+        hpc_compose::job::observations::JobState::Pending
+            | hpc_compose::job::observations::JobState::Running
+            | hpc_compose::job::observations::JobState::Configuring
+            | hpc_compose::job::observations::JobState::Requeued
+            | hpc_compose::job::observations::JobState::RequeueHold
+            | hpc_compose::job::observations::JobState::RequeueFed
+    ) {
+        return Ok(());
+    }
+    let now = crate::time_util::unix_timestamp_now();
+    let age_secs = now.saturating_sub(latest.submitted_at);
+    let age = crate::time_util::format_duration_human(age_secs);
+    let verb = if matches!(state, hpc_compose::job::observations::JobState::Running) {
+        "started"
+    } else {
+        "queued"
+    };
+    let watch_hint = format!(
+        "hpc-compose watch{}",
+        output::command_context_args(context, compose_file)
+    );
+    let summary = format!(
+        "Job {} for this spec is still {} ({verb} {age} ago)",
+        latest.job_id, status.state
+    );
+
+    if !yes && !quiet && output_format == OutputFormat::Text && interactive {
+        let prompt = format!("{summary}. Submit another? [y/N]  (watch it: {watch_hint}) ");
+        if !confirm(&prompt)? {
+            return Err(crate::exit::already_reported(crate::exit::UsageError::new(
+                format!(
+                    "aborted duplicate submission while job {} is still {}",
+                    latest.job_id, status.state
+                ),
+            )));
+        }
+        return Ok(());
+    }
+
+    if !quiet {
+        warn(format!("{summary} (watch it: {watch_hint})"));
+    }
+    Ok(())
+}
+
 pub(crate) fn up(
     context: ResolvedContext,
     script_out: Option<PathBuf>,
     flags: PrepareFlags,
     options: UpOptions,
-    queue_warn_after_seconds: Option<u64>,
-    watch_mode: WatchMode,
-    hold_on_exit: HoldOnExit,
     format: Option<OutputFormat>,
     metrics_overrides: MetricsOverrides,
 ) -> Result<()> {
@@ -1941,18 +2095,18 @@ pub(crate) fn up(
         watch_queue,
         print_endpoints,
         quiet,
-        no_receipt,
-        notify,
+        yes,
+        watch,
         parent_job,
         relation,
         wrap,
     } = options;
-    let _up_lock = if dry_run {
+    let up_lock = if dry_run || resume_diff_only {
         None
     } else {
         Some(acquire_up_invocation_lock(&context.compose_file.value)?)
     };
-    launch(
+    launch_with_options_and_lock(
         context,
         script_out,
         flags,
@@ -1965,17 +2119,15 @@ pub(crate) fn up(
             dry_run,
             print_endpoints,
             quiet,
-            no_receipt,
-            notify,
+            yes,
+            watch_options: watch,
             parent_job,
             relation,
             wrap,
         },
-        queue_warn_after_seconds,
         format.or(Some(OutputFormat::Text)),
-        watch_mode,
-        hold_on_exit,
         metrics_overrides,
+        up_lock,
     )
 }
 

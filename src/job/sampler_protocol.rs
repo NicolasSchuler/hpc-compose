@@ -1,22 +1,788 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
+
+use crate::time_util::parse_rfc3339_utc_unix;
+use crate::tracked_paths::MetricsFile;
 
 use super::analytics::{find_tres_value, parse_tres_map};
 use super::metadata_io::read_json;
 use super::model::SubmissionRecord;
 use super::record::is_regular_file_within_boundary;
 use super::telemetry::{
-    CollectorCoverageSummary, CollectorStatus, CoverageEvent, StepStats, append_telemetry_row,
-    collector_coverage_summaries, load_coverage_events_bounded, metrics_dir_for_record_bounded,
+    CollectorCoverage, CollectorCoverageScope, CollectorCoverageSummary, CollectorStatus,
+    CoverageEvent, StepStats, append_telemetry_row, collector_coverage_summaries,
+    coverage_event_is_incomplete, load_coverage_events_bounded, metrics_dir_for_record_bounded,
     read_telemetry_jsonl, reconcile_coverage_with_events,
 };
 
+/// Current sampler wire-protocol version written to `meta.json` and the first
+/// `events.jsonl` record (`ARCH-07`). Legacy files without `sampler_protocol`
+/// load as version `0`.
+pub(crate) const CURRENT_SAMPLER_PROTOCOL: u32 = 1;
+
+/// Typed interpretation of a raw sampler numeric metric field (`ARCH-01`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum MetricReading {
+    /// A finite numeric reading (after stripping optional `%`, `MiB`, or `W` suffixes).
+    Value(f64),
+    /// An explicit unavailable sentinel (`n/a`, `[N/A]`, `[Not Supported]`, `Not Supported`).
+    NotAvailable,
+    /// Absent, `null`, empty, or unparseable value.
+    Missing,
+}
+
+impl MetricReading {
+    /// Parses a raw string metric such as `"85"`, `"88.5 %"`, `"4096 MiB"`,
+    /// `"185.5 W"`, `"n/a"`, or `"[N/A]"`.
+    #[must_use]
+    pub(crate) fn parse_str(raw: Option<&str>) -> Self {
+        let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Self::Missing;
+        };
+        if text.eq_ignore_ascii_case("n/a")
+            || text.eq_ignore_ascii_case("[n/a]")
+            || text.eq_ignore_ascii_case("not supported")
+            || text.eq_ignore_ascii_case("[not supported]")
+        {
+            return Self::NotAvailable;
+        }
+        let cleaned = text
+            .strip_suffix('%')
+            .or_else(|| text.strip_suffix("MiB"))
+            .or_else(|| text.strip_suffix("mib"))
+            .or_else(|| text.strip_suffix('W'))
+            .unwrap_or(text)
+            .trim();
+        match cleaned.parse::<f64>() {
+            Ok(value) if value.is_finite() => Self::Value(value),
+            _ => Self::Missing,
+        }
+    }
+
+    /// Parses a JSON number or metric string uniformly.
+    #[must_use]
+    pub(crate) fn parse_json(raw: Option<&serde_json::Value>) -> Self {
+        match raw {
+            None | Some(serde_json::Value::Null) => Self::Missing,
+            Some(serde_json::Value::Number(num)) => num
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map_or(Self::Missing, Self::Value),
+            Some(serde_json::Value::String(text)) => Self::parse_str(Some(text.as_str())),
+            Some(_) => Self::Missing,
+        }
+    }
+
+    /// Returns the finite numeric value, if present.
+    #[must_use]
+    pub(crate) fn value(self) -> Option<f64> {
+        match self {
+            Self::Value(v) => Some(v),
+            Self::NotAvailable | Self::Missing => None,
+        }
+    }
+
+    /// Returns the finite numeric value when non-negative (`>= 0.0`).
+    #[must_use]
+    pub(crate) fn non_negative(self) -> Option<f64> {
+        self.value().filter(|v| *v >= 0.0)
+    }
+
+    /// Returns a rounded non-negative integer value (for MiB/count readings).
+    #[must_use]
+    pub(crate) fn as_u64_rounded(self) -> Option<u64> {
+        self.non_negative()
+            .filter(|v| *v <= u64::MAX as f64)
+            .map(|v| v.round() as u64)
+    }
+
+    /// Returns `true` when the reading was explicitly marked unavailable.
+    #[allow(dead_code)] // Wave 2.2 typed metric helper.
+    #[must_use]
+    pub(crate) const fn is_not_available(self) -> bool {
+        matches!(self, Self::NotAvailable)
+    }
+
+    /// Returns `true` when the reading was absent, null, or unparseable.
+    #[allow(dead_code)] // Wave 2.2 typed metric helper.
+    #[must_use]
+    pub(crate) const fn is_missing(self) -> bool {
+        matches!(self, Self::Missing)
+    }
+}
+
+/// Typed kind of a GPU device row (`ARCH-01`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum DeviceKind {
+    /// A physical GPU board.
+    Physical,
+    /// A Multi-Instance GPU (MIG) slice row referencing a physical parent board.
+    Mig,
+}
+
+impl DeviceKind {
+    /// Classifies a raw wire `device_kind` field (`"mig"` -> `Mig`, everything
+    /// else -> `Physical`).
+    #[must_use]
+    pub(crate) fn from_raw(raw: Option<&str>) -> Self {
+        if raw.is_some_and(|s| s.trim().eq_ignore_ascii_case("mig")) {
+            Self::Mig
+        } else {
+            Self::Physical
+        }
+    }
+
+    /// Returns `true` for MIG slice rows.
+    #[must_use]
+    pub(crate) const fn is_mig(self) -> bool {
+        matches!(self, Self::Mig)
+    }
+
+    /// Returns `true` for physical GPU board rows.
+    #[allow(dead_code)] // Wave 2.2 typed device-kind helper.
+    #[must_use]
+    pub(crate) const fn is_physical(self) -> bool {
+        matches!(self, Self::Physical)
+    }
+}
+
+/// Single-source fleet aggregate of one sampler tick's GPU (and optional CPU)
+/// rows, applying unified MIG parent deduplication (`ARCH-01`):
+/// - Physical GPU utilization, memory used, and memory total are replaced by
+///   child MIG slice readings wherever at least one slice of that parent board
+///   supplies that metric at the same tick and node.
+/// - Board power draw and power limit come from physical GPUs (never MIG slices
+///   that name a parent board).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct FleetTick {
+    pub(crate) gpu_utils_pct: Vec<f64>,
+    pub(crate) vram_used_mib: Option<f64>,
+    pub(crate) vram_total_mib: Option<f64>,
+    pub(crate) power_draw_w: Option<f64>,
+    pub(crate) power_limit_w: Option<f64>,
+    pub(crate) cpu_utils_pct: Vec<f64>,
+    pub(crate) gpu_nodes: BTreeSet<String>,
+    pub(crate) cpu_nodes: BTreeSet<String>,
+    /// Compute-unit count (MIG slices replace covered parent boards).
+    pub(crate) compute_device_count: usize,
+}
+
+impl FleetTick {
+    /// Aggregates one tick's GPU rows (without CPU rows).
+    #[must_use]
+    pub(crate) fn from_gpu_rows(gpu_rows: &[GpuDeviceSampleRow]) -> Self {
+        Self::from_rows(gpu_rows, &[])
+    }
+
+    /// Aggregates one tick's GPU and CPU rows into a single [`FleetTick`].
+    #[must_use]
+    pub(crate) fn from_rows(gpu_rows: &[GpuDeviceSampleRow], cpu_rows: &[CpuSampleRow]) -> Self {
+        let deduped = dedup_tick_gpu_rows(gpu_rows);
+        let mut mig_parents_any: BTreeSet<(&str, &str)> = BTreeSet::new();
+        let mut mig_parents_util: BTreeSet<(&str, &str)> = BTreeSet::new();
+        let mut mig_parents_mem_used: BTreeSet<(&str, &str)> = BTreeSet::new();
+        let mut mig_parents_mem_total: BTreeSet<(&str, &str)> = BTreeSet::new();
+
+        for row in &deduped {
+            if let Some(parent) = row.mig_parent_uuid() {
+                let node = row.node.as_deref().unwrap_or_default();
+                let key = (node, parent);
+                mig_parents_any.insert(key);
+                if row.utilization_gpu_reading().non_negative().is_some() {
+                    mig_parents_util.insert(key);
+                }
+                if row.memory_used_mib_reading().non_negative().is_some() {
+                    mig_parents_mem_used.insert(key);
+                }
+                if row.memory_total_mib_reading().non_negative().is_some() {
+                    mig_parents_mem_total.insert(key);
+                }
+            }
+        }
+
+        let mut tick = Self::default();
+        for row in &deduped {
+            let node = row.node.as_deref().unwrap_or_default();
+            if !node.is_empty() {
+                tick.gpu_nodes.insert(node.to_string());
+            }
+            let parent_key = (!row.is_mig())
+                .then(|| {
+                    row.uuid
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|uuid| (node, uuid))
+                })
+                .flatten();
+
+            let skip_compute_count = parent_key.is_some_and(|k| mig_parents_any.contains(&k));
+            if !skip_compute_count {
+                tick.compute_device_count += 1;
+            }
+            let skip_util = parent_key.is_some_and(|k| mig_parents_util.contains(&k));
+            if !skip_util && let Some(util) = row.utilization_gpu_reading().non_negative() {
+                tick.gpu_utils_pct.push(util);
+            }
+            let skip_mem_used = parent_key.is_some_and(|k| mig_parents_mem_used.contains(&k));
+            if !skip_mem_used && let Some(used) = row.memory_used_mib_reading().non_negative() {
+                *tick.vram_used_mib.get_or_insert(0.0) += used;
+            }
+            let skip_mem_total = parent_key.is_some_and(|k| mig_parents_mem_total.contains(&k));
+            if !skip_mem_total && let Some(total) = row.memory_total_mib_reading().non_negative() {
+                *tick.vram_total_mib.get_or_insert(0.0) += total;
+            }
+            if !row.has_mig_parent() {
+                if let Some(power) = row.power_draw_w_reading().non_negative() {
+                    *tick.power_draw_w.get_or_insert(0.0) += power;
+                }
+                if let Some(limit) = row.power_limit_w_reading().non_negative() {
+                    *tick.power_limit_w.get_or_insert(0.0) += limit;
+                }
+            }
+        }
+
+        let mut latest_cpu_by_node: BTreeMap<&str, Option<f64>> = BTreeMap::new();
+        for row in cpu_rows {
+            let node = row.node.as_deref().unwrap_or_default();
+            if !node.is_empty() {
+                tick.cpu_nodes.insert(node.to_string());
+            }
+            latest_cpu_by_node.insert(node, row.cpu_util_pct.filter(|v| v.is_finite()));
+        }
+        for util in latest_cpu_by_node.into_values().flatten() {
+            tick.cpu_utils_pct.push(util);
+        }
+
+        tick
+    }
+
+    /// Mean GPU utilization across reporting devices at this tick.
+    #[must_use]
+    pub(crate) fn gpu_util_mean_pct(&self) -> Option<f64> {
+        (!self.gpu_utils_pct.is_empty())
+            .then(|| self.gpu_utils_pct.iter().sum::<f64>() / self.gpu_utils_pct.len() as f64)
+    }
+
+    /// Minimum GPU utilization across reporting devices at this tick.
+    #[must_use]
+    pub(crate) fn gpu_util_min_pct(&self) -> Option<f64> {
+        self.gpu_utils_pct.iter().copied().reduce(f64::min)
+    }
+
+    /// Maximum GPU utilization across reporting devices at this tick.
+    #[must_use]
+    pub(crate) fn gpu_util_max_pct(&self) -> Option<f64> {
+        self.gpu_utils_pct.iter().copied().reduce(f64::max)
+    }
+
+    /// Mean host CPU utilization across reporting nodes at this tick.
+    #[must_use]
+    pub(crate) fn cpu_util_mean_pct(&self) -> Option<f64> {
+        (!self.cpu_utils_pct.is_empty())
+            .then(|| self.cpu_utils_pct.iter().sum::<f64>() / self.cpu_utils_pct.len() as f64)
+    }
+
+    /// Fleet VRAM residency percentage (`vram_used_mib / vram_total_mib * 100`).
+    #[must_use]
+    pub(crate) fn vram_resident_pct(&self) -> Option<f64> {
+        match (self.vram_used_mib, self.vram_total_mib) {
+            (Some(used), Some(total)) if total > 0.0 => Some(used * 100.0 / total),
+            _ => None,
+        }
+    }
+
+    /// Observed distinct node count (preferring GPU nodes when present).
+    #[must_use]
+    pub(crate) fn observed_node_count(&self) -> usize {
+        if !self.gpu_nodes.is_empty() {
+            self.gpu_nodes.len()
+        } else {
+            self.cpu_nodes.len()
+        }
+    }
+}
+
+/// Keeps the last row per `(node, device_kind, identity)` for rows within a
+/// single timestamp tick so same-second flushes never double-count a device.
+/// Rows lacking both `uuid` and `index` are all preserved.
+fn dedup_tick_gpu_rows(rows: &[GpuDeviceSampleRow]) -> Vec<&GpuDeviceSampleRow> {
+    let mut kept: Vec<&GpuDeviceSampleRow> = Vec::with_capacity(rows.len());
+    let mut positions: BTreeMap<(&str, DeviceKind, &str, &str), usize> = BTreeMap::new();
+    for row in rows {
+        let node = row.node.as_deref().unwrap_or_default();
+        let kind = row.device_kind_typed();
+        let identity =
+            if let Some(uuid) = row.uuid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(("uuid", uuid))
+            } else {
+                row.index
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|idx| ("index", idx))
+            };
+        let Some((tag, val)) = identity else {
+            kept.push(row);
+            continue;
+        };
+        let key = (node, kind, tag, val);
+        match positions.get(&key) {
+            Some(&pos) => kept[pos] = row,
+            None => {
+                positions.insert(key, kept.len());
+                kept.push(row);
+            }
+        }
+    }
+    kept
+}
+
+/// Parses a Slurm `AveCPU` / `TRESUsageInAve` CPU duration string
+/// (`[D-]HH:MM:SS[.fff]` or `MM:SS[.fff]`) into total seconds (`ANA-10`).
+#[must_use]
+pub(crate) fn parse_slurm_cpu_seconds(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("n/a")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("unknown")
+    {
+        return None;
+    }
+    let (days, rest) = match trimmed.split_once('-') {
+        Some((d, r)) => (d.trim().parse::<u64>().ok()?, r.trim()),
+        None => (0_u64, trimmed),
+    };
+    let parts: Vec<&str> = rest.split(':').collect();
+    let (hours, minutes, seconds) = match parts.as_slice() {
+        [mm, ss] => (
+            0_u64,
+            mm.trim().parse::<u64>().ok()?,
+            ss.trim().parse::<f64>().ok()?,
+        ),
+        [hh, mm, ss] => (
+            hh.trim().parse::<u64>().ok()?,
+            mm.trim().parse::<u64>().ok()?,
+            ss.trim().parse::<f64>().ok()?,
+        ),
+        _ => return None,
+    };
+    if !seconds.is_finite() || seconds < 0.0 {
+        return None;
+    }
+    let total =
+        (days as f64) * 86_400.0 + (hours as f64) * 3_600.0 + (minutes as f64) * 60.0 + seconds;
+    total.is_finite().then_some(total)
+}
+
+/// Derives requested CPU cores for a job from a persisted or publish-redacted
+/// config snapshot (`ANA-10`).
+#[must_use]
+pub(crate) fn requested_cpus_from_snapshot(snapshot_yaml: &str) -> Option<u64> {
+    let doc = crate::spec::parse_upgraded_snapshot_yaml(snapshot_yaml).ok()?;
+    let slurm = doc
+        .get("slurm")
+        .or_else(|| doc.get("x-slurm"))
+        .and_then(serde_norway::Value::as_mapping)?;
+
+    let u64_field = |map: &serde_norway::Mapping, key: &str| {
+        map.get(key)
+            .and_then(serde_norway::Value::as_u64)
+            .filter(|v| *v > 0)
+    };
+    let nodes = u64_field(slurm, "nodes").unwrap_or(1);
+    if let Some(ntasks) = u64_field(slurm, "ntasks") {
+        let cpt = u64_field(slurm, "cpus_per_task").unwrap_or(1);
+        return Some(ntasks.saturating_mul(cpt));
+    }
+    if let Some(ntasks_per_node) = u64_field(slurm, "ntasks_per_node") {
+        let cpt = u64_field(slurm, "cpus_per_task").unwrap_or(1);
+        return Some(nodes.saturating_mul(ntasks_per_node).saturating_mul(cpt));
+    }
+    if let Some(cpt) = u64_field(slurm, "cpus_per_task") {
+        return Some(nodes.saturating_mul(cpt));
+    }
+    if let Some(cpg) = u64_field(slurm, "cpus_per_gpu") {
+        let gpus = u64_field(slurm, "gpus")
+            .or_else(|| u64_field(slurm, "gpus_per_node").map(|g| g.saturating_mul(nodes)));
+        if let Some(g) = gpus {
+            return Some(g.saturating_mul(cpg));
+        }
+    }
+
+    // Fall back to summing per-service CPU requests when top-level omits them.
+    let services = doc
+        .get("services")
+        .and_then(serde_norway::Value::as_mapping)?;
+    let mut sum = 0_u64;
+    for service in services.values() {
+        let Some(svc_slurm) = service
+            .as_mapping()
+            .and_then(|m| m.get("slurm").or_else(|| m.get("x-slurm")))
+            .and_then(serde_norway::Value::as_mapping)
+        else {
+            continue;
+        };
+        let svc_nodes = u64_field(svc_slurm, "nodes").unwrap_or(1);
+        let svc_cpus = if let Some(nt) = u64_field(svc_slurm, "ntasks") {
+            nt.saturating_mul(u64_field(svc_slurm, "cpus_per_task").unwrap_or(1))
+        } else if let Some(ntpn) = u64_field(svc_slurm, "ntasks_per_node") {
+            svc_nodes
+                .saturating_mul(ntpn)
+                .saturating_mul(u64_field(svc_slurm, "cpus_per_task").unwrap_or(1))
+        } else if let Some(cpt) = u64_field(svc_slurm, "cpus_per_task") {
+            svc_nodes.saturating_mul(cpt)
+        } else {
+            0
+        };
+        sum = sum.saturating_add(svc_cpus);
+    }
+    (sum > 0).then_some(sum)
+}
+
+/// Resolves requested CPU cores from `AllocTRES` rows (if present) or a
+/// persisted config snapshot (`ANA-10`).
+#[must_use]
+pub(crate) fn resolve_requested_cpus(
+    slurm_rows: &[SlurmSampleRow],
+    snapshot_yaml: Option<&str>,
+) -> Option<u64> {
+    let from_tres = slurm_rows
+        .iter()
+        .filter_map(|row| row.alloc_tres.as_deref())
+        .filter_map(|raw| parse_tres_map(raw).ok())
+        .filter_map(|map| find_tres_value(&map, "cpu"))
+        .filter_map(|v| v.trim().parse::<u64>().ok())
+        .filter(|&c| c > 0)
+        .max();
+    from_tres.or_else(|| snapshot_yaml.and_then(requested_cpus_from_snapshot))
+}
+
+/// Computes per-timestamp job-level CPU utilization (% of `requested_cpus`)
+/// from consecutive Slurm step `ave_cpu` deltas (`ANA-10`).
+///
+/// Each step's cumulative CPU time (`ave_cpu * ntasks`) is differentiated
+/// between consecutive samples to yield active busy cores during `(t0, t1]`;
+/// concurrent steps are summed at `t1` and expressed as a percentage of
+/// `requested_cpus`.
+#[must_use]
+pub(crate) fn slurm_job_cpu_utilization_series(
+    rows: &[SlurmSampleRow],
+    requested_cpus: u64,
+) -> BTreeMap<String, f64> {
+    if requested_cpus == 0 || rows.is_empty() {
+        return BTreeMap::new();
+    }
+    // Group per step_id by unix timestamp, keeping the latest row per second.
+    let mut by_step: BTreeMap<&str, BTreeMap<u64, (&str, f64)>> = BTreeMap::new();
+    for row in rows {
+        let Some(step_id) = row
+            .step_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) else {
+            continue;
+        };
+        let Some(ave_cpu_s) = row.ave_cpu.as_deref().and_then(parse_slurm_cpu_seconds) else {
+            continue;
+        };
+        let ntasks = row
+            .ntasks
+            .as_deref()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(1)
+            .max(1);
+        let total_step_cpu_s = ave_cpu_s * ntasks as f64;
+        by_step
+            .entry(step_id)
+            .or_default()
+            .insert(ts, (row.sampled_at.as_str(), total_step_cpu_s));
+    }
+
+    // Sum per-interval busy cores across all active steps at each timestamp.
+    let mut busy_cores_by_ts: BTreeMap<String, f64> = BTreeMap::new();
+    for samples in by_step.values() {
+        let ordered: Vec<(u64, &str, f64)> = samples
+            .iter()
+            .map(|(&ts, &(stamp, cpu_s))| (ts, stamp, cpu_s))
+            .collect();
+        for pair in ordered.windows(2) {
+            let (t0, _, cpu0) = pair[0];
+            let (t1, stamp1, cpu1) = pair[1];
+            let dt = t1.saturating_sub(t0);
+            if dt == 0 {
+                continue;
+            }
+            let delta_cpu = (cpu1 - cpu0).max(0.0);
+            let busy_cores = delta_cpu / dt as f64;
+            *busy_cores_by_ts.entry(stamp1.to_string()).or_insert(0.0) += busy_cores;
+        }
+    }
+
+    busy_cores_by_ts
+        .into_iter()
+        .map(|(stamp, busy_cores)| {
+            let util_pct = (busy_cores / requested_cpus as f64 * 100.0).clamp(0.0, 100.0);
+            (stamp, util_pct)
+        })
+        .collect()
+}
+
+/// Computes run-level total step CPU seconds (summed over distinct steps using
+/// each step's highest observed cumulative `ave_cpu * ntasks`, or exact
+/// windowed delta from each step's last sample strictly before `w_start` when
+/// `window` is `Some`) (`ANA-10`).
+#[must_use]
+pub(crate) fn total_slurm_step_cpu_seconds(
+    rows: &[SlurmSampleRow],
+    window: Option<(u64, u64)>,
+) -> Option<f64> {
+    let mut per_step: BTreeMap<&str, BTreeMap<u64, f64>> = BTreeMap::new();
+    let mut baseline_before_window: BTreeMap<&str, (u64, f64)> = BTreeMap::new();
+    for row in rows {
+        let Some(step_id) = row
+            .step_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) else {
+            continue;
+        };
+        let Some(ave_cpu_s) = row.ave_cpu.as_deref().and_then(parse_slurm_cpu_seconds) else {
+            continue;
+        };
+        let ntasks = row
+            .ntasks
+            .as_deref()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(1)
+            .max(1);
+        let cumulative_cpu = ave_cpu_s * ntasks as f64;
+        if let Some((w_start, w_end)) = window {
+            if ts < w_start {
+                baseline_before_window
+                    .entry(step_id)
+                    .and_modify(|(prev_ts, prev_cpu)| {
+                        if ts >= *prev_ts {
+                            *prev_ts = ts;
+                            *prev_cpu = cumulative_cpu;
+                        }
+                    })
+                    .or_insert((ts, cumulative_cpu));
+                continue;
+            }
+            if ts > w_end {
+                continue;
+            }
+        }
+        per_step
+            .entry(step_id)
+            .or_default()
+            .insert(ts, cumulative_cpu);
+    }
+    if per_step.is_empty() {
+        return None;
+    }
+    let total: f64 = per_step
+        .iter()
+        .map(|(step_id, samples)| {
+            if window.is_some() {
+                let last = samples.values().next_back().copied().unwrap_or(0.0);
+                if let Some(&(_, baseline)) = baseline_before_window.get(step_id) {
+                    (last - baseline).max(0.0)
+                } else if samples.len() >= 2 {
+                    let first = samples.values().next().copied().unwrap_or(0.0);
+                    (last - first).max(0.0)
+                } else {
+                    samples.values().copied().fold(0.0_f64, f64::max)
+                }
+            } else {
+                samples.values().copied().fold(0.0_f64, f64::max)
+            }
+        })
+        .sum();
+    Some(total)
+}
+
+fn deserialize_opt_string_or_number<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct StringOrNumberVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for StringOrNumberVisitor {
+        type Value = Option<String>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a string, number, or null")
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D2: serde::Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> std::result::Result<Self::Value, D2::Error> {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v.to_string()))
+        }
+
+        fn visit_string<E: serde::de::Error>(
+            self,
+            v: String,
+        ) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v.to_string()))
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v.to_string()))
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, v: f64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v.to_string()))
+        }
+    }
+
+    deserializer.deserialize_option(StringOrNumberVisitor)
+}
+
+fn deserialize_opt_metric_f64<'de, D>(deserializer: D) -> std::result::Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct MetricF64Visitor;
+
+    impl<'de> serde::de::Visitor<'de> for MetricF64Visitor {
+        type Value = Option<f64>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a number, metric string, or null")
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D2: serde::Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> std::result::Result<Self::Value, D2::Error> {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v as f64))
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v as f64))
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, v: f64) -> std::result::Result<Self::Value, E> {
+            Ok(v.is_finite().then_some(v))
+        }
+
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+            Ok(MetricReading::parse_str(Some(v)).value())
+        }
+    }
+
+    deserializer.deserialize_option(MetricF64Visitor)
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct SamplerMetaFile {
+    #[serde(default)]
+    pub(super) sampler_protocol: Option<u32>,
     pub(super) interval_seconds: u64,
+    #[serde(default)]
+    pub(super) coverage_summary_complete: bool,
+    /// Exact byte length of `coverage.jsonl` at the moment `meta.json` was
+    /// written (emitted by `metrics_core.bash` so coarse-mtime filesystems
+    /// never miss same-second appends).
+    #[serde(default)]
+    pub(super) coverage_bytes: Option<u64>,
     pub(super) collectors: Vec<CollectorStatus>,
+}
+
+/// Returns `true` when `meta.json` carries complete sticky coverage summaries
+/// written by the sampler AND `coverage.jsonl` has neither grown past
+/// `meta.coverage_bytes` nor been modified after `meta.json`, allowing callers
+/// to skip reading the full `coverage.jsonl` history (`PERF-09`).
+pub(super) fn coverage_summary_is_current(
+    meta: &SamplerMetaFile,
+    meta_path: &Path,
+    coverage_path: &Path,
+) -> bool {
+    if !meta.coverage_summary_complete {
+        return false;
+    }
+    let Ok(cov_meta) = std::fs::metadata(coverage_path) else {
+        return meta.coverage_bytes.is_none_or(|bytes| bytes == 0);
+    };
+    if !cov_meta.is_file() {
+        return true;
+    }
+    if let Some(meta_bytes) = meta.coverage_bytes
+        && cov_meta.len() != meta_bytes
+    {
+        return false;
+    }
+    if cov_meta.len() == 0 {
+        return true;
+    }
+    let (Ok(meta_mtime), Ok(cov_mtime)) = (
+        std::fs::metadata(meta_path).and_then(|m| m.modified()),
+        cov_meta.modified(),
+    ) else {
+        return false;
+    };
+    cov_mtime <= meta_mtime
+}
+
+impl SamplerMetaFile {
+    /// Returns a warning note if `sampler_protocol` is newer than
+    /// [`CURRENT_SAMPLER_PROTOCOL`] (`ARCH-07`). Legacy files without the
+    /// field return `None`.
+    #[must_use]
+    pub(super) fn protocol_version_warning(&self) -> Option<String> {
+        let version = self.sampler_protocol?;
+        (version > CURRENT_SAMPLER_PROTOCOL).then(|| {
+            format!(
+                "metrics sampler protocol version {version} is newer than supported version {CURRENT_SAMPLER_PROTOCOL}; some fields may not be recognized"
+            )
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -24,9 +790,9 @@ pub(crate) struct GpuDeviceSampleRow {
     pub(crate) sampled_at: String,
     #[serde(default)]
     pub(crate) node: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_string_or_number")]
     pub(crate) rank: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_string_or_number")]
     pub(crate) local_rank: Option<String>,
     #[serde(default)]
     pub(crate) service: Option<String>,
@@ -38,22 +804,133 @@ pub(crate) struct GpuDeviceSampleRow {
     pub(crate) device_kind: Option<String>,
     #[serde(default)]
     pub(crate) parent_uuid: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_string_or_number")]
     pub(crate) mig_gi_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_string_or_number")]
     pub(crate) mig_ci_id: Option<String>,
     #[serde(default)]
     pub(crate) mig_profile: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_or_number")]
     pub(crate) index: Option<String>,
+    #[serde(default)]
     pub(crate) uuid: Option<String>,
+    #[serde(default)]
     pub(crate) name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_or_number")]
     pub(crate) utilization_gpu: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_or_number")]
     pub(crate) utilization_memory: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_or_number")]
     pub(crate) memory_used_mib: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_or_number")]
     pub(crate) memory_total_mib: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_or_number")]
     pub(crate) temperature_c: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_or_number")]
     pub(crate) power_draw_w: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_or_number")]
     pub(crate) power_limit_w: Option<String>,
+}
+
+impl GpuDeviceSampleRow {
+    /// Typed device kind (`Physical` vs `Mig`).
+    #[must_use]
+    pub(crate) fn device_kind_typed(&self) -> DeviceKind {
+        DeviceKind::from_raw(self.device_kind.as_deref())
+    }
+
+    /// Returns `true` when this row describes a MIG slice.
+    #[must_use]
+    pub(crate) fn is_mig(&self) -> bool {
+        self.device_kind_typed().is_mig()
+    }
+
+    /// Returns the trimmed physical parent UUID when this row is a MIG slice
+    /// that names its parent board.
+    #[must_use]
+    pub(crate) fn mig_parent_uuid(&self) -> Option<&str> {
+        if !self.is_mig() {
+            return None;
+        }
+        self.parent_uuid
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Returns `true` when this row is a MIG slice naming a physical parent GPU.
+    #[must_use]
+    pub(crate) fn has_mig_parent(&self) -> bool {
+        self.mig_parent_uuid().is_some()
+    }
+
+    /// Parsed GPU compute utilization reading.
+    #[must_use]
+    pub(crate) fn utilization_gpu_reading(&self) -> MetricReading {
+        MetricReading::parse_str(self.utilization_gpu.as_deref())
+    }
+
+    /// Parsed GPU memory bandwidth utilization reading.
+    #[allow(dead_code)] // Wave 2.2 typed metric helper.
+    #[must_use]
+    pub(crate) fn utilization_memory_reading(&self) -> MetricReading {
+        MetricReading::parse_str(self.utilization_memory.as_deref())
+    }
+
+    /// Parsed GPU memory used (MiB) reading.
+    #[must_use]
+    pub(crate) fn memory_used_mib_reading(&self) -> MetricReading {
+        MetricReading::parse_str(self.memory_used_mib.as_deref())
+    }
+
+    /// Parsed GPU memory total capacity (MiB) reading.
+    #[must_use]
+    pub(crate) fn memory_total_mib_reading(&self) -> MetricReading {
+        MetricReading::parse_str(self.memory_total_mib.as_deref())
+    }
+
+    /// Parsed GPU board power draw (W) reading.
+    #[must_use]
+    pub(crate) fn power_draw_w_reading(&self) -> MetricReading {
+        MetricReading::parse_str(self.power_draw_w.as_deref())
+    }
+
+    /// Parsed GPU board power limit (W) reading.
+    #[must_use]
+    pub(crate) fn power_limit_w_reading(&self) -> MetricReading {
+        MetricReading::parse_str(self.power_limit_w.as_deref())
+    }
+
+    /// Single-source metric-string parser accessible from outside `job` without
+    /// duplicating suffix or sentinel rules.
+    #[must_use]
+    pub(crate) fn parse_metric_reading(raw: Option<&str>) -> MetricReading {
+        MetricReading::parse_str(raw)
+    }
+
+    /// Single-source JSON metric parser accessible from outside `job`.
+    #[allow(dead_code)] // Wave 2.2 typed metric helper.
+    #[must_use]
+    pub(crate) fn parse_metric_json(raw: Option<&serde_json::Value>) -> MetricReading {
+        MetricReading::parse_json(raw)
+    }
+
+    /// Aggregates one tick's GPU and CPU rows into a [`FleetTick`] using the
+    /// single MIG deduplication and metric parsing engine.
+    #[must_use]
+    pub(crate) fn aggregate_fleet_tick(gpu_rows: &[Self], cpu_rows: &[CpuSampleRow]) -> FleetTick {
+        FleetTick::from_rows(gpu_rows, cpu_rows)
+    }
+
+    /// Decodes one JSONL line from `gpu.jsonl`, accepting both quoted strings
+    /// and numeric JSON fields uniformly.
+    #[must_use]
+    pub(crate) fn from_json_line(line: &str) -> Option<Self> {
+        let trimmed = line.trim();
+        (!trimmed.is_empty())
+            .then(|| serde_json::from_str::<Self>(trimmed).ok())
+            .flatten()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,12 +970,24 @@ pub(crate) struct CpuSampleRow {
     pub(crate) sampled_at: Option<String>,
     #[serde(default)]
     pub(crate) node: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_metric_f64")]
     pub(crate) cpu_util_pct: Option<f64>,
     #[serde(default)]
-    pub(super) core_count: Option<u64>,
-    #[serde(default)]
+    pub(crate) core_count: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_opt_metric_f64")]
     pub(super) loadavg_1m: Option<f64>,
+}
+
+impl CpuSampleRow {
+    /// Decodes one JSONL line from `cpu.jsonl`, accepting numeric or string
+    /// metric values uniformly.
+    #[must_use]
+    pub(crate) fn from_json_line(line: &str) -> Option<Self> {
+        let trimmed = line.trim();
+        (!trimmed.is_empty())
+            .then(|| serde_json::from_str::<Self>(trimmed).ok())
+            .flatten()
+    }
 }
 
 /// One parse of the sampler data for a selected attempt. Keep the original
@@ -116,11 +1005,14 @@ pub(crate) struct RecordedTelemetry {
     pub(super) skipped_gpu: usize,
     pub(super) skipped_cpu: usize,
     pub(super) skipped_coverage: usize,
+    /// Sticky degraded counts and earliest reason preserved across rolling
+    /// `coverage_events` eviction in live incremental watch mode.
+    pub(super) evicted_degraded_coverage: BTreeMap<String, (u64, Option<String>)>,
 }
 
 impl RecordedTelemetry {
     pub(super) fn load(metrics_dir: &Path, boundary: Option<&Path>) -> Self {
-        let path = metrics_dir.join("meta.json");
+        let path = MetricsFile::Meta.path_in(metrics_dir);
         let mut data = Self::default();
         if is_regular_file_within_boundary(&path, boundary) {
             match read_json(&path) {
@@ -134,14 +1026,162 @@ impl RecordedTelemetry {
             }
         }
         (data.gpu_rows, data.skipped_gpu) =
-            read_telemetry_jsonl(&metrics_dir.join("gpu.jsonl"), boundary);
+            read_telemetry_jsonl(&MetricsFile::Gpu.path_in(metrics_dir), boundary);
+        compact_historical_gpu_rows(&mut data.gpu_rows);
+        data.gpu_rows.shrink_to_fit();
         (data.cpu_rows, data.skipped_cpu) =
-            read_telemetry_jsonl(&metrics_dir.join("cpu.jsonl"), boundary);
+            read_telemetry_jsonl(&MetricsFile::Cpu.path_in(metrics_dir), boundary);
+        data.cpu_rows.shrink_to_fit();
         (data.coverage_events, data.skipped_coverage) =
-            read_telemetry_jsonl(&metrics_dir.join("coverage.jsonl"), boundary);
-        let (rows, skipped) = read_telemetry_jsonl(&metrics_dir.join("slurm.jsonl"), boundary);
+            read_telemetry_jsonl(&MetricsFile::Coverage.path_in(metrics_dir), boundary);
+        data.coverage_events.shrink_to_fit();
+        let (mut rows, skipped) =
+            read_telemetry_jsonl(&MetricsFile::Slurm.path_in(metrics_dir), boundary);
+        rows.shrink_to_fit();
         data.slurm = Some(RecordedSlurm { rows, skipped });
         data.with_coverage()
+    }
+
+    /// Creates an empty incremental telemetry buffer for live `watch` polling
+    /// (`PERF-09`), avoiding per-refresh full-file tail re-reads.
+    pub(crate) fn new_incremental() -> Self {
+        Self {
+            slurm: Some(RecordedSlurm::default()),
+            ..Self::default()
+        }
+    }
+
+    /// Resets all accumulated rows and metadata (called on file truncation,
+    /// rotation, or requeue attempt switches).
+    pub(crate) fn reset_incremental(&mut self) {
+        self.meta = None;
+        self.meta_error = None;
+        self.gpu_rows.clear();
+        self.cpu_rows.clear();
+        self.coverage_events.clear();
+        self.slurm = Some(RecordedSlurm::default());
+        self.skipped_gpu = 0;
+        self.skipped_cpu = 0;
+        self.skipped_coverage = 0;
+        self.evicted_degraded_coverage.clear();
+    }
+
+    /// Updates cached `meta.json` from freshly read bytes and reconciles
+    /// sticky coverage from accumulated (plus evicted) coverage events.
+    pub(crate) fn update_meta_json(&mut self, path: &Path, raw: &str) {
+        match serde_json::from_str::<SamplerMetaFile>(raw) {
+            Ok(mut meta) => {
+                apply_sticky_and_retained_coverage(
+                    &mut meta.collectors,
+                    &self.coverage_events,
+                    &self.evicted_degraded_coverage,
+                );
+                self.meta = Some(meta);
+                self.meta_error = None;
+            }
+            Err(error) => {
+                self.meta = None;
+                self.meta_error = Some(format!(
+                    "failed to parse metrics sampler metadata at {}: {error}",
+                    path.display()
+                ));
+            }
+        }
+    }
+
+    /// Clears cached `meta.json` when the file is absent.
+    pub(crate) fn clear_meta(&mut self) {
+        self.meta = None;
+        self.meta_error = None;
+    }
+
+    /// Sampler interval from `meta.json`, or `5` seconds when absent.
+    #[must_use]
+    pub(crate) fn interval_seconds_or_default(&self) -> u64 {
+        self.meta
+            .as_ref()
+            .map(|meta| meta.interval_seconds.max(1))
+            .unwrap_or(5)
+    }
+
+    /// True once `meta.json` has been loaded into the incremental buffer.
+    #[must_use]
+    pub(crate) fn has_meta(&self) -> bool {
+        self.meta.is_some()
+    }
+
+    /// Appends newly tailed JSONL lines into the rolling incremental buffer
+    /// and evicts stale rows older than `retention_cutoff_unix` while always
+    /// retaining the newest timestamp group of each stream (`PERF-09`).
+    pub(crate) fn append_incremental_lines(
+        &mut self,
+        gpu_lines: &[String],
+        cpu_lines: &[String],
+        coverage_lines: &[String],
+        slurm_lines: &[String],
+        retention_cutoff_unix: Option<u64>,
+    ) {
+        for line in gpu_lines {
+            append_telemetry_row(line, &mut self.gpu_rows, &mut self.skipped_gpu);
+        }
+        for line in cpu_lines {
+            append_telemetry_row(line, &mut self.cpu_rows, &mut self.skipped_cpu);
+        }
+        let prev_cov_len = self.coverage_events.len();
+        for line in coverage_lines {
+            append_telemetry_row(line, &mut self.coverage_events, &mut self.skipped_coverage);
+        }
+        let slurm = self.slurm.get_or_insert_with(RecordedSlurm::default);
+        for line in slurm_lines {
+            append_telemetry_row(line, &mut slurm.rows, &mut slurm.skipped);
+        }
+
+        if let Some(meta) = self.meta.as_mut()
+            && self.coverage_events.len() > prev_cov_len
+        {
+            apply_sticky_and_retained_coverage(
+                &mut meta.collectors,
+                &self.coverage_events,
+                &self.evicted_degraded_coverage,
+            );
+        }
+
+        if let Some(cutoff) = retention_cutoff_unix {
+            prune_rows_before_cutoff(&mut self.gpu_rows, cutoff, |r| Some(r.sampled_at.as_str()));
+            prune_rows_before_cutoff(&mut self.cpu_rows, cutoff, |r| r.sampled_at.as_deref());
+            if let Some(slurm) = self.slurm.as_mut() {
+                prune_rows_before_cutoff(&mut slurm.rows, cutoff, |r| Some(r.sampled_at.as_str()));
+            }
+            if let Some(latest_ts) = self.coverage_events.last().map(|e| e.ts) {
+                let effective_cutoff = cutoff.min(latest_ts);
+                let drop_count = self
+                    .coverage_events
+                    .iter()
+                    .take_while(|e| e.ts < effective_cutoff)
+                    .count();
+                if drop_count > 0 {
+                    for evicted in self.coverage_events.drain(..drop_count) {
+                        if coverage_event_is_incomplete(&evicted) {
+                            let entry = self
+                                .evicted_degraded_coverage
+                                .entry(evicted.collector)
+                                .or_insert((0, None));
+                            entry.0 = entry.0.saturating_add(1);
+                            if entry.1.is_none()
+                                && let Some(reason) = evicted
+                                    .reason
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|r| !r.is_empty())
+                            {
+                                entry.1 = Some(reason.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compact_historical_gpu_rows(&mut self.gpu_rows);
     }
 
     /// Decode the bounded lines of a fleet poll with the same rules as full history.
@@ -165,6 +1205,59 @@ impl RecordedTelemetry {
             append_telemetry_row(line, &mut data.coverage_events, &mut data.skipped_coverage);
         }
         data.with_coverage()
+    }
+
+    /// Sampler wire protocol version from `meta.json` (`None` for legacy files).
+    #[must_use]
+    pub(crate) fn sampler_protocol(&self) -> Option<u32> {
+        self.meta.as_ref().and_then(|meta| meta.sampler_protocol)
+    }
+
+    /// Returns a warning note when `meta.json` declares a protocol version
+    /// newer than [`CURRENT_SAMPLER_PROTOCOL`].
+    #[must_use]
+    pub(crate) fn protocol_version_warning(&self) -> Option<String> {
+        let version = self.sampler_protocol()?;
+        (version > CURRENT_SAMPLER_PROTOCOL).then(|| {
+            format!(
+                "metrics sampler protocol version {version} is newer than supported version {CURRENT_SAMPLER_PROTOCOL}; some fields may not be recognized"
+            )
+        })
+    }
+
+    /// Total host core count across distinct nodes seen in `cpu.jsonl` (`ANA-10`).
+    #[must_use]
+    pub(crate) fn node_core_count(&self) -> Option<u64> {
+        let mut by_node: BTreeMap<&str, u64> = BTreeMap::new();
+        for row in &self.cpu_rows {
+            if let Some(cores) = row.core_count.filter(|&c| c > 0) {
+                let node = row.node.as_deref().unwrap_or_default();
+                by_node
+                    .entry(node)
+                    .and_modify(|existing| *existing = (*existing).max(cores))
+                    .or_insert(cores);
+            }
+        }
+        (!by_node.is_empty()).then(|| by_node.values().sum())
+    }
+
+    /// Total Slurm step CPU seconds recorded in `slurm.jsonl` (optionally
+    /// clipped to `window`) (`ANA-10`).
+    #[must_use]
+    pub(crate) fn total_step_cpu_seconds(&self, window: Option<(u64, u64)>) -> Option<f64> {
+        let slurm = self.slurm.as_ref()?;
+        total_slurm_step_cpu_seconds(&slurm.rows, window)
+    }
+
+    /// Resolves requested CPU cores for the job from recorded `AllocTRES` or
+    /// the config snapshot (`ANA-10`).
+    #[must_use]
+    pub(crate) fn resolve_requested_cpus(&self, snapshot_yaml: Option<&str>) -> Option<u64> {
+        let rows = self
+            .slurm
+            .as_ref()
+            .map_or(&[][..], |slurm| slurm.rows.as_slice());
+        resolve_requested_cpus(rows, snapshot_yaml)
     }
 
     fn with_coverage(mut self) -> Self {
@@ -197,7 +1290,6 @@ impl RecordedTelemetry {
     }
 
     pub(super) fn latest_timestamp(&self) -> Option<u64> {
-        use crate::time_util::parse_rfc3339_utc_unix;
         self.coverage_events
             .iter()
             .map(|event| event.ts)
@@ -271,23 +1363,129 @@ pub fn load_collector_coverage_summaries(
 }
 
 /// Reads sampler metadata bounded by an optional canonical archive boundary and
-/// reconciles sticky degradation from `coverage.jsonl`.
+/// reconciles sticky degradation from `coverage.jsonl` unless `meta.json`
+/// already carries up-to-date sticky coverage counters (`PERF-09`).
 #[must_use]
 pub(crate) fn load_collector_coverage_summaries_bounded(
     record: &SubmissionRecord,
     expected_nodes: u32,
     archive_boundary: Option<&Path>,
 ) -> Vec<CollectorCoverageSummary> {
-    let meta_path = metrics_dir_for_record_bounded(record, archive_boundary).join("meta.json");
+    let metrics_dir = metrics_dir_for_record_bounded(record, archive_boundary);
+    let meta_path = MetricsFile::Meta.path_in(&metrics_dir);
     if !is_regular_file_within_boundary(&meta_path, archive_boundary) {
         return Vec::new();
     }
     let Ok(mut meta) = read_json::<SamplerMetaFile>(&meta_path) else {
         return Vec::new();
     };
-    let events = load_coverage_events_bounded(record, archive_boundary);
-    reconcile_coverage_with_events(&mut meta.collectors, &events);
+    let coverage_path = MetricsFile::Coverage.path_in(&metrics_dir);
+    if !coverage_summary_is_current(&meta, &meta_path, &coverage_path) {
+        let events = load_coverage_events_bounded(record, archive_boundary);
+        reconcile_coverage_with_events(&mut meta.collectors, &events);
+    }
     collector_coverage_summaries(&meta.collectors, expected_nodes)
+}
+
+fn apply_sticky_and_retained_coverage(
+    collectors: &mut [CollectorStatus],
+    retained_events: &[CoverageEvent],
+    evicted_sticky: &BTreeMap<String, (u64, Option<String>)>,
+) {
+    reconcile_coverage_with_events(collectors, retained_events);
+    if evicted_sticky.is_empty() {
+        return;
+    }
+    let mut retained_degraded_counts: BTreeMap<&str, u64> = BTreeMap::new();
+    for ev in retained_events {
+        if coverage_event_is_incomplete(ev) {
+            *retained_degraded_counts
+                .entry(ev.collector.as_str())
+                .or_insert(0) += 1;
+        }
+    }
+    for collector in collectors.iter_mut() {
+        let Some((evicted_ticks, evicted_reason)) = evicted_sticky.get(&collector.name) else {
+            continue;
+        };
+        if *evicted_ticks == 0 {
+            continue;
+        }
+        let retained_ticks = retained_degraded_counts
+            .get(collector.name.as_str())
+            .copied()
+            .unwrap_or(0);
+        let total_ticks = evicted_ticks.saturating_add(retained_ticks);
+        let cov = collector.coverage.get_or_insert(CollectorCoverage {
+            scope: CollectorCoverageScope::Unknown,
+            expected_nodes: 1,
+            observed_nodes: 0,
+            degraded: true,
+            currently_degraded: Some(false),
+            degraded_ticks: Some(total_ticks),
+            reason: None,
+        });
+        cov.degraded = true;
+        cov.degraded_ticks = Some(cov.degraded_ticks.unwrap_or(0).max(total_ticks));
+        if cov.reason.as_deref().is_none_or(|r| r.trim().is_empty()) {
+            cov.reason = evicted_reason
+                .clone()
+                .or_else(|| Some("interruption recorded without a reason".to_string()));
+        }
+    }
+}
+
+/// Drops snapshot-only string fields on historical GPU rows (all rows strictly
+/// before the newest `sampled_at` group) to cut peak telemetry RAM (`PERF-08`).
+/// Every rollup, pattern detector, integrator, and chart reads only the fields
+/// retained here; `stats` reads snapshot-only fields solely from the last tick.
+fn compact_historical_gpu_rows(rows: &mut [GpuDeviceSampleRow]) {
+    let Some(latest_ts) = rows.last().map(|r| r.sampled_at.clone()) else {
+        return;
+    };
+    let keep_from = rows
+        .iter()
+        .rposition(|r| r.sampled_at != latest_ts)
+        .map_or(0, |idx| idx + 1);
+    for row in &mut rows[..keep_from] {
+        row.rank = None;
+        row.local_rank = None;
+        row.service = None;
+        row.collector = None;
+        row.vendor = None;
+        row.mig_gi_id = None;
+        row.mig_ci_id = None;
+        row.utilization_memory = None;
+        row.temperature_c = None;
+    }
+}
+
+fn prune_rows_before_cutoff<T>(
+    rows: &mut Vec<T>,
+    cutoff_unix: u64,
+    sampled_at: impl Fn(&T) -> Option<&str>,
+) {
+    let Some(latest_str) = rows.iter().rev().find_map(&sampled_at).map(str::to_string) else {
+        return;
+    };
+    let keep_from = rows
+        .iter()
+        .rposition(|row| sampled_at(row) != Some(latest_str.as_str()))
+        .map_or(0, |idx| idx + 1);
+    let mut drop_count = 0usize;
+    for row in &rows[..keep_from] {
+        if sampled_at(row)
+            .and_then(parse_rfc3339_utc_unix)
+            .is_some_and(|ts| ts < cutoff_unix)
+        {
+            drop_count += 1;
+        } else {
+            break;
+        }
+    }
+    if drop_count > 0 {
+        rows.drain(..drop_count);
+    }
 }
 
 pub(crate) fn step_from_slurm_sample_row(row: SlurmSampleRow) -> Result<StepStats> {
@@ -322,8 +1520,13 @@ fn required_json_string(field: &str, value: Option<String>) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::{
-        CpuSampleRow, GpuDeviceSampleRow, GpuProcessSampleRow, SamplerMetaFile, SlurmSampleRow,
+        CURRENT_SAMPLER_PROTOCOL, CpuSampleRow, DeviceKind, FleetTick, GpuDeviceSampleRow,
+        GpuProcessSampleRow, MetricReading, RecordedTelemetry, SamplerMetaFile, SlurmSampleRow,
+        parse_slurm_cpu_seconds, requested_cpus_from_snapshot, slurm_job_cpu_utilization_series,
+        total_slurm_step_cpu_seconds,
     };
 
     #[test]
@@ -341,9 +1544,28 @@ mod tests {
             }"#,
         )
         .expect("sampler metadata should deserialize");
+        assert_eq!(meta.sampler_protocol, None);
+        assert_eq!(meta.protocol_version_warning(), None);
         assert_eq!(meta.interval_seconds, 15);
         assert_eq!(meta.collectors.len(), 1);
         assert_eq!(meta.collectors[0].name, "gpu");
+
+        let v1_meta = serde_json::from_str::<SamplerMetaFile>(
+            r#"{"sampler_protocol": 1, "interval_seconds": 5, "collectors": []}"#,
+        )
+        .expect("v1 meta");
+        assert_eq!(v1_meta.sampler_protocol, Some(CURRENT_SAMPLER_PROTOCOL));
+        assert_eq!(v1_meta.protocol_version_warning(), None);
+
+        let future_meta = serde_json::from_str::<SamplerMetaFile>(
+            r#"{"sampler_protocol": 2, "interval_seconds": 5, "collectors": []}"#,
+        )
+        .expect("future meta");
+        assert_eq!(future_meta.sampler_protocol, Some(2));
+        let warning = future_meta
+            .protocol_version_warning()
+            .expect("warning for newer protocol");
+        assert!(warning.contains("version 2") && warning.contains("supported version 1"));
 
         let gpu = serde_json::from_str::<GpuDeviceSampleRow>(
             r#"{"sampled_at":"2026-08-12T12:00:00Z","node":"n1","uuid":"GPU-1"}"#,
@@ -398,5 +1620,356 @@ mod tests {
         assert!(serde_json::from_str::<GpuProcessSampleRow>("{}").is_err());
         assert!(serde_json::from_str::<SlurmSampleRow>("{}").is_err());
         assert!(serde_json::from_str::<SamplerMetaFile>(r#"{"collectors":[]}"#).is_err());
+    }
+
+    #[test]
+    fn metric_reading_parses_numbers_units_sentinels_and_missing_uniformly() {
+        assert_eq!(
+            MetricReading::parse_str(Some("85")),
+            MetricReading::Value(85.0)
+        );
+        assert_eq!(
+            MetricReading::parse_str(Some("88.5 %")),
+            MetricReading::Value(88.5)
+        );
+        assert_eq!(
+            MetricReading::parse_str(Some("4096 MiB")),
+            MetricReading::Value(4096.0)
+        );
+        assert_eq!(
+            MetricReading::parse_str(Some("185.5 W")),
+            MetricReading::Value(185.5)
+        );
+        assert_eq!(
+            MetricReading::parse_str(Some("n/a")),
+            MetricReading::NotAvailable
+        );
+        assert_eq!(
+            MetricReading::parse_str(Some("[N/A]")),
+            MetricReading::NotAvailable
+        );
+        assert_eq!(
+            MetricReading::parse_str(Some("[Not Supported]")),
+            MetricReading::NotAvailable
+        );
+        assert!(MetricReading::parse_str(Some("N/A")).is_not_available());
+        assert!(MetricReading::parse_str(None).is_missing());
+        assert!(MetricReading::parse_str(Some("")).is_missing());
+        assert!(MetricReading::parse_str(Some("NaN")).is_missing());
+        assert_eq!(MetricReading::parse_str(Some("-5")).value(), Some(-5.0));
+        assert_eq!(MetricReading::parse_str(Some("-5")).non_negative(), None);
+        assert_eq!(
+            MetricReading::parse_str(Some("4096 MiB")).as_u64_rounded(),
+            Some(4096)
+        );
+
+        assert_eq!(
+            MetricReading::parse_json(Some(&serde_json::json!(60))),
+            MetricReading::Value(60.0)
+        );
+        assert_eq!(
+            MetricReading::parse_json(Some(&serde_json::json!("4096 MiB"))),
+            MetricReading::Value(4096.0)
+        );
+        assert_eq!(
+            MetricReading::parse_json(Some(&serde_json::json!("[N/A]"))),
+            MetricReading::NotAvailable
+        );
+        assert_eq!(
+            MetricReading::parse_json(Some(&serde_json::Value::Null)),
+            MetricReading::Missing
+        );
+
+        // Numeric JSON fields decode seamlessly into GpuDeviceSampleRow and CpuSampleRow.
+        let numeric_gpu = GpuDeviceSampleRow::from_json_line(
+            r#"{"sampled_at":"2026-12-01T10:00:05Z","node":"n0","utilization_gpu":60,"memory_used_mib":"4096 MiB","power_draw_w":185.5}"#,
+        )
+        .expect("numeric gpu row");
+        assert_eq!(
+            numeric_gpu.utilization_gpu_reading(),
+            MetricReading::Value(60.0)
+        );
+        assert_eq!(
+            numeric_gpu.memory_used_mib_reading(),
+            MetricReading::Value(4096.0)
+        );
+        assert_eq!(
+            numeric_gpu.power_draw_w_reading(),
+            MetricReading::Value(185.5)
+        );
+        let string_cpu = CpuSampleRow::from_json_line(
+            r#"{"sampled_at":"2026-12-01T10:00:05Z","node":"n0","cpu_util_pct":"42.5 %"}"#,
+        )
+        .expect("string cpu row");
+        assert_eq!(string_cpu.cpu_util_pct, Some(42.5));
+    }
+
+    #[test]
+    fn fleet_tick_deduplicates_mig_parents_and_keeps_board_power_physical() {
+        assert_eq!(DeviceKind::from_raw(Some("mig")), DeviceKind::Mig);
+        assert_eq!(DeviceKind::from_raw(Some("physical")), DeviceKind::Physical);
+        assert_eq!(DeviceKind::from_raw(None), DeviceKind::Physical);
+
+        let parent = GpuDeviceSampleRow::from_json_line(
+            r#"{"sampled_at":"2026-12-01T10:00:00Z","node":"n0","device_kind":"physical","uuid":"GPU-P","utilization_gpu":"40","memory_used_mib":"10000 MiB","memory_total_mib":"81920 MiB","power_draw_w":"200 W","power_limit_w":"400 W"}"#,
+        )
+        .unwrap();
+        let slice = GpuDeviceSampleRow::from_json_line(
+            r#"{"sampled_at":"2026-12-01T10:00:00Z","node":"n0","device_kind":"mig","parent_uuid":"GPU-P","uuid":"MIG-1","utilization_gpu":"80 %","memory_used_mib":"4096 MiB","memory_total_mib":"40960 MiB","power_draw_w":"200 W","power_limit_w":"400 W"}"#,
+        )
+        .unwrap();
+        let plain = GpuDeviceSampleRow::from_json_line(
+            r#"{"sampled_at":"2026-12-01T10:00:00Z","node":"n1","device_kind":"physical","uuid":"GPU-2","utilization_gpu":"20","memory_used_mib":"1024","memory_total_mib":"40960","power_draw_w":"100","power_limit_w":"300"}"#,
+        )
+        .unwrap();
+
+        let tick = FleetTick::from_gpu_rows(&[parent, slice, plain]);
+        assert_eq!(tick.compute_device_count, 2);
+        assert_eq!(tick.gpu_util_mean_pct(), Some(50.0));
+        assert_eq!(tick.gpu_util_min_pct(), Some(20.0));
+        assert_eq!(tick.gpu_util_max_pct(), Some(80.0));
+        assert_eq!(tick.vram_used_mib, Some(5120.0));
+        assert_eq!(tick.vram_total_mib, Some(81920.0));
+        assert_eq!(tick.power_draw_w, Some(300.0));
+        assert_eq!(tick.power_limit_w, Some(700.0));
+        assert_eq!(tick.observed_node_count(), 2);
+    }
+
+    #[test]
+    fn slurm_job_cpu_parser_and_series_compute_busy_cores_against_requested_cpus() {
+        assert_eq!(parse_slurm_cpu_seconds("00:00:55"), Some(55.0));
+        assert_eq!(parse_slurm_cpu_seconds("01:02:03.500"), Some(3723.5));
+        assert_eq!(parse_slurm_cpu_seconds("1-00:00:10"), Some(86_410.0));
+        assert_eq!(parse_slurm_cpu_seconds("05:30"), Some(330.0));
+        assert_eq!(parse_slurm_cpu_seconds("N/A"), None);
+
+        let snap = "slurm:\n  cpus_per_task: 4\nservices:\n  app:\n    image: alpine:3.20\n";
+        assert_eq!(requested_cpus_from_snapshot(snap), Some(4));
+
+        // 1 of 4 requested cores running at 100% -> 25% job CPU utilization.
+        let rows = vec![
+            SlurmSampleRow {
+                sampled_at: "2026-12-01T10:00:00Z".into(),
+                step_id: Some("100.0".into()),
+                ntasks: Some("1".into()),
+                ave_cpu: Some("00:00:10".into()),
+                ave_rss: None,
+                max_rss: None,
+                alloc_tres: None,
+                tres_usage_in_ave: None,
+            },
+            SlurmSampleRow {
+                sampled_at: "2026-12-01T10:00:10Z".into(),
+                step_id: Some("100.0".into()),
+                ntasks: Some("1".into()),
+                ave_cpu: Some("00:00:20".into()),
+                ave_rss: None,
+                max_rss: None,
+                alloc_tres: None,
+                tres_usage_in_ave: None,
+            },
+        ];
+        let series = slurm_job_cpu_utilization_series(&rows, 4);
+        assert_eq!(series.get("2026-12-01T10:00:10Z"), Some(&25.0));
+        assert_eq!(total_slurm_step_cpu_seconds(&rows, None), Some(20.0));
+    }
+
+    #[test]
+    fn coverage_summary_complete_flag_skips_coverage_jsonl_and_compacts_historical_gpu_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let meta_path = dir.path().join("meta.json");
+        let cov_path = dir.path().join("coverage.jsonl");
+        std::fs::write(&cov_path, "{\"ts\":100,\"collector\":\"gpu\"}\n").expect("cov");
+        // Write meta.json after coverage.jsonl so its mtime is >= coverage.jsonl.
+        std::fs::write(
+            &meta_path,
+            r#"{
+                "sampler_protocol": 1,
+                "interval_seconds": 5,
+                "coverage_summary_complete": true,
+                "collectors": [{"name":"gpu","enabled":true,"available":true}]
+            }"#,
+        )
+        .expect("meta");
+        let meta: SamplerMetaFile =
+            serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap())
+                .expect("parse meta");
+        assert!(super::coverage_summary_is_current(
+            &meta, &meta_path, &cov_path
+        ));
+
+        // Legacy meta without `coverage_summary_complete` always falls back to reading coverage.jsonl.
+        let legacy: SamplerMetaFile = serde_json::from_str(
+            r#"{"interval_seconds":5,"collectors":[{"name":"gpu","enabled":true,"available":true}]}"#,
+        )
+        .expect("legacy meta");
+        assert!(!super::coverage_summary_is_current(
+            &legacy, &meta_path, &cov_path
+        ));
+
+        // Historical GPU row compaction clears snapshot-only fields on earlier ticks
+        // while keeping the latest tick's full metadata intact.
+        let mut rows: Vec<GpuDeviceSampleRow> = vec![
+            serde_json::from_str(
+                r#"{"sampled_at":"2026-01-01T00:00:00Z","node":"n1","uuid":"GPU-1","collector":"nvidia-smi","vendor":"nvidia","temperature_c":"55","utilization_gpu":"80","power_draw_w":"200"}"#,
+            )
+            .unwrap(),
+            serde_json::from_str(
+                r#"{"sampled_at":"2026-01-01T00:00:05Z","node":"n1","uuid":"GPU-1","collector":"nvidia-smi","vendor":"nvidia","temperature_c":"60","utilization_gpu":"90","power_draw_w":"220"}"#,
+            )
+            .unwrap(),
+        ];
+        super::compact_historical_gpu_rows(&mut rows);
+        assert!(rows[0].temperature_c.is_none());
+        assert!(rows[0].vendor.is_none());
+        assert_eq!(rows[0].utilization_gpu.as_deref(), Some("80"));
+        assert_eq!(rows[0].power_draw_w.as_deref(), Some("200"));
+        assert_eq!(rows[1].temperature_c.as_deref(), Some("60"));
+        assert_eq!(rows[1].vendor.as_deref(), Some("nvidia"));
+    }
+
+    #[test]
+    fn coverage_summary_is_current_checks_coverage_bytes_even_when_mtime_matches() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let meta_path = dir.path().join("meta.json");
+        let cov_path = dir.path().join("coverage.jsonl");
+        let initial = "{\"ts\":100,\"collector\":\"gpu\"}\n";
+        std::fs::write(&cov_path, initial).expect("cov");
+        let expected_len = initial.len() as u64;
+        std::fs::write(
+            &meta_path,
+            format!(
+                r#"{{"sampler_protocol":1,"interval_seconds":5,"coverage_summary_complete":true,"coverage_bytes":{expected_len},"collectors":[{{"name":"gpu","enabled":true,"available":true}}]}}"#
+            ),
+        )
+        .expect("meta");
+        let meta: SamplerMetaFile =
+            serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).expect("meta");
+        assert!(super::coverage_summary_is_current(
+            &meta, &meta_path, &cov_path
+        ));
+
+        // Append a same-second line so file length grows while coarse mtime may stay equal.
+        std::fs::write(
+            &cov_path,
+            format!("{initial}{{\"ts\":105,\"collector\":\"gpu\",\"degraded\":true}}\n"),
+        )
+        .expect("append cov");
+        assert!(
+            !super::coverage_summary_is_current(&meta, &meta_path, &cov_path),
+            "byte-length mismatch must invalidate cached summary even within the same mtime tick"
+        );
+    }
+
+    #[test]
+    fn append_incremental_lines_uses_full_retained_events_and_preserves_sticky_degraded_across_eviction()
+     {
+        let mut telemetry = RecordedTelemetry::new_incremental();
+        let clean_meta = r#"{"interval_seconds":5,"collectors":[{"name":"gpu","enabled":true,"available":true,"coverage":{"scope":"allocation","expected_nodes":2,"observed_nodes":2,"degraded":false}}]}"#;
+        telemetry.update_meta_json(Path::new("meta.json"), clean_meta);
+
+        // Tick 1: degraded.
+        telemetry.append_incremental_lines(
+            &[],
+            &[],
+            &[r#"{"ts":100,"collector":"gpu","scope":"allocation","expected_nodes":2,"observed_nodes":1,"degraded":true,"reason":"node02 timeout"}"#.to_string()],
+            &[],
+            None,
+        );
+        let cov = telemetry.reconciled_collectors()[0]
+            .coverage
+            .clone()
+            .expect("cov");
+        assert!(cov.degraded);
+        assert_eq!(cov.currently_degraded, Some(true));
+
+        // Tick 2: single clean tick must NOT clear `currently_degraded` yet (needs 3 consecutive clean ticks).
+        telemetry.append_incremental_lines(
+            &[],
+            &[],
+            &[r#"{"ts":105,"collector":"gpu","scope":"allocation","expected_nodes":2,"observed_nodes":2,"degraded":false}"#.to_string()],
+            &[],
+            None,
+        );
+        let cov = telemetry.reconciled_collectors()[0]
+            .coverage
+            .clone()
+            .expect("cov");
+        assert_eq!(
+            cov.currently_degraded,
+            Some(true),
+            "single clean tick must not clear currently_degraded prematurely"
+        );
+
+        // Ticks 3 & 4: clean -> now 3 consecutive clean ticks clear `currently_degraded`, keeping sticky `degraded: true`.
+        telemetry.append_incremental_lines(
+            &[],
+            &[],
+            &[
+                r#"{"ts":110,"collector":"gpu","scope":"allocation","expected_nodes":2,"observed_nodes":2,"degraded":false}"#.to_string(),
+                r#"{"ts":115,"collector":"gpu","scope":"allocation","expected_nodes":2,"observed_nodes":2,"degraded":false}"#.to_string(),
+            ],
+            &[],
+            None,
+        );
+        let cov = telemetry.reconciled_collectors()[0]
+            .coverage
+            .clone()
+            .expect("cov");
+        assert!(cov.degraded);
+        assert_eq!(cov.currently_degraded, Some(false));
+        assert_eq!(cov.degraded_ticks, Some(1));
+
+        // Advance >30 minutes so earlier events are evicted, then refresh clean meta.json.
+        telemetry.append_incremental_lines(
+            &[],
+            &[],
+            &[r#"{"ts":3000,"collector":"gpu","scope":"allocation","expected_nodes":2,"observed_nodes":2,"degraded":false}"#.to_string()],
+            &[],
+            Some(1200),
+        );
+        telemetry.update_meta_json(Path::new("meta.json"), clean_meta);
+        let cov = telemetry.reconciled_collectors()[0]
+            .coverage
+            .clone()
+            .expect("cov after eviction");
+        assert!(cov.degraded, "sticky degraded must survive 30-min eviction");
+        assert_eq!(cov.degraded_ticks, Some(1));
+        assert_eq!(cov.reason.as_deref(), Some("node02 timeout"));
+        assert_eq!(cov.currently_degraded, Some(false));
+    }
+
+    #[test]
+    fn total_slurm_step_cpu_seconds_uses_pre_window_baseline_for_single_and_multi_sample_windows() {
+        let mk_row = |ts: &str, cpu: &str| SlurmSampleRow {
+            sampled_at: ts.into(),
+            step_id: Some("100.0".into()),
+            ntasks: Some("2".into()),
+            ave_cpu: Some(cpu.into()),
+            ave_rss: None,
+            max_rss: None,
+            alloc_tres: None,
+            tres_usage_in_ave: None,
+        };
+        // Cumulative step CPU (ave_cpu * 2 tasks):
+        // 10:00:00 -> 100s, 10:00:10 -> 120s, 10:00:20 -> 150s
+        let rows = vec![
+            mk_row("2026-12-01T10:00:00Z", "00:00:50"),
+            mk_row("2026-12-01T10:00:10Z", "00:01:00"),
+            mk_row("2026-12-01T10:00:20Z", "00:01:15"),
+        ];
+        let t0 = crate::time_util::parse_rfc3339_utc_unix("2026-12-01T10:00:00Z").unwrap();
+        // Single-sample window [t0 + 5, t0 + 15] has only t0 + 10 (120s); baseline is t0 (100s) -> delta 20s!
+        assert_eq!(
+            total_slurm_step_cpu_seconds(&rows, Some((t0 + 5, t0 + 15))),
+            Some(20.0)
+        );
+        // Multi-sample window [t0 + 5, t0 + 25] has t0 + 10 (120s) and t0 + 20 (150s); baseline is t0 (100s) -> delta 50s!
+        assert_eq!(
+            total_slurm_step_cpu_seconds(&rows, Some((t0 + 5, t0 + 25))),
+            Some(50.0)
+        );
+        // Unwindowed full run returns max cumulative 150s.
+        assert_eq!(total_slurm_step_cpu_seconds(&rows, None), Some(150.0));
     }
 }

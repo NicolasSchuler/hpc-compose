@@ -488,6 +488,35 @@ pub(crate) fn coverage_complete_since(
     )
 }
 
+/// Whether `collector` observed all `expected_nodes` on every tick recorded
+/// strictly within `[start_unix, end_unix]`: `None` when no coverage event for
+/// `collector` falls in that range, otherwise `Some(true)` iff none of those
+/// events is incomplete or observed fewer nodes than `expected_nodes`.
+///
+/// Retrospective terminal watchdog evaluation uses this bounded range so a
+/// late node-teardown coverage drop after `end_unix` never retroactively
+/// erases an earlier complete idle warning.
+pub(crate) fn coverage_complete_in_range(
+    events: &[CoverageEvent],
+    collector: &str,
+    start_unix: u64,
+    end_unix: u64,
+    expected_nodes: u32,
+) -> Option<bool> {
+    let mut in_range = events
+        .iter()
+        .filter(|event| {
+            event.collector == collector && event.ts >= start_unix && event.ts <= end_unix
+        })
+        .peekable();
+    in_range.peek()?;
+    Some(
+        !in_range.any(|event| {
+            coverage_event_is_incomplete(event) || event.observed_nodes < expected_nodes
+        }),
+    )
+}
+
 /// Reconciles collector coverage metadata with persisted `coverage.jsonl`
 /// events and produces two views per collector:
 ///
@@ -1074,5 +1103,30 @@ mod tests {
         assert!(eff.degraded);
         assert_eq!(eff.currently_degraded, Some(true));
         assert!(eff.is_incomplete_now());
+    }
+
+    #[test]
+    fn coverage_complete_in_range_ignores_events_outside_bounds() {
+        let events = vec![
+            two_node_coverage_event(90, "gpu", 1, true),
+            two_node_coverage_event(100, "gpu", 2, false),
+            two_node_coverage_event(120, "gpu", 2, false),
+            two_node_coverage_event(150, "gpu", 1, true),
+        ];
+        // Late teardown degradation at ts=150 does not invalidate [100, 120].
+        assert_eq!(
+            coverage_complete_in_range(&events, "gpu", 100, 120, 2),
+            Some(true)
+        );
+        // Degradation inside [100, 150] returns Some(false).
+        assert_eq!(
+            coverage_complete_in_range(&events, "gpu", 100, 150, 2),
+            Some(false)
+        );
+        // Range with no events returns None.
+        assert_eq!(
+            coverage_complete_in_range(&events, "gpu", 125, 145, 2),
+            None
+        );
     }
 }

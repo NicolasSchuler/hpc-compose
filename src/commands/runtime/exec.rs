@@ -1,17 +1,18 @@
 use super::notebook::{
     NotebookArgs, NotebookConnection, NotebookManageCommands, build_connection,
-    build_connection_output, build_notebook_service_spec, build_server_command, connection_lines,
-    generate_token, notebook_followup_commands, preset_for, readiness_spec, resolve_image,
-    strip_terminal_controls,
+    build_connection_output, build_notebook_service_spec_with_token, build_server_command,
+    connection_lines, generate_token, notebook_followup_commands, preset_for,
+    readiness_spec_for_args, resolve_image_for_backend, strip_terminal_controls,
 };
 use super::resources::{
-    build_ephemeral_runtime_plan, build_synthetic_service_plan, parse_env_entries,
+    build_ephemeral_runtime_plan, build_synthetic_service_plan_with_runtime, parse_env_entries,
     push_slurm_salloc_options, push_slurm_srun_options, slurm_from_resource_options,
 };
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -21,9 +22,11 @@ use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{HoldOnExit, WatchMode};
 use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
+    lifecycle::pid_is_running,
     observations::{
-        JobState, SchedulerOptions, SchedulerStatus, build_status_snapshot, probe_scheduler_status,
-        wait_for_job_start,
+        JobState, SchedulerOptions, SchedulerStatus, ServiceRuntimeStateFile,
+        build_status_snapshot, load_runtime_state, probe_scheduler_status,
+        runtime_state_is_terminal, wait_for_job_start,
     },
     repository::{
         SubmissionBackend, SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
@@ -32,14 +35,13 @@ use hpc_compose::job::{
     },
 };
 use hpc_compose::planner::{ExecutionSpec, apply_resource_profile_defaults};
-use hpc_compose::preflight::Options as PreflightOptions;
 use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
 use hpc_compose::render::{
     RenderOptions, RenderTarget, SiblingShellRequest, build_sibling_shell_step_args,
     render_local_script_with_options, render_script_for_target, render_script_with_options,
 };
 use hpc_compose::runtime_plan::RuntimePlan;
-use hpc_compose::spec::RuntimeConfig;
+use hpc_compose::spec::{ReadinessSpec, RuntimeBackend, RuntimeConfig};
 
 use super::submission;
 use super::{
@@ -83,25 +85,15 @@ pub(crate) fn alloc(
     let cluster_profile = load_discovered_cluster_profile(&context)?;
 
     if !no_preflight {
+        let mut preflight_opts =
+            load::preflight_options(&context, true, skip_prepare, false, cluster_profile.clone());
+        preflight_opts.sbatch_bin = context.binaries.salloc.value.clone();
         let report = progress.run_checked_result(
             "Running preflight checks",
             || {
                 Ok::<_, anyhow::Error>(load::run_preflight_with_static(
                     &runtime_plan,
-                    &PreflightOptions {
-                        enroot_bin: context.binaries.enroot.value.clone(),
-                        apptainer_bin: context.binaries.apptainer.value.clone(),
-                        singularity_bin: context.binaries.singularity.value.clone(),
-                        sbatch_bin: context.binaries.salloc.value.clone(),
-                        scancel_bin: context.binaries.scancel.value.clone(),
-                        srun_bin: context.binaries.srun.value.clone(),
-                        scontrol_bin: context.binaries.scontrol.value.clone(),
-                        require_submit_tools: true,
-                        skip_prepare,
-                        fs_probes: false,
-                        fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                        cluster_profile: cluster_profile.clone(),
-                    },
+                    &preflight_opts,
                     false,
                 ))
             },
@@ -257,28 +249,17 @@ pub(crate) fn run_service(
     let cluster_profile = load_discovered_cluster_profile(&context)?;
 
     if !no_preflight {
+        let mut preflight_opts =
+            load::preflight_options(&context, true, skip_prepare, false, cluster_profile.clone());
+        if active_allocation_job_id.is_some() {
+            preflight_opts.sbatch_bin = context.binaries.srun.value.clone();
+        }
         let report = progress.run_checked_result(
             "Running preflight checks",
             || {
                 Ok::<_, anyhow::Error>(load::run_preflight_with_static(
                     &runtime_plan,
-                    &PreflightOptions {
-                        enroot_bin: context.binaries.enroot.value.clone(),
-                        apptainer_bin: context.binaries.apptainer.value.clone(),
-                        singularity_bin: context.binaries.singularity.value.clone(),
-                        sbatch_bin: active_allocation_job_id
-                            .as_ref()
-                            .map(|_| context.binaries.srun.value.clone())
-                            .unwrap_or_else(|| context.binaries.sbatch.value.clone()),
-                        scancel_bin: context.binaries.scancel.value.clone(),
-                        srun_bin: context.binaries.srun.value.clone(),
-                        scontrol_bin: context.binaries.scontrol.value.clone(),
-                        require_submit_tools: true,
-                        skip_prepare,
-                        fs_probes: false,
-                        fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                        cluster_profile: cluster_profile.clone(),
-                    },
+                    &preflight_opts,
                     active_allocation_job_id.is_none(),
                 ))
             },
@@ -538,27 +519,16 @@ pub(crate) fn run_ephemeral(
     };
 
     if !no_preflight {
+        let preflight_opts = load::preflight_options(
+            &context,
+            !local,
+            skip_prepare,
+            false,
+            cluster_profile.clone(),
+        );
         let report = progress.run_checked_result(
             "Running preflight checks",
-            || {
-                Ok::<_, anyhow::Error>(load::run_preflight_checks(
-                    &runtime_plan,
-                    &PreflightOptions {
-                        enroot_bin: context.binaries.enroot.value.clone(),
-                        apptainer_bin: context.binaries.apptainer.value.clone(),
-                        singularity_bin: context.binaries.singularity.value.clone(),
-                        sbatch_bin: context.binaries.sbatch.value.clone(),
-                        scancel_bin: context.binaries.scancel.value.clone(),
-                        srun_bin: context.binaries.srun.value.clone(),
-                        scontrol_bin: context.binaries.scontrol.value.clone(),
-                        require_submit_tools: !local,
-                        skip_prepare,
-                        fs_probes: false,
-                        fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                        cluster_profile: cluster_profile.clone(),
-                    },
-                ))
-            },
+            || Ok::<_, anyhow::Error>(load::run_preflight_checks(&runtime_plan, &preflight_opts)),
             |report| report.has_errors(),
         )?;
         if !quiet || report.has_errors() {
@@ -1287,10 +1257,196 @@ fn print_notebook_connection(connection: &NotebookConnection, context_args: &str
     }
 }
 
+fn first_nodelist_host(nodelist: &str) -> Option<String> {
+    nodelist
+        .split(|ch: char| ch == ',' || ch.is_ascii_whitespace())
+        .find(|token| !token.is_empty())
+        .map(str::to_string)
+}
+
+fn local_notebook_is_alive(state: Option<&ServiceRuntimeStateFile>) -> bool {
+    let Some(state) = state else {
+        return false;
+    };
+    if runtime_state_is_terminal(state) {
+        return false;
+    }
+    let supervisor_alive = state
+        .supervisor_pid
+        .filter(|pid| *pid > 0)
+        .is_some_and(pid_is_running);
+    let service_alive = state.services.iter().any(|svc| {
+        svc.service_name == "notebook"
+            && svc
+                .launcher_pid
+                .filter(|pid| *pid > 0)
+                .is_some_and(pid_is_running)
+    });
+    supervisor_alive || service_alive
+}
+
+fn local_notebook_has_ended(state: Option<&ServiceRuntimeStateFile>) -> bool {
+    let Some(state) = state else {
+        return false;
+    };
+    if runtime_state_is_terminal(state) {
+        return true;
+    }
+    if let Some(pid) = state.supervisor_pid.filter(|pid| *pid > 0)
+        && !pid_is_running(pid)
+    {
+        return true;
+    }
+    state.services.iter().any(|svc| {
+        svc.service_name == "notebook"
+            && svc.last_exit_code.is_some()
+            && !svc
+                .launcher_pid
+                .filter(|pid| *pid > 0)
+                .is_some_and(pid_is_running)
+    })
+}
+
+fn notebook_runtime_ended_error(
+    record: &SubmissionRecord,
+    state: Option<&ServiceRuntimeStateFile>,
+    log_path: &Path,
+    redacted_values: &BTreeSet<String>,
+) -> anyhow::Error {
+    let detail = state
+        .and_then(|s| s.job_status.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("EXITED");
+    let mut message = format!(
+        "notebook job {} ended ({detail}) before the server became ready",
+        record.job_id
+    );
+    for (label, path) in [
+        ("notebook log", log_path),
+        ("batch log", record.batch_log.as_path()),
+    ] {
+        let tail = notebook_failure_log_tail(path, redacted_values);
+        if !tail.is_empty() {
+            message.push_str(&format!("\n{label} ({}):\n", path.display()));
+            for line in tail {
+                message.push_str(&format!("  {line}\n"));
+            }
+        }
+    }
+    message.push_str(&format!(
+        "\ninspect with `hpc-compose logs -f {file} --job-id {id}` or `hpc-compose debug -f {file} --job-id {id}`",
+        file = record.compose_file.display(),
+        id = record.job_id,
+    ));
+    anyhow::anyhow!(message)
+}
+
+/// Waits for a TCP-probed notebook service (such as RStudio Server) to become
+/// ready. Checks scheduler/process liveness before state or TCP probes, never
+/// falls back to log-pattern matching (so errors like `rserver: command not
+/// found` cannot spoof readiness), and requires a live tracked supervisor or
+/// service before accepting a local `127.0.0.1:<port>` TCP connect.
+fn wait_for_notebook_tcp_ready(
+    record: &SubmissionRecord,
+    log_path: &Path,
+    port: u16,
+    timeout: Duration,
+    local: bool,
+    redacted_values: &BTreeSet<String>,
+    scheduler: Option<NotebookSchedulerWatch<'_>>,
+) -> Result<String> {
+    let started = Instant::now();
+    let mut last_scheduler_check: Option<Instant> = None;
+    loop {
+        if let Some(watch) = scheduler.as_ref()
+            && last_scheduler_check
+                .is_none_or(|checked| checked.elapsed() >= NOTEBOOK_SCHEDULER_CHECK_INTERVAL)
+        {
+            last_scheduler_check = Some(Instant::now());
+            let status = probe_scheduler_status(&watch.record.job_id, watch.options);
+            if status.terminal {
+                return Err(notebook_job_ended_error(
+                    watch.record,
+                    &status,
+                    log_path,
+                    watch.redacted_values,
+                ));
+            }
+        }
+
+        let state = load_runtime_state(record);
+        if local {
+            if local_notebook_has_ended(state.as_ref()) {
+                return Err(notebook_runtime_ended_error(
+                    record,
+                    state.as_ref(),
+                    log_path,
+                    redacted_values,
+                ));
+            }
+            if local_notebook_is_alive(state.as_ref()) {
+                if state.as_ref().is_some_and(|s| {
+                    s.services.iter().any(|svc| {
+                        svc.service_name == "notebook"
+                            && (svc.healthy == Some(true) || svc.ready_at.is_some())
+                    })
+                }) {
+                    return Ok(fs::read_to_string(log_path).unwrap_or_default());
+                }
+                if port > 0 {
+                    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+                    if TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok() {
+                        let latest_state = load_runtime_state(record);
+                        if local_notebook_is_alive(latest_state.as_ref()) {
+                            return Ok(fs::read_to_string(log_path).unwrap_or_default());
+                        }
+                    }
+                }
+            }
+        } else if let Some(state) = state.as_ref() {
+            if runtime_state_is_terminal(state) {
+                return Err(notebook_runtime_ended_error(
+                    record,
+                    Some(state),
+                    log_path,
+                    redacted_values,
+                ));
+            }
+            if state.services.iter().any(|svc| {
+                svc.service_name == "notebook"
+                    && (svc.healthy == Some(true) || svc.ready_at.is_some())
+            }) {
+                return Ok(fs::read_to_string(log_path).unwrap_or_default());
+            }
+        }
+
+        if started.elapsed() >= timeout {
+            let job_hint = scheduler
+                .as_ref()
+                .map(|watch| {
+                    format!(
+                        "; job {id} may still be running — stop it with `hpc-compose cancel{args} --job-id {id}`",
+                        id = watch.record.job_id,
+                        args = watch.context_args,
+                    )
+                })
+                .unwrap_or_default();
+            bail!(
+                "notebook did not become ready within {}s; inspect the log at {} and the tracked job with `hpc-compose status`{job_hint}",
+                timeout.as_secs(),
+                log_path.display()
+            );
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn notebook(
     context: ResolvedContext,
     nb_args: NotebookArgs,
+    backend: RuntimeBackend,
     resource_options: ResourceCliOptions,
     script_out: Option<PathBuf>,
     ready_timeout: Duration,
@@ -1318,20 +1474,30 @@ pub(crate) fn notebook(
         .into());
     }
     let preset = preset_for(nb_args.kind);
-    let image = resolve_image(&nb_args, &preset)?;
+    let image = resolve_image_for_backend(&nb_args, &preset, backend)?;
     let token = nb_args.token.clone().unwrap_or_else(generate_token);
     let redacted_values = notebook_redacted_values(&context, &token);
     let command = build_server_command(&nb_args, &token);
-    let readiness = readiness_spec(&preset);
-    let service = build_notebook_service_spec(&nb_args, &image, command, readiness);
+    let readiness = readiness_spec_for_args(&nb_args, &preset);
+    let service = build_notebook_service_spec_with_token(
+        &nb_args,
+        image.as_deref(),
+        command,
+        readiness.clone(),
+        Some(&token),
+    );
     let job_name = format!("hpc-compose-notebook-{}", preset.kind.as_str());
-    let runtime_plan = build_synthetic_service_plan(
+    let runtime_plan = build_synthetic_service_plan_with_runtime(
         &context,
         &job_name,
         "notebook",
         service,
         &resource_options,
         None,
+        RuntimeConfig {
+            backend,
+            ..RuntimeConfig::default()
+        },
     )?;
     let submit_dir = env::current_dir().context("failed to determine submit working directory")?;
     let file = context.cwd.join(format!("{job_name}.yaml"));
@@ -1352,27 +1518,16 @@ pub(crate) fn notebook(
     // --dry-run is a static preview: skip host probes and image preparation so
     // it works without a runtime backend or network access.
     if !dry_run && !no_preflight {
+        let preflight_opts = load::preflight_options(
+            &context,
+            !local,
+            skip_prepare,
+            false,
+            cluster_profile.clone(),
+        );
         let report = progress.run_checked_result(
             "Running preflight checks",
-            || {
-                Ok::<_, anyhow::Error>(load::run_preflight_checks(
-                    &runtime_plan,
-                    &PreflightOptions {
-                        enroot_bin: context.binaries.enroot.value.clone(),
-                        apptainer_bin: context.binaries.apptainer.value.clone(),
-                        singularity_bin: context.binaries.singularity.value.clone(),
-                        sbatch_bin: context.binaries.sbatch.value.clone(),
-                        scancel_bin: context.binaries.scancel.value.clone(),
-                        srun_bin: context.binaries.srun.value.clone(),
-                        scontrol_bin: context.binaries.scontrol.value.clone(),
-                        require_submit_tools: !local,
-                        skip_prepare,
-                        fs_probes: false,
-                        fs_probe_timeout: PreflightOptions::default().fs_probe_timeout,
-                        cluster_profile: cluster_profile.clone(),
-                    },
-                ))
-            },
+            || Ok::<_, anyhow::Error>(load::run_preflight_checks(&runtime_plan, &preflight_opts)),
             |report| report.has_errors(),
         )?;
         if !json_mode && (!quiet || report.has_errors()) {
@@ -1617,17 +1772,29 @@ pub(crate) fn notebook(
         );
     }
     let context_args = output::command_context_args(&context, &file);
-    let log_text = wait_for_notebook_log(
-        log_path,
-        preset.readiness_log_pattern,
-        ready_timeout,
-        (!local).then_some(NotebookSchedulerWatch {
-            record: &record,
-            options: &scheduler_options,
-            context_args: &context_args,
-            redacted_values: &redacted_values,
-        }),
-    )?;
+    let scheduler_watch = (!local).then_some(NotebookSchedulerWatch {
+        record: &record,
+        options: &scheduler_options,
+        context_args: &context_args,
+        redacted_values: &redacted_values,
+    });
+    let log_text = match &readiness {
+        ReadinessSpec::Tcp { port, .. } => wait_for_notebook_tcp_ready(
+            &record,
+            log_path,
+            *port,
+            ready_timeout,
+            local,
+            &redacted_values,
+            scheduler_watch,
+        )?,
+        _ => wait_for_notebook_log(
+            log_path,
+            preset.readiness_log_pattern,
+            ready_timeout,
+            scheduler_watch,
+        )?,
+    };
 
     let (compute_node, login_node) = if local {
         (None, None)
@@ -1637,8 +1804,8 @@ pub(crate) fn notebook(
             .services
             .iter()
             .find(|row| row.service_name == "notebook")
-            .and_then(|row| row.nodelist.clone())
-            .and_then(|nodes| nodes.split(',').next().map(str::to_string));
+            .and_then(|row| row.nodelist.as_deref())
+            .and_then(first_nodelist_host);
         // Configured login_host wins over the hostname guess; both may be None,
         // in which case the hint degrades to a <login-node> placeholder.
         (
@@ -1706,18 +1873,20 @@ fn resolve_shell_scratch_mount<'a>(
 mod tests {
     use std::collections::BTreeSet;
     use std::fs;
+    use std::net::Ipv4Addr;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     use hpc_compose::cli::{HoldOnExit, WatchMode};
     use hpc_compose::job::{
-        observations::SchedulerStatus,
+        observations::{SchedulerOptions, SchedulerStatus},
         repository::{SchedulerSource, SubmissionBackend},
     };
 
     use super::{
         NOTEBOOK_FAILURE_LOG_TAIL_BYTES, NOTEBOOK_FAILURE_LOG_TAIL_LINES, NotebookDryRunOutput,
-        RunWatchOptions, notebook_job_ended_error, notebook_queue_wait_interrupted,
-        resolve_shell_scratch_mount,
+        NotebookSchedulerWatch, RunWatchOptions, first_nodelist_host, notebook_job_ended_error,
+        notebook_queue_wait_interrupted, resolve_shell_scratch_mount, wait_for_notebook_tcp_ready,
     };
 
     #[test]
@@ -1933,5 +2102,123 @@ mod tests {
         let (abs_host, abs_mount) = resolve_shell_scratch_mount(&absolute, &record);
         assert_eq!(abs_host, PathBuf::from("/nvme/scratch/7788"));
         assert_eq!(abs_mount, "/work");
+    }
+
+    #[test]
+    fn first_nodelist_host_splits_commas_and_whitespace() {
+        assert_eq!(first_nodelist_host("n1 n2"), Some("n1".to_string()));
+        assert_eq!(first_nodelist_host("n1,n2"), Some("n1".to_string()));
+        assert_eq!(
+            first_nodelist_host("  gpu01\tgpu02 "),
+            Some("gpu01".to_string())
+        );
+        assert_eq!(first_nodelist_host("   "), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_for_notebook_tcp_ready_rejects_log_errors_and_dead_local_supervisors() {
+        use std::net::TcpListener;
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let root = tmp.path();
+        let compose = root.join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                "name: nb-tcp\nslurm:\n  cache_dir: {}\nservices:\n  notebook:\n    image: alpine:3.20\n    command: [echo, ok]\n",
+                root.join("cache").display()
+            ),
+        )
+        .expect("compose");
+        let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+
+        // Case 1 (Slurm): log says `rserver: command not found` and Slurm reports FAILED.
+        // Readiness must fail immediately instead of matching the log text.
+        let slurm_record = hpc_compose::job::repository::build_submission_record_with_backend(
+            &compose,
+            root,
+            &root.join("nb.sbatch"),
+            &plan,
+            "91001",
+            SubmissionBackend::Slurm,
+        )
+        .expect("slurm record");
+        let slurm_log = root.join("notebook-slurm.log");
+        fs::write(&slurm_log, "sh: 1: rserver: command not found\n").expect("write log");
+        let squeue_bin = root.join("fake-squeue");
+        let sacct_bin = root.join("fake-sacct");
+        fs::write(&squeue_bin, "#!/bin/sh\nexit 0\n").expect("squeue");
+        fs::write(&sacct_bin, "#!/bin/sh\necho 'FAILED|0|0|None'\n").expect("sacct");
+        for bin in [&squeue_bin, &sacct_bin] {
+            fs::set_permissions(bin, PermissionsExt::from_mode(0o755)).expect("chmod");
+        }
+        let sched_opts = SchedulerOptions {
+            squeue_bin: squeue_bin.display().to_string(),
+            sacct_bin: sacct_bin.display().to_string(),
+        };
+        let redacted = BTreeSet::new();
+        let err = wait_for_notebook_tcp_ready(
+            &slurm_record,
+            &slurm_log,
+            8787,
+            Duration::from_secs(5),
+            false,
+            &redacted,
+            Some(NotebookSchedulerWatch {
+                record: &slurm_record,
+                options: &sched_opts,
+                context_args: "",
+                redacted_values: &redacted,
+            }),
+        )
+        .expect_err("failed job with rserver error must not report ready");
+        assert!(
+            err.to_string()
+                .contains("ended with scheduler state FAILED"),
+            "{err:#}"
+        );
+
+        // Case 2 (--local): an unrelated listener occupies 127.0.0.1:<port>,
+        // while the tracked local supervisor PID is already dead.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let local_record = hpc_compose::job::repository::build_submission_record_with_backend(
+            &compose,
+            root,
+            &root.join("nb-local.sh"),
+            &plan,
+            "local-91002",
+            SubmissionBackend::Local,
+        )
+        .expect("local record");
+        let state_path = hpc_compose::job::repository::state_path_for_record(&local_record);
+        fs::create_dir_all(state_path.parent().expect("state dir")).expect("mkdir");
+        fs::write(
+            &state_path,
+            serde_json::json!({
+                "job_status": "RUNNING",
+                "supervisor_pid": u32::MAX,
+                "services": []
+            })
+            .to_string(),
+        )
+        .expect("write local state");
+        let local_log = root.join("notebook-local.log");
+        fs::write(&local_log, "rserver: command not found\n").expect("write local log");
+
+        let local_err = wait_for_notebook_tcp_ready(
+            &local_record,
+            &local_log,
+            port,
+            Duration::from_secs(5),
+            true,
+            &redacted,
+            None,
+        )
+        .expect_err("dead local supervisor must not accept an unrelated TCP listener");
+        assert!(local_err.to_string().contains("ended"), "{local_err:#}");
+        drop(listener);
     }
 }

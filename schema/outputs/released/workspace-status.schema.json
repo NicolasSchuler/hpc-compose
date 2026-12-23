@@ -1,0 +1,78 @@
+{
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/workspace-status.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`workspace status` JSON output (`--format json`).",
+  "properties": {
+    "exists": {
+      "description": "Whether `ws_find` located the workspace.",
+      "type": "boolean"
+    },
+    "expiry_display": {
+      "description": "Raw expiration-date string from `ws_list` (display fallback when the\nremaining time could not be parsed).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expiry_epoch": {
+      "description": "Absolute expiry time (unix seconds) computed from `ws_list`'s\nremaining time; `None` when unavailable.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "extensions_remaining": {
+      "description": "Extensions still available per `ws_list`.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "name": {
+      "description": "Configured workspace name.",
+      "type": "string"
+    },
+    "path": {
+      "description": "Workspace path from `ws_find`; `None` when it does not exist.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "profile": {
+      "description": "Selected settings profile; `None` when running without a profile.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "remaining_display": {
+      "description": "Raw remaining-time string from `ws_list`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "state_path": {
+      "description": "Persisted workspace state file refreshed by this command.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "name",
+    "exists",
+    "state_path"
+  ],
+  "title": "WorkspaceStatusOutput",
+  "type": "object"
+}

@@ -1,0 +1,53 @@
+{
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/remote-login.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`remote login` JSON output (`--format json`).",
+  "properties": {
+    "authenticated": {
+      "type": "boolean"
+    },
+    "control_persist_seconds": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "login_host": {
+      "type": "string"
+    },
+    "profile": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reused_existing": {
+      "type": "boolean"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "socket_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "stale_socket_removed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema_version",
+    "login_host",
+    "authenticated",
+    "reused_existing",
+    "stale_socket_removed"
+  ],
+  "title": "RemoteLoginOutput",
+  "type": "object"
+}

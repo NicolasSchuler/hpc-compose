@@ -1,4 +1,5 @@
 #![allow(missing_docs)]
+#![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
 use std::ffi::{CStr, CString};
 use std::fs;
@@ -410,6 +411,9 @@ mod linux_perf {
         disabled: bool,
     ) -> std::result::Result<i32, i32> {
         let mut attr = PerfEventAttr::hardware(config, disabled);
+        // SAFETY: `attr` is a valid, initialized `#[repr(C)]` `perf_event_attr`
+        // struct whose `size` field matches `mem::size_of::<PerfEventAttr>()` and
+        // remains alive for the duration of `SYS_perf_event_open`.
         let fd = unsafe {
             libc::syscall(
                 libc::SYS_perf_event_open,
@@ -447,6 +451,8 @@ mod linux_perf {
 
         let mut values = [0_u64; 5];
         let expected = mem::size_of_val(&values);
+        // SAFETY: `values` provides `expected` writable bytes properly aligned
+        // for `u64`, and `leader` is a valid open perf_event file descriptor.
         let read_bytes =
             unsafe { libc::read(leader, values.as_mut_ptr().cast::<libc::c_void>(), expected) };
         if read_bytes < 0 {
@@ -490,10 +496,14 @@ mod linux_perf {
     }
 
     fn ioctl(fd: i32, request: libc::Ioctl, arg: libc::c_ulong) -> i32 {
+        // SAFETY: `fd` is a valid perf_event descriptor and `request` is one of
+        // the `PERF_EVENT_IOC_*` ioctls taking a single scalar flag argument.
         unsafe { libc::ioctl(fd, request, arg) }
     }
 
     pub(super) fn close_fd(fd: i32) {
+        // SAFETY: `fd` is an owned file descriptor returned by `open_counter`
+        // and closed exactly once.
         unsafe {
             libc::close(fd);
         }
@@ -525,6 +535,8 @@ struct UnixDynamicLibrary {
 #[cfg(unix)]
 impl Drop for UnixDynamicLibrary {
     fn drop(&mut self) {
+        // SAFETY: `self.handle` was returned by `libc::dlopen`, is non-null,
+        // and is closed once when this owner drops after all symbol calls end.
         unsafe {
             libc::dlclose(self.handle);
         }
@@ -534,6 +546,7 @@ impl Drop for UnixDynamicLibrary {
 #[cfg(unix)]
 impl DynamicLibraryLoader for UnixDynamicLibraryLoader {
     fn open(&self, name: &CStr) -> std::result::Result<Box<dyn DynamicLibrary>, String> {
+        // SAFETY: `name` is a valid NUL-terminated C string for `libc::dlopen`.
         let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW) };
         if handle.is_null() {
             Err(dlerror_message()
@@ -548,9 +561,12 @@ impl DynamicLibraryLoader for UnixDynamicLibraryLoader {
 impl DynamicLibrary for UnixDynamicLibrary {
     unsafe fn symbol(&self, name: &str) -> std::result::Result<*mut libc::c_void, String> {
         let name = CString::new(name).map_err(|err| err.to_string())?;
+        // SAFETY: clearing any stale thread-local `dlerror` state before `dlsym`.
         unsafe {
             libc::dlerror();
         }
+        // SAFETY: `self.handle` is a live `dlopen` handle and `name` is a valid
+        // NUL-terminated C string.
         let symbol = unsafe { libc::dlsym(self.handle, name.as_ptr()) };
         if symbol.is_null() {
             Err(dlerror_message()
@@ -563,11 +579,15 @@ impl DynamicLibrary for UnixDynamicLibrary {
 
 #[cfg(unix)]
 fn dlerror_message() -> Option<String> {
+    // SAFETY: `libc::dlerror` returns either NULL or a valid NUL-terminated
+    // error string owned by the dynamic linker until the next dl* call on this thread.
     let error = unsafe { libc::dlerror() };
     if error.is_null() {
         None
     } else {
         Some(
+            // SAFETY: `error` was just checked non-null and points to a valid
+            // NUL-terminated C string from `dlerror`.
             unsafe { CStr::from_ptr(error) }
                 .to_string_lossy()
                 .into_owned(),
@@ -671,7 +691,8 @@ fn probe_nvml_with_loader(
         }
     };
 
-    let init: NvmlInit = match load_required_symbol(library.as_ref(), "nvmlInit_v2") {
+    // SAFETY: `nvmlInit_v2` has C ABI `extern "C" fn() -> i32`, matching `NvmlInit`.
+    let init: NvmlInit = match unsafe { load_required_symbol(library.as_ref(), "nvmlInit_v2") } {
         Ok(symbol) => symbol,
         Err(err) => {
             return (
@@ -685,6 +706,8 @@ fn probe_nvml_with_loader(
         Err(err) => return (nvml_unavailable(err), None),
     };
 
+    // SAFETY: `init` is the resolved `nvmlInit_v2` function pointer from the
+    // loaded `library`, which remains alive for the rest of this function.
     let init_rc = unsafe { init() };
     if init_rc != NVML_SUCCESS {
         return (
@@ -694,6 +717,8 @@ fn probe_nvml_with_loader(
     }
 
     let outcome = probe_initialized_nvml(&symbols);
+    // SAFETY: `nvmlInit_v2` succeeded above; `nvmlShutdown` balances it once
+    // before `library` is dropped.
     unsafe {
         (symbols.shutdown)();
     }
@@ -701,47 +726,67 @@ fn probe_nvml_with_loader(
 }
 
 fn load_nvml_symbols(library: &dyn DynamicLibrary) -> std::result::Result<NvmlSymbols, String> {
-    Ok(NvmlSymbols {
-        shutdown: load_required_symbol(library, "nvmlShutdown")?,
-        device_get_count: load_required_symbol(library, "nvmlDeviceGetCount_v2")?,
-        device_get_handle_by_index: load_required_symbol(library, "nvmlDeviceGetHandleByIndex_v2")?,
-        device_get_utilization_rates: load_optional_symbol(
-            library,
-            "nvmlDeviceGetUtilizationRates",
-        ),
-        device_get_memory_info: load_optional_symbol(library, "nvmlDeviceGetMemoryInfo"),
-        device_get_power_usage: load_optional_symbol(library, "nvmlDeviceGetPowerUsage"),
-        device_get_total_energy_consumption: load_optional_symbol(
-            library,
-            "nvmlDeviceGetTotalEnergyConsumption",
-        ),
-        device_get_compute_running_processes: load_optional_symbol(
-            library,
-            "nvmlDeviceGetComputeRunningProcesses_v3",
-        )
-        .or_else(|| load_optional_symbol(library, "nvmlDeviceGetComputeRunningProcesses")),
-        event_set_create: load_optional_symbol(library, "nvmlEventSetCreate"),
-        device_register_events: load_optional_symbol(library, "nvmlDeviceRegisterEvents"),
-        event_set_free: load_optional_symbol(library, "nvmlEventSetFree"),
-    })
+    // SAFETY: each requested symbol name is paired with its exact NVML C ABI
+    // function pointer type (`Nvml*`), and `library` outlives `NvmlSymbols`.
+    unsafe {
+        Ok(NvmlSymbols {
+            shutdown: load_required_symbol(library, "nvmlShutdown")?,
+            device_get_count: load_required_symbol(library, "nvmlDeviceGetCount_v2")?,
+            device_get_handle_by_index: load_required_symbol(
+                library,
+                "nvmlDeviceGetHandleByIndex_v2",
+            )?,
+            device_get_utilization_rates: load_optional_symbol(
+                library,
+                "nvmlDeviceGetUtilizationRates",
+            ),
+            device_get_memory_info: load_optional_symbol(library, "nvmlDeviceGetMemoryInfo"),
+            device_get_power_usage: load_optional_symbol(library, "nvmlDeviceGetPowerUsage"),
+            device_get_total_energy_consumption: load_optional_symbol(
+                library,
+                "nvmlDeviceGetTotalEnergyConsumption",
+            ),
+            device_get_compute_running_processes: load_optional_symbol(
+                library,
+                "nvmlDeviceGetComputeRunningProcesses_v3",
+            )
+            .or_else(|| load_optional_symbol(library, "nvmlDeviceGetComputeRunningProcesses")),
+            event_set_create: load_optional_symbol(library, "nvmlEventSetCreate"),
+            device_register_events: load_optional_symbol(library, "nvmlDeviceRegisterEvents"),
+            event_set_free: load_optional_symbol(library, "nvmlEventSetFree"),
+        })
+    }
 }
 
-fn load_required_symbol<T: Copy>(
+/// # Safety
+/// `T` must be a C-ABI function pointer type with the same size as `*mut c_void`
+/// whose signature matches the exported symbol `name` in `library`, and the
+/// returned pointer must not be called after `library` is dropped.
+unsafe fn load_required_symbol<T: Copy>(
     library: &dyn DynamicLibrary,
     name: &str,
 ) -> std::result::Result<T, String> {
+    assert_eq!(
+        std::mem::size_of::<T>(),
+        std::mem::size_of::<*mut libc::c_void>()
+    );
+    // SAFETY: caller guarantees `library` is live and `name` corresponds to `T`.
     let symbol = unsafe { library.symbol(name)? };
+    // SAFETY: `symbol` is a non-null symbol address returned by `dlsym`, and the
+    // caller guarantees its ABI matches function-pointer type `T` (same pointer size).
     Ok(unsafe { std::mem::transmute_copy::<*mut libc::c_void, T>(&symbol) })
 }
 
-fn load_optional_symbol<T: Copy>(library: &dyn DynamicLibrary, name: &str) -> Option<T> {
-    unsafe { library.symbol(name) }
-        .ok()
-        .map(|symbol| unsafe { std::mem::transmute_copy::<*mut libc::c_void, T>(&symbol) })
+/// # Safety
+/// Same requirements as [`load_required_symbol`].
+unsafe fn load_optional_symbol<T: Copy>(library: &dyn DynamicLibrary, name: &str) -> Option<T> {
+    // SAFETY: delegates to `load_required_symbol` under identical caller invariants.
+    unsafe { load_required_symbol(library, name) }.ok()
 }
 
 fn probe_initialized_nvml(symbols: &NvmlSymbols) -> (NvmlCapability, Option<NvmlMeasurement>) {
     let mut count = 0_u32;
+    // SAFETY: NVML is initialized and `&mut count` is a valid writable `c_uint` out-pointer.
     let count_rc = unsafe { (symbols.device_get_count)(&mut count) };
     if count_rc != NVML_SUCCESS {
         return (
@@ -755,6 +800,8 @@ fn probe_initialized_nvml(symbols: &NvmlSymbols) -> (NvmlCapability, Option<Nvml
     let mut supported_event_names = Vec::new();
     for index in 0..count {
         let mut handle = std::ptr::null_mut();
+        // SAFETY: NVML is initialized, `index < count`, and `&mut handle` is a
+        // valid writable out-pointer for an opaque `nvmlDevice_t`.
         let handle_rc = unsafe { (symbols.device_get_handle_by_index)(index, &mut handle) };
         if handle_rc != NVML_SUCCESS {
             devices.push(NvmlDeviceMeasurement {
@@ -808,6 +855,8 @@ fn probe_nvml_device(
     let mut utilization_memory_percent = None;
     if let Some(get_utilization) = symbols.device_get_utilization_rates {
         let mut utilization = NvmlUtilization::default();
+        // SAFETY: `handle` is a valid NVML device handle and `&mut utilization`
+        // points to an initialized `#[repr(C)]` `NvmlUtilization` struct.
         let rc = unsafe { get_utilization(handle, &mut utilization) };
         if rc == NVML_SUCCESS {
             utilization_gpu_percent = Some(utilization.gpu);
@@ -821,6 +870,8 @@ fn probe_nvml_device(
     let mut memory_total_bytes = None;
     if let Some(get_memory) = symbols.device_get_memory_info {
         let mut memory = NvmlMemory::default();
+        // SAFETY: `handle` is a valid NVML device handle and `&mut memory`
+        // points to an initialized `#[repr(C)]` `NvmlMemory` struct.
         let rc = unsafe { get_memory(handle, &mut memory) };
         if rc == NVML_SUCCESS {
             memory_used_bytes = Some(memory.used);
@@ -833,6 +884,8 @@ fn probe_nvml_device(
     let mut power_draw_mw = None;
     if let Some(get_power) = symbols.device_get_power_usage {
         let mut power = 0_u32;
+        // SAFETY: `handle` is a valid NVML device handle and `&mut power` is a
+        // valid writable `c_uint` out-pointer.
         let rc = unsafe { get_power(handle, &mut power) };
         if rc == NVML_SUCCESS {
             power_draw_mw = Some(power);
@@ -844,6 +897,8 @@ fn probe_nvml_device(
     let mut total_energy_consumption_mj = None;
     if let Some(get_energy) = symbols.device_get_total_energy_consumption {
         let mut energy = 0_u64;
+        // SAFETY: `handle` is a valid NVML device handle and `&mut energy` is a
+        // valid writable `c_ulonglong` out-pointer.
         let rc = unsafe { get_energy(handle, &mut energy) };
         if rc == NVML_SUCCESS {
             total_energy_consumption_mj = Some(energy);
@@ -875,6 +930,8 @@ fn probe_nvml_process_count(
     note: &mut Vec<String>,
 ) -> Option<u32> {
     let mut count = 0_u32;
+    // SAFETY: per NVML API, passing `count = 0` and a NULL buffer queries the
+    // required process-array length without dereferencing the buffer pointer.
     let first_rc = unsafe { get_processes(handle, &mut count, std::ptr::null_mut()) };
     if first_rc == NVML_SUCCESS {
         return Some(count);
@@ -889,6 +946,8 @@ fn probe_nvml_process_count(
         return Some(0);
     }
     let mut processes = vec![NvmlProcessInfo::default(); count as usize];
+    // SAFETY: `processes` holds `count` initialized `NvmlProcessInfo` slots so
+    // NVML can write at most `count` entries into `processes.as_mut_ptr()`.
     let second_rc = unsafe { get_processes(handle, &mut count, processes.as_mut_ptr()) };
     if second_rc == NVML_SUCCESS || second_rc == NVML_ERROR_INSUFFICIENT_SIZE {
         Some(count)
@@ -912,11 +971,15 @@ fn probe_nvml_event_mask(symbols: &NvmlSymbols, handle: NvmlDevice) -> u64 {
     let mut supported = 0_u64;
     for (_, mask) in nvml_event_candidates() {
         let mut event_set = std::ptr::null_mut();
+        // SAFETY: NVML is initialized and `&mut event_set` is a valid out-pointer.
         let create_rc = unsafe { create(&mut event_set) };
         if create_rc != NVML_SUCCESS || event_set.is_null() {
             continue;
         }
+        // SAFETY: `handle` and `event_set` are live NVML handles for this call.
         let register_rc = unsafe { register(handle, mask, event_set) };
+        // SAFETY: `event_set` was created by `nvmlEventSetCreate` above and is
+        // freed exactly once here.
         unsafe {
             free(event_set);
         }
@@ -950,15 +1013,27 @@ fn nvml_unavailable(note: String) -> NvmlCapability {
     }
 }
 
+const NVIDIA_SMI_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
 fn measure_nvidia_smi_once() -> NvidiaSmiComparison {
+    measure_nvidia_smi_command("nvidia-smi", NVIDIA_SMI_PROBE_TIMEOUT)
+}
+
+fn measure_nvidia_smi_command(binary: &str, timeout: Duration) -> NvidiaSmiComparison {
     let started = Instant::now();
-    match Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=index,utilization.gpu,memory.used,power.draw",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-    {
+    let mut command = Command::new(binary);
+    command.args([
+        "--query-gpu=index,utilization.gpu,memory.used,power.draw",
+        "--format=csv,noheader,nounits",
+    ]);
+    match crate::process_probe::run(
+        &mut command,
+        "nvidia-smi",
+        crate::process_probe::ProbeOptions {
+            timeout,
+            ..crate::process_probe::ProbeOptions::default()
+        },
+    ) {
         Ok(output) => NvidiaSmiComparison {
             available: output.status.success(),
             elapsed_ns: Some(started.elapsed().as_nanos()),
@@ -973,7 +1048,7 @@ fn measure_nvidia_smi_once() -> NvidiaSmiComparison {
             available: false,
             elapsed_ns: Some(started.elapsed().as_nanos()),
             status: None,
-            note: Some(format!("failed to execute nvidia-smi: {err}")),
+            note: Some(format!("failed to execute nvidia-smi: {}", err.detail())),
         },
     }
 }
@@ -1470,6 +1545,7 @@ mod tests {
     }
 
     unsafe extern "C" fn mock_nvml_device_get_count(count: *mut libc::c_uint) -> i32 {
+        // SAFETY: test caller passes `&mut count` as a valid aligned writable pointer.
         unsafe {
             *count = 2;
         }
@@ -1481,6 +1557,8 @@ mod tests {
         handle: *mut NvmlDevice,
     ) -> i32 {
         if index == 0 {
+            // SAFETY: test caller passes `&mut handle` as a valid writable pointer;
+            // the dangling sentinel is never dereferenced by mock NVML functions.
             unsafe {
                 *handle = std::ptr::dangling_mut::<libc::c_void>();
             }
@@ -1494,6 +1572,7 @@ mod tests {
         _handle: NvmlDevice,
         utilization: *mut NvmlUtilization,
     ) -> i32 {
+        // SAFETY: test caller passes `&mut utilization` as a valid writable pointer.
         unsafe {
             (*utilization).gpu = 17;
             (*utilization).memory = 23;
@@ -1505,6 +1584,7 @@ mod tests {
         _handle: NvmlDevice,
         memory: *mut NvmlMemory,
     ) -> i32 {
+        // SAFETY: test caller passes `&mut memory` as a valid writable pointer.
         unsafe {
             (*memory).total = 1024;
             (*memory).used = 256;
@@ -1516,6 +1596,7 @@ mod tests {
         _handle: NvmlDevice,
         power: *mut libc::c_uint,
     ) -> i32 {
+        // SAFETY: test caller passes `&mut power` as a valid writable pointer.
         unsafe {
             *power = 55_000;
         }
@@ -1526,6 +1607,7 @@ mod tests {
         _handle: NvmlDevice,
         energy: *mut libc::c_ulonglong,
     ) -> i32 {
+        // SAFETY: test caller passes `&mut energy` as a valid writable pointer.
         unsafe {
             *energy = 987_654_321;
         }
@@ -1537,6 +1619,8 @@ mod tests {
         count: *mut libc::c_uint,
         processes: *mut NvmlProcessInfo,
     ) -> i32 {
+        // SAFETY: test caller passes valid `&mut count` and either NULL or a
+        // buffer of at least `count` initialized `NvmlProcessInfo` entries.
         unsafe {
             if processes.is_null() {
                 *count = 2;
@@ -1550,6 +1634,8 @@ mod tests {
     }
 
     unsafe extern "C" fn mock_nvml_event_set_create(event_set: *mut NvmlEventSet) -> i32 {
+        // SAFETY: test caller passes `&mut event_set` as a valid writable pointer;
+        // the dangling sentinel is never dereferenced by mock NVML functions.
         unsafe {
             *event_set = std::ptr::dangling_mut::<libc::c_void>();
         }
@@ -1577,6 +1663,7 @@ mod tests {
         count: *mut libc::c_uint,
         _processes: *mut NvmlProcessInfo,
     ) -> i32 {
+        // SAFETY: test caller passes `&mut count` as a valid writable pointer.
         unsafe {
             *count = 3;
         }
@@ -1588,6 +1675,7 @@ mod tests {
         count: *mut libc::c_uint,
         _processes: *mut NvmlProcessInfo,
     ) -> i32 {
+        // SAFETY: test caller passes `&mut count` as a valid writable pointer.
         unsafe {
             *count = 0;
         }
@@ -1607,6 +1695,7 @@ mod tests {
         count: *mut libc::c_uint,
         processes: *mut NvmlProcessInfo,
     ) -> i32 {
+        // SAFETY: test caller passes `&mut count` as a valid writable pointer.
         unsafe {
             if processes.is_null() {
                 *count = 1;
@@ -1615,5 +1704,29 @@ mod tests {
                 77
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn measure_nvidia_smi_command_times_out_bounded_instead_of_hanging() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let hung = tmpdir.path().join("nvidia-smi");
+        fs::write(&hung, "#!/bin/sh\nsleep 10\n").expect("write script");
+        fs::set_permissions(&hung, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let result =
+            measure_nvidia_smi_command(hung.to_str().expect("path"), Duration::from_millis(150));
+        assert!(!result.available);
+        assert_eq!(result.status, None);
+        assert!(
+            result
+                .note
+                .as_deref()
+                .is_some_and(|note| note.contains("timed out")),
+            "expected timeout note, got: {:?}",
+            result.note
+        );
     }
 }

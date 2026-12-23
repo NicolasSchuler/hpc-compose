@@ -33,10 +33,12 @@
       "description": "hpc-compose spec schema version. Omit for v2, or set to string \"2\" / integer 2."
     },
     "name": {
-      "type": "string"
+      "type": "string",
+      "description": "Logical application name; used as the fallback Slurm job name when slurm.job_name is omitted."
     },
     "runtime": {
-      "$ref": "#/definitions/runtime"
+      "$ref": "#/definitions/runtime",
+      "description": "Container runtime backend (pyxis, apptainer, singularity, or host), GPU passthrough policy, image verification, and isolation settings."
     },
     "modules": {
       "$ref": "#/definitions/modulesSpec",
@@ -54,6 +56,7 @@
     "services": {
       "type": "object",
       "minProperties": 1,
+      "description": "Service steps executed inside the single Slurm allocation, keyed by service name.",
       "propertyNames": {
         "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
       },
@@ -62,7 +65,8 @@
       }
     },
     "slurm": {
-      "$ref": "#/definitions/slurm"
+      "$ref": "#/definitions/slurm",
+      "description": "Top-level Slurm allocation resources, logging, cache, staging, metrics, watchdog, artifacts, and lifecycle settings."
     },
     "secrets": {
       "$ref": "#/definitions/secrets",
@@ -154,15 +158,34 @@
       "description": "Slurm array index spec such as 0, 1-10, 1-10:2, 0,3,8-12, or 0-99%10."
     },
     "walltime": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "string",
+          "minLength": 1,
+          "allOf": [
+            { "$ref": "#/definitions/lineSafeString" },
+            {
+              "pattern": "^([0-9]+(:[0-9]{1,2}){0,2}|[0-9]+-[0-9]{1,2}(:[0-9]{1,2}){0,2})$"
+            }
+          ]
+        }
+      ],
+      "description": "Slurm --time walltime: non-negative integer minutes (30), or string minutes ('90'), MM:SS ('90:00'), HH:MM:SS ('1:00:00'), D-HH ('1-00'), D-HH:MM ('1-00:30'), or D-HH:MM:SS."
+    },
+    "slurmMemory": {
       "type": "string",
       "minLength": 1,
       "allOf": [
         { "$ref": "#/definitions/lineSafeString" },
         {
-          "pattern": "^([0-9]+(:[0-9]{1,2}){0,2}|[0-9]+-[0-9]{1,2}(:[0-9]{1,2}){0,2})$"
+          "pattern": "^[0-9]+([KkMmGgTt][Bb]?)?$"
         }
       ],
-      "description": "Slurm --time walltime: minutes (90), MM:SS (90:00), HH:MM:SS (1:00:00), D-HH (1-00), D-HH:MM (1-00:30), or D-HH:MM:SS."
+      "description": "Slurm memory size: whole number with an optional K, M, G, or T suffix (mebibytes when unsuffixed, e.g. '4G', '512M', '32GB', or '0' for all node memory). Spaces and decimals like '4 G' or '1.5G' are invalid."
     },
     "mountSpec": {
       "type": "string",
@@ -345,75 +368,206 @@
         { "not": { "required": ["mem", "mem_per_gpu"] } }
       ],
       "properties": {
-        "resources": { "$ref": "#/definitions/lineSafeString" },
-        "job_name": { "$ref": "#/definitions/lineSafeString" },
-        "partition": { "$ref": "#/definitions/lineSafeString" },
-        "account": { "$ref": "#/definitions/lineSafeString" },
-        "qos": { "$ref": "#/definitions/lineSafeString" },
-        "reservation": { "$ref": "#/definitions/lineSafeString" },
-        "licenses": { "$ref": "#/definitions/lineSafeString" },
-        "time": { "$ref": "#/definitions/walltime" },
-        "nodes": { "$ref": "#/definitions/positiveInteger" },
-        "ntasks": { "$ref": "#/definitions/positiveInteger" },
-        "ntasks_per_node": { "$ref": "#/definitions/positiveInteger" },
-        "cpus_per_task": { "$ref": "#/definitions/positiveInteger" },
-        "mem": { "$ref": "#/definitions/lineSafeString" },
-        "gres": { "$ref": "#/definitions/lineSafeString" },
-        "gpus": { "$ref": "#/definitions/positiveInteger" },
-        "gpus_per_node": { "$ref": "#/definitions/positiveInteger" },
-        "gpus_per_task": { "$ref": "#/definitions/positiveInteger" },
-        "cpus_per_gpu": { "$ref": "#/definitions/positiveInteger" },
-        "mem_per_gpu": { "$ref": "#/definitions/lineSafeString" },
-        "gpu_bind": { "$ref": "#/definitions/lineSafeString" },
-        "cpu_bind": { "$ref": "#/definitions/lineSafeString" },
-        "mem_bind": { "$ref": "#/definitions/lineSafeString" },
-        "distribution": { "$ref": "#/definitions/lineSafeString" },
-        "hint": { "$ref": "#/definitions/lineSafeString" },
-        "constraint": { "$ref": "#/definitions/lineSafeString" },
-        "output": { "$ref": "#/definitions/lineSafeString" },
-        "error": { "$ref": "#/definitions/lineSafeString" },
-        "chdir": { "$ref": "#/definitions/lineSafeString" },
-        "array": { "$ref": "#/definitions/arraySpec" },
-        "dependency": { "$ref": "#/definitions/jobDependencySpec" },
+        "resources": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Named resource profile from .hpc-compose/settings.toml supplying default Slurm resource values."
+        },
+        "job_name": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Slurm job name (#SBATCH --job-name); defaults to top-level name or directory name."
+        },
+        "partition": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Slurm partition name (#SBATCH --partition)."
+        },
+        "account": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Slurm billing account (#SBATCH --account)."
+        },
+        "qos": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Slurm quality of service (#SBATCH --qos)."
+        },
+        "reservation": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Slurm node reservation name (#SBATCH --reservation)."
+        },
+        "licenses": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Slurm license specification (#SBATCH --licenses)."
+        },
+        "time": {
+          "$ref": "#/definitions/walltime",
+          "description": "Maximum job walltime (#SBATCH --time) as integer minutes (e.g. 30) or Slurm string (e.g. '00:30:00', '1-00:00:00')."
+        },
+        "nodes": {
+          "$ref": "#/definitions/positiveInteger",
+          "description": "Number of compute nodes to allocate (#SBATCH --nodes)."
+        },
+        "ntasks": {
+          "$ref": "#/definitions/positiveInteger",
+          "description": "Total number of Slurm tasks across the allocation (#SBATCH --ntasks)."
+        },
+        "ntasks_per_node": {
+          "$ref": "#/definitions/positiveInteger",
+          "description": "Maximum or exact number of tasks per compute node (#SBATCH --ntasks-per-node)."
+        },
+        "cpus_per_task": {
+          "$ref": "#/definitions/positiveInteger",
+          "description": "CPUs allocated per task (#SBATCH --cpus-per-task); mutually exclusive with cpus_per_gpu."
+        },
+        "mem": {
+          "$ref": "#/definitions/slurmMemory",
+          "description": "Memory requested per compute node (#SBATCH --mem, e.g. '16G', '512M', or '0' for all node memory); mutually exclusive with mem_per_gpu."
+        },
+        "gres": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Generic consumable resources per node (#SBATCH --gres, e.g. 'gpu:a100:2')."
+        },
+        "gpus": {
+          "$ref": "#/definitions/positiveInteger",
+          "description": "Total GPUs requested across the allocation (#SBATCH --gpus)."
+        },
+        "gpus_per_node": {
+          "$ref": "#/definitions/positiveInteger",
+          "description": "GPUs requested per compute node (#SBATCH --gpus-per-node)."
+        },
+        "gpus_per_task": {
+          "$ref": "#/definitions/positiveInteger",
+          "description": "GPUs requested per task (#SBATCH --gpus-per-task)."
+        },
+        "cpus_per_gpu": {
+          "$ref": "#/definitions/positiveInteger",
+          "description": "CPUs allocated per GPU (#SBATCH --cpus-per-gpu); mutually exclusive with cpus_per_task."
+        },
+        "mem_per_gpu": {
+          "$ref": "#/definitions/slurmMemory",
+          "description": "Memory requested per GPU (#SBATCH --mem-per-gpu, e.g. '32G'); mutually exclusive with mem."
+        },
+        "gpu_bind": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "GPU binding policy (#SBATCH --gpu-bind, e.g. 'closest' or 'single:1')."
+        },
+        "cpu_bind": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "CPU binding policy (#SBATCH --cpu-bind, e.g. 'cores' or 'sockets')."
+        },
+        "mem_bind": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "NUMA memory binding policy (#SBATCH --mem-bind, e.g. 'local')."
+        },
+        "distribution": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Task distribution layout across nodes and sockets (#SBATCH --distribution, e.g. 'block:cyclic')."
+        },
+        "hint": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Compute/memory scheduling hint (#SBATCH --hint, e.g. 'nomultithread')."
+        },
+        "constraint": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Node feature constraint expression (#SBATCH --constraint)."
+        },
+        "output": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Batch job stdout log path pattern (#SBATCH --output)."
+        },
+        "error": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Batch job stderr log path pattern (#SBATCH --error)."
+        },
+        "chdir": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Working directory for the batch script (#SBATCH --chdir)."
+        },
+        "array": {
+          "$ref": "#/definitions/arraySpec",
+          "description": "Slurm job array index range and optional concurrency limit (#SBATCH --array, e.g. '0-9%4')."
+        },
+        "dependency": {
+          "$ref": "#/definitions/jobDependencySpec",
+          "description": "Scheduler-level job dependency (#SBATCH --dependency), e.g. '12345', 'afterok:12345', 'singleton', or a structured mapping."
+        },
         "requeue": {
           "type": "boolean",
           "description": "Render #SBATCH --requeue (true) or --no-requeue (false)."
         },
-        "signal": { "$ref": "#/definitions/signalSpec" },
+        "signal": {
+          "$ref": "#/definitions/signalSpec",
+          "description": "Early-warning Slurm signal before time limit (#SBATCH --signal, e.g. 'USR1@90s' or 'B:USR1@2m')."
+        },
         "env": {
           "type": "object",
           "additionalProperties": { "type": "string" },
           "description": "Host batch-shell environment variables exported before setup, stage_in, readiness probes, and hooks, and forwarded into containers with higher precedence than service.environment."
         },
-        "cache_dir": { "type": "string" },
+        "cache_dir": {
+          "type": "string",
+          "description": "Shared filesystem directory visible to both login and compute nodes for cached container images (.sqsh/.sif) and build metadata."
+        },
         "enroot_temp_dir": {
           "type": "string",
           "description": "Override for enroot's prepare-time temporary extraction scratch (ENROOT_TEMP_PATH)."
         },
-        "runtime_root": { "type": "string" },
-        "cleanup": { "$ref": "#/definitions/cleanup" },
-        "scratch": { "$ref": "#/definitions/scratch" },
+        "runtime_root": {
+          "type": "string",
+          "description": "Shared directory holding per-job runtime state, logs, metrics, and events (defaults to <submit_dir>/.hpc-compose)."
+        },
+        "cleanup": {
+          "$ref": "#/definitions/cleanup",
+          "description": "Teardown cleanup policy for per-job container runtime caches."
+        },
+        "scratch": {
+          "$ref": "#/definitions/scratch",
+          "description": "Per-job scratch directory mounted into services and cleaned up according to policy."
+        },
         "stage_in": {
           "type": "array",
-          "items": { "$ref": "#/definitions/stageIn" }
+          "items": { "$ref": "#/definitions/stageIn" },
+          "description": "Data or HuggingFace model/dataset inputs staged before service launch."
         },
         "stage_out": {
           "type": "array",
-          "items": { "$ref": "#/definitions/stageOut" }
+          "items": { "$ref": "#/definitions/stageOut" },
+          "description": "Output paths staged out to shared storage during batch teardown."
         },
-        "burst_buffer": { "$ref": "#/definitions/burstBufferSpec" },
-        "metrics": { "$ref": "#/definitions/metricsSpec" },
-        "watchdog": { "$ref": "#/definitions/watchdogSpec" },
-        "artifacts": { "$ref": "#/definitions/artifacts" },
-        "resume": { "$ref": "#/definitions/resumeSpec" },
-        "notify": { "$ref": "#/definitions/notifySpec" },
-        "setup": { "$ref": "#/definitions/stringList" },
+        "burst_buffer": {
+          "$ref": "#/definitions/burstBufferSpec",
+          "description": "Raw site burst-buffer directives (#BB / #DW lines) emitted in the batch script header."
+        },
+        "metrics": {
+          "$ref": "#/definitions/metricsSpec",
+          "description": "In-job GPU, CPU, and Slurm step telemetry sampling configuration (boolean, interval duration, or detailed mapping)."
+        },
+        "watchdog": {
+          "$ref": "#/definitions/watchdogSpec",
+          "description": "Advisory idle-resource watchdog thresholds for detecting stalled GPU or CPU jobs."
+        },
+        "artifacts": {
+          "$ref": "#/definitions/artifacts",
+          "description": "Teardown artifact collection into a shared export directory with optional SHA-256 digests."
+        },
+        "resume": {
+          "$ref": "#/definitions/resumeSpec",
+          "description": "Persistent shared host directory mounted for checkpointing and resuming across submissions."
+        },
+        "notify": {
+          "$ref": "#/definitions/notifySpec",
+          "description": "Slurm email notification recipient and lifecycle events (#SBATCH --mail-user / --mail-type)."
+        },
+        "setup": {
+          "$ref": "#/definitions/stringList",
+          "description": "Shell commands executed once on the batch node before launching any service steps."
+        },
         "submit_args": {
           "type": "array",
           "items": { "$ref": "#/definitions/lineSafeString" },
           "description": "Raw SBATCH pass-through lines for options without a typed field."
         },
-        "parallelism": { "$ref": "#/definitions/parallelism" },
+        "parallelism": {
+          "$ref": "#/definitions/parallelism",
+          "description": "Advisory tensor/pipeline parallelism geometry cross-checked against allocated GPUs."
+        },
         "complete_on": {
           "oneOf": [
             { "type": "string", "minLength": 1 },
@@ -800,38 +954,81 @@
         }
       ],
       "properties": {
-        "extends": { "$ref": "#/definitions/serviceExtends" },
-        "image": { "type": "string" },
-        "command": { "$ref": "#/definitions/command" },
-        "entrypoint": { "$ref": "#/definitions/command" },
+        "extends": {
+          "$ref": "#/definitions/serviceExtends",
+          "description": "Base service (same file or external YAML file) whose fields this service inherits and overrides."
+        },
+        "image": {
+          "type": "string",
+          "description": "Container image reference (e.g. 'python:3.11-slim', 'docker://repo/img@sha256:...') or local .sqsh/.sif path. Omit under runtime.backend: host."
+        },
+        "command": {
+          "$ref": "#/definitions/command",
+          "description": "Single-line shell command string or exec-form argv array passed to the service. Use script: for multi-line shell bodies."
+        },
+        "entrypoint": {
+          "$ref": "#/definitions/command",
+          "description": "Override for the container image entrypoint (string or argv array); mutually exclusive with script:."
+        },
         "wrap": {
           "$ref": "#/definitions/command",
           "description": "Overlay-friendly command wrapper (e.g. profiler argv such as 'nsys profile ...' or ['perf', 'stat', '--']) prepended to the resolved service command without duplicating command/script."
         },
-        "script": { "type": "string", "minLength": 1 },
-        "env_file": { "$ref": "#/definitions/envFile" },
-        "environment": { "$ref": "#/definitions/environment" },
+        "script": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Multi-line shell script executed verbatim on the compute node via /bin/sh -lc without submit-host interpolation; mutually exclusive with command/entrypoint."
+        },
+        "env_file": {
+          "$ref": "#/definitions/envFile",
+          "description": "Path or list of .env files (relative to the compose file) loaded on the submit host beneath inline service environment."
+        },
+        "environment": {
+          "$ref": "#/definitions/environment",
+          "description": "Container environment variables as a KEY: VALUE mapping or list of KEY=VALUE strings."
+        },
         "modules": {
           "$ref": "#/definitions/modulesSpec",
-          "description": "Per-service environment modules."
+          "description": "Per-service environment modules loaded before this service step launches."
         },
         "spack": {
           "type": "string",
           "minLength": 1,
           "description": "Absolute path to a per-service Spack environment view."
         },
-        "volumes": { "$ref": "#/definitions/mountSpecList" },
-        "working_dir": { "type": "string" },
-        "depends_on": { "$ref": "#/definitions/dependsOn" },
-        "readiness": { "$ref": "#/definitions/readiness" },
-        "assert": { "$ref": "#/definitions/serviceAssert" },
-        "prepare": { "$ref": "#/definitions/prepareSpec" },
+        "volumes": {
+          "$ref": "#/definitions/mountSpecList",
+          "description": "Bind mounts in host_path:container_path[:ro|rw] syntax using shared cluster storage paths."
+        },
+        "working_dir": {
+          "type": "string",
+          "description": "Working directory inside the container or host step."
+        },
+        "depends_on": {
+          "$ref": "#/definitions/dependsOn",
+          "description": "Upstream service start/readiness/completion dependencies controlling launch order inside the allocation."
+        },
+        "readiness": {
+          "$ref": "#/definitions/readiness",
+          "description": "Readiness probe (tcp, http, log regex, or sleep) waited on by dependents using service_healthy."
+        },
+        "assert": {
+          "$ref": "#/definitions/serviceAssert",
+          "description": "Post-run assertions checking exit code, generated artifacts, or maximum duration."
+        },
+        "prepare": {
+          "$ref": "#/definitions/prepareSpec",
+          "description": "Login-node image customization commands run during prepare to build a cached .sqsh/.sif artifact."
+        },
         "read_only": {
           "type": "boolean",
           "default": false,
           "description": "Mount the container root filesystem read-only (Pyxis --container-readonly; Apptainer/Singularity default)."
         },
-        "slurm": { "$ref": "#/definitions/serviceSlurm" }
+        "slurm": {
+          "$ref": "#/definitions/serviceSlurm",
+          "description": "Per-service Slurm step resource requests, placement, MPI settings, hooks, and failure policy."
+        }
       }
     },
     "dependsOn": {
@@ -957,39 +1154,111 @@
       "properties": {
         "env": {
           "type": "object",
-          "additionalProperties": { "type": "string" }
+          "additionalProperties": { "type": "string" },
+          "description": "Per-service host-side step environment variables exported before srun."
         },
-        "nodes": { "$ref": "#/definitions/positiveInteger" },
-        "placement": { "$ref": "#/definitions/servicePlacementSpec" },
-        "ntasks": { "$ref": "#/definitions/positiveInteger" },
-        "ntasks_per_node": { "$ref": "#/definitions/positiveInteger" },
-        "cpus_per_task": { "$ref": "#/definitions/positiveInteger" },
-        "gpus": { "$ref": "#/definitions/positiveInteger" },
-        "gres": { "$ref": "#/definitions/lineSafeString" },
-        "gpus_per_node": { "$ref": "#/definitions/positiveInteger" },
-        "gpus_per_task": { "$ref": "#/definitions/positiveInteger" },
-        "cpus_per_gpu": { "$ref": "#/definitions/positiveInteger" },
-        "mem_per_gpu": { "$ref": "#/definitions/lineSafeString" },
-        "gpu_bind": { "$ref": "#/definitions/lineSafeString" },
-        "cpu_bind": { "$ref": "#/definitions/lineSafeString" },
-        "mem_bind": { "$ref": "#/definitions/lineSafeString" },
-        "distribution": { "$ref": "#/definitions/lineSafeString" },
-        "hint": { "$ref": "#/definitions/lineSafeString" },
-        "time_limit": { "$ref": "#/definitions/walltime" },
+        "nodes": {
+          "$ref": "#/definitions/positiveInteger",
+          "description": "Number of allocation nodes for this service step (srun --nodes)."
+        },
+        "placement": {
+          "$ref": "#/definitions/servicePlacementSpec",
+          "description": "Explicit node-index subset placement inside the allocation (index, range, count, percent, or share_with)."
+        },
+        "ntasks": {
+          "$ref": "#/definitions/positiveInteger",
+          "description": "Total tasks for this service step (srun --ntasks)."
+        },
+        "ntasks_per_node": {
+          "$ref": "#/definitions/positiveInteger",
+          "description": "Tasks per node for this service step (srun --ntasks-per-node)."
+        },
+        "cpus_per_task": {
+          "$ref": "#/definitions/positiveInteger",
+          "description": "CPUs per task for this service step (srun --cpus-per-task); mutually exclusive with cpus_per_gpu."
+        },
+        "gpus": {
+          "$ref": "#/definitions/positiveInteger",
+          "description": "Total GPUs for this service step (srun --gpus)."
+        },
+        "gres": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Per-node generic resources for this service step (srun --gres)."
+        },
+        "gpus_per_node": {
+          "$ref": "#/definitions/positiveInteger",
+          "description": "GPUs per node for this service step (srun --gpus-per-node)."
+        },
+        "gpus_per_task": {
+          "$ref": "#/definitions/positiveInteger",
+          "description": "GPUs per task for this service step (srun --gpus-per-task)."
+        },
+        "cpus_per_gpu": {
+          "$ref": "#/definitions/positiveInteger",
+          "description": "CPUs per GPU for this service step (srun --cpus-per-gpu); mutually exclusive with cpus_per_task."
+        },
+        "mem_per_gpu": {
+          "$ref": "#/definitions/slurmMemory",
+          "description": "Memory per GPU for this service step (srun --mem-per-gpu, e.g. '32G')."
+        },
+        "gpu_bind": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "GPU binding policy for this step (srun --gpu-bind)."
+        },
+        "cpu_bind": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "CPU binding policy for this step (srun --cpu-bind)."
+        },
+        "mem_bind": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "NUMA memory binding policy for this step (srun --mem-bind)."
+        },
+        "distribution": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Task distribution layout for this step (srun --distribution)."
+        },
+        "hint": {
+          "$ref": "#/definitions/lineSafeString",
+          "description": "Compute/memory hint for this step (srun --hint)."
+        },
+        "time_limit": {
+          "$ref": "#/definitions/walltime",
+          "description": "Per-step walltime limit (srun --time) as integer minutes or Slurm walltime string."
+        },
         "extra_srun_args": {
           "type": "array",
-          "items": { "$ref": "#/definitions/lineSafeString" }
+          "items": { "$ref": "#/definitions/lineSafeString" },
+          "description": "Raw pass-through flags appended to this service's srun invocation."
         },
-        "mpi": { "$ref": "#/definitions/mpiSpec" },
-        "failure_policy": { "$ref": "#/definitions/failurePolicySpec" },
-        "prologue": { "$ref": "#/definitions/serviceHook" },
-        "epilogue": { "$ref": "#/definitions/serviceHook" },
+        "mpi": {
+          "$ref": "#/definitions/mpiSpec",
+          "description": "MPI plugin and optional host-MPI bind configuration for this service step."
+        },
+        "failure_policy": {
+          "$ref": "#/definitions/failurePolicySpec",
+          "description": "Behavior when this service exits non-zero (fail_job, ignore, or bounded restart_on_failure)."
+        },
+        "prologue": {
+          "$ref": "#/definitions/serviceHook",
+          "description": "Shell hook executed before this service starts (host or container context)."
+        },
+        "epilogue": {
+          "$ref": "#/definitions/serviceHook",
+          "description": "Shell hook executed after this service exits (host or container context)."
+        },
         "hooks": {
           "type": "array",
-          "items": { "$ref": "#/definitions/serviceEventHook" }
+          "items": { "$ref": "#/definitions/serviceEventHook" },
+          "description": "Host-side event hooks triggered on restart or restart-window exhaustion."
         },
-        "scratch": { "$ref": "#/definitions/serviceScratchSpec" },
-        "parallelism": { "$ref": "#/definitions/parallelism" }
+        "scratch": {
+          "$ref": "#/definitions/serviceScratchSpec",
+          "description": "Enable or disable mounting the top-level slurm.scratch directory into this service."
+        },
+        "parallelism": {
+          "$ref": "#/definitions/parallelism",
+          "description": "Advisory per-service tensor/pipeline parallelism geometry cross-checked against step GPUs."
+        }
       }
     },
     "serviceScratch": {

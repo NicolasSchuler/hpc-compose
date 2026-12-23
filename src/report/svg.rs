@@ -5,13 +5,18 @@
 use std::fmt::Write as _;
 
 use crate::design_tokens::{DesignTokens, ThemePalette, design_tokens};
-use crate::insight::run_telemetry::{AlignedTick, CoverageWindow};
+use crate::insight::run_telemetry::{
+    AlignedTick, CoverageWindow, RunHealthTone, SamplingAdequacyTier,
+};
 use crate::job::{AllocationEvidence, format_uptime_pct_floor};
 
-use super::comparison::{ComparisonReportModel, MetricAggregate, RunInclusionStatus, fixed};
+use super::comparison::{
+    CROWDED_RUN_COUNT, ComparisonReportModel, GroupMeanSeries, MetricAggregate, RunInclusionStatus,
+    fixed,
+};
 use super::series::{
     LANE_NOT_STARTED, ReportPhaseBand, ReportServiceLane, SingleRunReportModel, TotalsEvidence,
-    format_duration_short, format_energy_wh,
+    format_duration_short, format_energy_wh, run_health_for_model, sampling_adequacy_for_model,
 };
 
 const SVG_WIDTH: f64 = 720.0;
@@ -158,7 +163,7 @@ fn level_panel_axis_layout(
             .iter()
             .any(|l| l.chars().count() > horiz_budget.max(4));
     let compact_n = column_w < 44.0;
-    let footer_h = if angled { 88.0 } else { 56.0 };
+    let footer_h = if angled { 98.0 } else { 56.0 };
     (short_labels, stripped_prefix, angled, compact_n, footer_h)
 }
 
@@ -270,9 +275,9 @@ fn scoped_phase_label(
 /// How the figure words one allocation-wide total of an evidence class.
 fn evidence_phrase(class: AllocationEvidence) -> &'static str {
     match class {
-        AllocationEvidence::Complete => "complete",
+        AllocationEvidence::Complete => "complete (no gaps)",
         AllocationEvidence::LowerBound => "lower bound",
-        AllocationEvidence::PartialNodeScope => "not stated (allocation only partly observed)",
+        AllocationEvidence::PartialNodeScope => "not stated (partial node coverage)",
     }
 }
 
@@ -286,10 +291,10 @@ fn evidence_caption(evidence: TotalsEvidence) -> String {
         );
     }
     match evidence.gpu_energy {
-        AllocationEvidence::Complete => "GPU energy and idle GPU time: complete totals",
+        AllocationEvidence::Complete => "GPU energy and idle GPU time: complete (no gaps)",
         AllocationEvidence::LowerBound => "GPU energy and idle GPU time: lower bounds",
         AllocationEvidence::PartialNodeScope => {
-            "GPU energy and idle GPU time: not stated (allocation only partly observed)"
+            "GPU energy and idle GPU time: not stated (partial node coverage)"
         }
     }
     .to_string()
@@ -315,8 +320,13 @@ fn figure_caption(model: &SingleRunReportModel, max_chars: usize) -> Vec<String>
     } else {
         model.run_time_label.clone()
     };
+    let adequacy = sampling_adequacy_for_model(model);
+    let coarse = (adequacy.tier == SamplingAdequacyTier::Coarse)
+        .then_some(adequacy.warning)
+        .flatten();
     std::iter::once(first)
         .chain(sampling_caption(model))
+        .chain(coarse)
         .flat_map(|text| wrap_words(&text, max_chars, 2))
         .collect()
 }
@@ -343,8 +353,7 @@ pub(crate) fn render_single_run_svg(model: &SingleRunReportModel, cli_command: &
         .map(|r| format!("{:.1}%", format_uptime_pct_floor(r * 100.0, unobserved_s)))
         .unwrap_or_else(|| null.to_string());
     let evidence = model.totals_evidence;
-    let totals_complete = evidence.gpu_energy == AllocationEvidence::Complete
-        && evidence.idle_gpu == AllocationEvidence::Complete;
+    let health = run_health_for_model(model);
     let energy_text = match (summary.and_then(|s| s.gpu_energy_wh), evidence.gpu_energy) {
         (None, _) => null.to_string(),
         (Some(_), AllocationEvidence::PartialNodeScope) => {
@@ -484,26 +493,35 @@ pub(crate) fn render_single_run_svg(model: &SingleRunReportModel, cli_command: &
         card = pal.neutrals.surface_card,
     );
 
-    // Line 1: bold title and the scheduler state as a pill. A long run name
-    // loses its middle; the job id is never shortened.
-    let (p_bg, p_fg) = if model.stats_output.inner.scheduler.failed {
-        (
+    // Line 1: bold title and the unified RunHealth pill (`VIS-1`, `ANA-01`, `ANA-02`).
+    let (p_bg, p_fg) = match health.tone {
+        RunHealthTone::Failed => (
             pal.attention.action_required.banner_tint.as_str(),
             pal.attention.action_required.label.as_str(),
-        )
-    } else if totals_complete {
-        (
+        ),
+        RunHealthTone::Healthy => (
             pal.attention.healthy.banner_tint.as_str(),
             pal.attention.healthy.label.as_str(),
-        )
-    } else {
-        (
+        ),
+        RunHealthTone::Warning => (
             pal.attention.degraded.banner_tint.as_str(),
             pal.attention.degraded.label.as_str(),
-        )
+        ),
+        RunHealthTone::Progressing => (
+            pal.freshness.auth_required.banner_tint.as_str(),
+            pal.freshness.auth_required.banner_label.as_str(),
+        ),
     };
+    const PILL_CHAR_W: f64 = 6.6;
+    const PILL_PAD_W: f64 = 16.0;
+    const PILL_MAX_W: f64 = 260.0;
+    let pill_max_chars = ((PILL_MAX_W - PILL_PAD_W) / PILL_CHAR_W).round() as usize;
+    let pill_label = truncate_label(
+        &format!("{} {}", health.glyph, health.short_reason),
+        pill_max_chars,
+    );
     let pill_w = if state_known {
-        (state_raw.chars().count() as f64 * 6.8 + 14.0).max(46.0)
+        (pill_label.chars().count() as f64 * PILL_CHAR_W + PILL_PAD_W).clamp(52.0, PILL_MAX_W)
     } else {
         0.0
     };
@@ -524,7 +542,7 @@ pub(crate) fn render_single_run_svg(model: &SingleRunReportModel, cli_command: &
             svg,
             r#"  <text x="{tx:.1}" y="21" text-anchor="middle" class="pill" fill="{p_fg}">{st}</text>"#,
             tx = pill_x + pill_w * 0.5,
-            st = xml_escape(state_raw),
+            st = xml_escape(&pill_label),
         );
     }
 
@@ -1014,9 +1032,16 @@ fn wrap_words(text: &str, max_chars: usize, max_lines: usize) -> Vec<String> {
     lines
 }
 
-/// Two caption lines stating what the sampler could and could not resolve.
+/// Two caption lines stating what the sampler could and could not resolve,
+/// aligned with `allocation_evidence` (`ANA-02`, `ANA-13`, `ANA-28`).
 fn sampling_caption(model: &SingleRunReportModel) -> [String; 2] {
     let sampling = &model.sampling;
+    if sampling.sample_count == 0 && !model.metrics_enabled {
+        return [
+            "Metrics were off for this run · clock times UTC".to_string(),
+            observed_nodes_text(sampling.observed_nodes, model.expected_nodes),
+        ];
+    }
     let unobserved_s = model
         .stats_output
         .inner
@@ -1035,28 +1060,48 @@ fn sampling_caption(model: &SingleRunReportModel) -> [String; 2] {
     let uptime = floored_uptime
         .map(|pct| format!("{pct:.1}%"))
         .unwrap_or_else(|| null.clone());
-    let gap_text = if sampling.largest_gap_s > 0.0 {
+    let evidence = [
+        model.totals_evidence.gpu_energy,
+        model.totals_evidence.idle_gpu,
+    ];
+    let gap_text = if evidence.contains(&AllocationEvidence::PartialNodeScope) {
+        if unobserved_s >= 0.5 {
+            format!(
+                "partial node coverage ({} not measured)",
+                crate::time_util::format_duration_human(unobserved_s.round() as u64)
+            )
+        } else {
+            "partial node coverage".to_string()
+        }
+    } else if evidence.contains(&AllocationEvidence::LowerBound) {
+        if sampling.largest_gap_s > 0.0 {
+            format!(
+                "largest gap {}",
+                crate::time_util::format_duration_human(sampling.largest_gap_s.round() as u64)
+            )
+        } else if unobserved_s >= 0.5 {
+            format!(
+                "{} not measured",
+                crate::time_util::format_duration_human(unobserved_s.round() as u64)
+            )
+        } else {
+            "telemetry had gaps".to_string()
+        }
+    } else if unobserved_s >= 0.5 {
         format!(
-            "largest gap {}",
-            crate::time_util::format_duration_human(sampling.largest_gap_s.round() as u64)
-        )
-    } else if unobserved_s > 0.0 {
-        format!(
-            "partial node coverage ({} unobserved)",
+            "last {} after sampler stopped",
             crate::time_util::format_duration_human(unobserved_s.round() as u64)
         )
-    } else if floored_uptime.is_some_and(|pct| pct < 100.0) {
-        "partial node coverage".to_string()
     } else {
         "no gaps".to_string()
     };
     [
         format!(
-            "Δt {}s ({median}{} samples) · periods < {:.0}s unresolvable · clock times UTC",
+            "Sampled every {}s ({median}{} samples) · changes shorter than {:.0}s can be missed · clock times UTC",
             sampling.nominal_dt_s, sampling.sample_count, sampling.nyquist_period_s
         ),
         format!(
-            "Telemetry uptime {uptime} of node-time · {gap_text} · {}",
+            "Measured {uptime} of the run · {gap_text} · {}",
             observed_nodes_text(sampling.observed_nodes, model.expected_nodes)
         ),
     ]
@@ -1339,12 +1384,18 @@ fn draw_dual_time_axis(
     }
 }
 
+/// Longest legend entry of the comparison figure: a group name with its run
+/// count, or a factor level.
+const LEGEND_LABEL_CHARS: usize = 40;
+
 /// Renders a deterministic, standalone, publication-grade vector SVG figure
 /// for a multi-run comparison (`diff --svg` and multi-run HTML report): the
 /// verdict as subtitle, a phase-aligned GPU % overlay colored by factor level
 /// (thin run traces, thick level means), and three small panels (wall time,
 /// GPU energy, GPU utilization) that show every run, the level mean, and a
-/// 95 % CI from three runs per level or the observed range below that.
+/// 95 % CI from three runs per level or the observed range below that. From
+/// [`CROWDED_RUN_COUNT`] runs on only the means are colored, and runs without
+/// a factor are told apart by the model's `run_grouping`.
 #[must_use]
 pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: &str) -> String {
     let tokens = design_tokens();
@@ -1359,7 +1410,9 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
     let groups = level_groups(model);
     let caption = level_panel_caption(model, &groups);
 
-    let grouped = !model.overlay.group_means.is_empty();
+    let means = overlay_means(model);
+    let grouped = !means.is_empty();
+    let crowded = total_m >= CROWDED_RUN_COUNT;
     let compact_factor_labels = factor_short.is_some_and(|f| {
         model
             .overlay
@@ -1368,13 +1421,21 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
             .any(|level| f.chars().count() + 1 + level.chars().count() > 16)
     });
     let format_series_label = |level: &str| -> String {
-        if compact_factor_labels {
-            level.to_string()
-        } else {
-            format!("{}={level}", factor_short.unwrap_or("level"))
+        match factor_short {
+            Some(factor) if !compact_factor_labels => format!("{factor}={level}"),
+            _ => level.to_string(),
         }
     };
-    let mut legend: Vec<(String, usize, bool)> = if grouped {
+    let mut legend: Vec<(String, usize, bool)> = if model.run_grouping.is_some() {
+        groups
+            .iter()
+            .map(|g| {
+                let name = middle_ellipsis(&g.label, 28);
+                let label = format!("{name} · {}", run_count_label(g.runs.len()));
+                (label, g.series_index, true)
+            })
+            .collect()
+    } else if grouped {
         model
             .overlay
             .factor_levels
@@ -1402,7 +1463,7 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
     let mut lx = PAD_LEFT;
     let mut legend_row = 0usize;
     for (label, _, _) in &legend {
-        let advance = (label.chars().count().min(26) as f64 * 6.6 + 34.0).max(80.0);
+        let advance = (label.chars().count().min(LEGEND_LABEL_CHARS) as f64 * 6.6 + 34.0).max(80.0);
         if lx > PAD_LEFT && lx + advance > legend_max_x {
             legend_row += 1;
             lx = PAD_LEFT;
@@ -1424,20 +1485,49 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
     let level_y = ov_axis_y + 44.0;
     let level_axis_y = level_y + LEVEL_PANEL_H;
     let caption_y = level_axis_y + level_footer_h;
+    // The overlay shows GPU %, so a note about another trace has no place.
     let mut notes: Vec<String> = model
         .overlay
         .overlap_notes
         .iter()
+        .filter(|note| note.metric == "gpu_util_pct")
         .take(2)
-        .cloned()
+        .map(|note| note.text.clone())
         .collect();
+    let abbreviated = panel_w / (groups.len().max(1) as f64) < NOT_COMPARABLE_W;
+    let any_not_comparable = LEVEL_PANEL_METRICS.iter().any(|metric| {
+        groups
+            .iter()
+            .any(|g| level_aggregate(model, g, metric).is_some_and(|a| !a.comparable))
+    });
+    if abbreviated && any_not_comparable {
+        notes.push("n/c: the runs of this group are not comparable in this metric.".to_string());
+    }
+    if let Some(warn) = &model.non_comparable_warning {
+        notes.push(format!("Note: {warn}."));
+    }
+    if let Some(warn) = &model.sampling_interval_warning {
+        notes.push(format!("Note: {warn}."));
+    }
+    if let Some(driver) = &model.phase_driver_summary {
+        notes.push(driver.clone());
+    }
     if !model.overlay.missing_anchor_job_ids.is_empty() {
+        let missing = &model.overlay.missing_anchor_job_ids;
+        let which = if missing.len() < CROWDED_RUN_COUNT {
+            missing.join(", ")
+        } else {
+            run_count_label(missing.len())
+        };
         notes.push(format!(
-            "Omitted from overlay (missing {}): {}.",
+            "Omitted from overlay (missing {}): {which}.",
             anchor_phrase(&model.overlay.anchor_label),
-            model.overlay.missing_anchor_job_ids.join(", ")
         ));
     }
+    let notes: Vec<String> = notes
+        .iter()
+        .flat_map(|note| wrap_words(note, SUBTITLE_MAX_CHARS, 2))
+        .collect();
     let svg_height = caption_y + 13.0 * (caption.len() + notes.len()) as f64 + 1.0;
 
     let job_refs: Vec<&str> = model.job_ids.iter().map(String::as_str).collect();
@@ -1514,14 +1604,19 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
             svg,
             r#"  <text x="{tx:.1}" y="{row_y:.1}" class="axis">{lbl}</text>"#,
             tx = item_x + 20.0,
-            lbl = xml_escape(&truncate_label(label, 26)),
+            lbl = xml_escape(&truncate_label(label, LEGEND_LABEL_CHARS)),
         );
     }
     if grouped {
         let _ = writeln!(
             svg,
-            r#"  <text x="{tx:.1}" y="{legend_y:.1}" text-anchor="end" class="axis-sub">thick: level mean · thin: runs</text>"#,
+            r#"  <text x="{tx:.1}" y="{legend_y:.1}" text-anchor="end" class="axis-sub">{key}</text>"#,
             tx = SVG_WIDTH - PAD_RIGHT,
+            key = match (crowded, model.run_grouping.is_some()) {
+                (false, _) => "thick: level mean · thin: runs",
+                (true, false) => "thick: level mean · grey: runs",
+                (true, true) => "thick: group mean · grey: runs",
+            },
         );
     }
 
@@ -1559,6 +1654,8 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
             [level_of(orig_idx, run.factor_value.as_ref()) % tokens.comparison_series.len()];
         let (color, stroke_w, stroke_op) = match (run.included_by_default, grouped) {
             (false, _) => (pal.neutrals.text_muted.as_str(), 1.1, 0.45),
+            // Past a handful of runs colored traces mix to one brown mat.
+            (true, true) if crowded => (pal.neutrals.text_muted.as_str(), 0.8, 0.35),
             (true, true) => (series_tok.light.as_str(), 1.0, 0.55),
             (true, false) => (series_tok.light.as_str(), 1.8, 1.0),
         };
@@ -1599,9 +1696,7 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
     // Level means: a light halo under all of them keeps a dashed mean line
     // readable over the thin runs in grayscale (means that coincide still
     // show through each other's dash gaps), and each line is named at its end.
-    let mean_paths: Vec<_> = model
-        .overlay
-        .group_means
+    let mean_paths: Vec<_> = means
         .iter()
         .map(|mean| {
             let (d, last_pt) = overlay_path(
@@ -1682,7 +1777,7 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
             svg,
             r#"  <text x="{PAD_LEFT:.1}" y="{ty:.1}" class="meta">{n}</text>"#,
             ty = caption_y + 13.0 * (caption.len() + idx) as f64,
-            n = xml_escape(&truncate_label(note, SUBTITLE_MAX_CHARS)),
+            n = xml_escape(note),
         );
     }
     svg.push_str("</svg>\n");
@@ -1953,11 +2048,21 @@ fn draw_level_rows(
             r#"  <text x="{left:.1}" y="{ty:.1}" class="axis-sub">{sub}</text>"#,
             ty = cy + 9.0,
         );
-        for (dot_idx, run) in group.runs.iter().enumerate() {
-            let Some(value) = (metric.value)(run) else {
-                continue;
-            };
-            let (dx, dy) = (to_x(value), cy - 4.0 + ((dot_idx % 3) as f64 - 1.0) * 1.6);
+        let dots: Vec<(&RunInclusionStatus, f64)> = group
+            .runs
+            .iter()
+            .filter_map(|run| Some((*run, to_x((metric.value)(run)?))))
+            .collect();
+        let offsets: Vec<f64> = if group.runs.len() >= CROWDED_RUN_COUNT {
+            let places: Vec<f64> = dots.iter().map(|dot| dot.1).collect();
+            beeswarm_offsets(&places, 5.2, 5.2)
+        } else {
+            (0..dots.len())
+                .map(|i| (i % 3) as f64 * 1.6 - 1.6)
+                .collect()
+        };
+        for (&(run, dx), offset) in dots.iter().zip(&offsets) {
+            let dy = cy - 4.0 + offset;
             if run.included_by_default {
                 let _ = writeln!(
                     svg,
@@ -2114,6 +2219,9 @@ fn draw_end_labels(
     }
 }
 
+/// Narrowest column of a level panel that has room for "not comparable";
+/// narrower ones say "n/c", which a note under the figure spells out.
+const NOT_COMPARABLE_W: f64 = 88.0;
 /// Plot height of the level panels of the comparison figure.
 const LEVEL_PANEL_H: f64 = 118.0;
 /// Space between two level panels; it holds the tick labels of the right one.
@@ -2159,12 +2267,9 @@ fn level_panel_title(
     groups: &[LevelGroup<'_>],
     metric: &LevelPanelMetric,
 ) -> String {
-    let lower_bound = groups.iter().any(|g| {
-        model
-            .aggregates
-            .iter()
-            .any(|a| a.metric == metric.metric && a.group_label == g.aggregate_key && a.lower_bound)
-    });
+    let lower_bound = groups
+        .iter()
+        .any(|g| level_aggregate(model, g, metric).is_some_and(|a| a.lower_bound));
     if !lower_bound {
         return metric.title.to_string();
     }
@@ -2197,8 +2302,92 @@ impl LevelGroup<'_> {
     }
 }
 
+/// Mean traces the overlay draws thick: of the color groups, or of the levels
+/// of the primary factor.
+fn overlay_means(model: &ComparisonReportModel) -> &[GroupMeanSeries] {
+    match &model.run_grouping {
+        Some(grouping) => &grouping.means,
+        None => &model.overlay.group_means,
+    }
+}
+
+/// Aggregates of the columns of the level panels, found by their
+/// `aggregate_key`.
+fn panel_aggregates(model: &ComparisonReportModel) -> &[MetricAggregate] {
+    match &model.run_grouping {
+        Some(grouping) => &grouping.aggregates,
+        None => &model.aggregates,
+    }
+}
+
+/// What the columns of the level panels differ in, if there are several.
+fn level_axis_name(model: &ComparisonReportModel) -> Option<&str> {
+    let grouping = model.run_grouping.as_ref().filter(|g| g.levels.len() > 1);
+    model
+        .factor_name
+        .as_deref()
+        .or(grouping.map(|g| g.label.as_str()))
+}
+
+/// `1 run`, `12 runs`.
+fn run_count_label(count: usize) -> String {
+    format!("{count} run{}", if count == 1 { "" } else { "s" })
+}
+
+/// Sideways offsets that keep dots of diameter `dot` at the given positions
+/// along the value axis from covering each other: each dot takes the free
+/// place nearest the middle, and where `max_offset` leaves none, the place
+/// with the most room. The report page draws its strips by the same rule.
+fn beeswarm_offsets(positions: &[f64], dot: f64, max_offset: f64) -> Vec<f64> {
+    let mut order: Vec<usize> = (0..positions.len()).collect();
+    order.sort_by(|&a, &b| positions[a].total_cmp(&positions[b]).then(a.cmp(&b)));
+    let step = dot / 2.0;
+    let steps = (max_offset / step).floor().max(0.0) as i32;
+    let mut offsets = vec![0.0; positions.len()];
+    for (rank, &idx) in order.iter().enumerate() {
+        let mut best = (f64::NEG_INFINITY, 0.0);
+        for candidate in (0..=steps).flat_map(|k| [f64::from(k) * step, f64::from(-k) * step]) {
+            let room = order[..rank]
+                .iter()
+                .map(|&other| {
+                    let along = positions[idx] - positions[other];
+                    let across = candidate - offsets[other];
+                    (along * along + across * across).sqrt()
+                })
+                .fold(f64::INFINITY, f64::min);
+            if room > best.0 + 1e-9 {
+                best = (room, candidate);
+            }
+            if room >= dot - 1e-9 {
+                break;
+            }
+        }
+        offsets[idx] = best.1;
+    }
+    offsets
+}
+
 /// The columns of the level panels, in first-appearance order of the levels.
 fn level_groups(model: &ComparisonReportModel) -> Vec<LevelGroup<'_>> {
+    if let Some(grouping) = &model.run_grouping {
+        return grouping
+            .levels
+            .iter()
+            .enumerate()
+            .map(|(idx, level)| LevelGroup {
+                label: level.clone(),
+                aggregate_key: format!("factor={level}"),
+                series_index: idx,
+                runs: model
+                    .run_inclusions
+                    .iter()
+                    .zip(&grouping.level_by_run)
+                    .filter(|(_, at)| **at == idx)
+                    .map(|(run, _)| run)
+                    .collect(),
+            })
+            .collect();
+    }
     if model.overlay.factor_levels.is_empty() {
         return vec![LevelGroup {
             label: "all runs".to_string(),
@@ -2265,9 +2454,8 @@ fn level_aggregate<'m>(
     model: &'m ComparisonReportModel,
     group: &LevelGroup<'_>,
     metric: &LevelPanelMetric,
-) -> Option<&'m crate::report::comparison::MetricAggregate> {
-    model
-        .aggregates
+) -> Option<&'m MetricAggregate> {
+    panel_aggregates(model)
         .iter()
         .find(|a| a.metric == metric.metric && a.group_label == group.aggregate_key)
 }
@@ -2488,13 +2676,24 @@ fn draw_level_panel(
             &tokens.comparison_series[group.series_index % tokens.comparison_series.len()];
         let color = series_tok.light.as_str();
         let dots_x = cx - 7.0;
-        let bar_x = cx + 7.0;
+        let dots: Vec<(&RunInclusionStatus, f64)> = group
+            .runs
+            .iter()
+            .filter_map(|run| Some((*run, to_y((metric.value)(run)?))))
+            .collect();
+        let offsets: Vec<f64> = if group.runs.len() >= CROWDED_RUN_COUNT {
+            let heights: Vec<f64> = dots.iter().map(|dot| dot.1).collect();
+            beeswarm_offsets(&heights, 6.4, (column_w / 2.0 - 14.0).clamp(3.5, 32.0))
+        } else {
+            (0..dots.len())
+                .map(|i| (i % 3) as f64 * 3.5 - 3.5)
+                .collect()
+        };
+        // The bar clears the widest place of the dots.
+        let bar_x = dots_x + offsets.iter().copied().fold(3.5, f64::max) + 10.5;
         let mut top = y + LEVEL_PANEL_H;
-        for (dot_idx, run) in group.runs.iter().enumerate() {
-            let Some(value) = (metric.value)(run) else {
-                continue;
-            };
-            let (dx, dy) = (dots_x + ((dot_idx % 3) as f64 - 1.0) * 3.5, to_y(value));
+        for (&(run, dy), offset) in dots.iter().zip(&offsets) {
+            let dx = dots_x + offset;
             top = top.min(dy);
             if run.included_by_default {
                 let _ = writeln!(
@@ -2563,8 +2762,18 @@ fn draw_level_panel(
             } else if !agg.comparable {
                 let _ = writeln!(
                     svg,
-                    r#"  <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" class="axis-sub">not comparable</text>"#,
-                    ty = (top - 6.0).max(y + 9.0),
+                    r#"  <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" class="axis-sub">{text}</text>"#,
+                    // Above the dots, or below them where there is no room.
+                    ty = if top - 6.0 >= y + 9.0 {
+                        top - 6.0
+                    } else {
+                        dots.iter().map(|dot| dot.1).fold(y, f64::max) + 16.0
+                    },
+                    text = if column_w < NOT_COMPARABLE_W {
+                        "n/c"
+                    } else {
+                        "not comparable"
+                    },
                 );
             }
         }
@@ -2609,7 +2818,7 @@ fn draw_level_panel(
             );
         }
     }
-    if let Some(factor) = model.factor_name.as_deref() {
+    if let Some(factor) = level_axis_name(model) {
         let axis_caption = match stripped_prefix.as_deref() {
             Some(prefix) => format!("{factor} ({prefix}*)"),
             None => factor.to_string(),
@@ -2618,7 +2827,7 @@ fn draw_level_panel(
             svg,
             r#"  <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" class="axis-sub">{lbl}</text>"#,
             cx = left + width * 0.5,
-            ty = y + LEVEL_PANEL_H + if angled { 72.0 } else { 39.0 },
+            ty = y + LEVEL_PANEL_H + if angled { 82.0 } else { 39.0 },
             lbl = xml_escape(&middle_ellipsis(&axis_caption, (width / 6.0) as usize)),
         );
     }
@@ -2658,14 +2867,13 @@ fn level_panel_caption_lines(
                 None => g.label.clone(),
             };
             format!(
-                "{name}: {} of {} run{}",
+                "{name}: {} of {}",
                 g.counted(),
-                g.runs.len(),
-                if g.runs.len() == 1 { "" } else { "s" }
+                run_count_label(g.runs.len())
             )
         })
         .collect();
-    let panel_aggregates: Vec<&MetricAggregate> = LEVEL_PANEL_METRICS
+    let drawn_aggregates: Vec<&MetricAggregate> = LEVEL_PANEL_METRICS
         .iter()
         .flat_map(|metric| {
             groups
@@ -2673,21 +2881,21 @@ fn level_panel_caption_lines(
                 .filter_map(|g| level_aggregate(model, g, metric))
         })
         .collect();
-    let with_ci = if panel_aggregates.is_empty() {
+    let with_ci = if drawn_aggregates.is_empty() {
         groups.iter().filter(|g| g.counted() >= min_runs).count()
     } else {
-        panel_aggregates
+        drawn_aggregates
             .iter()
             .filter(|a| a.comparable && a.summary_kind == "ci95")
             .count()
     };
-    let with_range = if panel_aggregates.is_empty() {
+    let with_range = if drawn_aggregates.is_empty() {
         groups
             .iter()
             .filter(|g| (2..min_runs).contains(&g.counted()))
             .count()
     } else {
-        panel_aggregates
+        drawn_aggregates
             .iter()
             .filter(|a| a.comparable && a.summary_kind == "range_only")
             .count()
@@ -2708,10 +2916,10 @@ fn level_panel_caption_lines(
         ),
     };
     // A level with one counted run beside levels with bars is drawn without one.
-    let single = if panel_aggregates.is_empty() {
+    let single = if drawn_aggregates.is_empty() {
         groups.iter().any(|g| g.counted() == 1)
     } else {
-        panel_aggregates
+        drawn_aggregates
             .iter()
             .any(|a| a.comparable && a.included_count == 1)
     };
@@ -2726,11 +2934,9 @@ fn level_panel_caption_lines(
     }
     marks.push('.');
     let lower_bound = LEVEL_PANEL_METRICS.iter().any(|metric| {
-        groups.iter().any(|g| {
-            model.aggregates.iter().any(|a| {
-                a.metric == metric.metric && a.group_label == g.aggregate_key && a.lower_bound
-            })
-        })
+        groups
+            .iter()
+            .any(|g| level_aggregate(model, g, metric).is_some_and(|a| a.lower_bound))
     });
     if lower_bound {
         marks.push_str(" ≥: a counted run has telemetry gaps, so the total is a lower bound.");
@@ -3390,8 +3596,8 @@ fn single_run_legend(
             telemetry_quality: false,
         });
     }
-    entries.push(state(&pal.telemetry.declared_idle, "Declared idle"));
-    entries.push(state(&pal.telemetry.undeclared_idle, "Undeclared idle"));
+    entries.push(state(&pal.telemetry.declared_idle, "Planned idle"));
+    entries.push(state(&pal.telemetry.undeclared_idle, "Unplanned idle"));
     if utilization == UtilizationShown::WithUnreadStretches {
         entries.push(state(
             &pal.neutrals.border_control,
@@ -3849,8 +4055,10 @@ mod tests {
         assert!(svg.contains(">GPU min–max</text>"));
         assert!(svg.contains(">+00:00</text>") && svg.contains(">+01:00</text>"));
         assert!(svg.contains(">09:33:20</text>"));
-        assert!(svg.contains(">Δt 5s (median 5.0s, 9 samples) · periods &lt; 10s unresolvable"));
-        assert!(svg.contains("Telemetry uptime "));
+        assert!(svg.contains(
+            ">Sampled every 5s (median 5.0s, 9 samples) · changes shorter than 10s can be missed"
+        ));
+        assert!(svg.contains("Measured "));
         assert!(svg.contains("Power W") && svg.contains("id=\"hpc-hatch-unobserved\""));
         assert!(!svg.contains("style=\""), "no inline style attributes");
         // The verdict sentence is the subtitle.
@@ -3866,7 +4074,26 @@ mod tests {
         assert!(sampling_caption(&model)[1].contains(" · largest gap 1h 02m · "));
         model.sampling.largest_gap_s = 0.0;
         assert!(
+            sampling_caption(&model)[1].contains(" not measured · "),
+            "{}",
+            sampling_caption(&model)[1]
+        );
+        assert!(!sampling_caption(&model)[1].contains("partial node coverage"));
+        // PartialNodeScope uses "partial node coverage"; Complete with a short
+        // tail uses "last Xs after sampler stopped" (`ANA-02`).
+        model.totals_evidence.gpu_energy = AllocationEvidence::PartialNodeScope;
+        assert!(
             sampling_caption(&model)[1].contains(" · partial node coverage ("),
+            "{}",
+            sampling_caption(&model)[1]
+        );
+        model.totals_evidence.gpu_energy = AllocationEvidence::Complete;
+        model.totals_evidence.idle_gpu = AllocationEvidence::Complete;
+        if let Some(summary) = model.stats_output.inner.summary.as_mut() {
+            summary.uncovered_seconds = 4.0;
+        }
+        assert!(
+            sampling_caption(&model)[1].contains(" · last 4s after sampler stopped · "),
             "{}",
             sampling_caption(&model)[1]
         );
@@ -4028,21 +4255,21 @@ mod tests {
         };
         assert_eq!(
             class(AllocationEvidence::Complete, AllocationEvidence::Complete),
-            "GPU energy and idle GPU time: complete totals"
+            "GPU energy and idle GPU time: complete (no gaps)"
         );
         assert_eq!(
             class(
                 AllocationEvidence::PartialNodeScope,
                 AllocationEvidence::PartialNodeScope
             ),
-            "GPU energy and idle GPU time: not stated (allocation only partly observed)"
+            "GPU energy and idle GPU time: not stated (partial node coverage)"
         );
         assert_eq!(
             class(
                 AllocationEvidence::LowerBound,
                 AllocationEvidence::PartialNodeScope
             ),
-            "GPU energy: lower bound · idle GPU time: not stated (allocation only partly observed)"
+            "GPU energy: lower bound · idle GPU time: not stated (partial node coverage)"
         );
     }
 
@@ -4495,8 +4722,9 @@ mod tests {
                 legend_row_count(&legend, scale.width),
                 layout.last().unwrap().0 + 1
             );
+            let min_rows = if left > PAD_LEFT { 3 } else { 2 };
             assert!(
-                legend_row_count(&legend, scale.width) >= 3,
+                legend_row_count(&legend, scale.width) >= min_rows,
                 "5 state entries + quality row must wrap cleanly at left={left}"
             );
             for (entry, &(_, x)) in legend.iter().zip(&layout) {
@@ -4825,6 +5053,143 @@ mod tests {
         assert!(
             bursty_ys[1] - bursty_ys[0] >= 13.5 - 1e-6,
             "horizontally overlapping end labels must separate by >=13.5: {bursty_ys:?}"
+        );
+    }
+
+    #[test]
+    fn beeswarm_keeps_dots_apart_until_the_room_runs_out() {
+        // Equal values fan out from the middle; a lone value stays on it.
+        assert_eq!(
+            beeswarm_offsets(&[10.0, 10.0, 50.0, 10.0], 6.0, 30.0),
+            [0.0, 6.0, 0.0, -6.0]
+        );
+        let crowded = beeswarm_offsets(&[1.0; 40], 6.0, 12.0);
+        assert!(crowded.iter().all(|offset| offset.abs() <= 12.0));
+        assert!(beeswarm_offsets(&[], 6.0, 12.0).is_empty());
+    }
+
+    #[test]
+    fn a_phase_label_is_never_cut_inside_a_number() {
+        let band = ReportPhaseBand {
+            name: "model_load".to_string(),
+            track: "main".to_string(),
+            start_unix: 100,
+            end_unix: 159,
+            start_rel_s: 0.0,
+            end_rel_s: 59.0,
+            expect_idle_gpu: false,
+            expect_idle_cpu: false,
+            gpu_energy_wh: Some(0.873),
+            duration_seconds: 59.0,
+            overrun: false,
+        };
+        let full = phase_label(&band, 80);
+        let numbers: Vec<&str> = full
+            .split(|c: char| !c.is_ascii_digit() && c != '.')
+            .filter(|part| !part.is_empty())
+            .collect();
+        for max_chars in 3..=full.chars().count() {
+            let label = phase_label(&band, max_chars);
+            assert!(label.chars().count() <= max_chars, "{label}");
+            for part in label
+                .split(|c: char| !c.is_ascii_digit() && c != '.')
+                .filter(|part| !part.is_empty())
+            {
+                assert!(numbers.contains(&part), "{label} cuts a number of {full}");
+            }
+        }
+    }
+
+    #[test]
+    fn crowded_figure_colors_groups_and_leaves_out_notes_about_other_traces() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut ids = Vec::new();
+        for i in 0..8 {
+            let id = (96001 + i).to_string();
+            // A second difference besides the name, so neither is the factor.
+            let run = FixtureRun {
+                tp_size: (i % 2 + 1).to_string(),
+                ..FixtureRun::new(&id)
+            };
+            write_tracked_job(tmp.path(), &run);
+            if i >= 5 {
+                let path = tmp.path().join(format!(".hpc-compose/jobs/{id}.json"));
+                let raw = std::fs::read_to_string(&path).expect("record");
+                std::fs::write(&path, raw.replace("fixture-bench", "other-bench")).expect("rename");
+            }
+            ids.push(id);
+        }
+        let mut model = crate::report::comparison::load_comparison_model_from_archive(
+            tmp.path(),
+            &ids,
+            None,
+            crate::report::series::ReportSource::Archive("bundle"),
+        )
+        .expect("comparison");
+        for metric in ["gpu_util_pct", "vram_used_gib"] {
+            model
+                .overlay
+                .overlap_notes
+                .push(crate::report::comparison::OverlapNote {
+                    metric,
+                    text: format!("note about {metric}"),
+                });
+        }
+        model.overlay.overlap_notes.rotate_right(2);
+        let svg = render_comparison_svg(&model, "hpc-compose diff");
+        assert!(svg.contains(">fixture-bench · 5 runs</text>"), "{svg}");
+        assert!(svg.contains(">other-bench · 3 runs</text>"));
+        assert!(svg.contains("thick: group mean · grey: runs"));
+        assert!(svg.contains("note about gpu_util_pct"));
+        assert!(!svg.contains("vram_used_gib"));
+    }
+
+    #[test]
+    fn long_health_pill_label_is_truncated_to_fit_pill_width() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        write_tracked_job(tmp.path(), &FixtureRun::new("96101"));
+        let mut model = crate::report::series::load_single_run_model_from_archive_with_options(
+            tmp.path(),
+            Some("96101"),
+            "bundle",
+            false,
+        )
+        .expect("single run model");
+        let long_service = "very-long-microservice-name-exceeding-pill-budget";
+        model.stats_output.inner.scheduler.state = "FAILED".to_string();
+        model.stats_output.inner.scheduler.failed = true;
+        model.stats_output.inner.scheduler.terminal = true;
+        model.stats_output.inner.first_failure = Some(crate::job::FirstFailure {
+            service: long_service.to_string(),
+            exit_code: 137,
+            at_unix: None,
+            node: None,
+            rank: None,
+        });
+
+        let svg = render_single_run_svg(&model, "hpc-compose stats");
+        let pill_marker = r#"class="pill""#;
+        let pill_line = svg
+            .lines()
+            .find(|line| line.contains(pill_marker))
+            .expect("pill text element");
+        let pill_text = pill_line
+            .split_once('>')
+            .map(|(_, rest)| rest)
+            .and_then(|rest| rest.strip_suffix("</text>"))
+            .expect("pill inner text");
+        assert!(
+            pill_text.ends_with('…'),
+            "overlong pill label should be truncated with ellipsis: {pill_text}"
+        );
+        assert!(
+            pill_text.chars().count() <= 37,
+            "pill label must fit within 260px budget (<=37 chars), got {} chars: {pill_text}",
+            pill_text.chars().count()
+        );
+        assert!(
+            !pill_text.contains(long_service),
+            "untruncated service name must not overflow pill rect: {pill_text}"
         );
     }
 }

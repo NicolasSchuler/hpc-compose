@@ -2286,7 +2286,7 @@ fn liveness_text_renders_with_unicode_and_ascii_glyphs() {
         render(LivenessState::Busy { seconds: 8 }, ascii),
         "squeue .. 8s"
     );
-    assert_eq!(render(failed(), ascii), "squeue !! timeout");
+    assert_eq!(render(failed(), ascii), "squeue x timeout");
 }
 
 #[test]
@@ -2659,7 +2659,7 @@ fn header_and_details_show_gpu_cpu_and_rss_gauges() {
     let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
     assert_eq!(
         lines[1],
-        "WALL ████░░░░ 50% · 5m left | GPU 6/6 █████░░░ 60% · 4/117 GiB | 400/1500W | CPU 43% | RSS 41G"
+        "WALL ▄▄▄▄░░░░ 50% · 5m left | GPU 6/6 ▄▄▄▄▄░░░ 60% · 4/117 GiB | 400/1500W | CPU 43% | RSS 41G"
     );
     assert!(
         lines[2].contains("watchdog: idle GPUs") && lines[2].contains("v quality"),
@@ -2676,18 +2676,18 @@ fn header_and_details_show_gpu_cpu_and_rss_gauges() {
     );
     assert_eq!(
         panel_cells(&lines[gpu_title + 1])[0],
-        "node01   2× ████████░░ 80%  · 1/39 GiB · 100 W",
+        "node01   2× ▄▄▄▄▄▄▄▄░░ 80%  · 1/39 GiB · 100 W",
         "{lines:#?}"
     );
     assert_eq!(
         panel_cells(&lines[gpu_title + 2])[0],
-        "node02   4× █████░░░░░ 50%  · 3/78 GiB · 300 W"
+        "node02   4× ▄▄▄▄▄░░░░░ 50%  · 3/78 GiB · 300 W"
     );
     // Before the first history sample, the telemetry panel plots the
     // current reading instead of an empty, all-gap chart.
     let gpu_row = anchor_line(&lines, "GPU %  ");
     assert!(
-        panel_cells(&lines[gpu_row])[0].starts_with("GPU %  ██████░░░░ 60% · 60% · 60%"),
+        panel_cells(&lines[gpu_row])[0].starts_with("GPU %  ▄▄▄▄▄▄░░░░ 60% · 60% · 60%"),
         "{}",
         lines[gpu_row]
     );
@@ -4170,7 +4170,7 @@ fn telemetry_panel_plots_whole_run_waveforms_node_track_and_ruler() {
     );
     let gpu_row = &lines[anchor_line(&lines, "GPU %  ")];
     assert!(
-        panel_cells(gpu_row)[0].starts_with("GPU %  █████████░ 90% · 90% · 90%  "),
+        panel_cells(gpu_row)[0].starts_with("GPU %  ▄▄▄▄▄▄▄▄▄░ 90% · 90% · 90%  "),
         "{gpu_row}"
     );
     // Resampled to the full plot width, left-aligned, never padded with
@@ -4179,7 +4179,7 @@ fn telemetry_panel_plots_whole_run_waveforms_node_track_and_ruler() {
     assert_eq!(wave.chars().count(), 116 - (6 + 10 + 16 + 3), "{wave}");
     assert!(
         wave.chars()
-            .all(|cell| ('\u{2800}'..='\u{28ff}').contains(&cell) || cell == '\u{2571}'),
+            .all(|cell| ('\u{2581}'..='\u{2588}').contains(&cell) || cell == '\u{2571}'),
         "{wave}"
     );
     assert!(wave.starts_with(|cell: char| cell != '\u{2571}'));
@@ -4199,7 +4199,7 @@ fn telemetry_panel_plots_whole_run_waveforms_node_track_and_ruler() {
     let nodes = panel_cells(&lines[anchor_line(&lines, "NODES  ")])[0].clone();
     assert!(nodes.contains("2/2 · telemetry uptime 95%"), "{nodes}");
     let track = waveform_of(&lines[anchor_line(&lines, "NODES  ")]);
-    assert!(track.contains('\u{2588}') && track.contains('\u{2592}') && track.contains('\u{2571}'));
+    assert!(track.contains('\u{2500}') && track.contains('\u{2592}') && track.contains('\u{2571}'));
 
     let ruler = panel_cells(&lines[anchor_line(&lines, "now · p95 · peak")])[0].clone();
     assert!(
@@ -4274,9 +4274,10 @@ fn terminal_attention_row_reports_telemetry_uptime_and_nodes() {
     }
     let frame = canonical_frame_lines(&render_watch_frame(&model, 160, 40)).join("\n");
     assert!(
-        frame.contains("telemetry uptime 83% · largest gap 20s · nodes 1/1"),
+        frame.contains("telemetry uptime 83% · 20s unobserved · nodes 1/1"),
         "{frame}"
     );
+    assert!(!frame.contains("largest gap"), "{frame}");
     assert!(!frame.to_lowercase().contains("coverage"), "{frame}");
     assert!(!frame.contains("COVER"));
 }
@@ -4660,7 +4661,7 @@ fn jobs_strip_lists_tracked_jobs_and_keeps_the_watched_one_visible() {
     let strip = &lines[anchor_line(&lines, "JOBS  ")];
     assert!(
         strip.starts_with(
-            "JOBS  job 1 of 3  ·  [\u{25cf} 12345 train]  |  \u{25b2} 91001 vllm  |  \u{2713} 91000 prep"
+            "JOBS  job 1 of 3  ·  [\u{25cf} 12345 train]  |  \u{2717} 91001 vllm  |  \u{2713} 91000 prep"
         ),
         "{strip}"
     );
@@ -4684,7 +4685,7 @@ fn jobs_strip_lists_tracked_jobs_and_keeps_the_watched_one_visible() {
         .expect("strip");
     assert!(strip.contains("\x1b[7m\u{25cf} 12345 train"), "{strip:?}");
     assert!(
-        strip.contains("\x1b[31m\u{25b2}\x1b[39m 91001 vllm"),
+        strip.contains("\x1b[31m\u{2717}\x1b[39m 91001 vllm"),
         "{strip:?}"
     );
 
@@ -4922,7 +4923,7 @@ fn job_picker_overlay_marks_the_cursor_and_the_watched_job() {
         .map(|line| line.trim().trim_matches('|').trim().to_string())
         .collect::<Vec<_>>();
     assert_eq!(rows[0], "\u{25cf} 12345 train running   watching");
-    assert_eq!(rows[1], "\u{25b8} \u{25b2} 91001 vllm  failed");
+    assert_eq!(rows[1], "\u{25b8} \u{2717} 91001 vllm  failed");
     assert_eq!(rows[2], "\u{2713} 91000 prep  completed");
     assert!(lines[top + 5].contains("j/k move · Enter switch · Esc close"));
     assert_eq!(
@@ -6243,7 +6244,7 @@ fn walltime_past_the_limit_says_by_how_much_and_never_zero_left() {
     model.now = 1_000 + 600 + 125;
     let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
     assert!(
-        lines[1].starts_with("WALL ████████ 100% · over by 2m 05s"),
+        lines[1].starts_with("WALL ▄▄▄▄▄▄▄▄ 100% · over by 2m 05s"),
         "{}",
         lines[1]
     );
@@ -6955,7 +6956,7 @@ fn telemetry_panel_empty_window_hides_stale_now_and_finished_nodes_track_uses_co
     finished_model.finished = Some(run);
     let lines = canonical_frame_lines(&render_watch_frame(&finished_model, 120, 30));
     let track = waveform_of(&lines[anchor_line(&lines, "NODES  ")]);
-    assert!(track.contains('\u{2588}'), "full coverage missing: {track}");
+    assert!(track.contains('\u{2500}'), "full coverage missing: {track}");
     assert!(track.contains('\u{2571}'), "gap window missing: {track}");
     assert!(
         track.contains('\u{2592}'),
@@ -9227,8 +9228,8 @@ fn sub_half_second_unobserved_time_never_claims_no_gaps_or_complete() {
     assert!(evidence_text.contains("<1s unobserved"), "{evidence_text}");
     assert!(!evidence_text.contains("no gaps"), "{evidence_text}");
 
-    // 3. Telemetry digest warns on sub-0.5s missing time (live and finished) and
-    //    when reporting < expected on a live run.
+    // 3. The digest states sub-0.5s missing time without alarm, as the shared
+    //    run health does (`VIS-19`); reporting < expected still warns.
     let colored = StyleContext::for_test(true, true);
     let colored_g = Glyphs::for_style(&colored);
     live_model.style = colored;
@@ -9238,8 +9239,8 @@ fn sub_half_second_unobserved_time_never_claims_no_gaps_or_complete() {
     assert_ne!(colored.warning(&live_nodes), live_nodes);
     let live_digest = render_telemetry_digest(&live_fm, &colored_g, 100);
     assert!(
-        live_digest.contains(&colored.warning(&live_nodes)),
-        "sub-0.5s live missing time must be warned: {live_digest:?}"
+        live_digest.contains(&live_nodes) && !live_digest.contains(&colored.warning(&live_nodes)),
+        "a sub-0.5s live gap reads calm: {live_digest:?}"
     );
 
     // Live run with 100% uptime but reporting < expected must also warn.
@@ -9279,7 +9280,7 @@ fn sub_half_second_unobserved_time_never_claims_no_gaps_or_complete() {
         "reporting < expected must be warned: {pn_digest:?}"
     );
 
-    // Finished run with unobserved = 0.25s must warn even if headline pct is 100.0.
+    // A finished run with 0.25s unobserved floors to 99% but stays calm.
     let mut finished_model = sample_watch_model();
     finished_model.style = colored;
     finished_model.finished = Some(FinishedRun {
@@ -9312,8 +9313,10 @@ fn sub_half_second_unobserved_time_never_claims_no_gaps_or_complete() {
     let fin_nodes = telemetry_nodes_text(&fin_fm, &colored_g);
     let fin_digest = render_telemetry_digest(&fin_fm, &colored_g, 100);
     assert!(
-        fin_digest.contains(&colored.warning(&fin_nodes)),
-        "finished run with 0.25s unobserved must be warned: {fin_digest:?}"
+        fin_nodes.contains("99%")
+            && fin_digest.contains(&fin_nodes)
+            && !fin_digest.contains(&colored.warning(&fin_nodes)),
+        "a finished run with 0.25s unobserved reads calm: {fin_digest:?}"
     );
 }
 
@@ -9516,5 +9519,746 @@ fn archive_replay_header_and_footer_render_cleanly() {
         paused_lines[0].contains("PAUSED"),
         "paused header should show PAUSED badge: {}",
         paused_lines[0]
+    );
+}
+
+#[test]
+fn replay_session_job_205_reconstructs_full_lifecycle_from_events_and_falls_back_when_empty() {
+    let fixture_root = std::fs::canonicalize(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-receipts"),
+    )
+    .expect("canonical run-receipts fixture");
+    let record = hpc_compose::job::repository::load_submission_record_from_archive_root(
+        &fixture_root,
+        Some("205"),
+    )
+    .expect("job 205 record");
+    let prefs = WatchPrefs {
+        archive_mode: true,
+        archive_replay: true,
+        readonly: true,
+        archive_root: Some(fixture_root.clone()),
+        glyphs: hpc_compose::cli::WatchGlyphMode::Utf8,
+        ..WatchPrefs::default()
+    };
+    let options = SchedulerOptions::default();
+    let initial = WatchObservation::load(&record, &prefs, &options).expect("load job 205");
+    let service_graph = Some(super::jobs::watch_service_graph(&record, &initial.snapshot));
+    let mut session = WatchSession::new(
+        &record,
+        WatchLoopConfig {
+            initial,
+            initial_service: None,
+            lines: 50,
+            hold_on_exit: HoldOnExit::Always,
+            prefs,
+            style: StyleContext::for_test(false, true),
+            service_graph,
+            jobs: Vec::new(),
+            jobs_total: 0,
+        },
+    )
+    .expect("create replay session");
+
+    let (t0, t_end) = session.replay_bounds().expect("replay bounds");
+    assert_eq!(t0, 1_797_521_168);
+    assert_eq!(t_end, 1_797_521_295);
+
+    let badge = LivenessBadge {
+        label: "archive",
+        state: LivenessState::Ok { age_seconds: 0 },
+        data_age_seconds: Some(0),
+    };
+    let render_at = |session: &mut WatchSession<'_>, ts: u64| -> Vec<String> {
+        session.seek_replay_to_unix(ts, 10.0);
+        let now = session.archive_time().unwrap_or(ts);
+        let walltime = crate::job::observations::walltime_progress(
+            &session.snapshot.record,
+            &session.snapshot.scheduler,
+            session.snapshot.queue_diagnostics.as_ref(),
+            session.snapshot.job_started_at_unix,
+            now,
+        );
+        let model = session.frame_model(now, walltime.as_ref(), &badge);
+        canonical_frame_lines(&render_watch_frame_model(&model, 120, 40).text)
+    };
+
+    // Early frame (+10s): job RUNNING, vllm starting (up 10s, exit -),
+    // client waiting on vllm, only model_load active (NOT ticked).
+    let early = render_at(&mut session, t0 + 10);
+    let early_all = early.join("\n");
+    assert!(
+        early[0].contains("[RUNNING 00:00:10]") && early[0].contains("REPLAY"),
+        "header at +10s must show live RUNNING elapsed time:\n{}",
+        early[0]
+    );
+    assert!(
+        !early[0].contains("[COMPLETED]") && !early[2].contains("COMPLETED"),
+        "early replay frame must not show COMPLETED:\n{}\n{}",
+        early[0],
+        early[2]
+    );
+    assert!(
+        early[2].contains("RUNNING")
+            && early[2].contains("starting: vllm")
+            && early[2].contains("client waiting for vllm")
+            && early[2].contains("model_load 10s"),
+        "status row at +10s must show RUNNING, vllm starting, client waiting, active phase:\n{}",
+        early[2]
+    );
+    assert!(
+        early[3].contains("\u{25cf} model_load 10s")
+            && early[3].contains("\u{00b7} warmup")
+            && !early[3].contains("\u{2713} model_load"),
+        "phase strip at +10s must mark only model_load active:\n{}",
+        early[3]
+    );
+    assert!(
+        early_all.contains("START  vllm") && early_all.contains("WAIT   client"),
+        "services at +10s must show START vllm and WAIT client:\n{early_all}"
+    );
+    assert!(
+        !early_all.contains("STOP   vllm") && !early_all.contains("DONE   client"),
+        "services at +10s must not show final STOP/DONE:\n{early_all}"
+    );
+    let vllm_early = session
+        .snapshot
+        .services
+        .iter()
+        .find(|s| s.service_name == "vllm")
+        .expect("vllm row");
+    assert_eq!(vllm_early.duration_seconds, Some(10));
+    assert_eq!(vllm_early.last_exit_code, None);
+    assert_eq!(vllm_early.healthy, Some(false));
+    let client_early = session
+        .snapshot
+        .services
+        .iter()
+        .find(|s| s.service_name == "client")
+        .expect("client row");
+    assert_eq!(client_early.duration_seconds, None);
+    assert_eq!(client_early.last_exit_code, None);
+
+    // Mid frame (+65s): vllm READY (up 1m05), client RUN (up 7s),
+    // model_load completed, warmup active, eval/teardown pending.
+    let mid = render_at(&mut session, t0 + 65);
+    let mid_all = mid.join("\n");
+    assert!(
+        mid[0].contains("[RUNNING 00:01:05]"),
+        "header at +65s must show RUNNING 00:01:05:\n{}",
+        mid[0]
+    );
+    assert!(
+        mid[2].contains("RUNNING")
+            && mid[2].contains("1 ready")
+            && mid[2].contains("1 running")
+            && mid[2].contains("warmup 7s"),
+        "status row at +65s must show ready/running and active warmup:\n{}",
+        mid[2]
+    );
+    assert!(
+        mid[3].contains("\u{2713} model_load")
+            && mid[3].contains("\u{25cf} warmup 7s")
+            && mid[3].contains("\u{00b7} eval"),
+        "phase strip at +65s must mark model_load completed and warmup active:\n{}",
+        mid[3]
+    );
+    assert!(
+        mid_all.contains("READY  vllm") && mid_all.contains("RUN    client"),
+        "services at +65s must show READY vllm and RUN client:\n{mid_all}"
+    );
+    let client_mid = session
+        .snapshot
+        .services
+        .iter()
+        .find(|s| s.service_name == "client")
+        .expect("client row");
+    assert_eq!(client_mid.duration_seconds, Some(7));
+    assert_eq!(client_mid.last_exit_code, None);
+
+    // Teardown frame (+124s): client exited (DONE, exit 0), complete_on
+    // triggered, vllm stopping, teardown active.
+    let teardown = render_at(&mut session, t0 + 124);
+    let teardown_all = teardown.join("\n");
+    assert!(
+        teardown[0].contains("[RUNNING 00:02:04]"),
+        "header at +124s must still be RUNNING during teardown:\n{}",
+        teardown[0]
+    );
+    assert!(
+        teardown[2].contains("stopping vllm") && teardown[2].contains("teardown 1s"),
+        "status row at +124s must show vllm stopping and teardown active:\n{}",
+        teardown[2]
+    );
+    assert!(
+        teardown[3].contains("\u{2713} eval") && teardown[3].contains("\u{25cf} teardown 1s"),
+        "phase strip at +124s must show eval completed and teardown active:\n{}",
+        teardown[3]
+    );
+    assert!(
+        teardown_all.contains("DONE   client") && teardown_all.contains("READY  vllm"),
+        "services at +124s must show DONE client and vllm still active:\n{teardown_all}"
+    );
+
+    // Final frame (+127s): job COMPLETED, all phases ticked, vllm STOP, client DONE.
+    let final_frame = render_at(&mut session, t_end);
+    let final_all = final_frame.join("\n");
+    assert!(
+        final_frame[0].contains("[COMPLETED]"),
+        "final frame must show COMPLETED:\n{}",
+        final_frame[0]
+    );
+    assert!(
+        final_frame[2].contains("COMPLETED"),
+        "final status row must show COMPLETED:\n{}",
+        final_frame[2]
+    );
+    assert!(
+        final_frame[3].contains("\u{2713} model_load")
+            && final_frame[3].contains("\u{2713} teardown"),
+        "final phase strip must tick all phases:\n{}",
+        final_frame[3]
+    );
+    assert!(
+        final_all.contains("STOP   vllm") && final_all.contains("DONE   client"),
+        "final services must show STOP vllm and DONE client:\n{final_all}"
+    );
+
+    // Empty events fallback: legacy runs without events.jsonl retain static snapshot.
+    let static_snapshot = session.snapshot.clone();
+    let empty_replay =
+        super::replay::ArchiveReplayState::new(Vec::new(), Vec::new(), Vec::new(), t0, t_end, true);
+    let materialized = empty_replay.materialize_snapshot(&static_snapshot);
+    assert_eq!(materialized.scheduler, static_snapshot.scheduler);
+    assert_eq!(materialized.services.len(), static_snapshot.services.len());
+    assert_eq!(
+        materialized.services[0].status,
+        static_snapshot.services[0].status
+    );
+}
+
+#[test]
+fn mid_replay_wide_frame_plots_left_aligned_without_false_not_observed_gaps() {
+    // 94 seconds of 1 s-sampled history (including realistic 2 s polling jitter
+    // like real job 166 where timestamps occasionally step by 2 s) rendered into
+    // a 200x60 terminal must plot left-aligned at 1 s per column with trailing
+    // blank space and ZERO false `/` / `╱` not-observed slices.
+    let mut model = sample_watch_model();
+    model.archive_mode = true;
+    model.readonly = true;
+    model.telemetry = Some(WatchTelemetry {
+        gpu_nodes: vec![GpuNodeSummary {
+            node: Some("node-01".to_string()),
+            gpu_count: 1,
+            avg_utilization_gpu: Some(72.0),
+            memory_used_mib: Some(18_000),
+            memory_total_mib: Some(24_564),
+            power_draw_w: Some(240.0),
+            power_limit_w: Some(450.0),
+        }],
+        fleet_gpu_util_pct: Some(72.0),
+        cpu_util_pct: Some(28.0),
+        interval_seconds: Some(1),
+        expected_nodes: 1,
+        ..WatchTelemetry::default()
+    });
+    let t0 = 1_797_514_660u64;
+    model.snapshot.job_started_at_unix = Some(t0);
+    // First sample arrives 1s after job_started_at (normal startup alignment),
+    // and every 7th sample advances by 2s instead of 1s (<= 2 * interval jitter).
+    let mut history = Vec::new();
+    let mut ts = t0 + 1;
+    let mut idx = 0u64;
+    while ts <= t0 + 94 {
+        history.push(TelemetryTickSample {
+            at: Some(ts),
+            gpu_util_pct: Some(if idx.is_multiple_of(3) { 85.0 } else { 42.0 }),
+            vram_pct: Some(73.0),
+            vram_used_mib: Some(18_000.0),
+            vram_total_mib: Some(24_564.0),
+            power_w: Some(240.0),
+            power_limit_w: Some(450.0),
+            cpu_util_pct: Some(28.0),
+            nodes_reporting: 1,
+            nodes_expected: 1,
+            ..TelemetryTickSample::default()
+        });
+        idx += 1;
+        ts += if idx.is_multiple_of(7) { 2 } else { 1 };
+    }
+    model.telemetry_history = history.clone();
+    model.telemetry_recent = history;
+    model.now = t0 + 94;
+    model.replay_badge = Some(super::replay::ReplayBadge {
+        playing: true,
+        speed: 15.0,
+        elapsed_seconds: 94,
+        total_seconds: 173,
+        cursor_index: model.telemetry_history.len(),
+        total_ticks: 173,
+    });
+
+    // UTF-8 200x60 check.
+    let utf8_lines = canonical_frame_lines(&render_watch_frame(&model, 200, 60));
+    let title = &utf8_lines[anchor_line(&utf8_lines, " Telemetry ")];
+    assert!(
+        title.contains("1s per column"),
+        "wide mid-replay title should report 1s per column: {title}"
+    );
+    for label in ["GPU %  ", "VRAM   ", "POWER  ", "CPU %  ", "NODES  "] {
+        let row = &utf8_lines[anchor_line(&utf8_lines, label)];
+        let inner = &panel_cells(row)[0];
+        assert!(
+            !inner.contains('\u{2571}'),
+            "row {label} at 200x60 must have zero false not-observed slices:\n{row}"
+        );
+        // Trailing columns beyond 94s must be blank spaces, not stretched hatches.
+        assert!(
+            row.strip_suffix('\u{2502}')
+                .or_else(|| row.strip_suffix('|'))
+                .is_some_and(|body| body.ends_with("          ")),
+            "row {label} at 200x60 should leave remaining wide axis blank:\n{row}"
+        );
+    }
+
+    // ASCII 200x60 check: zero `/` not-observed slices AND strictly pure ASCII.
+    model.style = StyleContext::plain();
+    let ascii_frame = render_watch_frame(&model, 200, 60);
+    assert!(
+        ascii_frame.is_ascii(),
+        "ASCII replay frame must emit zero non-ASCII bytes:\n{ascii_frame}"
+    );
+    let ascii_lines = canonical_frame_lines(&ascii_frame);
+    for label in ["GPU %  ", "VRAM   ", "POWER  ", "CPU %  ", "NODES  "] {
+        let row = &ascii_lines[anchor_line(&ascii_lines, label)];
+        let inner = &panel_cells(row)[0];
+        // Ignore the meter/stats prefix; check the waveform/track tail (after stats).
+        let wave_start = inner.find("   ").unwrap_or(0);
+        let tail = &inner[wave_start..];
+        assert!(
+            !tail.contains('/'),
+            "ASCII row {label} at 200x60 must have zero false '/' not-observed slices:\n{row}"
+        );
+    }
+}
+
+#[test]
+fn terminal_header_uses_shared_run_health_verdict_and_jobs_strip_uses_fail_glyph() {
+    use crate::insight::run_telemetry::RunTelemetryHeadline;
+
+    // 1. 0% telemetry warns with amber ▲ (`VIS-1`).
+    let mut zero_model = sample_watch_model();
+    zero_model.style = StyleContext::for_test(true, true);
+    zero_model.snapshot = completed(zero_model.snapshot);
+    zero_model.finished = Some(FinishedRun {
+        headline: RunTelemetryHeadline {
+            telemetry_uptime_pct: Some(0.0),
+            largest_gap_s: 60.0,
+            unobserved_seconds: Some(60.0),
+            interval_seconds: 5,
+            sample_count: 0,
+            observed_nodes: 0,
+            expected_nodes: 1,
+            allocation_evidence: Some(AllocationEvidence::LowerBound),
+        },
+        findings: Vec::new(),
+        pattern_interval_seconds: 5,
+        gpu_util: None,
+        cpu_util: None,
+        energy_wh: None,
+        energy_evidence: AllocationEvidence::LowerBound,
+        idle_gpu_seconds: None,
+        idle_evidence: AllocationEvidence::LowerBound,
+        partial_stretches: Vec::new(),
+        coverage_windows: Vec::new(),
+        wall_seconds: Some(60),
+        t0_unix: 1000,
+        t_end_unix: 1060,
+        ticks: Vec::new(),
+    });
+    let zero_frame = render_watch_frame(&zero_model, 120, 30);
+    let zero_row = zero_frame.lines().nth(2).expect("attention row");
+    assert!(
+        zero_row.contains("\x1b[33m\u{25b2}\x1b[39m COMPLETED"),
+        "0% telemetry must warn with amber ▲: {zero_row:?}"
+    );
+
+    // 2. <95% uptime (71%) warns with amber ▲ (`VIS-1`).
+    let mut partial_model = zero_model.clone();
+    partial_model
+        .finished
+        .as_mut()
+        .unwrap()
+        .headline
+        .telemetry_uptime_pct = Some(71.2);
+    partial_model
+        .finished
+        .as_mut()
+        .unwrap()
+        .headline
+        .unobserved_seconds = Some(29.0);
+    let partial_frame = render_watch_frame(&partial_model, 120, 30);
+    let partial_row = partial_frame.lines().nth(2).expect("attention row");
+    assert!(
+        partial_row.contains("\x1b[33m\u{25b2}\x1b[39m COMPLETED"),
+        "<95% uptime must warn with amber ▲: {partial_row:?}"
+    );
+
+    // 3. `complete` with a small tail (96.8%, 4s tail) stays green ✓ (`VIS-1`).
+    let mut complete_model = zero_model.clone();
+    let run = complete_model.finished.as_mut().unwrap();
+    run.headline.telemetry_uptime_pct = Some(96.8);
+    run.headline.unobserved_seconds = Some(4.0);
+    run.headline.largest_gap_s = 0.0;
+    run.headline.allocation_evidence = Some(AllocationEvidence::Complete);
+    run.energy_evidence = AllocationEvidence::Complete;
+    run.idle_evidence = AllocationEvidence::Complete;
+    let complete_frame = render_watch_frame(&complete_model, 120, 30);
+    let complete_row = complete_frame.lines().nth(2).expect("attention row");
+    assert!(
+        complete_row.contains("\x1b[32m\u{2713}\x1b[39m COMPLETED"),
+        "complete run with small tail must stay green ✓: {complete_row:?}"
+    );
+
+    // 4. Failed job uses ✗ (not ▲) in the jobs strip (`VIS-1`).
+    assert_eq!(
+        ListedJobState::Failed.glyph(&Glyphs::for_style(&StyleContext::for_test(false, true))),
+        "\u{2717}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Telemetry visuals: chart height, hues, coverage, help groups
+// ---------------------------------------------------------------------------
+
+/// Rows of the telemetry panel from its title to its bottom border.
+fn telemetry_panel_rows(frame: &str) -> Vec<String> {
+    let rows = frame.split('\n').collect::<Vec<_>>();
+    let title = rows
+        .iter()
+        .position(|row| strip_ansi(row).contains(" Telemetry "))
+        .expect("telemetry panel");
+    let height = rows[title..]
+        .iter()
+        .position(|row| {
+            let row = strip_ansi(row);
+            row.starts_with('\u{2570}') || (row.starts_with("+-") && !row.contains("Telemetry"))
+        })
+        .expect("panel bottom");
+    rows[title..=title + height]
+        .iter()
+        .map(|row| (*row).to_string())
+        .collect()
+}
+
+#[test]
+fn telemetry_charts_grow_with_the_terminal_in_every_glyph_mode() {
+    // Borders, the node track, and the ruler, plus four charts.
+    for (height, chart_rows) in [(30, 1), (35, 1), (36, 2), (49, 2), (50, 3), (60, 3)] {
+        for (color, unicode) in [(true, true), (false, true), (true, false), (false, false)] {
+            let mut model = telemetry_model();
+            model.style = StyleContext::for_test(color, unicode);
+            let frame = render_watch_frame(&model, 160, height);
+            assert_frame_fits(&frame, 160, height);
+            assert_eq!(
+                telemetry_panel_rows(&frame).len(),
+                4 + 4 * chart_rows,
+                "height {height}:\n{frame}"
+            );
+            assert_eq!(frame.contains('\x1b'), color);
+            if !unicode {
+                assert!(frame.is_ascii(), "{frame}");
+            }
+        }
+    }
+}
+
+#[test]
+fn tall_waveforms_stack_the_block_ramp_across_rows() {
+    let mut model = telemetry_model();
+    // A steady 60% on a three-row chart: a full row, a partial row, a blank.
+    for sample in &mut model.telemetry_history {
+        sample.gpu_util_pct = Some(60.0);
+        sample.nodes_reporting = 2;
+    }
+    for (style, full, partial) in [
+        (plain_style(), '\u{2588}', '\u{2587}'),
+        (StyleContext::plain(), '#', '*'),
+    ] {
+        model.style = style;
+        let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 50));
+        let baseline = anchor_line(&lines, "GPU %  ");
+        // `panel_cells` trims, so count the drawn cells.
+        let drawn = |line: &str, glyph: char| {
+            let wave = waveform_of(line);
+            assert!(wave.chars().all(|cell| cell == glyph), "{wave}");
+            wave.chars().count()
+        };
+        assert_eq!(drawn(&lines[baseline], full), 81);
+        assert_eq!(drawn(&lines[baseline - 1], partial), 81);
+        assert_eq!(waveform_of(&lines[baseline - 2]), "");
+    }
+}
+
+#[test]
+fn each_telemetry_series_has_its_own_hue() {
+    let mut model = telemetry_model();
+    model.style = StyleContext::for_test(true, true);
+    for sample in &mut model.telemetry_history {
+        sample.vram_pct = Some(50.0);
+        sample.power_w = Some(300.0);
+    }
+    let frame = render_watch_frame(&model, 120, 30);
+    let rows = telemetry_panel_rows(&frame);
+    for (label, hue) in [
+        ("GPU %", "\x1b[32m"),
+        ("VRAM", "\x1b[34m"),
+        ("POWER", "\x1b[35m"),
+        ("CPU %", "\x1b[2m"),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| strip_ansi(row).contains(&format!("{label} ")))
+            .expect("series row");
+        // The meter and the waveform share the hue.
+        assert!(row.contains(&format!("{hue}\u{2584}")), "{label}: {row:?}");
+        assert!(
+            ["\u{2581}", "\u{2584}", "\u{2585}", "\u{2588}"]
+                .iter()
+                .any(|bar| row
+                    .rsplit_once("\u{00b7}")
+                    .is_some_and(|(_, wave)| wave.contains(&format!("{hue}{bar}")))),
+            "{label}: {row:?}"
+        );
+        assert!(!row.contains("\x1b[36m"), "{label}: {row:?}");
+    }
+}
+
+#[test]
+fn observed_coverage_is_dim_and_only_gaps_are_amber() {
+    let mut model = telemetry_model();
+    model.style = StyleContext::for_test(true, true);
+    let nodes_row = |model: &WatchModel| {
+        telemetry_panel_rows(&render_watch_frame(model, 120, 30))
+            .into_iter()
+            .find(|row| strip_ansi(row).contains("NODES "))
+            .expect("node track")
+    };
+    let row = nodes_row(&model);
+    assert!(row.contains("\x1b[2m\u{2500}"), "{row:?}");
+    assert!(row.contains("\x1b[33m\u{2571}"), "{row:?}");
+    assert!(row.contains("\x1b[33m\u{2592}"), "{row:?}");
+    assert!(!row.contains("\x1b[32m"), "{row:?}");
+
+    // Full coverage carries no alarm at all.
+    for sample in &mut model.telemetry_history {
+        sample.gpu_util_pct = Some(50.0);
+        sample.nodes_reporting = 2;
+    }
+    let row = nodes_row(&model);
+    assert!(!row.contains("\x1b[33m"), "{row:?}");
+}
+
+#[test]
+fn telemetry_uptime_has_one_tone_at_every_size() {
+    let mut model = telemetry_model();
+    model.style = StyleContext::for_test(true, true);
+    let warned = |model: &WatchModel, width: usize, height: usize| {
+        let frame = render_watch_frame(model, width, height);
+        let row = frame
+            .split('\n')
+            .find(|row| {
+                let plain = strip_ansi(row);
+                plain.contains("telemetry uptime")
+                    && (plain.contains("NODES") || plain.contains("TELEMETRY"))
+            })
+            .unwrap_or_else(|| panic!("coverage at {width}x{height}:\n{frame}"));
+        row.contains("\x1b[33m2/2")
+    };
+    let sizes = [(80, 24), (120, 40), (200, 60)];
+    // 95% measured: calm. The same run with a long outage: a warning.
+    for (width, height) in sizes {
+        assert!(!warned(&model, width, height), "{width}x{height}");
+    }
+    for sample in &mut model.telemetry_history[40..70] {
+        sample.gpu_util_pct = None;
+        sample.cpu_util_pct = None;
+    }
+    for (width, height) in sizes {
+        assert!(warned(&model, width, height), "{width}x{height}");
+    }
+}
+
+#[test]
+fn state_glyphs_are_the_design_tokens() {
+    let tokens = &crate::design_tokens::design_tokens().glyphs;
+    let unicode = Glyphs::for_style(&StyleContext::for_test(false, true));
+    let ascii = Glyphs::for_style(&StyleContext::for_test(false, false));
+    for (glyphs, pick) in [
+        (
+            unicode,
+            (|pair| &pair.unicode) as fn(&crate::design_tokens::GlyphPair) -> &String,
+        ),
+        (ascii, |pair| &pair.ascii),
+    ] {
+        assert_eq!(glyphs.fail, pick(&tokens.action_required));
+        assert_eq!(glyphs.warn, pick(&tokens.degraded));
+        assert_eq!(glyphs.active, pick(&tokens.healthy));
+        assert_eq!(glyphs.starting, pick(&tokens.progressing));
+    }
+    assert_eq!(unicode.ok, tokens.completed.unicode);
+
+    // The status row and the jobs strip mark a failed job alike.
+    for unicode in [true, false] {
+        let mut model = sample_watch_model();
+        model.style = StyleContext::for_test(false, unicode);
+        model.snapshot.scheduler = SchedulerStatus {
+            state: "FAILED".into(),
+            source: SchedulerSource::Sacct,
+            terminal: true,
+            failed: true,
+            detail: None,
+        };
+        let job = |id: &str| ListedJob {
+            record: SubmissionRecord {
+                job_id: id.into(),
+                ..model.snapshot.record.clone()
+            },
+            name: "train".into(),
+            state: ListedJobState::Failed,
+            state_at_unix: None,
+        };
+        model.jobs = vec![job("12345"), job("12300")];
+        model.jobs_total = 2;
+        let fail = if unicode { "\u{2717}" } else { "x" };
+        for (width, height) in [(80, 24), (120, 40), (200, 60)] {
+            let lines = canonical_frame_lines(&render_watch_frame(&model, width, height));
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.starts_with(&format!("{fail} FAILED"))),
+                "{width}x{height}: {lines:#?}"
+            );
+            let strip = &lines[anchor_line(&lines, "JOBS  ")];
+            assert!(strip.contains(&format!("[{fail} 12345")), "{strip}");
+            assert!(strip.contains(&format!("{fail} 12300")), "{strip}");
+        }
+    }
+}
+
+#[test]
+fn the_phase_strip_sits_directly_above_the_charts() {
+    let mut model = telemetry_model();
+    let job = |id: &str| ListedJob {
+        record: SubmissionRecord {
+            job_id: id.into(),
+            ..model.snapshot.record.clone()
+        },
+        name: "train".into(),
+        state: ListedJobState::Running,
+        state_at_unix: None,
+    };
+    model.jobs = vec![job("12345"), job("12300")];
+    model.jobs_total = 2;
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 40));
+    let phase = anchor_line(&lines, "PHASE ");
+    assert_eq!(phase + 1, anchor_line(&lines, " Telemetry "), "{lines:#?}");
+    // `PHASE` lines up with the chart labels below it.
+    let column = |line: &str, label: &str| line.find(label).expect("label");
+    assert_eq!(
+        column(&lines[phase], "PHASE"),
+        column(&lines[anchor_line(&lines, "GPU %  ")], "GPU %"),
+    );
+}
+
+#[test]
+fn help_groups_the_keybindings_under_titles() {
+    let mut model = sample_watch_model();
+    model.show_help = true;
+    const TITLES: [&str; 5] = ["NAV", "LOGS", "TELEMETRY", "ACTIONS", "COPY"];
+    let heading = |title: &str| format!("{title} \u{2500}\u{2500}");
+
+    // Wide: NAV and LOGS head two columns.
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 40));
+    let top = anchor_line(&lines, &heading("NAV"));
+    assert!(lines[top].contains(&heading("LOGS")), "{}", lines[top]);
+    for title in TITLES {
+        anchor_line(&lines, &heading(title));
+    }
+    // Keys that differ only in case are told apart by their group.
+    let row = |needle: &str| anchor_line(&lines, needle);
+    assert!(row("f           find in logs") < row(&heading("TELEMETRY")));
+    assert!(row("P           cycle telemetry panel") > row(&heading("TELEMETRY")));
+    assert!(row("D F         service DAG / files") > row(&heading("ACTIONS")));
+    assert!(row("x X         copy export / shell") > row(&heading("COPY")));
+
+    // Narrow and tall: one column, the groups in reading order.
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 80, 50));
+    let rows = TITLES.map(|title| anchor_line(&lines, &heading(title)));
+    assert!(rows.is_sorted(), "{rows:?}");
+
+    // The jobs keys still leave every binding on one 80x24 screen.
+    let job = |id: &str| ListedJob {
+        record: SubmissionRecord {
+            job_id: id.into(),
+            ..model.snapshot.record.clone()
+        },
+        name: "train".into(),
+        state: ListedJobState::Running,
+        state_at_unix: None,
+    };
+    model.jobs = vec![job("12345"), job("12300")];
+    let frame = render_watch_frame(&model, 80, 24);
+    assert_frame_fits(&frame, 80, 24);
+    assert!(!frame.contains("more below"), "{frame}");
+    model.style = StyleContext::plain();
+    assert!(render_watch_frame(&model, 80, 24).is_ascii());
+}
+
+#[test]
+fn merged_logs_color_services_by_name_order() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let style = StyleContext::for_test(true, true);
+    // Dependency order lists the server first; `logs` lists names in order.
+    let services = ["server", "client"].map(|name| {
+        let mut row = service_fixture(name, "running");
+        row.path = tmpdir.path().join(format!("{name}.log"));
+        fs::write(&row.path, "line\n").expect("log");
+        row
+    });
+    let logs = AllLogs::build(&services, 10, &style);
+    let text = logs.ring.lines().join("\n");
+    assert!(
+        text.contains(&style.service_log_prefix_indexed("client", 0)),
+        "{text:?}"
+    );
+    assert!(
+        text.contains(&style.service_log_prefix_indexed("server", 1)),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn finished_run_populates_per_node_gpu_nodes_on_each_tick_for_multi_node_replay() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let record = finished_job_with_telemetry(tmpdir.path());
+    let run = load_finished_run(&record, None).expect("finished run");
+    let full_two_node_ticks = run
+        .ticks
+        .iter()
+        .filter(|tick| tick.gpu_nodes.len() == 2)
+        .count();
+    let partial_one_node_ticks = run
+        .ticks
+        .iter()
+        .filter(|tick| tick.gpu_nodes.len() == 1)
+        .count();
+    assert!(
+        full_two_node_ticks > 0,
+        "multi-node finished run must populate per-node gpu_nodes on fully observed ticks"
+    );
+    assert!(
+        partial_one_node_ticks > 0,
+        "multi-node finished run must reflect single-node coverage on partial ticks"
     );
 }

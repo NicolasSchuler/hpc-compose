@@ -350,6 +350,35 @@ pub enum SubmissionBackend {
     Local,
 }
 
+impl SubmissionBackend {
+    /// Returns `true` when the job was launched locally without Slurm.
+    #[must_use]
+    pub const fn is_local(&self) -> bool {
+        matches!(self, Self::Local)
+    }
+
+    /// Returns `true` when a Slurm scheduler (`squeue`/`sacct`) tracks the job's lifecycle.
+    #[must_use]
+    pub const fn observes_scheduler(&self) -> bool {
+        matches!(self, Self::Slurm)
+    }
+
+    /// Returns `true` when Slurm step and job accounting (`sstat`/`sacct`) apply.
+    #[must_use]
+    pub const fn uses_slurm_accounting(&self) -> bool {
+        matches!(self, Self::Slurm)
+    }
+
+    /// Default stats/state source label when neither sampler nor offline archive overrides it.
+    #[must_use]
+    pub const fn default_state_source_label(&self) -> &'static str {
+        match self {
+            Self::Slurm => "sstat",
+            Self::Local => "sampler",
+        }
+    }
+}
+
 /// High-level submission flow used to create a tracked job.
 #[derive(
     Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema,
@@ -581,5 +610,24 @@ mod tests {
         assert!(record.cached_artifacts.is_empty());
         // Legacy records lacking the provenance key load with provenance == None.
         assert!(record.provenance.is_none());
+    }
+
+    #[test]
+    fn submission_backend_capability_methods_match_backend_semantics() {
+        assert!(!SubmissionBackend::Slurm.is_local());
+        assert!(SubmissionBackend::Slurm.observes_scheduler());
+        assert!(SubmissionBackend::Slurm.uses_slurm_accounting());
+        assert_eq!(
+            SubmissionBackend::Slurm.default_state_source_label(),
+            "sstat"
+        );
+
+        assert!(SubmissionBackend::Local.is_local());
+        assert!(!SubmissionBackend::Local.observes_scheduler());
+        assert!(!SubmissionBackend::Local.uses_slurm_accounting());
+        assert_eq!(
+            SubmissionBackend::Local.default_state_source_label(),
+            "sampler"
+        );
     }
 }

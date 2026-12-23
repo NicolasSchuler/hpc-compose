@@ -20,6 +20,9 @@ cleanup() {
   fi
   if (( SUPERVISOR_METRICS )); then
     stop_metrics_sampler
+    if [[ -n "${METRICS_SUPERVISOR_DIR:-}" && -d "$METRICS_SUPERVISOR_DIR" && ! -L "$METRICS_SUPERVISOR_DIR" ]]; then
+      rm -rf -- "$METRICS_SUPERVISOR_DIR" 2>/dev/null || true
+    fi
   fi
   transition_lifecycle stopping
   local stage_out_status=0

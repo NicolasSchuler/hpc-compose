@@ -1,0 +1,26 @@
+{
+  "backend": "slurm",
+  "job_exit_code": 0,
+  "job_finished_at": 1730003640,
+  "job_started_at": 1730003605,
+  "job_status": "COMPLETED",
+  "services": [
+    {
+      "completed_successfully": true,
+      "finished_at": 1730003638,
+      "healthy": false,
+      "last_exit_code": 0,
+      "log_path": ".hpc-compose/4002/logs/trainer.log",
+      "nodelist": "node-01",
+      "nodes": 1,
+      "ntasks": 1,
+      "placement_mode": "primary_node",
+      "readiness_configured": false,
+      "restart_count": 0,
+      "service_name": "trainer",
+      "started_at": 1730003605,
+      "step_name": "hpc-compose:trainer"
+    }
+  ],
+  "updated_at_unix": 1730003640
+}

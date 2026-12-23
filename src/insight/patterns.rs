@@ -1,12 +1,13 @@
 //! Heuristic detectors for common GPU telemetry patterns in one run:
-//! startup idle, periodic utilization dips, GPU imbalance, VRAM growth, and
-//! telemetry gaps.
+//! unused/mostly-idle GPUs, startup idle, end-of-run idle, periodic utilization
+//! dips, unused multi-GPU devices / GPU imbalance, VRAM growth, and telemetry
+//! gaps.
 //!
 //! Detectors only see what the sampler recorded. They never read files and
 //! never claim more than the sampling interval can resolve: a dip shorter than
 //! two sampling intervals is invisible (Nyquist), and every finding says so.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
@@ -35,10 +36,42 @@ fn memory_range(first_mib: f64, last_mib: f64, joiner: &str) -> String {
 
 /// Startup idle must last at least this long to be reported.
 const STARTUP_IDLE_MIN_SECONDS: f64 = 10.0;
-/// ...and cover at least this share of the run span.
+/// ...and cover at least this share of the run span (unless absolute GPU-seconds
+/// lost exceeds [`STARTUP_IDLE_LONG_RUN_MIN_GPU_SECONDS`]).
 const STARTUP_IDLE_MIN_SPAN_FRACTION: f64 = 0.10;
-/// Startup idle above this share of the run span is critical.
+/// Startup idle must waste at least this many GPU-seconds to reach `Warn`
+/// severity (preventing a 10 s startup on a 100 s run from ranking as the top
+/// issue above larger end-of-run idle spans or telemetry gaps).
+const STARTUP_IDLE_WARN_MIN_GPU_SECONDS: f64 = 60.0;
+/// On long runs, startup idle above this many GPU-seconds is still reported
+/// even when its share of the total run span is below 10%.
+const STARTUP_IDLE_LONG_RUN_MIN_GPU_SECONDS: f64 = 600.0;
+/// Startup idle above this share of the run span (and above the GPU-seconds
+/// warning floor) is critical.
 const STARTUP_IDLE_CRITICAL_SPAN_FRACTION: f64 = 0.50;
+/// Minimum undeclared idle duration at the end of a run to report
+/// `gpu_idle_at_end`.
+const END_IDLE_MIN_SECONDS: f64 = 20.0;
+/// Minimum share of the run span for `gpu_idle_at_end` (unless absolute
+/// GPU-seconds lost reaches [`END_IDLE_LONG_RUN_MIN_GPU_SECONDS`]).
+const END_IDLE_MIN_SPAN_FRACTION: f64 = 0.10;
+/// Minimum GPU-seconds lost for `gpu_idle_at_end` to trigger on a long run
+/// regardless of span fraction.
+const END_IDLE_LONG_RUN_MIN_GPU_SECONDS: f64 = 300.0;
+/// Minimum GPU-seconds lost for `gpu_idle_at_end` to reach `Warn` severity.
+const END_IDLE_WARN_MIN_GPU_SECONDS: f64 = 30.0;
+/// Minimum share of observed GPU time that must be undeclared-idle for
+/// `gpu_mostly_idle`.
+const MOSTLY_IDLE_MIN_OBSERVED_FRACTION: f64 = 0.50;
+/// Minimum absolute undeclared idle duration (seconds) that satisfies the
+/// duration clause of `gpu_mostly_idle` (5 minutes).
+const MOSTLY_IDLE_MIN_DURATION_SECONDS: f64 = 300.0;
+/// Minimum GPU-seconds lost before `gpu_mostly_idle` triggers.
+const MOSTLY_IDLE_MIN_GPU_SECONDS: f64 = 60.0;
+/// Minimum resident VRAM (MiB) treated as meaningful memory held while idle.
+const SIGNIFICANT_IDLE_VRAM_MIB: f64 = 100.0;
+/// Minimum resident VRAM (MiB) called out explicitly on end-of-run idle.
+const SIGNIFICANT_END_IDLE_VRAM_MIB: f64 = 256.0;
 /// Minimum normalized autocorrelation at the dominant lag.
 const PERIODIC_MIN_AUTOCORRELATION: f64 = 0.40;
 /// Minimum p90 − p10 utilization swing, in percentage points.
@@ -114,6 +147,14 @@ const SHORT_SUMMARY_DEVICE_MIN_CHARS: usize = 5;
 
 /// The numbers of one detector that its one-line phrase states.
 enum ShortSummaryFacts<'a> {
+    /// GPU did no work for the entire observed duration.
+    GpuNeverUsed { duration_seconds: f64 },
+    /// GPU was undeclared-idle for most of the observed run.
+    GpuMostlyIdle { idle_seconds: f64, idle_pct: f64 },
+    /// Undeclared idle seconds after the last busy sample.
+    GpuIdleAtEnd { idle_seconds: f64 },
+    /// Subset of allocated GPUs did no work while other(s) were busy.
+    UnusedGpus { idle_count: usize, total: usize },
     /// Undeclared idle seconds before the GPUs became active.
     StartupIdle { idle_seconds: f64 },
     /// Low end of the utilization swing and the period of the dips.
@@ -144,6 +185,19 @@ enum ShortSummaryFacts<'a> {
 fn short_summary(facts: ShortSummaryFacts<'_>) -> String {
     let duration = human_duration;
     let phrase = match facts {
+        ShortSummaryFacts::GpuNeverUsed { duration_seconds } => {
+            format!("GPU did no work for {}", duration(duration_seconds))
+        }
+        ShortSummaryFacts::GpuMostlyIdle {
+            idle_seconds,
+            idle_pct,
+        } => format!("GPU idle {} ({idle_pct:.0}%)", duration(idle_seconds)),
+        ShortSummaryFacts::GpuIdleAtEnd { idle_seconds } => {
+            format!("GPU idle for the last {}", duration(idle_seconds))
+        }
+        ShortSummaryFacts::UnusedGpus { idle_count, total } => {
+            format!("{idle_count} of {total} GPUs did no work")
+        }
         ShortSummaryFacts::StartupIdle { idle_seconds } => {
             format!("GPUs idle for the first {}", duration(idle_seconds))
         }
@@ -316,8 +370,19 @@ pub(crate) struct DeviceActiveMean {
     pub(crate) sample_count: usize,
 }
 
-/// Runs every detector and returns findings, most severe first (detector
-/// order breaks ties).
+/// Internal ranking metadata pairing a detected finding with its estimated
+/// GPU-seconds lost so utilization waste findings rank above telemetry findings
+/// and by impact at equal severity.
+struct ScoredFinding {
+    finding: PatternFinding,
+    gpu_seconds_lost: f64,
+    is_telemetry_gap: bool,
+    order: usize,
+}
+
+/// Runs every detector and returns findings, most severe first. At equal
+/// severity, GPU utilization findings rank above telemetry findings and by
+/// estimated GPU-seconds lost (detector order breaks remaining ties).
 ///
 /// `interval_s` is the sampling interval, `idle_threshold_pct` the GPU
 /// utilization at or below which a GPU counts as idle, and
@@ -334,26 +399,68 @@ pub(crate) fn analyze_telemetry_patterns(
 ) -> Vec<PatternFinding> {
     let ticks = sorted_finite_ticks(ticks);
     let interval = interval_s.max(1) as f64;
+    let device_count = distinct_device_count(devices);
     let context = Context {
         ticks: &ticks,
         interval,
         idle_threshold_pct,
         declared_idle_windows,
+        device_count,
     };
     let activation = context.activation_rel_s();
 
-    let mut findings: Vec<PatternFinding> = [
-        detect_startup_idle(&context, activation),
-        detect_periodic_dips(&context, activation),
-        detect_gpu_imbalance(&context, devices),
-        detect_vram_growth(&context),
-        detect_telemetry_gaps(&context),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    findings.sort_by_key(|finding| std::cmp::Reverse(finding.severity));
-    findings
+    let mut scored: Vec<ScoredFinding> = Vec::new();
+    let mut push = |item: Option<(PatternFinding, f64)>, is_telemetry_gap: bool| {
+        if let Some((finding, gpu_seconds_lost)) = item {
+            let order = scored.len();
+            scored.push(ScoredFinding {
+                finding,
+                gpu_seconds_lost,
+                is_telemetry_gap,
+                order,
+            });
+        }
+    };
+
+    let never_used = detect_gpu_never_used(&context, devices);
+    if never_used.is_some() {
+        push(never_used, false);
+    } else {
+        let startup = detect_startup_idle(&context, activation);
+        let startup_idle_s = startup.as_ref().map_or(0.0, |(_, s)| *s);
+        let end_idle = detect_gpu_idle_at_end(&context, activation);
+        let end_idle_s = end_idle.as_ref().map_or(0.0, |(_, s)| *s);
+        let mostly_idle = detect_gpu_mostly_idle(&context, startup_idle_s, end_idle_s);
+        push(mostly_idle, false);
+        push(startup, false);
+        push(end_idle, false);
+        push(
+            detect_periodic_dips(&context, activation).map(|f| (f, 0.0)),
+            false,
+        );
+        push(detect_gpu_imbalance(&context, devices), false);
+        push(detect_vram_growth(&context).map(|f| (f, 0.0)), false);
+    }
+    push(detect_telemetry_gaps(&context).map(|f| (f, 0.0)), true);
+
+    scored.sort_by(|a, b| {
+        b.finding
+            .severity
+            .cmp(&a.finding.severity)
+            .then_with(|| a.is_telemetry_gap.cmp(&b.is_telemetry_gap))
+            .then_with(|| b.gpu_seconds_lost.total_cmp(&a.gpu_seconds_lost))
+            .then_with(|| a.order.cmp(&b.order))
+    });
+    scored.into_iter().map(|s| s.finding).collect()
+}
+
+fn distinct_device_count(devices: &[DevicePoint]) -> usize {
+    let unique: BTreeSet<(&str, &str)> = devices
+        .iter()
+        .filter(|p| p.rel_s.is_finite() && p.util_pct.is_finite())
+        .map(|p| (p.node.as_str(), p.device.as_str()))
+        .collect();
+    unique.len().max(1)
 }
 
 /// Mean and p95 utilization of every device over the active window of the
@@ -382,6 +489,7 @@ pub(crate) fn device_active_means(
         interval: 1.0,
         idle_threshold_pct,
         declared_idle_windows,
+        device_count: distinct_device_count(devices),
     };
     device_means(&context.active_device_points(devices))
 }
@@ -433,6 +541,23 @@ struct Context<'a> {
     interval: f64,
     idle_threshold_pct: f64,
     declared_idle_windows: &'a [(f64, f64)],
+    device_count: usize,
+}
+
+/// Summary of observed GPU time and idle time across the run under the
+/// stall-capped interval rule.
+struct ObservedGpuTotals {
+    observed_ticks: usize,
+    any_busy: bool,
+    first_observed: f64,
+    last_observed: f64,
+    observed_s: f64,
+    undeclared_idle_s: f64,
+    declared_idle_s: f64,
+    mean_util_pct: f64,
+    peak_vram_mib: Option<f64>,
+    idle_power_w: Option<f64>,
+    idle_power_limit_w: Option<f64>,
 }
 
 impl Context<'_> {
@@ -525,9 +650,403 @@ impl Context<'_> {
         }
         covered
     }
+
+    fn observed_gpu_totals(&self) -> Option<ObservedGpuTotals> {
+        let mut observed_ticks = 0usize;
+        let mut any_busy = false;
+        let mut first_observed: Option<f64> = None;
+        let mut last_observed: Option<f64> = None;
+        let mut util_sum = 0.0;
+        let mut non_partial_peak_vram: Option<f64> = None;
+        let mut any_peak_vram: Option<f64> = None;
+        let mut idle_power_sum = 0.0;
+        let mut idle_power_count = 0usize;
+        let mut idle_limit_sum = 0.0;
+        let mut idle_limit_count = 0usize;
+
+        for tick in self.ticks {
+            let Some(util) = Self::observed_util(tick) else {
+                continue;
+            };
+            observed_ticks += 1;
+            util_sum += util;
+            if util > self.idle_threshold_pct {
+                any_busy = true;
+            } else {
+                if let Some(p) = tick.power_w.filter(|v| v.is_finite()) {
+                    idle_power_sum += p;
+                    idle_power_count += 1;
+                }
+                if let Some(l) = tick.power_limit_w.filter(|v| v.is_finite()) {
+                    idle_limit_sum += l;
+                    idle_limit_count += 1;
+                }
+            }
+            first_observed.get_or_insert(tick.rel_s);
+            last_observed = Some(tick.rel_s);
+            if let Some(vram) = tick.vram_used_mib.filter(|v| v.is_finite() && *v >= 0.0) {
+                any_peak_vram = Some(any_peak_vram.map_or(vram, |p| p.max(vram)));
+                if !tick.partial_coverage {
+                    non_partial_peak_vram =
+                        Some(non_partial_peak_vram.map_or(vram, |p| p.max(vram)));
+                }
+            }
+        }
+        if observed_ticks < 2 {
+            return None;
+        }
+        let stall_threshold = 2.0 * self.interval;
+        let mut observed_s = 0.0;
+        let mut idle_s = 0.0;
+        let mut declared_idle_s = 0.0;
+        for pair in self.ticks.windows(2) {
+            let left = &pair[0];
+            let right = &pair[1];
+            let Some(util) = Self::observed_util(left) else {
+                continue;
+            };
+            let stretch = (right.rel_s - left.rel_s).max(0.0);
+            if stretch <= 0.0 {
+                continue;
+            }
+            let credited = if stretch > stall_threshold {
+                self.interval
+            } else {
+                stretch
+            };
+            observed_s += credited;
+            if util <= self.idle_threshold_pct {
+                idle_s += credited;
+                declared_idle_s += self.declared_overlap(left.rel_s, left.rel_s + credited);
+            }
+        }
+        if observed_s <= 0.0 {
+            return None;
+        }
+        let undeclared_idle_s = (idle_s - declared_idle_s).max(0.0);
+        Some(ObservedGpuTotals {
+            observed_ticks,
+            any_busy,
+            first_observed: first_observed?,
+            last_observed: last_observed?,
+            observed_s,
+            undeclared_idle_s,
+            declared_idle_s,
+            mean_util_pct: util_sum / observed_ticks as f64,
+            peak_vram_mib: non_partial_peak_vram.or(any_peak_vram),
+            idle_power_w: (idle_power_count > 0).then(|| idle_power_sum / idle_power_count as f64),
+            idle_power_limit_w: (idle_limit_count > 0)
+                .then(|| idle_limit_sum / idle_limit_count as f64),
+        })
+    }
 }
 
-fn detect_startup_idle(context: &Context<'_>, activation: Option<f64>) -> Option<PatternFinding> {
+/// Detects a GPU run where every observed GPU sample (both fleet mean and
+/// per-device readings) remained at or below the idle threshold (`ANA-01`).
+/// Ranked Critical and above telemetry findings. Multi-GPU runs where one
+/// device is active while siblings stay idle fall through to
+/// [`detect_gpu_imbalance`] (`gpu_unused_devices`).
+fn detect_gpu_never_used(
+    context: &Context<'_>,
+    devices: &[DevicePoint],
+) -> Option<(PatternFinding, f64)> {
+    let totals = context.observed_gpu_totals()?;
+    let any_device_busy = devices.iter().any(|point| {
+        point.rel_s.is_finite()
+            && point.util_pct.is_finite()
+            && point.util_pct > context.idle_threshold_pct
+    });
+    if totals.any_busy
+        || any_device_busy
+        || totals.observed_ticks < 2
+        || totals.undeclared_idle_s < context.interval
+    {
+        return None;
+    }
+    let dur = human_duration(totals.undeclared_idle_s);
+    let summary = match totals.peak_vram_mib {
+        Some(vram) if vram >= SIGNIFICANT_IDLE_VRAM_MIB => format!(
+            "The GPU did no work: {:.0}% busy for the whole {dur}, while holding {} of memory. \
+             Check that your code uses the GPU (e.g. `torch.cuda.is_available()`), or drop `gpus:`.",
+            totals.mean_util_pct,
+            format_memory_mib(vram)
+        ),
+        Some(vram) => format!(
+            "The GPU did no work: {:.0}% busy for the whole {dur} (peak memory {}). \
+             Check that your code uses the GPU (e.g. `torch.cuda.is_available()`), or drop `gpus:`.",
+            totals.mean_util_pct,
+            format_memory_mib(vram)
+        ),
+        None => format!(
+            "The GPU did no work: {:.0}% busy for the whole {dur}. \
+             Check that your code uses the GPU (e.g. `torch.cuda.is_available()`), or drop `gpus:`.",
+            totals.mean_util_pct
+        ),
+    };
+    let mut evidence = vec![
+        ("idle".to_string(), dur),
+        (
+            "mean util".to_string(),
+            format!("{:.0}%", totals.mean_util_pct),
+        ),
+        (
+            "idle threshold".to_string(),
+            format!("<= {:.0}%", context.idle_threshold_pct),
+        ),
+    ];
+    if let Some(vram) = totals.peak_vram_mib {
+        evidence.push(("peak memory".to_string(), format_memory_mib(vram)));
+    }
+    if totals.declared_idle_s > 0.0 {
+        evidence.push((
+            "declared idle".to_string(),
+            format!("{} excluded", human_duration(totals.declared_idle_s)),
+        ));
+    }
+    if let Some(power) = totals.idle_power_w {
+        evidence.push((
+            "idle power".to_string(),
+            match totals.idle_power_limit_w {
+                Some(limit) => format!("{power:.0} W of {limit:.0} W"),
+                None => format!("{power:.0} W"),
+            },
+        ));
+    }
+    let gpu_seconds_lost = totals.undeclared_idle_s * context.device_count as f64;
+    Some((
+        PatternFinding {
+            id: "gpu_never_used".to_string(),
+            severity: PatternSeverity::Critical,
+            title: "GPU never used".to_string(),
+            short_summary: short_summary(ShortSummaryFacts::GpuNeverUsed {
+                duration_seconds: totals.undeclared_idle_s,
+            }),
+            summary,
+            window_rel_s: Some((totals.first_observed, totals.last_observed)),
+            evidence,
+        },
+        gpu_seconds_lost,
+    ))
+}
+
+/// Detects a GPU run that was undeclared-idle for at least half of observed GPU
+/// time and either >= 5 minutes or >= 50% of the run (`ANA-01`), without
+/// duplicating a startup-idle or end-of-run-idle finding that already explains
+/// the bulk of the idle time.
+fn detect_gpu_mostly_idle(
+    context: &Context<'_>,
+    startup_gpu_s: f64,
+    end_gpu_s: f64,
+) -> Option<(PatternFinding, f64)> {
+    let totals = context.observed_gpu_totals()?;
+    if !totals.any_busy {
+        return None;
+    }
+    let span = context.span();
+    let observed_frac = totals.undeclared_idle_s / totals.observed_s;
+    let span_frac = if span > 0.0 {
+        totals.undeclared_idle_s / span
+    } else {
+        0.0
+    };
+    let gpu_seconds_lost = totals.undeclared_idle_s * context.device_count as f64;
+    if observed_frac < MOSTLY_IDLE_MIN_OBSERVED_FRACTION
+        || gpu_seconds_lost < MOSTLY_IDLE_MIN_GPU_SECONDS
+        || (totals.undeclared_idle_s < MOSTLY_IDLE_MIN_DURATION_SECONDS
+            && span_frac < MOSTLY_IDLE_MIN_OBSERVED_FRACTION)
+    {
+        return None;
+    }
+    // Suppress when a more specific startup-idle or end-of-run-idle finding
+    // already accounts for at least 80% of the undeclared idle GPU-seconds.
+    if startup_gpu_s >= 0.80 * gpu_seconds_lost || end_gpu_s >= 0.80 * gpu_seconds_lost {
+        return None;
+    }
+    let severity =
+        if observed_frac >= 0.75 || totals.undeclared_idle_s >= MOSTLY_IDLE_MIN_DURATION_SECONDS {
+            PatternSeverity::Critical
+        } else {
+            PatternSeverity::Warn
+        };
+    let dur = human_duration(totals.undeclared_idle_s);
+    let mut evidence = vec![
+        ("undeclared idle".to_string(), dur.clone()),
+        (
+            "share of observed".to_string(),
+            format!("{:.0}%", observed_frac * 100.0),
+        ),
+        (
+            "idle threshold".to_string(),
+            format!("<= {:.0}%", context.idle_threshold_pct),
+        ),
+    ];
+    if totals.declared_idle_s > 0.0 {
+        evidence.push((
+            "declared idle".to_string(),
+            format!("{} excluded", human_duration(totals.declared_idle_s)),
+        ));
+    }
+    Some((
+        PatternFinding {
+            id: "gpu_mostly_idle".to_string(),
+            severity,
+            title: "GPU mostly idle".to_string(),
+            short_summary: short_summary(ShortSummaryFacts::GpuMostlyIdle {
+                idle_seconds: totals.undeclared_idle_s,
+                idle_pct: observed_frac * 100.0,
+            }),
+            summary: format!(
+                "The GPU was idle for {dur} ({:.0}% of observed GPU time, excluding planned idle). \
+                 Check for CPU or I/O bottlenecks, data loading stalls, or wait periods holding \
+                 the GPU allocation.",
+                observed_frac * 100.0
+            ),
+            window_rel_s: Some((totals.first_observed, totals.last_observed)),
+            evidence,
+        },
+        gpu_seconds_lost,
+    ))
+}
+
+/// Detects a significant undeclared idle span after the last busy sample
+/// through the end of the job (`ANA-16`), noting when GPU memory remained
+/// allocated.
+fn detect_gpu_idle_at_end(
+    context: &Context<'_>,
+    activation: Option<f64>,
+) -> Option<(PatternFinding, f64)> {
+    let _activation = activation?;
+    let last_busy_idx = context
+        .ticks
+        .iter()
+        .rposition(|tick| context.is_busy(tick))?;
+    let last_busy_s = context.ticks[last_busy_idx].rel_s;
+    let first_idle_idx = ((last_busy_idx + 1)..context.ticks.len()).find(|&idx| {
+        Context::observed_util(&context.ticks[idx])
+            .is_some_and(|util| util <= context.idle_threshold_pct)
+    })?;
+    let first_idle_s = context.ticks[first_idle_idx].rel_s;
+    let last_observed_s = context
+        .ticks
+        .iter()
+        .rev()
+        .find(|tick| Context::observed_util(tick).is_some())?
+        .rel_s;
+    let span = context.span();
+    if span <= 0.0 || last_observed_s <= first_idle_s || first_idle_s <= last_busy_s {
+        return None;
+    }
+
+    let stall_threshold = 2.0 * context.interval;
+    let mut idle = 0.0;
+    let mut declared = 0.0;
+    for pair in context.ticks[first_idle_idx..].windows(2) {
+        let left = &pair[0];
+        let right = &pair[1];
+        let Some(util) = Context::observed_util(left) else {
+            continue;
+        };
+        if util > context.idle_threshold_pct {
+            continue;
+        }
+        let stretch = (right.rel_s - left.rel_s).max(0.0);
+        if stretch <= 0.0 {
+            continue;
+        }
+        let credited = if stretch > stall_threshold {
+            context.interval
+        } else {
+            stretch
+        };
+        idle += credited;
+        declared += context.declared_overlap(left.rel_s, left.rel_s + credited);
+    }
+    if idle <= 0.0 {
+        return None;
+    }
+    let undeclared = (idle - declared).max(0.0);
+    let fraction = undeclared / span;
+    let gpu_seconds_lost = undeclared * context.device_count as f64;
+    if undeclared < END_IDLE_MIN_SECONDS
+        || (fraction < END_IDLE_MIN_SPAN_FRACTION
+            && gpu_seconds_lost < END_IDLE_LONG_RUN_MIN_GPU_SECONDS)
+    {
+        return None;
+    }
+    let severity = if fraction >= STARTUP_IDLE_CRITICAL_SPAN_FRACTION
+        && gpu_seconds_lost >= STARTUP_IDLE_WARN_MIN_GPU_SECONDS
+    {
+        PatternSeverity::Critical
+    } else if gpu_seconds_lost >= END_IDLE_WARN_MIN_GPU_SECONDS {
+        PatternSeverity::Warn
+    } else {
+        PatternSeverity::Info
+    };
+
+    let trailing_vrams: Vec<f64> = context.ticks[first_idle_idx..]
+        .iter()
+        .filter(|tick| !tick.is_gap && !tick.partial_coverage)
+        .filter_map(|tick| tick.vram_used_mib.filter(|v| v.is_finite() && *v >= 0.0))
+        .collect();
+    let held_vram_mib =
+        percentile(&trailing_vrams, 50.0).filter(|&mib| mib >= SIGNIFICANT_END_IDLE_VRAM_MIB);
+
+    let dur = human_duration(undeclared);
+    let summary = match held_vram_mib {
+        Some(vram) => format!(
+            "The GPU sat idle for the last {dur} of the job ({:.0}% of the run) while still \
+             holding {} of memory. Check for post-processing, checkpoint writing, or a process \
+             that hung after GPU work finished.",
+            fraction * 100.0,
+            format_memory_mib(vram)
+        ),
+        None => format!(
+            "The GPU sat idle for the last {dur} of the job ({:.0}% of the run) after GPU work \
+             finished. Check for slow teardown, post-processing, or artifact staging holding the \
+             allocation.",
+            fraction * 100.0
+        ),
+    };
+    let mut evidence = vec![
+        ("idle at end".to_string(), dur),
+        (
+            "share of run".to_string(),
+            format!("{:.0}%", fraction * 100.0),
+        ),
+        (
+            "idle threshold".to_string(),
+            format!("<= {:.0}%", context.idle_threshold_pct),
+        ),
+    ];
+    if let Some(vram) = held_vram_mib {
+        evidence.push(("memory held".to_string(), format_memory_mib(vram)));
+    }
+    if declared > 0.0 {
+        evidence.push((
+            "declared idle".to_string(),
+            format!("{} excluded", human_duration(declared)),
+        ));
+    }
+    Some((
+        PatternFinding {
+            id: "gpu_idle_at_end".to_string(),
+            severity,
+            title: "GPU idle at end".to_string(),
+            short_summary: short_summary(ShortSummaryFacts::GpuIdleAtEnd {
+                idle_seconds: undeclared,
+            }),
+            summary,
+            window_rel_s: Some((first_idle_s, last_observed_s)),
+            evidence,
+        },
+        gpu_seconds_lost,
+    ))
+}
+
+fn detect_startup_idle(
+    context: &Context<'_>,
+    activation: Option<f64>,
+) -> Option<(PatternFinding, f64)> {
     let activation = activation?;
     let first_observed = context
         .ticks
@@ -572,10 +1091,16 @@ fn detect_startup_idle(context: &Context<'_>, activation: Option<f64>) -> Option
     }
     let undeclared = (idle - declared).max(0.0);
     let fraction = undeclared / span;
-    if undeclared < STARTUP_IDLE_MIN_SECONDS || fraction < STARTUP_IDLE_MIN_SPAN_FRACTION {
+    let gpu_seconds_lost = undeclared * context.device_count as f64;
+    if undeclared < STARTUP_IDLE_MIN_SECONDS
+        || (fraction < STARTUP_IDLE_MIN_SPAN_FRACTION
+            && gpu_seconds_lost < STARTUP_IDLE_LONG_RUN_MIN_GPU_SECONDS)
+    {
         return None;
     }
-    let severity = if fraction >= STARTUP_IDLE_CRITICAL_SPAN_FRACTION {
+    let severity = if gpu_seconds_lost < STARTUP_IDLE_WARN_MIN_GPU_SECONDS {
+        PatternSeverity::Info
+    } else if fraction >= STARTUP_IDLE_CRITICAL_SPAN_FRACTION {
         PatternSeverity::Critical
     } else {
         PatternSeverity::Warn
@@ -612,23 +1137,26 @@ fn detect_startup_idle(context: &Context<'_>, activation: Option<f64>) -> Option
             },
         ));
     }
-    Some(PatternFinding {
-        id: "startup_idle".to_string(),
-        severity,
-        title: "Slow GPU start".to_string(),
-        short_summary: short_summary(ShortSummaryFacts::StartupIdle {
-            idle_seconds: undeclared,
-        }),
-        summary: format!(
-            "GPUs stayed idle for {} ({:.0}% of the run) before utilization rose \
-             above {:.0}%; model loading, data staging, or compilation held the allocation.",
-            human_duration(undeclared),
-            fraction * 100.0,
-            context.idle_threshold_pct
-        ),
-        window_rel_s: Some((first_observed, activation)),
-        evidence,
-    })
+    Some((
+        PatternFinding {
+            id: "startup_idle".to_string(),
+            severity,
+            title: "Slow GPU start".to_string(),
+            short_summary: short_summary(ShortSummaryFacts::StartupIdle {
+                idle_seconds: undeclared,
+            }),
+            summary: format!(
+                "GPUs stayed idle for {} ({:.0}% of the run) before utilization rose \
+                 above {:.0}%; model loading, data staging, or compilation held the allocation.",
+                human_duration(undeclared),
+                fraction * 100.0,
+                context.idle_threshold_pct
+            ),
+            window_rel_s: Some((first_observed, activation)),
+            evidence,
+        },
+        gpu_seconds_lost,
+    ))
 }
 
 /// Strongest local autocorrelation maximum in `2..=max_lag` of a regularly
@@ -794,12 +1322,162 @@ fn detect_periodic_dips(context: &Context<'_>, activation: Option<f64>) -> Optio
     })
 }
 
-fn detect_gpu_imbalance(context: &Context<'_>, devices: &[DevicePoint]) -> Option<PatternFinding> {
+/// Formats a slice of devices concisely, collapsing contiguous GPU indices on
+/// the same node into ranges (`GPU 1-3` or `node02 GPU 0-3`).
+fn format_device_group(devices: &[&DeviceActiveMean], multi_node: bool) -> String {
+    let mut by_node: BTreeMap<&str, Vec<&DeviceActiveMean>> = BTreeMap::new();
+    for &dev in devices {
+        by_node.entry(dev.node.as_str()).or_default().push(dev);
+    }
+    let mut parts = Vec::new();
+    for (node, devs) in by_node {
+        let mut indices: Vec<u64> = Vec::new();
+        let mut unindexed: Vec<&str> = Vec::new();
+        for dev in devs {
+            if let Some(idx) = dev.index {
+                indices.push(idx);
+            } else {
+                unindexed.push(dev.name.as_str());
+            }
+        }
+        indices.sort_unstable();
+        indices.dedup();
+        let mut node_parts = Vec::new();
+        let mut i = 0;
+        while i < indices.len() {
+            let start = indices[i];
+            let mut end = start;
+            while i + 1 < indices.len() && indices[i + 1] == end + 1 {
+                i += 1;
+                end = indices[i];
+            }
+            let label = if start == end {
+                format!("GPU {start}")
+            } else {
+                format!("GPU {start}-{end}")
+            };
+            node_parts.push(if multi_node && !node.is_empty() {
+                format!("{node} {label}")
+            } else {
+                label
+            });
+            i += 1;
+        }
+        for name in unindexed {
+            node_parts.push(if multi_node && !node.is_empty() {
+                device_on_node(node, name)
+            } else {
+                name.to_string()
+            });
+        }
+        parts.extend(node_parts);
+    }
+    parts.join(", ")
+}
+
+fn detect_gpu_imbalance(
+    context: &Context<'_>,
+    devices: &[DevicePoint],
+) -> Option<(PatternFinding, f64)> {
     let points = context.active_device_points(devices);
     let device_means = device_means(&points);
     if device_means.len() < 2 {
         return None;
     }
+    let window = match (
+        points.iter().map(|p| p.rel_s).reduce(f64::min),
+        points.iter().map(|p| p.rel_s).reduce(f64::max),
+    ) {
+        (Some(start), Some(end)) => Some((start, end)),
+        _ => None,
+    };
+
+    // ANA-08: detect when one or more GPUs are busy while other GPU(s) did no
+    // work (all observed active-window samples <= idle threshold) BEFORE the
+    // spread/lagging check.
+    let mut max_by_device: BTreeMap<(&str, &str), f64> = BTreeMap::new();
+    for point in &points {
+        let entry = max_by_device
+            .entry((point.node.as_str(), point.device.as_str()))
+            .or_insert(f64::NEG_INFINITY);
+        *entry = entry.max(point.util_pct);
+    }
+    let idle_devices: Vec<&DeviceActiveMean> = device_means
+        .iter()
+        .filter(|dev| {
+            max_by_device
+                .get(&(dev.node.as_str(), dev.device.as_str()))
+                .is_some_and(|&max_u| max_u <= context.idle_threshold_pct)
+        })
+        .collect();
+    let busy_devices: Vec<&DeviceActiveMean> = device_means
+        .iter()
+        .filter(|dev| dev.mean_pct > context.idle_threshold_pct)
+        .collect();
+    if !idle_devices.is_empty() && !busy_devices.is_empty() {
+        let multi_node = device_means
+            .iter()
+            .map(|d| d.node.as_str())
+            .collect::<BTreeSet<_>>()
+            .len()
+            > 1;
+        let idle_list = format_device_group(&idle_devices, multi_node);
+        let busy_list = format_device_group(&busy_devices, multi_node);
+        let idle_mean = mean(idle_devices.iter().map(|d| d.mean_pct)).unwrap_or(0.0);
+        let busy_mean = mean(busy_devices.iter().map(|d| d.mean_pct)).unwrap_or(0.0);
+        let n_idle = idle_devices.len();
+        let n_busy = busy_devices.len();
+        let total = device_means.len();
+        let summary = if n_busy == 1 {
+            format!(
+                "{n_idle} of {total} GPUs did no work ({idle_list} at {idle_mean:.0}%); only \
+                 {busy_list} was busy ({busy_mean:.0}%). Your program probably uses one GPU: \
+                 request `gpus: 1`, or start it with a multi-GPU launcher (torchrun, accelerate, \
+                 tensor parallel)."
+            )
+        } else {
+            format!(
+                "{n_idle} of {total} GPUs did no work ({idle_list} at {idle_mean:.0}%); only \
+                 {busy_list} were busy (mean {busy_mean:.0}%). Request `gpus: {n_busy}`, or \
+                 check your multi-GPU launcher configuration."
+            )
+        };
+        let active_span_s = window
+            .map(|(s, e)| (e - s).max(context.interval))
+            .unwrap_or(context.interval);
+        let gpu_seconds_lost = n_idle as f64 * active_span_s;
+        let severity = if n_idle * 2 >= total {
+            PatternSeverity::Critical
+        } else {
+            PatternSeverity::Warn
+        };
+        return Some((
+            PatternFinding {
+                id: "gpu_unused_devices".to_string(),
+                severity,
+                title: "Unused GPUs".to_string(),
+                short_summary: short_summary(ShortSummaryFacts::UnusedGpus {
+                    idle_count: n_idle,
+                    total,
+                }),
+                summary,
+                window_rel_s: window,
+                evidence: vec![
+                    (
+                        "idle GPUs".to_string(),
+                        format!("{idle_list} ({idle_mean:.0}%)"),
+                    ),
+                    (
+                        "busy GPUs".to_string(),
+                        format!("{busy_list} ({busy_mean:.0}%)"),
+                    ),
+                    ("devices".to_string(), total.to_string()),
+                ],
+            },
+            gpu_seconds_lost,
+        ));
+    }
+
     let mut by_tick: BTreeMap<i64, Vec<f64>> = BTreeMap::new();
     for point in &points {
         by_tick
@@ -847,13 +1525,6 @@ fn detect_gpu_imbalance(context: &Context<'_>, devices: &[DevicePoint]) -> Optio
         return None;
     }
     let typical_spread = percentile(&spreads, 50.0).unwrap_or(0.0);
-    let window = match (
-        points.iter().map(|p| p.rel_s).reduce(f64::min),
-        points.iter().map(|p| p.rel_s).reduce(f64::max),
-    ) {
-        (Some(start), Some(end)) => Some((start, end)),
-        _ => None,
-    };
     let (short_facts, summary, mut evidence) = if lagging {
         (
             ShortSummaryFacts::LaggingGpu {
@@ -880,10 +1551,10 @@ fn detect_gpu_imbalance(context: &Context<'_>, devices: &[DevicePoint]) -> Optio
                 wide_tick_fraction: wide_fraction,
             },
             format!(
-                "GPUs differed by more than {IMBALANCE_SPREAD_PP:.0} pp in {:.0}% of active ticks \
-                 (median spread {typical_spread:.0} pp across {} GPUs; median mean \
-                 {median_mean:.0}%), with no single device consistently lagging. Check dynamic \
-                 batching, data sharding, or synchronization barriers.",
+                "GPUs differed by more than {IMBALANCE_SPREAD_PP:.0} percentage points in {:.0}% \
+                 of active samples (typical spread {typical_spread:.0} percentage points across {} \
+                 GPUs), with no single device consistently lagging. Check dynamic batching, data \
+                 sharding, or synchronization barriers.",
                 wide_fraction * 100.0,
                 device_means.len()
             ),
@@ -901,15 +1572,18 @@ fn detect_gpu_imbalance(context: &Context<'_>, devices: &[DevicePoint]) -> Optio
         ),
         ("devices".to_string(), device_means.len().to_string()),
     ]);
-    Some(PatternFinding {
-        id: "gpu_imbalance".to_string(),
-        severity: PatternSeverity::Warn,
-        title: "Uneven GPU utilization".to_string(),
-        short_summary: short_summary(short_facts),
-        summary,
-        window_rel_s: window,
-        evidence,
-    })
+    Some((
+        PatternFinding {
+            id: "gpu_imbalance".to_string(),
+            severity: PatternSeverity::Warn,
+            title: "Uneven GPU utilization".to_string(),
+            short_summary: short_summary(short_facts),
+            summary,
+            window_rel_s: window,
+            evidence,
+        },
+        0.0,
+    ))
 }
 
 /// Reports GPU memory that keeps growing while the GPUs work.
@@ -1617,9 +2291,9 @@ mod tests {
             finding.evidence
         );
         assert!(
-            finding
-                .summary
-                .starts_with("GPUs differed by more than 20 pp in 100% of active ticks"),
+            finding.summary.starts_with(
+                "GPUs differed by more than 20 percentage points in 100% of active samples"
+            ),
             "{}",
             finding.summary
         );
@@ -2372,5 +3046,242 @@ mod tests {
         let findings = analyze_telemetry_patterns(&trailing, &[], DT, IDLE, &[]);
         let gaps = find(&findings, "telemetry_gaps");
         assert_eq!(gaps.window_rel_s, Some((10.0, 110.0)));
+    }
+
+    #[test]
+    fn ana01_gpu_never_used_fires_and_ranks_first_for_idle_and_unused_gpu_runs() {
+        // Mirror synth/idle-gpu: 30 min (1800 s), 0% util, 19.5 GiB (19968 MiB) VRAM held,
+        // plus a telemetry gap to confirm GpuNeverUsed ranks #1 above telemetry findings.
+        let mut idle_gpu_ticks: Vec<PatternTick> = (0..=360)
+            .map(|i| PatternTick {
+                rel_s: (i as u64 * DT) as f64,
+                gpu_util_pct: Some(0.0),
+                vram_used_mib: Some(19_968.0),
+                vram_total_mib: Some(24_564.0),
+                power_w: Some(45.0),
+                power_limit_w: Some(450.0),
+                is_gap: false,
+                partial_coverage: false,
+            })
+            .collect();
+        // Inject a 60 s telemetry gap in the middle so telemetry_gaps also fires.
+        for t in &mut idle_gpu_ticks[100..112] {
+            t.is_gap = true;
+            t.gpu_util_pct = None;
+        }
+        let findings = analyze_telemetry_patterns(&idle_gpu_ticks, &[], DT, IDLE, &[]);
+        assert_eq!(findings[0].id, "gpu_never_used", "{findings:?}");
+        assert_eq!(findings[0].severity, PatternSeverity::Critical);
+        assert!(
+            findings[0].summary.contains("The GPU did no work: 0% busy")
+                && findings[0]
+                    .summary
+                    .contains("while holding 19.5 GiB of memory")
+                && findings[0].summary.contains("torch.cuda.is_available()")
+                && findings[0].summary.contains("drop `gpus:`"),
+            "{}",
+            findings[0].summary
+        );
+        assert!(findings[0].short_summary.chars().count() <= SHORT_SUMMARY_MAX_CHARS);
+        assert!(
+            findings.iter().any(|f| f.id == "telemetry_gaps"),
+            "telemetry_gaps should still be reported below gpu_never_used: {findings:?}"
+        );
+
+        // Mirror synth/unused-gpu: 30 min, 0% util, 1 MiB VRAM.
+        let unused_gpu_ticks: Vec<PatternTick> = (0..=360)
+            .map(|i| PatternTick {
+                rel_s: (i as u64 * DT) as f64,
+                gpu_util_pct: Some(0.0),
+                vram_used_mib: Some(1.0),
+                vram_total_mib: Some(24_564.0),
+                power_w: Some(25.0),
+                power_limit_w: Some(450.0),
+                is_gap: false,
+                partial_coverage: false,
+            })
+            .collect();
+        let findings = analyze_telemetry_patterns(&unused_gpu_ticks, &[], DT, IDLE, &[]);
+        assert_eq!(findings[0].id, "gpu_never_used", "{findings:?}");
+        assert_eq!(findings[0].severity, PatternSeverity::Critical);
+        assert!(
+            findings[0]
+                .summary
+                .contains("The GPU did no work: 0% busy for the whole 30m")
+                && findings[0].summary.contains("1 MiB"),
+            "{}",
+            findings[0].summary
+        );
+
+        // CPU-only run (no observed GPU samples) must NEVER trigger gpu_never_used.
+        let cpu_only: Vec<PatternTick> = (0..=60)
+            .map(|i| PatternTick {
+                rel_s: (i as u64 * DT) as f64,
+                gpu_util_pct: None,
+                vram_used_mib: None,
+                vram_total_mib: None,
+                power_w: None,
+                power_limit_w: None,
+                is_gap: false,
+                partial_coverage: false,
+            })
+            .collect();
+        assert!(analyze_telemetry_patterns(&cpu_only, &[], DT, IDLE, &[]).is_empty());
+    }
+
+    #[test]
+    fn ana01_gpu_mostly_idle_fires_on_intermittent_waste_and_ranks_above_telemetry_gaps() {
+        // 10 min run (120 ticks at 5s): intermittent short busy bursts (20% busy, 80% idle)
+        // plus a 60 s telemetry gap.
+        let mut ticks: Vec<PatternTick> = (0..=120)
+            .map(|i| {
+                let busy = (i % 15) < 3;
+                tick(i, if busy { 85.0 } else { 0.0 })
+            })
+            .collect();
+        for t in &mut ticks[50..62] {
+            t.is_gap = true;
+            t.gpu_util_pct = None;
+        }
+        let findings = analyze_telemetry_patterns(&ticks, &[], DT, IDLE, &[]);
+        assert_eq!(findings[0].id, "gpu_mostly_idle", "{findings:?}");
+        assert_eq!(findings[0].severity, PatternSeverity::Critical);
+        assert!(findings[0].short_summary.chars().count() <= SHORT_SUMMARY_MAX_CHARS);
+        assert!(findings.iter().any(|f| f.id == "telemetry_gaps"));
+    }
+
+    #[test]
+    fn ana08_unused_gpus_on_four_gpu_run_names_busy_and_idle_devices_plainly() {
+        // Mirror synth/uneven-4gpu: GPU 0 at 97%, GPUs 1-3 at 0%.
+        let devices = device_points(
+            &[
+                ("node-01", "0", 97.0),
+                ("node-01", "1", 0.0),
+                ("node-01", "2", 0.0),
+                ("node-01", "3", 0.0),
+            ],
+            40,
+        );
+        let findings =
+            analyze_telemetry_patterns(&series(&steady(40, 24.25)), &devices, DT, IDLE, &[]);
+        assert_eq!(findings[0].id, "gpu_unused_devices", "{findings:?}");
+        assert_eq!(findings[0].severity, PatternSeverity::Critical);
+        assert!(
+            !ids(&findings).contains(&"gpu_imbalance"),
+            "unused-GPUs finding replaces generic gpu_imbalance: {findings:?}"
+        );
+        let summary = &findings[0].summary;
+        assert!(
+            summary.contains("3 of 4 GPUs did no work (GPU 1-3 at 0%); only GPU 0 was busy (97%).")
+                && summary.contains("request `gpus: 1`")
+                && summary.contains("torchrun"),
+            "{summary}"
+        );
+        for jargon in ["median mean", "ticks", " pp"] {
+            assert!(
+                !summary.contains(jargon),
+                "unexpected jargon '{jargon}' in summary: {summary}"
+            );
+        }
+        assert_eq!(findings[0].short_summary, "3 of 4 GPUs did no work");
+    }
+
+    #[test]
+    fn ana16_gpu_idle_at_end_and_gpu_seconds_ranking_outrank_short_startup_idle() {
+        // Mirror job 194: 10 s startup idle (ticks 0..2), busy 10..30 s, gap 35..60 s,
+        // then 0% idle from 65..100 s (35 s) holding 594 MiB VRAM.
+        let mut ticks = Vec::new();
+        for step in (0..=100).step_by(5) {
+            let (util, vram, is_gap) = if step < 10 {
+                (Some(0.0), Some(1.0), false)
+            } else if step <= 30 {
+                (Some(100.0), Some(1200.0), false)
+            } else if step <= 60 {
+                (None, None, true)
+            } else {
+                (Some(0.0), Some(594.0), false)
+            };
+            ticks.push(PatternTick {
+                rel_s: step as f64,
+                gpu_util_pct: util,
+                vram_used_mib: vram,
+                vram_total_mib: Some(24_564.0),
+                power_w: Some(40.0),
+                power_limit_w: Some(450.0),
+                is_gap,
+                partial_coverage: false,
+            });
+        }
+        let findings = analyze_telemetry_patterns(&ticks, &[], DT, IDLE, &[]);
+        assert_eq!(findings[0].id, "gpu_idle_at_end", "{findings:?}");
+        assert_eq!(findings[0].severity, PatternSeverity::Warn);
+        assert!(
+            findings[0]
+                .summary
+                .contains("The GPU sat idle for the last 35s of the job")
+                && findings[0].summary.contains("594 MiB"),
+            "{}",
+            findings[0].summary
+        );
+        // 10 s startup is below the 60 GPU-s warning floor, so it is demoted to Info
+        // and never ranks above end-of-run idle or telemetry gaps.
+        let startup = find(&findings, "startup_idle");
+        assert_eq!(startup.severity, PatternSeverity::Info);
+        assert_eq!(findings[1].id, "telemetry_gaps");
+        assert_eq!(findings[2].id, "startup_idle");
+
+        // When both startup_idle and gpu_idle_at_end exceed 60 GPU-s (both Warn),
+        // the one losing more GPU-seconds ranks first.
+        let mut utils = steady(13, 0.0); // 65 s startup idle
+        utils.extend(steady(67, 90.0)); // 335 s busy
+        utils.extend(steady(41, 0.0)); // 200 s idle at end
+        let findings = analyze_telemetry_patterns(&series(&utils), &[], DT, IDLE, &[]);
+        assert_eq!(findings[0].id, "gpu_idle_at_end", "{findings:?}");
+        assert_eq!(findings[1].id, "startup_idle", "{findings:?}");
+    }
+
+    #[test]
+    fn single_gpu_bound_multi_gpu_run_below_fleet_mean_threshold_reports_unused_devices_not_never_used()
+     {
+        // 8 GPUs where GPU 0 runs at 30% and GPUs 1..7 stay at 0%: fleet mean is
+        // 3.75% (<= 5% idle threshold), yet GPU 0 is clearly busy. Must NOT emit
+        // `gpu_never_used` and must instead fall through to `gpu_unused_devices`.
+        let mut ticks = Vec::new();
+        let mut devices = Vec::new();
+        for step in 0..=40 {
+            let rel_s = (step * 5) as f64;
+            ticks.push(PatternTick {
+                rel_s,
+                gpu_util_pct: Some(3.75),
+                vram_used_mib: Some(4096.0),
+                vram_total_mib: Some(81_920.0),
+                power_w: Some(150.0),
+                power_limit_w: Some(400.0),
+                is_gap: false,
+                partial_coverage: false,
+            });
+            for gpu_idx in 0..8u64 {
+                devices.push(DevicePoint {
+                    rel_s,
+                    node: "node-01".to_string(),
+                    device: format!("GPU-{gpu_idx}"),
+                    name: format!("GPU {gpu_idx}"),
+                    index: Some(gpu_idx),
+                    util_pct: if gpu_idx == 0 { 30.0 } else { 0.0 },
+                });
+            }
+        }
+        let findings = analyze_telemetry_patterns(&ticks, &devices, DT, IDLE, &[]);
+        assert!(
+            !findings.iter().any(|f| f.id == "gpu_never_used"),
+            "active single-GPU-bound multi-GPU run must not trigger gpu_never_used: {findings:?}"
+        );
+        let unused = find(&findings, "gpu_unused_devices");
+        assert_eq!(unused.severity, PatternSeverity::Critical);
+        assert!(
+            unused.summary.contains("7 of 8 GPUs did no work"),
+            "{}",
+            unused.summary
+        );
     }
 }

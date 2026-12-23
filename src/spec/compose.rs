@@ -436,6 +436,40 @@ impl ComposeSpec {
                 prepare.validate(&format!("service '{name}' prepare"))?;
             }
         }
+        let all_service_names: Vec<&str> = self.services.keys().map(String::as_str).collect();
+        for (name, service) in &self.services {
+            for dep in service.depends_on.entries()? {
+                if !self.services.contains_key(&dep.name) {
+                    let other_services: Vec<&str> = all_service_names
+                        .iter()
+                        .copied()
+                        .filter(|candidate| *candidate != name.as_str())
+                        .collect();
+                    let defined_list = all_service_names.join(", ");
+                    let help_text = if other_services.is_empty() {
+                        format!(
+                            "Defined services: {defined_list} (a service cannot depend on itself). Add '{}' under `services:` or remove it from `depends_on`.",
+                            dep.name
+                        )
+                    } else if let Some(best) =
+                        crate::suggest::nearest_default(&dep.name, &other_services)
+                    {
+                        format!("Did you mean \"{best}\"? Defined services: {defined_list}.")
+                    } else {
+                        format!(
+                            "Defined services: {defined_list}. Add '{}' under `services:` or update `depends_on`.",
+                            dep.name
+                        )
+                    };
+                    return Err(crate::spec_error::SpecError::UndefinedDependency {
+                        service: name.clone(),
+                        dependency: dep.name,
+                        help_text,
+                    }
+                    .into());
+                }
+            }
+        }
         if let Some(complete_on) = &self.slurm.complete_on {
             let service_names: Vec<&str> = self.services.keys().map(String::as_str).collect();
             for driver in complete_on {

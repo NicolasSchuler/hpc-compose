@@ -1,0 +1,29 @@
+{
+  "interval_seconds": 5,
+  "collectors": [
+    {
+      "name": "gpu",
+      "enabled": true,
+      "available": true,
+      "coverage": {
+        "scope": "allocation",
+        "expected_nodes": 1,
+        "observed_nodes": 1,
+        "degraded": false,
+        "notes": []
+      }
+    },
+    {
+      "name": "cpu",
+      "enabled": true,
+      "available": true,
+      "coverage": {
+        "scope": "allocation",
+        "expected_nodes": 1,
+        "observed_nodes": 1,
+        "degraded": false,
+        "notes": []
+      }
+    }
+  ]
+}

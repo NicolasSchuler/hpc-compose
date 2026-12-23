@@ -105,7 +105,7 @@ pub(crate) fn render_bundle_report_html(bundle_dir: &Path, job_ids: &[String]) -
             "hpc-compose diff --jobs {} --archive-root . --by-phase --html report.html",
             crate::shell_quote::quote_if_needed_for_display(&job_ids.join(","))
         );
-        Ok(html::render_comparison_html(&model, &cli_cmd).into_bytes())
+        Ok(html::render_bundle_comparison_html(&model, &cli_cmd).into_bytes())
     } else {
         let jid = job_ids.first().map(String::as_str);
         // Annotations only exist inside the staged bundle when `--include-annotations` was passed.
@@ -116,12 +116,13 @@ pub(crate) fn render_bundle_report_html(bundle_dir: &Path, job_ids: &[String]) -
                 .join(crate::tracked_paths::ANNOTATIONS_FILE_NAME)
                 .is_file()
         });
-        let model = series::load_single_run_model_from_archive_with_options(
+        let mut model = series::load_single_run_model_from_archive_with_options(
             bundle_dir,
             jid,
             ".",
             include_annotations,
         )?;
+        model.embedded_in_bundle = true;
         let cli_cmd = format!(
             "hpc-compose stats --archive-root . --job-id {} --summary --by-phase --html report.html",
             crate::shell_quote::quote_if_needed_for_display(&model.job_id)
@@ -138,17 +139,25 @@ pub(crate) struct ReportOutputs<'a> {
     pub(crate) command: &'a str,
 }
 
+/// Format for a run receipt printed to stdout (`--receipt` or `--format markdown`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReceiptStdoutFormat {
+    /// Fixed-width terminal box in the selected character set.
+    Text(ReceiptCharset),
+    /// GitHub-Flavored Markdown receipt (`--format markdown`).
+    Markdown,
+}
+
 /// Optional visual/summary artifacts produced from one redacted single-run model.
 pub(crate) struct SingleRunArtifactOutputs<'a> {
     pub(crate) html: Option<&'a Path>,
     pub(crate) svg: Option<&'a Path>,
     pub(crate) badge: Option<&'a Path>,
     pub(crate) receipt_svg: Option<&'a Path>,
-    pub(crate) receipt_text: bool,
-    /// Layout, backdrop and opt-in carbon intensity shared by both receipts.
+    /// Print the run receipt to stdout as terminal text or Markdown.
+    pub(crate) receipt_stdout: Option<ReceiptStdoutFormat>,
+    /// Layout, backdrop and opt-in carbon intensity shared by all receipts.
     pub(crate) receipt: ReceiptOptions,
-    /// Character set for `--receipt` (follows terminal glyph support).
-    pub(crate) receipt_charset: ReceiptCharset,
     pub(crate) command: &'a str,
 }
 
@@ -172,9 +181,8 @@ pub(crate) fn write_single_run(
             svg: outputs.svg,
             badge: None,
             receipt_svg: None,
-            receipt_text: false,
+            receipt_stdout: None,
             receipt: ReceiptOptions::default(),
-            receipt_charset: ReceiptCharset::Unicode,
             command: outputs.command,
         },
     )?;
@@ -182,7 +190,7 @@ pub(crate) fn write_single_run(
 }
 
 /// Loads one redacted single-run model and renders any requested offline
-/// artifacts (`--html`, `--svg`, `--badge`, `--receipt-svg`, `--receipt`).
+/// artifacts (`--html`, `--svg`, `--badge`, `--receipt-svg`, `--receipt`, `--format markdown`).
 pub(crate) fn write_single_run_artifacts(
     record: &SubmissionRecord,
     archive_root: Option<&Path>,
@@ -215,8 +223,11 @@ pub(crate) fn write_single_run_artifacts(
         let receipt_svg = receipt::render_receipt_svg(&model, &outputs.receipt);
         write_output_file(path, receipt_svg.as_bytes())?;
     }
-    Ok(outputs.receipt_text.then(|| {
-        receipt::render_receipt_text_in(&model, &outputs.receipt, outputs.receipt_charset)
+    Ok(outputs.receipt_stdout.map(|format| match format {
+        ReceiptStdoutFormat::Text(charset) => {
+            receipt::render_receipt_text_in(&model, &outputs.receipt, charset)
+        }
+        ReceiptStdoutFormat::Markdown => receipt::render_receipt_markdown(&model, outputs.receipt),
     }))
 }
 
@@ -378,60 +389,12 @@ fn load_single_run_model_redacted_in_window(
             window,
         );
     }
-    let tmp = EphemeralStageDir::create()?;
-    let bundle_dir = tmp.path().join("bundle");
-    export_run_bundle(
-        std::slice::from_ref(record),
-        &RunBundleExportOptions {
-            out_dir: bundle_dir.clone(),
-            // The logs are staged (redacted like `jobs export --include-logs`)
-            // so the report lists them with their warning and error lines.
-            // Artifacts stay out: they can be many gigabytes.
-            include_logs: true,
-            include_artifacts: false,
-            include_annotations,
-            tarball: false,
-            ro_crate: false,
-            known_secrets,
-            archive_boundary: None,
-            report_generator: None,
-            badge_generator: None,
-        },
-    )?;
-    let mut model = series::load_single_run_model_from_archive_with_options_in_window(
-        &bundle_dir,
-        Some(&record.job_id),
-        series::LIVE_ARCHIVE_LABEL,
+    series::load_single_run_model_live_in_window(
+        record,
+        &known_secrets,
         include_annotations,
         window,
-    )?;
-    name_batch_log_where_the_project_keeps_it(&mut model, record);
-    Ok(model)
-}
-
-/// Lists the batch log of a live report where the project keeps it, relative
-/// to the submit directory like the rows around it. The staged export files
-/// it next to the service logs, a path the project does not have. A batch log
-/// kept outside the submit directory keeps the staged spelling: the report
-/// never states an absolute path of the machine it was written on.
-fn name_batch_log_where_the_project_keeps_it(
-    model: &mut series::SingleRunReportModel,
-    record: &SubmissionRecord,
-) {
-    let Ok(in_project) = record.batch_log.strip_prefix(&record.submit_dir) else {
-        return;
-    };
-    let Some(file_name) = record.batch_log.file_name() else {
-        return;
-    };
-    // A service may be called `batch` too; its log has another file name.
-    for entry in model.files_inventory.entries.iter_mut().filter(|entry| {
-        entry.kind == "log"
-            && entry.label == "batch"
-            && Path::new(&entry.relative_path).file_name() == Some(file_name)
-    }) {
-        entry.relative_path = in_project.display().to_string();
-    }
+    )
 }
 
 fn load_comparison_model_redacted(
@@ -1114,5 +1077,99 @@ mod tests {
             svg_text.contains(&expected_window),
             "SVG missing window flag"
         );
+    }
+
+    #[test]
+    fn live_report_and_receipt_redact_sensitive_values_without_bundle_staging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut run = test_fixtures::FixtureRun::new("77199");
+        run.failed = true;
+        test_fixtures::write_tracked_job(tmp.path(), &run);
+
+        let job_dir = tmp.path().join(".hpc-compose/77199");
+        // Inject raw site hostnames, GPU UUIDs, host paths, and a secret canary.
+        let canary = "super-secret-live-canary-987654";
+        fs::write(
+            job_dir.join("host.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "nodelist": "hkn0101",
+                "primary_node": "hkn0101",
+                "slurm_version": "25.11.2"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let gpu_path = job_dir.join("metrics/gpu.jsonl");
+        let gpu_raw = fs::read_to_string(&gpu_path)
+            .unwrap()
+            .replace("node-01", "hkn0101")
+            .replace("gpu-01", "GPU-deadbeef-1234-5678");
+        fs::write(&gpu_path, gpu_raw).unwrap();
+        let cpu_path = job_dir.join("metrics/cpu.jsonl");
+        let cpu_raw = fs::read_to_string(&cpu_path)
+            .unwrap()
+            .replace("node-01", "hkn0101");
+        fs::write(&cpu_path, cpu_raw).unwrap();
+        fs::write(
+            job_dir.join("logs/app.log"),
+            format!(
+                "INFO starting on hkn0101\nERROR failed auth token={canary} path=/scratch/alice/secret-run\n"
+            ),
+        )
+        .unwrap();
+
+        let mut record =
+            crate::job::load_submission_record_from_archive_root(tmp.path(), Some("77199"))
+                .unwrap();
+        record.cluster_profile = Some("secret-cluster-prof".to_string());
+        record.config_snapshot_yaml = Some(format!(
+            "name: live-redact\nslurm:\n  account: hk-secret-acct\n  partition: gpu-h100-secret\nservices:\n  app:\n    image: busybox\n    environment:\n      API_TOKEN: {canary}\n"
+        ));
+
+        let out = tempfile::tempdir().unwrap();
+        let html_path = out.path().join("live.html");
+        let secrets = BTreeSet::from([canary.to_string()]);
+        let receipt = super::write_single_run_artifacts(
+            &record,
+            None,
+            secrets,
+            false,
+            None,
+            super::SingleRunArtifactOutputs {
+                html: Some(&html_path),
+                svg: None,
+                badge: None,
+                receipt_svg: None,
+                receipt_stdout: Some(super::ReceiptStdoutFormat::Text(
+                    super::ReceiptCharset::Unicode,
+                )),
+                receipt: super::ReceiptOptions::default(),
+                command: "hpc-compose stats --job-id 77199",
+            },
+        )
+        .unwrap()
+        .expect("receipt text");
+
+        let html = fs::read_to_string(&html_path).unwrap();
+        for surface in [html.as_str(), receipt.as_str()] {
+            for forbidden in [
+                "hkn0101",
+                "GPU-deadbeef-1234-5678",
+                canary,
+                "secret-cluster-prof",
+                "hk-secret-acct",
+                "gpu-h100-secret",
+                "/scratch/alice/secret-run",
+            ] {
+                assert!(
+                    !surface.contains(forbidden),
+                    "live output leaked sensitive token `{forbidden}`"
+                );
+            }
+        }
+        assert!(html.contains("node-01"), "expected pseudonymized node-01");
+        assert!(html.contains("gpu-01"), "expected pseudonymized gpu-01");
+        assert!(html.contains("<redacted>") || html.contains("\\u003credacted\\u003e"));
     }
 }

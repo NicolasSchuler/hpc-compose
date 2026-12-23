@@ -198,9 +198,10 @@ fn restart_policy_does_not_multiply_the_service_request() {
 }
 
 #[test]
-fn service_cpu_count_does_not_fall_back_to_the_allocation() {
+fn multi_task_service_cpu_count_does_not_fall_back_to_the_allocation() {
     let mut first = service("first", 3, 1);
     first.slurm.cpus_per_task = None;
+    first.placement.ntasks = Some(2);
     let result = analyze(&runtime(vec![first.clone(), service("second", 3, 1)]), None);
     assert!(findings(&result, "HPC010").is_empty(), "{result:?}");
     assert!(
@@ -213,6 +214,48 @@ fn service_cpu_count_does_not_fall_back_to_the_allocation() {
         !build_srun_command(&first)
             .iter()
             .any(|arg| arg.starts_with("--cpus-per-task"))
+    );
+}
+
+#[test]
+fn single_task_service_inherits_top_level_cpus_per_task_and_skips_gpu_and_duplicate_node_noise() {
+    let mut app = service("app", 1, 1);
+    app.slurm.cpus_per_task = None;
+    app.slurm.gpus = None;
+    let mut plan = runtime(vec![app]);
+    plan.slurm.nodes = None;
+    plan.slurm.ntasks = None;
+    plan.slurm.cpus_per_task = Some(2);
+    plan.slurm.gpus = None;
+
+    let result = analyze(&plan, None);
+    assert!(
+        !result
+            .limitation_details
+            .iter()
+            .any(|detail| detail.code == "missing_cpu_request"),
+        "single-task service should inherit top-level cpus_per_task: {:?}",
+        result.limitation_details
+    );
+    assert!(
+        !result
+            .limitation_details
+            .iter()
+            .any(|detail| detail.code == "missing_gpu_request"),
+        "CPU-only spec should not report missing_gpu_request: {:?}",
+        result.limitation_details
+    );
+    let node_selection_count = result
+        .limitation_details
+        .iter()
+        .filter(|detail| {
+            detail.code == "unresolved_node_selection" && detail.service.as_deref() == Some("app")
+        })
+        .count();
+    assert_eq!(
+        node_selection_count, 1,
+        "unresolved_node_selection should be deduplicated per service: {:?}",
+        result.limitation_details
     );
 }
 
@@ -762,6 +805,7 @@ fn limitations_are_deterministic_compact_and_deduplicated() {
 fn unknown_details_identify_the_rule_service_and_missing_field() {
     let mut missing_cpu = service("missing_cpu", 2, 1);
     missing_cpu.slurm.cpus_per_task = None;
+    missing_cpu.placement.ntasks = Some(2);
     let mut inherited_tasks = service("inherited_tasks", 2, 1);
     inherited_tasks.placement.ntasks = None;
     let result = analyze(&runtime(vec![missing_cpu, inherited_tasks]), None);

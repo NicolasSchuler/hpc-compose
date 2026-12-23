@@ -1,0 +1,2 @@
+# Track frozen backward-compatibility .hpc-compose/ corpora despite root .gitignore
+!.hpc-compose/

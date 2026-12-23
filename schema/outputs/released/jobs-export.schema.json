@@ -1,0 +1,853 @@
+{
+  "$defs": {
+    "BundleOmission": {
+      "description": "Explicit omission recorded in `bundle-receipt.json` and `redaction-report.json`.",
+      "properties": {
+        "category": {
+          "description": "Omitted artifact/telemetry category (e.g. `diagnostics`, `gpu_processes`, `logs`, `artifacts`).",
+          "type": "string"
+        },
+        "job_id": {
+          "description": "Job ID the omission applies to, or `None` for bundle-wide policy exclusions.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Human-readable reason the category was omitted.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "category",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "BundleTrustReport": {
+      "description": "Combined cryptographic verification report for a bundle or artifact export.",
+      "properties": {
+        "author_signatures": {
+          "description": "Author signature verification records (`hpc-compose:bundle:v1` / `artifact:v1` / `tarball:v1`).",
+          "items": {
+            "$ref": "#/$defs/VerifiedSignatureRecord"
+          },
+          "type": "array"
+        },
+        "bundle_root_sha256": {
+          "description": "Lowercase hex SHA-256 of the signed root checksum manifest (`SHA256SUMS` or `<name>.sha256`).",
+          "type": "string"
+        },
+        "container_chain": {
+          "description": "Per-service container verification verdicts when recorded.",
+          "items": {
+            "$ref": "#/$defs/ServiceContainerTrustVerdict"
+          },
+          "type": "array"
+        },
+        "failures": {
+          "description": "Detailed failure reasons when `policy_satisfied == false`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "policy_satisfied": {
+          "description": "Whether the active verification policy was satisfied.",
+          "type": "boolean"
+        },
+        "signature_status": {
+          "$ref": "#/$defs/SignatureStatus",
+          "description": "Overall signature status (`unsigned`, `present_unverified`, `verified`, `failed`)."
+        },
+        "witness_signatures": {
+          "description": "Reserved witness signature verification records (`hpc-compose:witness:v1`).",
+          "items": {
+            "$ref": "#/$defs/VerifiedSignatureRecord"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "bundle_root_sha256",
+        "signature_status",
+        "policy_satisfied"
+      ],
+      "type": "object"
+    },
+    "ContainerTrustPolicy": {
+      "description": "Opt-in container verification enforcement policy.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Container verification disabled (default).",
+          "type": "string"
+        },
+        {
+          "const": "warn",
+          "description": "Verify when possible and warn on failures without blocking launch.",
+          "type": "string"
+        },
+        {
+          "const": "blessed_base",
+          "description": "Require verified base images; allow tracked `prepare` derivation from verified bases.",
+          "type": "string"
+        },
+        {
+          "const": "blessed_only",
+          "description": "Require the final executed runtime image itself to be verified.",
+          "type": "string"
+        }
+      ]
+    },
+    "ContainerVerificationReceipt": {
+      "description": "Cryptographic receipt persisted when a container artifact is verified.",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/VerificationBackendKind",
+          "description": "Verification mechanism that produced this receipt."
+        },
+        "key_fingerprint": {
+          "description": "Signer public-key SHA-256 fingerprint (e.g. `SHA256:...`).",
+          "type": "string"
+        },
+        "namespace": {
+          "description": "Verification namespace or trust domain (e.g. `hpc-compose:container:v1`).",
+          "type": "string"
+        },
+        "offline": {
+          "description": "Whether verification completed without network access.",
+          "type": "boolean"
+        },
+        "principal": {
+          "description": "Signer principal or certificate identity.",
+          "type": "string"
+        },
+        "trust_root_sha256": {
+          "description": "Lowercase hex SHA-256 of the trust root (public key or `allowed_signers`) used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verified_artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the verified `.sqsh` or `.sif` artifact on disk.",
+          "type": "string"
+        },
+        "verified_artifact_size_bytes": {
+          "description": "Byte length of the verified artifact on disk.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verified_at_unix": {
+          "description": "Unix timestamp (seconds) when verification succeeded.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "backend",
+        "verified_artifact_sha256",
+        "verified_artifact_size_bytes",
+        "verified_at_unix",
+        "principal",
+        "key_fingerprint",
+        "namespace",
+        "offline"
+      ],
+      "type": "object"
+    },
+    "JobBundleReceiptEntry": {
+      "description": "Cryptographic binding for one job inside `bundle-receipt.json`.",
+      "properties": {
+        "annotations_sha256": {
+          "description": "SHA-256 of the exported `annotations.jsonl`, when `--include-annotations` was set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "app_metrics_sha256": {
+          "description": "SHA-256 of the exported `app_metrics.jsonl` (sidecar or log-extracted numeric series), when present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "artifact_manifest_sha256": {
+          "description": "SHA-256 of the exported `artifacts/manifest.json`, when artifacts were included.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effective_config_sha256": {
+          "description": "SHA-256 of the redacted `config_snapshot_yaml` inside the exported record, when present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "events_sha256": {
+          "description": "SHA-256 of the exported `events.jsonl`, when present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host_facts_sha256": {
+          "description": "SHA-256 of the exported `host.json`, when present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "included_logs": {
+          "description": "Basenames of scrubbed log files included under `logs/` when `--include-logs` was set.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "job_id": {
+          "description": "Tracked job identifier.",
+          "type": "string"
+        },
+        "metrics_file_sha256": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "SHA-256 of each exported file under `metrics/` keyed by filename.",
+          "type": "object"
+        },
+        "record_sha256": {
+          "description": "SHA-256 of the exported redacted `.hpc-compose/jobs/<job_id>.json`.",
+          "type": "string"
+        },
+        "service_images": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ResolvedImageDigest"
+          },
+          "description": "Per-service resolved container image digests (including `base_artifact_sha256`\nand `prepare_recipe_sha256` when `services.<svc>.prepare` customized a base image).",
+          "type": "object"
+        },
+        "service_wraps": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ServiceWrapProvenance"
+          },
+          "description": "Per-service redaction-safe profiler/command wrapper provenance (`label`\nbasename + `argv_sha256`) when `services.<svc>.wrap` or `--wrap` was active.",
+          "type": "object"
+        },
+        "source_content_hash": {
+          "description": "Content hash of the staged working-tree source snapshot, when captured.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_git_dirty": {
+          "description": "Whether the git working tree was dirty at submit time, when recorded.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "source_git_sha": {
+          "description": "Git HEAD SHA captured at submit time, when recorded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state_sha256": {
+          "description": "SHA-256 of the exported `state.json`, when present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "submitted_at": {
+          "description": "Original submission Unix timestamp.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "submitted_script_exported_sha256": {
+          "description": "SHA-256 of the exported `.hpc-compose/jobs/<job_id>.sbatch` in the bundle, when included.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "submitted_script_redacted": {
+          "description": "`true` when the exported `.sbatch` bytes differ from the original bytes due to redaction.",
+          "type": "boolean"
+        },
+        "submitted_script_source_sha256": {
+          "description": "SHA-256 of the original unredacted submitted `.sbatch` script bytes, when recorded or present.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "job_id",
+        "submitted_at",
+        "record_sha256",
+        "submitted_script_redacted"
+      ],
+      "type": "object"
+    },
+    "RedactionSummary": {
+      "description": "Aggregate redaction counts recorded in `redaction-report.json`. Never stores\noriginal hostnames, secrets, accounts, or a reverse lookup map.",
+      "properties": {
+        "credential_patterns_scrubbed": {
+          "description": "Number of credential/token pattern hits replaced.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gpu_uuids_pseudonymized": {
+          "description": "Number of distinct GPU / MIG UUIDs mapped to `gpu-NN` / `mig-NN` pseudonyms.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hostnames_pseudonymized": {
+          "description": "Number of distinct hostnames mapped to `node-NN` pseudonyms.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identifiers_pseudonymized": {
+          "additionalProperties": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Distinct pseudonymized identifier counts keyed by category (`user`, `account`, `partition`, `qos`).",
+          "type": "object"
+        },
+        "paths_scrubbed": {
+          "description": "Number of host paths rewritten or scrubbed.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rules_applied": {
+          "description": "Sorted list of redaction rule identifiers applied during export.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "secret_values_scrubbed": {
+          "description": "Number of known secret values replaced.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hostnames_pseudonymized",
+        "gpu_uuids_pseudonymized",
+        "paths_scrubbed",
+        "secret_values_scrubbed",
+        "credential_patterns_scrubbed"
+      ],
+      "type": "object"
+    },
+    "ResolvedImageDigest": {
+      "description": "Content-addressed digests captured for one service's container image at\nprepare/submit time.",
+      "properties": {
+        "artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the materialized runtime image artifact\n(`.sqsh` or `.sif`) on disk.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the base image artifact (`.sqsh` or `.sif`)\nfrom which a `prepare`-built runtime image was derived, when applicable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_verification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContainerVerificationReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Verification receipt recorded for the base image under `runtime.verify`."
+        },
+        "prepare_recipe_sha256": {
+          "description": "Lowercase hex SHA-256 of the canonical `services.<svc>.prepare` recipe when\nthe runtime image was customized during `prepare`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "registry_digest": {
+          "description": "Upstream OCI registry manifest digest (`sha256:...`) when pinned in the\nspec reference or reported by the container backend.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runtime_verification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContainerVerificationReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Verification receipt recorded for the final runtime image under\n`runtime.verify`."
+        }
+      },
+      "type": "object"
+    },
+    "RunBundleExportReport": {
+      "description": "Result returned by [`export_run_bundle`].",
+      "properties": {
+        "badge_path": {
+          "description": "Path to `badge.svg` when `--badge` was enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "checksums_path": {
+          "description": "Path to `SHA256SUMS`.",
+          "type": "string"
+        },
+        "file_count": {
+          "description": "Total number of hashed files listed in `SHA256SUMS`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "out_dir": {
+          "description": "Committed destination directory of the publish-safe bundle.",
+          "type": "string"
+        },
+        "provenance_statement_path": {
+          "description": "Path to `provenance-statement.json` (in-toto Statement v1 / SLSA Provenance v1).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "receipt": {
+          "$ref": "#/$defs/RunBundleReceipt",
+          "description": "Sealed bundle receipt."
+        },
+        "receipt_path": {
+          "description": "Path to `bundle-receipt.json`.",
+          "type": "string"
+        },
+        "redaction": {
+          "$ref": "#/$defs/RedactionSummary",
+          "description": "Aggregate redaction counts."
+        },
+        "redaction_report_path": {
+          "description": "Path to `redaction-report.json`.",
+          "type": "string"
+        },
+        "report_path": {
+          "description": "Path to `report.html` when `--report` was enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ro_crate_path": {
+          "description": "Path to `ro-crate-metadata.json` when `--ro-crate` was enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signature_path": {
+          "description": "Path to `SIGNATURES/01-author-<fp16>.sshsig` when `--sign` was enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signer_fingerprint": {
+          "description": "Canonical `SHA256:...` public-key fingerprint used when `--sign` was enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tarball_path": {
+          "description": "Path to `<out_dir>.tar.gz` when `--tarball` was enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tarball_sha256": {
+          "description": "Hex SHA-256 of `<out_dir>.tar.gz` when `--tarball` was enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tarball_signature_path": {
+          "description": "Path to `<out_dir>.tar.gz.sha256.sshsig` when `--tarball --sign` was enabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "out_dir",
+        "receipt_path",
+        "redaction_report_path",
+        "checksums_path",
+        "file_count",
+        "receipt",
+        "redaction"
+      ],
+      "type": "object"
+    },
+    "RunBundleReceipt": {
+      "description": "Top-level `bundle-receipt.json` sealing a publish-safe run bundle.",
+      "properties": {
+        "badge_included": {
+          "description": "`true` when offline SVG summary badge `badge.svg` was generated and sealed inside the bundle.",
+          "type": "boolean"
+        },
+        "badge_svg_sha256": {
+          "description": "SHA-256 of the exported `badge.svg`, when generated inside the bundle.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "export_policy_version": {
+          "description": "Allowlist and redaction policy version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exported_at_unix": {
+          "description": "Unix timestamp when the bundle was sealed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jobs": {
+          "description": "Cryptographic bindings for every exported job.",
+          "items": {
+            "$ref": "#/$defs/JobBundleReceiptEntry"
+          },
+          "type": "array"
+        },
+        "omissions": {
+          "description": "Explicit exclusions and omissions recorded during export.",
+          "items": {
+            "$ref": "#/$defs/BundleOmission"
+          },
+          "type": "array"
+        },
+        "primary_job_id": {
+          "description": "Primary (first/latest) job ID pointed to by `.hpc-compose/latest.json`.",
+          "type": "string"
+        },
+        "provenance_statement_included": {
+          "description": "`true` when `provenance-statement.json` (in-toto Statement v1 / SLSA Provenance v1) was generated.",
+          "type": "boolean"
+        },
+        "replay_verified": {
+          "description": "`true` once `--archive-root` offline replay verification succeeded on the bundle.",
+          "type": "boolean"
+        },
+        "report_html_sha256": {
+          "description": "SHA-256 of the exported `report.html`, when generated inside the bundle.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "report_included": {
+          "description": "`true` when offline interactive `report.html` was generated and sealed inside the bundle.",
+          "type": "boolean"
+        },
+        "ro_crate_included": {
+          "description": "`true` when `ro-crate-metadata.json` was generated inside the bundle.",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "description": "Receipt format version (`1`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool_version": {
+          "description": "`hpc-compose` version that produced the bundle.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "export_policy_version",
+        "tool_version",
+        "exported_at_unix",
+        "primary_job_id",
+        "jobs",
+        "replay_verified",
+        "ro_crate_included"
+      ],
+      "type": "object"
+    },
+    "RunBundleVerifyReport": {
+      "description": "Result returned by [`verify_run_bundle`].",
+      "properties": {
+        "bundle_dir": {
+          "description": "Verified bundle root directory.",
+          "type": "string"
+        },
+        "files_verified": {
+          "description": "Number of files verified against `SHA256SUMS`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jobs_replayed": {
+          "description": "Job IDs verified through read-only `--archive-root` replay.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "receipt": {
+          "$ref": "#/$defs/RunBundleReceipt",
+          "description": "Parsed `bundle-receipt.json`."
+        },
+        "redaction": {
+          "$ref": "#/$defs/RedactionSummary",
+          "description": "Aggregate redaction summary from `redaction-report.json`."
+        },
+        "trust": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BundleTrustReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Cryptographic signature and chain-of-custody verification report when\nsignatures or a trust policy are present."
+        },
+        "verified": {
+          "description": "`true` when checksums, receipt digests, and `--archive-root` replay all passed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "bundle_dir",
+        "verified",
+        "files_verified",
+        "jobs_replayed",
+        "receipt",
+        "redaction"
+      ],
+      "type": "object"
+    },
+    "ServiceContainerTrustVerdict": {
+      "description": "Per-service container trust check summary inside a [`BundleTrustReport`].",
+      "properties": {
+        "detail": {
+          "description": "Human-readable summary of what was checked.",
+          "type": "string"
+        },
+        "policy": {
+          "$ref": "#/$defs/ContainerTrustPolicy",
+          "description": "Policy evaluated for this service."
+        },
+        "satisfied": {
+          "description": "Whether the recorded container verification receipt satisfied `policy`.",
+          "type": "boolean"
+        },
+        "service": {
+          "description": "Service name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "policy",
+        "satisfied",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "ServiceWrapProvenance": {
+      "description": "Redaction-safe profiler/command wrapper provenance recorded per service.\n\nStores only the wrapper executable basename (`label`, never full host paths)\nand a SHA-256 digest over the full wrapper argv (`argv_sha256`) so `diff`\nand `diff --jobs` can flag profiled vs. unprofiled runs as confounders\nwithout leaking host paths or secrets.",
+      "properties": {
+        "argv_sha256": {
+          "description": "Lowercase hex SHA-256 digest of the full length-prefixed wrapper argv.",
+          "type": "string"
+        },
+        "label": {
+          "description": "Basename of `wrap[0]` (e.g. `nsys`, `perf`, `likwid-perfctr`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "argv_sha256"
+      ],
+      "type": "object"
+    },
+    "SignatureStatus": {
+      "description": "Overall detached signature status reported during verification.",
+      "oneOf": [
+        {
+          "const": "unsigned",
+          "description": "No detached signatures are present.",
+          "type": "string"
+        },
+        {
+          "const": "present_unverified",
+          "description": "Detached signature files exist but no verification key/policy was supplied.",
+          "type": "string"
+        },
+        {
+          "const": "verified",
+          "description": "Detached signature(s) verified cleanly against the supplied key/policy.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Signature verification failed or policy was not satisfied.",
+          "type": "string"
+        }
+      ]
+    },
+    "VerificationBackendKind": {
+      "description": "Cryptographic verifier mechanism recorded on a [`ContainerVerificationReceipt`].",
+      "oneOf": [
+        {
+          "const": "digest_only",
+          "description": "Digest-only pin verification (`@sha256:` without external signature check).",
+          "type": "string"
+        },
+        {
+          "const": "ssh_sig",
+          "description": "Detached OpenSSH `SSHSIG` sidecar (`<image>.sshsig`).",
+          "type": "string"
+        },
+        {
+          "const": "apptainer_sif",
+          "description": "Native Apptainer/Singularity `.sif` embedded signature verification.",
+          "type": "string"
+        },
+        {
+          "const": "cosign_offline",
+          "description": "Air-gapped keyed Cosign verification (`cosign verify --key --insecure-ignore-tlog=true`).",
+          "type": "string"
+        },
+        {
+          "const": "cosign_keyless",
+          "description": "Keyless OIDC Cosign verification (`--certificate-identity` + `--certificate-oidc-issuer`).",
+          "type": "string"
+        }
+      ]
+    },
+    "VerifiedSignatureRecord": {
+      "description": "Outcome for one detached signature file checked during verification.",
+      "properties": {
+        "detail": {
+          "description": "Optional failure or status explanation.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filename": {
+          "description": "Signature filename (e.g. `01-author-0123456789abcdef.sshsig`).",
+          "type": "string"
+        },
+        "key_fingerprint": {
+          "description": "SHA-256 fingerprint of the signature's public key (`SHA256:...`).",
+          "type": "string"
+        },
+        "namespace": {
+          "description": "OpenSSH `SSHSIG` namespace carried inside the signature envelope.",
+          "type": "string"
+        },
+        "principal": {
+          "description": "Matched signer principal from `allowed_signers` or `--verify-key`.",
+          "type": "string"
+        },
+        "valid": {
+          "description": "Whether cryptographic verification succeeded against the supplied trust anchor.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "filename",
+        "principal",
+        "key_fingerprint",
+        "namespace",
+        "valid"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/jobs-export.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`jobs export` / `jobs export --verify` JSON output (`--format json`).",
+  "properties": {
+    "export": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RunBundleExportReport"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mode": {
+      "type": "string"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "verify": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RunBundleVerifyReport"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "mode"
+  ],
+  "title": "JobsExportOutput",
+  "type": "object"
+}

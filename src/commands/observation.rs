@@ -38,7 +38,7 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             ) {
                 result
             } else {
-                runtime::status(
+                runtime::status_with_offline(
                     context,
                     job_id,
                     archive_root,
@@ -46,6 +46,7 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
                     array,
                     verify,
                     options.quiet,
+                    options.offline,
                 )
             }
         }
@@ -80,6 +81,7 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
                     attempt,
                     limit,
                     format,
+                    options.verbose > 0,
                 )
             }
         }
@@ -340,6 +342,7 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
                 preflight,
                 format,
                 options.quiet,
+                options.verbose > 0,
             )
         }
         ObservationCommand::MetricsProbe {

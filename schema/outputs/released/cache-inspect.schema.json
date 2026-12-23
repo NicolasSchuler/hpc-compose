@@ -1,0 +1,364 @@
+{
+  "$defs": {
+    "CacheArtifactInspect": {
+      "properties": {
+        "artifact_present": {
+          "type": "boolean"
+        },
+        "manifest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheEntryManifest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "manifest_path": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "artifact_present",
+        "manifest_path"
+      ],
+      "type": "object"
+    },
+    "CacheEntryKind": {
+      "description": "The kind of artifact tracked in the cache manifest.",
+      "oneOf": [
+        {
+          "const": "base",
+          "description": "A base image imported directly from a remote reference.",
+          "type": "string"
+        },
+        {
+          "const": "prepared",
+          "description": "A prepared runtime image derived from a base image.",
+          "type": "string"
+        },
+        {
+          "const": "dataset",
+          "description": "A staged dataset materialized into the content-addressed store.",
+          "type": "string"
+        },
+        {
+          "const": "model",
+          "description": "A staged model materialized into the content-addressed store.",
+          "type": "string"
+        },
+        {
+          "const": "source",
+          "description": "A content-addressed snapshot of a project's working-tree source.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "A kind produced by a newer (or older) tool version. Kept so that\n[`scan_cache`] never fails on a manifest it does not recognize and the\nentry still round-trips through deserialize/serialize.",
+          "type": "string"
+        }
+      ]
+    },
+    "CacheEntryManifest": {
+      "description": "Metadata stored next to a cached artifact.",
+      "properties": {
+        "artifact_path": {
+          "type": "string"
+        },
+        "base_content_digest": {
+          "description": "Lowercase hex SHA-256 of the base image artifact from which a\n`Prepared` entry was derived, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cache_key": {
+          "type": "string"
+        },
+        "content_digest": {
+          "description": "Content digest recorded after an artifact or staged input is\nmaterialized (`sha256` lowercase hex). Populated for container image\nartifacts (`Base`/`Prepared`) during `prepare` as well as staged inputs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "force_rebuild_due_to_mounts": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/CacheEntryKind"
+        },
+        "last_used_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "prepare_commands": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "prepare_env": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "prepare_mounts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "prepare_recipe_sha256": {
+          "description": "Lowercase hex SHA-256 of the canonical `services.<svc>.prepare` recipe\n(root flag, commands, sorted env, mounts), persisted without exposing\nplaintext commands or env values in the shared cache sidecar.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prepare_root": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "registry": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "registry_digest": {
+          "description": "Upstream OCI registry manifest digest (`sha256:...`) when pinned in the\nspec reference or resolved from the backend during import.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "description": "Pinned revision of a staged input (e.g. a git tag or commit). Only set\nfor `Dataset`/`Model` entries; omitted when `None`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_names": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "source_image": {
+          "type": "string"
+        },
+        "tool_version": {
+          "type": "string"
+        },
+        "uri": {
+          "description": "Source URI of a staged input (e.g. `hf://org/model`). Only set for\n`Dataset`/`Model` entries; omitted from image-manifest JSON so existing\n`Base`/`Prepared` manifests serialize byte-identically.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContainerVerificationReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Container image cryptographic verification receipt recorded at import\nor prepare time under `runtime.verify`."
+        }
+      },
+      "required": [
+        "kind",
+        "artifact_path",
+        "service_names",
+        "cache_key",
+        "source_image",
+        "prepare_commands",
+        "prepare_env",
+        "prepare_mounts",
+        "force_rebuild_due_to_mounts",
+        "created_at",
+        "last_used_at",
+        "tool_version"
+      ],
+      "type": "object"
+    },
+    "CacheInspectService": {
+      "properties": {
+        "base_artifact": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheArtifactInspect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_registry": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "current_reuse_expectation": {
+          "type": "string"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runtime_artifact": {
+          "$ref": "#/$defs/CacheArtifactInspect"
+        },
+        "service_name": {
+          "type": "string"
+        },
+        "source_image": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service_name",
+        "source_image",
+        "runtime_artifact",
+        "current_reuse_expectation"
+      ],
+      "type": "object"
+    },
+    "ContainerVerificationReceipt": {
+      "description": "Cryptographic receipt persisted when a container artifact is verified.",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/VerificationBackendKind",
+          "description": "Verification mechanism that produced this receipt."
+        },
+        "key_fingerprint": {
+          "description": "Signer public-key SHA-256 fingerprint (e.g. `SHA256:...`).",
+          "type": "string"
+        },
+        "namespace": {
+          "description": "Verification namespace or trust domain (e.g. `hpc-compose:container:v1`).",
+          "type": "string"
+        },
+        "offline": {
+          "description": "Whether verification completed without network access.",
+          "type": "boolean"
+        },
+        "principal": {
+          "description": "Signer principal or certificate identity.",
+          "type": "string"
+        },
+        "trust_root_sha256": {
+          "description": "Lowercase hex SHA-256 of the trust root (public key or `allowed_signers`) used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verified_artifact_sha256": {
+          "description": "Lowercase hex SHA-256 of the verified `.sqsh` or `.sif` artifact on disk.",
+          "type": "string"
+        },
+        "verified_artifact_size_bytes": {
+          "description": "Byte length of the verified artifact on disk.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verified_at_unix": {
+          "description": "Unix timestamp (seconds) when verification succeeded.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "backend",
+        "verified_artifact_sha256",
+        "verified_artifact_size_bytes",
+        "verified_at_unix",
+        "principal",
+        "key_fingerprint",
+        "namespace",
+        "offline"
+      ],
+      "type": "object"
+    },
+    "VerificationBackendKind": {
+      "description": "Cryptographic verifier mechanism recorded on a [`ContainerVerificationReceipt`].",
+      "oneOf": [
+        {
+          "const": "digest_only",
+          "description": "Digest-only pin verification (`@sha256:` without external signature check).",
+          "type": "string"
+        },
+        {
+          "const": "ssh_sig",
+          "description": "Detached OpenSSH `SSHSIG` sidecar (`<image>.sshsig`).",
+          "type": "string"
+        },
+        {
+          "const": "apptainer_sif",
+          "description": "Native Apptainer/Singularity `.sif` embedded signature verification.",
+          "type": "string"
+        },
+        {
+          "const": "cosign_offline",
+          "description": "Air-gapped keyed Cosign verification (`cosign verify --key --insecure-ignore-tlog=true`).",
+          "type": "string"
+        },
+        {
+          "const": "cosign_keyless",
+          "description": "Keyless OIDC Cosign verification (`--certificate-identity` + `--certificate-oidc-issuer`).",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/cache-inspect.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "cache_dir": {
+      "type": "string"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "services": {
+      "items": {
+        "$ref": "#/$defs/CacheInspectService"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "cache_dir",
+    "services"
+  ],
+  "title": "CacheInspectReport",
+  "type": "object"
+}

@@ -1,0 +1,3 @@
+{"sampled_at":"2025-12-06T06:13:25Z","node":"node-02","cpu_util_pct":52.0,"rss_mib":14000}
+{"sampled_at":"2025-12-06T06:13:35Z","node":"node-02","cpu_util_pct":56.0,"rss_mib":14500}
+{"sampled_at":"2025-12-06T06:13:45Z","node":"node-02","cpu_util_pct":54.0,"rss_mib":14300}

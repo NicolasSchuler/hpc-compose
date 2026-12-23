@@ -267,7 +267,32 @@ pub(crate) fn is_ascii_identifier(value: &str) -> bool {
     chars.next().is_some_and(ascii_identifier_start) && chars.all(ascii_identifier_continue)
 }
 
-pub(crate) fn extract_human_sbatch_job_id(text: &str) -> Option<&str> {
+/// Expected `sbatch` acknowledgement format for [`parse_sbatch_ack`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SbatchAckMode {
+    /// Human-readable `Submitted batch job <digits>` acknowledgement anywhere in the output.
+    Human,
+    /// `sbatch --parsable` output (`<digits>` or `<digits>;<cluster>` on its own line).
+    Parsable,
+    /// Complete acknowledgement line: either `Submitted batch job <digits>`
+    /// (optionally followed by `on cluster <name>`) or `--parsable` `<digits>`
+    /// / `<digits>;<cluster>`. When `complete_stream` is `false`, an
+    /// unterminated trailing line is ignored because digits may still be in
+    /// flight.
+    AnyCompleteLine { complete_stream: bool },
+}
+
+fn is_numeric_job_id(token: &str) -> bool {
+    !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn parse_parsable_sbatch_line(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    let candidate = trimmed.split_once(';').map_or(trimmed, |(id, _)| id);
+    is_numeric_job_id(candidate).then_some(candidate)
+}
+
+fn parse_human_sbatch_marker(text: &str) -> Option<&str> {
     const MARKER: &str = "Submitted batch job ";
     let rest = &text[text.find(MARKER)? + MARKER.len()..];
     let len = rest
@@ -276,6 +301,41 @@ pub(crate) fn extract_human_sbatch_job_id(text: &str) -> Option<&str> {
         .map(char::len_utf8)
         .sum::<usize>();
     (len > 0).then(|| &rest[..len])
+}
+
+fn parse_complete_sbatch_ack_line(line: &str) -> Option<&str> {
+    let tokens = line.split_whitespace().collect::<Vec<_>>();
+    match tokens.as_slice() {
+        ["Submitted", "batch", "job", id]
+        | ["Submitted", "batch", "job", id, "on", "cluster", _]
+            if is_numeric_job_id(id) =>
+        {
+            Some(id)
+        }
+        [parsable] => parse_parsable_sbatch_line(parsable),
+        _ => None,
+    }
+}
+
+/// Canonical `sbatch` job-ID acknowledgement parser shared by submission,
+/// shared-filesystem probes, and doctor smoke probes.
+pub(crate) fn parse_sbatch_ack(text: &str, mode: SbatchAckMode) -> Option<&str> {
+    match mode {
+        SbatchAckMode::Human => parse_human_sbatch_marker(text),
+        SbatchAckMode::Parsable => text.lines().find_map(parse_parsable_sbatch_line),
+        SbatchAckMode::AnyCompleteLine { complete_stream } => {
+            let complete = if complete_stream {
+                text
+            } else {
+                &text[..text.rfind('\n')?]
+            };
+            complete.lines().find_map(parse_complete_sbatch_ack_line)
+        }
+    }
+}
+
+pub(crate) fn extract_human_sbatch_job_id(text: &str) -> Option<&str> {
+    parse_sbatch_ack(text, SbatchAckMode::Human)
 }
 
 pub(crate) fn registry_host_for_remote(remote: &str) -> String {
@@ -485,7 +545,83 @@ mod tests {
                 expected,
                 "input {input:?}"
             );
+            assert_eq!(
+                parse_sbatch_ack(input, SbatchAckMode::Human),
+                expected,
+                "human ack input {input:?}"
+            );
         }
+    }
+
+    #[test]
+    fn parse_sbatch_ack_handles_parsable_and_streaming_complete_lines() {
+        assert_eq!(
+            parse_sbatch_ack("999;test-cluster\n", SbatchAckMode::Parsable),
+            Some("999")
+        );
+        assert_eq!(
+            parse_sbatch_ack("warning line\n4711\n", SbatchAckMode::Parsable),
+            Some("4711")
+        );
+        assert_eq!(
+            parse_sbatch_ack("Submitted batch job 99\n", SbatchAckMode::Parsable),
+            None
+        );
+
+        assert_eq!(
+            parse_sbatch_ack(
+                "Submitted batch job 987\n",
+                SbatchAckMode::AnyCompleteLine {
+                    complete_stream: false
+                }
+            ),
+            Some("987")
+        );
+        assert_eq!(
+            parse_sbatch_ack(
+                "Submitted batch job 55 on cluster alpha\n",
+                SbatchAckMode::AnyCompleteLine {
+                    complete_stream: false
+                }
+            ),
+            Some("55")
+        );
+        assert_eq!(
+            parse_sbatch_ack(
+                "4711;alpha\n",
+                SbatchAckMode::AnyCompleteLine {
+                    complete_stream: false
+                }
+            ),
+            Some("4711")
+        );
+        assert_eq!(
+            parse_sbatch_ack(
+                "Submitted batch job 12",
+                SbatchAckMode::AnyCompleteLine {
+                    complete_stream: false
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            parse_sbatch_ack(
+                "Submitted batch job 12",
+                SbatchAckMode::AnyCompleteLine {
+                    complete_stream: true
+                }
+            ),
+            Some("12")
+        );
+        assert_eq!(
+            parse_sbatch_ack(
+                "sbatch: error: QOSMaxSubmitJobPerUserLimit 64\n",
+                SbatchAckMode::AnyCompleteLine {
+                    complete_stream: true
+                }
+            ),
+            None
+        );
     }
 
     #[test]

@@ -248,11 +248,8 @@ fn print_end_of_run_receipt(
         let _ = writeln!(stdout, "Run receipt: {full_receipt_command}");
         return;
     }
-    let known_secrets = super::lifecycle::collect_publish_secrets(
-        Some(context),
-        std::slice::from_ref(record),
-        false,
-    );
+    let known_secrets =
+        super::secrets::collect_publish_secrets(Some(context), std::slice::from_ref(record), false);
     let receipt_options = ReceiptOptions {
         layout: ReceiptLayout::Summary,
         ..ReceiptOptions::default()

@@ -77,19 +77,141 @@ fn with_local_port(url: &str, local_port: u16) -> String {
     }
 }
 
-pub(crate) fn reach(
+/// Sanitizes a raw string into a safe OpenSSH `Host` alias (`[A-Za-z0-9._-]`,
+/// never starting with `-`, never containing whitespace, wildcards, or control
+/// characters).
+#[must_use]
+pub(crate) fn sanitize_ssh_config_alias(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+            out.push(ch);
+        } else {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches(|ch: char| ch == '-' || ch == '.');
+    if trimmed.is_empty() {
+        "hpc-service".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn sanitize_ssh_config_token(raw: &str, fallback: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .filter(|ch| {
+            ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | '@' | ':' | '[' | ']')
+        })
+        .collect();
+    let trimmed = clean.trim_start_matches('-');
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn validate_ssh_config_host_token(label: &str, value: &str) -> Result<()> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        bail!("reach --ssh-config requires a non-empty {label}");
+    }
+    if trimmed.starts_with('-')
+        || !trimmed.chars().all(|ch| {
+            ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | '@' | ':' | '[' | ']')
+        })
+    {
+        bail!(
+            "reach --ssh-config rejected unsafe {label} containing whitespace, control characters, or OpenSSH syntax characters"
+        );
+    }
+    Ok(())
+}
+
+fn ssh_login_user<'a>(clean_login: &'a str, clean_compute: &str) -> Option<&'a str> {
+    if clean_compute.contains('@') {
+        return None;
+    }
+    let (user, host) = clean_login.split_once('@')?;
+    if user.is_empty()
+        || host.is_empty()
+        || user.starts_with('-')
+        || !user
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+    {
+        return None;
+    }
+    Some(user)
+}
+
+/// Renders a read-only, copy-pasteable `~/.ssh/config` `Host` block forwarding
+/// `127.0.0.1:<local_port>` to `<loopback>:<remote_port>` on `<compute_node>`
+/// through `<login_host>`.
+///
+/// Never writes to `~/.ssh/config`. Every interpolated token is sanitized so
+/// whitespace, newlines, control characters, wildcards, or OpenSSH directive
+/// characters cannot inject extra config lines.
+#[must_use]
+pub(crate) fn render_ssh_config_block(
+    alias: &str,
+    login_host: &str,
+    compute_node: &str,
+    local_port: u16,
+    remote_port: u16,
+    loopback_host: Option<&str>,
+) -> String {
+    let clean_alias = sanitize_ssh_config_alias(alias);
+    let clean_login = sanitize_ssh_config_token(login_host, "login-node");
+    let clean_compute = sanitize_ssh_config_token(compute_node, "compute-node");
+    let raw_loopback = loopback_host
+        .map(|h| sanitize_ssh_config_token(h, "127.0.0.1"))
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let formatted_loopback = if raw_loopback.contains(':') && !raw_loopback.starts_with('[') {
+        format!("[{raw_loopback}]")
+    } else {
+        raw_loopback
+    };
+    let user_line = ssh_login_user(&clean_login, &clean_compute)
+        .map(|user| format!("\n    User {user}"))
+        .unwrap_or_default();
+    format!(
+        "Host {clean_alias}\n    HostName {clean_compute}{user_line}\n    ProxyJump {clean_login}\n    LocalForward 127.0.0.1:{local_port} {formatted_loopback}:{remote_port}\n    ServerAliveInterval 60\n    ServerAliveCountMax 3"
+    )
+}
+
+fn validate_reach_mode_flags(open: bool, ssh_config: bool, json: bool) -> Result<()> {
+    if open && ssh_config {
+        bail!("reach --open cannot be combined with --ssh-config");
+    }
+    if ssh_config && json {
+        bail!(
+            "reach --ssh-config outputs OpenSSH config syntax and cannot be combined with --format json"
+        );
+    }
+    if open && json {
+        bail!("reach --open cannot be combined with --format json (it runs an interactive ssh)");
+    }
+    Ok(())
+}
+
+/// Resolves the compute node and ports for a tracked service and either prints
+/// the `ssh -L` command, opens it in the foreground (`open`), or emits a
+/// copy-pasteable `~/.ssh/config` `Host` block (`ssh_config`).
+pub(crate) fn reach_with_options(
     context: ResolvedContext,
     service: String,
     job_id: Option<String>,
     ports: ReachPorts,
     open: bool,
+    ssh_config: bool,
     format: Option<OutputFormat>,
 ) -> Result<()> {
     let port = ports.remote;
     let json = matches!(output::resolve_output_format(format), OutputFormat::Json);
-    if open && json {
-        bail!("reach --open cannot be combined with --format json (it runs an interactive ssh)");
-    }
+    validate_reach_mode_flags(open, ssh_config, json)?;
 
     let record = resolve_tracked_record(&context, job_id.as_deref())?
         .with_context(|| tracked_job_hint(job_id.as_deref()))?;
@@ -169,9 +291,10 @@ pub(crate) fn reach(
         });
     let login_host = context.login_host.clone().or_else(current_hostname);
 
-    if open && login_host.is_none() {
+    if (open || ssh_config) && login_host.is_none() {
+        let flag = if ssh_config { "--ssh-config" } else { "--open" };
         bail!(
-            "reach --open needs a login host; set `login_host` in settings or run from the login node"
+            "reach {flag} needs a login host; set `login_host` in settings or run from the login node"
         );
     }
 
@@ -182,7 +305,7 @@ pub(crate) fn reach(
         compute_node.as_deref().unwrap_or("<compute-node>"),
         login,
     );
-    let loopback_warning = loopback_host.map(|host| {
+    let loopback_warning = loopback_host.as_deref().map(|host| {
         let node_label = compute_node.as_deref().unwrap_or("the compute node");
         format!(
             "readiness check targets loopback ({host}); SSH forwarding from the login node to {node_label} requires the service to listen on 0.0.0.0 or the compute node interface"
@@ -200,6 +323,7 @@ pub(crate) fn reach(
             remote_port,
             url,
             ssh_command,
+            loopback_host,
             loopback_warning,
         };
         println!(
@@ -227,18 +351,38 @@ pub(crate) fn reach(
         if open {
             rerun.push_str(" --open");
         }
+        if ssh_config {
+            rerun.push_str(" --ssh-config");
+        }
         let message = compute_node_unknown_message(
             &record.job_id,
             &snapshot.scheduler.state,
             snapshot.scheduler.terminal,
             &rerun,
         );
-        if open {
+        if open || ssh_config {
             bail!(message);
         }
         println!("{message}");
         return Ok(());
     };
+
+    if ssh_config {
+        validate_ssh_config_host_token("login host", login)?;
+        validate_ssh_config_host_token("compute node", compute)?;
+        let alias = sanitize_ssh_config_alias(&format!("hpc-{service}-{}", record.job_id));
+        let block = render_ssh_config_block(
+            &alias,
+            login,
+            compute,
+            local_port,
+            remote_port,
+            loopback_host.as_deref(),
+        );
+        println!("{block}");
+        eprintln!("# Add to ~/.ssh/config, then connect with: ssh {alias}");
+        return Ok(());
+    }
 
     if open {
         if let Some(warning) = loopback_warning.as_deref() {
@@ -272,24 +416,22 @@ pub(crate) fn reach(
     Ok(())
 }
 
-/// Two-phase `reach --remote[=HOST]`: resolves the compute node, ports, and URL
-/// on the login node over the active ControlMaster SSH connection, then renders
-/// or opens the foreground SSH port-forward locally on the laptop.
+/// Two-phase `reach --remote[=HOST]` supporting `--ssh-config` output in
+/// addition to default text, JSON, and `--open`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn remote_reach(
+pub(crate) fn remote_reach_with_options(
     context: &ResolvedContext,
     remote_flag: &str,
     service: String,
     job_id: Option<String>,
     ports: ReachPorts,
     open: bool,
+    ssh_config: bool,
     format: Option<OutputFormat>,
     quiet: bool,
 ) -> Result<()> {
     let json = matches!(output::resolve_output_format(format), OutputFormat::Json);
-    if open && json {
-        bail!("reach --open cannot be combined with --format json (it runs an interactive ssh)");
-    }
+    validate_reach_mode_flags(open, ssh_config, json)?;
 
     let target = super::remote::RemoteFollowupTarget::resolve(context, remote_flag)?;
     let mut remote_args = vec![
@@ -356,16 +498,37 @@ pub(crate) fn remote_reach(
         if open {
             rerun.push_str(" --open");
         }
+        if ssh_config {
+            rerun.push_str(" --ssh-config");
+        }
         let message = format!(
             "job {} on {login} has no compute node reported yet for service '{}'; re-run `{rerun}` once the job is RUNNING",
             resolved.job_id, resolved.service
         );
-        if open {
+        if open || ssh_config {
             bail!(message);
         }
         println!("{message}");
         return Ok(());
     };
+
+    if ssh_config {
+        validate_ssh_config_host_token("login host", login)?;
+        validate_ssh_config_host_token("compute node", compute)?;
+        let alias =
+            sanitize_ssh_config_alias(&format!("hpc-{}-{}", resolved.service, resolved.job_id));
+        let block = render_ssh_config_block(
+            &alias,
+            login,
+            compute,
+            resolved.local_port,
+            resolved.remote_port,
+            resolved.loopback_host.as_deref(),
+        );
+        println!("{block}");
+        eprintln!("# Add to ~/.ssh/config, then connect with: ssh {alias}");
+        return Ok(());
+    }
 
     if open {
         if let Some(warning) = resolved.loopback_warning.as_deref() {
@@ -497,8 +660,9 @@ fn run_reach_forward(ssh_bin: &str, forward: ReachForward<'_>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ReachOutput, ReadinessUrlParts, compute_node_unknown_message, split_readiness_url,
-        with_local_port,
+        ReachOutput, ReadinessUrlParts, compute_node_unknown_message, render_ssh_config_block,
+        sanitize_ssh_config_alias, split_readiness_url, validate_reach_mode_flags,
+        validate_ssh_config_host_token, with_local_port,
     };
 
     #[test]
@@ -612,6 +776,7 @@ mod tests {
             remote_port: 8000,
             url: "http://127.0.0.1:8000".to_string(),
             ssh_command: "ssh -L fixture".to_string(),
+            loopback_host: None,
             loopback_warning: None,
         };
 
@@ -627,5 +792,111 @@ mod tests {
 }"#;
         assert_eq!(actual, expected);
         assert!(!actual.ends_with('\n'));
+
+        let with_ipv6 = ReachOutput {
+            loopback_host: Some("::1".to_string()),
+            ..output
+        };
+        let encoded = crate::output::to_pretty_json(&with_ipv6).expect("serialize ipv6 reach");
+        let decoded: ReachOutput = serde_json::from_str(&encoded).expect("round-trip reach json");
+        assert_eq!(decoded.loopback_host.as_deref(), Some("::1"));
+    }
+
+    #[test]
+    fn render_ssh_config_block_emits_copy_pasteable_openssh_host_stanza() {
+        let block = render_ssh_config_block(
+            "hpc-vllm-4815162",
+            "alice@login.cluster.edu",
+            "gpu-node-07",
+            18000,
+            8000,
+            None,
+        );
+        let expected = "\
+Host hpc-vllm-4815162
+    HostName gpu-node-07
+    User alice
+    ProxyJump alice@login.cluster.edu
+    LocalForward 127.0.0.1:18000 127.0.0.1:8000
+    ServerAliveInterval 60
+    ServerAliveCountMax 3";
+        assert_eq!(block, expected);
+
+        // Bare login host without `user@` emits no User line.
+        let bare = render_ssh_config_block("api", "login01", "gpu01", 8080, 8080, None);
+        assert!(
+            !bare.contains("\n    User "),
+            "bare login host must not emit User directive:\n{bare}"
+        );
+
+        // Compute node already carrying a user does not get a second User line.
+        let compute_with_user =
+            render_ssh_config_block("api", "alice@login01", "bob@gpu01", 8080, 8080, None);
+        assert!(
+            !compute_with_user.contains("\n    User "),
+            "compute node with explicit user must not emit User directive:\n{compute_with_user}"
+        );
+
+        // IPv6 loopback gets bracketed cleanly for OpenSSH LocalForward.
+        let ipv6 = render_ssh_config_block("api", "login01", "gpu01", 8080, 8080, Some("::1"));
+        assert!(
+            ipv6.contains("LocalForward 127.0.0.1:8080 [::1]:8080"),
+            "{ipv6}"
+        );
+    }
+
+    #[test]
+    fn render_ssh_config_block_sanitizes_control_chars_whitespace_and_injection() {
+        assert_eq!(
+            sanitize_ssh_config_alias("--evil * \nProxyCommand id"),
+            "evil----ProxyCommand-id"
+        );
+        assert_eq!(sanitize_ssh_config_alias("   ...---   "), "hpc-service");
+
+        let block = render_ssh_config_block(
+            "api\nHost *\nProxyCommand sh",
+            "login01\nLocalCommand evil",
+            "gpu01\r\nForwardAgent yes",
+            8000,
+            8000,
+            Some("127.0.0.1\nUser root"),
+        );
+        // Exactly 6 lines — no injected OpenSSH directives are possible.
+        let lines: Vec<&str> = block.lines().collect();
+        assert_eq!(lines.len(), 6, "{block}");
+        assert!(lines[0].starts_with("Host "));
+        assert!(lines[1].starts_with("    HostName "));
+        assert!(lines[2].starts_with("    ProxyJump "));
+        assert!(lines[3].starts_with("    LocalForward 127.0.0.1:8000 "));
+        assert_eq!(lines[4], "    ServerAliveInterval 60");
+        assert_eq!(lines[5], "    ServerAliveCountMax 3");
+
+        assert!(validate_ssh_config_host_token("login host", "alice@login.hpc:22").is_ok());
+        for bad in [
+            "",
+            "login01\nProxyCommand id",
+            "login 01",
+            "-oProxyCommand=id",
+            "gpu01#comment",
+            "gpu*",
+        ] {
+            assert!(
+                validate_ssh_config_host_token("host", bad).is_err(),
+                "unsafe host token {bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn reach_mode_flags_reject_open_with_ssh_config_and_ssh_config_with_json() {
+        let err = validate_reach_mode_flags(true, true, false).expect_err("open + ssh-config");
+        assert!(err.to_string().contains("--ssh-config"), "{err}");
+        let err = validate_reach_mode_flags(false, true, true).expect_err("ssh-config + json");
+        assert!(err.to_string().contains("--format json"), "{err}");
+        let err = validate_reach_mode_flags(true, false, true).expect_err("open + json");
+        assert!(err.to_string().contains("--format json"), "{err}");
+        assert!(validate_reach_mode_flags(false, true, false).is_ok());
+        assert!(validate_reach_mode_flags(true, false, false).is_ok());
+        assert!(validate_reach_mode_flags(false, false, true).is_ok());
     }
 }

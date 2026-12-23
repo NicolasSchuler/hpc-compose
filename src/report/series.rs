@@ -5,11 +5,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 use crate::insight::files::{
@@ -21,21 +21,27 @@ use crate::insight::patterns::{
 };
 use crate::insight::run_telemetry::{
     AlignedTick, CoverageWindow, DeviceSeries, LoadedRunTelemetry, MetricPercentiles, MigBoard,
-    PhaseInterval, SamplingSummary, best_observed_fraction, percentile_linear, round2,
-    run_telemetry_from_measurement, window_is_partial,
+    PhaseInterval, RunHealth, RunHealthInput, SamplingAdequacy, SamplingAdequacyTier,
+    SamplingSummary, TickBucket, assess_sampling_adequacy, best_observed_fraction,
+    derive_run_health, percentile_linear, round2, run_telemetry_from_measurement,
+    window_is_partial,
 };
 use crate::insight::service_graph::{ServiceGraph, build_service_graph_bounded};
 use crate::job::{
     AllocationEvidence, AnnotationVerification, AppMetricSeries, CoverageEvent,
     DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, GpuDeviceSampleRow, JobAnnotationRecord, JobEvent,
     MeasuredRun, PhaseSourceKind, RecordedTelemetry, RunTelemetrySummary, ServiceRuntimeStateFile,
-    StatsSnapshot, StopReason, SubmissionRecord, allocation_totals_evidence,
+    StatsSnapshot, StopReason, SubmissionRecord, TypedConfigSnapshot, allocation_totals_evidence,
     format_uptime_pct_floor, is_mig_slice_row, load_annotations_jsonl, load_app_metrics_for_record,
-    load_submission_record_from_archive_root, log_dir_for_record, sha256_file,
-    verify_annotation_numbers_by_reference,
+    load_submission_record_from_archive_root, log_dir_for_record, metrics_dir_for_record,
+    metrics_dir_for_record_bounded, runtime_job_root_for_record, sha256_file,
+    verify_annotation_numbers_by_reference, wrap_tool_label,
 };
+use crate::memory::{parse_memory_bytes, parse_slurm_memory_request_bytes};
 use crate::output::contract::StatsOutput;
+use crate::redaction::{PublishRedactor, RedactKind, extract_command_secret_values};
 use crate::shell_quote::quote_if_needed_for_display;
+use crate::spec::parse_slurm_time_limit;
 use crate::time_util::parse_rfc3339_utc_unix;
 use crate::tracked_paths;
 
@@ -120,6 +126,19 @@ const LOG_EXCERPT_MAX_LINE_CHARS: usize = 400;
 const LOG_FINDING_SCAN_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 /// Warning and error lines listed per log.
 const LOG_FINDING_LINES_PER_LOG: usize = 5;
+/// Maximum presentation ticks embedded in an HTML/SVG report model before
+/// deterministic pre-bucketing caps the series for compact payloads (`PERF-07`).
+const REPORT_MAX_PRESENTATION_TICKS: usize = 2_000;
+/// Maximum raw GPU sample rows embedded in `integrator` for browser-side
+/// cross-checking. Standard multi-hour runs stay well under this cap; huge
+/// multi-day runs omit raw integrator samples so the HTML stays compact and
+/// `verifySingleRun` cleanly reports `skipped: true`.
+const MAX_EMBEDDED_INTEGRATOR_GPU_SAMPLES: usize = 24_000;
+/// Maximum raw coverage event rows embedded in `integrator`.
+const MAX_EMBEDDED_INTEGRATOR_COVERAGE_EVENTS: usize = 10_000;
+/// Maximum live log file size hashed directly during live report dataset
+/// fingerprinting so multi-hundred-MB logs are never hashed or staged (`PERF-01`).
+const MAX_LIVE_LOG_DIGEST_BYTES: u64 = 16 * 1024 * 1024;
 
 /// How the report may state the two totals it sums over the whole
 /// allocation, each by the evidence class of the run summary
@@ -555,6 +574,35 @@ pub(crate) struct SingleRunReportModel {
     /// were recorded on the submission record).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) chain_of_custody: Option<ReportChainOfCustody>,
+    /// Unified run health verdict shared by HTML, receipt, badge, SVG, and TUI.
+    pub(crate) run_health: RunHealth,
+    /// Qualitative assessment of whether the sampler cadence resolved the run.
+    pub(crate) sampling_adequacy: SamplingAdequacy,
+    /// Whether telemetry metrics sampling was enabled for this run.
+    pub(crate) metrics_enabled: bool,
+    /// Whether the run had no GPUs requested and none recorded on the host.
+    pub(crate) cpu_only_job: bool,
+    /// Booked/requested CPU count for this allocation (never the physical node core count).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) requested_cpus: Option<u64>,
+    /// Requested allocation walltime limit in seconds (`FEAT-02`, `FEAT-16`),
+    /// resolved from `record.requested_walltime` or the persisted config snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) requested_walltime_s: Option<u64>,
+    /// Requested allocation memory in MiB (`FEAT-02`), resolved from the
+    /// persisted config snapshot (`slurm.mem` / `slurm.mem_per_gpu`),
+    /// `sacct` `ReqTRES`/`AllocTRES`, or recorded step `AllocTRES`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) requested_memory_mib: Option<u64>,
+    /// Peak observed host RSS across the allocation in MiB (`FEAT-02`),
+    /// derived from the highest concurrent per-tick sum of step RSS peaks in
+    /// `slurm.jsonl` (or `sacct` `MaxRSS` / step stats when higher).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) peak_rss_mib: Option<u64>,
+    /// True only when rendered directly inside a sealed `jobs export --report`
+    /// bundle; false for standalone `stats --html` outputs.
+    #[serde(default)]
+    pub(crate) embedded_in_bundle: bool,
 }
 
 fn service_graph_is_empty(graph: &ServiceGraph) -> bool {
@@ -653,6 +701,23 @@ impl<'a> ReportDataset<'a> {
         })
     }
 
+    /// Scoped dataset metadata for a live job (`PERF-01`): hashes ONLY this
+    /// job's tracked metadata and bounded logs instead of walking sibling jobs,
+    /// `artifacts/`, or staging a temporary bundle export.
+    pub(super) fn load_live_job(record: &'a SubmissionRecord) -> Result<Self> {
+        let canonical_root =
+            fs::canonicalize(&record.submit_dir).unwrap_or_else(|_| record.submit_dir.clone());
+        let (dataset_sha256, digests) = compute_live_job_digests(record, &canonical_root);
+        Ok(Self {
+            canonical_root,
+            source: ReportSource::Live,
+            archive_root: &record.submit_dir,
+            dataset_sha256,
+            digests,
+            bundle_sha256sums_digest: None,
+        })
+    }
+
     pub(super) fn read_roots(&self) -> Vec<&Path> {
         let mut roots = vec![self.canonical_root.as_path()];
         if self.archive_root.is_absolute() && self.archive_root != self.canonical_root {
@@ -660,6 +725,38 @@ impl<'a> ReportDataset<'a> {
         }
         roots
     }
+}
+
+/// Loads a publish-safe [`SingleRunReportModel`] directly from a live tracked
+/// job without staging a temporary bundle export (`PERF-01`). All sensitive
+/// hostnames, GPU UUIDs, paths, site identifiers, and secret values are
+/// pseudonymized/scrubbed deterministically in memory.
+pub(super) fn load_single_run_model_live_in_window(
+    record: &SubmissionRecord,
+    known_secrets: &BTreeSet<String>,
+    include_annotations: bool,
+    window: Option<(u64, u64)>,
+) -> Result<SingleRunReportModel> {
+    let dataset = ReportDataset::load_live_job(record)?;
+    let measurement = MeasuredRun::load(record, true, None, true, window);
+    let (extra_hosts, extra_gpu_uuids) =
+        collect_raw_hosts_and_uuids_from_samples(&measurement.samples);
+    let mut model = single_run_from_measurement(
+        &dataset,
+        record,
+        measurement,
+        SingleRunDetail::Full {
+            include_annotations,
+        },
+    )?;
+    redact_live_single_run_model(
+        &mut model,
+        record,
+        known_secrets,
+        &extra_hosts,
+        &extra_gpu_uuids,
+    );
+    Ok(model)
 }
 
 pub(super) fn load_single_run_model_for_record_with_options(
@@ -701,6 +798,12 @@ pub(super) fn single_run_from_measurement(
     let live = source.is_live();
     let window = measurement.window;
     let loaded: LoadedRunTelemetry = run_telemetry_from_measurement(record, measurement)?;
+    let waste_reason = major_gpu_waste_reason(&loaded.telemetry.findings);
+    let run_health = loaded.run_health(waste_reason);
+    let sampling_adequacy = loaded.sampling_adequacy();
+    let metrics_enabled = snapshot_metrics_enabled(&loaded.snapshot);
+    let cpu_only_job = loaded.cpu_only_job;
+    let requested_cpus = loaded.cpu_breakdown.requested_cpus;
     let mut snapshot = loaded.snapshot;
     let coverage_events = &loaded.display.coverage_events;
     let events = loaded.events;
@@ -733,37 +836,61 @@ pub(super) fn single_run_from_measurement(
         totals_evidence(snapshot.summary.as_ref(), supports_allocation_conclusions);
     // Keep samples on both sides of clipped intervals for the browser's
     // boundary integration and self-check, including legacy CPU histories.
+    // Huge multi-day runs omit raw integrator samples to keep HTML compact.
     let integrator = if full_detail {
         let full = loaded.full_samples.as_ref().unwrap_or(&loaded.display);
-        let mut integrator = build_integrator_input(
-            &full.gpu_rows,
-            &full.coverage_events,
-            t0_unix,
-            sampler_interval_seconds,
-        );
-        populate_integrator_context(&mut integrator, full, loaded.execution_span, t0_unix);
-        integrator
+        if full.gpu_rows.len() <= MAX_EMBEDDED_INTEGRATOR_GPU_SAMPLES
+            && full.coverage_events.len() <= MAX_EMBEDDED_INTEGRATOR_COVERAGE_EVENTS
+        {
+            let mut integrator = build_integrator_input(
+                &full.gpu_rows,
+                &full.coverage_events,
+                t0_unix,
+                sampler_interval_seconds,
+            );
+            populate_integrator_context(&mut integrator, full, loaded.execution_span, t0_unix);
+            integrator
+        } else {
+            IntegratorInput::default()
+        }
     } else {
         IntegratorInput::default()
     };
     let partial_telemetry =
         build_partial_telemetry_spans(&telemetry.coverage_windows, coverage_events);
-    let ticks = telemetry.ticks;
     let cpu_telemetry_gaps = build_cpu_telemetry_gaps(
         &telemetry.cpu_coverage_windows,
         coverage_events,
-        &ticks,
+        &telemetry.ticks,
         telemetry.pattern_interval_seconds,
     );
+    let (ticks, prebucketed) = if telemetry.ticks.len() > REPORT_MAX_PRESENTATION_TICKS {
+        (
+            prebucket_report_ticks(
+                telemetry.ticks,
+                &telemetry.coverage_windows,
+                REPORT_MAX_PRESENTATION_TICKS,
+            ),
+            true,
+        )
+    } else {
+        (telemetry.ticks, telemetry.prebucketed)
+    };
     let phase_bands = build_phase_bands(&snapshot, &phase_intervals, t0_unix, t_end_unix);
     let service_lanes = build_service_lanes(runtime_state.as_ref(), t0_unix, t_end_unix);
     let log_excerpts = if full_detail {
-        build_log_excerpts(record, runtime_state.as_ref(), canonical_root, &events)
+        build_log_excerpts(
+            record,
+            runtime_state.as_ref(),
+            canonical_root,
+            live,
+            &events,
+        )
     } else {
         Vec::new()
     };
     let log_findings = if full_detail {
-        build_log_findings(record, canonical_root)
+        build_log_findings(record, canonical_root, live)
     } else {
         Vec::new()
     };
@@ -774,7 +901,8 @@ pub(super) fn single_run_from_measurement(
         .collect();
     known_services.extend(record.service_logs.keys().cloned());
     let known_services: Vec<String> = known_services.into_iter().collect();
-    let built_graph = build_service_graph_bounded(record, &known_services, Some(canonical_root));
+    let built_graph =
+        build_service_graph_bounded(record, &known_services, (!live).then_some(canonical_root));
     let display_name = report_display_name(&built_graph, record);
     let service_graph = if full_detail {
         built_graph
@@ -837,6 +965,8 @@ pub(super) fn single_run_from_measurement(
             },
             window: window_view.as_ref(),
             lanes: &service_lanes,
+            metrics_enabled,
+            sampling_adequacy: Some(&sampling_adequacy),
         },
         &telemetry.sampling,
         &telemetry.findings,
@@ -848,6 +978,14 @@ pub(super) fn single_run_from_measurement(
         Vec::new()
     };
 
+    let requested_walltime_s = resolve_requested_walltime_s(record);
+    let requested_memory_mib = resolve_requested_memory_mib(record, &snapshot, expected_nodes_u32);
+    let peak_rss_mib = if full_detail {
+        resolve_peak_rss_mib(record, &snapshot, canonical_root, live, window)
+    } else {
+        resolve_peak_rss_mib_from_snapshot(&snapshot, window)
+    };
+
     let dataset_sha256 = dataset.dataset_sha256.clone();
     let bundle_sha256sums_digest = dataset.bundle_sha256sums_digest.clone();
     relabel_archive_root_paths(&mut snapshot, &dataset.read_roots());
@@ -855,15 +993,25 @@ pub(super) fn single_run_from_measurement(
     let job_id = record.job_id.clone();
     let stats_output = StatsOutput::new(snapshot);
     let annotations = if include_annotations {
-        let ann_path = canonical_root
-            .join(tracked_paths::METADATA_DIR_NAME)
-            .join(&job_id)
-            .join(tracked_paths::ANNOTATIONS_FILE_NAME);
         let facts_json = serde_json::to_value(&stats_output).ok();
-        let (records, _) = ann_path
-            .parent()
-            .and_then(|job_dir| confined_dir(job_dir, canonical_root))
-            .and_then(|job_dir| confined_file(&ann_path, &job_dir))
+        let ann_resolved = if live {
+            let live_job_dir = runtime_job_root_for_record(record);
+            let ann_path = live_job_dir.join(tracked_paths::ANNOTATIONS_FILE_NAME);
+            fs::canonicalize(&live_job_dir)
+                .ok()
+                .filter(|dir| dir.is_dir())
+                .and_then(|dir| confined_file(&ann_path, &dir))
+        } else {
+            let ann_path = canonical_root
+                .join(tracked_paths::METADATA_DIR_NAME)
+                .join(&job_id)
+                .join(tracked_paths::ANNOTATIONS_FILE_NAME);
+            ann_path
+                .parent()
+                .and_then(|job_dir| confined_dir(job_dir, canonical_root))
+                .and_then(|job_dir| confined_file(&ann_path, &job_dir))
+        };
+        let (records, _) = ann_resolved
             .and_then(|path| load_annotations_jsonl(&path).ok())
             .unwrap_or_default();
         records
@@ -886,7 +1034,7 @@ pub(super) fn single_run_from_measurement(
         t0_unix,
         (t_end_unix.saturating_sub(t0_unix)) as f64,
         window,
-        Some(canonical_root),
+        (!live).then_some(canonical_root),
     );
 
     let time_label = match &window_view {
@@ -902,8 +1050,9 @@ pub(super) fn single_run_from_measurement(
     };
 
     let chain_of_custody = build_chain_of_custody(record);
+    let coverage_windows = merge_coverage_windows(telemetry.coverage_windows);
 
-    Ok(SingleRunReportModel {
+    let mut model = SingleRunReportModel {
         job_id,
         display_name,
         verdict_sentence,
@@ -930,7 +1079,7 @@ pub(super) fn single_run_from_measurement(
         supports_allocation_conclusions,
         totals_evidence,
         idle_threshold_pct: DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT,
-        prebucketed: telemetry.prebucketed,
+        prebucketed,
         raw_tick_count: telemetry.raw_tick_count,
         wall_seconds,
         sampling: telemetry.sampling,
@@ -942,7 +1091,7 @@ pub(super) fn single_run_from_measurement(
         stats_output,
         ticks,
         integrator,
-        coverage_windows: telemetry.coverage_windows,
+        coverage_windows,
         partial_telemetry,
         cpu_telemetry_gaps,
         phase_bands,
@@ -953,7 +1102,448 @@ pub(super) fn single_run_from_measurement(
         annotations,
         app_metrics,
         chain_of_custody,
+        run_health,
+        sampling_adequacy,
+        metrics_enabled,
+        cpu_only_job,
+        requested_cpus,
+        requested_walltime_s,
+        requested_memory_mib,
+        peak_rss_mib,
+        embedded_in_bundle: false,
+    };
+    if full_detail {
+        model.run_health = run_health_for_model(&model);
+    }
+    Ok(model)
+}
+
+fn bytes_to_mib_rounded(bytes: u64) -> Option<u64> {
+    (bytes > 0).then(|| (bytes.saturating_add(524_288) / 1_048_576).max(1))
+}
+
+/// Resolves the requested Slurm walltime limit (in seconds) from
+/// `record.requested_walltime` or the persisted config snapshot (`FEAT-02`).
+fn resolve_requested_walltime_s(record: &SubmissionRecord) -> Option<u64> {
+    if let Some(walltime) = record.requested_walltime.as_ref() {
+        if walltime.seconds > 0 {
+            return Some(walltime.seconds);
+        }
+        if let Ok(parsed) = parse_slurm_time_limit(&walltime.original)
+            && parsed > 0
+        {
+            return Some(parsed);
+        }
+    }
+    record
+        .config_snapshot_yaml
+        .as_deref()
+        .and_then(|yaml| TypedConfigSnapshot::from_yaml_str(yaml).ok())
+        .and_then(|parsed| parsed.effective_slurm()?.time.clone())
+        .and_then(|raw| parse_slurm_time_limit(&raw).ok())
+        .filter(|&seconds| seconds > 0)
+}
+
+/// Resolves the requested allocation memory (in MiB) from the persisted config
+/// snapshot (`slurm.mem` × nodes or `slurm.mem_per_gpu` × GPUs), falling back
+/// to `sacct` `ReqTRES`/`AllocTRES` or recorded step `AllocTRES` (`FEAT-02`).
+fn resolve_requested_memory_mib(
+    record: &SubmissionRecord,
+    snapshot: &StatsSnapshot,
+    expected_nodes: u32,
+) -> Option<u64> {
+    if let Some(yaml) = record.config_snapshot_yaml.as_deref()
+        && let Ok(parsed) = TypedConfigSnapshot::from_yaml_str(yaml)
+        && let Some(slurm) = parsed.effective_slurm()
+    {
+        let nodes = slurm
+            .nodes
+            .filter(|&n| n > 0)
+            .or_else(|| {
+                snapshot
+                    .host_facts
+                    .as_ref()
+                    .and_then(|h| h.node_count)
+                    .filter(|&n| n > 0)
+                    .map(u64::from)
+            })
+            .unwrap_or_else(|| u64::from(expected_nodes.max(1)));
+        if let Some(mem_raw) = slurm.mem.as_deref()
+            && let Some(per_node_bytes) = parse_slurm_memory_request_bytes(mem_raw)
+            && per_node_bytes > 0
+        {
+            return bytes_to_mib_rounded(per_node_bytes.saturating_mul(nodes));
+        }
+        if let Some(per_gpu_raw) = slurm.mem_per_gpu.as_deref()
+            && let Some(per_gpu_bytes) = parse_slurm_memory_request_bytes(per_gpu_raw)
+            && per_gpu_bytes > 0
+        {
+            let total_gpus = slurm
+                .gpus
+                .filter(|&g| g > 0)
+                .map(u64::from)
+                .or_else(|| {
+                    slurm
+                        .gpus_per_node
+                        .filter(|&g| g > 0)
+                        .map(|g| u64::from(g).saturating_mul(nodes))
+                })
+                .or_else(|| {
+                    snapshot
+                        .host_facts
+                        .as_ref()
+                        .map(|h| (h.gpus.len() as u64).saturating_mul(nodes))
+                        .filter(|&g| g > 0)
+                });
+            if let Some(gpus) = total_gpus {
+                return bytes_to_mib_rounded(per_gpu_bytes.saturating_mul(gpus));
+            }
+        }
+    }
+
+    let tres_mem = |map: &BTreeMap<String, String>| {
+        map.get("mem")
+            .or_else(|| map.get("memory"))
+            .and_then(|raw| parse_memory_bytes(raw))
+            .filter(|&bytes| bytes > 0)
+    };
+    if let Some(accounting) = snapshot.accounting.as_ref() {
+        let from_req = accounting
+            .rows
+            .iter()
+            .filter_map(|row| tres_mem(&row.req_tres_map))
+            .max();
+        let from_alloc = accounting
+            .rows
+            .iter()
+            .filter_map(|row| tres_mem(&row.alloc_tres_map))
+            .max();
+        if let Some(bytes) = from_req.or(from_alloc) {
+            return bytes_to_mib_rounded(bytes);
+        }
+    }
+    snapshot
+        .steps
+        .iter()
+        .filter_map(|step| tres_mem(&step.alloc_tres_map))
+        .max()
+        .and_then(bytes_to_mib_rounded)
+}
+
+#[derive(Deserialize)]
+struct SlurmRssRow {
+    #[serde(default)]
+    sampled_at: Option<String>,
+    #[serde(default)]
+    step_id: Option<String>,
+    #[serde(default)]
+    ntasks: Option<String>,
+    #[serde(default)]
+    ave_rss: Option<String>,
+    #[serde(default)]
+    max_rss: Option<String>,
+}
+
+fn estimated_step_rss_bytes(
+    max_rss: Option<&str>,
+    ave_rss: Option<&str>,
+    ntasks: Option<&str>,
+) -> Option<u64> {
+    let max_bytes = max_rss.and_then(parse_memory_bytes);
+    let ave_total = ave_rss.and_then(parse_memory_bytes).map(|bytes| {
+        let tasks = ntasks
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .unwrap_or(1)
+            .max(1);
+        bytes.saturating_mul(tasks)
+    });
+    match (max_bytes, ave_total) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(v), None) | (None, Some(v)) => Some(v),
+        (None, None) => None,
+    }
+    .filter(|&bytes| bytes > 0)
+}
+
+/// Scans `slurm.jsonl` to compute the highest concurrent per-tick sum of step
+/// RSS peaks across the run (or within `window` when set).
+///
+/// Within each `sampled_at` tick, distinct steps present simultaneously are
+/// summed (taking `max(MaxRSS, AveRSS * ntasks)` per step), while strictly
+/// sequential steps that never share a tick are not added together.
+fn scan_slurm_jsonl_peak_rss_bytes(path: &Path, window: Option<(u64, u64)>) -> Option<u64> {
+    let file = fs::File::open(path).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    let mut per_tick: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+    let mut row_index = 0usize;
+
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(row) = serde_json::from_str::<SlurmRssRow>(trimmed) else {
+                    continue;
+                };
+                if let Some((w_start, w_end)) = window {
+                    let Some(ts) = row.sampled_at.as_deref().and_then(parse_rfc3339_utc_unix)
+                    else {
+                        continue;
+                    };
+                    if ts < w_start || ts > w_end {
+                        continue;
+                    }
+                }
+                let Some(bytes) = estimated_step_rss_bytes(
+                    row.max_rss.as_deref(),
+                    row.ave_rss.as_deref(),
+                    row.ntasks.as_deref(),
+                ) else {
+                    continue;
+                };
+                let tick_key = row
+                    .sampled_at
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("row-{row_index}"));
+                let step_key = row
+                    .step_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("step-{row_index}"));
+                row_index += 1;
+                per_tick
+                    .entry(tick_key)
+                    .or_default()
+                    .entry(step_key)
+                    .and_modify(|existing| *existing = (*existing).max(bytes))
+                    .or_insert(bytes);
+            }
+            Err(_) => break,
+        }
+    }
+
+    per_tick
+        .values()
+        .map(|steps| steps.values().copied().fold(0u64, u64::saturating_add))
+        .max()
+        .filter(|&bytes| bytes > 0)
+}
+
+fn resolve_peak_rss_mib_from_snapshot(
+    snapshot: &StatsSnapshot,
+    window: Option<(u64, u64)>,
+) -> Option<u64> {
+    let from_accounting = window
+        .is_none()
+        .then(|| {
+            snapshot
+                .accounting
+                .as_ref()
+                .and_then(|acc| acc.summary.as_ref())
+                .and_then(|sum| sum.max_rss_bytes)
+                .filter(|&bytes| bytes > 0)
+        })
+        .flatten();
+    let from_steps = snapshot
+        .steps
+        .iter()
+        .filter_map(|step| {
+            estimated_step_rss_bytes(Some(&step.max_rss), Some(&step.ave_rss), Some(&step.ntasks))
+        })
+        .fold(0u64, u64::saturating_add);
+    let from_steps = (from_steps > 0).then_some(from_steps);
+    match (from_accounting, from_steps) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(v), None) | (None, Some(v)) => Some(v),
+        (None, None) => None,
+    }
+    .and_then(bytes_to_mib_rounded)
+}
+
+fn resolve_peak_rss_mib(
+    record: &SubmissionRecord,
+    snapshot: &StatsSnapshot,
+    canonical_root: &Path,
+    live: bool,
+    window: Option<(u64, u64)>,
+) -> Option<u64> {
+    let slurm_path = if live {
+        let metrics_dir = metrics_dir_for_record(record);
+        let path = tracked_paths::MetricsFile::Slurm.path_in(&metrics_dir);
+        path.is_file().then_some(path)
+    } else {
+        let metrics_dir = metrics_dir_for_record_bounded(record, Some(canonical_root));
+        let path = tracked_paths::MetricsFile::Slurm.path_in(&metrics_dir);
+        confined_dir(&metrics_dir, canonical_root).and_then(|dir| confined_file(&path, &dir))
+    };
+    let from_slurm = slurm_path
+        .as_deref()
+        .and_then(|path| scan_slurm_jsonl_peak_rss_bytes(path, window));
+    let from_accounting = window
+        .is_none()
+        .then(|| {
+            snapshot
+                .accounting
+                .as_ref()
+                .and_then(|acc| acc.summary.as_ref())
+                .and_then(|sum| sum.max_rss_bytes)
+                .filter(|&bytes| bytes > 0)
+        })
+        .flatten();
+    let combined = match (from_slurm, from_accounting) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(v), None) | (None, Some(v)) => Some(v),
+        (None, None) => {
+            let from_steps = snapshot
+                .steps
+                .iter()
+                .filter_map(|step| {
+                    estimated_step_rss_bytes(
+                        Some(&step.max_rss),
+                        Some(&step.ave_rss),
+                        Some(&step.ntasks),
+                    )
+                })
+                .fold(0u64, u64::saturating_add);
+            (from_steps > 0).then_some(from_steps)
+        }
+    };
+    combined.and_then(bytes_to_mib_rounded)
+}
+
+/// Finding IDs that represent major GPU waste and must downgrade the unified
+/// run health verdict from green `✓` to warning `▲` (`ANA-01`, `VIS-1`).
+const MAJOR_GPU_WASTE_FINDING_IDS: [&str; 3] =
+    ["gpu_never_used", "gpu_mostly_idle", "gpu_unused_devices"];
+
+/// Returns the first major GPU waste finding title if any finding signals that
+/// allocated GPUs went unused or were mostly idle.
+#[must_use]
+pub(crate) fn major_gpu_waste_reason(findings: &[PatternFinding]) -> Option<String> {
+    findings
+        .iter()
+        .find(|f| MAJOR_GPU_WASTE_FINDING_IDS.contains(&f.id.as_str()))
+        .map(|f| f.title.clone())
+}
+
+/// Returns whether metrics sampling was enabled for `snapshot` (either a
+/// sampler wrote metadata or the recorded config snapshot enabled metrics).
+#[must_use]
+pub(crate) fn snapshot_metrics_enabled(snapshot: &StatsSnapshot) -> bool {
+    if snapshot.sampler.is_some() {
+        return true;
+    }
+    snapshot
+        .record
+        .as_ref()
+        .and_then(|rec| rec.config_snapshot_yaml.as_deref())
+        .and_then(|yaml| crate::spec::parse_upgraded_snapshot_yaml(yaml).ok())
+        .and_then(|doc| {
+            doc.get("slurm").and_then(|s| s.get("metrics")).map(|m| {
+                m.as_bool().unwrap_or_else(|| {
+                    m.get("enabled")
+                        .and_then(serde_norway::Value::as_bool)
+                        .unwrap_or(true)
+                })
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Derives the live unified [`RunHealth`] verdict from `model`, ensuring all
+/// report surfaces (HTML, receipt, badge, SVG) follow the exact same rule even
+/// when fields are customized after loading (`VIS-1`, `ANA-01`, `ANA-02`).
+#[must_use]
+pub(crate) fn run_health_for_model(model: &SingleRunReportModel) -> RunHealth {
+    let snapshot = &model.stats_output.inner;
+    let summary = snapshot.summary.as_ref();
+    let failure_detail = snapshot
+        .first_failure
+        .as_ref()
+        .map(|ff| format!("{} exit {}", ff.service, ff.exit_code))
+        .or_else(|| {
+            model
+                .service_lanes
+                .iter()
+                .find(|lane| lane.status == "failed")
+                .map(|lane| match lane.exit_code {
+                    Some(code) => format!("{} exit {code}", lane.service),
+                    None => format!("{} failed", lane.service),
+                })
+        });
+    let allocation_evidence = if model.totals_evidence.gpu_energy
+        == AllocationEvidence::PartialNodeScope
+        || model.totals_evidence.idle_gpu == AllocationEvidence::PartialNodeScope
+    {
+        Some(AllocationEvidence::PartialNodeScope)
+    } else if model.totals_evidence.gpu_energy == AllocationEvidence::LowerBound
+        || model.totals_evidence.idle_gpu == AllocationEvidence::LowerBound
+    {
+        Some(AllocationEvidence::LowerBound)
+    } else {
+        Some(AllocationEvidence::Complete)
+    };
+    let unobserved_seconds = summary.map(|s| s.uncovered_seconds);
+    let metrics_enabled = model.metrics_enabled || snapshot.sampler.is_some();
+    let telemetry_uptime_pct = if model.sampling.sample_count == 0 {
+        model
+            .sampling
+            .telemetry_uptime_pct
+            .filter(|pct| pct.is_finite() && *pct <= 0.0)
+    } else {
+        model
+            .sampling
+            .telemetry_uptime_pct
+            .filter(|pct| pct.is_finite())
+            .map(|pct| format_uptime_pct_floor(pct, unobserved_seconds.unwrap_or(0.0)))
+    };
+    derive_run_health(&RunHealthInput {
+        scheduler_state: &snapshot.scheduler.state,
+        terminal: snapshot.scheduler.terminal,
+        failed: snapshot.scheduler.failed,
+        failure_detail,
+        metrics_enabled,
+        cpu_only_job: model.cpu_only_job,
+        telemetry_uptime_pct,
+        allocation_evidence,
+        unobserved_seconds,
+        major_gpu_waste_reason: major_gpu_waste_reason(&model.diagnostics),
+        has_major_waste_finding: false,
     })
+}
+
+/// Evaluates [`SamplingAdequacy`] from the live fields of `model` (`ANA-03`).
+#[must_use]
+pub(crate) fn sampling_adequacy_for_model(model: &SingleRunReportModel) -> SamplingAdequacy {
+    let wall_seconds = model
+        .stats_output
+        .inner
+        .summary
+        .as_ref()
+        .and_then(|s| s.wall_seconds)
+        .or_else(|| model.wall_seconds.map(|w| w.round() as u64));
+    let evidence = if model.totals_evidence.gpu_energy == AllocationEvidence::PartialNodeScope
+        || model.totals_evidence.idle_gpu == AllocationEvidence::PartialNodeScope
+    {
+        AllocationEvidence::PartialNodeScope
+    } else if model.totals_evidence.gpu_energy == AllocationEvidence::LowerBound
+        || model.totals_evidence.idle_gpu == AllocationEvidence::LowerBound
+    {
+        AllocationEvidence::LowerBound
+    } else {
+        AllocationEvidence::Complete
+    };
+    assess_sampling_adequacy(&model.ticks, &model.sampling, wall_seconds, Some(evidence))
 }
 
 fn build_chain_of_custody(record: &SubmissionRecord) -> Option<ReportChainOfCustody> {
@@ -1315,6 +1905,105 @@ fn build_partial_telemetry_spans(
     spans
 }
 
+/// Merges contiguous coverage windows that share the same collector,
+/// observed fraction, scope, degraded flag, and reason (`PERF-07`).
+pub(crate) fn merge_coverage_windows(windows: Vec<CoverageWindow>) -> Vec<CoverageWindow> {
+    let mut merged: Vec<CoverageWindow> = Vec::with_capacity(windows.len().min(64));
+    for window in windows {
+        match merged.last_mut() {
+            Some(last)
+                if last.end_unix == window.start_unix
+                    && (last.end_rel_s - window.start_rel_s).abs() < 1e-6
+                    && last.collector == window.collector
+                    && (last.observed_fraction - window.observed_fraction).abs() < 1e-9
+                    && last.scope == window.scope
+                    && last.degraded == window.degraded
+                    && last.reason == window.reason =>
+            {
+                last.end_unix = window.end_unix;
+                last.end_rel_s = window.end_rel_s;
+            }
+            _ => merged.push(window),
+        }
+    }
+    merged
+}
+
+/// Deterministic min/mean/max pre-bucketing for presentation ticks above
+/// [`REPORT_MAX_PRESENTATION_TICKS`] (`PERF-07`), preserving explicit gap
+/// markers and GPU outage boundaries so charts never bridge unobserved spans.
+fn prebucket_report_ticks(
+    ticks: Vec<AlignedTick>,
+    coverage_windows: &[CoverageWindow],
+    target_buckets: usize,
+) -> Vec<AlignedTick> {
+    let sample_count = ticks.iter().filter(|t| !t.is_gap_marker()).count();
+    if sample_count <= target_buckets {
+        return ticks;
+    }
+    let stride = sample_count.div_ceil(target_buckets.max(1)).max(2);
+    let best_cov = best_observed_fraction(coverage_windows);
+    let coverage_at = |ts: u64| -> Option<&CoverageWindow> {
+        let idx = coverage_windows.partition_point(|w| w.start_unix <= ts);
+        idx.checked_sub(1).map(|i| &coverage_windows[i])
+    };
+    let gpu_outage = |tick: &AlignedTick| {
+        tick.gpu_util_mean_pct.is_none()
+            && coverage_at(tick.ts_unix).is_some_and(|w| {
+                w.collector == "gpu" && w.observed_fraction <= 0.0 && tick.ts_unix < w.end_unix
+            })
+    };
+
+    let mut bucketed = Vec::with_capacity(target_buckets + 64);
+    let mut idx = 0usize;
+    while idx < ticks.len() {
+        if ticks[idx].is_gap_marker() {
+            bucketed.push(ticks[idx].clone());
+            idx += 1;
+            continue;
+        }
+        let run_start = idx;
+        let in_outage = gpu_outage(&ticks[idx]);
+        while idx < ticks.len()
+            && !ticks[idx].is_gap_marker()
+            && gpu_outage(&ticks[idx]) == in_outage
+        {
+            idx += 1;
+        }
+        for chunk in ticks[run_start..idx].chunks(stride) {
+            let mid = &chunk[chunk.len() / 2];
+            let avg = |iter: Vec<f64>| -> Option<f64> {
+                (!iter.is_empty()).then(|| round2(iter.iter().sum::<f64>() / iter.len() as f64))
+            };
+            let g_means: Vec<f64> = chunk.iter().filter_map(|t| t.gpu_util_mean_pct).collect();
+            let g_mins: Vec<f64> = chunk.iter().filter_map(|t| t.gpu_util_min_pct).collect();
+            let g_maxs: Vec<f64> = chunk.iter().filter_map(|t| t.gpu_util_max_pct).collect();
+            let vrams: Vec<f64> = chunk.iter().filter_map(|t| t.vram_used_mib).collect();
+            let powers: Vec<f64> = chunk.iter().filter_map(|t| t.gpu_power_total_w).collect();
+            let cpus: Vec<f64> = chunk.iter().filter_map(|t| t.cpu_util_mean_pct).collect();
+            let partial = chunk
+                .iter()
+                .any(|t| t.has_partial_node_coverage(coverage_windows, best_cov));
+            bucketed.push(AlignedTick {
+                ts_unix: mid.ts_unix,
+                bucket: Some(TickBucket {
+                    start_unix: chunk[0].start_unix(),
+                    end_unix: chunk[chunk.len() - 1].end_unix(),
+                    partial_coverage: partial,
+                }),
+                rel_s: mid.rel_s,
+                gpu_util_mean_pct: avg(g_means),
+                gpu_util_min_pct: g_mins.into_iter().reduce(f64::min).map(round2),
+                gpu_util_max_pct: g_maxs.into_iter().reduce(f64::max).map(round2),
+                vram_used_mib: if partial { None } else { avg(vrams) },
+                gpu_power_total_w: if partial { None } else { avg(powers) },
+                cpu_util_mean_pct: avg(cpus),
+            });
+        }
+    }
+    bucketed
+}
+
 /// Merges the coverage windows in which nobody observed anything into spans.
 pub(crate) fn merge_outage_windows(coverage_windows: &[CoverageWindow]) -> Vec<RelativeSpan> {
     let mut spans: Vec<RelativeSpan> = Vec::new();
@@ -1601,9 +2290,17 @@ fn build_log_excerpts(
     record: &SubmissionRecord,
     runtime_state: Option<&ServiceRuntimeStateFile>,
     canonical_root: &Path,
+    live: bool,
     events: &[JobEvent],
 ) -> Vec<ReportLogExcerpt> {
-    let Some(log_dir) = confined_dir(&log_dir_for_record(record), canonical_root) else {
+    let log_dir_raw = log_dir_for_record(record);
+    let Some(log_dir) = (if live {
+        fs::canonicalize(&log_dir_raw)
+            .ok()
+            .filter(|dir| dir.is_dir())
+    } else {
+        confined_dir(&log_dir_raw, canonical_root)
+    }) else {
         return Vec::new();
     };
     let mut known_services: BTreeSet<&str> =
@@ -1804,12 +2501,26 @@ fn shorten_log_line(line: &str) -> String {
 /// [`build_log_excerpts`] keeps too, and the batch log inside the directory
 /// the record names for it. So the text is whatever the export left in the
 /// bundle; a report whose bundle holds no logs lists nothing.
-fn build_log_findings(record: &SubmissionRecord, canonical_root: &Path) -> Vec<ReportLogFindings> {
-    let log_dir = confined_dir(&log_dir_for_record(record), canonical_root);
-    let batch_dir = record
-        .batch_log
-        .parent()
-        .and_then(|dir| confined_dir(dir, canonical_root));
+fn build_log_findings(
+    record: &SubmissionRecord,
+    canonical_root: &Path,
+    live: bool,
+) -> Vec<ReportLogFindings> {
+    let log_dir_raw = log_dir_for_record(record);
+    let log_dir = if live {
+        fs::canonicalize(&log_dir_raw)
+            .ok()
+            .filter(|dir| dir.is_dir())
+    } else {
+        confined_dir(&log_dir_raw, canonical_root)
+    };
+    let batch_dir = record.batch_log.parent().and_then(|dir| {
+        if live {
+            fs::canonicalize(dir).ok().filter(|d| d.is_dir())
+        } else {
+            confined_dir(dir, canonical_root)
+        }
+    });
     let mut logs: Vec<(&str, &Path, Option<&PathBuf>)> = record
         .service_logs
         .iter()
@@ -2137,15 +2848,47 @@ fn build_report_files_inventory(
     };
     let mut inventory = build_job_files_inventory_with_digests(
         record,
-        Some(canonical_root),
-        Some(archive_label),
+        (!live).then_some(canonical_root),
+        (!live).then_some(archive_label),
         &format,
         Some(&dataset.digests),
     );
     if live {
-        // Plain shell commands such as `tail` name paths inside the
-        // ephemeral export, which is gone once the report is written.
+        // Live reports never list artifacts or bundle manifests (`Artifacts
+        // are not listed in a live report`).
+        inventory
+            .entries
+            .retain(|entry| entry.kind != "artifact" && entry.kind != "bundle");
+        inventory.omitted_artifact_files = 0;
+        inventory.truncated = false;
+        // Keep a batch log inside `submit_dir` at its project-relative path;
+        // a batch log kept outside `submit_dir` uses the staged spelling so no
+        // absolute host path can appear in the report.
+        let batch_file_name = record
+            .batch_log
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_string);
+        let batch_in_project = record
+            .batch_log
+            .strip_prefix(&record.submit_dir)
+            .ok()
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"));
         for entry in &mut inventory.entries {
+            if entry.kind == "log"
+                && entry.label == "batch"
+                && batch_in_project.is_none()
+                && let Some(file_name) = batch_file_name.as_deref()
+            {
+                entry.relative_path = format!(
+                    "{}/{}/{}/{file_name}",
+                    tracked_paths::METADATA_DIR_NAME,
+                    record.job_id,
+                    tracked_paths::LOGS_DIR_NAME
+                );
+            }
+            // Plain shell commands such as `tail` name host paths; keep only
+            // `hpc-compose` subcommands in live reports.
             if entry
                 .cli_command
                 .as_deref()
@@ -2269,6 +3012,10 @@ struct VerdictScope<'a> {
     wall_seconds: Option<f64>,
     window: Option<&'a WindowView>,
     lanes: &'a [ReportServiceLane],
+    /// Whether telemetry metrics were enabled for this run.
+    metrics_enabled: bool,
+    /// Optional sampling-adequacy assessment (to flag coarse sampling).
+    sampling_adequacy: Option<&'a SamplingAdequacy>,
 }
 
 /// `inference failed (exit 137)`, `benchmark never started`: the services
@@ -2388,7 +3135,11 @@ fn build_verdict_sentence(
             sentence.push_str(&format!("; {in_window}{gpus} used {energy_text}"));
         }
         (None, None) if !sampled => {
-            sentence.push_str(&format!("; {in_window}no telemetry was recorded to assess"));
+            if scope.metrics_enabled {
+                sentence.push_str(&format!("; {in_window}no telemetry was recorded to assess"));
+            } else {
+                sentence.push_str(&format!("; {in_window}metrics were off for this run"));
+            }
         }
         (None, None) => {
             sentence.push_str(&format!("; {in_window}no GPU telemetry was recorded"));
@@ -2405,6 +3156,15 @@ fn build_verdict_sentence(
         sentence.push('.');
         return sentence;
     }
+    let coarse_note = scope
+        .sampling_adequacy
+        .filter(|sa| sa.tier == SamplingAdequacyTier::Coarse)
+        .map(|sa| {
+            format!(
+                "; coarse sampling (every {}s, {} samples) — short bursts may be missed",
+                sa.interval_seconds, sa.sample_count
+            )
+        });
     if let Some(finding) = diagnostics.first() {
         let evidence: Vec<String> = finding
             .evidence
@@ -2419,26 +3179,59 @@ fn build_verdict_sentence(
     } else if let Some(uptime) = sampling.telemetry_uptime_pct {
         let unobserved_s = summary.map_or(0.0, |s| s.uncovered_seconds);
         let display_uptime = format_uptime_pct_floor(uptime, unobserved_s);
-        if display_uptime < 100.0 || unobserved_s > 0.0 {
+        if energy_evidence == AllocationEvidence::PartialNodeScope {
+            if unobserved_s >= 0.5 {
+                sentence.push_str(&format!(
+                    "; telemetry uptime was {display_uptime:.1}% of node-time (partial node coverage, {} unobserved)",
+                    format_duration_short(unobserved_s)
+                ));
+            } else {
+                sentence.push_str(&format!(
+                    "; telemetry uptime was {display_uptime:.1}% of node-time (partial node coverage)"
+                ));
+            }
+        } else if energy_evidence == AllocationEvidence::Complete {
+            if display_uptime < 100.0 || unobserved_s >= 0.5 {
+                let tail_note = if unobserved_s >= 0.5 {
+                    format!(
+                        " (last {} after sampler stopped)",
+                        format_duration_short(unobserved_s)
+                    )
+                } else {
+                    String::new()
+                };
+                sentence.push_str(&format!(
+                    "; measured {display_uptime:.1}% of the run{tail_note}"
+                ));
+                if let Some(coarse) = coarse_note {
+                    sentence.push_str(&coarse);
+                }
+            } else if let Some(coarse) = coarse_note {
+                sentence.push_str(&coarse);
+            } else {
+                sentence.push_str("; no telemetry anomalies detected");
+            }
+        } else if display_uptime < 100.0 || unobserved_s > 0.0 {
             let gap_note = if sampling.largest_gap_s > 0.0 {
                 format!(
                     "largest gap {}",
                     format_duration_short(sampling.largest_gap_s)
                 )
-            } else if unobserved_s > 0.0 {
-                format!(
-                    "partial node coverage, {} unobserved",
-                    format_duration_short(unobserved_s)
-                )
+            } else if unobserved_s >= 0.5 {
+                format!("{} not measured", format_duration_short(unobserved_s))
             } else {
-                "partial node coverage".to_string()
+                "telemetry had gaps".to_string()
             };
             sentence.push_str(&format!(
-                "; telemetry uptime was {display_uptime:.1}% of node-time ({gap_note})"
+                "; measured {display_uptime:.1}% of the run ({gap_note}; totals are lower bounds)"
             ));
+        } else if let Some(coarse) = coarse_note {
+            sentence.push_str(&coarse);
         } else {
             sentence.push_str("; no telemetry anomalies detected");
         }
+    } else if let Some(coarse) = coarse_note {
+        sentence.push_str(&coarse);
     } else {
         // Samples without coverage records: nothing says how much of the
         // run they cover.
@@ -2483,6 +3276,766 @@ const FLAT_ARCHIVE_EXCLUDED_ROOT_FILES: &[&str] = &[
     "ro-crate-metadata.json",
     "redaction-report.json",
 ];
+
+/// Computes a deterministic SHA-256 over the tracked metadata and bounded logs
+/// of one live job (`PERF-01`), skipping sibling jobs, `artifacts/`, symlinks,
+/// and logs exceeding [`MAX_LIVE_LOG_DIGEST_BYTES`].
+fn compute_live_job_digests(
+    record: &SubmissionRecord,
+    canonical_submit_dir: &Path,
+) -> (String, BTreeMap<PathBuf, String>) {
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let mut add_file = |rel: String, path: PathBuf, max_bytes: Option<u64>| {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            return;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return;
+        }
+        if max_bytes.is_some_and(|limit| meta.len() > limit) {
+            return;
+        }
+        let canonical = fs::canonicalize(&path).unwrap_or(path);
+        files.push((rel, canonical));
+    };
+
+    let meta_root = canonical_submit_dir.join(tracked_paths::METADATA_DIR_NAME);
+    add_file(
+        format!("jobs/{}.json", record.job_id),
+        meta_root
+            .join(tracked_paths::JOBS_DIR_NAME)
+            .join(format!("{}.json", record.job_id)),
+        None,
+    );
+    if let Some(archived_script) = record.archived_script_path.as_ref() {
+        add_file(
+            format!("jobs/{}.sbatch", record.job_id),
+            archived_script.clone(),
+            None,
+        );
+    }
+
+    let job_dir = runtime_job_root_for_record(record);
+    for name in [
+        tracked_paths::HOST_FACTS_FILE_NAME,
+        tracked_paths::STATE_FILE_NAME,
+        tracked_paths::EVENTS_FILE_NAME,
+        tracked_paths::APP_METRICS_FILE_NAME,
+    ] {
+        add_file(
+            format!("{}/{name}", record.job_id),
+            job_dir.join(name),
+            None,
+        );
+    }
+
+    let metrics_dir = metrics_dir_for_record(record);
+    if let Ok(entries) = fs::read_dir(&metrics_dir) {
+        let mut names: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        names.sort();
+        for path in names {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                add_file(
+                    format!(
+                        "{}/{}/{name}",
+                        record.job_id,
+                        tracked_paths::METRICS_DIR_NAME
+                    ),
+                    path,
+                    None,
+                );
+            }
+        }
+    }
+
+    for (svc, log_path) in &record.service_logs {
+        add_file(
+            format!(
+                "{}/{}/{svc}.log",
+                record.job_id,
+                tracked_paths::LOGS_DIR_NAME
+            ),
+            log_path.clone(),
+            Some(MAX_LIVE_LOG_DIGEST_BYTES),
+        );
+    }
+    if let Some(batch_name) = record.batch_log.file_name().and_then(|n| n.to_str()) {
+        add_file(
+            format!(
+                "{}/{}/{batch_name}",
+                record.job_id,
+                tracked_paths::LOGS_DIR_NAME
+            ),
+            record.batch_log.clone(),
+            Some(MAX_LIVE_LOG_DIGEST_BYTES),
+        );
+    }
+
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.dedup_by(|a, b| a.0 == b.0);
+    let mut hasher = Sha256::new();
+    let mut digests = BTreeMap::new();
+    for (rel, path) in files {
+        hasher.update(rel.as_bytes());
+        hasher.update(b"\0");
+        if let Ok(digest) = sha256_file(&path) {
+            hasher.update(digest.as_bytes());
+            digests.insert(path, digest);
+        }
+        hasher.update(b"\n");
+    }
+    (hex::encode(hasher.finalize()), digests)
+}
+
+fn is_public_image_ref(value: &str) -> bool {
+    let name = if let Some((name, digest)) = value.split_once("@sha256:") {
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        name
+    } else {
+        value
+    };
+    if name.is_empty()
+        || name.contains('@')
+        || value.contains(char::is_whitespace)
+        || value.contains(['?', '#', '{', '[', '\\'])
+        || ["/", "./", "../", "~/"]
+            .iter()
+            .any(|prefix| value.starts_with(prefix))
+    {
+        return false;
+    }
+    let without_scheme = if let Some((scheme, rest)) = name.split_once("://") {
+        if !matches!(scheme, "docker" | "dockerd" | "podman") || rest.is_empty() {
+            return false;
+        }
+        rest
+    } else {
+        name
+    };
+    if without_scheme.contains("://")
+        || without_scheme.starts_with('/')
+        || without_scheme.split('/').any(|seg| seg == "..")
+    {
+        return false;
+    }
+    let lower = without_scheme.to_ascii_lowercase();
+    ![".sqsh", ".squashfs", ".sif"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+/// Collects raw node hostnames and GPU/MIG UUIDs from the full recorded GPU
+/// and CPU telemetry rows before `single_run_from_measurement` drops raw
+/// integrator samples on large runs (`> MAX_EMBEDDED_INTEGRATOR_GPU_SAMPLES`).
+fn collect_raw_hosts_and_uuids_from_samples(
+    samples: &RecordedTelemetry,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut hosts = BTreeSet::new();
+    let mut uuids = BTreeSet::new();
+    for row in &samples.gpu_rows {
+        if let Some(node) = row.node.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            hosts.insert(node.to_string());
+        }
+        if let Some(uuid) = row.uuid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            uuids.insert(uuid.to_string());
+        }
+        if let Some(parent) = row
+            .parent_uuid
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            uuids.insert(parent.to_string());
+        }
+    }
+    for row in &samples.cpu_rows {
+        if let Some(node) = row.node.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            hosts.insert(node.to_string());
+        }
+    }
+    (hosts, uuids)
+}
+
+/// Recursively scrubs every string leaf inside a JSON value (matching
+/// `bundle/export.rs` for annotation `citations[].resolved_value`).
+fn scrub_json_value_strings(
+    value: &mut serde_json::Value,
+    redactor: &mut PublishRedactor,
+    secrets: &BTreeSet<String>,
+) {
+    match value {
+        serde_json::Value::String(s) => {
+            let (clean, _) = redactor.scrub_text(s, secrets);
+            *s = clean;
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                scrub_json_value_strings(item, redactor, secrets);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for entry in map.values_mut() {
+                scrub_json_value_strings(entry, redactor, secrets);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Redacts all sensitive hostnames, GPU/MIG UUIDs, paths, site identifiers,
+/// and secret values directly on an in-memory live [`SingleRunReportModel`]
+/// (`PERF-01`), avoiding ephemeral bundle export and full-log rewriting.
+fn redact_live_single_run_model(
+    model: &mut SingleRunReportModel,
+    record: &SubmissionRecord,
+    known_secrets: &BTreeSet<String>,
+    extra_hosts: &BTreeSet<String>,
+    extra_gpu_uuids: &BTreeSet<String>,
+) {
+    let mut secrets = known_secrets.clone();
+    if let Some(argv) = record.command_override.as_deref() {
+        secrets.extend(extract_command_secret_values(argv));
+    }
+
+    let mut redactor = PublishRedactor::new();
+    if let Ok(home) = std::env::var("HOME") {
+        redactor.register_sensitive_path_root(Path::new(&home));
+    }
+    redactor.register_sensitive_path_root(&record.submit_dir);
+    if let Ok(canon) = fs::canonicalize(&record.submit_dir) {
+        redactor.register_sensitive_path_root(&canon);
+    }
+    redactor.register_sensitive_path_root(&record.cache_dir);
+    if let Some(parent) = record.compose_file.parent() {
+        redactor.register_sensitive_path_root(parent);
+    }
+    for overlay in &record.overlay_files {
+        if let Some(parent) = overlay.parent() {
+            redactor.register_sensitive_path_root(parent);
+        }
+    }
+    if let Some(root) = record.runtime_root.as_deref() {
+        redactor.register_sensitive_path_root(root);
+    }
+    if let Some(resume) = record.resume_dir.as_deref() {
+        redactor.register_sensitive_path_root(resume);
+    }
+    if let Some(export_dir) = record.artifact_export_dir.as_deref() {
+        redactor.register_sensitive_path_root(Path::new(export_dir));
+    }
+
+    // Pass 1: Collect and reserve all raw hostnames, GPU UUIDs, and site
+    // identifiers so no handed-out alias ever collides with a raw name.
+    let mut raw_hosts: BTreeSet<String> = extra_hosts.clone();
+    let mut raw_nodelists: Vec<String> = Vec::new();
+    let mut raw_gpu_uuids: BTreeSet<String> = extra_gpu_uuids.clone();
+    let mut raw_identifiers: Vec<(RedactKind, String)> = Vec::new();
+
+    if let Some(profile) = record.cluster_profile.as_deref() {
+        raw_identifiers.push((RedactKind::ClusterProfile, profile.to_string()));
+    }
+    if let Some(provenance) = record.provenance.as_ref() {
+        for uri in provenance.staged_inputs.keys() {
+            redactor.reserve_raw_name(uri);
+        }
+    }
+    if let Some(snapshot_yaml) = record.config_snapshot_yaml.as_deref()
+        && let Ok(yaml) = serde_norway::from_str::<serde_norway::Value>(snapshot_yaml)
+    {
+        for section in ["slurm", "x-slurm"] {
+            let Some(slurm) = yaml.get(section).and_then(serde_norway::Value::as_mapping) else {
+                continue;
+            };
+            for (field, kind) in [
+                ("account", RedactKind::Account),
+                ("partition", RedactKind::Partition),
+                ("qos", RedactKind::Qos),
+                ("reservation", RedactKind::Reservation),
+            ] {
+                if let Some(value) = slurm.get(field).and_then(serde_norway::Value::as_str) {
+                    raw_identifiers.push((kind, value.to_string()));
+                }
+            }
+            for path_key in ["cache_dir", "runtime_root", "chdir"] {
+                if let Some(p) = slurm.get(path_key).and_then(serde_norway::Value::as_str) {
+                    redactor.register_sensitive_path_root(Path::new(p));
+                }
+            }
+        }
+        if let Some(services) = yaml
+            .get("services")
+            .and_then(serde_norway::Value::as_mapping)
+        {
+            for (_, svc) in services {
+                if let Some(env_map) = svc
+                    .get("environment")
+                    .and_then(serde_norway::Value::as_mapping)
+                {
+                    let pairs: Vec<(String, String)> = env_map
+                        .iter()
+                        .filter_map(|(k, v)| {
+                            Some((k.as_str()?.to_string(), v.as_str()?.to_string()))
+                        })
+                        .collect();
+                    secrets.extend(crate::redaction::name_matched_secret_values(
+                        pairs.iter().map(|(k, v)| (k, v)),
+                    ));
+                }
+            }
+        }
+    }
+
+    if let Some(ff) = model.stats_output.inner.first_failure.as_ref()
+        && let Some(node) = ff.node.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    {
+        raw_hosts.insert(node.to_string());
+    }
+    for row in &model.device_heatmap {
+        if let Some((node, _)) = row.label.split_once(" · ") {
+            let trimmed = node.trim();
+            if !trimmed.is_empty() {
+                raw_hosts.insert(trimmed.to_string());
+            }
+        }
+    }
+    if let Some(facts) = model.stats_output.inner.host_facts.as_ref() {
+        if let Some(nodelist) = facts.nodelist.as_deref() {
+            raw_nodelists.push(nodelist.to_string());
+        }
+        if let Some(primary) = facts.primary_node.as_deref() {
+            raw_hosts.insert(primary.to_string());
+        }
+    }
+    if let Some(sampler) = model.stats_output.inner.sampler.as_ref() {
+        if let Some(gpu) = sampler.gpu.as_ref() {
+            for node in &gpu.nodes {
+                if let Some(n) = node.node.as_deref() {
+                    raw_hosts.insert(n.to_string());
+                }
+            }
+            for dev in &gpu.gpus {
+                if let Some(n) = dev.node.as_deref() {
+                    raw_hosts.insert(n.to_string());
+                }
+                if let Some(u) = dev.parent_uuid.as_deref() {
+                    raw_gpu_uuids.insert(u.to_string());
+                }
+                if let Some(u) = dev.uuid.as_deref() {
+                    raw_gpu_uuids.insert(u.to_string());
+                }
+            }
+            for proc in &gpu.processes {
+                if let Some(n) = proc.node.as_deref() {
+                    raw_hosts.insert(n.to_string());
+                }
+                if let Some(u) = proc.gpu_uuid.as_deref() {
+                    raw_gpu_uuids.insert(u.to_string());
+                }
+            }
+        }
+        if let Some(cpu) = sampler.cpu.as_ref() {
+            for node in &cpu.nodes {
+                if let Some(n) = node.node.as_deref() {
+                    raw_hosts.insert(n.to_string());
+                }
+            }
+        }
+    }
+    for ev in &model.events {
+        if let Some(n) = ev.node.as_deref() {
+            raw_hosts.insert(n.to_string());
+        }
+    }
+    for row in &model.integrator.gpu_samples {
+        if let Some(node_name) = model.integrator.names.get(row.node)
+            && !node_name.is_empty()
+        {
+            raw_hosts.insert(node_name.clone());
+        }
+        if row.kind != IntegratorDeviceKind::PhysicalWithoutUuid
+            && let Some(dev_name) = model.integrator.names.get(row.device)
+            && !dev_name.is_empty()
+        {
+            raw_gpu_uuids.insert(dev_name.clone());
+        }
+        if let Some(parent_idx) = row.parent
+            && let Some(parent_name) = model.integrator.names.get(parent_idx)
+            && !parent_name.is_empty()
+        {
+            raw_gpu_uuids.insert(parent_name.clone());
+        }
+    }
+
+    for nodelist in &raw_nodelists {
+        redactor.reserve_raw_nodelist(nodelist);
+    }
+    for host in &raw_hosts {
+        redactor.reserve_raw_name(host);
+    }
+    for uuid in &raw_gpu_uuids {
+        redactor.reserve_raw_name(uuid);
+    }
+    for (_, ident) in &raw_identifiers {
+        redactor.reserve_raw_name(ident);
+    }
+
+    // Assign deterministic aliases in sorted order.
+    for nodelist in &raw_nodelists {
+        let _ = redactor.pseudonymize_nodelist(nodelist);
+    }
+    for host in &raw_hosts {
+        let _ = redactor.pseudonymize_hostname(host);
+    }
+    for uuid in &raw_gpu_uuids {
+        let _ = redactor.pseudonymize_gpu_uuid(uuid);
+    }
+    for (kind, ident) in &raw_identifiers {
+        let _ = redactor.pseudonymize_identifier(*kind, ident);
+    }
+
+    let scrub = |redactor: &mut PublishRedactor, s: &mut String| {
+        let (clean, _) = redactor.scrub_text(s, &secrets);
+        *s = clean;
+    };
+    let scrub_opt = |redactor: &mut PublishRedactor, opt: &mut Option<String>| {
+        if let Some(s) = opt.as_mut() {
+            let (clean, _) = redactor.scrub_text(s, &secrets);
+            *s = clean;
+        }
+    };
+
+    // Pass 2: Rewrite submission record paths and sensitive metadata.
+    let snapshot = &mut model.stats_output.inner;
+    let placeholder_root = Path::new(ARCHIVE_ROOT_PLACEHOLDER);
+    if let Some(rec) = snapshot.record.as_mut() {
+        let compose_base = record
+            .compose_file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("compose.yaml");
+        rec.compose_file = placeholder_root.join(compose_base);
+        rec.overlay_files = record
+            .overlay_files
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let base = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("overlay-{i}.yaml"));
+                placeholder_root.join(base)
+            })
+            .collect();
+        rec.submit_dir = placeholder_root.to_path_buf();
+        let archived_script_rel = PathBuf::from(tracked_paths::METADATA_DIR_NAME)
+            .join(tracked_paths::JOBS_DIR_NAME)
+            .join(format!("{}.sbatch", record.job_id));
+        rec.script_path = placeholder_root.join(&archived_script_rel);
+        rec.archived_script_path = rec
+            .archived_script_path
+            .as_ref()
+            .map(|_| placeholder_root.join(&archived_script_rel));
+        rec.cache_dir = PathBuf::from("<redacted-cache-dir>");
+        rec.runtime_root = None;
+        rec.resume_dir = None;
+        rec.artifact_export_dir = None;
+        rec.command_override = None;
+        rec.config_snapshot_yaml = None;
+        rec.cached_artifacts.clear();
+        let batch_base = record
+            .batch_log
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("batch.out");
+        rec.batch_log = placeholder_root
+            .join(tracked_paths::METADATA_DIR_NAME)
+            .join(&record.job_id)
+            .join(tracked_paths::LOGS_DIR_NAME)
+            .join(batch_base);
+        rec.service_logs = record
+            .service_logs
+            .keys()
+            .map(|svc| {
+                (
+                    svc.clone(),
+                    placeholder_root
+                        .join(tracked_paths::METADATA_DIR_NAME)
+                        .join(&record.job_id)
+                        .join(tracked_paths::LOGS_DIR_NAME)
+                        .join(format!("{svc}.log")),
+                )
+            })
+            .collect();
+        rec.cluster_profile = record
+            .cluster_profile
+            .as_deref()
+            .map(|p| redactor.pseudonymize_identifier(RedactKind::ClusterProfile, p));
+        if let Some(lineage) = rec.lineage.as_mut()
+            && let Some(parent_compose) = lineage.parent_compose_file.as_ref()
+        {
+            let base = parent_compose
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("compose.yaml");
+            lineage.parent_compose_file = Some(PathBuf::from(
+                redactor.scrub_path_value(&parent_compose.to_string_lossy(), base),
+            ));
+        }
+        if let Some(prov) = rec.provenance.as_mut() {
+            if let Some(git) = prov.git.as_mut() {
+                git.branch = None;
+            }
+            for (svc, image_ref) in &mut prov.image_refs {
+                if !is_public_image_ref(image_ref) {
+                    let replacement = format!("<redacted-image:{svc}>");
+                    *image_ref = redactor.scrub_path_value(image_ref, &replacement);
+                } else {
+                    scrub(&mut redactor, image_ref);
+                }
+            }
+            let scrubbed_staged: BTreeMap<String, String> = prov
+                .staged_inputs
+                .iter()
+                .map(|(uri, digest)| {
+                    let clean_uri = redactor.pseudonymize_identifier(RedactKind::StagedInput, uri);
+                    let clean_digest = redactor.scrub_text(digest, &secrets).0;
+                    (clean_uri, clean_digest)
+                })
+                .collect();
+            prov.staged_inputs = scrubbed_staged;
+            for wrap in prov.service_wraps.values_mut() {
+                wrap.label = wrap_tool_label(&wrap.label);
+            }
+        }
+    }
+
+    if snapshot.metrics_dir.is_some() {
+        snapshot.metrics_dir = Some(
+            placeholder_root
+                .join(tracked_paths::METADATA_DIR_NAME)
+                .join(&record.job_id)
+                .join(tracked_paths::METRICS_DIR_NAME),
+        );
+    }
+    if snapshot.resume_dir.is_some() {
+        snapshot.resume_dir = Some(PathBuf::from("<redacted-path>"));
+    }
+    scrub_opt(&mut redactor, &mut snapshot.reason);
+    for note in &mut snapshot.notes {
+        scrub(&mut redactor, note);
+    }
+    scrub(&mut redactor, &mut snapshot.scheduler.state);
+    scrub_opt(&mut redactor, &mut snapshot.scheduler.detail);
+    if let Some(ff) = snapshot.first_failure.as_mut() {
+        scrub(&mut redactor, &mut ff.service);
+        if let Some(node) = ff.node.as_deref() {
+            ff.node = Some(redactor.pseudonymize_hostname(node));
+        }
+        scrub_opt(&mut redactor, &mut ff.rank);
+    }
+    if let Some(watchdog) = snapshot.watchdog.as_mut() {
+        scrub(&mut redactor, &mut watchdog.message);
+        for note in &mut watchdog.confidence_notes {
+            scrub(&mut redactor, note);
+        }
+        for obs in &mut watchdog.observations {
+            scrub(&mut redactor, &mut obs.message);
+            scrub_opt(&mut redactor, &mut obs.memory_signal);
+        }
+        for cov in &mut watchdog.telemetry_coverage {
+            scrub_opt(&mut redactor, &mut cov.coverage.reason);
+        }
+    }
+    if let Some(phases) = snapshot.phases.as_mut() {
+        for row in &mut phases.phases {
+            scrub(&mut redactor, &mut row.name);
+            scrub(&mut redactor, &mut row.track);
+        }
+    }
+    if let Some(facts) = snapshot.host_facts.as_mut() {
+        if let Some(nodelist) = facts.nodelist.as_deref() {
+            facts.nodelist = Some(redactor.pseudonymize_nodelist(nodelist));
+        }
+        if let Some(primary) = facts.primary_node.as_deref() {
+            facts.primary_node = Some(redactor.pseudonymize_hostname(primary));
+        }
+        scrub_opt(&mut redactor, &mut facts.kernel);
+        scrub_opt(&mut redactor, &mut facts.slurm_version);
+        scrub_opt(&mut redactor, &mut facts.runtime_version);
+    }
+    if let Some(sampler) = snapshot.sampler.as_mut() {
+        for col in &mut sampler.collectors {
+            scrub_opt(&mut redactor, &mut col.note);
+            if let Some(cov) = col.coverage.as_mut() {
+                scrub_opt(&mut redactor, &mut cov.reason);
+            }
+        }
+        if let Some(gpu) = sampler.gpu.as_mut() {
+            for node in &mut gpu.nodes {
+                if let Some(n) = node.node.as_deref() {
+                    node.node = Some(redactor.pseudonymize_hostname(n));
+                }
+            }
+            for dev in &mut gpu.gpus {
+                if let Some(n) = dev.node.as_deref() {
+                    dev.node = Some(redactor.pseudonymize_hostname(n));
+                }
+                if let Some(u) = dev.parent_uuid.as_deref() {
+                    dev.parent_uuid = Some(redactor.pseudonymize_gpu_uuid(u));
+                }
+                if let Some(u) = dev.uuid.as_deref() {
+                    dev.uuid = Some(redactor.pseudonymize_gpu_uuid(u));
+                }
+                scrub_opt(&mut redactor, &mut dev.name);
+                scrub_opt(&mut redactor, &mut dev.service);
+            }
+            // Match the publish bundle allowlist (which excludes
+            // `gpu_processes.jsonl`) so host OS PIDs and process command names
+            // never leak into live-rendered reports.
+            gpu.processes.clear();
+        }
+        if let Some(cpu) = sampler.cpu.as_mut() {
+            for node in &mut cpu.nodes {
+                if let Some(n) = node.node.as_deref() {
+                    node.node = Some(redactor.pseudonymize_hostname(n));
+                }
+            }
+        }
+    }
+
+    // Pass 3: Rewrite remaining model presentation surfaces.
+    scrub(&mut redactor, &mut model.display_name);
+    scrub(&mut redactor, &mut model.verdict_sentence);
+    scrub_opt(&mut redactor, &mut model.compose_file_name);
+    if let Some(custody) = model.chain_of_custody.as_mut() {
+        custody.git_branch = None;
+        for svc in &mut custody.services {
+            if let Some(image_ref) = svc.image_ref.as_mut() {
+                if !is_public_image_ref(image_ref) {
+                    let replacement = format!("<redacted-image:{}>", svc.service);
+                    *image_ref = redactor.scrub_path_value(image_ref, &replacement);
+                } else {
+                    scrub(&mut redactor, image_ref);
+                }
+            }
+            if let Some(wrap_label) = svc.wrap_label.as_mut() {
+                *wrap_label = wrap_tool_label(wrap_label);
+            }
+        }
+    }
+    for row in &mut model.device_heatmap {
+        scrub(&mut redactor, &mut row.label);
+    }
+    for finding in &mut model.diagnostics {
+        scrub(&mut redactor, &mut finding.title);
+        scrub(&mut redactor, &mut finding.short_summary);
+        scrub(&mut redactor, &mut finding.summary);
+        for (_, val) in &mut finding.evidence {
+            scrub(&mut redactor, val);
+        }
+    }
+    for name in &mut model.integrator.names {
+        if raw_hosts.contains(name.as_str()) {
+            *name = redactor.pseudonymize_hostname(name);
+        } else if raw_gpu_uuids.contains(name.as_str()) {
+            *name = redactor.pseudonymize_gpu_uuid(name);
+        } else {
+            scrub(&mut redactor, name);
+        }
+    }
+    for cw in &mut model.coverage_windows {
+        scrub_opt(&mut redactor, &mut cw.reason);
+    }
+    for band in &mut model.phase_bands {
+        scrub(&mut redactor, &mut band.name);
+        scrub(&mut redactor, &mut band.track);
+    }
+    for ev in &mut model.events {
+        if let Some(n) = ev.node.as_deref() {
+            ev.node = Some(redactor.pseudonymize_hostname(n));
+        }
+        scrub_opt(&mut redactor, &mut ev.service);
+        scrub_opt(&mut redactor, &mut ev.phase);
+        scrub_opt(&mut redactor, &mut ev.track);
+        scrub_opt(&mut redactor, &mut ev.request_id);
+        scrub_opt(&mut redactor, &mut ev.stop_reason);
+        scrub_opt(&mut redactor, &mut ev.signal);
+        scrub_opt(&mut redactor, &mut ev.job_status);
+    }
+    for excerpt in &mut model.log_excerpts {
+        for line in &mut excerpt.lines {
+            scrub(&mut redactor, line);
+        }
+    }
+    for finding in &mut model.log_findings {
+        for line in &mut finding.lines {
+            scrub(&mut redactor, &mut line.text);
+        }
+    }
+    for ann in &mut model.annotations {
+        scrub(&mut redactor, &mut ann.record.id);
+        scrub(&mut redactor, &mut ann.record.summary);
+        scrub(&mut redactor, &mut ann.record.author);
+        scrub_opt(&mut redactor, &mut ann.record.trigger);
+        scrub_opt(&mut redactor, &mut ann.record.model_id);
+        for cit in &mut ann.record.citations {
+            scrub(&mut redactor, &mut cit.token);
+            scrub(&mut redactor, &mut cit.call_id);
+            scrub(&mut redactor, &mut cit.json_pointer);
+            scrub(&mut redactor, &mut cit.formatted);
+            scrub_json_value_strings(&mut cit.resolved_value, &mut redactor, &secrets);
+        }
+        for call in &mut ann.record.tool_calls {
+            scrub(&mut redactor, &mut call.call_id);
+            scrub(&mut redactor, &mut call.tool);
+            scrub(&mut redactor, &mut call.args_summary);
+        }
+        if let Some(draft) = ann.record.draft.as_mut() {
+            scrub(&mut redactor, &mut draft.yaml);
+            scrub_opt(&mut redactor, &mut draft.verification_summary);
+        }
+        for unbound in &mut ann.verification.unbound_numbers {
+            scrub(&mut redactor, unbound);
+        }
+        for dangling in &mut ann.verification.dangling_refs {
+            scrub(&mut redactor, dangling);
+        }
+    }
+    scrub(&mut redactor, &mut model.run_health.short_reason);
+    scrub(&mut redactor, &mut model.run_health.evidence_label);
+    scrub_opt(&mut redactor, &mut model.sampling_adequacy.warning);
+    for series in &mut model.app_metrics {
+        scrub(&mut redactor, &mut series.name);
+        scrub_opt(&mut redactor, &mut series.service);
+        scrub_opt(&mut redactor, &mut series.unit);
+    }
+    scrub_opt(&mut redactor, &mut model.service_graph.job_name);
+    for node in &mut model.service_graph.nodes {
+        if let Some(image) = node.image.as_mut() {
+            if !is_public_image_ref(image) {
+                let replacement = format!("<redacted-image:{}>", node.name);
+                *image = redactor.scrub_path_value(image, &replacement);
+            } else {
+                scrub(&mut redactor, image);
+            }
+        }
+    }
+    for entry in &mut model.files_inventory.entries {
+        if Path::new(&entry.relative_path).is_absolute() {
+            let base = Path::new(&entry.relative_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file");
+            entry.relative_path = format!("<redacted-path>/{base}");
+        }
+        scrub(&mut redactor, &mut entry.relative_path);
+        scrub(&mut redactor, &mut entry.label);
+        scrub_opt(&mut redactor, &mut entry.cli_command);
+    }
+}
 
 /// Computes a deterministic SHA-256 over all files under `.hpc-compose/` in
 /// `archive_root` (or directly under `archive_root` for flat archives where
@@ -2672,9 +4225,93 @@ mod tests {
         }))
         .unwrap();
         let canon = fs::canonicalize(tmp.path()).unwrap();
-        let excerpts = build_log_excerpts(&record, None, &canon, &[ev]);
+        let excerpts = build_log_excerpts(&record, None, &canon, false, &[ev]);
         assert_eq!(excerpts.len(), 1);
         assert!(excerpts[0].lines.iter().any(|l| l.contains("phase-hit")));
+    }
+
+    #[test]
+    fn perf07_merges_contiguous_coverage_windows_and_caps_presentation_ticks() {
+        let windows: Vec<CoverageWindow> = (0..100u64)
+            .map(|i| {
+                let outage = (40..50).contains(&i);
+                CoverageWindow {
+                    start_unix: 1000 + i * 5,
+                    end_unix: 1000 + (i + 1) * 5,
+                    start_rel_s: (i * 5) as f64,
+                    end_rel_s: ((i + 1) * 5) as f64,
+                    observed_fraction: if outage { 0.0 } else { 1.0 },
+                    collector: "gpu".to_string(),
+                    scope: if outage { "unknown" } else { "allocation" }.to_string(),
+                    degraded: outage,
+                    reason: outage.then(|| "sampler_timeout".to_string()),
+                }
+            })
+            .collect();
+        let merged = merge_coverage_windows(windows.clone());
+        assert_eq!(
+            merged.len(),
+            3,
+            "100 contiguous windows collapse into 3 spans"
+        );
+        assert_eq!((merged[0].start_unix, merged[0].end_unix), (1000, 1200));
+        assert_eq!((merged[1].start_unix, merged[1].end_unix), (1200, 1250));
+        assert_eq!(merged[1].observed_fraction, 0.0);
+        assert_eq!((merged[2].start_unix, merged[2].end_unix), (1250, 1500));
+
+        // 5,000 raw ticks with an explicit gap marker get bucketed cleanly <= 2,000.
+        let mut ticks: Vec<AlignedTick> = (0..2_500u64)
+            .map(|i| AlignedTick {
+                ts_unix: 1000 + i * 5,
+                bucket: None,
+                rel_s: (i * 5) as f64,
+                gpu_util_mean_pct: Some(50.0),
+                gpu_util_min_pct: Some(40.0),
+                gpu_util_max_pct: Some(60.0),
+                vram_used_mib: Some(4096.0),
+                gpu_power_total_w: Some(200.0),
+                cpu_util_mean_pct: Some(25.0),
+            })
+            .collect();
+        ticks.push(AlignedTick {
+            ts_unix: 1000 + 2_500 * 5,
+            bucket: None,
+            rel_s: (2_500 * 5) as f64,
+            gpu_util_mean_pct: None,
+            gpu_util_min_pct: None,
+            gpu_util_max_pct: None,
+            vram_used_mib: None,
+            gpu_power_total_w: None,
+            cpu_util_mean_pct: None,
+        });
+        ticks.extend((2_501..5_001u64).map(|i| AlignedTick {
+            ts_unix: 1000 + i * 5,
+            bucket: None,
+            rel_s: (i * 5) as f64,
+            gpu_util_mean_pct: Some(80.0),
+            gpu_util_min_pct: Some(70.0),
+            gpu_util_max_pct: Some(90.0),
+            vram_used_mib: Some(8192.0),
+            gpu_power_total_w: Some(300.0),
+            cpu_util_mean_pct: Some(30.0),
+        }));
+        let bucketed = prebucket_report_ticks(ticks, &[], REPORT_MAX_PRESENTATION_TICKS);
+        assert!(
+            bucketed.len() <= REPORT_MAX_PRESENTATION_TICKS + 4,
+            "expected <= ~2000 buckets, got {}",
+            bucketed.len()
+        );
+        assert!(
+            bucketed.iter().any(AlignedTick::is_gap_marker),
+            "explicit gap marker must survive pre-bucketing"
+        );
+        assert!(
+            bucketed
+                .iter()
+                .filter(|t| !t.is_gap_marker())
+                .all(|t| t.bucket.is_some()),
+            "every bucketed point carries TickBucket bounds"
+        );
     }
 
     use crate::report::test_fixtures::{FIXTURE_T0, FixtureRun, write_tracked_job};
@@ -3084,6 +4721,8 @@ mod tests {
             wall_seconds,
             window: None,
             lanes: &[],
+            metrics_enabled: true,
+            sampling_adequacy: None,
         };
         let complete =
             build_verdict_sentence(&base, whole_job(Some(65.0)), &sampling, &[], complete_class);
@@ -3184,7 +4823,9 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.ends_with("; telemetry uptime was 80.0% of node-time (largest gap 16s)."),
+            text.ends_with(
+                "; measured 80.0% of the run (largest gap 16s; totals are lower bounds)."
+            ),
             "{text}"
         );
 
@@ -3332,6 +4973,8 @@ mod tests {
                 wall_seconds: Some(300.0),
                 window: None,
                 lanes: &lanes,
+                metrics_enabled: true,
+                sampling_adequacy: None,
             },
             &sampling,
             &[],
@@ -3379,6 +5022,8 @@ mod tests {
                 wall_seconds: Some(300.0),
                 window: Some(&view),
                 lanes: &[],
+                metrics_enabled: true,
+                sampling_adequacy: None,
             },
             &sampling,
             &[],
@@ -3407,6 +5052,8 @@ mod tests {
                 wall_seconds: Some(300.0),
                 window: None,
                 lanes: &[],
+                metrics_enabled: true,
+                sampling_adequacy: None,
             },
             &empty,
             &[],
@@ -3417,6 +5064,23 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("anomalies"), "{text}");
+
+        // When metrics were off, state that plainly instead of a telemetry failure.
+        let off = build_verdict_sentence(
+            &snapshot,
+            VerdictScope {
+                wall_seconds: Some(300.0),
+                window: None,
+                lanes: &[],
+                metrics_enabled: false,
+                sampling_adequacy: None,
+            },
+            &empty,
+            &[],
+            AllocationEvidence::Complete,
+        );
+        assert!(off.ends_with("metrics were off for this run."), "{off}");
+        assert!(!off.contains("anomalies"), "{off}");
     }
 
     #[test]
@@ -4169,12 +5833,12 @@ mod tests {
             .unwrap()
         };
         let named = [event("evil"), event("../../outside"), event("api")];
-        let excerpts = build_log_excerpts(&record, None, &canonical_root, &named);
+        let excerpts = build_log_excerpts(&record, None, &canonical_root, false, &named);
         assert_eq!(excerpts.len(), 1, "{excerpts:?}");
         assert_eq!(excerpts[0].service, "api");
         // The warning and error lines of the planted logs are not listed
         // either, although both files hold an error line.
-        let findings = build_log_findings(&record, &canonical_root);
+        let findings = build_log_findings(&record, &canonical_root, false);
         assert!(
             findings
                 .iter()
@@ -4763,10 +6427,12 @@ mod tests {
                 wall_seconds: Some(60.0),
                 window: None,
                 lanes: &[],
+                metrics_enabled: true,
+                sampling_adequacy: None,
             },
             &partial,
             &[],
-            AllocationEvidence::LowerBound,
+            AllocationEvidence::PartialNodeScope,
         );
         assert!(
             sentence.contains(
@@ -4776,6 +6442,58 @@ mod tests {
         );
         assert!(!sentence.contains("100.0%"), "{sentence}");
         assert!(!sentence.contains("largest gap 0s"), "{sentence}");
+
+        // LowerBound states lower bounds without mislabeling as partial node coverage.
+        let lower = build_verdict_sentence(
+            &snap,
+            VerdictScope {
+                wall_seconds: Some(60.0),
+                window: None,
+                lanes: &[],
+                metrics_enabled: true,
+                sampling_adequacy: None,
+            },
+            &partial,
+            &[],
+            AllocationEvidence::LowerBound,
+        );
+        assert!(
+            lower.contains("measured 99.9% of the run (12s not measured; totals are lower bounds)"),
+            "{lower}"
+        );
+        assert!(!lower.contains("partial node coverage"), "{lower}");
+
+        // Complete with a short unobserved tail never says partial node coverage or lower bounds.
+        if let Some(summary) = snap.summary.as_mut() {
+            summary.uncovered_seconds = 4.0;
+        }
+        let tail = SamplingSummary {
+            telemetry_uptime_pct: Some(96.85),
+            largest_gap_s: 0.0,
+            ..model.sampling.clone()
+        };
+        let complete_tail = build_verdict_sentence(
+            &snap,
+            VerdictScope {
+                wall_seconds: Some(127.0),
+                window: None,
+                lanes: &[],
+                metrics_enabled: true,
+                sampling_adequacy: None,
+            },
+            &tail,
+            &[],
+            AllocationEvidence::Complete,
+        );
+        assert!(
+            complete_tail.contains("measured 96.8% of the run (last 4s after sampler stopped)"),
+            "{complete_tail}"
+        );
+        assert!(
+            !complete_tail.contains("partial node coverage"),
+            "{complete_tail}"
+        );
+        assert!(!complete_tail.contains("lower bounds"), "{complete_tail}");
     }
 
     #[test]
@@ -4934,5 +6652,322 @@ mod tests {
         assert_eq!(lanes[1].service, "client");
         assert_eq!(lanes[1].status, "exited");
         assert!(service_outcome_clause(&lanes, true).is_none());
+    }
+
+    #[test]
+    fn requested_vs_used_fields_populate_for_archived_job_205_and_194_and_live_runs() {
+        let fixture_root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-receipts");
+        let job205 = load_single_run_model_from_archive_with_options(
+            &fixture_root,
+            Some("205"),
+            "tests/fixtures/run-receipts",
+            false,
+        )
+        .expect("load archived job 205");
+        assert_eq!(job205.requested_walltime_s, Some(1_800));
+        assert_eq!(job205.requested_memory_mib, Some(48 * 1_024));
+        // Step 205.0 (20279558144 B) + step 205.1 (2825994240 B) concurrent peak = 22035 MiB (21.5 GiB).
+        assert_eq!(job205.peak_rss_mib, Some(22_035));
+
+        let job194 = load_single_run_model_from_archive_with_options(
+            &fixture_root,
+            Some("194"),
+            "tests/fixtures/run-receipts",
+            false,
+        )
+        .expect("load archived job 194");
+        assert_eq!(job194.requested_walltime_s, Some(900));
+        assert_eq!(job194.requested_memory_mib, Some(32 * 1_024));
+        assert_eq!(job194.peak_rss_mib, Some(17_818));
+
+        // Live tracked run with both concurrent and strictly sequential steps.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let run = FixtureRun::new("99205");
+        write_tracked_job(tmp.path(), &run);
+        let rec_path = tmp.path().join(".hpc-compose/jobs/99205.json");
+        let mut rec_json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&rec_path).unwrap()).unwrap();
+        rec_json["requested_walltime"] = serde_json::json!({
+            "original": "01:00:00",
+            "seconds": 3600
+        });
+        rec_json["config_snapshot_yaml"] = serde_json::json!(
+            "name: live-mem-check\nslurm:\n  time: 01:00:00\n  mem: 64G\n  complete_on: [app]\nservices:\n  api:\n    image: busybox\n  app:\n    image: busybox\n"
+        );
+        fs::write(&rec_path, serde_json::to_string_pretty(&rec_json).unwrap()).unwrap();
+        // Tick 1: concurrent steps .0 (10 GiB) + .1 (6 GiB) = 16 GiB.
+        // Tick 2: sequential step .2 alone (12 GiB) -> must not be added to .0/.1.
+        let slurm_path = tmp.path().join(".hpc-compose/99205/metrics/slurm.jsonl");
+        fs::write(
+            &slurm_path,
+            concat!(
+                r#"{"sampled_at":"2026-12-10T01:50:18Z","step_id":"99205.0","ntasks":"1","ave_rss":"10G","max_rss":"10G"}"#,
+                "\n",
+                r#"{"sampled_at":"2026-12-10T01:50:18Z","step_id":"99205.1","ntasks":"1","ave_rss":"6G","max_rss":"6G"}"#,
+                "\n",
+                r#"{"sampled_at":"2026-12-10T01:50:23Z","step_id":"99205.2","ntasks":"1","ave_rss":"12G","max_rss":"12G"}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let live_record =
+            load_submission_record_from_archive_root(tmp.path(), Some("99205")).unwrap();
+        let live_model =
+            load_single_run_model_live_in_window(&live_record, &BTreeSet::new(), false, None)
+                .expect("load live model");
+        assert_eq!(live_model.requested_walltime_s, Some(3_600));
+        assert_eq!(live_model.requested_memory_mib, Some(64 * 1_024));
+        assert_eq!(live_model.peak_rss_mib, Some(16 * 1_024));
+
+        // Serialization omits the new fields when None (backward compatible).
+        let minimal_tmp = tempfile::tempdir().expect("tempdir");
+        let minimal_run = FixtureRun::new("99206");
+        write_tracked_job(minimal_tmp.path(), &minimal_run);
+        let minimal = load_single_run_model_from_archive_with_options(
+            minimal_tmp.path(),
+            Some("99206"),
+            "bundle",
+            false,
+        )
+        .expect("load minimal");
+        assert_eq!(minimal.requested_walltime_s, None);
+        assert_eq!(minimal.requested_memory_mib, None);
+        assert_eq!(minimal.peak_rss_mib, None);
+        let serialized = serde_json::to_value(&minimal).expect("serialize");
+        assert!(serialized.get("requested_walltime_s").is_none());
+        assert!(serialized.get("requested_memory_mib").is_none());
+        assert!(serialized.get("peak_rss_mib").is_none());
+    }
+
+    #[test]
+    fn live_redaction_scrubs_first_failure_node_gpu_processes_watchdog_phases_events_and_annotations()
+     {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut run = FixtureRun::new("99210");
+        run.failed = true;
+        write_tracked_job(tmp.path(), &run);
+
+        let job_dir = tmp.path().join(".hpc-compose/99210");
+        let canary = "canary-secret-token-xyz789";
+
+        // Inject first_failure_node in state.json.
+        let state_path = job_dir.join("state.json");
+        let mut state_json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&state_path).unwrap()).unwrap();
+        state_json["services"][1]["first_failure_at"] = serde_json::json!(FIXTURE_T0 + 30);
+        state_json["services"][1]["first_failure_exit_code"] = serde_json::json!(1);
+        state_json["services"][1]["first_failure_node"] = serde_json::json!("secret-fail-node-09");
+        state_json["services"][1]["first_failure_rank"] = serde_json::json!("0");
+        fs::write(
+            &state_path,
+            serde_json::to_string_pretty(&state_json).unwrap(),
+        )
+        .unwrap();
+
+        // Inject host OS PID & process name in gpu_processes.jsonl matching the last GPU tick.
+        let (date, clock) = utc_date_and_clock(FIXTURE_T0 + 60);
+        let last_iso = format!("{date}T{clock}Z");
+        fs::write(
+            job_dir.join("metrics/gpu_processes.jsonl"),
+            format!(
+                "{{\"sampled_at\":\"{last_iso}\",\"node\":\"node-01\",\"gpu_uuid\":\"gpu-01\",\"pid\":\"419827\",\"process_name\":\"/opt/internal/secret_trainer\",\"used_memory_mib\":\"4096\"}}\n"
+            ),
+        )
+        .unwrap();
+
+        // Inject sensitive tokens in events.jsonl (`stop_reason`, `request_id`, `signal`, `phase`, `track`).
+        let mut events_raw = fs::read_to_string(job_dir.join("events.jsonl")).unwrap();
+        events_raw.push_str(&format!(
+            "{{\"seq\":6,\"ts_unix\":{},\"attempt\":0,\"kind\":\"service.exited\",\"service\":\"app\",\"stop_reason\":\"reason-{canary} on secret-fail-node-09\",\"request_id\":\"req-{canary}\",\"signal\":\"SIG-{canary}\",\"phase\":\"phase-{canary}\",\"track\":\"track-{canary}\"}}\n",
+            FIXTURE_T0 + 55
+        ));
+        fs::write(job_dir.join("events.jsonl"), events_raw).unwrap();
+
+        // Inject sensitive tokens across annotation citations, tool_calls, and draft verification_summary.
+        let annotation = serde_json::json!({
+            "schema_version": 1,
+            "id": format!("ann-{canary}"),
+            "created_at_unix": FIXTURE_T0 + 65,
+            "author": "agent",
+            "kind": "triage",
+            "trigger": format!("trigger-{canary}"),
+            "summary": format!("Observed issue on secret-fail-node-09 with {canary}"),
+            "provenance": "model_interpretation",
+            "citations": [{
+                "token": "c1",
+                "call_id": "call-1",
+                "json_pointer": "/summary/wall_seconds",
+                "provenance": "measured",
+                "resolved_value": {"host": "secret-fail-node-09", "secret": canary},
+                "formatted": format!("formatted-{canary} secret-fail-node-09")
+            }],
+            "tool_calls": [{
+                "call_id": "call-1",
+                "tool": "stats",
+                "args_summary": format!("--token {canary} --host secret-fail-node-09"),
+                "payload_bytes": 128,
+                "included_log_text": false
+            }],
+            "draft": {
+                "kind": "phases",
+                "yaml": format!("phases: [{canary}]"),
+                "verified_locally": true,
+                "verification_summary": format!("verified on secret-fail-node-09 with {canary}")
+            }
+        });
+        fs::write(job_dir.join("annotations.jsonl"), format!("{annotation}\n")).unwrap();
+
+        let record = load_submission_record_from_archive_root(tmp.path(), Some("99210")).unwrap();
+        let secrets = BTreeSet::from([canary.to_string()]);
+        let mut model = load_single_run_model_live_in_window(&record, &secrets, true, None)
+            .expect("load live redacted model");
+        assert!(
+            model
+                .stats_output
+                .inner
+                .first_failure
+                .as_ref()
+                .and_then(|ff| ff.node.as_deref())
+                .is_some_and(|n| n != "secret-fail-node-09" && n.starts_with("node-")),
+            "first_failure.node should be populated and pseudonymized: {:?}",
+            model.stats_output.inner.first_failure
+        );
+
+        // Also exercise watchdog & phase scrubbing directly via `redact_live_single_run_model`.
+        model.stats_output.inner.watchdog = Some(crate::job::WatchdogSnapshot {
+            enabled: true,
+            action: crate::spec::WatchdogAction::Warn,
+            status: crate::job::WatchdogStatus::Warning,
+            message: format!("watchdog alert on secret-fail-node-09 token={canary}"),
+            grace_period_seconds: 60,
+            observations: vec![crate::job::WatchdogObservation {
+                resource: crate::job::WatchdogResource::Gpu,
+                status: crate::job::WatchdogStatus::Warning,
+                classification: crate::job::WatchdogClassification::ResidentIdle,
+                window_seconds: 60,
+                observed_seconds: 60,
+                sample_count: 10,
+                mean_compute_pct: Some(1.0),
+                max_compute_pct: Some(2.0),
+                memory_resident_pct: Some(80.0),
+                memory_signal: Some(format!("resident-{canary}")),
+                message: format!("obs on secret-fail-node-09 with {canary}"),
+            }],
+            telemetry_coverage: vec![crate::job::CollectorCoverageSummary {
+                collector: "gpu".to_string(),
+                coverage: crate::job::CollectorCoverage {
+                    scope: crate::job::CollectorCoverageScope::Allocation,
+                    expected_nodes: 1,
+                    observed_nodes: 1,
+                    degraded: true,
+                    currently_degraded: Some(true),
+                    degraded_ticks: Some(1),
+                    reason: Some(format!("cov-reason: {canary} on secret-fail-node-09")),
+                },
+            }],
+            confidence_notes: vec![format!("confidence: {canary} on secret-fail-node-09")],
+        });
+        if let Some(phases) = model.stats_output.inner.phases.as_mut()
+            && let Some(first) = phases.phases.first_mut()
+        {
+            first.name = format!("phase-snap-{canary}");
+            first.track = format!("track-snap-{canary}");
+        }
+        if let Some(first_band) = model.phase_bands.first_mut() {
+            first_band.name = format!("band-{canary}");
+            first_band.track = format!("band-track-{canary}");
+        }
+        let extra_hosts = BTreeSet::from(["secret-fail-node-09".to_string()]);
+        redact_live_single_run_model(
+            &mut model,
+            &record,
+            &secrets,
+            &extra_hosts,
+            &BTreeSet::new(),
+        );
+
+        assert!(
+            model
+                .stats_output
+                .inner
+                .sampler
+                .as_ref()
+                .and_then(|s| s.gpu.as_ref())
+                .is_some_and(|g| g.processes.is_empty()),
+            "live redaction must clear gpu.processes so host OS PIDs cannot leak"
+        );
+        let html = crate::report::html::render_single_run_html(&model, "hpc-compose stats");
+        for forbidden in ["secret-fail-node-09", "419827", "secret_trainer", canary] {
+            assert!(
+                !html.contains(forbidden),
+                "rendered live HTML leaked `{forbidden}`"
+            );
+        }
+    }
+
+    #[test]
+    fn live_redaction_pseudonymizes_dropped_node_hostnames_when_integrator_is_omitted() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let run = FixtureRun::new("99211");
+        write_tracked_job(tmp.path(), &run);
+
+        let job_dir = tmp.path().join(".hpc-compose/99211");
+        // Remove host.json so raw hostnames only exist inside gpu.jsonl / cpu.jsonl.
+        fs::remove_file(job_dir.join("host.json")).expect("remove host.json");
+
+        // Write > MAX_EMBEDDED_INTEGRATOR_GPU_SAMPLES rows where `secret-dropped-node-77`
+        // appears early and drops out before the final tick (so only `secret-surviving-node-88`
+        // appears in `sampler.gpu`, and `model.integrator` is dropped completely).
+        let total_ticks = (MAX_EMBEDDED_INTEGRATOR_GPU_SAMPLES + 50) as u64;
+        let mut gpu_lines = String::with_capacity(total_ticks as usize * 180);
+        for i in 0..total_ticks {
+            let (date, clock) = utc_date_and_clock(FIXTURE_T0 + i * 5);
+            let node = if i < 20 {
+                "secret-dropped-node-77"
+            } else {
+                "secret-surviving-node-88"
+            };
+            let uuid = if i < 20 {
+                "GPU-dropped-uuid-77"
+            } else {
+                "GPU-surviving-uuid-88"
+            };
+            gpu_lines.push_str(&format!(
+                "{{\"sampled_at\":\"{date}T{clock}Z\",\"node\":\"{node}\",\"index\":\"0\",\"uuid\":\"{uuid}\",\"name\":\"NVIDIA A100\",\"utilization_gpu\":\"50\",\"memory_used_mib\":\"4096\",\"memory_total_mib\":\"81920\",\"power_draw_w\":\"180.0\",\"power_limit_w\":\"400.0\"}}\n"
+            ));
+        }
+        fs::write(job_dir.join("metrics/gpu.jsonl"), gpu_lines).expect("write large gpu.jsonl");
+        fs::write(
+            job_dir.join("metrics/cpu.jsonl"),
+            "{\"sampled_at\":\"2025-12-07T09:33:20Z\",\"node\":\"secret-dropped-node-77\",\"cpu_util_pct\":20.0}\n\
+             {\"sampled_at\":\"2025-12-07T09:33:25Z\",\"node\":\"secret-surviving-node-88\",\"cpu_util_pct\":30.0}\n",
+        )
+        .expect("write cpu.jsonl");
+        fs::write(job_dir.join("metrics/coverage.jsonl"), "").expect("clear coverage.jsonl");
+
+        let record = load_submission_record_from_archive_root(tmp.path(), Some("99211")).unwrap();
+        let model = load_single_run_model_live_in_window(&record, &BTreeSet::new(), false, None)
+            .expect("load large live model");
+        assert!(
+            model.integrator.gpu_samples.is_empty(),
+            "test requires > MAX_EMBEDDED_INTEGRATOR_GPU_SAMPLES so model.integrator is dropped"
+        );
+        let html = crate::report::html::render_single_run_html(&model, "hpc-compose stats");
+        for forbidden in [
+            "secret-dropped-node-77",
+            "secret-surviving-node-88",
+            "GPU-dropped-uuid-77",
+            "GPU-surviving-uuid-88",
+        ] {
+            assert!(
+                !html.contains(forbidden),
+                "large live HTML leaked dropped/surviving host or UUID `{forbidden}`"
+            );
+        }
+        assert!(
+            html.contains("node-01") && html.contains("node-02"),
+            "expected both nodes pseudonymized in heatmap/HTML"
+        );
     }
 }

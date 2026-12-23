@@ -101,8 +101,17 @@ pub(super) fn submit(
             enrich_sbatch_failure(&String::from_utf8_lossy(&output.stderr))
         );
     }
+    // Persist the accepted job before writing the completion line to stderr so
+    // a broken stderr pipe during `step.finish()` cannot kill the process
+    // before the tracking record is saved.
+    let job = match id.map(|id| persist_accepted(&prepared, id)).transpose() {
+        Ok(job) => job,
+        Err(err) => {
+            step.fail();
+            return Err(err);
+        }
+    };
     step.finish();
-    let job = id.map(|id| persist_accepted(&prepared, id)).transpose()?;
     if is_interrupted() {
         return Err(interrupted_after_submit(context, job.as_ref()).into());
     }
@@ -341,4 +350,112 @@ fn run_sbatch_with_slow_hint(
             .map_err(|_| anyhow::anyhow!("sbatch wait thread panicked"))?
             .with_context(|| format!("failed to wait for '{sbatch_bin}'"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn staged_submit_script_uses_private_0600_file_and_0700_dir_modes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let compose = dir.path().join("compose.yaml");
+        let public_script = dir.path().join("hpc-compose.sbatch");
+        let payload = b"#!/bin/bash\n#SBATCH --job-name=test\necho ok\n";
+
+        let staged =
+            StagedSubmitScript::create(&compose, &public_script, payload).expect("stage script");
+        let dir_mode = fs::metadata(&staged.temp_dir)
+            .expect("staging dir metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = fs::metadata(staged.path())
+            .expect("staged script metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+
+        assert_eq!(dir_mode, 0o700, "staging directory must be owner-only 0700");
+        assert_eq!(
+            file_mode, 0o600,
+            "staged batch script must be owner-only 0600"
+        );
+        assert_eq!(
+            fs::read(staged.path()).expect("read staged script"),
+            payload
+        );
+
+        let staged_dir = staged.temp_dir.clone();
+        drop(staged);
+        assert!(
+            !staged_dir.exists(),
+            "dropping StagedSubmitScript must clean up its private staging directory"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn submit_persists_accepted_job_record_and_archived_script() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let compose = root.join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                "name: submit-persist\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: alpine:3.20\n    command: [echo, ok]\n",
+                root.join("cache").display()
+            ),
+        )
+        .expect("compose");
+        let sbatch_bin = root.join("fake-sbatch");
+        fs::write(&sbatch_bin, "#!/bin/sh\necho 'Submitted batch job 70123'\n")
+            .expect("write sbatch");
+        fs::set_permissions(&sbatch_bin, PermissionsExt::from_mode(0o755)).expect("chmod");
+
+        let context = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+            cwd: root.to_path_buf(),
+            profile: None,
+            settings_file: None,
+            compose_file_override: Some(compose.clone()),
+            binary_overrides: hpc_compose::context::BinaryOverrides {
+                sbatch: Some(sbatch_bin.display().to_string()),
+                ..Default::default()
+            },
+            huggingface_cli_bin: None,
+        })
+        .expect("resolve");
+        let runtime_plan =
+            crate::commands::load::load_runtime_plan_from_path(&compose).expect("runtime plan");
+        let script_path = root.join("hpc-compose.sbatch");
+        let script_bytes = b"#!/bin/bash\n#SBATCH --job-name=submit-persist\necho ok\n";
+        let record_options = SubmissionRecordBuildOptions::default();
+
+        let receipt = submit(
+            &context,
+            Request {
+                file: &compose,
+                submit_dir: root,
+                script_path: &script_path,
+                script_bytes,
+                runtime_plan: &runtime_plan,
+                record_options: &record_options,
+            },
+            &ProgressReporter::new(false),
+        )
+        .expect("submit succeeds");
+
+        let job = receipt.job.expect("accepted job");
+        assert!(job.persisted, "accepted job must be persisted");
+        assert_eq!(job.record.job_id, "70123");
+        let reloaded =
+            hpc_compose::job::repository::load_submission_record(&compose, Some("70123"))
+                .expect("persisted record must be readable from disk");
+        assert_eq!(reloaded.job_id, "70123");
+    }
 }

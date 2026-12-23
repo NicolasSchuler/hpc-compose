@@ -13,10 +13,12 @@ use super::telemetry::{
 };
 use super::text::{fit_line, sanitize_plain_text, visible_width};
 use super::widgets::{
-    Glyphs, compose_left_right, ellipsize, fit_segments, format_compact_duration, gauge_bar,
+    Glyphs, Tint, compose_left_right, ellipsize, fit_segments, format_compact_duration, gauge_bar,
     memory_usage_text, mib_to_gib,
 };
-use crate::insight::run_telemetry::RunTelemetryHeadline;
+use crate::insight::run_telemetry::{
+    RunHealthInput, RunHealthTone, RunTelemetryHeadline, derive_run_health,
+};
 use crate::insight::service_graph::service_was_launched;
 use crate::job::measurements::{AllocationEvidence, CollectorCoverageScope, UtilizationSummary};
 use crate::job::observations::{JobState, format_walltime_duration, walltime_progress_percent};
@@ -92,7 +94,8 @@ pub(super) fn header_title_row(
     let sep = style.muted(g.vbar);
     let state = sanitize_plain_text(&m.snapshot.scheduler.state);
     let job_id = sanitize_plain_text(&m.snapshot.record.job_id);
-    let chip = match job_elapsed_seconds(m).filter(|_| !m.archive_mode) {
+    let chip = match job_elapsed_seconds(m).filter(|_| !m.archive_mode || m.replay_badge.is_some())
+    {
         Some(seconds) => format!("[{state} {}]", format_walltime_duration(seconds)),
         None => format!("[{state}]"),
     };
@@ -163,7 +166,7 @@ pub(super) fn data_state_badge(m: &WatchFrameModel<'_>, g: &Glyphs) -> String {
             return style.info(&format!(
                 "{icon} {label} {} {}",
                 g.dot,
-                replay.summary_text()
+                replay.summary_text(g.dot)
             ));
         }
         return style.info(&format!("{} ARCHIVE {} offline replay", g.replay, g.dot));
@@ -273,13 +276,13 @@ pub(super) fn metrics_current_limit(m: &WatchFrameModel<'_>) -> u64 {
 }
 
 /// Threshold color for gauges where high is bad (walltime, memory).
-fn gauge_tone(style: &StyleContext, percent: u64, text: &str) -> String {
+fn gauge_tone(percent: u64) -> Tint {
     if percent >= 90 {
-        style.danger(text)
+        StyleContext::danger
     } else if percent >= 75 {
-        style.warning(text)
+        StyleContext::warning
     } else {
-        style.success(text)
+        StyleContext::success
     }
 }
 
@@ -445,13 +448,14 @@ pub(super) fn header_gauge_row(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize
             };
             segments.push(format!(
                 "WALL {} {percent}% {} {tail}",
-                gauge_tone(style, percent, &gauge_bar(percent, 8, g)),
+                gauge_bar(percent, 8, g, style, gauge_tone(percent)),
                 g.dot,
             ));
         }
         None => {
-            // A finished or replayed job has no wall clock left to watch.
-            let settled = m.archive_mode || m.snapshot.scheduler.terminal;
+            // A finished or non-playing archived job has no wall clock left to watch.
+            let settled =
+                (m.archive_mode && m.replay_badge.is_none()) || m.snapshot.scheduler.terminal;
             let label = match &m.snapshot.record.requested_walltime {
                 None if settled => None,
                 // No limit was recorded with the job, and none came from the
@@ -479,7 +483,7 @@ pub(super) fn header_gauge_row(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize
     if let Some(run) = m.finished {
         if let Some(text) = run.gpu_util.as_ref().and_then(|gpu| {
             let mean = gpu.mean?;
-            let bar = style.info(&gauge_bar(mean.round() as u64, 8, g));
+            let bar = gauge_bar(mean.round() as u64, 8, g, style, StyleContext::metric_gpu);
             mean_peak_text(gpu, g).map(|text| format!("GPU {bar} {text}"))
         }) {
             segments.push(text);
@@ -525,7 +529,10 @@ pub(super) fn header_gauge_row(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize
             let (reporting, expected) = telemetry.gpu_device_counts();
             let mut gpu = format!("GPU {reporting}/{expected}");
             if let Some(util) = util {
-                gpu.push_str(&format!(" {} {util}%", style.info(&gauge_bar(util, 8, g))));
+                gpu.push_str(&format!(
+                    " {} {util}%",
+                    gauge_bar(util, 8, g, style, StyleContext::metric_gpu)
+                ));
             }
             if let (Some(used), Some(total)) = (fleet.memory_used_mib, fleet.memory_total_mib) {
                 let percent = (used * 100).checked_div(total).unwrap_or(0);
@@ -716,7 +723,64 @@ pub(super) fn header_attention_row(
     // 1. Terminal states (with one-shot summary when available).
     if scheduler.terminal {
         let state = sanitize_plain_text(&scheduler.state);
-        if scheduler.failed {
+        let (
+            telemetry_uptime_pct,
+            allocation_evidence,
+            unobserved_seconds,
+            major_gpu_waste_reason,
+            metrics_enabled,
+        ) = if let Some(run) = m.finished {
+            let waste = run
+                .findings
+                .iter()
+                .find(|f| {
+                    matches!(
+                        f.id.as_str(),
+                        "gpu_never_used" | "gpu_mostly_idle" | "gpu_unused_devices"
+                    )
+                })
+                .map(|f| f.title.clone());
+            let has_metrics_signal = m.telemetry.is_some()
+                || run.headline.telemetry_uptime_pct.is_some()
+                || run.headline.sample_count > 0;
+            (
+                run.headline.telemetry_uptime_pct,
+                Some(run.energy_evidence),
+                run.headline.unobserved_seconds,
+                waste,
+                has_metrics_signal,
+            )
+        } else if let Some(summary) = m
+            .telemetry
+            .and_then(|telemetry| telemetry.terminal_summary.as_ref())
+        {
+            let energy_ev = m
+                .telemetry
+                .map(|t| fallback_terminal_summary_evidence(summary, t).0);
+            (
+                summary.uptime_pct,
+                energy_ev,
+                summary.gap_seconds.map(|s| s as f64),
+                None,
+                true,
+            )
+        } else {
+            (None, None, None, None, false)
+        };
+        let health = derive_run_health(&RunHealthInput {
+            scheduler_state: &scheduler.state,
+            terminal: scheduler.terminal,
+            failed: scheduler.failed,
+            failure_detail: None,
+            metrics_enabled,
+            cpu_only_job: job_is_cpu_only(m),
+            telemetry_uptime_pct,
+            allocation_evidence,
+            unobserved_seconds,
+            major_gpu_waste_reason: major_gpu_waste_reason.clone(),
+            has_major_waste_finding: major_gpu_waste_reason.is_some(),
+        });
+        if health.tone == RunHealthTone::Failed {
             // Name the service that ran and failed before one the failed
             // allocation never started.
             let failed = services
@@ -758,7 +822,17 @@ pub(super) fn header_attention_row(
             return toned_lead_row(g.fail, &text, StyleContext::danger, style, width, g);
         }
         // Colour marks the outcome glyph only; the facts stay plain text.
-        let mut parts = vec![format!("{} {state}", style.success(g.ok))];
+        // Shared health reducer (`VIS-1`): 0% telemetry, <95% uptime, partial
+        // node scope, or major GPU waste use amber `▲`; `complete` with a small
+        // tail stays green `✓`.
+        let lead = match health.tone {
+            RunHealthTone::Warning => format!("{} {state}", style.warning(g.warn)),
+            _ => format!("{} {state}", style.success(g.ok)),
+        };
+        let mut parts = vec![lead];
+        if let Some(waste) = major_gpu_waste_reason {
+            parts.push(sanitize_plain_text(&waste).into_owned());
+        }
         if let Some(run) = m.finished {
             // The shared derivation: the numbers the HTML report states.
             if let Some(wall) = run.wall_seconds {
@@ -779,7 +853,7 @@ pub(super) fn header_attention_row(
                     floor_uptime_percent(uptime, unobserved)
                 ));
                 if let Some(gap) = summary.gap_seconds.filter(|gap| *gap > 0) {
-                    parts.push(format!("largest gap {}", format_duration_human(gap)));
+                    parts.push(format!("{} unobserved", format_duration_human(gap)));
                 }
                 if let Some((reporting, expected)) =
                     m.telemetry.and_then(WatchTelemetry::node_coverage)
@@ -893,6 +967,13 @@ pub(super) fn header_attention_row(
     }
     if let Some(detail) = scheduler.detail.as_deref() {
         let detail = sanitize_plain_text(detail);
+        if m.replay_badge.is_some() {
+            let mut text = format!("RUNNING {} {detail}", g.dot);
+            if let Some(phase) = active_phase_summary(m) {
+                text.push_str(&format!(" {} {phase}", g.dot));
+            }
+            return toned_lead_row(g.busy, &text, StyleContext::warning, style, width, g);
+        }
         return toned_lead_row(g.busy, &detail, StyleContext::warning, style, width, g);
     }
     // A service still waiting on a dependency counts as waiting, never also
@@ -946,7 +1027,13 @@ pub(super) fn header_attention_row(
         };
         let lead = format!("{} ", style.warning(glyph));
         let room = width.saturating_sub(visible_width(&lead));
-        let text = pending.join(&format!(" {} ", g.dot));
+        let mut text = pending.join(&format!(" {} ", g.dot));
+        if m.replay_badge.is_some() {
+            text = format!("RUNNING {} {text}", g.dot);
+            if let Some(phase) = active_phase_summary(m) {
+                text.push_str(&format!(" {} {phase}", g.dot));
+            }
+        }
         return format!("{lead}{}", ellipsize(&text, room, g));
     }
     if total > 0
@@ -959,8 +1046,32 @@ pub(super) fn header_attention_row(
     // Colour marks the glyph only; the counts stay plain text.
     let counts = factual_service_counts(m, g);
     let (glyph, text) = counts.split_once(' ').unwrap_or((counts.as_str(), ""));
+    if m.replay_badge.is_some() {
+        let mut replay_text = format!("RUNNING {} {text}", g.dot);
+        if let Some(phase) = active_phase_summary(m) {
+            replay_text.push_str(&format!(" {} {phase}", g.dot));
+        }
+        return toned_lead_row(g.active, &replay_text, StyleContext::info, style, width, g);
+    }
     let room = width.saturating_sub(visible_width(glyph) + 1);
     format!("{} {}", style.success(glyph), ellipsize(text, room, g))
+}
+
+fn active_phase_summary(m: &WatchFrameModel<'_>) -> Option<String> {
+    use crate::job::measurements::LivePhaseStripItemState as State;
+    let strip = m.snapshot.phase_strip.as_ref()?;
+    let active = strip
+        .main_phases
+        .iter()
+        .find(|item| matches!(item.state, State::Active | State::Overrun))?;
+    let mut label = sanitize_plain_text(&active.name).into_owned();
+    if let Some(elapsed) = active.elapsed_seconds {
+        label.push_str(&format!(" {}", format_duration_human(elapsed)));
+        if let Some(limit) = active.expect_seconds {
+            label.push_str(&format!(" / {}", format_duration_human(limit)));
+        }
+    }
+    Some(label)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

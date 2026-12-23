@@ -138,7 +138,11 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             spec::config(context, format, variables, show_values)
         }
-        AuthoringCommand::Schema { kind, output } => spec::schema(kind, output),
+        AuthoringCommand::Schema {
+            kind,
+            output,
+            modeline,
+        } => spec::schema(kind, output, modeline),
         AuthoringCommand::Plan {
             strict_env,
             tree,

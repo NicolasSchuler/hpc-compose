@@ -10,10 +10,7 @@ use hpc_compose::cluster::{discover_cluster_profile_path, load_cluster_profile};
 use hpc_compose::context::{BinaryOverrides, ResolvedContext};
 use hpc_compose::job::{
     archives::{ArtifactManifest, artifact_manifest_path_for_record},
-    repository::{
-        SubmissionRecord, find_submission_record_in_repo, load_submission_record_optional,
-        scan_job_inventory,
-    },
+    repository::{SubmissionRecord, load_submission_record_optional, scan_job_records},
 };
 
 use super::{GlobalCommandOptions, resolve_command_context};
@@ -132,8 +129,8 @@ fn job_id_candidates(
     file: Option<&PathBuf>,
 ) -> BTreeSet<String> {
     let mut candidates = BTreeSet::new();
-    for entry in filtered_inventory(context, file) {
-        insert_candidate(&mut candidates, entry.job_id);
+    for record in scoped_submission_records(context, file) {
+        insert_candidate(&mut candidates, record.job_id);
     }
     candidates
 }
@@ -244,41 +241,41 @@ fn service_names_from_yaml(path: &Path) -> Result<Vec<(String, bool)>> {
     Ok(names)
 }
 
-fn filtered_inventory(
-    context: Option<&ResolvedContext>,
-    file: Option<&PathBuf>,
-) -> Vec<hpc_compose::job::repository::JobInventoryEntry> {
-    let cwd = env::current_dir().ok();
-    let scan_start = context
-        .map(|context| context.cwd.clone())
-        .or_else(|| cwd.clone())
-        .unwrap_or_else(|| PathBuf::from("."));
-    let Ok(scan) = scan_job_inventory(&scan_start, false) else {
-        return Vec::new();
-    };
-    let compose_file = compose_path_for_completion(context, file);
-    scan.jobs
-        .into_iter()
-        .filter(|entry| {
-            compose_file
-                .as_ref()
-                .map(|compose_file| entry.compose_file == *compose_file)
-                .unwrap_or(true)
-        })
-        .collect()
-}
-
-fn filtered_submission_records(
+/// Reads tracked submission records strictly from the selected compose file's
+/// metadata root (or `<cwd>/.hpc-compose` when no compose file is resolved),
+/// never walking the enclosing repository tree during interactive TAB completion.
+fn scoped_submission_records(
     context: Option<&ResolvedContext>,
     file: Option<&PathBuf>,
 ) -> Vec<SubmissionRecord> {
-    filtered_inventory(context, file)
-        .into_iter()
-        .filter_map(|entry| {
-            let raw = fs::read(&entry.record_path).ok()?;
-            serde_json::from_slice::<SubmissionRecord>(&raw).ok()
-        })
-        .collect()
+    let compose_file = compose_path_for_completion(context, file);
+    let anchor = match &compose_file {
+        Some(path) => path.clone(),
+        None => {
+            let base = context
+                .map(|context| context.cwd.clone())
+                .or_else(|| env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            base.join("compose.yaml")
+        }
+    };
+    let Ok(mut records) = scan_job_records(&anchor) else {
+        return Vec::new();
+    };
+    if let Some(compose_file) = compose_file {
+        let comparable_target = crate::path_util::comparable_path(&compose_file);
+        records.retain(|record| {
+            record.compose_file == compose_file
+                || crate::path_util::comparable_path(&record.compose_file) == comparable_target
+        });
+    }
+    records.sort_by(|left, right| {
+        right
+            .submitted_at
+            .cmp(&left.submitted_at)
+            .then_with(|| left.job_id.cmp(&right.job_id))
+    });
+    records
 }
 
 fn resolve_record_quiet(
@@ -291,16 +288,11 @@ fn resolve_record_quiet(
     {
         return Some(record);
     }
-    let scan_start = context
-        .map(|context| context.cwd.clone())
-        .or_else(|| env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
+    let records = scoped_submission_records(context, file);
     if let Some(job_id) = job_id {
-        return find_submission_record_in_repo(&scan_start, job_id).ok();
+        return records.into_iter().find(|record| record.job_id == job_id);
     }
-    filtered_submission_records(context, file)
-        .into_iter()
-        .next()
+    records.into_iter().next()
 }
 
 fn absolute_path_quiet(path: &Path) -> Option<PathBuf> {
@@ -466,6 +458,59 @@ services:
         assert!(
             load_cluster_profile_quiet(Some(&context), Some(&explicit_file)).is_none(),
             "an invalid context-selected profile must fail quietly without falling back"
+        );
+    }
+
+    #[test]
+    fn job_id_completion_stays_scoped_to_selected_compose_metadata_root() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        fs::create_dir_all(tmpdir.path().join(".git")).expect("git root");
+        let project_a = tmpdir.path().join("project-a");
+        let project_b = tmpdir.path().join("project-b");
+        fs::create_dir_all(&project_a).expect("project a");
+        fs::create_dir_all(&project_b).expect("project b");
+
+        let compose_a = project_a.join("compose.yaml");
+        let other_a = project_a.join("eval.yaml");
+        let compose_b = project_b.join("compose.yaml");
+        let local_image = tmpdir.path().join("local.sqsh");
+        fs::write(&local_image, "sqsh").expect("local image");
+        let spec_body = format!(
+            "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\nslurm:\n  cache_dir: {}\n",
+            local_image.display(),
+            tmpdir.path().join("cache").display()
+        );
+        for path in [&compose_a, &other_a, &compose_b] {
+            fs::write(path, &spec_body).expect("write spec");
+        }
+
+        for (spec_path, submit_dir, job_id) in [
+            (&compose_a, &project_a, "11111"),
+            (&other_a, &project_a, "22222"),
+            (&compose_b, &project_b, "33333"),
+        ] {
+            let plan = crate::commands::load::load_runtime_plan_from_path(spec_path).expect("plan");
+            let record = hpc_compose::job::repository::build_submission_record(
+                spec_path,
+                submit_dir,
+                &submit_dir.join(format!("{job_id}.sbatch")),
+                &plan,
+                job_id,
+            )
+            .expect("record");
+            hpc_compose::job::repository::write_submission_record(&record).expect("write record");
+        }
+
+        let candidates = collect_completion_values(
+            &GlobalCommandOptions::default(),
+            CompletionValueKind::JobId,
+            std::slice::from_ref(&compose_a),
+            None,
+        );
+        assert_eq!(
+            candidates,
+            BTreeSet::from(["11111".to_string()]),
+            "job-id TAB completion must stay scoped to the selected compose file's metadata root"
         );
     }
 }

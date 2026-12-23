@@ -1718,6 +1718,14 @@
             "null"
           ]
         },
+        "gpu_power_paired_wall_seconds": {
+          "description": "Wall-clock seconds covered by the paired power intervals integrated for\n`gpu_energy_joules` and `gpu_power_mean_w` (union across active devices).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "gpu_util_pct": {
           "anyOf": [
             {
@@ -1755,6 +1763,15 @@
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "peak_fleet_gpu_memory_mib": {
+          "description": "Peak summed GPU memory across all active devices in a single sampling tick (MiB).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "peak_gpu_memory_mib": {
           "format": "uint64",

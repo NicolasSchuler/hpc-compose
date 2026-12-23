@@ -392,7 +392,7 @@ pub(super) fn cursor_from_events_report(report: &JobEventsReport) -> Option<Even
 
 /// Returns the latest `(attempt, seq)` cursor from `events.jsonl`, or `None` if
 /// no valid events have been written yet.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn load_latest_event_cursor_bounded(
     record: &SubmissionRecord,
     archive_boundary: Option<&Path>,

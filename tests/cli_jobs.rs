@@ -88,7 +88,7 @@ fn jobs_list_scans_repo_tree_and_recovers_latest_when_pointer_is_missing() {
     assert!(latest_row(&text_stdout, "33333").is_some(), "{text_stdout}");
     assert!(latest_row(&text_stdout, "11111").is_none(), "{text_stdout}");
     assert!(
-        has_normalized_line(&text_stdout, "JOB KIND COMPOSE AGE SUBMIT DIR RUNTIME"),
+        has_normalized_line(&text_stdout, "JOB NAME STATE AGE WALL DIR"),
         "{text_stdout}"
     );
 
@@ -162,9 +162,15 @@ fn jobs_list_marks_latest_independently_by_submission_kind() {
     let text = run_cli(tmpdir.path(), &["jobs", "list"]);
     assert_success(&text);
     let stdout = stdout_text(&text);
-    for (job_id, kind) in [("10002", "main"), ("20001", "run"), ("30001", "notebook")] {
+    for (job_id, suffix) in [
+        ("10002", None),
+        ("20001", Some("(run)")),
+        ("30001", Some("(notebook)")),
+    ] {
         let row = latest_row(&stdout, job_id).unwrap_or_else(|| panic!("{job_id}:\n{stdout}"));
-        assert!(row.contains(&format!(" {job_id} {kind} ")), "{row}");
+        if let Some(tag) = suffix {
+            assert!(row.contains(tag), "{row}");
+        }
     }
     assert!(latest_row(&stdout, "10001").is_none(), "{stdout}");
 }
@@ -235,12 +241,12 @@ fn jobs_list_reports_legacy_runtime_root_and_disk_usage() {
     assert_success(&text);
     let stdout = stdout_text(&text);
     let row = latest_row(&stdout, "55556").unwrap_or_else(|| panic!("{stdout}"));
-    assert!(row.contains(" legacy "), "{row}");
+    assert!(row.contains(" submit "), "{row}");
     assert!(row.ends_with(" B") || row.ends_with("iB"), "{row}");
     assert!(
         normalized_lines(&stdout)
             .iter()
-            .any(|line| line.ends_with(" RUNTIME DISK"))
+            .any(|line| line.ends_with(" DIR DISK"))
     );
 }
 
@@ -266,7 +272,7 @@ fn jobs_list_reports_disk_usage_in_text_when_requested() {
     let stdout = stdout_text(&text);
     assert!(stdout.starts_with("Tracked jobs in "), "{stdout}");
     let row = latest_row(&stdout, "55555").unwrap_or_else(|| panic!("{stdout}"));
-    assert!(row.contains(" runtime "), "{row}");
+    assert!(row.contains(" submit "), "{row}");
     assert!(row.ends_with(" B") || row.ends_with("iB"), "{row}");
 }
 
@@ -289,7 +295,7 @@ fn jobs_list_colors_only_when_the_policy_allows_it() {
     // ANSI never shifts columns: stripped output parses like the plain table.
     let stripped = strip_ansi_codes(&forced_stdout);
     assert!(
-        has_normalized_line(&stripped, "JOB KIND COMPOSE AGE SUBMIT DIR RUNTIME"),
+        has_normalized_line(&stripped, "JOB NAME STATE AGE WALL DIR"),
         "{stripped}"
     );
     assert!(latest_row(&stripped, "55557").is_some(), "{stripped}");
@@ -798,6 +804,35 @@ fn stats_receipt_badge_open_and_jobs_export_badge_work_end_to_end() {
     assert!(
         badge_svg_str.contains("% uptime") && !badge_svg_str.contains("% obs"),
         "the badge names telemetry uptime like the receipt: {badge_svg_str}"
+    );
+
+    // Under TERM=dumb, the terminal receipt degrades cleanly to pure ASCII
+    // (`+---` borders and `, ` separator instead of Unicode box drawing / `·`).
+    let dumb_out = run_cli_with_env(
+        root,
+        &[
+            "stats",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "8801",
+            "--receipt",
+        ],
+        &[("TERM", "dumb")],
+    );
+    assert_success(&dumb_out);
+    let dumb_stdout = stdout_text(&dumb_out);
+    assert!(
+        dumb_stdout.is_ascii(),
+        "expected pure ASCII receipt under TERM=dumb:\n{dumb_stdout}"
+    );
+    assert!(
+        dumb_stdout.contains("+---") && dumb_stdout.contains("HPC-COMPOSE, RUN RECEIPT"),
+        "expected ASCII receipt frame and heading under TERM=dumb:\n{dumb_stdout}"
+    );
+    assert!(
+        !dumb_stdout.contains("HPC-COMPOSE · RUN RECEIPT"),
+        "TERM=dumb must not emit Unicode middot:\n{dumb_stdout}"
     );
 
     // --receipt-layout summary keeps the three headline groups in both
@@ -2168,4 +2203,455 @@ exit 0
         ],
     );
     assert!(!missing_key.status.success(), "missing key must fail");
+}
+
+#[test]
+fn jobs_list_skips_portable_archives_with_single_notice_and_reads_them_with_archive_root() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    fs::create_dir_all(tmpdir.path().join(".git")).expect("git root");
+
+    let cache_root = safe_cache_dir();
+    let project = tmpdir.path().join("project");
+    fs::create_dir_all(&project).expect("project");
+    let compose = write_prepare_compose(&project, cache_root.path());
+    write_record(&compose, &project, "1001", 100);
+
+    // Build a portable exported archive with relative paths + bundle-receipt.json.
+    let archive = tmpdir.path().join("bundle-out");
+    let archive_jobs = archive.join(".hpc-compose/jobs");
+    let archive_runtime = archive.join(".hpc-compose/9001");
+    fs::create_dir_all(&archive_jobs).expect("archive jobs");
+    fs::create_dir_all(&archive_runtime).expect("archive runtime");
+    fs::write(archive.join("bundle-receipt.json"), "{}\n").expect("receipt");
+    let plan = runtime_plan(&compose);
+    let mut portable = build_submission_record(
+        &compose,
+        &project,
+        &project.join("9001.sbatch"),
+        &plan,
+        "9001",
+    )
+    .expect("portable");
+    portable.submitted_at = 200;
+    portable.compose_file = std::path::PathBuf::from("compose.yaml");
+    portable.submit_dir = std::path::PathBuf::from(".");
+    portable.script_path = std::path::PathBuf::from("hpc-compose.sbatch");
+    portable.batch_log = std::path::PathBuf::from(".hpc-compose/logs/hpc-compose-9001.out");
+    portable.config_snapshot_yaml =
+        Some("name: archived-demo\nslurm:\n  job_name: archive-job\n".into());
+    fs::write(
+        archive_jobs.join("9001.json"),
+        serde_json::to_string_pretty(&portable).expect("serialize"),
+    )
+    .expect("write portable");
+    fs::write(
+        archive_runtime.join("state.json"),
+        r#"{"job_status":"COMPLETED","job_started_at":1000,"job_finished_at":1180}"#,
+    )
+    .expect("state");
+
+    // Workspace `jobs list` skips the portable archive cleanly with a single notice and ZERO corrupt warnings.
+    let workspace = run_cli(tmpdir.path(), &["jobs", "list"]);
+    assert_success(&workspace);
+    let ws_stdout = stdout_text(&workspace);
+    let ws_stderr = stderr_text(&workspace);
+    assert!(ws_stdout.contains("1001"), "{ws_stdout}");
+    assert!(!ws_stdout.contains("9001"), "{ws_stdout}");
+    assert!(
+        !ws_stderr.contains("ignoring corrupt job record"),
+        "portable archive must never warn corrupt:\n{ws_stderr}"
+    );
+    assert!(
+        ws_stderr.contains(
+            "skipped 1 record(s) in 1 exported archive(s); use --archive-root DIR to inspect"
+        ),
+        "expected concise archive skip notice:\n{ws_stderr}"
+    );
+
+    // Explicit `--archive-root` inspects the portable archive cleanly (text + JSON).
+    let archive_text = run_cli(
+        tmpdir.path(),
+        &[
+            "jobs",
+            "list",
+            "--archive-root",
+            archive.to_str().expect("archive"),
+        ],
+    );
+    assert_success(&archive_text);
+    let arch_stdout = stdout_text(&archive_text);
+    assert!(arch_stdout.contains("9001"), "{arch_stdout}");
+    assert!(arch_stdout.contains("archive-job"), "{arch_stdout}");
+    assert!(arch_stdout.contains("COMPLETED"), "{arch_stdout}");
+    assert!(arch_stdout.contains("3m"), "{arch_stdout}");
+
+    let archive_json = run_cli(
+        tmpdir.path(),
+        &[
+            "jobs",
+            "list",
+            "--archive-root",
+            archive.to_str().expect("archive"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&archive_json);
+    let payload: Value = serde_json::from_str(&stdout_text(&archive_json)).expect("archive json");
+    let jobs = payload["jobs"].as_array().expect("jobs");
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0]["job_id"], Value::from("9001"));
+    assert_eq!(jobs[0]["display_name"], Value::from("archive-job"));
+    assert_eq!(jobs[0]["scheduler_state"], Value::from("COMPLETED"));
+    assert_eq!(jobs[0]["wall_elapsed_seconds"], Value::from(180));
+}
+
+#[test]
+fn jobs_list_defaults_to_limit_20_in_text_and_supports_all_and_explicit_limit() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    fs::create_dir_all(tmpdir.path().join(".git")).expect("git root");
+
+    let cache_root = safe_cache_dir();
+    let project = tmpdir.path().join("project");
+    fs::create_dir_all(&project).expect("project");
+    let compose = write_prepare_compose(&project, cache_root.path());
+
+    for index in 0..25u64 {
+        write_record(
+            &compose,
+            &project,
+            &format!("job-{index:02}"),
+            1_000 + index,
+        );
+    }
+
+    // Default text output shows 20 newest jobs and a truncation footer.
+    let default_text = run_cli(tmpdir.path(), &["jobs", "list"]);
+    assert_success(&default_text);
+    let stdout = stdout_text(&default_text);
+    assert!(stdout.contains("job-24"), "{stdout}");
+    assert!(stdout.contains("job-05"), "{stdout}");
+    assert!(!stdout.contains("job-04"), "{stdout}");
+    assert!(
+        stdout.contains(
+            "Showing 20 of 25 tracked jobs (newest first). Pass --all or --limit N to view more."
+        ),
+        "{stdout}"
+    );
+
+    // Explicit `--limit 5` shows 5 newest jobs.
+    let limited = run_cli(tmpdir.path(), &["jobs", "list", "--limit", "5"]);
+    assert_success(&limited);
+    let limited_stdout = stdout_text(&limited);
+    assert!(limited_stdout.contains("job-24"), "{limited_stdout}");
+    assert!(limited_stdout.contains("job-20"), "{limited_stdout}");
+    assert!(!limited_stdout.contains("job-19"), "{limited_stdout}");
+    assert!(
+        limited_stdout.contains(
+            "Showing 5 of 25 tracked jobs (newest first). Pass --all or --limit N to view more."
+        ),
+        "{limited_stdout}"
+    );
+
+    // `--all` shows all 25 jobs with no truncation footer.
+    let all = run_cli(tmpdir.path(), &["jobs", "list", "--all"]);
+    assert_success(&all);
+    let all_stdout = stdout_text(&all);
+    assert!(all_stdout.contains("job-24"), "{all_stdout}");
+    assert!(all_stdout.contains("job-00"), "{all_stdout}");
+    assert!(!all_stdout.contains("Showing "), "{all_stdout}");
+
+    // `--limit 0` is a usage error (exit 2).
+    let zero = run_cli(tmpdir.path(), &["jobs", "list", "--limit", "0"]);
+    assert_eq!(zero.status.code(), Some(2));
+
+    // `--format json` preserves all 25 by default and honors explicit `--limit 5`.
+    let json_default = run_cli(tmpdir.path(), &["jobs", "list", "--format", "json"]);
+    assert_success(&json_default);
+    let payload: Value = serde_json::from_str(&stdout_text(&json_default)).expect("json");
+    assert_eq!(payload["jobs"].as_array().expect("jobs").len(), 25);
+
+    let json_limited = run_cli(
+        tmpdir.path(),
+        &["jobs", "list", "--limit", "5", "--format", "json"],
+    );
+    assert_success(&json_limited);
+    let payload_lim: Value = serde_json::from_str(&stdout_text(&json_limited)).expect("json");
+    let lim_jobs = payload_lim["jobs"].as_array().expect("jobs");
+    assert_eq!(lim_jobs.len(), 5);
+    assert_eq!(lim_jobs[0]["job_id"], Value::from("job-24"));
+    assert_eq!(lim_jobs[4]["job_id"], Value::from("job-20"));
+}
+
+#[test]
+fn jobs_trends_groups_dissimilar_specs_marks_lower_bounds_and_hides_empty_git_column() {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-receipts");
+    let output = run_cli(
+        &fixture,
+        &[
+            "--offline",
+            "jobs",
+            "trends",
+            "--archive-root",
+            fixture.to_str().expect("fixture"),
+        ],
+    );
+    assert_success(&output);
+    let stdout = stdout_text(&output);
+    // Fixture contains two distinct experiments (194 blackout vs 205 phase-eval).
+    assert!(stdout.contains("194") && stdout.contains("205"), "{stdout}");
+    assert!(
+        stdout.contains("1 run):") || stdout.contains("runs):"),
+        "expected per-group headings in grouped trends:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("lower bound"),
+        "expected lower-bound marker for blackout job 194:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains(" GIT "),
+        "empty GIT column must be hidden:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("ratio"),
+        "ratio app metric unit should not print literal 'ratio':\n{stdout}"
+    );
+}
+
+#[test]
+fn stats_receipt_markdown_renders_requested_vs_used_and_margin_for_tracked_archive() {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-receipts");
+    let fixture_str = fixture.to_str().expect("fixture");
+
+    let with_receipt = run_cli(
+        &fixture,
+        &[
+            "--offline",
+            "stats",
+            "--job-id",
+            "205",
+            "--archive-root",
+            fixture_str,
+            "--receipt",
+            "--format",
+            "markdown",
+        ],
+    );
+    assert_success(&with_receipt);
+    let md = stdout_text(&with_receipt);
+    assert!(md.contains("### Run receipt"), "{md}");
+    assert!(md.contains("| Metric | Value |"), "{md}");
+    assert!(md.contains("#### Requested vs used"), "{md}");
+    assert!(
+        md.contains("Ended 27m 53s before the 30m limit"),
+        "expected time-limit margin sentence in Markdown receipt:\n{md}"
+    );
+
+    // Passing `--format markdown` without `--receipt` renders the identical Markdown receipt.
+    let without_receipt = run_cli(
+        &fixture,
+        &[
+            "--offline",
+            "stats",
+            "--job-id",
+            "205",
+            "--archive-root",
+            fixture_str,
+            "--format",
+            "markdown",
+        ],
+    );
+    assert_success(&without_receipt);
+    assert_eq!(stdout_text(&without_receipt), md);
+
+    // Combining `--format markdown` with file-writing artifact flags is rejected as a usage error.
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let conflict = run_cli(
+        &fixture,
+        &[
+            "--offline",
+            "stats",
+            "--job-id",
+            "205",
+            "--archive-root",
+            fixture_str,
+            "--format",
+            "markdown",
+            "--html",
+            tmp.path().join("report.html").to_str().expect("html"),
+        ],
+    );
+    assert_eq!(conflict.status.code(), Some(2));
+}
+
+#[test]
+fn jobs_trends_since_totals_and_markdown_render_period_summary_and_gfm_tables() {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-receipts");
+    let fixture_str = fixture.to_str().expect("fixture");
+
+    let md_out = run_cli(
+        &fixture,
+        &[
+            "--offline",
+            "jobs",
+            "trends",
+            "--archive-root",
+            fixture_str,
+            "--since",
+            "2020-01-01",
+            "--totals",
+            "--format",
+            "markdown",
+        ],
+    );
+    assert_success(&md_out);
+    let md = stdout_text(&md_out);
+    assert!(md.contains("# Experiment trends"), "{md}");
+    assert!(md.contains("### Period totals (since 2020-01-01)"), "{md}");
+    assert!(md.contains("| Metric | Value |"), "{md}");
+    assert!(md.contains("| Job | State |"), "{md}");
+    assert!(
+        md.contains("Includes hpc-compose tracked runs only."),
+        "{md}"
+    );
+    assert!(md.contains("194") && md.contains("205"), "{md}");
+
+    // Future `--since` filters out all tracked runs cleanly and emits zeroed totals in JSON.
+    let future_json = run_cli(
+        &fixture,
+        &[
+            "--offline",
+            "jobs",
+            "trends",
+            "--archive-root",
+            fixture_str,
+            "--since",
+            "2099-01-01",
+            "--totals",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&future_json);
+    let payload: Value = serde_json::from_str(&stdout_text(&future_json)).expect("trends json");
+    assert_eq!(payload["runs"].as_array().expect("runs").len(), 0);
+    assert_eq!(payload["totals"]["runs"], Value::from(0));
+    assert_eq!(
+        payload["totals"]["scope_note"],
+        Value::from("Includes hpc-compose tracked runs only.")
+    );
+
+    // Invalid `--since` exits with usage error code 2.
+    let invalid = run_cli(
+        &fixture,
+        &[
+            "--offline",
+            "jobs",
+            "trends",
+            "--archive-root",
+            fixture_str,
+            "--since",
+            "0d",
+        ],
+    );
+    assert_eq!(invalid.status.code(), Some(2));
+}
+
+#[test]
+fn diff_pairwise_matrix_and_against_spec_render_gfm_markdown_tables() {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-receipts");
+    let fixture_str = fixture.to_str().expect("fixture");
+
+    let pairwise = run_cli(
+        &fixture,
+        &[
+            "--offline",
+            "diff",
+            "194",
+            "205",
+            "--archive-root",
+            fixture_str,
+            "--format",
+            "markdown",
+        ],
+    );
+    assert_success(&pairwise);
+    let pairwise_md = stdout_text(&pairwise);
+    assert!(
+        pairwise_md.contains("# Comparing jobs 194 -> 205"),
+        "{pairwise_md}"
+    );
+    assert!(
+        pairwise_md.contains("| Metric | 194 | 205 | Delta |"),
+        "{pairwise_md}"
+    );
+    assert!(
+        pairwise_md.contains("| Field | 194 | 205 |"),
+        "{pairwise_md}"
+    );
+
+    let matrix = run_cli(
+        &fixture,
+        &[
+            "--offline",
+            "diff",
+            "--jobs",
+            "194,205",
+            "--archive-root",
+            fixture_str,
+            "--format",
+            "markdown",
+        ],
+    );
+    assert_success(&matrix);
+    let matrix_md = stdout_text(&matrix);
+    assert!(
+        matrix_md.contains("# Comparing 2 jobs: 194, 205"),
+        "{matrix_md}"
+    );
+    assert!(matrix_md.contains("| Field | 194 | 205 |"), "{matrix_md}");
+
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let compose = tmp.path().join("compose.yaml");
+    fs::write(
+        &compose,
+        concat!(
+            "name: modified-spec\n",
+            "slurm:\n",
+            "  cache_dir: /shared/cache\n",
+            "  time: \"01:00:00\"\n",
+            "services:\n",
+            "  app:\n",
+            "    image: alpine:3.20\n",
+            "    command: [\"echo\", \"hi\"]\n",
+        ),
+    )
+    .expect("compose");
+    let against_spec = run_cli(
+        tmp.path(),
+        &[
+            "--offline",
+            "diff",
+            "--against-spec",
+            "--job-id",
+            "205",
+            "--archive-root",
+            fixture_str,
+            "-f",
+            compose.to_str().expect("compose"),
+            "--format",
+            "markdown",
+        ],
+    );
+    assert_success(&against_spec);
+    let spec_md = stdout_text(&against_spec);
+    assert!(spec_md.contains("# Spec diff against job 205"), "{spec_md}");
+    assert!(
+        spec_md.contains("| Field | Job 205 | Current spec |"),
+        "{spec_md}"
+    );
 }

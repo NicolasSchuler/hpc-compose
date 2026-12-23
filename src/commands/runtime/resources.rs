@@ -153,6 +153,28 @@ pub(crate) fn build_synthetic_service_plan(
     options: &ResourceCliOptions,
     artifacts: Option<ArtifactsConfig>,
 ) -> Result<RuntimePlan> {
+    build_synthetic_service_plan_with_runtime(
+        context,
+        job_name,
+        service_name,
+        service,
+        options,
+        artifacts,
+        RuntimeConfig::default(),
+    )
+}
+
+/// Like [`build_synthetic_service_plan`], with an explicit [`RuntimeConfig`]
+/// (e.g. `notebook --backend host|apptainer|singularity`).
+pub(crate) fn build_synthetic_service_plan_with_runtime(
+    context: &ResolvedContext,
+    job_name: &str,
+    service_name: &str,
+    service: ServiceSpec,
+    options: &ResourceCliOptions,
+    artifacts: Option<ArtifactsConfig>,
+    runtime: RuntimeConfig,
+) -> Result<RuntimePlan> {
     let mut services = BTreeMap::new();
     services.insert(service_name.to_string(), service);
     let mut slurm = slurm_from_resource_options(job_name, options)?;
@@ -163,7 +185,7 @@ pub(crate) fn build_synthetic_service_plan(
     let spec = ComposeSpec {
         version: None,
         name: Some(job_name.to_string()),
-        runtime: RuntimeConfig::default(),
+        runtime,
         modules: ModuleEnvSpec::default(),
         spack: None,
         environment: EnvironmentSpec::None,
