@@ -269,7 +269,8 @@ enum Commands {
         #[arg(long)]
         remote: Option<String>,
     },
-    /// Snooze a job and annotate its job root. Supply its exact --profile and --remote when configured.
+    /// Mute the non-urgent alerts of a job for a while; failures still alert.
+    /// Supply its exact --profile and --remote when configured.
     Snooze {
         /// Job ID whose non-urgent alerts should be snoozed
         #[arg(long)]
@@ -280,9 +281,9 @@ enum Commands {
         /// SSH login host configured for the job
         #[arg(long)]
         remote: Option<String>,
-        /// Local job directory where the snooze annotation is recorded
+        /// Also record the snooze in this local job directory
         #[arg(long)]
-        job_root: PathBuf,
+        job_root: Option<PathBuf>,
         /// Duration of the snooze in minutes
         #[arg(long, default_value_t = 60)]
         minutes: u64,
@@ -703,7 +704,9 @@ fn main() -> Result<()> {
                 snap.snoozed_until_unix = seen.active_snooze_until(now);
                 write_snapshot_atomic(&state_dir, &snap)?;
             }
-            record_snooze_annotation(&job_root, &job, now, until)?;
+            if let Some(job_root) = job_root {
+                record_snooze_annotation(&job_root, &job, now, until)?;
+            }
         }
         Commands::Tray { pet, light, demo } => {
             #[cfg(target_os = "linux")]

@@ -49,6 +49,28 @@ func presentationChecks(
         try JSONDecoder().decode(JobCardSnapshot.self, from: Data(json.utf8))
     }
 
+    // Alerts the user can put aside: a finished job is marked as seen, a live
+    // one snoozed. No snooze mutes a job that needs action, so none is offered.
+    let crashed = try card(jobJSON(id: "71", state: "FAILED", terminal: true, attention: "action_required", remote: "u@login"))
+    let ailing = try card(jobJSON(id: "72", attention: "degraded", profile: nil))
+    check(crashed.dismissal(nowUnix: 1000) == .markSeen
+            && AlertDismissal.markSeen.arguments(for: crashed)
+                == ["ack", "--job", "71", "--profile", "haicore", "--remote", "u@login"],
+          "a failure is marked as seen on its own cluster")
+    check(ailing.dismissal(nowUnix: 1000) == .snooze
+            && AlertDismissal.snooze.arguments(for: ailing) == ["snooze", "--minutes", "60", "--job", "72"],
+          "a degraded job is snoozed")
+    let muted = try card(jobJSON(id: "72", attention: "degraded", extra: "\"snoozed_until_unix\": 2000"))
+    check(muted.isSnoozed(nowUnix: 1999) && muted.dismissal(nowUnix: 1999) == nil
+            && !muted.isSnoozed(nowUnix: 2000) && muted.dismissal(nowUnix: 2000) == .snooze,
+          "a snooze is offered again only once it ran out")
+    check(try card(jobJSON(id: "73", attention: "action_required")).dismissal(nowUnix: 1000) == nil
+            && card(jobJSON(id: "74", state: "FAILED", terminal: true, attention: "none", seen: true)).dismissal(nowUnix: 1000) == nil,
+          "nothing to put aside: a running job needs action, or the failure was seen")
+    check(AlertDismissal(alertKind: "job.failed") == .markSeen && AlertDismissal(alertKind: "job.degraded") == .snooze
+            && AlertDismissal(alertKind: "job.needs_action") == nil && AlertDismissal(alertKind: "session.sign_in_required") == nil,
+          "a banner's button fits its alert")
+
     // The CLI asks again only for a remote job, so only that dialog may
     // promise it; for a local one the dialog is the last confirmation.
     for withdraw in [false, true] {

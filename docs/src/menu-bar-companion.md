@@ -443,7 +443,10 @@ status 1 and prints the command when no clipboard program accepts it.
 mute it for a while; they send nothing to Slurm. An acknowledgement covers the
 outcome of one finished attempt: it is refused while the job still runs, and
 it lapses when the job runs again (requeued or restarted), so a later failure
-alerts again.
+alerts again. A snooze never mutes a failure.
+
+In the macOS app the same two are **Mark as Seen** and **Snooze 1 Hour**: in an
+open card, in its right-click menu, and on the notification itself.
 
 ## Recover
 

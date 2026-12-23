@@ -113,6 +113,7 @@ struct JobCardView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(borderColor(freshness: effectiveFreshness), lineWidth: 1)
         )
+        .contextMenu { JobMenuItems(job: job, vm: vm) }
         .accessibilityElement(children: .contain)
     }
 
@@ -197,6 +198,7 @@ struct JobListItem: View {
                 .transition(.opacity)
         } else {
             CompactJobRow(job: job, freshness: vm.effectiveFreshness(for: job), pal: pal, onOpen: { setOpen(true) })
+                .contextMenu { JobMenuItems(job: job, vm: vm) }
                 .transition(.opacity)
         }
     }
@@ -208,6 +210,36 @@ struct JobListItem: View {
             } else {
                 vm.openRowIds.remove(job.id)
             }
+        }
+    }
+}
+
+/// Every action of a job as menu items: the right-click menu of its card and
+/// of its row.
+struct JobMenuItems: View {
+    let job: JobCardSnapshot
+    @ObservedObject var vm: BarViewModel
+
+    var body: some View {
+        let actions = vm.actions(for: job)
+        if let dismissal = vm.dismissal(for: job) {
+            Button(dismissal.title) { vm.dismissAlert(of: job) }
+            Divider()
+        }
+        Button(actions.primaryTitle) { vm.open(actions.primary, job: job) }
+            .disabled(!actions.handoffsAllowed)
+        if actions.primary != "logs" {
+            Button("Logs") { vm.open("logs", job: job) }
+                .disabled(actions.logsUnavailable != nil)
+        }
+        Divider()
+        Button("Copy Job ID") { vm.copyText(job.jobId) }
+        Button("Copy \(actions.primaryTitle) Command") { vm.copyCommand(actions.primary, job: job) }
+            .disabled(!actions.handoffsAllowed)
+        if let title = actions.changeTitle {
+            Divider()
+            Button(title) { vm.change(job) }
+                .disabled(actions.changeUnavailable != nil || vm.rerunningJobIds.contains(job.id))
         }
     }
 }
@@ -299,6 +331,14 @@ struct CardTitleRow: View {
                     .truncationMode(.middle)
                     .help(job.displayName)
                     .layoutPriority(0)
+                if let until = job.snoozedUntilUnix, job.isSnoozed(nowUnix: unixTimestamp()) {
+                    let words = "Alerts muted until \(clockTime(until)); a failure still alerts"
+                    Image(systemName: "bell.slash")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(pal.textSecondary)
+                        .help(words)
+                        .accessibilityLabel(words)
+                }
                 Spacer(minLength: 6)
                 Text(job.jobId)
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
@@ -1741,6 +1781,14 @@ struct JobActionsRow: View {
                 .controlSize(.small)
                 .disabled(!actions.handoffsAllowed)
                 .help(actions.handoffsAllowed ? "Copy the \(actions.primary) command for this job" : actions.primaryHelp)
+            if let dismissal = vm.dismissal(for: job) {
+                Button(dismissal.title) { vm.dismissAlert(of: job) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(dismissal == .markSeen
+                        ? "No longer count this job as an alert"
+                        : "Mute alerts of this job; a failure still alerts")
+            }
     }
 
     @ViewBuilder
@@ -1749,11 +1797,7 @@ struct JobActionsRow: View {
             let rerunning = actions.change == .rerun && vm.rerunningJobIds.contains(job.id)
             let disabled = actions.changeUnavailable != nil || rerunning
             Button(title) {
-                switch actions.change {
-                case .rerun: vm.rerun(job)
-                case .requestStop, .withdraw: vm.requestStop(job)
-                case nil: break
-                }
+                vm.change(job)
             }
             .buttonStyle(.borderless)
             .disabled(disabled)

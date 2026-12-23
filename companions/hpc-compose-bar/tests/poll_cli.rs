@@ -803,6 +803,19 @@ fn ack_and_snooze_are_cluster_qualified_and_suppress_non_urgent_alerts() {
     assert!(remote_card.get("snoozed_until_unix").is_none());
     assert!(job_root.join("annotations.jsonl").exists());
 
+    // Without a job directory the job is muted just the same, and nothing is
+    // written beside the job: the menu bar app does not know the directory.
+    fs::remove_file(job_root.join("annotations.jsonl")).unwrap();
+    let unannotated = run_bar(&config_dir, &state_dir, &["snooze", "--job", "501"]);
+    assert!(
+        unannotated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unannotated.stderr)
+    );
+    let muted = read_json(&state_dir.join("snapshot.json"));
+    assert!(muted["snoozed_until_unix"].as_u64() > after_snooze["snoozed_until_unix"].as_u64());
+    assert!(!job_root.join("annotations.jsonl").exists());
+
     // Local 501 degrades (non-urgent -> suppressed by snooze), while haicore/501
     // fails (urgent + other cluster -> delivered!).
     write_job(&local_root, "degraded", "RUNNING", false);
@@ -853,6 +866,17 @@ fn ack_and_snooze_are_cluster_qualified_and_suppress_non_urgent_alerts() {
     assert_eq!(remote_card["attention"], json!("none"));
     assert_eq!(local_card["seen"], json!(false));
     assert_eq!(local_card["attention"], json!("degraded"));
+
+    // The next poll reads the same failure again: it stays acknowledged and
+    // is not counted as an alert.
+    assert_eq!(after_ack["counts"]["action_required"], json!(0));
+    let next: Value = serde_json::from_str(&poll(
+        &config_dir,
+        &state_dir,
+        &["--json", "--no-desktop-notify"],
+    ))
+    .unwrap();
+    assert_eq!(next["counts"]["action_required"], json!(0), "{next}");
 }
 
 #[test]

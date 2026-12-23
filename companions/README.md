@@ -61,7 +61,7 @@ Omit any flag the project does not use.
 ```sh
 hpc-compose-bar ack --job 501 --profile gpu --remote user@login.example
 hpc-compose-bar snooze --job 501 --profile gpu --remote user@login.example \
-  --job-root /path/to/job-root --minutes 30
+  --minutes 30
 ```
 
 Rerun submits the **current contents** of the original Compose file and its

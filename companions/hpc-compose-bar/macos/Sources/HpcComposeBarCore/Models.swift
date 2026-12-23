@@ -703,6 +703,8 @@ public struct BannerRequest: Sendable, Equatable, Identifiable {
     /// Whether the banner plays the notification sound: urgent alerts, or
     /// every alert when the user asks for it.
     public var sound: Bool
+    /// What the banner's button does about the alert; `nil` for none.
+    public let dismissal: AlertDismissal?
     /// Unix timestamp when the underlying alert was released or transitioned.
     public let atUnix: UInt64
 
@@ -713,6 +715,7 @@ public struct BannerRequest: Sendable, Equatable, Identifiable {
         thread: String,
         cardKey: String,
         sound: Bool,
+        dismissal: AlertDismissal? = nil,
         atUnix: UInt64 = 0
     ) {
         self.id = id
@@ -721,6 +724,7 @@ public struct BannerRequest: Sendable, Equatable, Identifiable {
         self.thread = thread
         self.cardKey = cardKey
         self.sound = sound
+        self.dismissal = dismissal
         self.atUnix = atUnix
     }
 }
@@ -809,6 +813,8 @@ public struct JobCardSnapshot: Codable, Sendable, Identifiable, Equatable {
     public let arraySummary: String?
     public let postMortem: PostMortemSnapshot?
     public let seen: Bool?
+    /// Until when non-urgent alerts of the job are muted.
+    public let snoozedUntilUnix: UInt64?
     public let telemetry: TelemetryBrief?
     public let services: [ServiceBrief]?
 
@@ -842,6 +848,7 @@ public struct JobCardSnapshot: Codable, Sendable, Identifiable, Equatable {
         case arraySummary = "array_summary"
         case postMortem = "post_mortem"
         case seen
+        case snoozedUntilUnix = "snoozed_until_unix"
         case telemetry
         case services
     }
@@ -1378,6 +1385,9 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
                         thread: transition.cardKey,
                         cardKey: transition.cardKey,
                         sound: transition.urgent,
+                        // An urgent degradation needs action; no snooze mutes it.
+                        dismissal: transition.urgent && transition.kind == .degraded
+                            ? nil : AlertDismissal(alertKind: "job.\(transition.kind.rawValue)"),
                         atUnix: transition.atUnix
                     )
                 }
@@ -1406,6 +1416,9 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
                     thread: alert.jobCardKey ?? alert.sessionKey.map { "session|\($0)" } ?? alert.id,
                     cardKey: alert.jobCardKey ?? "",
                     sound: alert.urgent,
+                    // A coalesced burst names one job and counts the rest;
+                    // its button would silently cover only the first.
+                    dismissal: alert.body.hasSuffix(" more)") ? nil : AlertDismissal(alertKind: alert.kind),
                     atUnix: alert.releasedAtUnix
                 )
             }

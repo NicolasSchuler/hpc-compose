@@ -260,6 +260,10 @@ final class BarViewModel: ObservableObject {
                 self?.inspect(cardKey: key)
             }
         }
+        notifier?.onDismissAlert = { [weak self] key, dismissal in
+            guard let self, let job = self.monitoredSnapshot?.jobs.first(where: { $0.id == key }) else { return }
+            self.dismissAlert(of: job, dismissal)
+        }
         notifier?.onDelivered = { [weak self] id in
             guard let self else { return }
             self.remember(id, in: &self.announced, defaultsKey: BarDefaults.announcedTransitions)
@@ -809,6 +813,16 @@ final class BarViewModel: ObservableObject {
         runAction(args)
     }
 
+    /// Starts the action that changes the job at its stage; each one asks
+    /// first.
+    func change(_ job: JobCardSnapshot) {
+        switch actions(for: job).change {
+        case .rerun: rerun(job)
+        case .requestStop, .withdraw: requestStop(job)
+        case nil: break
+        }
+    }
+
     /// Preview the actual files and cluster, then pin the approved command
     /// while the CLI rechecks the submission before opening Terminal.
     func rerun(_ job: JobCardSnapshot) {
@@ -853,6 +867,28 @@ final class BarViewModel: ObservableObject {
         let alert = StopConfirmation.makeAlert(job: job, withdraw: change == .withdraw)
         guard alert.runModal() == ConfirmationDialog.changeResponse else { return }
         open(change.action, job: job)
+    }
+
+    /// The dismissal to offer for `job` now; `nil` when there is none.
+    func dismissal(for job: JobCardSnapshot) -> AlertDismissal? {
+        _ = clockTick
+        return isShowingExample ? nil : job.dismissal(nowUnix: unixTimestamp())
+    }
+
+    /// Marks `job` as seen or mutes it. The CLI rewrites snapshot.json, which
+    /// updates the card, the counts, and the menu bar icon.
+    func dismissAlert(of job: JobCardSnapshot) {
+        guard let dismissal = dismissal(for: job) else { return }
+        dismissAlert(of: job, dismissal)
+    }
+
+    /// The toast about the job goes too: the user has answered it.
+    private func dismissAlert(of job: JobCardSnapshot, _ dismissal: AlertDismissal) {
+        for transition in monitoredSnapshot?.transitions ?? [] where transition.cardKey == job.id {
+            remember(transition.id, in: &acknowledged, defaultsKey: BarDefaults.acknowledgedTransitions)
+        }
+        refreshToasts()
+        runAction(dismissal.arguments(for: job))
     }
 
     /// Opens an interactive SSH sign-in for a cluster session, preserving

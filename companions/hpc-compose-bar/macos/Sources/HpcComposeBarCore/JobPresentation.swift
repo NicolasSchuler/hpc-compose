@@ -1025,6 +1025,54 @@ public struct JobActions: Equatable, Sendable {
     public let shellAllowed: Bool
 }
 
+/// How the user can put an alert aside. Both change only what this app shows
+/// and sends; nothing reaches Slurm.
+public enum AlertDismissal: String, CaseIterable, Sendable {
+    /// The outcome of a finished job was looked at (`hpc-compose-bar ack`).
+    case markSeen = "mark-seen"
+    /// Mute a live job's non-urgent alerts for an hour (`snooze`). The
+    /// poller never mutes a failure, so this is not offered for one.
+    case snooze
+
+    public var title: String {
+        switch self {
+        case .markSeen: return "Mark as Seen"
+        case .snooze: return "Snooze 1 Hour"
+        }
+    }
+
+    /// The dismissal that fits an alert of `alertKind` (`job.failed`).
+    public init?(alertKind: String) {
+        switch alertKind {
+        case "job.failed", "job.completed": self = .markSeen
+        case "job.degraded", "job.recovered": self = .snooze
+        default: return nil
+        }
+    }
+
+    /// Arguments of `hpc-compose-bar` that dismiss `job`'s alert.
+    public func arguments(for job: JobCardSnapshot) -> [String] {
+        var args = self == .markSeen ? ["ack"] : ["snooze", "--minutes", "60"]
+        args += ["--job", job.jobId]
+        if let profile = job.profile, !profile.isEmpty { args += ["--profile", profile] }
+        if let remote = job.remote, !remote.isEmpty { args += ["--remote", remote] }
+        return args
+    }
+}
+
+public extension JobCardSnapshot {
+    /// Whether the job's non-urgent alerts are muted now.
+    func isSnoozed(nowUnix: UInt64) -> Bool { (snoozedUntilUnix ?? 0) > nowUnix }
+
+    /// The dismissal offered on the card: a finished job nobody looked at
+    /// yet can be marked as seen, a live one snoozed unless it is muted
+    /// already or needs action, which no snooze would silence.
+    func dismissal(nowUnix: UInt64) -> AlertDismissal? {
+        if terminal { return seen == true || attention == .none ? nil : .markSeen }
+        return attention == .actionRequired || isSnoozed(nowUnix: nowUnix) ? nil : .snooze
+    }
+}
+
 /// The words of the confirmation before a job is stopped or withdrawn. The
 /// CLI asks again for a remote job, but acts at once on a tracked local one,
 /// so for that one the dialog is the only confirmation and must say so.
