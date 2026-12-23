@@ -17,3 +17,17 @@ path = "fuzz_targets/spec_parser.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "sampler_jsonl"
+path = "fuzz_targets/sampler_jsonl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scheduler_parser"
+path = "fuzz_targets/scheduler_parser.rs"
+test = false
+doc = false
+bench = false

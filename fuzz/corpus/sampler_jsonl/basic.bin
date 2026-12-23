@@ -1,0 +1,6 @@
+{"sampled_at":"2026-12-20T12:00:00Z","node":"node-01","index":"0","uuid":"GPU-0001","name":"NVIDIA H100 80GB","utilization_gpu":"92","utilization_memory":"68","memory_used_mib":"54000","memory_total_mib":"81920","temperature_c":"64","power_draw_w":"410.5","power_limit_w":"700.0"}
+{"sampled_at":"2026-12-20T12:00:05Z","node":"node-01","index":"0","uuid":"GPU-0001","name":"NVIDIA H100 80GB","utilization_gpu":"n/a","utilization_memory":"[Not Supported]","memory_used_mib":"0 MiB","memory_total_mib":"81920 MiB","power_draw_w":"120.0 W"}
+{"sampled_at":"2026-12-20T12:00:00Z","node":"node-01","cpu_util_pct":48.2,"rss_mib":12040}
+{"sampled_at":"2026-12-20T12:00:00Z","step_id":"fuzz1.0","max_rss_bytes":1073741824}
+{"sampled_at":"2026-12-20T12:00:00Z","ts":1797768000,"collector":"gpu","scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false}
+{"sampler_protocol":1,"interval_seconds":5,"collectors":[{"name":"gpu","enabled":true,"available":true}]}

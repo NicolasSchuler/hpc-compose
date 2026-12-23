@@ -1,0 +1,3 @@
+{"sampled_at":"2026-12-20T12:00:00Z","node":"node-01","index":"0","uuid":"GPU-0001","device_kind":"physical","utilization_gpu":"0","memory_used_mib":"100","memory_total_mib":"81920","power_draw_w":"220.0","power_limit_w":"700.0"}
+{"sampled_at":"2026-12-20T12:00:00Z","node":"node-01","index":"0","uuid":"MIG-0001","device_kind":"mig","parent_uuid":"GPU-0001","utilization_gpu":"85","memory_used_mib":"20480","memory_total_mib":"40960"}
+{"truncated":true
