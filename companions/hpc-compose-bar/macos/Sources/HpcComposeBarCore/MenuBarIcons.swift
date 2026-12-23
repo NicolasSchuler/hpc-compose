@@ -61,8 +61,8 @@ public enum PetPose: String, CaseIterable, Sendable {
 /// the default GPU chip (frame, pins, `▂▅▇` waveform bars, hollow squares when
 /// the data is delayed, a slash when offline, a key when sign-in is required,
 /// and a 9pt bottom-right attention badge on a knocked-out ring) or the
-/// opt-in Batch the lynx. The eyes show attention, the outline shows
-/// freshness, and only a live completion carries a ticket. Geometry mirrors
+/// opt-in Batch the lynx. The eyes and a smaller corner badge show attention,
+/// the outline shows freshness, and only a live completion carries a ticket. Geometry mirrors
 /// the companion's SVG in `src/icons.rs`.
 public enum MenuBarIconRenderer {
     public static let size = NSSize(width: 18, height: 18)
@@ -190,8 +190,8 @@ public enum MenuBarIconRenderer {
     /// half an open ring), `▲`, `✗`, `✓`. A last-known state (`hollow`) is
     /// drawn as an outline instead: a 1.2pt ring that is empty (healthy) or
     /// holds a centre dot (progressing) or a `✓` (completed), an outlined
-    /// triangle (`▲` degraded), and a 7pt whole-pixel outlined square
-    /// (action required) so the three outlined badges stay distinct at 1×.
+    /// triangle (`▲` degraded), and a ring holding a `✗` (action required),
+    /// so every state keeps its shape as the data ages.
     private static func drawBadge(_ ctx: CGContext, attention: VisualAttention, hollow: Bool) {
         let centre = CGPoint(x: 13.5, y: 13.5)
         let disc = CGRect(x: 9, y: 9, width: 9, height: 9)
@@ -263,15 +263,9 @@ public enum MenuBarIconRenderer {
         case (.actionRequired, false):
             strokeCross(reach: 2.3, width: 2.2, cap: .round)
         case (.actionRequired, true):
-            // 7pt outlined square (`10..17`, 1.2pt wall) centered on `(13.5, 13.5)`
-            // matching `ACTION_REQUIRED_HOLLOW_SVG` in `src/icons.rs`, so its
-            // edges land on whole pixels at 1x and stay distinct from the
-            // circular rings and hollow triangle.
-            let p = CGMutablePath()
-            p.addRect(CGRect(x: 10, y: 10, width: 7, height: 7))
-            p.addRect(CGRect(x: 11.2, y: 11.2, width: 4.6, height: 4.6))
-            ctx.addPath(p)
-            ctx.fillPath(using: .evenOdd)
+            // `ACTION_REQUIRED_HOLLOW_SVG` in `src/icons.rs`.
+            fillRing()
+            strokeCross(reach: 1.55, width: 1.4, cap: .butt)
         case (.completed, false):
             strokeCheck(
                 [CGPoint(x: 11.05, y: 13.75), CGPoint(x: 12.85, y: 15.55), CGPoint(x: 16.05, y: 11.45)],
@@ -289,6 +283,29 @@ public enum MenuBarIconRenderer {
     }
 
     // MARK: Batch the lynx
+
+    /// The chip's badge at 7/9 of its size in the lower right corner (a 7pt
+    /// disc around `(14.5, 14.5)`), under the right eye. The key, the offline
+    /// slash, and the ticket each take that corner for themselves.
+    private static func drawPetBadge(_ ctx: CGContext, attention: VisualAttention, freshness: Freshness) {
+        guard petCarriesBadge(attention: attention, freshness: freshness) else { return }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.translateBy(x: 4, y: 4)
+        ctx.scaleBy(x: 7.0 / 9.0, y: 7.0 / 9.0)
+        ctx.setBlendMode(.clear)
+        ctx.fillEllipse(in: CGRect(x: 8, y: 8, width: 11, height: 11))
+        ctx.setBlendMode(.normal)
+        drawBadge(ctx, attention: attention, hollow: freshness.isHollow)
+    }
+
+    private static func petCarriesBadge(attention: VisualAttention, freshness: Freshness) -> Bool {
+        switch freshness {
+        case .live: return attention != .none && attention != .completed
+        case .stale: return attention != .none
+        case .offline, .authRequired: return false
+        }
+    }
 
     /// Two punched lines stay legible in the six points available at 1x.
     private static func drawTicket(_ ctx: CGContext) {
@@ -446,7 +463,8 @@ public enum MenuBarIconRenderer {
         }
         drawEye(cx: 5.5 + g.eyeDx, eyes.0)
         drawEye(cx: 12.5 + g.eyeDx, eyes.1)
-        if attention == .actionRequired && !auth {
+        // The cross stays on the face only where no badge says it.
+        if attention == .actionRequired && !auth && !petCarriesBadge(attention: attention, freshness: freshness) {
             ctx.setLineWidth(1.4)
             ctx.move(to: CGPoint(x: 7.65, y: 11))
             ctx.addLine(to: CGPoint(x: 10.35, y: 13.7))
@@ -587,5 +605,6 @@ public enum MenuBarIconRenderer {
         default:
             break
         }
+        drawPetBadge(ctx, attention: attention, freshness: freshness)
     }
 }

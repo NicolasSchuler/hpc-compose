@@ -66,17 +66,14 @@ struct PetCompanionButton: View {
         .accessibilityValue(description)
     }
 
-    /// The sign-in blue while a cluster needs a sign-in; otherwise the
-    /// CVD-safe semantic token matching the pet's live state.
+    /// The CVD-safe semantic colour of `PetTintRole`.
     private func tint(state: PetState, attention: VisualAttention, freshness: Freshness) -> Color {
-        if freshness == .authRequired { return pal.authGlyph }
-        switch state {
-        case .alert: return pal.actionFill
-        case .sweating, .dozing: return pal.degradedFill
-        case .loading: return pal.authGlyph
-        case .sprinting, .working: return attention == .degraded ? pal.degradedFill : pal.healthyFill
-        case .celebrating: return pal.healthyFill
-        case .sleeping: return pal.textSecondary
+        switch PetTintRole(state: state, attention: attention, freshness: freshness) {
+        case .signIn: return pal.authGlyph
+        case .action: return pal.actionFill
+        case .degraded: return pal.degradedFill
+        case .healthy: return pal.healthyFill
+        case .neutral: return pal.textSecondary
         }
     }
 

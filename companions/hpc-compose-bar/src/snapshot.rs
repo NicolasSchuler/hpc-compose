@@ -16,6 +16,18 @@ use serde::{Deserialize, Serialize};
 use crate::sanitize::validate_safe_ident;
 
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+/// Schema version of the compact `prompt.json` digest written alongside `snapshot.json`.
+pub const PROMPT_DIGEST_SCHEMA_VERSION: u32 = 1;
+/// Compact shell-prompt digest file written atomically alongside `snapshot.json`.
+pub const PROMPT_DIGEST_FILE: &str = "prompt.json";
+/// Maximum number of terminal (finished) job cards retained in `snapshot.json`
+/// so large historical projects stay bounded well below 1 MiB.
+pub const MAX_SNAPSHOT_TERMINAL_JOBS: usize = 100;
+/// Age threshold (7 days) after which seen or non-urgent terminal jobs are aged
+/// out of `snapshot.json`.
+pub const TERMINAL_JOB_RETENTION_SECONDS: u64 = 7 * 24 * 3600;
+/// Maximum number of compact job summaries retained in `prompt.json`.
+pub const MAX_PROMPT_DIGEST_JOBS: usize = 32;
 /// Lock file serializing `poll`, alert recording, `ack`, and `snooze` updates
 /// to `snapshot.json` and `brain-state.json`.
 pub const STATE_LOCK_FILE: &str = "state.lock";
@@ -156,6 +168,10 @@ pub struct PostMortemSnapshot {
     /// `hpc-compose` command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix_command: Option<String>,
+    /// What `hpc-compose` advises changing before the next run, as prose
+    /// (`failure.recommendation`). Empty until the CLI sends one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommendation: Option<String>,
     pub phase_at_failure: Option<String>,
     pub verify_verdict: Option<String>,
     pub timeline: Vec<PostMortemEventRow>,
@@ -632,6 +648,13 @@ pub struct JobCardSnapshot {
     /// while its cluster cannot be polled keeps its last observation time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_at_unix: Option<u64>,
+    /// Unix timestamp when the job was submitted, when reported by `hpc-compose`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitted_at_unix: Option<u64>,
+    /// Unix timestamp when a terminal job finished (reported by `hpc-compose`,
+    /// or stamped when first observed transitioning to a terminal state).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at_unix: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_phase: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -718,6 +741,16 @@ impl JobCardSnapshot {
     #[must_use]
     pub fn is_local_backend(&self) -> bool {
         self.remote.is_none() && self.job_id.starts_with("local-")
+    }
+
+    /// Timestamp used to age and rank terminal jobs in bounded snapshots:
+    /// prefers `finished_at_unix`, then `submitted_at_unix`, falling back to
+    /// `observed_at_unix`.
+    #[must_use]
+    pub fn terminal_recency_unix(&self) -> Option<u64> {
+        self.finished_at_unix
+            .or(self.submitted_at_unix)
+            .or(self.observed_at_unix)
     }
 }
 
@@ -1677,6 +1710,28 @@ pub fn detect_transitions(
     baselined_projects: &BTreeSet<String>,
     now_unix: u64,
 ) -> Vec<AlertTransition> {
+    detect_transitions_with_known_terminals(
+        prev,
+        jobs,
+        baselined_projects,
+        &BTreeSet::new(),
+        now_unix,
+    )
+}
+
+/// Same as [`detect_transitions`], additionally consulting `known_terminal_jobs`
+/// (cluster-qualified card keys of terminal jobs already observed on an earlier
+/// poll) so historical terminal jobs evicted from `prev.jobs` by
+/// [`bound_snapshot_jobs`] or temporarily absent during a partial poll never
+/// raise phantom alerts when they reappear.
+#[must_use]
+pub fn detect_transitions_with_known_terminals(
+    prev: Option<&BarSnapshot>,
+    jobs: &[JobCardSnapshot],
+    baselined_projects: &BTreeSet<String>,
+    known_terminal_jobs: &BTreeSet<String>,
+    now_unix: u64,
+) -> Vec<AlertTransition> {
     let Some(prev) = prev else {
         return Vec::new();
     };
@@ -1684,6 +1739,9 @@ pub fn detect_transitions(
         .filter(|job| baselined_projects.contains(&job.project_key()))
         .filter_map(|job| {
             let before = prev.jobs.iter().find(|p| same_job(p, job));
+            if before.is_none() && job.terminal && known_terminal_jobs.contains(&job.card_key()) {
+                return None;
+            }
             let (kind, urgent) = classify_transition(before, job)?;
             Some(AlertTransition {
                 job_id: job.job_id.clone(),
@@ -1836,15 +1894,41 @@ pub fn detect_session_transitions(
     jobs: &[JobCardSnapshot],
     now_unix: u64,
 ) -> Vec<SessionTransition> {
+    detect_session_transitions_with_history(prev, sessions, jobs, &BTreeMap::new(), now_unix)
+}
+
+/// Same as [`detect_session_transitions`], comparing against the persisted last
+/// definite session state (`Live` or `AuthRequired`) whenever the immediately
+/// preceding snapshot recorded an indefinite state (`Stale` or `Offline`) or
+/// omitted the session, so `Live → Stale/Offline → AuthRequired` still triggers
+/// [`SessionTransitionKind::SignInRequired`] and `AuthRequired → Stale/Offline → Live`
+/// still triggers [`SessionTransitionKind::Reconnected`].
+#[must_use]
+pub fn detect_session_transitions_with_history(
+    prev: Option<&BarSnapshot>,
+    sessions: &[ClusterSessionSnapshot],
+    jobs: &[JobCardSnapshot],
+    last_definite_freshness: &BTreeMap<String, Freshness>,
+    now_unix: u64,
+) -> Vec<SessionTransition> {
     let Some(prev) = prev else {
         return Vec::new();
     };
     sessions
         .iter()
         .filter_map(|session| {
-            let before = prev.sessions.iter().find(|p| same_session(p, session))?;
+            let before_freshness = prev
+                .sessions
+                .iter()
+                .find(|p| same_session(p, session))
+                .map(|p| p.freshness);
+            let prior_definite = match before_freshness {
+                Some(f @ (Freshness::Live | Freshness::AuthRequired)) => f,
+                _ => *last_definite_freshness
+                    .get(&session_key(&session.profile, &session.login_host))?,
+            };
             let affected_jobs = active_jobs_on(session, jobs);
-            let (kind, summary) = match (before.freshness, session.freshness) {
+            let (kind, summary) = match (prior_definite, session.freshness) {
                 (Freshness::Live, Freshness::AuthRequired) => (
                     SessionTransitionKind::SignInRequired,
                     sign_in_summary(affected_jobs, mail_jobs_on(session, jobs)),
@@ -2118,6 +2202,27 @@ unsafe extern "C" {
 
 const LOCK_EX: c_int = 2;
 
+/// Returns `true` when an `flock(2)` failure indicates that the underlying
+/// filesystem does not support advisory locking (`EOPNOTSUPP`, `ENOTSUP`, or
+/// `ENOSYS`).
+pub(crate) fn is_flock_unsupported(err: &io::Error) -> bool {
+    if err.kind() == io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    const UNSUPPORTED_ERRNOS: &[i32] = &[
+        45,  /* ENOTSUP */
+        78,  /* ENOSYS */
+        102, /* EOPNOTSUPP */
+    ];
+    #[cfg(target_os = "linux")]
+    const UNSUPPORTED_ERRNOS: &[i32] = &[38 /* ENOSYS */, 95 /* EOPNOTSUPP */];
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    const UNSUPPORTED_ERRNOS: &[i32] = &[];
+    err.raw_os_error()
+        .is_some_and(|code| UNSUPPORTED_ERRNOS.contains(&code))
+}
+
 /// Exclusive advisory `flock` lock on `<state_dir>/state.lock` serializing
 /// overlapping `poll` + alert recording, `ack`, and `snooze` updates so
 /// concurrent processes can never rewind `snapshot.json`, drop `banner_alerts`,
@@ -2128,6 +2233,10 @@ pub struct StateLock {
 
 impl StateLock {
     /// Acquires the exclusive state-directory lock, blocking until held.
+    ///
+    /// On filesystems that do not support `flock(2)` (`EOPNOTSUPP` / `ENOSYS`),
+    /// logs a warning to stderr and continues unlocked rather than disabling
+    /// polling altogether; all other `flock` errors are returned as `Err`.
     pub fn acquire(state_dir: &Path) -> Result<Self> {
         ensure_private_dir(state_dir)?;
         let path = state_dir.join(STATE_LOCK_FILE);
@@ -2138,19 +2247,274 @@ impl StateLock {
             if unsafe { flock(file.as_raw_fd(), LOCK_EX) } == 0 {
                 break;
             }
-            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            if is_flock_unsupported(&err) {
+                eprintln!(
+                    "hpc-compose-bar: warning: advisory flock unsupported on {} ({err}); continuing without state lock",
+                    path.display()
+                );
                 break;
             }
+            return Err(err).with_context(|| format!("failed to lock {}", path.display()));
         }
         Ok(Self { _file: file })
     }
 }
 
-/// Persists `snapshot.json` atomically (`tmp` + `sync_all` + `rename`) with
-/// `0o600` permissions so watchers never see a partially written JSON file.
+/// Compact per-job summary stored inside `prompt.json` for `hpc-compose prompt --source bar`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PromptJobDigest {
+    pub job_id: String,
+    pub display_name: String,
+    pub project_root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    pub scheduler_state: String,
+    pub terminal: bool,
+    pub ended_in_failure: bool,
+    pub attention: VisualAttention,
+    pub freshness: Freshness,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_at_unix: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_elapsed_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_util_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_util_pct: Option<f64>,
+    #[serde(default)]
+    pub seen: bool,
+}
+
+impl PromptJobDigest {
+    #[must_use]
+    pub fn from_card(card: &JobCardSnapshot) -> Self {
+        let gpu_util_pct = card
+            .gpu_util_pct
+            .or_else(|| card.telemetry.as_ref().and_then(|t| t.gpu_util_pct))
+            .filter(|v| v.is_finite());
+        let cpu_util_pct = card
+            .telemetry
+            .as_ref()
+            .and_then(|t| t.cpu_util_pct)
+            .filter(|v| v.is_finite());
+        Self {
+            job_id: card.job_id.clone(),
+            display_name: card.display_name.clone(),
+            project_root: card.project_root.clone(),
+            profile: card.profile.clone(),
+            remote: card.remote.clone(),
+            scheduler_state: card.scheduler_state.clone(),
+            terminal: card.terminal,
+            ended_in_failure: card.ended_in_failure(),
+            attention: card.attention,
+            freshness: card.freshness,
+            observed_at_unix: card.observed_at_unix,
+            active_phase: card.active_phase.clone(),
+            wall_elapsed_seconds: card.wall_elapsed_seconds,
+            gpu_util_pct,
+            cpu_util_pct,
+            seen: card.seen,
+        }
+    }
+}
+
+/// Compact per-cluster session summary stored inside `prompt.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PromptSessionDigest {
+    pub profile: String,
+    pub login_host: String,
+    pub freshness: Freshness,
+}
+
+/// Compact atomic shell-prompt digest (`prompt.json`) written alongside
+/// `snapshot.json` so `hpc-compose prompt --source bar` stays O(1) and tiny
+/// regardless of job history size.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BarPromptDigest {
+    pub schema_version: u32,
+    pub generated_at_unix: u64,
+    pub poll_interval_seconds: u64,
+    pub worst_attention: VisualAttention,
+    pub fleet_freshness: Freshness,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_success_unix: Option<u64>,
+    pub counts: FleetCounts,
+    pub active_jobs: usize,
+    pub failed_unseen_jobs: usize,
+    pub total_jobs: usize,
+    #[serde(default)]
+    pub jobs: Vec<PromptJobDigest>,
+    #[serde(default)]
+    pub sessions: Vec<PromptSessionDigest>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub demo: bool,
+}
+
+fn prompt_job_priority(job: &JobCardSnapshot) -> u8 {
+    if job.terminal && !job.seen && job.ended_in_failure() {
+        6
+    } else if !job.terminal && job.attention == VisualAttention::ActionRequired {
+        5
+    } else if !job.terminal && job.attention == VisualAttention::Degraded {
+        4
+    } else if !job.terminal && job.attention == VisualAttention::Progressing {
+        3
+    } else if !job.terminal {
+        2
+    } else if !job.seen {
+        1
+    } else {
+        0
+    }
+}
+
+impl BarPromptDigest {
+    /// Builds the compact prompt digest directly from a [`BarSnapshot`].
+    #[must_use]
+    pub fn from_snapshot(snapshot: &BarSnapshot) -> Self {
+        let active_jobs = snapshot.jobs.iter().filter(|j| !j.terminal).count();
+        let failed_unseen_jobs = snapshot
+            .jobs
+            .iter()
+            .filter(|j| j.terminal && !j.seen && j.ended_in_failure())
+            .count();
+
+        let mut ranked: Vec<(usize, &JobCardSnapshot)> = snapshot.jobs.iter().enumerate().collect();
+        ranked.sort_by_key(|(idx, job)| {
+            (
+                std::cmp::Reverse(prompt_job_priority(job)),
+                std::cmp::Reverse(job.observed_at_unix.unwrap_or(0)),
+                *idx,
+            )
+        });
+        ranked.truncate(MAX_PROMPT_DIGEST_JOBS);
+
+        let jobs = ranked
+            .into_iter()
+            .map(|(_, card)| PromptJobDigest::from_card(card))
+            .collect();
+        let sessions = snapshot
+            .sessions
+            .iter()
+            .map(|s| PromptSessionDigest {
+                profile: s.profile.clone(),
+                login_host: s.login_host.clone(),
+                freshness: s.freshness,
+            })
+            .collect();
+
+        Self {
+            schema_version: PROMPT_DIGEST_SCHEMA_VERSION,
+            generated_at_unix: snapshot.generated_at_unix,
+            poll_interval_seconds: snapshot.poll_interval_seconds,
+            worst_attention: snapshot.worst_attention,
+            fleet_freshness: snapshot.fleet_freshness,
+            last_success_unix: snapshot.last_success_unix,
+            counts: snapshot.counts.clone(),
+            active_jobs,
+            failed_unseen_jobs,
+            total_jobs: snapshot.jobs.len(),
+            jobs,
+            sessions,
+            demo: snapshot.demo,
+        }
+    }
+}
+
+/// Bounds historical terminal jobs in `snapshot.json`:
+/// - Never drops active (non-terminal) jobs.
+/// - Ages out seen or non-urgent terminal jobs older than
+///   [`TERMINAL_JOB_RETENTION_SECONDS`] using `finished_at_unix` /
+///   `submitted_at_unix` (falling back to `observed_at_unix`).
+/// - Caps retained terminal jobs at [`MAX_SNAPSHOT_TERMINAL_JOBS`], keeping
+///   unseen failures first, then unseen completions, then newest terminal jobs
+///   ranked by `finished_at_unix` / `submitted_at_unix` (falling back to
+///   `observed_at_unix`).
+pub fn bound_snapshot_jobs(jobs: &mut Vec<JobCardSnapshot>, now_unix: u64) {
+    jobs.retain(|job| {
+        if !job.terminal {
+            return true;
+        }
+        let is_unseen_failure = !job.seen && job.ended_in_failure();
+        if is_unseen_failure {
+            return true;
+        }
+        let aged_out = job.terminal_recency_unix().is_some_and(|ts| {
+            ts > 0 && now_unix.saturating_sub(ts) > TERMINAL_JOB_RETENTION_SECONDS
+        });
+        !aged_out
+    });
+
+    let terminal_indices: Vec<usize> = jobs
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| j.terminal)
+        .map(|(i, _)| i)
+        .collect();
+    if terminal_indices.len() <= MAX_SNAPSHOT_TERMINAL_JOBS {
+        return;
+    }
+
+    let mut ranked = terminal_indices;
+    ranked.sort_by_key(|&idx| {
+        let job = &jobs[idx];
+        let tier: u8 = if !job.seen && job.ended_in_failure() {
+            3
+        } else if !job.seen && job.attention == VisualAttention::Completed {
+            2
+        } else if job.ended_in_failure() {
+            1
+        } else {
+            0
+        };
+        (
+            std::cmp::Reverse(tier),
+            std::cmp::Reverse(job.terminal_recency_unix().unwrap_or(0)),
+            idx,
+        )
+    });
+    let keep: BTreeSet<usize> = ranked
+        .into_iter()
+        .take(MAX_SNAPSHOT_TERMINAL_JOBS)
+        .collect();
+    let mut index = 0usize;
+    jobs.retain(|job| {
+        let current = index;
+        index += 1;
+        !job.terminal || keep.contains(&current)
+    });
+}
+
+/// Persists `snapshot.json` and the compact `prompt.json` digest atomically
+/// (`tmp` + `sync_all` + `rename`) with `0o600` permissions so watchers and
+/// `hpc-compose prompt` never see a partially written JSON file.
 pub fn write_snapshot_atomic(state_dir: &Path, snapshot: &BarSnapshot) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(snapshot).context("failed to serialize snapshot")?;
-    write_private_atomic(state_dir, SNAPSHOT_FILE, &bytes)
+    write_private_atomic(state_dir, SNAPSHOT_FILE, &bytes)?;
+    write_prompt_digest_atomic(state_dir, snapshot)
+}
+
+/// Persists only the compact `prompt.json` digest atomically.
+pub fn write_prompt_digest_atomic(state_dir: &Path, snapshot: &BarSnapshot) -> Result<()> {
+    let digest = BarPromptDigest::from_snapshot(snapshot);
+    let bytes = serde_json::to_vec(&digest).context("failed to serialize prompt digest")?;
+    write_private_atomic(state_dir, PROMPT_DIGEST_FILE, &bytes)
+}
+
+/// Reads the compact `prompt.json` digest from `state_dir`.
+pub fn read_prompt_digest(state_dir: &Path) -> Result<BarPromptDigest> {
+    let target = state_dir.join(PROMPT_DIGEST_FILE);
+    let raw = fs::read_to_string(&target)
+        .with_context(|| format!("failed to read {}", target.display()))?;
+    serde_json::from_str(&raw).with_context(|| format!("failed to parse {}", target.display()))
 }
 
 pub fn read_snapshot(state_dir: &Path) -> Result<BarSnapshot> {
@@ -2211,6 +2575,17 @@ pub struct SeenState {
     /// terminal jobs.
     #[serde(default)]
     pub seen_terminal_jobs: BTreeSet<String>,
+    /// Cluster-qualified keys (`<cluster_key>/<job_id>`) of terminal jobs
+    /// already observed on a previous poll, preventing historical jobs dropped
+    /// from `snapshot.json` by [`bound_snapshot_jobs`] (or missing during a
+    /// partial poll) from raising phantom alerts on later polls.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub known_terminal_jobs: BTreeSet<String>,
+    /// Last definite session freshness (`Live` or `AuthRequired`) per
+    /// [`session_key`], so `Live -> Stale/Offline -> AuthRequired` still
+    /// triggers [`SessionTransitionKind::SignInRequired`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub last_definite_session_freshness: BTreeMap<String, Freshness>,
     #[serde(default)]
     pub session_opened_seen_unix: BTreeMap<String, u64>,
     #[serde(default)]
@@ -2253,6 +2628,38 @@ impl SeenState {
     pub fn forget_job_seen(&mut self, profile: Option<&str>, remote: Option<&str>, job_id: &str) {
         self.seen_terminal_jobs
             .remove(&job_card_key_for(profile, remote, job_id));
+    }
+
+    pub fn mark_known_terminal_job(
+        &mut self,
+        profile: Option<&str>,
+        remote: Option<&str>,
+        job_id: &str,
+    ) {
+        self.known_terminal_jobs
+            .insert(job_card_key_for(profile, remote, job_id));
+    }
+
+    pub fn forget_known_terminal_job(
+        &mut self,
+        profile: Option<&str>,
+        remote: Option<&str>,
+        job_id: &str,
+    ) {
+        self.known_terminal_jobs
+            .remove(&job_card_key_for(profile, remote, job_id));
+    }
+
+    pub fn record_definite_session_freshness(
+        &mut self,
+        profile: &str,
+        login_host: &str,
+        freshness: Freshness,
+    ) {
+        if matches!(freshness, Freshness::Live | Freshness::AuthRequired) {
+            self.last_definite_session_freshness
+                .insert(session_key(profile, login_host), freshness);
+        }
     }
 
     #[must_use]
@@ -2305,9 +2712,13 @@ pub fn load_seen_state(state_dir: &Path) -> SeenState {
     // A previous profile-only key could refer to any host. Do not silently
     // transfer an acknowledgement or snooze to a different job.
     state.seen_terminal_jobs.retain(|key| key.contains('|'));
+    state.known_terminal_jobs.retain(|key| key.contains('|'));
     state
         .snoozed_jobs_until_unix
         .retain(|key, _| key.contains('|'));
+    state
+        .last_definite_session_freshness
+        .retain(|_, freshness| matches!(freshness, Freshness::Live | Freshness::AuthRequired));
     state
 }
 
@@ -2423,7 +2834,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         supports_allocation_conclusions: true,
         array_summary: None,
         post_mortem: Some(PostMortemSnapshot {
-            outcome: "OUT_OF_MEMORY · exit 137 (SIGKILL) · sacct".to_string(),
+            outcome: "OUT_OF_MEMORY · exit 137 (SIGKILL)".to_string(),
             exit_code: Some(137),
             likely_cause: Some(
                 "MaxRSS 498/500 GiB · slurmstepd: Detected 1 oom-kill event in StepId=4242137.0"
@@ -2535,8 +2946,8 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
             power_w: Some(1_140.0),
             power_limit_w: Some(1_400.0),
             cpu_util_pct: Some(48.0),
-            // Training that dips about once a minute (every twelve 5 s
-            // slots) while the data loader refills.
+            // Training that dips about every six minutes (twelve 30 s slots)
+            // while the data loader refills.
             gpu_util_history: [
                 94, 95, 93, 95, 94, 71, 45, 63, 93, 95, 94, 95, 93, 94, 95, 94, 93, 70, 46, 64, 94,
                 95, 93, 95, 94, 95, 94, 93, 94, 92,
@@ -2546,7 +2957,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
             .collect(),
             telemetry_uptime_pct: Some(100.0),
             gpu_count: Some(4),
-            history_interval_seconds: Some(5),
+            history_interval_seconds: Some(30),
             history_end_unix: Some(now_unix),
             cpu_util_history: [
                 47, 48, 46, 49, 48, 61, 72, 66, 49, 47, 48, 46, 48, 49, 47, 48, 46, 60, 71, 65, 48,
@@ -2560,8 +2971,8 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
                     "periodic_dips",
                     "warn",
                     "Periodic GPU utilization dips",
-                    "dips to 45% about every 1m",
-                    "GPU utilization swings between 45% and 95% about every 60s, a sawtooth \
+                    "dips to 45% about every 6m",
+                    "GPU utilization swings between 45% and 95% about every 6m, a sawtooth \
                      typical of data-loader or I/O starvation.",
                 ),
                 demo_finding(
@@ -2865,7 +3276,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
             .collect(),
             telemetry_uptime_pct: Some(100.0),
             gpu_count: Some(8),
-            history_interval_seconds: Some(5),
+            history_interval_seconds: Some(30),
             history_end_unix: Some(now_unix),
             pattern_window_seconds: Some(900),
             ..TelemetryBrief::default()
@@ -2922,7 +3333,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
             power_limit_w: None,
             cpu_util_pct: Some(87.0),
             telemetry_uptime_pct: Some(100.0),
-            history_interval_seconds: Some(10),
+            history_interval_seconds: Some(30),
             history_end_unix: Some(now_unix),
             cpu_util_history: [
                 84, 86, 88, 87, 85, 89, 90, 88, 86, 87, 91, 89, 88, 86, 85, 87, 88, 90, 89, 87, 86,
@@ -3212,7 +3623,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
             deadline_unix: None,
             deadline_basis: None,
             notify_email_configured: true,
-            note: Some("SSH ControlMaster absent; 0 packets sent".to_string()),
+            note: Some("Not signed in: no SSH session is open (nothing was sent)".to_string()),
             ..Default::default()
         },
     ];
@@ -3245,7 +3656,9 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
                 last_success_unix: job.observed_at_unix,
                 automatic_polling: true,
                 duplicate_alias: false,
-                note: signed_out.then(|| "SSH ControlMaster absent; 0 packets sent".to_string()),
+                note: signed_out.then(|| {
+                    "Not signed in: no SSH session is open (nothing was sent)".to_string()
+                }),
             }
         })
         .collect();
@@ -3552,7 +3965,7 @@ mod tests {
         };
         let pair = |id: &str, severity: &str| (id.to_string(), severity.to_string());
 
-        // A healthy training job: two findings, a GPU count, 5 s slots, and
+        // A healthy training job: two findings, a GPU count, 30 s slots, and
         // GPU shares per service.
         let healthy = demo_job(&snap, "4242155");
         assert_eq!(healthy.attention, VisualAttention::Healthy);
@@ -3563,7 +3976,7 @@ mod tests {
         let telemetry = healthy.telemetry.as_ref().unwrap();
         assert_eq!(
             (telemetry.gpu_count, telemetry.history_interval_seconds),
-            (Some(4), Some(5))
+            (Some(4), Some(30))
         );
         assert_eq!(telemetry.history_end_unix, Some(1_765_100_000));
         assert_eq!(telemetry.pattern_window_seconds, Some(900));
@@ -3592,7 +4005,7 @@ mod tests {
         let telemetry = cpu_only.telemetry.as_ref().unwrap();
         assert!(telemetry.gpu_util_history.is_empty() && telemetry.gpu_count.is_none());
         assert_eq!(telemetry.cpu_util_history.len(), GPU_UTIL_HISTORY_MAX);
-        assert_eq!(telemetry.history_interval_seconds, Some(10));
+        assert_eq!(telemetry.history_interval_seconds, Some(30));
 
         // The warming-up job: a service waits for its dependency.
         let warming_up = demo_job(&snap, "3187219");
@@ -3720,7 +4133,7 @@ mod tests {
         assert!(leading_insight(&demo_job(&snap, "4242137")).is_none());
 
         let mut finding = unknown;
-        assert_eq!(finding.headline(), "dips to 45% about every 1m");
+        assert_eq!(finding.headline(), "dips to 45% about every 6m");
         finding.short_summary.clear();
         assert_eq!(finding.headline(), "Periodic GPU utilization dips");
         finding.title.clear();
@@ -4913,5 +5326,332 @@ mod tests {
             ),
             PetState::Alert
         );
+    }
+
+    #[test]
+    fn bound_snapshot_jobs_caps_terminal_history_while_keeping_active_and_unseen_failures() {
+        let now = 2_000_000u64;
+        let mut jobs = Vec::new();
+        // 5 active jobs
+        for i in 0..5 {
+            jobs.push(JobCardSnapshot {
+                job_id: format!("100{i}"),
+                display_name: format!("active-{i}"),
+                project_root: "/work/proj".into(),
+                scheduler_state: "RUNNING".into(),
+                terminal: false,
+                attention: VisualAttention::Healthy,
+                freshness: Freshness::Live,
+                observed_at_unix: Some(now),
+                ..Default::default()
+            });
+        }
+        // 2 unseen terminal failures
+        for i in 0..2 {
+            jobs.push(JobCardSnapshot {
+                job_id: format!("200{i}"),
+                display_name: format!("oom-{i}"),
+                project_root: "/work/proj".into(),
+                scheduler_state: "OUT_OF_MEMORY".into(),
+                terminal: true,
+                attention: VisualAttention::ActionRequired,
+                freshness: Freshness::Live,
+                observed_at_unix: Some(now - 500),
+                seen: false,
+                ..Default::default()
+            });
+        }
+        // 1 old aged-out completed job (> 7 days old)
+        jobs.push(JobCardSnapshot {
+            job_id: "3000".into(),
+            display_name: "ancient".into(),
+            project_root: "/work/proj".into(),
+            scheduler_state: "COMPLETED".into(),
+            terminal: true,
+            attention: VisualAttention::None,
+            freshness: Freshness::Live,
+            observed_at_unix: Some(now - TERMINAL_JOB_RETENTION_SECONDS - 10),
+            seen: true,
+            ..Default::default()
+        });
+        // 1200 recent completed jobs
+        for i in 0..1200u64 {
+            jobs.push(JobCardSnapshot {
+                job_id: format!("{}", 4000 + i),
+                display_name: format!("done-{i}"),
+                project_root: "/work/proj".into(),
+                scheduler_state: "COMPLETED".into(),
+                terminal: true,
+                attention: VisualAttention::None,
+                freshness: Freshness::Live,
+                observed_at_unix: Some(now - 1200 + i),
+                seen: true,
+                ..Default::default()
+            });
+        }
+
+        bound_snapshot_jobs(&mut jobs, now);
+        let active_count = jobs.iter().filter(|j| !j.terminal).count();
+        let terminal_count = jobs.iter().filter(|j| j.terminal).count();
+        assert_eq!(active_count, 5, "all active jobs must survive bounding");
+        assert_eq!(terminal_count, MAX_SNAPSHOT_TERMINAL_JOBS);
+        assert!(jobs.iter().any(|j| j.job_id == "2000"));
+        assert!(jobs.iter().any(|j| j.job_id == "2001"));
+        assert!(
+            !jobs.iter().any(|j| j.job_id == "3000"),
+            "aged-out completed job should be pruned"
+        );
+        // Newest completed jobs survive over oldest ones.
+        assert!(jobs.iter().any(|j| j.job_id == "5199"));
+        assert!(!jobs.iter().any(|j| j.job_id == "4000"));
+
+        // Compact prompt.json written atomically alongside snapshot.json stays tiny.
+        let tmp = tempfile::tempdir().unwrap();
+        let (worst, fresh, counts) = reduce_fleet(&jobs, &[]);
+        let snap = BarSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            generated_at_unix: now,
+            poll_interval_seconds: 30,
+            worst_attention: worst,
+            fleet_freshness: fresh,
+            counts,
+            jobs,
+            sessions: vec![],
+            ..Default::default()
+        };
+        write_snapshot_atomic(tmp.path(), &snap).unwrap();
+        let digest = read_prompt_digest(tmp.path()).unwrap();
+        assert_eq!(digest.schema_version, PROMPT_DIGEST_SCHEMA_VERSION);
+        assert_eq!(digest.active_jobs, 5);
+        assert_eq!(digest.failed_unseen_jobs, 2);
+        assert_eq!(digest.jobs.len(), MAX_PROMPT_DIGEST_JOBS);
+        assert_eq!(
+            digest.jobs[0].job_id, "2000",
+            "unseen terminal failure ranks first in prompt.json"
+        );
+        let prompt_len = fs::metadata(tmp.path().join(PROMPT_DIGEST_FILE))
+            .unwrap()
+            .len();
+        assert!(
+            prompt_len < 16 * 1024,
+            "prompt.json must remain compact ({prompt_len} bytes)"
+        );
+    }
+
+    #[test]
+    fn bound_snapshot_jobs_ranks_and_ages_by_finished_and_submitted_timestamps() {
+        let now = 2_000_000u64;
+        let mut jobs = vec![
+            // Old completed job polled today (`observed_at_unix = now`), submitted >7d ago.
+            JobCardSnapshot {
+                job_id: "old-sub".into(),
+                display_name: "old-sub".into(),
+                project_root: "/work/proj".into(),
+                scheduler_state: "COMPLETED".into(),
+                terminal: true,
+                attention: VisualAttention::Completed,
+                freshness: Freshness::Live,
+                observed_at_unix: Some(now),
+                submitted_at_unix: Some(now - TERMINAL_JOB_RETENTION_SECONDS - 60),
+                finished_at_unix: None,
+                seen: false,
+                ..Default::default()
+            },
+            // Long-running job submitted >7d ago, but finished 10 minutes ago -> must survive!
+            JobCardSnapshot {
+                job_id: "recent-fin".into(),
+                display_name: "recent-fin".into(),
+                project_root: "/work/proj".into(),
+                scheduler_state: "COMPLETED".into(),
+                terminal: true,
+                attention: VisualAttention::Completed,
+                freshness: Freshness::Live,
+                observed_at_unix: Some(now),
+                submitted_at_unix: Some(now - TERMINAL_JOB_RETENTION_SECONDS - 3600),
+                finished_at_unix: Some(now - 600),
+                seen: false,
+                ..Default::default()
+            },
+        ];
+        // Add 105 recent jobs all polled at `now`, with distinct `submitted_at_unix`
+        // so ranking MUST prefer higher `submitted_at_unix` instead of input order.
+        for i in 0..105u64 {
+            jobs.push(JobCardSnapshot {
+                job_id: format!("hist-{i}"),
+                display_name: format!("hist-{i}"),
+                project_root: "/work/proj".into(),
+                scheduler_state: "COMPLETED".into(),
+                terminal: true,
+                attention: VisualAttention::Completed,
+                freshness: Freshness::Live,
+                observed_at_unix: Some(now),
+                submitted_at_unix: Some(now - 10_000 + i),
+                finished_at_unix: None,
+                seen: false,
+                ..Default::default()
+            });
+        }
+
+        bound_snapshot_jobs(&mut jobs, now);
+        assert!(
+            !jobs.iter().any(|j| j.job_id == "old-sub"),
+            "old completed job must age out by submitted_at_unix even when observed_at_unix == now"
+        );
+        assert!(
+            jobs.iter().any(|j| j.job_id == "recent-fin"),
+            "recently finished long-running job must survive by finished_at_unix"
+        );
+        assert_eq!(jobs.len(), MAX_SNAPSHOT_TERMINAL_JOBS);
+        assert!(jobs.iter().any(|j| j.job_id == "hist-104"));
+        assert!(!jobs.iter().any(|j| j.job_id == "hist-0"));
+    }
+
+    #[test]
+    fn detect_transitions_with_known_terminals_suppresses_dropped_history_without_hiding_new_failures()
+     {
+        let prev = BarSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            generated_at_unix: 1_000,
+            jobs: vec![JobCardSnapshot {
+                job_id: "active-1".into(),
+                display_name: "active".into(),
+                project_root: "/work/proj".into(),
+                scheduler_state: "RUNNING".into(),
+                terminal: false,
+                attention: VisualAttention::Healthy,
+                freshness: Freshness::Live,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let dropped_historical = JobCardSnapshot {
+            job_id: "hist-5".into(),
+            display_name: "hist".into(),
+            project_root: "/work/proj".into(),
+            scheduler_state: "COMPLETED".into(),
+            terminal: true,
+            attention: VisualAttention::Completed,
+            freshness: Freshness::Live,
+            ..Default::default()
+        };
+        let newly_failed = JobCardSnapshot {
+            job_id: "active-1".into(),
+            display_name: "active".into(),
+            project_root: "/work/proj".into(),
+            scheduler_state: "FAILED".into(),
+            terminal: true,
+            attention: VisualAttention::ActionRequired,
+            freshness: Freshness::Live,
+            ..Default::default()
+        };
+        let baselined = BTreeSet::from([dropped_historical.project_key()]);
+        let known = BTreeSet::from([dropped_historical.card_key()]);
+
+        let transitions = detect_transitions_with_known_terminals(
+            Some(&prev),
+            &[dropped_historical, newly_failed],
+            &baselined,
+            &known,
+            1_030,
+        );
+        assert_eq!(transitions.len(), 1, "{transitions:?}");
+        assert_eq!(transitions[0].job_id, "active-1");
+        assert_eq!(transitions[0].kind, TransitionKind::Failed);
+    }
+
+    #[test]
+    fn detect_session_transitions_with_history_tracks_live_through_stale_and_offline_to_auth_required()
+     {
+        let running = JobCardSnapshot {
+            job_id: "501".into(),
+            display_name: "train".into(),
+            project_root: "/work/proj".into(),
+            profile: Some("haicore".into()),
+            remote: Some("u@haicore.example".into()),
+            scheduler_state: "RUNNING".into(),
+            terminal: false,
+            attention: VisualAttention::Healthy,
+            freshness: Freshness::Stale,
+            ..Default::default()
+        };
+        let mk_session = |freshness: Freshness| ClusterSessionSnapshot {
+            profile: "haicore".into(),
+            settings_profile: Some("haicore".into()),
+            login_host: "u@haicore.example".into(),
+            freshness,
+            ..Default::default()
+        };
+
+        let mut history = BTreeMap::new();
+        history.insert(session_key("haicore", "u@haicore.example"), Freshness::Live);
+
+        // Live -> Stale -> AuthRequired still raises SignInRequired.
+        for intermediate in [Freshness::Stale, Freshness::Offline] {
+            let prev = BarSnapshot {
+                schema_version: SNAPSHOT_SCHEMA_VERSION,
+                generated_at_unix: 1_000,
+                sessions: vec![mk_session(intermediate)],
+                ..Default::default()
+            };
+            let found = detect_session_transitions_with_history(
+                Some(&prev),
+                &[mk_session(Freshness::AuthRequired)],
+                std::slice::from_ref(&running),
+                &history,
+                1_030,
+            );
+            assert_eq!(found.len(), 1, "intermediate={intermediate:?}");
+            assert_eq!(found[0].kind, SessionTransitionKind::SignInRequired);
+            assert_eq!(found[0].affected_jobs, 1);
+        }
+
+        // AuthRequired -> Stale -> AuthRequired does NOT re-alert.
+        history.insert(
+            session_key("haicore", "u@haicore.example"),
+            Freshness::AuthRequired,
+        );
+        let prev_stale = BarSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            generated_at_unix: 1_030,
+            sessions: vec![mk_session(Freshness::Stale)],
+            ..Default::default()
+        };
+        assert!(
+            detect_session_transitions_with_history(
+                Some(&prev_stale),
+                &[mk_session(Freshness::AuthRequired)],
+                std::slice::from_ref(&running),
+                &history,
+                1_060,
+            )
+            .is_empty()
+        );
+
+        // AuthRequired -> Stale -> Live raises Reconnected.
+        let back = detect_session_transitions_with_history(
+            Some(&prev_stale),
+            &[mk_session(Freshness::Live)],
+            std::slice::from_ref(&running),
+            &history,
+            1_090,
+        );
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].kind, SessionTransitionKind::Reconnected);
+    }
+
+    #[test]
+    fn is_flock_unsupported_distinguishes_unsupported_from_fatal_errors() {
+        assert!(is_flock_unsupported(&io::Error::new(
+            io::ErrorKind::Unsupported,
+            "not supported"
+        )));
+        assert!(!is_flock_unsupported(&io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "denied"
+        )));
+        assert!(!is_flock_unsupported(&io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "bad fd"
+        )));
     }
 }

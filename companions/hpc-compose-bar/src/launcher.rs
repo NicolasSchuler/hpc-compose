@@ -21,20 +21,28 @@ use crate::sanitize::{validate_job_id, validate_remote_host, validate_safe_ident
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum HandOffAction {
+    /// Open the interactive `hpc-compose watch` TUI for a job.
     Watch,
+    /// Open `hpc-compose debug` failure diagnostics for a job.
     Debug,
+    /// Tail `hpc-compose logs` for a job or single service.
     Logs,
+    /// Print `hpc-compose status` for a job.
     Status,
-    /// Interactive sibling step next to a running service (needs `--service`).
+    /// Open an interactive sibling step next to a running service (needs `--service`).
     Shell,
+    /// Open an interactive `hpc-compose remote login` SSH session (2FA).
     RemoteLogin,
+    /// Request `hpc-compose restart` for a service or whole job.
     Restart,
     /// Graceful stop of a running job through its supervisor.
     CancelGraceful,
     /// Withdraws a job that is still queued (`hpc-compose cancel` without
     /// `--graceful`: no supervisor runs yet to stop it gracefully).
     CancelQueued,
+    /// Resubmit a finished application job with its original Compose stack.
     Rerun,
+    /// Gracefully tear down a running job via `hpc-compose down --graceful`.
     Down,
 }
 
@@ -60,16 +68,22 @@ impl HandOffAction {
 /// Common selection for terminal and clipboard actions.
 #[derive(Args)]
 pub struct HandOffTarget {
+    /// Read-only or mutating hpc-compose action to open or copy
     #[arg(long, value_enum)]
     action: HandOffAction,
+    /// Tracked Slurm or local job ID to act on
     #[arg(long)]
     job: Option<String>,
+    /// Cluster settings profile (`--profile`) for the target job or login
     #[arg(long)]
     profile: Option<String>,
+    /// SSH login destination (`--remote=<host>`) for remote jobs or login
     #[arg(long)]
     remote: Option<String>,
+    /// Service name within the job (used with `logs`, `shell`, or `restart`)
     #[arg(long)]
     service: Option<String>,
+    /// Local project directory to `cd` into before running the command
     #[arg(long)]
     pub project_root: Option<PathBuf>,
     /// Local primary Compose file for the selected job. Required for rerun.

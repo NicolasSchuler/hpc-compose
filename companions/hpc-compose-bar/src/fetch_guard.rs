@@ -10,6 +10,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
@@ -27,12 +28,12 @@ use crate::snapshot::{
     JobCardSnapshot, PATTERN_FINDINGS_MAX, PatternFindingBrief, PostMortemEventRow,
     PostMortemSnapshot, ProjectPollState, ProjectStatusSnapshot, SNAPSHOT_SCHEMA_VERSION,
     SeenState, ServiceBrief, SessionTransition, StateLock, TELEMETRY_STALE_AFTER_SECONDS,
-    TelemetryBrief, VisualAttention, detect_session_transitions, detect_transitions,
-    discard_snapshot_set_aside_for_demo, ensure_private_dir, format_exit_status, job_actions,
-    load_seen_state, map_wire_attention, map_wire_freshness, open_private_append,
-    read_previous_real_snapshot, reduce_fleet, reduce_monitoring_state, retain_banner_alerts,
-    retain_session_transitions, retain_transitions, save_seen_state, summarize_arrays,
-    write_private_atomic, write_snapshot_atomic,
+    TelemetryBrief, VisualAttention, bound_snapshot_jobs, detect_session_transitions_with_history,
+    detect_transitions_with_known_terminals, discard_snapshot_set_aside_for_demo,
+    ensure_private_dir, format_exit_status, job_actions, load_seen_state, map_wire_attention,
+    map_wire_freshness, open_private_append, read_previous_real_snapshot, reduce_fleet,
+    reduce_monitoring_state, retain_banner_alerts, retain_session_transitions, retain_transitions,
+    save_seen_state, summarize_arrays, write_private_atomic, write_snapshot_atomic,
 };
 
 /// [`project_match`] ranks: the job's Compose file is the project's.
@@ -48,6 +49,11 @@ pub const FAIL_CLOSED_MUX_SSH_OPTS: &str = "-o BatchMode=yes -o ControlMaster=no
 
 const SSH_MUX_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const HPC_COMPOSE_POLL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Overall wall-clock budget for one multi-project poll, strictly below the
+/// macOS app's 45 s subprocess kill timeout so slow projects never starve
+/// healthy ones or get `poll` killed mid-run.
+const OVERALL_POLL_BUDGET: Duration = Duration::from_secs(35);
+const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(200);
 const AUDIT_MAX_ENTRIES: usize = 2_000;
 const AUDIT_KEEP_ENTRIES: usize = 1_500;
 const AUDIT_ROTATE_CHECK_BYTES: u64 = 128 * 1024;
@@ -60,6 +66,28 @@ unsafe extern "C" {
 #[cfg(unix)]
 const SIGKILL: std::ffi::c_int = 9;
 
+#[cfg(unix)]
+fn kill_process_group(pgid: Option<std::ffi::c_int>) {
+    if let Some(pgid) = pgid {
+        // SAFETY: `child` was placed in its own process group (`process_group(0)`)
+        // with `pgid > 0`. Either `child` has not been reaped yet or a descendant
+        // in its process group still holds a pipe open, keeping `pgid` pinned.
+        unsafe {
+            kill(-pgid, SIGKILL);
+        }
+    }
+}
+
+fn spawn_pipe_reader<R: Read + Send + 'static>(mut pipe: R) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
 pub(crate) struct TimedOutput {
     pub status: Option<ExitStatus>,
     pub stdout: Vec<u8>,
@@ -69,8 +97,9 @@ pub(crate) struct TimedOutput {
 
 /// Spawns `cmd` in its own Unix process group, optionally writes `stdin_payload`,
 /// drains stdout/stderr on background threads so full pipe buffers never
-/// deadlock, and kills + reaps the child (and its process group) if `timeout`
-/// elapses.
+/// deadlock, bounds all pipe reader joins to `timeout`, and kills + reaps the
+/// child (and its process group, including any pipe-holding grandchild) if
+/// `timeout` elapses.
 pub(crate) fn run_command_with_timeout(
     mut cmd: Command,
     stdin_payload: Option<&[u8]>,
@@ -94,30 +123,26 @@ pub(crate) fn run_command_with_timeout(
     }
 
     let mut child = cmd.spawn()?;
+    #[cfg(unix)]
+    let pgid = std::ffi::c_int::try_from(child.id())
+        .ok()
+        .filter(|&p| p > 0);
 
-    let stdin_handle = if let (Some(bytes), Some(mut stdin)) = (stdin_payload, child.stdin.take()) {
+    let stdin_rx = if let (Some(bytes), Some(mut stdin)) = (stdin_payload, child.stdin.take()) {
         let data = bytes.to_vec();
-        Some(std::thread::spawn(move || {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
             let _ = stdin.write_all(&data);
-        }))
+            drop(stdin);
+            let _ = tx.send(());
+        });
+        Some(rx)
     } else {
         None
     };
 
-    let stdout_handle = child.stdout.take().map(|mut pipe| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            buf
-        })
-    });
-    let stderr_handle = child.stderr.take().map(|mut pipe| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            buf
-        })
-    });
+    let stdout_rx = child.stdout.take().map(spawn_pipe_reader);
+    let stderr_rx = child.stderr.take().map(spawn_pipe_reader);
 
     let deadline = Instant::now() + timeout;
     let mut status = None;
@@ -134,17 +159,7 @@ pub(crate) fn run_command_with_timeout(
                 if now >= deadline {
                     timed_out = true;
                     #[cfg(unix)]
-                    {
-                        if let Ok(pgid) = std::ffi::c_int::try_from(child.id())
-                            && pgid > 0
-                        {
-                            // SAFETY: `child` was placed in its own process group (`process_group(0)`)
-                            // and has not been reaped yet, so `-pgid` targets only its group.
-                            unsafe {
-                                kill(-pgid, SIGKILL);
-                            }
-                        }
-                    }
+                    kill_process_group(pgid);
                     let _ = child.kill();
                     let _ = child.wait();
                     break;
@@ -156,15 +171,40 @@ pub(crate) fn run_command_with_timeout(
         }
     }
 
-    if let Some(h) = stdin_handle {
-        let _ = h.join();
+    if let Some(rx) = stdin_rx {
+        let wait = if timed_out {
+            PIPE_DRAIN_GRACE
+        } else {
+            deadline
+                .saturating_duration_since(Instant::now())
+                .max(PIPE_DRAIN_GRACE)
+        };
+        let _ = rx.recv_timeout(wait);
     }
-    let stdout = stdout_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let stderr = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+
+    let mut drain = |rx: Option<mpsc::Receiver<Vec<u8>>>| -> Vec<u8> {
+        let Some(rx) = rx else {
+            return Vec::new();
+        };
+        let wait = if timed_out {
+            PIPE_DRAIN_GRACE
+        } else {
+            deadline.saturating_duration_since(Instant::now())
+        };
+        match rx.recv_timeout(wait) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                if !timed_out {
+                    timed_out = true;
+                    #[cfg(unix)]
+                    kill_process_group(pgid);
+                }
+                rx.recv_timeout(PIPE_DRAIN_GRACE).unwrap_or_default()
+            }
+        }
+    };
+    let stdout = drain(stdout_rx);
+    let stderr = drain(stderr_rx);
 
     Ok(TimedOutput {
         status,
@@ -406,6 +446,17 @@ fn check_ssh_mux_local_with_timeout(
     state_dir: &Path,
     timeout: Duration,
 ) -> bool {
+    check_ssh_mux_local_with_extra_args(ssh_bin, host, &[], extra_ssh_opts, state_dir, timeout)
+}
+
+fn check_ssh_mux_local_with_extra_args(
+    ssh_bin: &str,
+    host: &str,
+    settings_ssh_opts: &[String],
+    extra_ssh_opts: Option<&str>,
+    state_dir: &Path,
+    timeout: Duration,
+) -> bool {
     // OpenSSH uses first-match-wins: place fail-closed options BEFORE any user options.
     let mut args = vec![
         "-o".to_string(),
@@ -435,6 +486,7 @@ fn check_ssh_mux_local_with_timeout(
             }
         }
     }
+    user_opts.extend(settings_ssh_opts.iter().cloned());
     let has_control_path = specifies_control_path(&user_opts);
     args.extend(user_opts);
     // Fallback ControlPath goes AFTER user options so explicit user ControlPath/-S wins.
@@ -479,6 +531,145 @@ fn check_ssh_mux_local_with_timeout(
         },
     );
     ok
+}
+
+/// Discovers `.hpc-compose/settings.toml` by checking `HPC_COMPOSE_SETTINGS_FILE`
+/// or walking upward from `project_root`, matching `hpc-compose` resolution.
+fn discover_project_settings_path(project_root: &Path) -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("HPC_COMPOSE_SETTINGS_FILE") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    for dir in project_root.ancestors() {
+        let candidate = dir.join(".hpc-compose").join("settings.toml");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Reads `[profiles.<profile>].ssh_opts` (falling back to `[defaults].ssh_opts`)
+/// from a discovered `.hpc-compose/settings.toml` for the local `ssh -O check`
+/// fallback when `hpc-compose remote status` is unavailable.
+fn read_settings_ssh_opts(settings_path: &Path, profile: Option<&str>) -> Vec<String> {
+    let Ok(raw) = fs::read_to_string(settings_path) else {
+        return Vec::new();
+    };
+    let Ok(table) = toml::from_str::<toml::Table>(&raw) else {
+        return Vec::new();
+    };
+    let parse_opts = |section: &toml::Table| -> Vec<String> {
+        section
+            .get("ssh_opts")
+            .and_then(toml::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(toml::Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if let Some(profile_name) = profile
+        && let Some(prof_table) = table
+            .get("profiles")
+            .and_then(toml::Value::as_table)
+            .and_then(|profiles| profiles.get(profile_name))
+            .and_then(toml::Value::as_table)
+    {
+        let opts = parse_opts(prof_table);
+        if !opts.is_empty() {
+            return opts;
+        }
+    }
+    table
+        .get("defaults")
+        .and_then(toml::Value::as_table)
+        .map(parse_opts)
+        .unwrap_or_default()
+}
+
+/// Delegates the zero-packet local ControlMaster check to `hpc-compose remote
+/// status --format json` when the project has `.hpc-compose/settings.toml`,
+/// honoring profile/settings `ssh_opts` (such as `ControlPath=~/.ssh/cm-%C`).
+/// Returns `None` if the binary does not support `remote status` or returned a
+/// non-matching payload so callers fall back cleanly to local `ssh -O check`.
+fn check_ssh_mux_via_remote_status(
+    hpc_compose_bin: &str,
+    project_root: &Path,
+    profile: Option<&str>,
+    host: &str,
+    extra_ssh_opts: Option<&str>,
+    state_dir: &Path,
+    timeout: Duration,
+) -> Option<bool> {
+    if !project_root.is_dir() {
+        return None;
+    }
+    let mut args = vec![
+        "remote".to_string(),
+        "status".to_string(),
+        format!("--remote={host}"),
+        "--format".to_string(),
+        "json".to_string(),
+    ];
+    if let Some(prof) = profile {
+        args.push("--profile".to_string());
+        args.push(prof.to_string());
+    }
+    let fail_closed = build_fail_closed_ssh_opts(extra_ssh_opts);
+    let t0 = Instant::now();
+    let mut cmd = Command::new(hpc_compose_bin);
+    cmd.current_dir(project_root)
+        .args(&args)
+        .env("HPC_COMPOSE_REMOTE_MUX_ONLY", "1")
+        .env("HPC_COMPOSE_REMOTE_SSH_OPTS", &fail_closed);
+    let result = run_command_with_timeout(cmd, None, true, timeout);
+    let (parsed, exit_code, note) = match result {
+        Ok(out) if out.timed_out => (Some(false), None, "remote_status_mux_timeout_killed"),
+        Ok(out) if out.status.is_some_and(|s| s.success()) => {
+            let status_bool = serde_json::from_slice::<JsonValue>(&out.stdout)
+                .ok()
+                .filter(|v| v.get("schema_version").and_then(JsonValue::as_u64) == Some(1))
+                .and_then(|v| {
+                    v.get("sessions")
+                        .and_then(JsonValue::as_array)
+                        .and_then(|arr| arr.first())
+                        .and_then(|row| row.get("authenticated"))
+                        .and_then(JsonValue::as_bool)
+                });
+            let note = match status_bool {
+                Some(true) => "remote_status_mux_live",
+                Some(false) => "remote_status_mux_absent_0_packets",
+                None => "remote_status_unsupported_fallback",
+            };
+            (status_bool, out.status.and_then(|s| s.code()), note)
+        }
+        Ok(out) => (
+            None,
+            out.status.and_then(|s| s.code()),
+            "remote_status_fallback",
+        ),
+        Err(_) => (None, None, "remote_status_spawn_fallback"),
+    };
+    append_audit_entry(
+        state_dir,
+        &AuditLogEntry {
+            ts_unix: now_unix(),
+            program: hpc_compose_bin.to_string(),
+            argv: args,
+            exit_code,
+            duration_ms: t0.elapsed().as_millis() as u64,
+            note: Some(note.to_string()),
+        },
+    );
+    parsed
 }
 
 /// Builds the fail-closed `HPC_COMPOSE_REMOTE_SSH_OPTS` string, prepending
@@ -527,9 +718,11 @@ pub struct PollOutcome {
     pub new_session_transitions: Vec<SessionTransition>,
 }
 
-/// `ssh -O check` results of one poll, keyed by `(ssh_bin, remote_host)`, so
-/// projects sharing a cluster cannot disagree about its session.
-type MuxChecks = BTreeMap<(String, String), bool>;
+/// Local ControlMaster check results of one poll, keyed by
+/// `(ssh_bin, settings_path, profile, remote_host)`, so projects sharing a
+/// cluster and settings do not re-check while projects with distinct settings
+/// `ControlPath` configurations never collide.
+type MuxChecks = BTreeMap<(String, Option<PathBuf>, Option<String>, String), bool>;
 
 /// How one tracked project was handled during a poll.
 enum ProjectPoll {
@@ -565,9 +758,20 @@ const UNREADABLE_OUTPUT_ERRORS: [&str; 3] = [
     "invalid jobs list response",
 ];
 
-/// Unreadable output (see [`UNREADABLE_OUTPUT_ERRORS`]) or, for any other
-/// failure, an unreachable `hpc-compose`.
+const MISCONFIGURED_POLL_ERRORS: [&str; 1] = ["project folder not found:"];
+
+/// Misconfigured project root (see [`MISCONFIGURED_POLL_ERRORS`]), unreadable
+/// output (see [`UNREADABLE_OUTPUT_ERRORS`]), or an unreachable `hpc-compose`.
 fn classify_poll_failure(err: &anyhow::Error) -> ProjectPollState {
+    let misconfigured = err.chain().any(|cause| {
+        let text = cause.to_string();
+        MISCONFIGURED_POLL_ERRORS
+            .iter()
+            .any(|prefix| text.starts_with(prefix))
+    });
+    if misconfigured {
+        return ProjectPollState::Misconfigured;
+    }
     let unreadable = err.chain().any(|cause| {
         let text = cause.to_string();
         UNREADABLE_OUTPUT_ERRORS
@@ -622,8 +826,30 @@ pub fn poll_all_projects_with_lock(
     registry: &ProjectsRegistry,
     state_dir: &Path,
     manual_trigger: bool,
-    _lock: &StateLock,
+    lock: &StateLock,
 ) -> Result<PollOutcome> {
+    poll_all_projects_with_lock_and_budget(
+        config,
+        registry,
+        state_dir,
+        manual_trigger,
+        lock,
+        OVERALL_POLL_BUDGET,
+        HPC_COMPOSE_POLL_TIMEOUT,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn poll_all_projects_with_lock_and_budget(
+    config: &BarConfig,
+    registry: &ProjectsRegistry,
+    state_dir: &Path,
+    manual_trigger: bool,
+    _lock: &StateLock,
+    overall_budget: Duration,
+    per_project_timeout: Duration,
+) -> Result<PollOutcome> {
+    let poll_deadline = Instant::now() + overall_budget;
     let now = now_unix();
     // Compare against real monitoring state, never against `poll --demo`.
     let previous = read_previous_real_snapshot(state_dir);
@@ -652,8 +878,9 @@ pub fn poll_all_projects_with_lock(
     let mut polled_projects = BTreeSet::new();
     let mut project_statuses = Vec::with_capacity(registry.projects.len());
     let existing_ssh_opts = std::env::var("HPC_COMPOSE_REMOTE_SSH_OPTS").ok();
+    let min_slice = (overall_budget / 7).min(Duration::from_secs(5));
 
-    for project in &registry.projects {
+    for (idx, project) in registry.projects.iter().enumerate() {
         let identity = project.identity_key();
         let mut status = ProjectStatusSnapshot {
             alias: project.alias.clone(),
@@ -670,6 +897,60 @@ pub fn poll_all_projects_with_lock(
             duplicate_alias: duplicate_aliases.contains(&project.alias),
             note: None,
         };
+        let remaining = poll_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let note = format!(
+                "overall poll budget ({}s) exhausted; carried forward",
+                overall_budget.as_secs().max(1)
+            );
+            let has_prev_jobs = previous
+                .as_ref()
+                .is_some_and(|p| p.jobs.iter().any(|j| card_belongs_to(j, project)));
+            let carried_freshness = if has_prev_jobs {
+                Freshness::Stale
+            } else {
+                Freshness::Offline
+            };
+            if let Some(remote_host) = project.remote.as_deref() {
+                push_session_row(
+                    &mut sessions,
+                    ClusterSessionSnapshot {
+                        profile: project
+                            .profile
+                            .clone()
+                            .unwrap_or_else(|| remote_host.to_string()),
+                        settings_profile: project.profile.clone(),
+                        login_host: remote_host.to_string(),
+                        freshness: carried_freshness,
+                        deadline_unix: None,
+                        deadline_basis: None,
+                        notify_email_configured: project.notify_email_configured,
+                        note: Some(note.clone()),
+                        project_root: Some(project.project_root.display().to_string()),
+                        deadline_is_estimate: false,
+                    },
+                );
+            }
+            carry_forward_jobs(
+                previous.as_ref(),
+                project,
+                carried_freshness,
+                &seen,
+                now,
+                &mut jobs,
+            );
+            status.state = ProjectPollState::Unreachable;
+            status.note = Some(note);
+            project_statuses.push(status);
+            continue;
+        }
+        let remaining_projects = registry.projects.len().saturating_sub(idx);
+        let fair_share = if remaining_projects > 1 {
+            (remaining / remaining_projects as u32).max(min_slice.min(remaining))
+        } else {
+            remaining
+        };
+        let project_timeout = fair_share.min(per_project_timeout).min(remaining);
         let outcome = validate_project(project)
             .map_err(|err| (ProjectPollState::Misconfigured, err))
             .and_then(|()| {
@@ -682,6 +963,7 @@ pub fn poll_all_projects_with_lock(
                     existing_ssh_opts.as_deref(),
                     manual_trigger,
                     now,
+                    project_timeout,
                     &mut seen,
                     &mut mux_checks,
                     &mut jobs,
@@ -755,6 +1037,24 @@ pub fn poll_all_projects_with_lock(
         project_statuses.push(status);
     }
 
+    // Preserve `finished_at_unix` across polls (and stamp `now` when a previously
+    // active job is first observed terminal) so bounded terminal ranking/aging
+    // reflects real finish/submission age instead of the latest poll time.
+    if let Some(prev) = previous.as_ref() {
+        for job in &mut jobs {
+            if job.terminal
+                && job.finished_at_unix.is_none()
+                && let Some(prev_job) = prev.jobs.iter().find(|p| p.card_key() == job.card_key())
+            {
+                if let Some(ts) = prev_job.finished_at_unix {
+                    job.finished_at_unix = Some(ts);
+                } else if !prev_job.terminal {
+                    job.finished_at_unix = Some(now);
+                }
+            }
+        }
+    }
+
     // An acknowledgment is for the attempt that ended. A job observed
     // running again (requeued or restarted) is a new attempt whose outcome
     // nobody has seen yet.
@@ -763,6 +1063,7 @@ pub fn poll_all_projects_with_lock(
         .filter(|j| !j.terminal && !j.carried_forward)
     {
         seen.forget_job_seen(job.profile.as_deref(), job.remote.as_deref(), &job.job_id);
+        seen.forget_known_terminal_job(job.profile.as_deref(), job.remote.as_deref(), &job.job_id);
         job.seen = false;
     }
     let mut jobs = deduplicate_job_cards(jobs);
@@ -772,12 +1073,41 @@ pub fn poll_all_projects_with_lock(
         job.project_match = 0;
         job.carried_forward = false;
     }
+    // Summarize arrays and detect transitions against the full uncapped job list
+    // before bounding `snapshot.json`, so array headers reflect full task counts
+    // and newly finished jobs never slip past alerting under the terminal cap.
     summarize_arrays(&mut jobs);
 
-    let new_transitions = detect_transitions(previous.as_ref(), &jobs, &baselined, now);
+    let new_transitions = detect_transitions_with_known_terminals(
+        previous.as_ref(),
+        &jobs,
+        &baselined,
+        &seen.known_terminal_jobs,
+        now,
+    );
+    // Persist all observed terminal job keys (including those about to be dropped
+    // by `bound_snapshot_jobs`) so later acks or transient sibling poll failures
+    // never raise phantom alerts for previously dropped historical jobs.
+    for job in jobs.iter().filter(|j| j.terminal) {
+        seen.mark_known_terminal_job(job.profile.as_deref(), job.remote.as_deref(), &job.job_id);
+    }
+    let new_session_transitions = detect_session_transitions_with_history(
+        previous.as_ref(),
+        &sessions,
+        &jobs,
+        &seen.last_definite_session_freshness,
+        now,
+    );
+    for session in &sessions {
+        seen.record_definite_session_freshness(
+            &session.profile,
+            &session.login_host,
+            session.freshness,
+        );
+    }
+
+    bound_snapshot_jobs(&mut jobs, now);
     let transitions = retain_transitions(&new_transitions, previous.as_ref(), &jobs, now);
-    let new_session_transitions =
-        detect_session_transitions(previous.as_ref(), &sessions, &jobs, now);
     let session_transitions =
         retain_session_transitions(&new_session_transitions, previous.as_ref(), &sessions, now);
 
@@ -1042,6 +1372,7 @@ fn poll_one_project(
     existing_ssh_opts: Option<&str>,
     manual_trigger: bool,
     now: u64,
+    project_timeout: Duration,
     seen: &mut SeenState,
     mux_checks: &mut MuxChecks,
     jobs_out: &mut Vec<JobCardSnapshot>,
@@ -1055,15 +1386,49 @@ fn poll_one_project(
             .clone()
             .unwrap_or_else(|| remote_host.to_string());
         let session_key_id = crate::snapshot::session_key(&session_label, remote_host);
-        let mux_live = *mux_checks
-            .entry((config.ssh_bin.clone(), remote_host.to_string()))
-            .or_insert_with(|| {
-                check_ssh_mux_local(&config.ssh_bin, remote_host, existing_ssh_opts, state_dir)
-            });
+        let settings_path = discover_project_settings_path(&project.project_root);
+        let mux_key = (
+            config.ssh_bin.clone(),
+            settings_path.clone(),
+            settings_path.as_ref().and_then(|_| project.profile.clone()),
+            remote_host.to_string(),
+        );
+        let mux_timeout = project_timeout.min(SSH_MUX_CHECK_TIMEOUT);
+        let mux_live = *mux_checks.entry(mux_key).or_insert_with(|| {
+            if let Some(ref settings) = settings_path {
+                if let Some(live) = check_ssh_mux_via_remote_status(
+                    &config.hpc_compose_bin,
+                    &project.project_root,
+                    project.profile.as_deref(),
+                    remote_host,
+                    existing_ssh_opts,
+                    state_dir,
+                    mux_timeout,
+                ) {
+                    return live;
+                }
+                let settings_opts = read_settings_ssh_opts(settings, project.profile.as_deref());
+                return check_ssh_mux_local_with_extra_args(
+                    &config.ssh_bin,
+                    remote_host,
+                    &settings_opts,
+                    existing_ssh_opts,
+                    state_dir,
+                    mux_timeout,
+                );
+            }
+            check_ssh_mux_local_with_timeout(
+                &config.ssh_bin,
+                remote_host,
+                existing_ssh_opts,
+                state_dir,
+                mux_timeout,
+            )
+        });
         if !mux_live {
             // Clear the session start timestamp so signing back in begins a fresh CapHours window.
             seen.session_opened_seen_unix.remove(&session_key_id);
-            let note = "SSH ControlMaster absent; 0 packets sent".to_string();
+            let note = "Not signed in: no SSH session is open (nothing was sent)".to_string();
             push_session_row(
                 sessions_out,
                 session_row(
@@ -1076,7 +1441,7 @@ fn poll_one_project(
             return Ok(ProjectPoll::Skipped {
                 freshness: Freshness::AuthRequired,
                 state: ProjectPollState::AuthRequired,
-                note: format!("sign in to {remote_host}: {note}"),
+                note,
             });
         }
 
@@ -1132,12 +1497,13 @@ fn poll_one_project(
             args.push(profile.to_string());
         }
         let fail_closed = build_fail_closed_ssh_opts(existing_ssh_opts);
-        let val = run_hpc_compose_json(
+        let val = run_hpc_compose_json_with_timeout(
             &config.hpc_compose_bin,
             &project.project_root,
             &args,
             Some(&fail_closed),
             state_dir,
+            project_timeout,
         )?;
         seen.last_mux_activity_unix
             .insert(session_key_id.clone(), now);
@@ -1172,33 +1538,17 @@ fn poll_one_project(
             args.push("--profile".to_string());
             args.push(profile.to_string());
         }
-        let val = run_hpc_compose_json(
+        let val = run_hpc_compose_json_with_timeout(
             &config.hpc_compose_bin,
             &project.project_root,
             &args,
             None,
             state_dir,
+            project_timeout,
         )?;
         parse_jobs_list_payload(&val, project, seen, now, jobs_out)?;
     }
     Ok(ProjectPoll::Polled)
-}
-
-fn run_hpc_compose_json(
-    bin: &str,
-    cwd: &Path,
-    args: &[String],
-    fail_closed_ssh_opts: Option<&str>,
-    state_dir: &Path,
-) -> Result<JsonValue> {
-    run_hpc_compose_json_with_timeout(
-        bin,
-        cwd,
-        args,
-        fail_closed_ssh_opts,
-        state_dir,
-        HPC_COMPOSE_POLL_TIMEOUT,
-    )
 }
 
 pub(crate) fn run_hpc_compose_json_with_timeout(
@@ -1209,6 +1559,9 @@ pub(crate) fn run_hpc_compose_json_with_timeout(
     state_dir: &Path,
     timeout: Duration,
 ) -> Result<JsonValue> {
+    if !cwd.is_dir() {
+        bail!("project folder not found: {}", cwd.display());
+    }
     let t0 = Instant::now();
     let mut cmd = Command::new(bin);
     cmd.current_dir(cwd).args(args);
@@ -1216,8 +1569,21 @@ pub(crate) fn run_hpc_compose_json_with_timeout(
         cmd.env("HPC_COMPOSE_REMOTE_MUX_ONLY", "1")
             .env("HPC_COMPOSE_REMOTE_SSH_OPTS", ssh_opts);
     }
-    let out = run_command_with_timeout(cmd, None, true, timeout)
-        .with_context(|| format!("failed to spawn {bin} in {}", cwd.display()))?;
+    let out = match run_command_with_timeout(cmd, None, true, timeout) {
+        Ok(out) => out,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if !cwd.is_dir() {
+                bail!("project folder not found: {}", cwd.display());
+            }
+            let searched = std::env::var("PATH").unwrap_or_default();
+            bail!(
+                "{bin} not found in PATH (searched: {searched}). Set hpc_compose_bin in ~/.config/hpc-compose-bar/config.toml"
+            );
+        }
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to spawn {bin} in {}", cwd.display()));
+        }
+    };
     append_audit_entry(
         state_dir,
         &AuditLogEntry {
@@ -1730,6 +2096,7 @@ fn parse_failure(
                 .and_then(safe_next_command),
             phase_at_failure: first_text(failure, &["phase_at_failure", "phase"]),
             verify_verdict: json_text(failure, "verify_verdict"),
+            recommendation: json_text(failure, "recommendation"),
             timeline,
             event_chain,
             // Resolved against the card's target by the caller.
@@ -1755,6 +2122,7 @@ fn parse_failure(
             .and_then(safe_next_command),
         phase_at_failure: None,
         verify_verdict: None,
+        recommendation: None,
         timeline: vec![first],
         event_chain: Vec::new(),
         // Resolved against the card's target by the caller.
@@ -2083,6 +2451,15 @@ pub fn parse_jobs_list_payload(
             reasons,
             reason_kinds,
             observed_at_unix: Some(observed_at_unix),
+            submitted_at_unix: first_field(item, &["submitted_at", "submitted_at_unix"])
+                .and_then(JsonValue::as_u64)
+                .filter(|&ts| ts > 0),
+            finished_at_unix: first_field(
+                item,
+                &["finished_at_unix", "finished_at", "job_finished_at"],
+            )
+            .and_then(JsonValue::as_u64)
+            .filter(|&ts| ts > 0),
             active_phase: json_text(item, "active_phase"),
             wall_elapsed_seconds: json_u64(item, "wall_elapsed_seconds"),
             wall_limit_seconds: json_u64(item, "wall_limit_seconds"),
@@ -4568,5 +4945,458 @@ mod tests {
         let ended = poll_all_projects(&active_cfg, &registry, &state_dir, false).unwrap();
         assert_eq!(ended.snapshot.projects[0].state, ProjectPollState::Live);
         assert!(!ended.snapshot.projects[0].automatic_polling);
+    }
+
+    #[test]
+    fn missing_project_root_is_misconfigured_and_missing_binary_reports_path_and_config_hint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let missing_dir = tmp.path().join("does-not-exist");
+
+        let cfg = BarConfig {
+            hpc_compose_bin: "definitely-missing-hpc-compose-binary-xyz".to_string(),
+            ..BarConfig::default()
+        };
+
+        // Missing project_root classifies as Misconfigured, not Unreachable.
+        let missing_root_reg = ProjectsRegistry {
+            projects: vec![local_project(&missing_dir)],
+        };
+        let mis = poll_all_projects(&cfg, &missing_root_reg, &state_dir, false).unwrap();
+        assert_eq!(
+            mis.snapshot.projects[0].state,
+            ProjectPollState::Misconfigured
+        );
+        assert_eq!(
+            mis.snapshot.monitoring_state,
+            Some(crate::snapshot::MonitoringState::Misconfigured)
+        );
+        let note = mis.snapshot.projects[0].note.as_deref().unwrap_or("");
+        assert!(note.contains("project folder not found:"), "{note}");
+
+        // Existing project_root with ENOENT binary reports PATH + hpc_compose_bin hint.
+        let existing_dir = tmp.path().join("real-proj");
+        fs::create_dir_all(&existing_dir).unwrap();
+        let missing_bin_reg = ProjectsRegistry {
+            projects: vec![local_project(&existing_dir)],
+        };
+        let missing_bin = poll_all_projects(&cfg, &missing_bin_reg, &state_dir, false).unwrap();
+        assert_eq!(
+            missing_bin.snapshot.projects[0].state,
+            ProjectPollState::Unreachable
+        );
+        let note = missing_bin.snapshot.projects[0]
+            .note
+            .as_deref()
+            .unwrap_or("");
+        assert!(note.contains("not found in PATH"), "{note}");
+        assert!(note.contains("hpc_compose_bin"), "{note}");
+        assert!(note.contains("config.toml"), "{note}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_with_timeout_bounds_reader_joins_and_kills_pipe_holding_grandchild() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let script = tmp.path().join("leaky.sh");
+        fs::write(&script, "#!/bin/sh\necho ok\n(sleep 30) &\nexit 0\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let t0 = Instant::now();
+        let out = run_command_with_timeout(
+            Command::new(&script),
+            None,
+            true,
+            Duration::from_millis(150),
+        )
+        .unwrap();
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "pipe-holding grandchild must not block run_command_with_timeout"
+        );
+        assert!(out.timed_out);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn poll_budget_prevents_two_slow_projects_from_starving_a_healthy_project_and_carries_forward_unpolled()
+     {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let slow1 = tmp.path().join("slow1");
+        let slow2 = tmp.path().join("slow2");
+        let fast = tmp.path().join("fast");
+        for dir in [&slow1, &slow2, &fast] {
+            fs::create_dir_all(dir).unwrap();
+        }
+
+        let fake_bin = tmp.path().join("hpc-compose");
+        fs::write(
+            &fake_bin,
+            "#!/bin/sh\nif [ -f slow ]; then sleep 10; fi\ncat payload.json\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let write_job = |dir: &Path, id: &str| {
+            let payload = serde_json::json!({
+                "schema_version": 1,
+                "jobs": [{
+                    "job_id": id,
+                    "scheduler_state": "RUNNING",
+                    "scheduler_terminal": false,
+                    "attention": { "level": "ok", "headline": "running" },
+                    "freshness": { "state": "live" }
+                }]
+            });
+            fs::write(dir.join("payload.json"), payload.to_string()).unwrap();
+        };
+        write_job(&slow1, "101");
+        write_job(&slow2, "102");
+        write_job(&fast, "103");
+
+        let mk_proj = |alias: &str, root: &Path| TrackedProject {
+            alias: alias.to_string(),
+            project_root: root.to_path_buf(),
+            compose_file: None,
+            profile: None,
+            remote: None,
+            notify_email_configured: false,
+        };
+        let registry = ProjectsRegistry {
+            projects: vec![
+                mk_proj("slow1", &slow1),
+                mk_proj("slow2", &slow2),
+                mk_proj("fast", &fast),
+            ],
+        };
+        let config = BarConfig {
+            hpc_compose_bin: fake_bin.display().to_string(),
+            ..BarConfig::default()
+        };
+
+        // Baseline all three while fast so slow1/slow2 have jobs to carry forward.
+        let baseline = poll_all_projects(&config, &registry, &state_dir, false).unwrap();
+        assert_eq!(baseline.snapshot.jobs.len(), 3);
+
+        // Now slow1 and slow2 hang; fast must STILL be polled within the bounded budget!
+        fs::write(slow1.join("slow"), "1").unwrap();
+        fs::write(slow2.join("slow"), "1").unwrap();
+        let lock = StateLock::acquire(&state_dir).unwrap();
+        let t0 = Instant::now();
+        let outcome = poll_all_projects_with_lock_and_budget(
+            &config,
+            &registry,
+            &state_dir,
+            false,
+            &lock,
+            Duration::from_millis(450),
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "overall poll budget was exceeded: {elapsed:?}"
+        );
+        assert_eq!(
+            outcome.snapshot.projects[0].state,
+            ProjectPollState::Unreachable
+        );
+        assert_eq!(
+            outcome.snapshot.projects[1].state,
+            ProjectPollState::Unreachable
+        );
+        assert_eq!(
+            outcome.snapshot.projects[2].state,
+            ProjectPollState::Live,
+            "healthy third project must not be starved by two slow projects"
+        );
+        // Slow projects' previous jobs are carried forward as Stale while fast stays Live.
+        let card = |id: &str| {
+            outcome
+                .snapshot
+                .jobs
+                .iter()
+                .find(|j| j.job_id == id)
+                .unwrap()
+        };
+        assert_eq!(card("101").freshness, Freshness::Stale);
+        assert_eq!(card("102").freshness, Freshness::Stale);
+        assert_eq!(card("103").freshness, Freshness::Live);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn poll_summarizes_full_arrays_before_bounding_and_avoids_phantom_alerts_for_dropped_history() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let root = tmp.path().join("proj");
+        fs::create_dir_all(&root).unwrap();
+
+        let fake_bin = tmp.path().join("hpc-compose");
+        fs::write(&fake_bin, "#!/bin/sh\ncat payload.json\n").unwrap();
+        fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let config = BarConfig {
+            hpc_compose_bin: fake_bin.display().to_string(),
+            ..BarConfig::default()
+        };
+        let registry = ProjectsRegistry {
+            projects: vec![local_project(&root)],
+        };
+
+        let now = now_unix();
+        // 120 completed array tasks (exceeding MAX_SNAPSHOT_TERMINAL_JOBS = 100) + 1 failed task.
+        let mut entries = Vec::new();
+        for i in 0..120u64 {
+            entries.push(serde_json::json!({
+                "job_id": format!("500_{i}"),
+                "scheduler_state": "COMPLETED",
+                "scheduler_terminal": true,
+                "submitted_at": now.saturating_sub(2000) + i,
+                "attention": { "level": "completed", "headline": "done" },
+                "freshness": { "state": "live" }
+            }));
+        }
+        entries.push(serde_json::json!({
+            "job_id": "500_999",
+            "scheduler_state": "FAILED",
+            "scheduler_terminal": true,
+            "submitted_at": now.saturating_sub(100),
+            "attention": { "level": "failed", "headline": "boom" },
+            "freshness": { "state": "live" }
+        }));
+        fs::write(
+            root.join("payload.json"),
+            serde_json::json!({ "schema_version": 1, "jobs": entries }).to_string(),
+        )
+        .unwrap();
+
+        let first = poll_all_projects(&config, &registry, &state_dir, false).unwrap();
+        assert_eq!(
+            first.snapshot.jobs.len(),
+            crate::snapshot::MAX_SNAPSHOT_TERMINAL_JOBS
+        );
+        // Array summary MUST reflect all 121 uncapped tasks, NOT just the 100 retained in snapshot.json.
+        let failed_card = first
+            .snapshot
+            .jobs
+            .iter()
+            .find(|j| j.job_id == "500_999")
+            .unwrap();
+        assert_eq!(
+            failed_card.array_summary.as_deref(),
+            Some("array 500 · 121 tasks: 1 failed, 120 completed")
+        );
+
+        // Acknowledge the failed task so a previously dropped historical task re-enters
+        // the top 100 on the next poll: ZERO phantom alerts may be raised.
+        let mut seen = load_seen_state(&state_dir);
+        seen.mark_job_seen(None, None, "500_999");
+        save_seen_state(&state_dir, &seen).unwrap();
+
+        let second = poll_all_projects(&config, &registry, &state_dir, false).unwrap();
+        assert!(
+            second.new_transitions.is_empty(),
+            "re-entering historical terminal job must not raise phantom alerts: {:?}",
+            second.new_transitions
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn poll_honors_settings_toml_ssh_opts_via_remote_status_with_clean_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let root = tmp.path().join("proj");
+        fs::create_dir_all(root.join(".hpc-compose")).unwrap();
+        fs::write(
+            root.join(".hpc-compose/settings.toml"),
+            "[profiles.haicore]\nssh_opts = [\"-o\", \"ControlPath=~/.ssh/cm-%C\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("payload.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "jobs": [{
+                    "job_id": "701",
+                    "scheduler_state": "RUNNING",
+                    "scheduler_terminal": false,
+                    "attention": { "level": "ok", "headline": "ok" },
+                    "freshness": { "state": "live" }
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // 1. When `hpc-compose remote status --format json` is supported, bar delegates
+        // directly to it without falling back to default-ControlPath ssh -O check.
+        let ssh_args_log = tmp.path().join("ssh.args");
+        let fake_ssh = tmp.path().join("ssh");
+        fs::write(
+            &fake_ssh,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 0\n",
+                ssh_args_log.display()
+            ),
+        )
+        .unwrap();
+        let fake_bin = tmp.path().join("hpc-compose");
+        fs::write(
+            &fake_bin,
+            r#"#!/bin/sh
+if [ "$1" = "remote" ] && [ "$2" = "status" ]; then
+  echo '{"schema_version":1,"sessions":[{"profile":"haicore","login_host":"u@haicore.example","authenticated":true,"session_state":"authenticated","freshness":"live"}]}'
+  exit 0
+fi
+cat payload.json
+"#,
+        )
+        .unwrap();
+        for script in [&fake_ssh, &fake_bin] {
+            fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let registry = ProjectsRegistry {
+            projects: vec![TrackedProject {
+                alias: "proj".into(),
+                project_root: root.clone(),
+                compose_file: None,
+                profile: Some("haicore".into()),
+                remote: Some("u@haicore.example".into()),
+                notify_email_configured: false,
+            }],
+        };
+        let config = BarConfig {
+            hpc_compose_bin: fake_bin.display().to_string(),
+            ssh_bin: fake_ssh.display().to_string(),
+            ..BarConfig::default()
+        };
+
+        let via_remote_status = poll_all_projects(&config, &registry, &state_dir, false).unwrap();
+        assert_eq!(
+            via_remote_status.snapshot.sessions[0].freshness,
+            Freshness::Live
+        );
+        assert_eq!(via_remote_status.snapshot.jobs.len(), 1);
+        assert!(
+            !ssh_args_log.exists(),
+            "remote status handled mux check directly without separate ssh -O check"
+        );
+
+        // 2. When `hpc-compose remote status` fails/is unsupported, fallback runs
+        // `ssh -O check` WITH the settings.toml `ControlPath=~/.ssh/cm-%C` option!
+        fs::write(
+            &fake_bin,
+            "#!/bin/sh\nif [ \"$1\" = \"remote\" ]; then exit 2; fi\ncat payload.json\n",
+        )
+        .unwrap();
+        let fallback = poll_all_projects(&config, &registry, &state_dir, false).unwrap();
+        assert_eq!(fallback.snapshot.sessions[0].freshness, Freshness::Live);
+        let ssh_recorded = fs::read_to_string(&ssh_args_log).unwrap();
+        assert!(
+            ssh_recorded.contains("ControlPath=~/.ssh/cm-%C"),
+            "fallback ssh check must honor settings.toml ssh_opts: {ssh_recorded}"
+        );
+        assert!(
+            !ssh_recorded.contains("cm-%r@%h:%p"),
+            "fallback ssh check must not override explicit settings ControlPath: {ssh_recorded}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn poll_detects_sign_in_required_after_live_to_stale_to_auth_required() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let root = tmp.path().join("proj");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("payload.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "jobs": [{
+                    "job_id": "801",
+                    "scheduler_state": "RUNNING",
+                    "scheduler_terminal": false,
+                    "attention": { "level": "ok", "headline": "running" },
+                    "freshness": { "state": "live" }
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let ssh_exit = tmp.path().join("ssh-exit");
+        let fake_ssh = tmp.path().join("ssh");
+        fs::write(
+            &fake_ssh,
+            format!("#!/bin/sh\nexit \"$(cat '{}')\"\n", ssh_exit.display()),
+        )
+        .unwrap();
+        let fail_flag = tmp.path().join("fail");
+        let fake_bin = tmp.path().join("hpc-compose");
+        fs::write(
+            &fake_bin,
+            format!(
+                "#!/bin/sh\nif [ -f '{}' ]; then echo 'transient error' >&2; exit 2; fi\ncat payload.json\n",
+                fail_flag.display()
+            ),
+        )
+        .unwrap();
+        for script in [&fake_ssh, &fake_bin] {
+            fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let registry = ProjectsRegistry {
+            projects: vec![TrackedProject {
+                alias: "proj".into(),
+                project_root: root,
+                compose_file: None,
+                profile: Some("haicore".into()),
+                remote: Some("u@haicore.example".into()),
+                notify_email_configured: false,
+            }],
+        };
+        let config = BarConfig {
+            hpc_compose_bin: fake_bin.display().to_string(),
+            ssh_bin: fake_ssh.display().to_string(),
+            ..BarConfig::default()
+        };
+
+        // Poll 1: Live baseline.
+        fs::write(&ssh_exit, "0").unwrap();
+        let live = poll_all_projects(&config, &registry, &state_dir, false).unwrap();
+        assert_eq!(live.snapshot.sessions[0].freshness, Freshness::Live);
+
+        // Poll 2: Transient fetch failure -> Stale (indefinite).
+        fs::write(&fail_flag, "1").unwrap();
+        let stale = poll_all_projects(&config, &registry, &state_dir, false).unwrap();
+        assert_eq!(stale.snapshot.sessions[0].freshness, Freshness::Stale);
+        assert!(stale.new_session_transitions.is_empty());
+
+        // Poll 3: SSH mux expires -> AuthRequired MUST still trigger SignInRequired!
+        fs::remove_file(&fail_flag).unwrap();
+        fs::write(&ssh_exit, "255").unwrap();
+        let expired = poll_all_projects(&config, &registry, &state_dir, false).unwrap();
+        assert_eq!(
+            expired.snapshot.sessions[0].freshness,
+            Freshness::AuthRequired
+        );
+        assert_eq!(expired.new_session_transitions.len(), 1);
+        assert_eq!(
+            expired.new_session_transitions[0].kind,
+            crate::snapshot::SessionTransitionKind::SignInRequired
+        );
     }
 }

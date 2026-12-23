@@ -11,6 +11,8 @@ struct JobCardView: View {
     let job: JobCardSnapshot
     @ObservedObject var vm: BarViewModel
     let pal: DesignPalette
+    /// Folds the card back into its row, in a list of one-line rows.
+    var onFold: (() -> Void)?
 
     private var expanded: Bool { vm.expandedJobIds.contains(job.id) }
     /// A finished failure, whether or not it still counts as an alert.
@@ -28,7 +30,7 @@ struct JobCardView: View {
         let effectiveFreshness = freshness
         let generatedAt = snapshotGeneratedAt
         VStack(alignment: .leading, spacing: 10) {
-            CardTitleRow(job: job, freshness: effectiveFreshness, pal: pal)
+            CardTitleRow(job: job, freshness: effectiveFreshness, pal: pal, onFold: onFold)
             if job.isTargetAmbiguous {
                 AmbiguityNote(pal: pal)
             }
@@ -136,10 +138,10 @@ struct JobCardView: View {
 
     private func disclosure(freshness: Freshness) -> some View {
         let count = job.serviceRows.count
-        let services = "\(count) Service\(count == 1 ? "" : "s")"
+        let services = "\(count) service\(count == 1 ? "" : "s")"
         let title: String = {
             if failureDetails != nil { return count > 0 ? "Details & \(services)" : "Details" }
-            if count > 0 { return job.terminal ? "\(services) · last observed" : services }
+            if count > 0 { return job.terminal ? "\(services) (final state)" : services }
             return "Actions"
         }()
         return Button {
@@ -179,6 +181,103 @@ struct JobCardView: View {
     }
 }
 
+/// One entry of the job list: a card, or in a longer list a one-line row that
+/// opens into the card and folds back.
+struct JobListItem: View {
+    let job: JobCardSnapshot
+    let compact: Bool
+    @ObservedObject var vm: BarViewModel
+    let pal: DesignPalette
+
+    var body: some View {
+        if !compact {
+            JobCardView(job: job, vm: vm, pal: pal)
+        } else if vm.openRowIds.contains(job.id) {
+            JobCardView(job: job, vm: vm, pal: pal, onFold: { setOpen(false) })
+                .transition(.opacity)
+        } else {
+            CompactJobRow(job: job, freshness: vm.effectiveFreshness(for: job), pal: pal, onOpen: { setOpen(true) })
+                .transition(.opacity)
+        }
+    }
+
+    private func setOpen(_ open: Bool) {
+        withAnimation(vm.motionAllowed ? .spring(response: 0.3, dampingFraction: 0.86) : nil) {
+            if open {
+                vm.openRowIds.insert(job.id)
+            } else {
+                vm.openRowIds.remove(job.id)
+            }
+        }
+    }
+}
+
+/// `<glyph> <name>  <status or node>  <wall time>  <job id>`: a job on one
+/// line. The columns after the name keep their places from row to row, and
+/// the job id is never cut.
+struct CompactJobRow: View {
+    let job: JobCardSnapshot
+    let freshness: Freshness
+    let pal: DesignPalette
+    let onOpen: () -> Void
+
+    var body: some View {
+        let live = freshness == .live || job.terminal
+        let elapsed = job.lifecycle == .queued ? nil : job.wallElapsedSeconds
+        Button(action: onOpen) {
+            HStack(spacing: 6) {
+                JobStatusGlyph(job: job, freshness: freshness, pal: pal)
+                    .frame(width: 16)
+                Text(job.displayName)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(pal.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(job.compactStatus)
+                    .font(.system(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(statusColor(live: live))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(width: 78, alignment: .leading)
+                // Seconds have no room here; the card shows them.
+                Text(elapsed.map { $0 < 3600 ? shortAge($0) : formatDuration($0) } ?? "")
+                    .font(.system(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(pal.textSecondary)
+                    .lineLimit(1)
+                    .frame(width: 42, alignment: .trailing)
+                Text(job.jobId)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(pal.textSecondary)
+                    .fixedSize()
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(pal.surfaceCard))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(pal.borderHairline, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("\(job.displayName)\n\(job.locationLine)\n\(job.postMortem == nil ? job.headline : job.failureHeadline)")
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityValue("collapsed")
+    }
+
+    private func statusColor(live: Bool) -> Color {
+        guard live else { return pal.textMuted }
+        switch job.attention {
+        case .actionRequired: return pal.actionLabel
+        case .degraded: return pal.degradedLabel
+        default: return pal.textSecondary
+        }
+    }
+}
+
 /// Row one: the state glyph, the workload name (cut in the middle when it
 /// must be), and the full job or task id, which is never cut. Row two: where
 /// the job runs (profile and login host, or this machine), which may wrap.
@@ -186,6 +285,7 @@ struct CardTitleRow: View {
     let job: JobCardSnapshot
     let freshness: Freshness
     let pal: DesignPalette
+    var onFold: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -207,6 +307,18 @@ struct CardTitleRow: View {
                     .layoutPriority(1)
                     .textSelection(.enabled)
                     .accessibilityLabel("job \(job.jobId)")
+                if let onFold {
+                    Button(action: onFold) {
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(pal.textSecondary)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Back to one line")
+                    .accessibilityLabel("Collapse \(job.displayName)")
+                }
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(job.locationLine)
@@ -229,8 +341,10 @@ struct CardTitleRow: View {
 }
 
 /// The job's state as one glyph, the same everywhere: filled while live,
-/// an outline once last known; a failure keeps its octagon after it was
-/// acknowledged (muted), and a queued job shows a clock.
+/// an outline once last known. The ✗ octagon means a job that failed, also
+/// after it was acknowledged (muted); a job that still runs shows a clock
+/// when its time limit is near and an exclamation mark for any other action
+/// it needs. A queued job shows a plain clock.
 struct JobStatusGlyph: View {
     let job: JobCardSnapshot
     let freshness: Freshness
@@ -243,9 +357,18 @@ struct JobStatusGlyph: View {
                 return ("xmark.octagon", 13, pal.textSecondary, "failed, acknowledged")
             }
             switch job.attention {
+            case .actionRequired where job.isNearWalltime:
+                return (hollow ? "clock.badge.exclamationmark" : "clock.badge.exclamationmark.fill", 13,
+                        hollow ? pal.textMuted : pal.actionFill, "time limit near")
+            case .actionRequired where !job.terminal:
+                return (hollow ? "exclamationmark.octagon" : "exclamationmark.octagon.fill", 13,
+                        hollow ? pal.textMuted : pal.actionFill, "needs action")
             case .actionRequired:
                 return (hollow ? "xmark.octagon" : "xmark.octagon.fill", 13, hollow ? pal.textMuted : pal.actionFill,
-                        job.terminal ? "failed" : "needs action")
+                        "failed")
+            case .degraded where job.isNearWalltime:
+                return (hollow ? "clock.badge.exclamationmark" : "clock.badge.exclamationmark.fill", 13,
+                        hollow ? pal.textMuted : pal.degradedLabel, "time limit near")
             case .degraded:
                 return (hollow ? "exclamationmark.triangle" : "exclamationmark.triangle.fill", 12,
                         hollow ? pal.textMuted : pal.degradedLabel, "degraded")
@@ -572,39 +695,39 @@ struct TelemetryStrip: View {
         return readingAgeLine("GPU", gpu, nowUnix: readings.nowUnix)
     }
 
-    /// The history column. With a known slot spacing the sparkline sits in
-    /// the value row under a caption naming the time it spans (`2.5 MIN`);
-    /// without one it fills both rows and carries no caption. A job without
-    /// samples leaves the column empty.
+    /// The history column: the last 15 minutes on every card, named under the
+    /// line rather than over it, where the names of the metrics are. Without
+    /// a known slot spacing the line fills both rows and claims no time. A
+    /// job without samples leaves the column empty.
     @ViewBuilder
     private func history(metric: String, live: Bool) -> some View {
         let samples = job.utilizationHistory
         if samples.contains(where: { $0 != nil }) {
-            let span = job.historySpan
+            let slots = job.sparklineSlots
             let asOf = job.telemetry?.historyEndUnix ?? job.observedAtUnix ?? snapshotGeneratedAt
             let sparkline = Sparkline(
                 samples: samples,
                 metric: metric,
-                span: span,
+                slots: slots,
                 live: live,
                 asOfUnix: asOf,
                 color: live ? pal.healthyFill : pal.textMuted,
                 gapColor: pal.textMuted
             )
-            if let span {
-                let captionHelp: String = {
-                    if live { return "\(metric) utilization over the last \(span.spoken)" }
-                    if let asOf {
-                        return "\(metric) utilization over \(span.spoken), \(formatObservedAt(asOf))"
-                    }
-                    return "\(metric) utilization over \(span.spoken) (last known)"
-                }()
+            if slots != nil {
                 VStack(alignment: .leading, spacing: Row.spacing) {
-                    MetricCaption(text: span.caption, pal: pal)
-                        .help(captionHelp)
-                        .accessibilityHidden(true)
                     sparkline.frame(height: Row.value)
+                    Text(live ? "last 15 min" : "15 min")
+                        .font(.system(size: 8.5, weight: .medium))
+                        .foregroundStyle(pal.textMuted)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .frame(height: Row.caption, alignment: .leading)
+                        .accessibilityHidden(true)
                 }
+                .help(live
+                    ? "\(metric) utilization over the last 15 minutes"
+                    : "\(metric) utilization over 15 minutes, \(asOf.map { formatObservedAt($0) } ?? "last known")")
             } else {
                 sparkline.frame(height: Row.both)
             }
@@ -612,8 +735,8 @@ struct TelemetryStrip: View {
     }
 }
 
-/// The small capitals over a telemetry value (`GPU`, `VRAM`, `2.5 MIN`), in
-/// the caption row of the strip.
+/// The small capitals over a telemetry value (`GPU`, `VRAM`), in the caption
+/// row of the strip.
 struct MetricCaption: View {
     let text: String
     let pal: DesignPalette
@@ -656,24 +779,25 @@ struct MetricCell: View {
     }
 }
 
-/// Utilization history: contiguous runs as a line over a gradient fill;
-/// telemetry gaps (`nil`) stay visibly empty instead of dropping to 0 %. The
-/// width always stands for `utilizationHistorySlots` slots with the newest
-/// sample at the trailing edge, so a short history starts further right and
-/// the time scale is the same on every card.
+/// Utilization history: contiguous runs as a line over a gradient fill, or
+/// the bare line once the readings are old; telemetry gaps (`nil`) stay
+/// visibly empty instead of dropping to 0 %. The width always stands for
+/// `slots` slots with the newest sample at the trailing edge, so a short
+/// history starts further right.
 struct Sparkline: View {
     let samples: [UInt8?]
     /// What was measured: `GPU` or `CPU`.
     let metric: String
-    /// The time the full width spans, when the slot spacing is known.
-    let span: HistorySpan?
+    /// Slots of the last 15 minutes, when the slot spacing is known.
+    let slots: Int?
     var live = true
     var asOfUnix: UInt64?
     let color: Color
     let gapColor: Color
 
     var body: some View {
-        let samples = alignedToHistorySlots(self.samples)
+        let samples = visibleSamples
+        let live = self.live
         let color = self.color
         let gapColor = self.gapColor
         Canvas { ctx, size in
@@ -712,7 +836,7 @@ struct Sparkline: View {
             }
             // Shade each gap between the neighbouring samples as "no data".
             // The empty slots before the first sample are no gap.
-            for (left, right) in zip(runs, runs.dropFirst()) {
+            for (left, right) in zip(runs, runs.dropFirst()) where live {
                 let x0 = CGFloat(left.last!.0) * step
                 let x1 = CGFloat(right.first!.0) * step
                 ctx.fill(
@@ -731,18 +855,20 @@ struct Sparkline: View {
                 for (index, value) in run.dropFirst() {
                     line.addLine(to: point(index, value))
                 }
-                var area = line
-                area.addLine(to: CGPoint(x: CGFloat(run.last!.0) * step, y: size.height))
-                area.addLine(to: CGPoint(x: CGFloat(run[0].0) * step, y: size.height))
-                area.closeSubpath()
-                ctx.fill(
-                    area,
-                    with: .linearGradient(
-                        Gradient(colors: [color.opacity(0.32), color.opacity(0.02)]),
-                        startPoint: .zero,
-                        endPoint: CGPoint(x: 0, y: size.height)
+                if live {
+                    var area = line
+                    area.addLine(to: CGPoint(x: CGFloat(run.last!.0) * step, y: size.height))
+                    area.addLine(to: CGPoint(x: CGFloat(run[0].0) * step, y: size.height))
+                    area.closeSubpath()
+                    ctx.fill(
+                        area,
+                        with: .linearGradient(
+                            Gradient(colors: [color.opacity(0.32), color.opacity(0.02)]),
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: 0, y: size.height)
+                        )
                     )
-                )
+                }
                 ctx.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
             }
         }
@@ -751,21 +877,25 @@ struct Sparkline: View {
         .accessibilityValue(accessibilitySummary)
     }
 
-    /// `GPU utilization over the last 2.5 minutes: 30 samples from 45 to 95
+    private var visibleSamples: [UInt8?] {
+        alignedToHistorySlots(samples, slots: slots ?? utilizationHistorySlots)
+    }
+
+    /// `GPU utilization over the last 15 minutes: 30 samples from 45 to 95
     /// percent, 3 missing` while live; when last-known, omits "the last" and
-    /// names the observation time when known.
+    /// names the observation time when known. Time before the first sample is
+    /// not missing data.
     private var accessibilitySummary: String {
-        let known = samples.compactMap { $0 }
-        let gaps = samples.count - known.count
+        let recorded = visibleSamples.drop { $0 == nil }
+        let known = recorded.compactMap { $0 }
+        let gaps = recorded.count - known.count
         guard let low = known.min(), let high = known.max() else { return "no samples" }
         let range = "\(known.count) samples from \(low) to \(high) percent" + (gaps > 0 ? ", \(gaps) missing" : "")
         if live {
-            guard let span else { return range }
-            return "\(metric) utilization over the last \(span.spoken): \(range)"
+            return slots == nil ? range : "\(metric) utilization over the last 15 minutes: \(range)"
         }
         let suffix = asOfUnix.map { formatObservedAt($0) } ?? "last known"
-        guard let span else { return "\(range), \(suffix)" }
-        return "\(metric) utilization over \(span.spoken), \(suffix): \(range)"
+        return slots == nil ? "\(range), \(suffix)" : "\(metric) utilization over 15 minutes, \(suffix): \(range)"
     }
 }
 
@@ -921,6 +1051,9 @@ struct InsightsSection: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     }
+                    if let remedy = finding.suggestedRemedy {
+                        TryLine(text: remedy, pal: pal)
+                    }
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -928,6 +1061,26 @@ struct InsightsSection: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(pal.surfaceInset))
+    }
+}
+
+/// `Try  Increase DataLoader workers …`: what to change, set apart from what
+/// was observed.
+struct TryLine: View {
+    let text: String
+    let pal: DesignPalette
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text("Try")
+                .font(.system(size: 10.5, weight: .bold))
+            Text(text)
+                .font(.system(size: 11))
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+        .foregroundStyle(pal.textPrimary)
+        .padding(.top, 2)
     }
 }
 
@@ -948,7 +1101,7 @@ struct WhatHappenedGrid: View {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 7) {
                 row("State") {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(breakingBetweenClauses(postMortem.outcome))
+                        Text(breakingBetweenClauses(postMortem.plainOutcome))
                         if let phase = postMortem.phaseAtFailure {
                             Text("phase \(phase)")
                                 .foregroundStyle(pal.textSecondary)
@@ -975,18 +1128,23 @@ struct WhatHappenedGrid: View {
                         EventChain(rows: postMortem.timeline, pal: pal)
                     }
                 }
-                if let rule = job.reasonKind {
-                    row("Rule") {
-                        Text(rule)
-                            .font(.system(size: 11, design: .monospaced))
+                if let trigger = job.triggerText {
+                    row("Trigger") {
+                        Text(trigger)
                     }
                 }
-                if let verdict = postMortem.verifyVerdict {
-                    row("Verify") {
-                        Text(verdict)
+                if let check = postMortem.recordsCheck {
+                    row("Records check") {
+                        Text(check)
                     }
                 }
-                if let fix = postMortem.fix {
+                if let remedy = job.suggestedRemedy {
+                    row("Try", strong: true) {
+                        Text(remedy)
+                            .fontWeight(.medium)
+                    }
+                }
+                if let fix = postMortem.fix, fix != job.suggestedRemedy {
                     // Shown and copied as it must run for this job: in its
                     // project folder, against its profile and login host,
                     // as the poller resolved it when it did.
@@ -1013,13 +1171,17 @@ struct WhatHappenedGrid: View {
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(pal.surfaceInset))
     }
 
-    private func row<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+    private func row<Content: View>(
+        _ label: String,
+        strong: Bool = false,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
         GridRow {
             // Secondary, not muted: muted text on the inset surface falls
             // below 4.5:1 in Light mode.
             Text(label)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(pal.textSecondary)
+                .font(.system(size: 10.5, weight: strong ? .bold : .medium))
+                .foregroundStyle(strong ? pal.textPrimary : pal.textSecondary)
                 .gridColumnAlignment(.leading)
             content()
                 .font(.system(size: 11.5))
@@ -1611,6 +1773,8 @@ struct ArrayGroupView: View {
     let group: ArrayGroup
     /// The tasks the current filter shows, in list order.
     let shown: [JobCardSnapshot]
+    /// Whether its tasks are one-line rows, like the rest of a longer list.
+    let compact: Bool
     @ObservedObject var vm: BarViewModel
     let pal: DesignPalette
 
@@ -1653,7 +1817,7 @@ struct ArrayGroupView: View {
             }
             .accessibilityElement(children: .combine)
             ForEach(flagged) { task in
-                JobCardView(job: task, vm: vm, pal: pal)
+                JobListItem(job: task, compact: compact, vm: vm, pal: pal)
                     .id(task.id)
             }
             if !others.isEmpty {
@@ -1681,7 +1845,7 @@ struct ArrayGroupView: View {
                 .accessibilityValue(expanded ? "expanded" : "collapsed")
                 if expanded {
                     ForEach(others) { task in
-                        JobCardView(job: task, vm: vm, pal: pal)
+                        JobListItem(job: task, compact: compact, vm: vm, pal: pal)
                             .id(task.id)
                     }
                 }

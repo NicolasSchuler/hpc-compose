@@ -194,11 +194,24 @@ pub fn merged_fail_closed_ssh_opts(existing: Option<&str>) -> String {
 
 pub fn validate_window(window: &str) -> Result<&str> {
     let re = WINDOW_RE.get_or_init(|| Regex::new(r"^[0-9]+\.\.[0-9]+$").unwrap());
-    if re.is_match(window) {
-        Ok(window)
-    } else {
-        bail!("invalid stats window '{window}' (expected <start_unix>..<end_unix>)")
+    if !re.is_match(window) {
+        bail!("invalid stats window '{window}' (expected <start_unix>..<end_unix>)");
     }
+    let Some((start_str, end_str)) = window.split_once("..") else {
+        bail!("invalid stats window '{window}' (expected <start_unix>..<end_unix>)");
+    };
+    let start: u64 = start_str.parse().map_err(|_| {
+        anyhow::anyhow!("invalid stats window '{window}': start timestamp out of range")
+    })?;
+    let end: u64 = end_str.parse().map_err(|_| {
+        anyhow::anyhow!("invalid stats window '{window}': end timestamp out of range")
+    })?;
+    if start >= end {
+        bail!(
+            "invalid stats window '{window}': start ({start}) must be strictly less than end ({end})"
+        );
+    }
+    Ok(window)
 }
 
 /// Asserts that an assembled argv list is non-empty, uses only the exact
@@ -439,5 +452,25 @@ mod tests {
             count_actuator_tools(&["status", "cancel", "up", "down"], AGENT_POLICY_JSON).unwrap(),
             3
         );
+    }
+
+    #[test]
+    fn validate_window_enforces_format_and_strict_start_before_end() {
+        assert_eq!(validate_window("100..200").unwrap(), "100..200");
+        assert_eq!(validate_window("0..1").unwrap(), "0..1");
+        for bad in [
+            "5..1",
+            "10..10",
+            "abc..def",
+            "10..",
+            "..20",
+            "10..20..30",
+            "",
+        ] {
+            let err = validate_window(bad).unwrap_err().to_string();
+            assert!(!err.is_empty(), "{bad}");
+        }
+        let reversed = validate_window("5..1").unwrap_err().to_string();
+        assert!(reversed.contains("strictly less than"), "{reversed}");
     }
 }

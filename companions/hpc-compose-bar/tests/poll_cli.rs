@@ -140,10 +140,11 @@ fn poll_json_prints_the_snapshot_with_the_alerts_the_poll_released() {
         "snapshot.json is the snapshot that was printed"
     );
 
-    // The poll had written the snapshot once before the dispatch, without
-    // the alert; the hook then got the alert that the snapshot lists now.
+    // `banner_alerts` is persisted to snapshot.json BEFORE running slow
+    // external sinks (like shell_hook), so a process kill mid-sink never
+    // permanently drops native banner alerts after ledger recording.
     let during_dispatch = read_json(&snapshot_during_dispatch);
-    assert_eq!(during_dispatch["banner_alerts"], json!([]));
+    assert_eq!(during_dispatch["banner_alerts"], printed["banner_alerts"]);
     assert_eq!(
         during_dispatch["generated_at_unix"],
         printed["generated_at_unix"]
@@ -1121,4 +1122,388 @@ fn rerun_accepts_relative_project_root_and_symlink_aliases() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+#[test]
+fn cli_help_config_print_defaults_and_manual_poll_summary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (config_dir, state_dir, project_root, _) = local_project_with_hook(tmp.path());
+
+    // `poll --manual` without `--json` prints a concise summary and writes prompt.json alongside snapshot.json.
+    write_job_501(&project_root, "failed", "FAILED", true);
+    let summary = poll(
+        &config_dir,
+        &state_dir,
+        &["--manual", "--no-desktop-notify"],
+    );
+    assert!(
+        summary.contains("Polled 1 project: 1 job (1 need attention). Wrote "),
+        "{summary:?}"
+    );
+    assert!(summary.contains("snapshot.json"), "{summary:?}");
+    assert!(
+        state_dir.join("prompt.json").is_file(),
+        "poll must write compact prompt.json alongside snapshot.json"
+    );
+
+    // Degraded jobs are surfaced alongside action_required in `poll --manual`.
+    write_job_501(&project_root, "degraded", "RUNNING", false);
+    let degraded_summary = poll(
+        &config_dir,
+        &state_dir,
+        &["--manual", "--no-desktop-notify"],
+    );
+    assert!(
+        degraded_summary.contains("Polled 1 project: 1 job (0 need attention, 1 degraded). Wrote "),
+        "{degraded_summary:?}"
+    );
+
+    // `config --print-defaults` works even if config.toml has a typo, and prints valid TOML.
+    let broken_cfg = tmp.path().join("broken-cfg");
+    fs::create_dir_all(&broken_cfg).unwrap();
+    fs::write(
+        broken_cfg.join("config.toml"),
+        "poll_intervall_seconds = 5\n",
+    )
+    .unwrap();
+    let defaults_out = run_bar(&broken_cfg, &state_dir, &["config", "--print-defaults"]);
+    assert!(
+        defaults_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&defaults_out.stderr)
+    );
+    let defaults_text = String::from_utf8(defaults_out.stdout).unwrap();
+    for key in [
+        "keepalive_policy",
+        "quiet_hours",
+        "notifications",
+        "terminal",
+        "glance_mode",
+        "hpc_compose_bin",
+        "ssh_bin",
+    ] {
+        assert!(defaults_text.contains(key), "missing {key}");
+    }
+
+    // Typo in config.toml fails loudly on poll with suggestion.
+    let bad_poll = run_bar(&broken_cfg, &state_dir, &["poll"]);
+    assert!(!bad_poll.status.success());
+    let stderr = String::from_utf8_lossy(&bad_poll.stderr);
+    assert!(
+        stderr.contains("poll_intervall_seconds") && stderr.contains("poll_interval_seconds"),
+        "{stderr}"
+    );
+
+    // Plain-English poll help and flag descriptions.
+    let top_help = Command::new(env!("CARGO_BIN_EXE_hpc-compose-bar"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(top_help.status.success());
+    let top_text = String::from_utf8(top_help.stdout).unwrap();
+    assert!(
+        top_text.contains("reuses open SSH sessions only, never prompts for 2FA"),
+        "{top_text}"
+    );
+    assert!(!top_text.contains("fail-closed 0-packet"), "{top_text}");
+    assert!(
+        top_text.contains("Directory containing config.toml"),
+        "{top_text}"
+    );
+    assert!(
+        top_text.contains("Directory storing snapshot.json"),
+        "{top_text}"
+    );
+
+    let render_help = Command::new(env!("CARGO_BIN_EXE_hpc-compose-bar"))
+        .args(["render", "--help"])
+        .output()
+        .unwrap();
+    let render_text = String::from_utf8(render_help.stdout).unwrap();
+    for phrase in [
+        "Override status-line density",
+        "Emit tmux color styling",
+        "Use the light-theme color palette",
+        "Use plain ASCII status glyphs",
+        "Render the built-in example snapshot",
+    ] {
+        assert!(
+            render_text.contains(phrase),
+            "missing '{phrase}' in:\n{render_text}"
+        );
+    }
+}
+
+#[test]
+fn add_command_discovers_specs_handles_flags_duplicates_dry_run_and_errors() {
+    use hpc_compose_bar::config::load_projects;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("fresh-config");
+    let state_dir = tmp.path().join("state");
+
+    // Project 1 has both hpc-compose.yaml and compose.yaml -> prefers hpc-compose.yaml.
+    let proj_hpc = tmp.path().join("train");
+    fs::create_dir_all(&proj_hpc).unwrap();
+    fs::write(proj_hpc.join("hpc-compose.yaml"), "services: {}\n").unwrap();
+    fs::write(proj_hpc.join("compose.yaml"), "services: {}\n").unwrap();
+
+    // --dry-run prints the entry without creating config_dir or projects.toml.
+    let dry = run_bar(
+        &config_dir,
+        &state_dir,
+        &["add", proj_hpc.to_str().unwrap(), "--dry-run"],
+    );
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry_stdout = String::from_utf8(dry.stdout).unwrap();
+    assert!(dry_stdout.contains("[[projects]]"), "{dry_stdout}");
+    assert!(dry_stdout.contains("alias = \"train\""), "{dry_stdout}");
+    assert!(
+        dry_stdout.contains("compose_file = \"hpc-compose.yaml\""),
+        "{dry_stdout}"
+    );
+    assert!(
+        !config_dir.join("projects.toml").exists(),
+        "--dry-run must not write projects.toml"
+    );
+
+    // Real add creates config_dir (0o700) and projects.toml (0o600) atomically.
+    let added = run_bar(
+        &config_dir,
+        &state_dir,
+        &["add", proj_hpc.to_str().unwrap()],
+    );
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let canon_hpc = fs::canonicalize(&proj_hpc).unwrap();
+    let projects_path = config_dir.join("projects.toml");
+    let added_stdout = String::from_utf8(added.stdout).unwrap();
+    assert_eq!(
+        added_stdout.trim(),
+        format!(
+            "Added project 'train' ({}, hpc-compose.yaml) to {}",
+            canon_hpc.display(),
+            projects_path.display()
+        )
+    );
+    assert_eq!(
+        fs::metadata(&config_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(&projects_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // Re-running add on the same project is idempotent and exits 0.
+    let dup = run_bar(
+        &config_dir,
+        &state_dir,
+        &["add", proj_hpc.to_str().unwrap(), "--alias", "other-name"],
+    );
+    assert!(
+        dup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dup.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(dup.stdout).unwrap().trim(),
+        format!("Already tracked as 'train' in {}", projects_path.display())
+    );
+
+    // Same directory with a distinct profile + remote + compose-file is a distinct entry.
+    let with_flags = run_bar(
+        &config_dir,
+        &state_dir,
+        &[
+            "add",
+            proj_hpc.to_str().unwrap(),
+            "--alias",
+            "train-gpu",
+            "--compose-file",
+            "compose.yaml",
+            "--profile",
+            "haicore",
+            "--remote",
+            "researcher@haicore.example",
+        ],
+    );
+    assert!(
+        with_flags.status.success(),
+        "{}",
+        String::from_utf8_lossy(&with_flags.stderr)
+    );
+    let with_flags_out = String::from_utf8(with_flags.stdout).unwrap();
+    assert!(
+        with_flags_out.contains("Added project 'train-gpu'")
+            && with_flags_out.contains("compose.yaml")
+            && with_flags_out.contains("profile=haicore")
+            && with_flags_out.contains("remote=researcher@haicore.example"),
+        "{with_flags_out}"
+    );
+
+    // Omitting PATH defaults to current working directory and auto-discovers compose.yaml.
+    let proj_cwd = tmp.path().join("eval-suite");
+    fs::create_dir_all(&proj_cwd).unwrap();
+    fs::write(proj_cwd.join("compose.yaml"), "services: {}\n").unwrap();
+    let cwd_add = Command::new(env!("CARGO_BIN_EXE_hpc-compose-bar"))
+        .current_dir(&proj_cwd)
+        .args([
+            "--config-dir",
+            config_dir.to_str().unwrap(),
+            "--state-dir",
+            state_dir.to_str().unwrap(),
+            "add",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cwd_add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cwd_add.stderr)
+    );
+    let canon_cwd = fs::canonicalize(&proj_cwd).unwrap();
+    let cwd_stdout = String::from_utf8(cwd_add.stdout).unwrap();
+    assert_eq!(
+        cwd_stdout.trim(),
+        format!(
+            "Added project 'eval-suite' ({}, compose.yaml) to {}",
+            canon_cwd.display(),
+            projects_path.display()
+        )
+    );
+
+    // Symlinked alias to an already-tracked directory is also caught as duplicate.
+    let link_cwd = tmp.path().join("eval-link");
+    std::os::unix::fs::symlink(&proj_cwd, &link_cwd).unwrap();
+    let sym_dup = run_bar(
+        &config_dir,
+        &state_dir,
+        &["add", link_cwd.to_str().unwrap()],
+    );
+    assert!(sym_dup.status.success());
+    assert!(
+        String::from_utf8(sym_dup.stdout)
+            .unwrap()
+            .contains("Already tracked as 'eval-suite'"),
+    );
+
+    // Verify all 3 entries parse cleanly via load_projects.
+    let loaded = load_projects(&config_dir).unwrap();
+    assert_eq!(loaded.projects.len(), 3, "{:?}", loaded.projects);
+    assert_eq!(loaded.projects[0].alias, "train");
+    assert_eq!(
+        loaded.projects[0].compose_file.as_deref(),
+        Some("hpc-compose.yaml")
+    );
+    assert_eq!(loaded.projects[1].alias, "train-gpu");
+    assert_eq!(
+        loaded.projects[1].compose_file.as_deref(),
+        Some("compose.yaml")
+    );
+    assert_eq!(loaded.projects[1].profile.as_deref(), Some("haicore"));
+    assert_eq!(
+        loaded.projects[1].remote.as_deref(),
+        Some("researcher@haicore.example")
+    );
+    assert_eq!(loaded.projects[2].alias, "eval-suite");
+    assert_eq!(
+        loaded.projects[2].compose_file.as_deref(),
+        Some("compose.yaml")
+    );
+
+    // Error cases: missing dir, file instead of dir, empty dir with no compose file,
+    // missing explicit --compose-file, invalid --remote, invalid --alias, malformed projects.toml.
+    let missing_dir = run_bar(
+        &config_dir,
+        &state_dir,
+        &["add", tmp.path().join("does-not-exist").to_str().unwrap()],
+    );
+    assert!(!missing_dir.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing_dir.stderr).contains("does not exist"),
+        "{}",
+        String::from_utf8_lossy(&missing_dir.stderr)
+    );
+
+    let not_a_dir = run_bar(
+        &config_dir,
+        &state_dir,
+        &["add", proj_hpc.join("compose.yaml").to_str().unwrap()],
+    );
+    assert!(!not_a_dir.status.success());
+    assert!(
+        String::from_utf8_lossy(&not_a_dir.stderr).contains("not a directory"),
+        "{}",
+        String::from_utf8_lossy(&not_a_dir.stderr)
+    );
+
+    let empty_dir = tmp.path().join("empty");
+    fs::create_dir_all(&empty_dir).unwrap();
+    let no_spec = run_bar(
+        &config_dir,
+        &state_dir,
+        &["add", empty_dir.to_str().unwrap()],
+    );
+    assert!(!no_spec.status.success());
+    let no_spec_err = String::from_utf8_lossy(&no_spec.stderr);
+    assert!(
+        no_spec_err.contains("no compose file found") && no_spec_err.contains("--compose-file"),
+        "{no_spec_err}"
+    );
+
+    let bad_file = run_bar(
+        &config_dir,
+        &state_dir,
+        &[
+            "add",
+            proj_hpc.to_str().unwrap(),
+            "--compose-file",
+            "missing.yaml",
+        ],
+    );
+    assert!(!bad_file.status.success());
+    assert!(String::from_utf8_lossy(&bad_file.stderr).contains("missing.yaml"));
+
+    let bad_remote = run_bar(
+        &config_dir,
+        &state_dir,
+        &[
+            "add",
+            proj_hpc.to_str().unwrap(),
+            "--remote",
+            "-oProxyCommand=evil",
+        ],
+    );
+    assert!(!bad_remote.status.success());
+
+    let bad_alias = run_bar(
+        &config_dir,
+        &state_dir,
+        &["add", proj_hpc.to_str().unwrap(), "--alias", "../evil"],
+    );
+    assert!(!bad_alias.status.success());
+
+    // Malformed existing projects.toml is never clobbered.
+    let broken_cfg = tmp.path().join("broken-projects");
+    fs::create_dir_all(&broken_cfg).unwrap();
+    let broken_body = "[[project]]\nalias = \"typo\"\n";
+    fs::write(broken_cfg.join("projects.toml"), broken_body).unwrap();
+    let malformed = run_bar(
+        &broken_cfg,
+        &state_dir,
+        &["add", proj_hpc.to_str().unwrap()],
+    );
+    assert!(!malformed.status.success());
+    assert_eq!(
+        fs::read_to_string(broken_cfg.join("projects.toml")).unwrap(),
+        broken_body
+    );
 }

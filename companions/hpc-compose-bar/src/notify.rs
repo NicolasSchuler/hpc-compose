@@ -653,22 +653,33 @@ struct LedgerLock {
 }
 
 impl LedgerLock {
-    /// Blocks until the lock is held. On a filesystem without `flock`
-    /// support the dispatch continues unlocked: losing every alert would be
-    /// worse than the rare race the lock prevents.
+    /// Blocks until the lock is held. On a filesystem without `flock(2)`
+    /// support (`EOPNOTSUPP` / `ENOSYS`), logs a warning to stderr and
+    /// continues unlocked rather than dropping every alert; other `flock`
+    /// errors are returned as `Err`.
     fn acquire(state_dir: &Path) -> Result<Self> {
         ensure_private_dir(state_dir)?;
         let path = state_dir.join(LEDGER_LOCK_FILE);
-        let file = open_private_append(&path)?;
+        let file = open_private_append(&path)
+            .with_context(|| format!("failed to open {}", path.display()))?;
         loop {
             // SAFETY: `flock` only reads the descriptor of `file`, which is
             // open for the whole call.
             if unsafe { flock(file.as_raw_fd(), LOCK_EX) } == 0 {
                 break;
             }
-            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            if crate::snapshot::is_flock_unsupported(&err) {
+                eprintln!(
+                    "hpc-compose-bar: warning: advisory flock unsupported on {} ({err}); continuing without ledger lock",
+                    path.display()
+                );
                 break;
             }
+            return Err(err).with_context(|| format!("failed to lock {}", path.display()));
         }
         Ok(Self { _file: file })
     }
@@ -1126,20 +1137,22 @@ pub fn dispatch_alerts(
     Ok(report)
 }
 
+struct PreparedDispatch {
+    batch: Vec<(String, AlertEvent)>,
+    report: DispatchReport,
+    next_deferred_release_unix: Option<u64>,
+}
+
 #[allow(clippy::too_many_arguments)]
-fn dispatch_alerts_inner(
+fn prepare_dispatch_batch(
     state_dir: &Path,
-    sinks: &NotificationSinksConfig,
     quiet: &QuietHoursConfig,
     minute_of_day: u16,
     now_unix: u64,
     wake_coalesce: bool,
     events: &[AlertEvent],
     observed: &ObservedStates,
-    bins: &SinkBinaries,
-    sink_timeout: Duration,
-    ntfy_timeout: Duration,
-) -> Result<(DispatchReport, Option<u64>)> {
+) -> Result<PreparedDispatch> {
     ensure_private_dir(state_dir)?;
     let ledger_path = state_dir.join(LEDGER_FILE);
     let mut snoozed = observed.snoozed_until.clone();
@@ -1184,7 +1197,36 @@ fn dispatch_alerts_inner(
     } else {
         to_send
     };
+    Ok(PreparedDispatch {
+        batch: dispatch_batch,
+        report,
+        next_deferred_release_unix,
+    })
+}
 
+fn pre_sink_banner_alerts(
+    dispatch_batch: &[(String, AlertEvent)],
+    now_unix: u64,
+) -> Vec<BannerAlert> {
+    dispatch_batch
+        .iter()
+        .map(|(raw_key, raw_ev)| {
+            let ev = sanitize_alert_event(raw_ev);
+            let key = sanitize_remote_text(raw_key);
+            released_alert(&key, &ev, &ev.title, &ev.body, now_unix, Vec::new())
+        })
+        .collect()
+}
+
+fn deliver_dispatch_batch(
+    dispatch_batch: Vec<(String, AlertEvent)>,
+    sinks: &NotificationSinksConfig,
+    now_unix: u64,
+    bins: &SinkBinaries,
+    sink_timeout: Duration,
+    ntfy_timeout: Duration,
+    report: &mut DispatchReport,
+) -> Result<()> {
     for (raw_key, raw_ev) in dispatch_batch {
         report.dispatched_events += 1;
         // Neutral text for every sink and every field: no control or bidi
@@ -1350,7 +1392,45 @@ fn dispatch_alerts_inner(
             ));
         }
     }
+    Ok(())
+}
 
+#[allow(clippy::too_many_arguments)]
+fn dispatch_alerts_inner(
+    state_dir: &Path,
+    sinks: &NotificationSinksConfig,
+    quiet: &QuietHoursConfig,
+    minute_of_day: u16,
+    now_unix: u64,
+    wake_coalesce: bool,
+    events: &[AlertEvent],
+    observed: &ObservedStates,
+    bins: &SinkBinaries,
+    sink_timeout: Duration,
+    ntfy_timeout: Duration,
+) -> Result<(DispatchReport, Option<u64>)> {
+    let PreparedDispatch {
+        batch: dispatch_batch,
+        mut report,
+        next_deferred_release_unix,
+    } = prepare_dispatch_batch(
+        state_dir,
+        quiet,
+        minute_of_day,
+        now_unix,
+        wake_coalesce,
+        events,
+        observed,
+    )?;
+    deliver_dispatch_batch(
+        dispatch_batch,
+        sinks,
+        now_unix,
+        bins,
+        sink_timeout,
+        ntfy_timeout,
+        &mut report,
+    )?;
     Ok((report, next_deferred_release_unix))
 }
 
@@ -1509,6 +1589,12 @@ pub fn dispatch_and_record_poll_alerts(
 
 /// Same as [`dispatch_and_record_poll_alerts`], reusing an already-held
 /// [`StateLock`] from the caller (such as `hpc-compose-bar poll`).
+///
+/// Persists `banner_alerts` (and any updated `next_deferred_release_unix`) to
+/// `snapshot.json` BEFORE invoking slow external webhook/command sinks
+/// (`tmux`, `notify-send`, `ntfy`, `shell_hook`) whenever the macOS desktop
+/// sink is not taking the alert directly, so a process kill mid-sink can never
+/// permanently drop banner alerts after their ledger keys were recorded.
 #[allow(clippy::too_many_arguments)]
 pub fn dispatch_and_record_poll_alerts_with_lock(
     config: &BarConfig,
@@ -1531,16 +1617,34 @@ pub fn dispatch_and_record_poll_alerts_with_lock(
         &outcome.new_session_transitions,
         now_unix,
     );
+    let events: Vec<AlertEvent> = combined_jobs
+        .iter()
+        .map(alert_event_from_transition)
+        .chain(
+            combined_sessions
+                .iter()
+                .map(alert_event_from_session_transition),
+        )
+        .collect();
+    let quiet = QuietHoursConfig {
+        enabled: config.quiet_hours.enabled && local_minute.is_some(),
+        ..config.quiet_hours.clone()
+    };
+    let effective_sinks = sinks_for_poll(&config.notifications, desktop);
+    let observed = ObservedStates::from_snapshot(&outcome.snapshot);
 
-    let (report, next_deferred) = match dispatch_poll_alerts_with_schedule(
-        config,
+    let PreparedDispatch {
+        batch: dispatch_batch,
+        mut report,
+        next_deferred_release_unix: next_deferred,
+    } = match prepare_dispatch_batch(
         state_dir,
-        &outcome.snapshot,
-        &combined_jobs,
-        &combined_sessions,
-        local_minute,
-        desktop,
-        bins,
+        &quiet,
+        local_minute.unwrap_or(0),
+        now_unix,
+        outcome.snapshot.coalesced_wake_events > 0,
+        &events,
+        &observed,
     ) {
         Ok(res) => res,
         Err(err) => {
@@ -1559,31 +1663,72 @@ pub fn dispatch_and_record_poll_alerts_with_lock(
         let _ = save_seen_state(state_dir, &seen);
     }
 
-    let alerts_changed = !report.released_alerts.is_empty();
-    let schedule_changed = outcome.snapshot.next_deferred_release_unix != next_deferred;
-    if !alerts_changed && !schedule_changed {
-        return Ok(report);
-    }
-    let snapshot = &mut outcome.snapshot;
-    let earlier_alerts = if alerts_changed {
-        let listed = retain_banner_alerts(
-            &report.released_alerts,
-            &snapshot.banner_alerts,
-            snapshot.generated_at_unix,
-        );
-        Some(std::mem::replace(&mut snapshot.banner_alerts, listed))
+    let earlier_alerts = outcome.snapshot.banner_alerts.clone();
+    let earlier_schedule = outcome.snapshot.next_deferred_release_unix;
+    let schedule_changed = earlier_schedule != next_deferred;
+
+    // Persist `banner_alerts` and deferred-release schedule to `snapshot.json`
+    // BEFORE running slow external sinks when the macOS desktop sink is off.
+    let pre_sink_alerts = if !effective_sinks.macos {
+        pre_sink_banner_alerts(&dispatch_batch, now_unix)
     } else {
-        None
+        Vec::new()
     };
-    let earlier_schedule =
-        std::mem::replace(&mut snapshot.next_deferred_release_unix, next_deferred);
-    if let Err(err) = write_snapshot_atomic(state_dir, snapshot) {
-        if let Some(earlier) = earlier_alerts {
-            snapshot.banner_alerts = earlier;
+    let mut wrote_pre_sink = false;
+    let mut pre_sink_write_err: Option<anyhow::Error> = None;
+    if (!pre_sink_alerts.is_empty() || schedule_changed) && !effective_sinks.macos {
+        let snapshot = &mut outcome.snapshot;
+        if !pre_sink_alerts.is_empty() {
+            snapshot.banner_alerts =
+                retain_banner_alerts(&pre_sink_alerts, &earlier_alerts, now_unix);
         }
-        snapshot.next_deferred_release_unix = earlier_schedule;
+        snapshot.next_deferred_release_unix = next_deferred;
+        match write_snapshot_atomic(state_dir, snapshot) {
+            Ok(()) => wrote_pre_sink = true,
+            Err(err) => {
+                snapshot.banner_alerts = earlier_alerts.clone();
+                snapshot.next_deferred_release_unix = earlier_schedule;
+                pre_sink_write_err = Some(err);
+            }
+        }
+    }
+
+    deliver_dispatch_batch(
+        dispatch_batch,
+        &effective_sinks,
+        now_unix,
+        bins,
+        SINK_TIMEOUT,
+        NTFY_HARD_TIMEOUT,
+        &mut report,
+    )?;
+
+    let alerts_changed = !report.released_alerts.is_empty();
+    let need_final_write = if wrote_pre_sink {
+        report.released_alerts != pre_sink_alerts
+    } else {
+        alerts_changed || schedule_changed
+    };
+    if need_final_write {
+        let snapshot = &mut outcome.snapshot;
+        if alerts_changed {
+            snapshot.banner_alerts =
+                retain_banner_alerts(&report.released_alerts, &earlier_alerts, now_unix);
+        } else {
+            snapshot.banner_alerts = earlier_alerts.clone();
+        }
+        snapshot.next_deferred_release_unix = next_deferred;
+        if let Err(err) = write_snapshot_atomic(state_dir, snapshot) {
+            snapshot.banner_alerts = earlier_alerts;
+            snapshot.next_deferred_release_unix = earlier_schedule;
+            return Err(
+                err.context("the alerts were sent, but snapshot.json could not record them")
+            );
+        }
+    } else if let Some(err) = pre_sink_write_err {
         return Err(err.context("the alerts were sent, but snapshot.json could not record them"));
     }
+
     Ok(report)
 }
 
@@ -4734,5 +4879,70 @@ exit 1
         .unwrap();
         assert_eq!(r_hung.sink_invocations, 1);
         assert!(t0.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dispatch_and_record_persists_banner_alerts_before_external_sinks_run() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        let snapshot_copy = tmp.path().join("snapshot-mid-hook.json");
+        let hook = tmp.path().join("failing-hook");
+        // Copy snapshot.json while the external hook is executing, then fail
+        // so we also verify failed_sinks is written back afterward.
+        fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\ncp '{}' '{}'\nexit 1\n",
+                state.join("snapshot.json").display(),
+                snapshot_copy.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let failed = AlertTransition {
+            job_id: "4242137".to_string(),
+            display_name: "vllm-qwen25-72b-tp4".to_string(),
+            profile: Some("haicore".to_string()),
+            remote: None,
+            kind: TransitionKind::Failed,
+            summary: "OUT_OF_MEMORY".to_string(),
+            at_unix: 1_700_000_000,
+            urgent: true,
+        };
+        let mut outcome = polled(&state, 1_700_000_000, vec![failed], Vec::new());
+        let mut config = BarConfig::default();
+        config.quiet_hours.enabled = false;
+        config.notifications.shell_hook = Some(vec![hook.display().to_string()]);
+
+        let report = dispatch_and_record_poll_alerts(
+            &config,
+            &state,
+            &mut outcome,
+            Some(DAYTIME),
+            false,
+            &SinkBinaries::default(),
+        )
+        .unwrap();
+
+        // Mid-hook snapshot ALREADY had the banner alert durably written.
+        let mid_hook: BarSnapshot =
+            serde_json::from_str(&fs::read_to_string(&snapshot_copy).unwrap()).unwrap();
+        assert_eq!(mid_hook.banner_alerts.len(), 1);
+        assert_eq!(mid_hook.banner_alerts[0].id, report.released_alerts[0].id);
+        assert_eq!(mid_hook.banner_alerts[0].kind, "job.failed");
+        assert!(mid_hook.banner_alerts[0].failed_sinks.is_empty());
+
+        // Final snapshot on disk records the hook failure in failed_sinks without duplicating the alert.
+        let final_snap = read_snapshot(&state).unwrap();
+        assert_eq!(final_snap.banner_alerts.len(), 1);
+        assert_eq!(final_snap.banner_alerts[0].id, report.released_alerts[0].id);
+        assert_eq!(
+            final_snap.banner_alerts[0].failed_sinks,
+            vec!["shell_hook".to_string()]
+        );
     }
 }

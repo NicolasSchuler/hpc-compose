@@ -29,26 +29,43 @@ pub enum KeepalivePolicy {
     CapHours { cap_hours: u64 },
 }
 
+fn default_quiet_hours_enabled() -> bool {
+    true
+}
+
+fn default_quiet_hours_start() -> String {
+    "22:00".to_string()
+}
+
+fn default_quiet_hours_end() -> String {
+    "07:00".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct QuietHoursConfig {
+    #[serde(default = "default_quiet_hours_enabled")]
     pub enabled: bool,
     /// Local wall-clock `HH:MM` start (e.g. `"22:00"`).
+    #[serde(default = "default_quiet_hours_start")]
     pub start: String,
     /// Local wall-clock `HH:MM` end (e.g. `"07:00"`).
+    #[serde(default = "default_quiet_hours_end")]
     pub end: String,
 }
 
 impl Default for QuietHoursConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
-            start: "22:00".to_string(),
-            end: "07:00".to_string(),
+            enabled: default_quiet_hours_enabled(),
+            start: default_quiet_hours_start(),
+            end: default_quiet_hours_end(),
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct NotificationSinksConfig {
     #[serde(default)]
     pub macos: bool,
@@ -63,6 +80,7 @@ pub struct NotificationSinksConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct BarConfig {
     #[serde(default = "default_poll_interval")]
     pub poll_interval_seconds: u64,
@@ -114,6 +132,7 @@ impl Default for BarConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct TrackedProject {
     pub alias: String,
     pub project_root: PathBuf,
@@ -151,6 +170,7 @@ impl TrackedProject {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectsRegistry {
     #[serde(default)]
     pub projects: Vec<TrackedProject>,
@@ -258,6 +278,247 @@ pub fn validate_config(cfg: &BarConfig) -> Result<()> {
     Ok(())
 }
 
+const CONFIG_ROOT_KEYS: &[&str] = &[
+    "poll_interval_seconds",
+    "glance_mode",
+    "pet_enabled",
+    "keepalive_policy",
+    "quiet_hours",
+    "hpc_compose_bin",
+    "ssh_bin",
+    "terminal",
+    "notifications",
+];
+const KEEPALIVE_ALL_KEYS: &[&str] = &["mode", "cap_hours"];
+const KEEPALIVE_MODE_ONLY_KEYS: &[&str] = &["mode"];
+const QUIET_HOURS_KEYS: &[&str] = &["enabled", "start", "end"];
+const NOTIFICATIONS_KEYS: &[&str] = &[
+    "macos",
+    "terminal",
+    "linux_notify",
+    "ntfy_url",
+    "shell_hook",
+];
+const PROJECTS_ROOT_KEYS: &[&str] = &["projects"];
+const PROJECT_ENTRY_KEYS: &[&str] = &[
+    "alias",
+    "project_root",
+    "compose_file",
+    "profile",
+    "remote",
+    "notify_email_configured",
+];
+
+/// Default Compose filenames searched by `hpc-compose-bar add` when
+/// `--compose-file` is omitted, matching `hpc-compose`'s discovery order.
+pub const COMPOSE_FILE_CANDIDATES: &[&str] = &[
+    "hpc-compose.yaml",
+    "hpc-compose.yml",
+    "compose.yaml",
+    "compose.yml",
+];
+
+/// Inputs for registering a project in `projects.toml` via `hpc-compose-bar add`.
+#[derive(Debug, Clone, Default)]
+pub struct AddProjectOptions {
+    /// Directory containing the project's Compose file.
+    pub path: PathBuf,
+    /// Optional explicit display alias (defaults to sanitized directory name).
+    pub alias: Option<String>,
+    /// Optional explicit Compose filename or path (auto-discovered if omitted).
+    pub compose_file: Option<String>,
+    /// Optional cluster settings profile (`--profile`).
+    pub profile: Option<String>,
+    /// Optional SSH login host (`--remote`).
+    pub remote: Option<String>,
+    /// Preview the entry without writing `projects.toml`.
+    pub dry_run: bool,
+}
+
+/// Outcome of [`add_project`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddProjectOutcome {
+    /// A new `[[projects]]` block was appended to `projects.toml`.
+    Added {
+        project: TrackedProject,
+        projects_path: PathBuf,
+    },
+    /// A project with the same identity is already present in `projects.toml`.
+    AlreadyTracked {
+        existing_alias: String,
+        projects_path: PathBuf,
+    },
+    /// `--dry-run` preview of the TOML block that would be appended.
+    DryRun {
+        project: TrackedProject,
+        entry_toml: String,
+        projects_path: PathBuf,
+    },
+}
+
+/// Optimal string alignment (Damerau-Levenshtein) edit distance for typo hints.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let (m, n) = (a.len(), b.len());
+    if m == 0 {
+        return n;
+    }
+    if n == 0 {
+        return m;
+    }
+    let mut dp = vec![vec![0usize; n + 1]; m + 1];
+    for (i, row) in dp.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in dp[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=m {
+        for j in 1..=n {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (dp[i - 1][j] + 1)
+                .min(dp[i][j - 1] + 1)
+                .min(dp[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(dp[i - 2][j - 2] + 1);
+            }
+            dp[i][j] = best;
+        }
+    }
+    dp[m][n]
+}
+
+fn closest_valid_key<'a>(unknown: &str, allowed: &[&'a str]) -> Option<&'a str> {
+    let max_dist = (unknown.chars().count() / 2).clamp(2, 5);
+    let mut best = allowed
+        .iter()
+        .copied()
+        .map(|candidate| (edit_distance(unknown, candidate), candidate))
+        .filter(|(dist, _)| *dist <= max_dist)
+        .min_by_key(|(dist, candidate)| (*dist, *candidate))
+        .map(|(_, candidate)| candidate);
+    if best.is_none() && unknown.len() >= 3 {
+        let lower = unknown.to_ascii_lowercase();
+        best = allowed
+            .iter()
+            .copied()
+            .filter(|candidate| candidate.starts_with(&lower) || lower.starts_with(candidate))
+            .min_by_key(|candidate| (candidate.len().abs_diff(lower.len()), *candidate));
+    }
+    best
+}
+
+fn validate_table_keys(table: &toml::Table, section: &str, allowed: &[&str]) -> Result<()> {
+    for key in table.keys() {
+        if !allowed.contains(&key.as_str()) {
+            let clean = crate::sanitize::sanitize_remote_text(key);
+            if let Some(suggestion) = closest_valid_key(key, allowed) {
+                bail!("unknown key '{clean}' in {section} (did you mean '{suggestion}'?)");
+            }
+            bail!(
+                "unknown key '{clean}' in {section}; valid keys: {}",
+                allowed.join(", ")
+            );
+        }
+    }
+    Ok(())
+}
+
+fn validate_config_raw_keys(raw: &str) -> Result<()> {
+    let table: toml::Table = toml::from_str(raw)?;
+    validate_table_keys(&table, "config.toml", CONFIG_ROOT_KEYS)?;
+    if let Some(kp) = table
+        .get("keepalive_policy")
+        .and_then(toml::Value::as_table)
+    {
+        let allowed = match kp.get("mode").and_then(toml::Value::as_str) {
+            Some("manual" | "while_jobs_active") => KEEPALIVE_MODE_ONLY_KEYS,
+            _ => KEEPALIVE_ALL_KEYS,
+        };
+        validate_table_keys(kp, "[keepalive_policy]", allowed)?;
+    }
+    if let Some(qh) = table.get("quiet_hours").and_then(toml::Value::as_table) {
+        validate_table_keys(qh, "[quiet_hours]", QUIET_HOURS_KEYS)?;
+    }
+    if let Some(notif) = table.get("notifications").and_then(toml::Value::as_table) {
+        validate_table_keys(notif, "[notifications]", NOTIFICATIONS_KEYS)?;
+    }
+    Ok(())
+}
+
+fn validate_projects_raw_keys(raw: &str) -> Result<()> {
+    let table: toml::Table = toml::from_str(raw)?;
+    validate_table_keys(&table, "projects.toml", PROJECTS_ROOT_KEYS)?;
+    if let Some(projects) = table.get("projects").and_then(toml::Value::as_array) {
+        for (idx, item) in projects.iter().enumerate() {
+            if let Some(entry) = item.as_table() {
+                validate_table_keys(entry, &format!("projects[{idx}]"), PROJECT_ENTRY_KEYS)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Returns a fully commented default `config.toml` suitable for saving to
+/// `~/.config/hpc-compose-bar/config.toml` (`hpc-compose-bar config --print-defaults`).
+#[must_use]
+pub fn default_config_toml() -> &'static str {
+    r#"# hpc-compose-bar configuration (~/.config/hpc-compose-bar/config.toml)
+# Every key shown below matches the built-in defaults unless commented out.
+
+# Seconds between automatic background polls while at least one job is active.
+poll_interval_seconds = 30
+
+# Status-line density for `render tmux|swiftbar|waybar`: "counts", "worst", or "icon".
+glance_mode = "counts"
+
+# Show Batch the lynx instead of the GPU waveform in status lines and Linux tray.
+pet_enabled = false
+
+# Executable name or absolute path of the core `hpc-compose` CLI.
+hpc_compose_bin = "hpc-compose"
+
+# Executable name or absolute path of OpenSSH (`ssh -O check` 0-packet guard).
+ssh_bin = "ssh"
+
+# Optional terminal program for `hpc-compose-bar open` hand-offs.
+# Examples: "Terminal.app", "iTerm2", "ghostty", "kitty", "wezterm", "alacritty".
+# terminal = "Terminal.app"
+
+# Controls automatic polling of remote SSH clusters (never prompts for 2FA):
+#   mode = "while_jobs_active"  - poll remote clusters only while a job is active (default)
+#   mode = "manual"             - never poll remote clusters automatically (`poll --manual` only)
+#   mode = "cap_hours"          - poll for up to `cap_hours` after an SSH session opens
+[keepalive_policy]
+mode = "while_jobs_active"
+# cap_hours = 8
+
+# Local wall-clock quiet hours (24-hour HH:MM). Non-urgent alerts (completions,
+# degradations, recoveries, sign-in notices) wait until quiet hours end; urgent
+# failures always alert immediately.
+[quiet_hours]
+enabled = true
+start = "22:00"
+end = "07:00"
+
+# Outbound notification sinks for alert transitions.
+# Note: the macOS menu bar app posts native banners from snapshot.json directly
+# and runs polls with `--no-desktop-notify` so desktop banners never duplicate.
+[notifications]
+# macOS desktop notifications via `terminal-notifier` / `osascript` for CLI polls.
+macos = false
+# Terminal multiplexer message via `tmux display-message`.
+terminal = false
+# Linux desktop notifications via `notify-send` (off by default).
+linux_notify = false
+# Optional https:// ntfy push endpoint (sent via `curl --config -`, never in argv).
+# ntfy_url = "https://ntfy.sh/your-private-topic"
+# Optional argv-only local command receiving alert JSON on stdin (never `sh -c`).
+# shell_hook = ["/usr/local/bin/my-alert-hook", "--source", "hpc-compose-bar"]
+"#
+}
+
 pub fn load_config(dir: &Path) -> Result<BarConfig> {
     let path = dir.join("config.toml");
     if !path.is_file() {
@@ -265,6 +526,8 @@ pub fn load_config(dir: &Path) -> Result<BarConfig> {
     }
     let raw = fs::read_to_string(&path)
         .with_context(|| format!("failed to read config {}", path.display()))?;
+    validate_config_raw_keys(&raw)
+        .with_context(|| format!("invalid config in {}", path.display()))?;
     let cfg: BarConfig =
         toml::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))?;
     validate_config(&cfg).with_context(|| format!("invalid config in {}", path.display()))?;
@@ -282,6 +545,8 @@ pub fn load_projects(dir: &Path) -> Result<ProjectsRegistry> {
     }
     let raw = fs::read_to_string(&path)
         .with_context(|| format!("failed to read projects {}", path.display()))?;
+    validate_projects_raw_keys(&raw)
+        .with_context(|| format!("invalid projects config in {}", path.display()))?;
     let mut registry: ProjectsRegistry =
         toml::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))?;
     let mut identities = BTreeSet::new();
@@ -304,6 +569,250 @@ pub fn load_projects(dir: &Path) -> Result<ProjectsRegistry> {
         );
     }
     Ok(registry)
+}
+
+/// Derives a safe default project alias from a canonical directory path.
+#[must_use]
+pub fn derive_default_alias(project_root: &Path) -> String {
+    let raw = project_root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    if crate::sanitize::validate_safe_ident("alias", raw).is_ok() {
+        return raw.to_string();
+    }
+    let mut sanitized: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while sanitized.contains("..") {
+        sanitized = sanitized.replace("..", "-");
+    }
+    while sanitized.contains("--") {
+        sanitized = sanitized.replace("--", "-");
+    }
+    let trimmed = sanitized
+        .trim_start_matches(|ch: char| !ch.is_ascii_alphanumeric())
+        .trim_end_matches('-');
+    if !trimmed.is_empty() && crate::sanitize::validate_safe_ident("alias", trimmed).is_ok() {
+        trimmed.to_string()
+    } else {
+        "project".to_string()
+    }
+}
+
+/// Finds the first standard Compose spec present in `project_root`.
+#[must_use]
+pub fn discover_compose_file(project_root: &Path) -> Option<&'static str> {
+    COMPOSE_FILE_CANDIDATES
+        .iter()
+        .copied()
+        .find(|candidate| project_root.join(candidate).is_file())
+}
+
+fn validate_compose_file_arg(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("invalid compose_file: value must not be empty");
+    }
+    if trimmed
+        .chars()
+        .any(|ch| ch.is_control() || crate::sanitize::is_bidi_control(ch))
+    {
+        bail!("invalid compose_file '{trimmed}': must not contain control characters");
+    }
+    if trimmed.starts_with('-') {
+        bail!("invalid compose_file '{trimmed}': must not start with '-'");
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Formats one [`TrackedProject`] as a clean `[[projects]]` TOML entry.
+#[must_use]
+pub fn format_project_toml_entry(project: &TrackedProject) -> String {
+    let quote = |value: &str| toml::Value::String(value.to_string()).to_string();
+    let mut out = String::from("[[projects]]\n");
+    out.push_str(&format!("alias = {}\n", quote(&project.alias)));
+    out.push_str(&format!(
+        "project_root = {}\n",
+        quote(&project.project_root.display().to_string())
+    ));
+    if let Some(compose_file) = project.configured_compose_file() {
+        out.push_str(&format!("compose_file = {}\n", quote(compose_file)));
+    }
+    if let Some(profile) = project.profile.as_deref() {
+        out.push_str(&format!("profile = {}\n", quote(profile)));
+    }
+    if let Some(remote) = project.remote.as_deref() {
+        out.push_str(&format!("remote = {}\n", quote(remote)));
+    }
+    if project.notify_email_configured {
+        out.push_str("notify_email_configured = true\n");
+    }
+    out
+}
+
+/// Validates and registers a project in `<cfg_dir>/projects.toml`.
+///
+/// Loads the existing `projects.toml` first so malformed files fail loudly
+/// instead of being clobbered. Duplicate project identities (matching
+/// `project_root`, `compose_file`, `profile`, and `remote`) return
+/// [`AddProjectOutcome::AlreadyTracked`] without rewriting disk.
+pub fn add_project(cfg_dir: &Path, options: &AddProjectOptions) -> Result<AddProjectOutcome> {
+    if !options.path.exists() {
+        bail!(
+            "project directory '{}' does not exist",
+            options.path.display()
+        );
+    }
+    if !options.path.is_dir() {
+        bail!(
+            "project path '{}' is not a directory",
+            options.path.display()
+        );
+    }
+    let project_root = fs::canonicalize(&options.path).with_context(|| {
+        format!(
+            "failed to canonicalize project directory {}",
+            options.path.display()
+        )
+    })?;
+
+    let alias = match options.alias.as_deref() {
+        Some(explicit) => crate::sanitize::validate_safe_ident("alias", explicit)?.to_string(),
+        None => derive_default_alias(&project_root),
+    };
+    let profile = match options.profile.as_deref() {
+        Some(explicit) => {
+            Some(crate::sanitize::validate_safe_ident("profile", explicit)?.to_string())
+        }
+        None => None,
+    };
+    let remote = match options.remote.as_deref() {
+        Some(explicit) => Some(crate::sanitize::validate_remote_host(explicit)?.to_string()),
+        None => None,
+    };
+
+    let compose_file = match options.compose_file.as_deref() {
+        Some(explicit) => {
+            let validated = validate_compose_file_arg(explicit)?;
+            let candidate_path = if Path::new(&validated).is_absolute() {
+                PathBuf::from(&validated)
+            } else {
+                project_root.join(&validated)
+            };
+            if !candidate_path.is_file() {
+                bail!(
+                    "compose file '{}' does not exist in {}",
+                    validated,
+                    project_root.display()
+                );
+            }
+            validated
+        }
+        None => match discover_compose_file(&project_root) {
+            Some(found) => found.to_string(),
+            None => bail!(
+                "no compose file found in {} (checked {}); pass --compose-file <FILE> to specify one",
+                project_root.display(),
+                COMPOSE_FILE_CANDIDATES.join(", ")
+            ),
+        },
+    };
+
+    // Load existing projects first so malformed TOML is never silently overwritten.
+    let registry = load_projects(cfg_dir)?;
+    let projects_path = cfg_dir.join("projects.toml");
+    let candidate = TrackedProject {
+        alias,
+        project_root,
+        compose_file: Some(compose_file),
+        profile,
+        remote,
+        notify_email_configured: false,
+    };
+    let candidate_identity = candidate.identity_key();
+
+    if let Some(existing) = registry.projects.iter().find(|existing| {
+        if existing.identity_key() == candidate_identity {
+            return true;
+        }
+        if existing.profile != candidate.profile || existing.remote != candidate.remote {
+            return false;
+        }
+        let Ok(canonical_existing_root) = fs::canonicalize(&existing.project_root) else {
+            return false;
+        };
+        if canonical_existing_root != candidate.project_root {
+            return false;
+        }
+        let existing_effective_compose = existing
+            .configured_compose_file()
+            .or_else(|| discover_compose_file(&canonical_existing_root));
+        if existing_effective_compose == candidate.configured_compose_file() {
+            return true;
+        }
+        existing_effective_compose
+            .zip(candidate.configured_compose_file())
+            .is_some_and(|(a, b)| {
+                fs::canonicalize(canonical_existing_root.join(a)).ok()
+                    == fs::canonicalize(candidate.project_root.join(b)).ok()
+            })
+    }) {
+        return Ok(AddProjectOutcome::AlreadyTracked {
+            existing_alias: existing.alias.clone(),
+            projects_path,
+        });
+    }
+
+    let entry_toml = format_project_toml_entry(&candidate);
+    if options.dry_run {
+        return Ok(AddProjectOutcome::DryRun {
+            project: candidate,
+            entry_toml,
+            projects_path,
+        });
+    }
+
+    let existing_raw = if projects_path.is_file() {
+        fs::read_to_string(&projects_path)
+            .with_context(|| format!("failed to read {}", projects_path.display()))?
+    } else {
+        String::new()
+    };
+    let updated = if existing_raw.trim().is_empty() {
+        entry_toml
+    } else {
+        let mut buf = existing_raw;
+        if !buf.ends_with('\n') {
+            buf.push('\n');
+        }
+        if !buf.ends_with("\n\n") {
+            buf.push('\n');
+        }
+        buf.push_str(&entry_toml);
+        buf
+    };
+
+    validate_projects_raw_keys(&updated)
+        .context("internal error: generated projects.toml failed key validation")?;
+    let _: ProjectsRegistry = toml::from_str(&updated)
+        .context("internal error: generated projects.toml failed TOML parse")?;
+
+    crate::snapshot::write_private_atomic(cfg_dir, "projects.toml", updated.as_bytes())?;
+    // Verify the persisted file parses cleanly via the production loader.
+    let _ = load_projects(cfg_dir)?;
+
+    Ok(AddProjectOutcome::Added {
+        project: candidate,
+        projects_path,
+    })
 }
 
 #[cfg(test)]
@@ -360,5 +869,176 @@ ntfy_url = "https://ntfy.example/private-topic"
             .unwrap();
             assert!(load_config(tmp.path()).is_err(), "{bad_url:?}");
         }
+    }
+
+    #[test]
+    fn load_config_and_projects_reject_unknown_keys_with_typo_suggestions() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        fs::write(
+            tmp.path().join("config.toml"),
+            "poll_intervall_seconds = 5\n",
+        )
+        .unwrap();
+        let err = format!("{:#}", load_config(tmp.path()).unwrap_err());
+        assert!(err.contains("poll_intervall_seconds"), "{err}");
+        assert!(
+            err.contains("did you mean 'poll_interval_seconds'"),
+            "{err}"
+        );
+
+        fs::write(
+            tmp.path().join("config.toml"),
+            "[notification]\nmacos = true\n",
+        )
+        .unwrap();
+        let err = format!("{:#}", load_config(tmp.path()).unwrap_err());
+        assert!(err.contains("notification"), "{err}");
+        assert!(err.contains("did you mean 'notifications'"), "{err}");
+
+        fs::write(
+            tmp.path().join("config.toml"),
+            "[quiet_hours]\nenabeld = false\nstart = \"22:00\"\nend = \"07:00\"\n",
+        )
+        .unwrap();
+        let err = format!("{:#}", load_config(tmp.path()).unwrap_err());
+        assert!(err.contains("enabeld"), "{err}");
+        assert!(err.contains("did you mean 'enabled'"), "{err}");
+
+        fs::write(
+            tmp.path().join("config.toml"),
+            "[notifications]\nntfy = \"https://ntfy.example/topic\"\n",
+        )
+        .unwrap();
+        let err = format!("{:#}", load_config(tmp.path()).unwrap_err());
+        assert!(err.contains("ntfy"), "{err}");
+        assert!(err.contains("did you mean 'ntfy_url'"), "{err}");
+
+        fs::write(
+            tmp.path().join("config.toml"),
+            "[keepalive_policy]\nmode = \"manual\"\ncap_hours = 4\n",
+        )
+        .unwrap();
+        assert!(load_config(tmp.path()).is_err());
+
+        fs::write(
+            tmp.path().join("projects.toml"),
+            "[[projects]]\nalias = \"a\"\nproject_root = \"/tmp\"\ncompose_fil = \"compose.yaml\"\n",
+        )
+        .unwrap();
+        let err = format!("{:#}", load_projects(tmp.path()).unwrap_err());
+        assert!(err.contains("compose_fil"), "{err}");
+        assert!(err.contains("did you mean 'compose_file'"), "{err}");
+
+        fs::write(
+            tmp.path().join("projects.toml"),
+            "[[project]]\nalias = \"a\"\nproject_root = \"/tmp\"\n",
+        )
+        .unwrap();
+        let err = format!("{:#}", load_projects(tmp.path()).unwrap_err());
+        assert!(err.contains("project"), "{err}");
+        assert!(err.contains("did you mean 'projects'"), "{err}");
+    }
+
+    #[test]
+    fn default_config_toml_parses_to_default_and_documents_all_sections() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rendered = default_config_toml();
+        for required in [
+            "poll_interval_seconds",
+            "glance_mode",
+            "pet_enabled",
+            "hpc_compose_bin",
+            "ssh_bin",
+            "terminal",
+            "keepalive_policy",
+            "quiet_hours",
+            "notifications",
+            "macos",
+            "linux_notify",
+            "ntfy_url",
+            "shell_hook",
+        ] {
+            assert!(
+                rendered.contains(required),
+                "missing {required} in default config"
+            );
+        }
+        fs::write(tmp.path().join("config.toml"), rendered).unwrap();
+        let parsed = load_config(tmp.path()).unwrap();
+        assert_eq!(parsed, BarConfig::default());
+    }
+
+    #[test]
+    fn derive_default_alias_sanitizes_directory_names() {
+        assert_eq!(derive_default_alias(Path::new("/work/train")), "train");
+        assert_eq!(
+            derive_default_alias(Path::new("/work/my project!")),
+            "my-project"
+        );
+        assert_eq!(derive_default_alias(Path::new("/work/.hidden")), "hidden");
+        assert_eq!(derive_default_alias(Path::new("/work/foo..bar")), "foo-bar");
+        assert_eq!(derive_default_alias(Path::new("/work/---")), "project");
+        assert_eq!(derive_default_alias(Path::new("/")), "project");
+    }
+
+    #[test]
+    fn partial_quiet_hours_table_uses_default_fields() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("config.toml"),
+            "[quiet_hours]\nenabled = false\n",
+        )
+        .unwrap();
+        let cfg = load_config(tmp.path()).unwrap();
+        assert!(!cfg.quiet_hours.enabled);
+        assert_eq!(cfg.quiet_hours.start, "22:00");
+        assert_eq!(cfg.quiet_hours.end, "07:00");
+
+        fs::write(
+            tmp.path().join("config.toml"),
+            "[quiet_hours]\nstart = \"23:30\"\n",
+        )
+        .unwrap();
+        let cfg2 = load_config(tmp.path()).unwrap();
+        assert!(cfg2.quiet_hours.enabled);
+        assert_eq!(cfg2.quiet_hours.start, "23:30");
+        assert_eq!(cfg2.quiet_hours.end, "07:00");
+    }
+
+    #[test]
+    fn add_project_deduplicates_against_existing_entry_without_compose_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_dir = tmp.path().join("cfg");
+        let proj = tmp.path().join("my-proj");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(proj.join("compose.yaml"), "services: {}\n").unwrap();
+        let projects_toml = format!(
+            "[[projects]]\nalias = \"existing\"\nproject_root = {:?}\n",
+            proj.display().to_string()
+        );
+        fs::write(cfg_dir.join("projects.toml"), &projects_toml).unwrap();
+
+        let outcome = add_project(
+            &cfg_dir,
+            &AddProjectOptions {
+                path: proj.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            outcome,
+            AddProjectOutcome::AlreadyTracked {
+                existing_alias: "existing".to_string(),
+                projects_path: cfg_dir.join("projects.toml"),
+            }
+        );
+        // projects.toml was not rewritten with a duplicate entry.
+        assert_eq!(
+            fs::read_to_string(cfg_dir.join("projects.toml")).unwrap(),
+            projects_toml
+        );
     }
 }

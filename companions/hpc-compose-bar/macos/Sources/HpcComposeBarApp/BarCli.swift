@@ -20,6 +20,12 @@ struct CliResult: Sendable {
         let text = line ?? "exited with status \(status)"
         return text.count > 160 ? String(text.prefix(159)) + "…" : text
     }
+
+    /// `0.5.3` from the output of `--version` (`hpc-compose 0.5.3`).
+    var versionText: String? {
+        guard succeeded else { return nil }
+        return stdout.split(whereSeparator: \.isWhitespace).dropFirst().first.map(String.init)
+    }
 }
 
 /// Locates and runs the `hpc-compose-bar` CLI. Apps started from Finder or
@@ -38,7 +44,7 @@ enum BarCli {
         var path = (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
             .split(separator: ":")
             .map(String.init)
-        for extra in ["\(home)/.cargo/bin", "/opt/homebrew/bin", "/usr/local/bin"] where !path.contains(extra) {
+        for extra in ["\(home)/.local/bin", "\(home)/.cargo/bin", "/opt/homebrew/bin", "/usr/local/bin"] where !path.contains(extra) {
             path.append(extra)
         }
         env["PATH"] = path.joined(separator: ":")
@@ -50,7 +56,7 @@ enum BarCli {
     static func executable() -> URL? {
         let fm = FileManager.default
         if let explicit = ProcessInfo.processInfo.environment["HPC_COMPOSE_BAR_BIN"], !explicit.isEmpty {
-            return explicit.contains("/") ? URL(fileURLWithPath: explicit) : search(explicit)
+            return resolve(explicit)
         }
         if let sibling = Bundle.main.executableURL?
             .deletingLastPathComponent()
@@ -60,6 +66,11 @@ enum BarCli {
             return sibling
         }
         return search("hpc-compose-bar")
+    }
+
+    /// A tool given as a path, or as a name to find on the augmented `PATH`.
+    static func resolve(_ tool: String) -> URL? {
+        tool.contains("/") ? URL(fileURLWithPath: tool) : search(tool)
     }
 
     private static func search(_ name: String) -> URL? {

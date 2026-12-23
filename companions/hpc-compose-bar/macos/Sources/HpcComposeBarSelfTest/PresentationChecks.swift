@@ -173,17 +173,19 @@ func presentationChecks(
     check(offlineFleet.gpuJobsCounted == 0 && offlineFleet.powerW == nil,
           "an offline fleet contributes no current GPU or power totals")
     check(mixedFleet.gpuJobsReporting == 2 && mixedFleet.gpuJobsCounted == 1 && mixedFleet.powerW == 300
-            && mixedFleet.contributorNote == "from 1 of 2 jobs",
+            && mixedFleet.contributorNote == "from 1 of 2 jobs"
+            && mixedFleet.contributorDetail == "from 1 of 2 jobs (1 with old readings left out)",
           "fleet GPU and power leave out old GPU readings and say how many jobs they cover")
 
     // Life cycle, queued jobs, and the actions each allows.
     let queued = try card(jobJSON(id: "500", state: "PENDING", attention: "progressing", headline: "PENDING (Resources)"))
-    check(queued.lifecycle == .queued && queued.queueLine == "Queued · waiting for Resources",
+    check(queued.lifecycle == .queued && queued.queueLine == "Queued · waiting for free nodes",
           "a queued card says what it waits for: \(queued.queueLine ?? "")")
     let queuedPriority = try card(jobJSON(id: "501", state: "PENDING", attention: "progressing",
                                           headline: "PENDING · waiting for Priority"))
     let queuedNone = try card(jobJSON(id: "502", state: "PENDING", attention: "progressing", headline: "PENDING (None)"))
-    check(queuedPriority.queueReason == "Priority" && queuedNone.queueLine == "Queued",
+    check(queuedPriority.queueReason == "Priority"
+            && queuedPriority.queueLine == "Queued · other jobs have priority" && queuedNone.queueLine == "Queued",
           "both headline spellings give the queue reason; `None` is no reason")
     let queuedActions = jobActions(for: queued)
     check(queuedActions.change == .withdraw && queuedActions.changeUnavailable == nil
@@ -289,7 +291,8 @@ func presentationChecks(
     let groups = arrayGroups(arraySnap.jobs)
     let sweep = groups.values.first
     check(groups.count == 1 && sweep?.parentId == "501" && sweep?.tasks.first?.jobId == "501_3"
-            && sweep?.summary == "3 completed · 1 failed · task 3 out of memory",
+            && sweep?.summary == "3 completed · 1 failed · task 3 ran out of memory"
+            && sweep?.alertSummary == "1 failed, 3 done · task 3 ran out of memory",
           "an array lists its failed task first and sums up its tasks: \(sweep?.summary ?? "")")
     check(groupedJobList(arraySnap.jobs, all: arraySnap.jobs).map(\.id) == ["array|haicore|/501", "haicore|/777", "haicore|/502_0"],
           "the tasks of an array form one list entry; a lone task stays a job")
@@ -336,8 +339,8 @@ func presentationChecks(
     }
     let estimated = try session(", \"deadline_is_estimate\": true")
     let capped = try session("")
-    check(estimated.connectionDeadline(nowUnix: 1000) == "SSH estimated 10m left"
-            && capped.connectionDeadline(nowUnix: 1000) == "polling stops in 10m"
+    check(estimated.connectionDeadline(nowUnix: 1000) == "session may expire in ~10m"
+            && capped.connectionDeadline(nowUnix: 1000, timeZone: TimeZone(secondsFromGMT: 0)!) == "auto-refresh until 00:26"
             && estimated.connectionDeadline(nowUnix: 1700) == nil,
           "the SSH countdown says when it is an estimate (deadline_is_estimate), else names the keepalive cap: "
             + "\(estimated.connectionDeadline(nowUnix: 1000) ?? "nil") / \(capped.connectionDeadline(nowUnix: 1000) ?? "nil")")
@@ -490,7 +493,7 @@ func contractChecks(
     check(withSessions.isPaused(pausedSession) && !withSessions.isPaused(signInSession)
             && signInSession.projectRoot == "/work/b",
           "a session is paused when its projects are, and names the folder its sign-in runs in")
-    check(withSessions.signInDetail(on: signInSession) == "2 jobs not updating · Slurm mail configured for 1",
+    check(withSessions.signInDetail(on: signInSession) == "2 jobs not updating · Slurm will still email you about 1",
           "mail is counted for the jobs that configured it: \(withSessions.signInDetail(on: signInSession))")
 
     // Two login hosts sharing one profile name must isolate projects(on:) and isPaused(_:) by loginHost.

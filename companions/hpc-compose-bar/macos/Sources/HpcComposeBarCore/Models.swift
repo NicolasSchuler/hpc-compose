@@ -119,6 +119,9 @@ public struct PostMortemSnapshot: Codable, Sendable, Equatable {
     /// (`fix_command` in `snapshot.rs`); `nil` from an older poller or when
     /// `fix` is not an `hpc-compose` command.
     public let fixCommand: String?
+    /// What to change before the next run, as hpc-compose words it
+    /// (`recommendation` in `snapshot.rs`); `nil` when it names no remedy.
+    public let recommendation: String?
     public let phaseAtFailure: String?
     public let verifyVerdict: String?
     public let timeline: [PostMortemEventRow]
@@ -132,6 +135,7 @@ public struct PostMortemSnapshot: Codable, Sendable, Equatable {
         case likelyCause = "likely_cause"
         case fix
         case fixCommand = "fix_command"
+        case recommendation
         case phaseAtFailure = "phase_at_failure"
         case verifyVerdict = "verify_verdict"
         case timeline
@@ -145,6 +149,7 @@ public struct PostMortemSnapshot: Codable, Sendable, Equatable {
         likelyCause = try c.decodeIfPresent(String.self, forKey: .likelyCause)
         fix = try c.decodeIfPresent(String.self, forKey: .fix)
         fixCommand = c.lenient(String.self, forKey: .fixCommand).flatMap { $0.isEmpty ? nil : $0 }
+        recommendation = c.lenient(String.self, forKey: .recommendation).flatMap { $0.isEmpty ? nil : $0 }
         phaseAtFailure = try c.decodeIfPresent(String.self, forKey: .phaseAtFailure)
         verifyVerdict = try c.decodeIfPresent(String.self, forKey: .verifyVerdict)
         timeline = try c.decodeIfPresent([PostMortemEventRow].self, forKey: .timeline) ?? []
@@ -695,8 +700,9 @@ public struct BannerRequest: Sendable, Equatable, Identifiable {
     /// `JobCardSnapshot.id` of the card a click on the banner opens; empty
     /// when a click only opens the popover (banners about a cluster session).
     public let cardKey: String
-    /// Whether the banner plays the notification sound: urgent alerts only.
-    public let sound: Bool
+    /// Whether the banner plays the notification sound: urgent alerts, or
+    /// every alert when the user asks for it.
+    public var sound: Bool
     /// Unix timestamp when the underlying alert was released or transitioned.
     public let atUnix: UInt64
 
@@ -856,24 +862,36 @@ public struct JobCardSnapshot: Codable, Sendable, Identifiable, Equatable {
         postMortem?.timeline.first { !$0.collateral && $0.exitCode != nil }
     }
 
-    /// Mirrors `failure_headline` in `snapshot.rs`, built only from structured
-    /// fields. A finished job reads as scheduler state, decoded exit status,
-    /// and the first failing service/node (`OUT_OF_MEMORY · exit 137 (SIGKILL)
-    /// · vllm-server on node-01`); a job that is still running names its first
-    /// failing service instead of presenting its scheduler state as the
-    /// outcome (`vllm-server exited 137 (SIGKILL) on node-01 · job still running`).
+    /// What went wrong in plain words, built only from structured fields: the
+    /// cause and what happened to the first failing service (`Out of memory:
+    /// vllm-server was killed on node-01 (exit 137)`). A job that is still
+    /// running never presents its scheduler state as the outcome
+    /// (`vllm-server was killed on node-01 (exit 137) · job still running`).
+    /// Banners and other sinks carry the raw form (`failure_headline` in
+    /// `snapshot.rs`).
     public var failureHeadline: String {
         guard let pm = postMortem else { return headline }
         if !terminal, let row = firstFailure, let code = row.exitCode {
-            let place = row.node.map { " on \($0)" } ?? ""
-            return "\(row.service) exited \(exitCodeWithSignal(code))\(place) · job still running"
+            return "\(serviceFailure(row, code: code)) · job still running"
         }
-        var parts = [schedulerState]
-        if let code = pm.exitCode { parts.append(formatExitStatus(code)) }
-        if let row = firstFailure {
-            parts.append(row.node.map { "\(row.service) on \($0)" } ?? row.service)
+        let cause = plainEndState(schedulerStateName) ?? schedulerState
+        if let row = firstFailure, let code = row.exitCode {
+            return "\(cause): \(serviceFailure(row, code: code))"
         }
-        return parts.joined(separator: " · ")
+        return pm.exitCode.map { "\(cause) (exit \($0))" } ?? cause
+    }
+
+    /// `vllm-server was killed on node-01 (exit 137)`.
+    private func serviceFailure(_ row: PostMortemEventRow, code: Int) -> String {
+        let what: String
+        switch code {
+        case 137: what = "was killed"
+        case 143: what = "was stopped"
+        case let code where code > 128: what = "crashed"
+        case 0: what = "ended"
+        default: what = "exited with an error"
+        }
+        return "\(row.service) \(what)\(row.node.map { " on \($0)" } ?? "") (exit \(code))"
     }
 
     /// The hpc-compose rule (such as `service_failed`) behind the first
@@ -927,10 +945,10 @@ public struct JobCardSnapshot: Codable, Sendable, Identifiable, Equatable {
         (showsCpuTelemetry ? telemetry?.cpuUtilHistory : telemetry?.gpuUtilHistory) ?? []
     }
 
-    /// The time the full sparkline spans; `nil` while the slot spacing is
-    /// unknown.
-    public var historySpan: HistorySpan? {
-        telemetry?.historyIntervalSeconds.flatMap { HistorySpan(intervalSeconds: $0) }
+    /// Slots of `sparklineWindowSeconds`, so the same width stands for the
+    /// same time on every card; `nil` while the slot spacing is unknown.
+    public var sparklineSlots: Int? {
+        telemetry?.historyIntervalSeconds.map { max(2, Int(sparklineWindowSeconds / max(1, $0))) }
     }
 
     /// Pattern findings in the order they are drawn: `critical`, `warn`, then
@@ -1566,8 +1584,15 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
         }
     }
 
-    /// Header freshness pill copy for `freshness` at `nowUnix`.
-    public func freshnessLabel(_ freshness: Freshness, nowUnix: UInt64) -> String {
+    /// Header freshness pill copy for `freshness` at `nowUnix`, counting live
+    /// cluster sessions with `effectiveItemFreshness` so the header stays
+    /// consistent with the accounts footer when a poller stalls while another
+    /// cluster needs sign-in.
+    public func freshnessLabel(
+        _ freshness: Freshness,
+        nowUnix: UInt64,
+        pollIntervalOverride: UInt64? = nil
+    ) -> String {
         let dataAge = fleetDataAge(nowUnix: nowUnix)
         let ago: String? = dataAge.map { seconds in
             seconds < 2 ? "just now" : "\(shortAge(seconds)) ago"
@@ -1581,25 +1606,32 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
             switch state {
             case .active: break
             case .connectedIdle: if resting { return "Idle · last poll \(agoOrNever)" }
-            case .partial: return "\(polled)/\(projects.count) projects updating · \(agoOrNever)"
+            case .partial: return "\(polled) of \(projects.count) projects updating · \(agoOrNever)"
             case .paused: return "Paused · \(agoOrNever)"
             case .unreachable: return "Unreachable · \(agoOrNever)"
             case .unreadable: return "Unreadable records · \(agoOrNever)"
             case .misconfigured: return "projects.toml invalid"
             case .noProjects: return "No projects tracked"
             case .firstSync: return "Waiting for the first poll"
-            case .authRequired: return signInSummary
+            case .authRequired:
+                return signInSummary(nowUnix: nowUnix, pollIntervalOverride: pollIntervalOverride)
             }
         }
         switch freshness {
-        case .live: return "\(everySessionLive ? "Live" : liveSessionSummary) · \(agoOrNever)"
+        case .live:
+            let allLive = everySessionLive(nowUnix: nowUnix, pollIntervalOverride: pollIntervalOverride)
+            let prefix = allLive
+                ? "Live"
+                : liveSessionSummary(nowUnix: nowUnix, pollIntervalOverride: pollIntervalOverride)
+            return "\(prefix) · \(agoOrNever)"
         case .stale: return ago.map { "Delayed · \($0)" } ?? "Delayed · never updated"
         case .offline:
             guard lastSuccessUnix != nil || monitoringState == nil, let ago else {
                 return "Offline · never updated"
             }
             return "Offline · last update \(ago)"
-        case .authRequired: return signInSummary
+        case .authRequired:
+            return signInSummary(nowUnix: nowUnix, pollIntervalOverride: pollIntervalOverride)
         }
     }
 
@@ -1671,7 +1703,7 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
         return (session.note ?? "").contains("paused")
     }
 
-    /// `2 jobs not updating · Slurm mail configured for 1`: what a missing
+    /// `2 jobs not updating · Slurm will still email you about 1`: what a missing
     /// sign-in means for the running jobs polled through `session`. A poller
     /// that reports projects also says which jobs configured Slurm mail, so
     /// the mail clause counts those; an older one only says that some project
@@ -1689,8 +1721,8 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
         let mail = affected.filter { $0.notifyEmailConfigured == true }.count
         if mail == 0 { return count }
         return mail == affected.count
-            ? "\(count) · Slurm mail configured"
-            : "\(count) · Slurm mail configured for \(mail)"
+            ? "\(count) · Slurm will still email you"
+            : "\(count) · Slurm will still email you about \(mail)"
     }
 
     /// Projects that the last poll did not update, in `projects.toml` order.
@@ -1698,20 +1730,60 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
 
     private var liveSessions: Int { sessions.filter { $0.freshness == .live }.count }
 
+    private func effectiveLiveSessions(
+        nowUnix: UInt64,
+        pollIntervalOverride: UInt64? = nil
+    ) -> Int {
+        sessions.filter {
+            effectiveItemFreshness(
+                $0.freshness,
+                nowUnix: nowUnix,
+                pollIntervalOverride: pollIntervalOverride
+            ) == .live
+        }.count
+    }
+
     /// Whether every cluster session is live. A cluster without running jobs
     /// does not hold the fleet's freshness back, so the fleet can count as
     /// live while one of its sessions is not.
     public var everySessionLive: Bool { liveSessions == sessions.count }
 
-    /// `2/3 clusters live`: stands in for `Live` while `everySessionLive` is
-    /// false.
-    public var liveSessionSummary: String { "\(liveSessions)/\(sessions.count) clusters live" }
+    /// Time-aware counterpart of `everySessionLive` using `effectiveItemFreshness`.
+    public func everySessionLive(
+        nowUnix: UInt64,
+        pollIntervalOverride: UInt64? = nil
+    ) -> Bool {
+        effectiveLiveSessions(nowUnix: nowUnix, pollIntervalOverride: pollIntervalOverride) == sessions.count
+    }
 
-    /// `Sign-in needed · 2/3 live`: how many cluster sessions are live while
-    /// at least one needs a sign-in.
+    /// `2 of 3 clusters live`: stands in for `Live` while `everySessionLive`
+    /// is false.
+    public var liveSessionSummary: String { "\(liveSessions) of \(sessions.count) clusters live" }
+
+    /// Time-aware counterpart of `liveSessionSummary` using `effectiveItemFreshness`.
+    public func liveSessionSummary(
+        nowUnix: UInt64,
+        pollIntervalOverride: UInt64? = nil
+    ) -> String {
+        let count = effectiveLiveSessions(nowUnix: nowUnix, pollIntervalOverride: pollIntervalOverride)
+        return "\(count) of \(sessions.count) clusters live"
+    }
+
+    /// `Sign-in needed · 2 of 3 clusters live`: how many cluster sessions are
+    /// live while at least one needs a sign-in.
     public var signInSummary: String {
         guard !sessions.isEmpty else { return "Sign-in needed" }
-        return "Sign-in needed · \(liveSessions)/\(sessions.count) live"
+        return "Sign-in needed · \(liveSessionSummary)"
+    }
+
+    /// Time-aware counterpart of `signInSummary` so stale snapshots never claim
+    /// dead clusters are still live while the accounts footer shows 0 connected.
+    public func signInSummary(
+        nowUnix: UInt64,
+        pollIntervalOverride: UInt64? = nil
+    ) -> String {
+        guard !sessions.isEmpty else { return "Sign-in needed" }
+        return "Sign-in needed · \(liveSessionSummary(nowUnix: nowUnix, pollIntervalOverride: pollIntervalOverride))"
     }
 }
 
@@ -1730,14 +1802,14 @@ public extension ClusterSessionSnapshot {
     /// `horeka · sign-in needed`: title of the cluster's sign-in banner.
     var signInTitle: String { "\(profile) · sign-in needed" }
 
-    /// `2 jobs not updating · Slurm mail configured`: what the missing
+    /// `2 jobs not updating · Slurm will still email you`: what the missing
     /// sign-in means for the cluster's `affectedJobs` running jobs. The mail
     /// clause appears only when Slurm mail is configured for a project on the
-    /// cluster and a job could send any; it says nothing about delivery.
+    /// cluster and a job could send any.
     func signInDetail(affectedJobs: Int) -> String {
         guard affectedJobs > 0 else { return "no running jobs affected" }
         let jobs = affectedJobs == 1 ? "1 job not updating" : "\(affectedJobs) jobs not updating"
-        return notifyEmailConfigured ? "\(jobs) · Slurm mail configured" : jobs
+        return notifyEmailConfigured ? "\(jobs) · Slurm will still email you" : jobs
     }
 
     /// Whether `deadlineUnix` is the poller's estimate of when the shared
@@ -1746,14 +1818,16 @@ public extension ClusterSessionSnapshot {
     /// basis (only a keepalive cap is ever exact).
     var isDeadlineEstimate: Bool { deadlineIsEstimate == true || deadlineBasis != "keepalive_cap" }
 
-    /// `SSH estimated 9m left` while `deadlineUnix` is the poller's estimate
-    /// of when the shared SSH connection closes (about ten minutes after the
-    /// last poll), `polling stops in 2h 14m` when it is the configured
-    /// keepalive cap. Never a measured expiry.
-    func connectionDeadline(nowUnix: UInt64) -> String? {
+    /// `session may expire in ~9m` while `deadlineUnix` is the poller's
+    /// estimate of when the shared SSH connection closes (about ten minutes
+    /// after the last poll), `auto-refresh until 18:40` when it is the
+    /// configured keepalive cap. Never a measured expiry.
+    func connectionDeadline(nowUnix: UInt64, timeZone: TimeZone = .current) -> String? {
         guard let deadline = deadlineUnix, deadline > nowUnix else { return nil }
-        let left = formatSessionCountdown(remainingSeconds: deadline - nowUnix)
-        return isDeadlineEstimate ? "SSH estimated \(left) left" : "polling stops in \(left)"
+        if isDeadlineEstimate {
+            return "session may expire in ~\(formatSessionCountdown(remainingSeconds: deadline - nowUnix))"
+        }
+        return "auto-refresh until \(formatObservedAtTime(deadline, timeZone: timeZone))"
     }
 
     /// Tooltip for `connectionDeadline`.
@@ -1896,30 +1970,10 @@ public func alignedToHistorySlots(_ samples: [UInt8?], slots: Int = utilizationH
     return Array(repeating: nil, count: slots - newest.count) + newest
 }
 
-/// The time a full utilization history spans (slot spacing times slot count).
-public struct HistorySpan: Equatable, Sendable {
-    /// Caption over the sparkline: `2.5 MIN`, `15 MIN`, `45 S`, `1 H`.
-    public let caption: String
-    /// The same span in words: `2.5 minutes`, `45 seconds`, `1 hour`.
-    public let spoken: String
-
-    /// `nil` for a span that is zero or too long to be a history (a thousand
-    /// days or more).
-    public init?(intervalSeconds: UInt64, slots: Int = utilizationHistorySlots) {
-        let seconds = Double(intervalSeconds) * Double(slots)
-        let units: [(size: Double, limit: Double, caption: String, word: String)] = [
-            (1, 60, "S", "second"),
-            (60, 3600, "MIN", "minute"),
-            (3600, 48 * 3600, "H", "hour"),
-            (86400, 1000 * 86400, "D", "day"),
-        ]
-        guard seconds > 0, let unit = units.first(where: { seconds < $0.limit }) else { return nil }
-        let value = (seconds / unit.size * 10).rounded() / 10
-        let number = value.rounded() == value ? String(format: "%.0f", value) : String(format: "%.1f", value)
-        caption = "\(number) \(unit.caption)"
-        spoken = "\(number) \(unit.word)\(value == 1 ? "" : "s")"
-    }
-}
+/// The time every sparkline stands for, whatever the sampler's slot spacing:
+/// a shorter history starts further right, a longer one is cut to it. The
+/// pattern findings are computed over the same span.
+public let sparklineWindowSeconds: UInt64 = 15 * 60
 
 /// Power draw with three significant digits from one kilowatt up
 /// (`1.14 kW`, `12.3 kW`, `123 kW`), else whole watts (`432 W`), so the
@@ -1988,6 +2042,8 @@ public struct FleetGlance: Equatable, Sendable {
     /// and power totals include.
     public let gpuJobsReporting: Int
     public let gpuJobsCounted: Int
+    /// Reporting jobs with silent nodes, whose totals would be too low.
+    public let gpuJobsPartial: Int
     /// GPUs behind `gpuUtilPct` (one per job whose GPU count is unknown).
     public let gpusCounted: Int
     /// Clusters that run active jobs, sorted: the settings profile, else the
@@ -2037,6 +2093,7 @@ public struct FleetGlance: Equatable, Sendable {
         powerW = powers.isEmpty ? nil : powers.reduce(0, +)
         gpuJobsReporting = reporting.count
         gpuJobsCounted = observed.count
+        gpuJobsPartial = reporting.filter { !$0.isFullyObserved }.count
         gpusCounted = Int(gpus.reduce(0) { $0 + $1.count })
         activeClusters = Set(active.compactMap(\.clusterName)).sorted()
         hasLocalJobs = active.contains { $0.clusterName == nil }
@@ -2071,6 +2128,16 @@ public struct FleetGlance: Equatable, Sendable {
     public var contributorNote: String? {
         guard gpuJobsReporting > 0, gpuJobsCounted < gpuJobsReporting else { return nil }
         return "from \(gpuJobsCounted) of \(gpuJobsReporting) jobs"
+    }
+
+    /// `from 1 of 2 jobs (1 with partial readings left out)`: the note with
+    /// the reason, where there is room for it.
+    public var contributorDetail: String? {
+        contributorNote.map { note in
+            let left = gpuJobsReporting - gpuJobsCounted
+            let why = gpuJobsPartial == left ? "partial" : (gpuJobsPartial == 0 ? "old" : "partial or old")
+            return "\(note) (\(left) with \(why) readings left out)"
+        }
     }
 
     /// Where the active jobs run. A single cluster is named (`haicore`);
@@ -2141,6 +2208,111 @@ public struct FleetGlance: Equatable, Sendable {
     }
 }
 
+/// Hex values backing `DesignPalette`, verified against `schema/design-tokens.json`.
+public struct DesignPaletteHex: Equatable, Sendable {
+    public let surfaceBase: UInt32
+    public let surfaceCard: UInt32
+    public let surfaceInset: UInt32
+    public let borderHairline: UInt32
+    public let borderControl: UInt32
+    public let textPrimary: UInt32
+    public let textSecondary: UInt32
+    public let textMuted: UInt32
+    public let actionFill: UInt32
+    public let actionLabel: UInt32
+    public let actionTint: UInt32
+    public let degradedFill: UInt32
+    public let degradedLabel: UInt32
+    public let degradedKeyline: UInt32?
+    public let degradedTint: UInt32
+    public let healthyFill: UInt32
+    public let healthyLabel: UInt32
+    public let healthyTint: UInt32
+    public let authGlyph: UInt32
+    public let authBannerLabel: UInt32
+    public let authTint: UInt32
+
+    public static let dark = DesignPaletteHex(
+        surfaceBase: 0x1C1C1E,
+        surfaceCard: 0x2A2A2D,
+        surfaceInset: 0x141416,
+        borderHairline: 0x3A3A3F,
+        borderControl: 0x7C7C82,
+        textPrimary: 0xF5F5F7,
+        textSecondary: 0xC7C7CC,
+        textMuted: 0x98989D,
+        actionFill: 0xD55E00,
+        actionLabel: 0xFF7A33,
+        actionTint: 0x453226,
+        degradedFill: 0xE69F00,
+        degradedLabel: 0xE69F00,
+        degradedKeyline: nil,
+        degradedTint: 0x483D26,
+        healthyFill: 0x2FC99F,
+        healthyLabel: 0x2FC99F,
+        healthyTint: 0x2B433F,
+        authGlyph: 0x56B4E9,
+        authBannerLabel: 0x56B4E9,
+        authTint: 0x31404B
+    )
+
+    public static let light = DesignPaletteHex(
+        surfaceBase: 0xF5F5F7,
+        surfaceCard: 0xFFFFFF,
+        surfaceInset: 0xEBEBF0,
+        borderHairline: 0xE2E2E7,
+        borderControl: 0x8A8A8F,
+        textPrimary: 0x1D1D1F,
+        textSecondary: 0x515154,
+        textMuted: 0x6E6E73,
+        actionFill: 0xD55E00,
+        actionLabel: 0xB34E00,
+        actionTint: 0xFAECE0,
+        degradedFill: 0xE69F00,
+        degradedLabel: 0x7A4B00,
+        degradedKeyline: 0x7A4B00,
+        degradedTint: 0xFCF3E0,
+        healthyFill: 0x007A59,
+        healthyLabel: 0x007A59,
+        healthyTint: 0xE0EFEB,
+        authGlyph: 0x0072B2,
+        authBannerLabel: 0x00669E,
+        authTint: 0xE0EEF6
+    )
+
+    public static func formatHex(_ value: UInt32) -> String {
+        String(format: "#%06X", value)
+    }
+
+    /// Maps each `schema/design-tokens.json` dot-path inside `palettes.<scheme>`
+    /// to its uppercase `#RRGGBB` string (or `nil` for `null` keylines).
+    public var tokenMap: [String: String?] {
+        [
+            "neutrals.surface_base": Self.formatHex(surfaceBase),
+            "neutrals.surface_card": Self.formatHex(surfaceCard),
+            "neutrals.surface_inset": Self.formatHex(surfaceInset),
+            "neutrals.border_hairline": Self.formatHex(borderHairline),
+            "neutrals.border_control": Self.formatHex(borderControl),
+            "neutrals.text_primary": Self.formatHex(textPrimary),
+            "neutrals.text_secondary": Self.formatHex(textSecondary),
+            "neutrals.text_muted": Self.formatHex(textMuted),
+            "attention.action_required.fill": Self.formatHex(actionFill),
+            "attention.action_required.label": Self.formatHex(actionLabel),
+            "attention.action_required.banner_tint": Self.formatHex(actionTint),
+            "attention.degraded.fill": Self.formatHex(degradedFill),
+            "attention.degraded.label": Self.formatHex(degradedLabel),
+            "attention.degraded.keyline": degradedKeyline.map(Self.formatHex),
+            "attention.degraded.banner_tint": Self.formatHex(degradedTint),
+            "attention.healthy.fill": Self.formatHex(healthyFill),
+            "attention.healthy.label": Self.formatHex(healthyLabel),
+            "attention.healthy.banner_tint": Self.formatHex(healthyTint),
+            "freshness.auth_required.glyph_fill": Self.formatHex(authGlyph),
+            "freshness.auth_required.banner_label": Self.formatHex(authBannerLabel),
+            "freshness.auth_required.banner_tint": Self.formatHex(authTint),
+        ]
+    }
+}
+
 /// WCAG 2.1 AA / Machado-2009 verified design tokens matching `schema/design-tokens.json`.
 public struct DesignPalette: Sendable {
     public let surfaceBase: Color
@@ -2165,55 +2337,34 @@ public struct DesignPalette: Sendable {
     public let authBannerLabel: Color
     public let authTint: Color
 
-    public static func forScheme(_ scheme: ColorScheme) -> DesignPalette {
-        if scheme == .dark {
-            return DesignPalette(
-                surfaceBase: Color(hex: 0x1C1C1E),
-                surfaceCard: Color(hex: 0x2A2A2D),
-                surfaceInset: Color(hex: 0x141416),
-                borderHairline: Color(hex: 0x3A3A3F),
-                borderControl: Color(hex: 0x7C7C82),
-                textPrimary: Color(hex: 0xF5F5F7),
-                textSecondary: Color(hex: 0xC7C7CC),
-                textMuted: Color(hex: 0x98989D),
-                actionFill: Color(hex: 0xD55E00),
-                actionLabel: Color(hex: 0xFF7A33),
-                actionTint: Color(hex: 0x453226),
-                degradedFill: Color(hex: 0xE69F00),
-                degradedLabel: Color(hex: 0xE69F00),
-                degradedKeyline: .clear,
-                degradedTint: Color(hex: 0x483D26),
-                healthyFill: Color(hex: 0x2FC99F),
-                healthyLabel: Color(hex: 0x2FC99F),
-                healthyTint: Color(hex: 0x2B433F),
-                authGlyph: Color(hex: 0x56B4E9),
-                authBannerLabel: Color(hex: 0x56B4E9),
-                authTint: Color(hex: 0x31404B)
-            )
-        }
-        return DesignPalette(
-            surfaceBase: Color(hex: 0xF5F5F7),
-            surfaceCard: Color(hex: 0xFFFFFF),
-            surfaceInset: Color(hex: 0xEBEBF0),
-            borderHairline: Color(hex: 0xE2E2E7),
-            borderControl: Color(hex: 0x8A8A8F),
-            textPrimary: Color(hex: 0x1D1D1F),
-            textSecondary: Color(hex: 0x515154),
-            textMuted: Color(hex: 0x6E6E73),
-            actionFill: Color(hex: 0xD55E00),
-            actionLabel: Color(hex: 0xB34E00),
-            actionTint: Color(hex: 0xFAECE0),
-            degradedFill: Color(hex: 0xE69F00),
-            degradedLabel: Color(hex: 0x7A4B00),
-            degradedKeyline: Color(hex: 0x7A4B00),
-            degradedTint: Color(hex: 0xFCF3E0),
-            healthyFill: Color(hex: 0x007A59),
-            healthyLabel: Color(hex: 0x007A59),
-            healthyTint: Color(hex: 0xE0EFEB),
-            authGlyph: Color(hex: 0x0072B2),
-            authBannerLabel: Color(hex: 0x00669E),
-            authTint: Color(hex: 0xE0EEF6)
+    public static func fromHex(_ hex: DesignPaletteHex) -> DesignPalette {
+        DesignPalette(
+            surfaceBase: Color(hex: hex.surfaceBase),
+            surfaceCard: Color(hex: hex.surfaceCard),
+            surfaceInset: Color(hex: hex.surfaceInset),
+            borderHairline: Color(hex: hex.borderHairline),
+            borderControl: Color(hex: hex.borderControl),
+            textPrimary: Color(hex: hex.textPrimary),
+            textSecondary: Color(hex: hex.textSecondary),
+            textMuted: Color(hex: hex.textMuted),
+            actionFill: Color(hex: hex.actionFill),
+            actionLabel: Color(hex: hex.actionLabel),
+            actionTint: Color(hex: hex.actionTint),
+            degradedFill: Color(hex: hex.degradedFill),
+            degradedLabel: Color(hex: hex.degradedLabel),
+            degradedKeyline: hex.degradedKeyline.map(Color.init(hex:)) ?? .clear,
+            degradedTint: Color(hex: hex.degradedTint),
+            healthyFill: Color(hex: hex.healthyFill),
+            healthyLabel: Color(hex: hex.healthyLabel),
+            healthyTint: Color(hex: hex.healthyTint),
+            authGlyph: Color(hex: hex.authGlyph),
+            authBannerLabel: Color(hex: hex.authBannerLabel),
+            authTint: Color(hex: hex.authTint)
         )
+    }
+
+    public static func forScheme(_ scheme: ColorScheme) -> DesignPalette {
+        fromHex(scheme == .dark ? .dark : .light)
     }
 }
 

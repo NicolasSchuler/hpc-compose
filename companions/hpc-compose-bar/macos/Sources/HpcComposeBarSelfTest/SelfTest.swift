@@ -80,7 +80,7 @@ let fixture = """
     {"profile": "haicore", "login_host": "login1.haicore.example", "freshness": "live",
      "deadline_unix": 1600, "deadline_basis": "while_jobs_active", "notify_email_configured": false},
     {"profile": "haicore", "login_host": "login2.haicore.example", "freshness": "auth_required",
-     "notify_email_configured": true, "note": "SSH ControlMaster absent; 0 packets sent"}
+     "notify_email_configured": true, "note": "Not signed in: no SSH session is open (nothing was sent)"}
   ],
   "transitions": [
     {"job_id": "4242140", "display_name": "triton-resnet50-2node", "profile": "haicore", "kind": "exploded",
@@ -389,8 +389,8 @@ struct SelfTest {
         let degraded = snap.jobs[2]
         check(failed.id == "haicore|/4242137", "card key joins profile and job: \(failed.id)")
         check(
-            failed.failureHeadline == "OUT_OF_MEMORY · exit 137 (SIGKILL) · vllm-server on node-01",
-            "factual failure headline skips collateral rows: \(failed.failureHeadline)"
+            failed.failureHeadline == "Out of memory: vllm-server was killed on node-01 (exit 137)",
+            "plain failure headline skips collateral rows: \(failed.failureHeadline)"
         )
         check(failed.reasonKind == "service_failed", "rule comes from reason_kinds")
         check(failed.reasons == ["vllm-server exit 137 on node-01"], "reasons are plain summaries")
@@ -406,14 +406,14 @@ struct SelfTest {
         check(failed.observedAtUnix == 990 && running.observedAtUnix == nil, "observed_at_unix decodes")
         let liveFailure = try JSONDecoder().decode(JobCardSnapshot.self, from: Data(liveFailureJob.utf8))
         check(
-            liveFailure.failureHeadline == "server exited 137 (SIGKILL) on gpu-n007 · job still running",
+            liveFailure.failureHeadline == "server was killed on gpu-n007 (exit 137) · job still running",
             "a running job's failure names the service, not RUNNING: \(liveFailure.failureHeadline)"
         )
         let liveNoNode = try JSONDecoder().decode(
             JobCardSnapshot.self,
             from: Data(liveFailureJob.replacingOccurrences(of: ", \"node\": \"gpu-n007\"", with: "").utf8)
         )
-        check(liveNoNode.failureHeadline == "server exited 137 (SIGKILL) · job still running",
+        check(liveNoNode.failureHeadline == "server was killed (exit 137) · job still running",
               "live failure headline without a node: \(liveNoNode.failureHeadline)")
         check(failed.postMortem?.eventChain.isEmpty == true, "missing event_chain decodes as empty")
         let withChain = fixture.replacingOccurrences(
@@ -907,8 +907,7 @@ struct SelfTest {
         ))
         check(insightFleet.activeJobs == 1 && insightFleet.alerts == 0 && insightFleet.degradedJobs == 0,
               "a critical finding is no alert: the fleet glance counts none")
-        check(insightful.historySpan?.caption == "2.5 MIN" && insightful.historySpan?.spoken == "2.5 minutes",
-              "sparkline time scale: \(insightful.historySpan?.caption ?? "nil")")
+        check(insightful.sparklineSlots == 180, "5 s slots: \(insightful.sparklineSlots ?? 0) make 15 minutes")
         check(!insightful.showsCpuTelemetry && insightful.utilizationHistory == [88, 45, nil, 93],
               "a GPU job's sparkline is fed from the GPU history")
 
@@ -947,7 +946,7 @@ struct SelfTest {
             && before?.cpuUtilHistory.isEmpty == true && before?.patternFindings.isEmpty == true
             && before?.patternWindowSeconds == nil, "telemetry of an older hpc-compose decodes with the defaults")
         check(running.insights.isEmpty && running.insightWindow == nil && running.insightAccessibilityValue == nil
-            && running.historySpan == nil, "no findings and no slot spacing: no insight row, no time scale")
+            && running.sparklineSlots == nil, "no findings and no slot spacing: no insight row, no time scale")
         check(running.serviceRows.allSatisfy { $0.gpuUtilPct == nil && $0.gpuCount == nil && $0.waitingOn.isEmpty },
               "services of an older hpc-compose decode with the defaults")
         check(running.utilizationHistory == [88, 90, nil, 93] && failed.utilizationHistory.isEmpty,
@@ -974,7 +973,7 @@ struct SelfTest {
             && tolerated.serviceRows[0].gpuCount == nil && tolerated.serviceRows[1].gpuUtilPct == 100
             && tolerated.serviceRows[1].gpuCount == nil && tolerated.serviceRows[2].waitingOn.isEmpty,
             "service values of another type decode as absent; a share above 100 % is capped")
-        check(tolerated.insights.isEmpty && tolerated.historySpan == nil && tolerated.insightWindow == nil,
+        check(tolerated.insights.isEmpty && tolerated.sparklineSlots == nil && tolerated.insightWindow == nil,
               "nothing is drawn from values this version cannot read")
 
         // A CPU-only job draws its CPU history in the sparkline slot.
@@ -989,31 +988,21 @@ struct SelfTest {
         let aligner = try cpuOnly("{\"cpu_util_pct\": 87, \"cpu_util_history\": [80, null, 85], \"history_interval_seconds\": 10}")
         check(aligner.showsCpuTelemetry && !aligner.reportsGpuTelemetry && aligner.utilizationHistory == [80, nil, 85],
               "a CPU-only job's sparkline is fed from the CPU history")
-        check(aligner.historySpan?.caption == "5 MIN", "CPU sparkline time scale: \(aligner.historySpan?.caption ?? "nil")")
+        check(aligner.sparklineSlots == 90, "10 s CPU slots: \(aligner.sparklineSlots ?? 0) make 15 minutes")
         let alignerBefore = try cpuOnly("{\"cpu_util_pct\": 87}")
-        check(alignerBefore.showsCpuTelemetry && alignerBefore.utilizationHistory.isEmpty && alignerBefore.historySpan == nil,
+        check(alignerBefore.showsCpuTelemetry && alignerBefore.utilizationHistory.isEmpty && alignerBefore.sparklineSlots == nil,
               "without a CPU history a CPU-only job draws no sparkline")
         check(!walltime.showsCpuTelemetry && walltime.utilizationHistory.isEmpty, "no telemetry, no CPU reading")
         let gpuWithCpuHistory = try cpuOnly("{\"gpu_util_pct\": 70, \"gpu_util_history\": [70], \"cpu_util_history\": [20]}")
         check(!gpuWithCpuHistory.showsCpuTelemetry && gpuWithCpuHistory.utilizationHistory == [70],
               "a GPU job never draws its CPU history")
 
-        // The sparkline spans the same slots on every card, and its caption
-        // names the time those slots cover.
+        // The sparkline spans the same 15 minutes on every card.
         check(utilizationHistorySlots == 30, "history slots match GPU_UTIL_HISTORY_MAX")
         check(alignedToHistorySlots([1, nil, 3], slots: 5) == [nil, nil, 1, nil, 3], "a short history is right-aligned")
         check(alignedToHistorySlots([1, 2, 3, 4], slots: 3) == [2, 3, 4], "a long history keeps its newest samples")
         check(alignedToHistorySlots([]).count == 30 && alignedToHistorySlots(Array(repeating: 7, count: 40)).count == 30,
               "every sparkline has the same number of slots")
-        func span(_ interval: UInt64, slots: Int = utilizationHistorySlots) -> String {
-            HistorySpan(intervalSeconds: interval, slots: slots).map { "\($0.caption) | \($0.spoken)" } ?? "nil"
-        }
-        check(span(5) == "2.5 MIN | 2.5 minutes", "span of 5 s slots: \(span(5))")
-        check(span(30) == "15 MIN | 15 minutes", "span of 30 s slots: \(span(30))")
-        check(span(3, slots: 15) == "45 S | 45 seconds", "span under a minute: \(span(3, slots: 15))")
-        check(span(1) == "30 S | 30 seconds" && span(2) == "1 MIN | 1 minute", "span around a minute: \(span(1)), \(span(2))")
-        check(span(120) == "1 H | 1 hour" && span(180) == "1.5 H | 1.5 hours", "span in hours: \(span(120)), \(span(180))")
-        check(span(0) == "nil" && span(UInt64.max) == "nil", "a span of zero or beyond any history has no caption")
         check(formatInsightWindow(900) == "15 min" && formatInsightWindow(180) == "3 min", "insight window in minutes")
         check(formatInsightWindow(20) == "1 min" && formatInsightWindow(89) == "1 min" && formatInsightWindow(90) == "2 min",
               "insight window rounds to whole minutes, never to zero: \(formatInsightWindow(89))")
@@ -1030,7 +1019,7 @@ struct SelfTest {
               "observed-at caption uses the given time zone and a 24-hour clock")
 
         // Sign-in state: the header summary and the banner of each cluster.
-        check(snap.signInSummary == "Sign-in needed · 1/2 live", "sign-in summary: \(snap.signInSummary)")
+        check(snap.signInSummary == "Sign-in needed · 1 of 2 clusters live", "sign-in summary: \(snap.signInSummary)")
         let idleClusterOffline = try JSONDecoder().decode(
             BarSnapshot.self,
             from: Data(fixture.replacingOccurrences(of: "\"freshness\": \"auth_required\"", with: "\"freshness\": \"offline\"").utf8)
@@ -1038,13 +1027,13 @@ struct SelfTest {
         check(!snap.everySessionLive && !idleClusterOffline.everySessionLive && old.everySessionLive,
               "the header shows the live dot only while every cluster session is live")
         check(idleClusterOffline.effectiveFreshness(nowUnix: 1010) == .live
-            && idleClusterOffline.liveSessionSummary == "1/2 clusters live",
+            && idleClusterOffline.liveSessionSummary == "1 of 2 clusters live",
             "a cluster without running jobs can be offline while the fleet counts as live")
         let needsSignIn = snap.sessions[1]
         check(needsSignIn.signInTitle == "haicore · sign-in needed", "banner title: \(needsSignIn.signInTitle)")
-        check(needsSignIn.signInDetail(affectedJobs: 2) == "2 jobs not updating · Slurm mail configured"
-            && needsSignIn.signInDetail(affectedJobs: 1) == "1 job not updating · Slurm mail configured",
-            "account detail counts the stuck jobs and says only that Slurm mail is configured")
+        check(needsSignIn.signInDetail(affectedJobs: 2) == "2 jobs not updating · Slurm will still email you"
+            && needsSignIn.signInDetail(affectedJobs: 1) == "1 job not updating · Slurm will still email you",
+            "account detail counts the stuck jobs and says that Slurm mail goes on")
         check(snap.sessions[0].signInDetail(affectedJobs: 2) == "2 jobs not updating",
               "Slurm mail is only named when configured")
         check(needsSignIn.signInDetail(affectedJobs: 0) == "no running jobs affected", "banner detail without jobs")
@@ -1108,6 +1097,9 @@ struct SelfTest {
         check(multiAuth.effectiveItemFreshness(.live, nowUnix: 1010) == .live
             && multiAuth.effectiveItemFreshness(.live, nowUnix: 1200) == .stale,
             "fresh partial-auth snapshot keeps live clusters live while dead poller flips them stale")
+        check(multiAuth.freshnessLabel(.authRequired, nowUnix: 1010) == "Sign-in needed · 2 of 4 clusters live"
+            && multiAuth.freshnessLabel(.authRequired, nowUnix: 1200) == "Sign-in needed · 0 of 4 clusters live",
+            "header sign-in summary stays aligned with effectiveItemFreshness when poller stalls: \(multiAuth.freshnessLabel(.authRequired, nowUnix: 1200))")
 
         // Service tree: dependencies first, deepest dependency as parent.
         let chain = serviceDependencyOrder(failed.serviceRows)
@@ -1213,31 +1205,28 @@ struct SelfTest {
             check(ink(.progressing, freshness, at: centre) == true && ink(.progressing, freshness, at: rightHalf) == false
                 && ink(.progressing, freshness, at: leftHalf) == false,
                 "last-known progressing badge is a ring with a centre dot (\(freshness))")
-            for attention in [VisualAttention.healthy, .progressing, .completed] {
+            for attention in [VisualAttention.healthy, .progressing, .completed, .actionRequired] {
                 check(ink(attention, freshness, at: leftEdge) == true && ink(attention, freshness, at: rightEdge) == true,
                       "last-known \(attention) badge is outlined by a ring (\(freshness))")
             }
-            check(ink(.actionRequired, freshness, at: (10.25, 13.25)) == true
-                && ink(.actionRequired, freshness, at: (16.75, 13.25)) == true
-                && ink(.actionRequired, freshness, at: (10.25, 10.25)) == true
-                && ink(.actionRequired, freshness, at: (13.25, 10.25)) == true
-                && ink(.actionRequired, freshness, at: (13.25, 16.75)) == true
-                && ink(.actionRequired, freshness, at: centre) == false
-                && ink(.actionRequired, freshness, at: leftEdge) == false,
-                "last-known failure badge is an empty 7pt outlined square (\(freshness))")
+            check(ink(.actionRequired, freshness, at: centre) == true
+                && ink(.actionRequired, freshness, at: (12.25, 12.25)) == true
+                && ink(.actionRequired, freshness, at: (14.75, 12.25)) == true
+                && ink(.actionRequired, freshness, at: (13.25, 11.25)) == false
+                && ink(.actionRequired, freshness, at: (11.25, 13.25)) == false,
+                "last-known failure badge is a cross in a ring (\(freshness))")
             check(ink(.degraded, freshness, at: (13.25, 14.25)) == false && ink(.degraded, freshness, at: (13.25, 16.25)) == true,
                   "last-known degraded badge is a triangle outline (\(freshness))")
         }
-        // At 1x scale, the three outlined hollow badges (circle, triangle, square) are cleanly distinguishable.
+        // At 1x scale, the three outlined hollow badges (ring, triangle, ring with a cross) are cleanly distinguishable.
         let staleHealthy1x = icon(.healthy, .stale, scale: 1)
         let staleDegraded1x = icon(.degraded, .stale, scale: 1)
         let staleAction1x = icon(.actionRequired, .stale, scale: 1)
         check(staleHealthy1x != staleDegraded1x && staleDegraded1x != staleAction1x && staleHealthy1x != staleAction1x,
               "1x hollow badges for healthy, degraded, and action_required differ")
-        check(alpha(staleAction1x, scale: 1, 10.5, 10.5) > opaque
-            && alpha(staleAction1x, scale: 1, 16.5, 16.5) > opaque
-            && alpha(staleAction1x, scale: 1, 13.5, 13.5) < clear,
-            "1x last-known action_required badge draws an empty whole-pixel outlined square")
+        check(alpha(staleAction1x, scale: 1, 13.5, 13.5) > opaque
+            && alpha(staleHealthy1x, scale: 1, 13.5, 13.5) < clear,
+            "1x last-known action_required badge keeps the cross in its ring")
         check(ink(.degraded, .live, at: (13.25, 14.25)) == true, "live degraded badge is a solid triangle")
         check(ink(.actionRequired, .live, at: centre) == true && ink(.actionRequired, .live, at: rightEdge) == false,
               "live failure badge is a bare cross")
@@ -1271,14 +1260,23 @@ struct SelfTest {
         check(alpha(icon(.none, .live, pet: true), scale: 2, 9, 0.75) < clear, "resting pet has no z")
         for state in states {
             let face = icon(state.attention, state.freshness, pet: true)
-            let ticket = alpha(face, scale: 2, 16.25, 16.25) > opaque
-            check(ticket == (state.attention == .completed && state.freshness == .live),
-                  "only a live completion earns a ticket: \(state)")
+            // The lower right corner says the state on the face as on the
+            // chip: a badge, or a ticket, key, or slash in its place.
+            if state.attention != .none, state.freshness == .live || state.freshness == .stale {
+                let bare = icon(.none, state.freshness, pet: true)
+                let differs = [1, 2].allSatisfy { scale in
+                    let badge = icon(state.attention, state.freshness, pet: true, scale: scale)
+                    let plain = icon(.none, state.freshness, pet: true, scale: scale)
+                    let corner = [(13.5, 12.5), (15.5, 12.5), (14.5, 14.5), (12.5, 15.5), (16.5, 15.5), (14.5, 17.5)]
+                    return corner.contains { abs(Int(alpha(badge, scale: scale, $0.0, $0.1)) - Int(alpha(plain, scale: scale, $0.0, $0.1))) > 120 }
+                }
+                check(differs && face != bare, "Batch wears a legible status badge: \(state)")
+            }
             check(alpha(face, scale: 2, 0, 0) < clear, "transparent corner: \(state)")
         }
         let failedHop = icon(.actionRequired, .live, pet: true, pose: .celebrateHop)
-        check(alpha(failedHop, scale: 2, 10.25, 12.75) < clear, "a tap keeps the failure cross")
-        check(alpha(failedHop, scale: 2, 15.75, 15.25) < clear, "a tap cannot create a success ticket")
+        check(alpha(failedHop, scale: 2, 14.25, 14.25) > opaque && alpha(failedHop, scale: 2, 14.25, 12.25) < clear,
+              "a tap keeps the failure badge: it cannot create a success ticket")
         let closed = icon(.healthy, .live, pet: true, blink: .closedNew)
         for frame in [PetBlinkFrame.squashOld, .squashNew] {
             let squint = icon(.healthy, .live, pet: true, blink: frame)
@@ -1329,6 +1327,8 @@ struct SelfTest {
         check(derivePetState(snapshot: try petSnap(worst: "degraded", jobsJSON: "\(sweatingJob),\(dozingJob)"), nowUnix: petNow) == .dozing, "dozing beats sweating")
         let alertCovJob = jobJSON("106", extra: "\"telemetry\":{\"telemetry_uptime_pct\":32.0}")
         check(derivePetState(snapshot: try petSnap(worst: "degraded", jobsJSON: "\(dozingJob),\(alertCovJob)"), nowUnix: petNow) == .alert, "alert coverage beats dozing")
+
+        try viewModelAndTokenChecks(designTokensPath: value(of: "--design-tokens"))
 
         if let path = value(of: "--icon-sheet") {
             let scale = value(of: "--icon-scale").flatMap(Int.init) ?? 4

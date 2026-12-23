@@ -6,8 +6,9 @@
 //!   a knocked-out ring, hollow squares when the data is delayed, a slash when
 //!   offline, and a key glyph when sign-in is required.
 //! - Batch the lynx: the eyes show attention, the silhouette shows freshness,
-//!   and a confirmed completion earns a ticket. The macOS companion also
-//!   uses expressive poses and a three-frame transition blink.
+//!   the chip's badge sits in the lower right corner at 7/9 of its size, and a
+//!   confirmed completion earns a ticket there instead. The macOS companion
+//!   also uses expressive poses and a three-frame transition blink.
 //!
 //! Vector geometry (points, y down) is mirrored exactly by
 //! `MenuBarIconRenderer` in `macos/Sources/HpcComposeBarCore/MenuBarIcons.swift`:
@@ -25,8 +26,8 @@
 //!   Observed live the badge is solid (`◐` is a left half-disc completed by a
 //!   ring on the right); last known it is a 1.2pt outline: an empty ring
 //!   (healthy), a ring with a centre dot (progressing), a ring holding `✓`
-//!   (completed), an outlined square (action required, cleanly distinct from
-//!   both the ring and the triangle at 1x), or the `▲` outline (degraded).
+//!   (completed), a ring holding `✗` (action required), or the `▲` outline
+//!   (degraded).
 
 use crate::snapshot::{Freshness, PetState, VisualAttention};
 
@@ -286,6 +287,8 @@ const KEY_SVG: &str = r#"<path fill-rule="evenodd" d="M8.5,6A2.5,2.5 0 1 0 13.5,
     <path d="M3,5h6v2h-6Z M4,7h1v2h-1Z M6,7h1v2h-1Z" fill="currentColor"/>"#;
 /// Mask cut-out clearing the 1pt ring around the badge.
 const BADGE_CUT_SVG: &str = r##"<circle cx="13.5" cy="13.5" r="5.5" fill="#000"/>"##;
+/// [`BADGE_CUT_SVG`] for the smaller badge of the pet.
+const PET_BADGE_CUT_SVG: &str = r##"<circle cx="14.5" cy="14.5" r="4.28" fill="#000"/>"##;
 
 /// The 1.2pt ring that outlines a last-known badge.
 macro_rules! badge_ring_svg {
@@ -294,10 +297,11 @@ macro_rules! badge_ring_svg {
     };
 }
 
-/// Outlined square for a last-known `action_required` badge (7x7pt, 1.2pt
-/// wall, centered on `(13.5, 13.5)` so its edges land on whole pixels at 1x
-/// and stay cleanly distinct from the circular rings and hollow triangle).
-const ACTION_REQUIRED_HOLLOW_SVG: &str = r#"<path fill-rule="evenodd" d="M10,10h7v7h-7Z M11.2,11.2h4.6v4.6h-4.6Z" fill="currentColor"/>"#;
+/// The `✗` inside the ring of a last-known `action_required` badge.
+const ACTION_REQUIRED_HOLLOW_SVG: &str = concat!(
+    badge_ring_svg!(),
+    r#"<path d="M11.95,11.95L15.05,15.05M15.05,11.95L11.95,15.05" fill="none" stroke="currentColor" stroke-width="1.4"/>"#
+);
 
 fn badge_svg(attention: VisualAttention, hollow: bool) -> &'static str {
     match (attention, hollow) {
@@ -376,6 +380,19 @@ fn render_stack_svg(attention: VisualAttention, freshness: Freshness) -> String 
 {body}</svg>
 "#
     )
+}
+
+/// Whether Batch wears the chip's badge. The key, the offline slash, and the
+/// ticket of a live completion each take that corner for themselves.
+fn pet_carries_badge(attention: VisualAttention, freshness: Freshness) -> bool {
+    match freshness {
+        Freshness::Live => !matches!(
+            attention,
+            VisualAttention::None | VisualAttention::Completed
+        ),
+        Freshness::Stale => attention != VisualAttention::None,
+        Freshness::Offline | Freshness::AuthRequired => false,
+    }
 }
 
 /// Resting expressions are shared by the SVG and Linux tray renderers.
@@ -487,7 +504,11 @@ pub fn render_pet_pose_svg(
         eye_svg(lcx, left_eye, ink, keep),
         eye_svg(rcx, right_eye, ink, keep)
     );
-    if !auth && attention == VisualAttention::ActionRequired {
+    // The cross stays on the face only where no badge says it.
+    if !auth
+        && attention == VisualAttention::ActionRequired
+        && !pet_carries_badge(attention, freshness)
+    {
         face.push_str(&format!(
             r#"  <path d="M7.65,11L10.35,13.7M10.35,11L7.65,13.7" fill="none" stroke="{ink}" stroke-width="1.4" stroke-linecap="round"/>"#
         ));
@@ -592,6 +613,22 @@ pub fn render_pet_pose_svg(
         ),
         _ => {}
     }
+    if pet_carries_badge(attention, freshness) {
+        let mask_id = format!(
+            "hpc-pet-cut-{}-{}-{}-badge",
+            attention.as_str(),
+            freshness.as_str(),
+            pose.as_str()
+        );
+        content = format!(
+            r##"  <defs><mask id="{mask_id}"><rect width="18" height="18" fill="#fff"/>{PET_BADGE_CUT_SVG}</mask></defs>
+  <g mask="url(#{mask_id})">
+{content}  </g>
+  <g transform="translate(4 4) scale(0.7778)">{}</g>
+"##,
+            badge_svg(attention, hollow)
+        );
+    }
 
     format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" width="18" height="18" role="img" aria-label="hpc-compose Batch the lynx, {a}, {f}, {p}">
@@ -614,7 +651,7 @@ pub fn rasterize_argb32_24(
 ) -> Vec<u8> {
     let mut mask = [[false; 24]; 24];
     if pet {
-        draw_pet_bitmap_24(&mut mask, attention, freshness);
+        draw_pet_bitmap_24(&mut mask, attention, attention, freshness);
     } else {
         draw_stack_bitmap_24(&mut mask, attention, freshness);
     }
@@ -631,8 +668,9 @@ pub fn rasterize_pet_state_argb32_24(
     state: PetState,
     ink_rgb: [u8; 3],
 ) -> Vec<u8> {
-    let effective_attention = match state {
-        PetState::Alert => VisualAttention::ActionRequired,
+    let expression = match state {
+        // A degraded job alerts too, but the cross is for failures alone.
+        PetState::Alert => attention.worst(VisualAttention::Degraded),
         PetState::Celebrating => VisualAttention::Completed,
         PetState::Sleeping => VisualAttention::None,
         PetState::Loading => VisualAttention::Progressing,
@@ -640,7 +678,7 @@ pub fn rasterize_pet_state_argb32_24(
         PetState::Working | PetState::Sprinting => attention.worst(VisualAttention::Healthy),
     };
     let mut mask = [[false; 24]; 24];
-    draw_pet_bitmap_24(&mut mask, effective_attention, freshness);
+    draw_pet_bitmap_24(&mut mask, expression, attention, freshness);
     // Add crisp top-edge state cues in the 24x24 pixel grid so every PetState
     // is visually distinguishable in the Linux tray.
     match state {
@@ -924,20 +962,12 @@ fn badge_bitmap_12(attention: VisualAttention, hollow: bool) -> Option<[&'static
             ".XXX....XXX.",
             "............",
         ]),
-        (VisualAttention::ActionRequired, true) => Some([
-            "............",
-            ".XXXXXXXXXX.",
-            ".XXXXXXXXXX.",
-            ".XX......XX.",
-            ".XX......XX.",
-            ".XX......XX.",
-            ".XX......XX.",
-            ".XX......XX.",
-            ".XX......XX.",
-            ".XXXXXXXXXX.",
-            ".XXXXXXXXXX.",
-            "............",
-        ]),
+        (VisualAttention::ActionRequired, true) => Some(ringed_badge_12([
+            "XX.XX..XX.XX",
+            "XX...XX...XX",
+            "XX...XX...XX",
+            "XX.XX..XX.XX",
+        ])),
         (VisualAttention::Completed, false) => Some([
             "............",
             "............",
@@ -961,9 +991,130 @@ fn badge_bitmap_12(attention: VisualAttention, hollow: bool) -> Option<[&'static
     }
 }
 
+/// The 9x9 badge of the 24px lynx: the chip's badge in one-pixel lines.
+fn badge_bitmap_9(attention: VisualAttention, hollow: bool) -> Option<[&'static str; 9]> {
+    match (attention, hollow) {
+        (VisualAttention::None, _) => None,
+        (VisualAttention::Healthy, false) => Some([
+            "..XXXXX..",
+            ".XXXXXXX.",
+            "XXXXXXXXX",
+            "XXXXXXXXX",
+            "XXXXXXXXX",
+            "XXXXXXXXX",
+            "XXXXXXXXX",
+            ".XXXXXXX.",
+            "..XXXXX..",
+        ]),
+        (VisualAttention::Healthy, true) => Some([
+            "..XXXXX..",
+            ".X.....X.",
+            "X.......X",
+            "X.......X",
+            "X.......X",
+            "X.......X",
+            "X.......X",
+            ".X.....X.",
+            "..XXXXX..",
+        ]),
+        (VisualAttention::Progressing, false) => Some([
+            "..XXXXX..",
+            ".XXXX..X.",
+            "XXXXX...X",
+            "XXXXX...X",
+            "XXXXX...X",
+            "XXXXX...X",
+            "XXXXX...X",
+            ".XXXX..X.",
+            "..XXXXX..",
+        ]),
+        (VisualAttention::Progressing, true) => Some([
+            "..XXXXX..",
+            ".X.....X.",
+            "X.......X",
+            "X..XXX..X",
+            "X..XXX..X",
+            "X..XXX..X",
+            "X.......X",
+            ".X.....X.",
+            "..XXXXX..",
+        ]),
+        (VisualAttention::Degraded, false) => Some([
+            "....X....",
+            "....X....",
+            "...XXX...",
+            "...XXX...",
+            "..XXXXX..",
+            "..XXXXX..",
+            ".XXXXXXX.",
+            ".XXXXXXX.",
+            "XXXXXXXXX",
+        ]),
+        (VisualAttention::Degraded, true) => Some([
+            "....X....",
+            "....X....",
+            "...X.X...",
+            "...X.X...",
+            "..X...X..",
+            "..X...X..",
+            ".X.....X.",
+            ".X.....X.",
+            "XXXXXXXXX",
+        ]),
+        (VisualAttention::ActionRequired, false) => Some([
+            "XX.....XX",
+            "XXX...XXX",
+            ".XXX.XXX.",
+            "..XXXXX..",
+            "...XXX...",
+            "..XXXXX..",
+            ".XXX.XXX.",
+            "XXX...XXX",
+            "XX.....XX",
+        ]),
+        (VisualAttention::ActionRequired, true) => Some([
+            "..XXXXX..",
+            ".X.....X.",
+            "X.X...X.X",
+            "X..X.X..X",
+            "X...X...X",
+            "X..X.X..X",
+            "X.X...X.X",
+            ".X.....X.",
+            "..XXXXX..",
+        ]),
+        (VisualAttention::Completed, false) => Some([
+            ".........",
+            "........X",
+            ".......XX",
+            "......XX.",
+            "XX...XX..",
+            ".XX.XX...",
+            "..XXX....",
+            "...X.....",
+            ".........",
+        ]),
+        (VisualAttention::Completed, true) => Some([
+            "..XXXXX..",
+            ".X.....X.",
+            "X.....X.X",
+            "X.....X.X",
+            "X.X..X..X",
+            "X..X.X..X",
+            "X...X...X",
+            ".X.....X.",
+            "..XXXXX..",
+        ]),
+    }
+}
+
+/// Batch in 24px. `attention` picks the expression and `badge` the status the
+/// corner badge states: a pose such as lifting while a model loads changes
+/// the face, never the status.
 fn draw_pet_bitmap_24(
     mask: &mut [[bool; 24]; 24],
     attention: VisualAttention,
+    badge: VisualAttention,
     freshness: Freshness,
 ) {
     let mut body = [[false; 24]; 24];
@@ -1053,7 +1204,8 @@ fn draw_pet_bitmap_24(
     };
     stamp_eye(mask, 4, l_eye);
     stamp_eye(mask, 14, r_eye);
-    if attention == VisualAttention::ActionRequired && !auth {
+    if attention == VisualAttention::ActionRequired && !auth && !pet_carries_badge(badge, freshness)
+    {
         for (i, inset) in [0, 1, 1, 0].into_iter().enumerate() {
             fill_rect(mask, 9 + inset, 15 + i, 2, 1, ink);
             fill_rect(mask, 13 - inset, 15 + i, 2, 1, ink);
@@ -1063,7 +1215,8 @@ fn draw_pet_bitmap_24(
         fill_rect(mask, 9, 15, 6, 1, ink);
         fill_rect(mask, 10, 16, 4, 1, ink);
     }
-    if attention == VisualAttention::Completed && !hollow {
+    let ticket = attention == VisualAttention::Completed && !hollow;
+    if ticket {
         // The small ticket has two punched lines and a clear margin.
         fill_rect(mask, 14, 14, 10, 10, false);
         stamp(
@@ -1081,6 +1234,13 @@ fn draw_pet_bitmap_24(
                 ".....XX..",
             ],
         );
+    }
+    if !ticket
+        && pet_carries_badge(badge, freshness)
+        && let Some(rows) = badge_bitmap_9(badge, hollow)
+    {
+        fill_disc(mask, 19.5, 19.5, 5.7, false);
+        stamp(mask, 15, 15, &rows);
     }
     if auth {
         fill_rect(mask, 1, 17, 5, 5, true);
@@ -1167,12 +1327,7 @@ mod tests {
         for state in STATES {
             for freshness in FRESHES {
                 let ticket = state == VisualAttention::Completed && freshness == Freshness::Live;
-                let px = rasterize_argb32_24(state, freshness, true, [0; 3]);
-                assert_eq!(
-                    px[(22 * 24 + 20) * 4] == 255,
-                    ticket,
-                    "{state:?} {freshness:?}"
-                );
+                assert!(!(ticket && pet_carries_badge(state, freshness)));
                 for pose in PetPose::ALL {
                     for blink in [
                         None,
@@ -1185,7 +1340,7 @@ mod tests {
                         assert_eq!(
                             svg.contains("M7.65,11L10.35,13.7"),
                             state == VisualAttention::ActionRequired
-                                && freshness != Freshness::AuthRequired
+                                && freshness == Freshness::Offline
                         );
                     }
                 }
@@ -1221,18 +1376,13 @@ mod tests {
                 assert_eq!(
                     svg.contains(badge_ring_svg!()),
                     f != Freshness::Live
-                        && matches!(
-                            s,
-                            VisualAttention::Healthy
-                                | VisualAttention::Progressing
-                                | VisualAttention::Completed
-                        ),
-                    "last-known healthy/progressing/completed badges are outlined by a ring ({s:?}, {f:?})"
+                        && !matches!(s, VisualAttention::None | VisualAttention::Degraded),
+                    "every last-known badge but the triangle is outlined by a ring ({s:?}, {f:?})"
                 );
                 assert_eq!(
                     svg.contains(ACTION_REQUIRED_HOLLOW_SVG),
                     f != Freshness::Live && s == VisualAttention::ActionRequired,
-                    "last-known action_required badge is an outlined square ({s:?}, {f:?})"
+                    "a last-known action_required badge is a cross in a ring ({s:?}, {f:?})"
                 );
                 assert!(
                     !svg.contains("<rect x=\"1\" y=\"1\" width=\"12\""),
@@ -1335,12 +1485,13 @@ mod tests {
             );
             assert_eq!(
                 (
-                    alpha(ActionRequired, f, 13, 13),
+                    alpha(ActionRequired, f, 12, 18),
                     alpha(ActionRequired, f, 18, 18),
-                    alpha(Healthy, f, 13, 13)
+                    alpha(ActionRequired, f, 15, 16),
+                    alpha(ActionRequired, f, 18, 16)
                 ),
-                (255, 0, 0),
-                "outlined square clearly distinct from ring ({f:?})"
+                (255, 255, 255, 0),
+                "ring holding a cross ({f:?})"
             );
             assert_eq!(
                 (alpha(Completed, f, 12, 18), alpha(Completed, f, 16, 19)),
@@ -1353,6 +1504,78 @@ mod tests {
                 "triangle outline ({f:?})"
             );
         }
+    }
+
+    #[test]
+    fn pet_wears_the_status_badge_on_a_cleared_margin() {
+        use VisualAttention::{ActionRequired, Completed, Degraded, Healthy, Progressing};
+        let alpha = |attention, freshness, x: usize, y: usize| {
+            rasterize_argb32_24(attention, freshness, true, [1, 2, 3])[(y * 24 + x) * 4]
+        };
+        // The badge covers x, y = 15..24; (19, 19) is its centre.
+        for attention in [Healthy, Progressing, Degraded, ActionRequired] {
+            assert_eq!(
+                alpha(attention, Freshness::Live, 19, 19),
+                255,
+                "{attention:?}"
+            );
+            assert_eq!(
+                (
+                    alpha(VisualAttention::None, Freshness::Live, 14, 18),
+                    alpha(attention, Freshness::Live, 14, 18)
+                ),
+                (255, 0),
+                "the badge clears a margin out of the silhouette ({attention:?})"
+            );
+        }
+        assert_eq!(
+            (
+                alpha(Healthy, Freshness::Stale, 15, 19),
+                alpha(Healthy, Freshness::Stale, 19, 19),
+                alpha(ActionRequired, Freshness::Stale, 19, 19),
+                alpha(ActionRequired, Freshness::Stale, 17, 17)
+            ),
+            (255, 0, 255, 255),
+            "last known: an empty ring, or a ring holding a cross"
+        );
+        for state in STATES {
+            for freshness in FRESHES {
+                let svg = render_pet_pose_svg(state, freshness, PetPose::Rest, None);
+                assert_eq!(
+                    svg.contains(PET_BADGE_CUT_SVG),
+                    pet_carries_badge(state, freshness),
+                    "{state:?} {freshness:?}"
+                );
+            }
+            for freshness in [Freshness::Offline, Freshness::AuthRequired] {
+                assert!(!pet_carries_badge(state, freshness), "slash or key there");
+            }
+        }
+        assert!(pet_carries_badge(Completed, Freshness::Stale));
+
+        // A pose never changes the status: a degraded alert has no cross.
+        let tray = |attention, state| {
+            rasterize_pet_state_argb32_24(attention, Freshness::Live, state, [1, 2, 3])
+        };
+        let corner = |px: &[u8]| -> Vec<u8> {
+            (15..24)
+                .flat_map(|y| (15..24).map(move |x| (y * 24 + x) * 4))
+                .map(|at| px[at])
+                .collect()
+        };
+        assert_eq!(
+            corner(&tray(Degraded, PetState::Alert)),
+            corner(&rasterize_argb32_24(
+                Degraded,
+                Freshness::Live,
+                true,
+                [1, 2, 3]
+            ))
+        );
+        assert_ne!(
+            corner(&tray(Degraded, PetState::Alert)),
+            corner(&tray(ActionRequired, PetState::Alert))
+        );
     }
 
     #[test]
@@ -1375,15 +1598,17 @@ mod tests {
                 "svg {attention:?}"
             );
         }
-        // The slash spares the eyes and the cross of a failure.
+        // The slash spares the eyes, and the cross of a failure, which only
+        // the offline face carries: a stale one wears the badge instead.
         let alpha = |px: &[u8], x: usize, y: usize| px[(y * 24 + x) * 4];
         let failed = |f| rasterize_argb32_24(VisualAttention::ActionRequired, f, true, [1, 2, 3]);
         let (stale, offline) = (failed(Freshness::Stale), failed(Freshness::Offline));
-        for (x, y) in [(4, 10), (19, 12), (9, 15), (14, 18), (14, 15), (9, 18)] {
+        assert_eq!((alpha(&offline, 9, 18), alpha(&stale, 9, 18)), (255, 0));
+        for (x, y) in [(4, 10), (19, 12)] {
             assert_eq!(alpha(&stale, x, y), 255);
             assert_eq!(alpha(&stale, x, y), alpha(&offline, x, y), "({x}, {y})");
         }
-        assert_eq!((alpha(&offline, 19, 19), alpha(&stale, 19, 19)), (255, 0));
+        assert_eq!((alpha(&offline, 23, 15), alpha(&stale, 23, 15)), (255, 0));
     }
 
     #[test]

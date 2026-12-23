@@ -3,13 +3,35 @@ import HpcComposeBarCore
 import SwiftUI
 
 @main
+enum HpcComposeBarMain {
+    @MainActor
+    static func main() {
+        // Handle offscreen PNG rendering before NSApplicationMain / SwiftUI
+        // App bootstrap so headless CLI invocations work without an active
+        // GUI login session or WindowServer XPC handshake.
+        if let render = OffscreenRenderRequest(arguments: CommandLine.arguments) {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.prohibited)
+            exit(render.run())
+        }
+        HpcComposeBarApp.main()
+    }
+}
+
 struct HpcComposeBarApp: App {
     @NSApplicationDelegateAdaptor(BarAppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        Settings {
-            BarSettingsView()
-        }
+        // The delegate owns the Settings window: SwiftUI cannot open its own
+        // from a popover hosted in AppKit. The scene only gives the app a
+        // menu, whose Settings item (⌘,) opens the same window.
+        Settings { EmptyView() }
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button("Settings…") { appDelegate.showSettings() }
+                        .keyboardShortcut(",", modifiers: .command)
+                }
+            }
     }
 }
 
@@ -20,6 +42,7 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var vm: BarViewModel?
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
+    private var settingsWindow: NSWindow?
     private var hoverTracker: StatusItemHoverTracker?
     private var defaultsObserver: NSObjectProtocol?
 
@@ -29,9 +52,6 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if let render = OffscreenRenderRequest(arguments: CommandLine.arguments) {
-            exit(render.run())
-        }
         let vm = BarViewModel()
         self.vm = vm
 
@@ -66,6 +86,7 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         vm.iconInputsChanged = { [weak self] in self?.refreshStatusItem() }
         vm.onRequestPopover = { [weak self] in self?.showPopover() }
+        vm.onRequestSettings = { [weak self] in self?.showSettings() }
         defaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
             object: nil,
@@ -94,6 +115,23 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
+    }
+
+    func showSettings() {
+        guard let vm else { return }
+        popover?.performClose(nil)
+        if settingsWindow == nil {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: BarSettingsView(vm: vm)))
+            window.title = "hpc-compose-bar Settings"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.center()
+            settingsWindow = window
+        }
+        vm.refreshLaunchAtLogin()
+        Task { await vm.loadToolInfo() }
+        NSApp.activate()
+        settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
     func popoverDidShow(_ notification: Notification) {

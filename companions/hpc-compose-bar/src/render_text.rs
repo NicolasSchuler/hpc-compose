@@ -220,6 +220,20 @@ pub(crate) fn monitoring_summary(snapshot: &BarSnapshot, fresh: Freshness) -> &'
     }
 }
 
+/// What a freshness means to a reader: `sign-in needed`, not `auth_required`.
+pub(crate) fn freshness_label(fresh: Freshness) -> &'static str {
+    match fresh {
+        Freshness::AuthRequired => "sign-in needed",
+        other => other.as_str(),
+    }
+}
+
+/// `1 job`, `3 jobs`.
+pub(crate) fn count_noun(count: usize, noun: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{plural}")
+}
+
 /// One line on what monitoring can say as a whole, with the age of the last
 /// successful poll when it is not current.
 fn monitoring_line(snapshot: &BarSnapshot, now_unix: u64) -> String {
@@ -275,7 +289,7 @@ fn glyph_for(attention: VisualAttention, hollow: bool, ascii: bool) -> String {
 /// Characters kept of a finding's headline in a submenu or tooltip line.
 const INSIGHT_HEADLINE_MAX_CHARS: usize = 60;
 
-/// `insight: dips to 45% about every 1m (last 15 min)`: the job's leading
+/// `insight: dips to 45% about every 6m (last 15 min)`: the job's leading
 /// pattern finding as one line of neutral text for its submenu or tooltip
 /// (never for the always-visible bar text). The caller escapes it for its
 /// host. `None` for a finished job and for a job without findings.
@@ -710,10 +724,10 @@ pub fn render_swiftbar(
         escape_swiftbar_text(&monitoring_line(snapshot, now_unix))
     ));
     lines.push(format!(
-        "freshness: {} · {} job(s) · {} cluster(s) | size=11",
-        fresh.as_str(),
-        snapshot.jobs.len(),
-        snapshot.sessions.len()
+        "{} · {} on {} | size=11",
+        freshness_label(fresh),
+        count_noun(snapshot.jobs.len(), "job"),
+        count_noun(snapshot.sessions.len(), "cluster")
     ));
     for line in project_problem_lines(snapshot, now_unix, 3) {
         lines.push(format!("{} | size=11", escape_swiftbar_text(&line)));
@@ -1059,7 +1073,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             lines[headline_at + 1],
-            "--insight: dips to 45% about every 1m (last 15 min) | size=11 emojize=false \
+            "--insight: dips to 45% about every 6m (last 15 min) | size=11 emojize=false \
              symbolize=false ansi=false"
         );
         assert!(lines[headline_at + 2].starts_with("--Copy Watch command"));
@@ -1074,7 +1088,7 @@ mod tests {
 
         let (text, tooltip) = tooltip_of(&snap);
         assert!(!text.contains("insight"), "nothing in the bar text");
-        assert!(tooltip.contains("\n  insight: dips to 45% about every 1m (last 15 min)\n"));
+        assert!(tooltip.contains("\n  insight: dips to 45% about every 6m (last 15 min)\n"));
         for styled in [false, true] {
             let tmux = render_tmux(&snap, now, GlanceMode::Counts, styled, false, true, false);
             assert!(!tmux.contains("insight") && !tmux.contains("dips"));
@@ -1090,7 +1104,7 @@ mod tests {
         let telemetry = running.telemetry.as_mut().unwrap();
         telemetry.pattern_findings.reverse();
         telemetry.pattern_window_seconds = None;
-        assert!(swiftbar(&snap).contains("--insight: dips to 45% about every 1m | size=11"));
+        assert!(swiftbar(&snap).contains("--insight: dips to 45% about every 6m | size=11"));
         let running = snap
             .jobs
             .iter_mut()

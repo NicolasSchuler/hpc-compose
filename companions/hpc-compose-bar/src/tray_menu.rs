@@ -13,12 +13,13 @@ use clap::ValueEnum;
 
 use crate::launcher::HandOffAction;
 use crate::render_text::{
-    action_label, format_age, jobs_by_priority, monitoring_summary, primary_action,
+    action_label, count_noun, format_age, freshness_label, jobs_by_priority, monitoring_summary,
+    primary_action,
 };
 use crate::sanitize::{middle_ellipsis, sanitize_remote_text};
 use crate::snapshot::{
     BarSnapshot, ClusterSessionSnapshot, Freshness, JobCardSnapshot, MonitoringState,
-    ProjectPollState, effective_freshness,
+    ProjectPollState, VisualAttention, effective_freshness,
 };
 
 /// Jobs listed before `+N more`.
@@ -194,6 +195,22 @@ pub fn tray_menu_model(snap: &BarSnapshot, now_unix: u64) -> Vec<TrayMenuEntry> 
     entries
 }
 
+/// `3 need attention` (failed and degraded jobs), else the best news there
+/// is; nothing to say without jobs.
+fn attention_note(snap: &BarSnapshot) -> Option<String> {
+    let calm = match snap.counts.action_required + snap.counts.degraded {
+        0 => match snap.worst_attention {
+            VisualAttention::Healthy => "running normally",
+            VisualAttention::Progressing => "waiting or starting",
+            VisualAttention::Completed => "finished",
+            _ => return None,
+        },
+        1 => return Some("1 needs attention".to_string()),
+        n => return Some(format!("{n} need attention")),
+    };
+    Some(calm.to_string())
+}
+
 /// Tooltip title and description (neutral text; the adapter escapes it as
 /// markup).
 #[must_use]
@@ -210,11 +227,11 @@ pub fn tray_tool_tip_with_pet(snap: &BarSnapshot, now_unix: u64, pet: bool) -> (
     let title = if snap.demo {
         "hpc-compose · example data".to_string()
     } else {
-        format!(
-            "hpc-compose · {} ({})",
-            snap.worst_attention.as_str(),
-            fresh.as_str()
-        )
+        std::iter::once("hpc-compose".to_string())
+            .chain(attention_note(snap))
+            .chain((fresh != Freshness::Live).then(|| freshness_label(fresh).to_string()))
+            .collect::<Vec<_>>()
+            .join(" · ")
     };
     let state = snap
         .monitoring_state
@@ -227,9 +244,9 @@ pub fn tray_tool_tip_with_pet(snap: &BarSnapshot, now_unix: u64, pet: bool) -> (
         String::new()
     };
     let description = format!(
-        "{state}{} job(s), {} cluster(s){pet_note}",
-        snap.jobs.len(),
-        snap.sessions.len()
+        "{state}{} on {}{pet_note}",
+        count_noun(snap.jobs.len(), "job"),
+        count_noun(snap.sessions.len(), "cluster")
     );
     (title, description)
 }
@@ -238,8 +255,7 @@ pub fn tray_tool_tip_with_pet(snap: &BarSnapshot, now_unix: u64, pet: bool) -> (
 mod tests {
     use super::*;
     use crate::snapshot::{
-        ProjectStatusSnapshot, VisualAttention, demo_snapshot, job_actions, reduce_fleet,
-        reduce_monitoring_state,
+        ProjectStatusSnapshot, demo_snapshot, job_actions, reduce_fleet, reduce_monitoring_state,
     };
 
     fn real(mut snap: BarSnapshot) -> BarSnapshot {
@@ -350,6 +366,27 @@ mod tests {
     }
 
     #[test]
+    fn tooltip_title_counts_the_jobs_needing_attention_in_plain_words() {
+        let now = 1_765_100_000;
+        let mut snap = real(demo_snapshot(now));
+        let title = |snap: &BarSnapshot| tray_tool_tip(snap, now).0;
+        let urgent = snap.counts.action_required + snap.counts.degraded;
+        assert!(urgent > 1);
+        assert_eq!(
+            title(&snap),
+            format!("hpc-compose · {urgent} need attention · sign-in needed")
+        );
+        snap.jobs.truncate(1);
+        snap.sessions.clear();
+        (snap.worst_attention, _, snap.counts) = reduce_fleet(&snap.jobs, &snap.sessions);
+        snap.fleet_freshness = Freshness::Live;
+        assert_eq!(title(&snap), "hpc-compose · 1 needs attention");
+        snap.jobs[0].attention = VisualAttention::Healthy;
+        (snap.worst_attention, _, snap.counts) = reduce_fleet(&snap.jobs, &snap.sessions);
+        assert_eq!(title(&snap), "hpc-compose · running normally");
+    }
+
+    #[test]
     fn example_data_and_unreachable_projects_are_said_and_offer_no_command() {
         let now = 1_765_100_000;
         let demo = demo_snapshot(now);
@@ -378,10 +415,10 @@ mod tests {
             ]
         );
         let (title, description) = tray_tool_tip(&failed_first, now);
-        assert_eq!(title, "hpc-compose · none (offline)");
+        assert_eq!(title, "hpc-compose · offline");
         assert_eq!(
             description,
-            "cannot reach hpc-compose · retrying · 0 job(s), 0 cluster(s)"
+            "cannot reach hpc-compose · retrying · 0 jobs on 0 clusters"
         );
     }
 

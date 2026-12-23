@@ -5,7 +5,8 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use hpc_compose_bar::config::{
-    GlanceMode, default_config_dir, default_state_dir, load_config, load_projects,
+    AddProjectOptions, AddProjectOutcome, GlanceMode, add_project, default_config_dir,
+    default_config_toml, default_state_dir, load_config, load_projects,
 };
 use hpc_compose_bar::fetch_guard::poll_all_projects_with_lock;
 use hpc_compose_bar::icons::{BlinkFrame, PetPose, render_icon_svg, render_pet_pose_svg};
@@ -31,8 +32,10 @@ use hpc_compose_bar::snapshot::{
     about = "Ambient visibility and policy-safe notifications for hpc-compose"
 )]
 struct Cli {
+    /// Directory containing config.toml and projects.toml (overrides XDG_CONFIG_HOME)
     #[arg(long, global = true)]
     config_dir: Option<PathBuf>,
+    /// Directory storing snapshot.json, prompt.json, and alert ledgers (overrides XDG_STATE_HOME)
     #[arg(long, global = true)]
     state_dir: Option<PathBuf>,
     #[command(subcommand)]
@@ -144,15 +147,14 @@ impl From<FreshArg> for Freshness {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Poll tracked projects through the fail-closed 0-packet 2FA guard, write
-    /// snapshot.json, and send alerts for new job and cluster sign-in transitions
+    /// Poll tracked projects (reuses open SSH sessions only, never prompts for 2FA)
     Poll {
         /// Write a fabricated example snapshot instead. It is marked as
         /// example data, never sends alerts, and sets the real snapshot
         /// aside: the next ordinary poll resumes from it
         #[arg(long)]
         demo: bool,
-        /// User-triggered poll: bypasses the keepalive policy pause
+        /// User-triggered poll: bypasses the keepalive policy pause and prints a summary line
         #[arg(long)]
         manual: bool,
         /// Print the resulting snapshot as JSON, including the alerts this
@@ -167,25 +169,33 @@ enum Commands {
     },
     /// Render snapshot.json for tmux, SwiftBar, or Waybar (never performs network I/O)
     Render {
+        /// Status-bar host format to render (tmux, swiftbar, or waybar)
         target: RenderTarget,
+        /// Override status-line density (icon, worst, or counts)
         #[arg(long)]
         glance: Option<GlanceArg>,
+        /// Emit tmux color styling sequences (tmux target only)
         #[arg(long)]
         styled: bool,
+        /// Use the light-theme color palette when --styled is set
         #[arg(long)]
         light: bool,
         /// Prefix the status line with Batch the lynx's five-character face
         #[arg(long)]
         pet: bool,
+        /// Use plain ASCII status glyphs instead of Unicode symbols
         #[arg(long)]
         ascii: bool,
+        /// Render the built-in example snapshot instead of reading snapshot.json
         #[arg(long)]
         demo: bool,
     },
     /// Emit an 18pt monochrome SVG of the GPU waveform or Batch the lynx
     Icon {
+        /// Visual attention state to draw
         #[arg(long, value_enum, default_value_t = StateArg::Healthy)]
         state: StateArg,
+        /// Freshness state to draw (live filled, stale/offline hollow, auth-required key)
         #[arg(long, value_enum, default_value_t = FreshArg::Live)]
         freshness: FreshArg,
         /// Draw Batch the lynx instead of the GPU waveform
@@ -197,6 +207,32 @@ enum Commands {
         /// Blink frame for Batch (1 and 3 squint, 2 closes the eyes)
         #[arg(long)]
         blink_frame: Option<u8>,
+    },
+    /// Inspect effective configuration or print a commented default config.toml
+    Config {
+        /// Print a fully commented default config.toml documenting all options
+        #[arg(long)]
+        print_defaults: bool,
+    },
+    /// Register a project directory in projects.toml for ambient monitoring
+    Add {
+        /// Project directory to track (defaults to the current directory)
+        path: Option<PathBuf>,
+        /// Display alias for menus and alerts (defaults to the directory name)
+        #[arg(long)]
+        alias: Option<String>,
+        /// Compose file inside the project directory (auto-discovered if omitted)
+        #[arg(long)]
+        compose_file: Option<String>,
+        /// Cluster settings profile passed via --profile
+        #[arg(long)]
+        profile: Option<String>,
+        /// SSH login host passed via --remote (host or user@host)
+        #[arg(long)]
+        remote: Option<String>,
+        /// Print the projects.toml entry without modifying disk
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Launch a validated argv-only hpc-compose command in the user's terminal
     Open {
@@ -223,23 +259,31 @@ enum Commands {
     /// yet; if the job runs again, the acknowledgment lapses). Supply its
     /// exact --profile and --remote when configured.
     Ack {
+        /// Finished job ID to acknowledge
         #[arg(long)]
         job: String,
+        /// Cluster settings profile configured for the job
         #[arg(long)]
         profile: Option<String>,
+        /// SSH login host configured for the job
         #[arg(long)]
         remote: Option<String>,
     },
     /// Snooze a job and annotate its job root. Supply its exact --profile and --remote when configured.
     Snooze {
+        /// Job ID whose non-urgent alerts should be snoozed
         #[arg(long)]
         job: String,
+        /// Cluster settings profile configured for the job
         #[arg(long)]
         profile: Option<String>,
+        /// SSH login host configured for the job
         #[arg(long)]
         remote: Option<String>,
+        /// Local job directory where the snooze annotation is recorded
         #[arg(long)]
         job_root: PathBuf,
+        /// Duration of the snooze in minutes
         #[arg(long, default_value_t = 60)]
         minutes: u64,
     },
@@ -251,6 +295,7 @@ enum Commands {
         /// Use dark ink for a light panel
         #[arg(long)]
         light: bool,
+        /// Display the built-in example snapshot instead of reading snapshot.json
         #[arg(long)]
         demo: bool,
     },
@@ -327,11 +372,91 @@ fn refuse_example_job(state_dir: &Path, target: &HandOffTarget) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if matches!(
+        cli.command,
+        Commands::Config {
+            print_defaults: true
+        }
+    ) {
+        print!("{}", default_config_toml());
+        return Ok(());
+    }
     let cfg_dir = cli.config_dir.unwrap_or_else(default_config_dir);
     let state_dir = cli.state_dir.unwrap_or_else(default_state_dir);
     let config = load_config(&cfg_dir)?;
 
     match cli.command {
+        Commands::Config {
+            print_defaults: false,
+        } => {
+            println!(
+                "# Effective config from {}",
+                cfg_dir.join("config.toml").display()
+            );
+            print!("{}", toml::to_string_pretty(&config)?);
+        }
+        Commands::Config {
+            print_defaults: true,
+        } => unreachable!("handled before load_config"),
+        Commands::Add {
+            path,
+            alias,
+            compose_file,
+            profile,
+            remote,
+            dry_run,
+        } => {
+            let outcome = add_project(
+                &cfg_dir,
+                &AddProjectOptions {
+                    path: path.unwrap_or_else(|| PathBuf::from(".")),
+                    alias,
+                    compose_file,
+                    profile,
+                    remote,
+                    dry_run,
+                },
+            )?;
+            match outcome {
+                AddProjectOutcome::Added {
+                    project,
+                    projects_path,
+                } => {
+                    let mut details = vec![project.project_root.display().to_string()];
+                    if let Some(cf) = project.configured_compose_file() {
+                        details.push(cf.to_string());
+                    }
+                    if let Some(p) = project.profile.as_deref() {
+                        details.push(format!("profile={p}"));
+                    }
+                    if let Some(r) = project.remote.as_deref() {
+                        details.push(format!("remote={r}"));
+                    }
+                    println!(
+                        "Added project '{}' ({}) to {}",
+                        project.alias,
+                        details.join(", "),
+                        projects_path.display()
+                    );
+                }
+                AddProjectOutcome::AlreadyTracked {
+                    existing_alias,
+                    projects_path,
+                } => {
+                    println!(
+                        "Already tracked as '{existing_alias}' in {}",
+                        projects_path.display()
+                    );
+                }
+                AddProjectOutcome::DryRun {
+                    entry_toml,
+                    projects_path,
+                    ..
+                } => {
+                    print!("# Would add to {}\n{entry_toml}", projects_path.display());
+                }
+            }
+        }
         Commands::Poll {
             demo,
             manual,
@@ -369,6 +494,31 @@ fn main() -> Result<()> {
             drop(lock);
             if json {
                 println!("{}", serde_json::to_string_pretty(&snap)?);
+            } else if manual {
+                let projects_n = if demo {
+                    snap.sessions.len()
+                } else {
+                    snap.projects.len()
+                };
+                let jobs_n = snap.jobs.len();
+                let attn_n = snap.counts.action_required;
+                let degraded_n = snap.counts.degraded;
+                let attention_summary = if degraded_n > 0 {
+                    format!("{attn_n} need attention, {degraded_n} degraded")
+                } else {
+                    format!("{attn_n} need attention")
+                };
+                let snapshot_path = state_dir.join("snapshot.json");
+                println!(
+                    "Polled {projects_n} {}: {jobs_n} {} ({attention_summary}). Wrote {}",
+                    if projects_n == 1 {
+                        "project"
+                    } else {
+                        "projects"
+                    },
+                    if jobs_n == 1 { "job" } else { "jobs" },
+                    snapshot_path.display()
+                );
             }
         }
         Commands::Render {

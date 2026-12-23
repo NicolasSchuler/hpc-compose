@@ -10,7 +10,13 @@ typealias ViewState<Value> = SwiftUI.State<Value>
 
 enum PopoverLayout {
     static let width: CGFloat = 380
-    static let maxHeight: CGFloat = 640
+    /// The tallest popover of an offscreen render, which has no screen.
+    static let offscreenMaxHeight: CGFloat = 640
+    /// The tallest popover on the current screen: most of it, but no more
+    /// than a list anyone would scan.
+    @MainActor static var screenMaxHeight: CGFloat {
+        min((NSScreen.main?.visibleFrame.height ?? 900) * 0.8, 900)
+    }
     static let headerHeight: CGFloat = 52
     static let tabsHeight: CGFloat = 40
     static let errorHeight: CGFloat = 26
@@ -52,9 +58,8 @@ private struct BottomChromeHeightKey: PreferenceKey {
 /// offscreen through `NSHostingView` (see `OffscreenRenderRequest`).
 struct PopoverContentView: View {
     @ObservedObject var vm: BarViewModel
-    /// The tallest the popover gets; offscreen renders may ask for more to
-    /// show a whole expanded card.
-    var maxHeight: CGFloat = PopoverLayout.maxHeight
+    /// The tallest the popover gets; `nil` follows the screen it is on.
+    var maxHeight: CGFloat?
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(BarDefaults.petEnabled) private var petEnabled = true
     @AppStorage(BarDefaults.menuBarIcon) private var menuBarIcon = MenuBarIconStyle.chip.rawValue
@@ -66,8 +71,12 @@ struct PopoverContentView: View {
         let pal = DesignPalette.forScheme(colorScheme)
         let listHeight = min(
             max(listContentHeight, PopoverLayout.minListHeight),
-            max(PopoverLayout.minListHeight, maxHeight - topChromeHeight - bottomChromeHeight)
+            max(
+                PopoverLayout.minListHeight,
+                (maxHeight ?? PopoverLayout.screenMaxHeight) - topChromeHeight - bottomChromeHeight
+            )
         )
+        let hasJobs = vm.snapshot?.jobs.isEmpty == false
 
         VStack(spacing: 0) {
             VStack(spacing: 0) {
@@ -77,19 +86,23 @@ struct PopoverContentView: View {
                     ExampleDataBanner(vm: vm, pal: pal)
                     Hairline(pal: pal)
                 }
-                if vm.showFleetSummary {
+                // Without jobs there is nothing to count or to filter.
+                if vm.showFleetSummary, hasJobs {
                     FleetSummaryStrip(vm: vm, pal: pal)
                         .transition(.opacity)
                     Hairline(pal: pal)
                 }
-                FilterTabs(vm: vm, pal: pal)
-                    .frame(height: PopoverLayout.tabsHeight)
+                if hasJobs {
+                    FilterTabs(vm: vm, pal: pal)
+                        .frame(height: PopoverLayout.tabsHeight)
+                }
                 if vm.offersSearch {
                     SearchField(vm: vm, pal: pal)
                 }
                 if let toast = vm.toast {
                     ToastView(
                         toast: toast,
+                        detail: toast.detail(jobs: vm.snapshot?.jobs ?? []),
                         more: vm.pendingToasts.count - 1,
                         isPopoverShown: vm.isPopoverShown,
                         pal: pal,
@@ -133,9 +146,10 @@ struct PopoverContentView: View {
 
     private func jobList(pal: DesignPalette) -> some View {
         let entries = vm.listEntries(for: vm.filter)
+        let compact = usesCompactRows(entries)
         return ScrollViewReader { proxy in
             ScrollView {
-                VStack(spacing: 10) {
+                VStack(spacing: compact ? 5 : 10) {
                     if entries.isEmpty {
                         EmptyListView(state: vm.emptyState(for: vm.filter), vm: vm, pal: pal)
                     }
@@ -144,10 +158,10 @@ struct PopoverContentView: View {
                     ForEach(entries) { entry in
                         switch entry {
                         case .job(let job):
-                            JobCardView(job: job, vm: vm, pal: pal)
+                            JobListItem(job: job, compact: compact, vm: vm, pal: pal)
                                 .id(job.id)
                         case .array(let group, let shown):
-                            ArrayGroupView(group: group, shown: shown, vm: vm, pal: pal)
+                            ArrayGroupView(group: group, shown: shown, compact: compact, vm: vm, pal: pal)
                         }
                     }
                 }
@@ -214,7 +228,7 @@ struct PopoverHeader: View {
                     .foregroundStyle(pal.textPrimary)
                 FreshnessPill(vm: vm, pal: pal)
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: 0)
             if petEnabled {
                 PetCompanionButton(vm: vm, pal: pal)
             }
@@ -247,6 +261,12 @@ struct PopoverHeader: View {
                         Text(style.title).tag(style.rawValue)
                     }
                 }
+                Toggle("Launch at login", isOn: Binding(
+                    get: { vm.launchAtLogin.isEnabled },
+                    set: { vm.setLaunchAtLogin($0) }
+                ))
+                .disabled(!vm.launchAtLogin.canChange)
+                .help(vm.launchAtLogin.note ?? "")
                 Divider()
                 if vm.isShowingExample {
                     Button("Leave example data") { vm.exitExampleData() }
@@ -261,6 +281,8 @@ struct PopoverHeader: View {
                 }
                 Divider()
                 Button("Refresh now") { vm.refreshNow() }
+                Button("Settings…") { vm.onRequestSettings?() }
+                    .keyboardShortcut(",", modifiers: .command)
                 Button("Quit hpc-compose-bar") { NSApp.terminate(nil) }
             } label: {
                 Image(systemName: "ellipsis.circle")
@@ -279,10 +301,10 @@ struct PopoverHeader: View {
 }
 
 /// `● Live · 4s ago` with a 2 s opacity pulse while every cluster session is
-/// live, a hollow `○ 2/3 clusters live · 4s ago` when a cluster without
+/// live, a hollow `○ 2 of 3 clusters live · 4s ago` when a cluster without
 /// running jobs is not, a hollow `○ Delayed · 12m ago` once the snapshot is
 /// older than two poll intervals, `Offline · last update 2h ago`, and the
-/// sign-in key with `Sign-in needed · 2/3 live` as soon as one cluster needs
+/// sign-in key with `Sign-in needed · 2 of 3 clusters live` as soon as one cluster needs
 /// a sign-in. While the poller writes fresh data but did not update every
 /// project, the monitoring state takes the place of `Live` (`2 of 3
 /// projects updating`, `Polling paused`, `Cannot reach hpc-compose`).
@@ -295,7 +317,7 @@ struct FreshnessPill: View {
     var body: some View {
         let freshness = vm.effectiveFreshness
         let everyProjectPolled = vm.snapshot?.monitoringState?.everyProjectPolled ?? true
-        let everySessionLive = (vm.snapshot?.everySessionLive ?? true) && everyProjectPolled
+        let everySessionLive = vm.everySessionEffectivelyLive && everyProjectPolled
         let example = vm.isShowingExample
         let animate = !example && freshness == .live && everySessionLive && vm.isPopoverShown && vm.motionAllowed
         TimelineView(.animation(minimumInterval: 1, paused: !vm.isPopoverShown)) { context in
@@ -312,6 +334,8 @@ struct FreshnessPill: View {
                     .monospacedDigit()
                     .foregroundStyle(example ? pal.degradedLabel : (freshness == .live ? pal.textSecondary : tint(freshness)))
                     .lineLimit(1)
+                    // Shrinks a little before it would lose its last word.
+                    .minimumScaleFactor(0.85)
             }
         }
         .onAppear { pulse = animate }
@@ -367,10 +391,7 @@ struct FreshnessPill: View {
     }
 
     private func label(_ freshness: Freshness, now: Date) -> String {
-        guard let snapshot = vm.snapshot else {
-            return vm.snapshotReadError == nil ? "Waiting for the first poll" : "Status file unreadable"
-        }
-        return snapshot.freshnessLabel(freshness, nowUnix: unixTimestamp(now))
+        vm.headerFreshnessLabel(freshness, now: now)
     }
 }
 
@@ -465,29 +486,32 @@ struct FilterTabs: View {
     }
 }
 
-/// The fleet at a glance: job counts by state in fixed columns, then one
-/// line with the GPU and power totals and how many jobs they cover. Shown
-/// by its own setting, whatever the pet does.
+/// The fleet at a glance: how many jobs are in each state, every job counted
+/// once (`JobTally`), then one line with the GPU and power totals and how
+/// many jobs they cover. Shown by its own setting, whatever the pet does.
 struct FleetSummaryStrip: View {
     @ObservedObject var vm: BarViewModel
     let pal: DesignPalette
 
     var body: some View {
-        let counts = vm.snapshot?.counts
+        let tally = JobTally(vm.snapshot?.jobs ?? [])
         let glance = vm.fleetGlance(of: vm.snapshot)
         VStack(alignment: .leading, spacing: 6) {
             // Fixed columns, so counts keep their place when they change.
             HStack(spacing: 0) {
-                count(glance.runningJobs, "RUNNING", pal.healthyFill)
+                count(tally[.needsYou], "NEED YOU", pal.actionFill)
+                    .frame(width: 72, alignment: .leading)
+                    .help("Failed jobs and running jobs that need action")
+                count(tally[.degraded], "DEGRADED", pal.degradedFill)
+                    .frame(width: 72, alignment: .leading)
+                count(tally[.healthy], "HEALTHY", pal.healthyFill)
+                    .frame(width: 68, alignment: .leading)
+                count(tally[.queued], "QUEUED", pal.textSecondary)
                     .frame(width: 64, alignment: .leading)
-                count(glance.queuedJobs, "QUEUED", pal.textSecondary)
-                    .frame(width: 60, alignment: .leading)
-                count(counts?.degraded ?? 0, "DEGRADED", pal.degradedFill)
-                    .frame(width: 70, alignment: .leading)
-                count(counts?.actionRequired ?? 0, "NEEDS ACTION", pal.actionFill)
-                    .frame(width: 88, alignment: .leading)
-                count(counts?.completedUnseen ?? 0, "NEW DONE", pal.textSecondary)
-                    .help("Finished jobs not yet marked seen")
+                count(tally[.finished], "FINISHED", pal.textSecondary, unseen: tally.unseenCompletions)
+                    .help(tally.unseenCompletions > 0
+                        ? "Finished jobs, \(tally.unseenCompletions) of them completed since you last looked"
+                        : "Finished jobs")
                 Spacer(minLength: 0)
             }
             HStack(spacing: 6) {
@@ -499,8 +523,8 @@ struct FleetSummaryStrip: View {
                     .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(glance.gpuUtilPct == nil && glance.powerW == nil ? pal.textMuted : pal.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .help("GPU and power of running jobs whose readings are live and current")
@@ -511,8 +535,8 @@ struct FleetSummaryStrip: View {
         .background(pal.surfaceCard.opacity(0.65))
     }
 
-    /// `GPU 92% on 8 GPUs · 1.14 kW · from 1 of 2 jobs`, `No running jobs`,
-    /// or `GPU readings not current (2 jobs)`.
+    /// `GPU 92% on 8 GPUs · 1.14 kW from 1 of 2 jobs (1 with partial readings
+    /// left out)`, `No running jobs`, or `GPU readings not current (2 jobs)`.
     private func utilizationLine(_ glance: FleetGlance) -> String {
         var parts: [String] = []
         if let pct = glance.gpuUtilPct {
@@ -531,12 +555,13 @@ struct FleetSummaryStrip: View {
             }
             return "GPU readings not current (\(glance.gpuJobsReporting) \(glance.gpuJobsReporting == 1 ? "job" : "jobs"))"
         }
-        if let note = glance.contributorNote { parts.append(note) }
-        return parts.joined(separator: " · ")
+        let totals = parts.joined(separator: " · ")
+        return glance.contributorDetail.map { "\(totals) \($0)" } ?? totals
     }
 
-    /// A job count with its state dot, above the caption naming the state.
-    private func count(_ number: Int, _ label: String, _ dot: Color) -> some View {
+    /// A job count with its state dot, above the caption naming the state; a
+    /// second small dot marks completions nobody looked at yet.
+    private func count(_ number: Int, _ label: String, _ dot: Color, unseen: Int = 0) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
                 Circle()
@@ -549,6 +574,13 @@ struct FleetSummaryStrip: View {
                     .foregroundStyle(number > 0 ? pal.textPrimary : pal.textMuted)
                     .lineLimit(1)
                     .fixedSize()
+                if unseen > 0 {
+                    Circle()
+                        .fill(pal.healthyFill)
+                        .frame(width: 4, height: 4)
+                        .offset(x: -2, y: -4)
+                        .accessibilityLabel("\(unseen) new")
+                }
             }
             Text(label)
                 .font(.system(size: 9, weight: .semibold))
@@ -600,6 +632,7 @@ struct SearchField: View {
 /// per array) or a cluster sign-in change.
 struct ToastView: View {
     let toast: AlertToast
+    let detail: String
     let more: Int
     let isPopoverShown: Bool
     let pal: DesignPalette
@@ -609,7 +642,7 @@ struct ToastView: View {
     var body: some View {
         let icon = iconColor
         let label = labelColor
-        let summary = more > 0 ? "\(toast.summary) (+\(more) more)" : toast.summary
+        let detail = more > 0 ? "\(self.detail) (+\(more) more)" : self.detail
         HStack(alignment: .center, spacing: 8) {
             Image(systemName: symbol)
                 .font(.system(size: 14, weight: .semibold))
@@ -617,30 +650,33 @@ struct ToastView: View {
                 .frame(width: 16)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(toast.title)
-                        .font(.system(size: 12, weight: .semibold))
+                // What happened is never cut; the name gives way first.
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(toast.verb)
+                        .font(.system(size: 12, weight: .bold))
                         .monospacedDigit()
                         .foregroundStyle(pal.textPrimary)
                         .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(toast.title)
-                    TimelineView(.animation(minimumInterval: 1, paused: !isPopoverShown)) { context in
-                        Text("· \(relativeAge(now: context.date))")
-                            .font(.system(size: 10.5))
-                            .monospacedDigit()
-                            .foregroundStyle(pal.textMuted)
-                            .fixedSize()
-                    }
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text("· \(toast.subject)")
+                        .font(.system(size: 12, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(pal.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(toast.subject)
                 }
-                Text(breakingBetweenClauses(summary))
-                    .font(.system(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(pal.textSecondary)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .help(summary)
+                TimelineView(.animation(minimumInterval: 1, paused: !isPopoverShown)) { context in
+                    let line = "\(relativeAge(now: context.date)) · \(detail)"
+                    Text(breakingBetweenClauses(line))
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(pal.textSecondary)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(line)
+                }
             }
             Spacer(minLength: 4)
             if let primaryAction {
@@ -681,7 +717,7 @@ struct ToastView: View {
                 .strokeBorder(icon.opacity(0.6), lineWidth: 1)
         )
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(toast.title): \(toast.summary)")
+        .accessibilityLabel("\(toast.verb), \(toast.subject): \(self.detail)")
     }
 
     /// Label of the button running `onInspect`; a reconnect needs no action.
@@ -755,10 +791,6 @@ struct EmptyListView: View {
                 .foregroundStyle(pal.textSecondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            if !state.projects.isEmpty {
-                ProjectLinesView(lines: state.projects, pal: pal)
-                    .padding(.top, 4)
-            }
             if !state.actions.isEmpty {
                 HStack(spacing: 8) {
                     ForEach(Array(state.actions.enumerated()), id: \.offset) { _, action in
@@ -766,6 +798,10 @@ struct EmptyListView: View {
                     }
                 }
                 .padding(.top, 4)
+            }
+            if !state.projects.isEmpty {
+                ProjectLinesView(lines: state.projects, pal: pal)
+                    .padding(.top, 6)
             }
         }
         .frame(maxWidth: .infinity)
@@ -788,13 +824,17 @@ struct EmptyListView: View {
         case .clearSearch:
             Button("Clear search") { vm.searchText = "" }
                 .controlSize(.small)
+        case .openConfig:
+            Button("Open config") { vm.openProjectsFile() }
+                .controlSize(.small)
+                .help("Open projects.toml in your editor")
         }
     }
 }
 
 /// The tracked projects that did not update, one block each: the project
-/// and its state, where it runs and when it last updated, and why. Four
-/// at most, then how many more.
+/// and its state, where it runs and when it last updated, and why; what the
+/// title above already says is left out. Four at most, then how many more.
 struct ProjectLinesView: View {
     let lines: [ProjectLine]
     let pal: DesignPalette
@@ -814,16 +854,19 @@ struct ProjectLinesView: View {
                             .foregroundStyle(pal.textPrimary)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        Text(line.status)
+                        Text(line.status ?? line.facts)
                             .font(.system(size: 11))
+                            .monospacedDigit()
                             .foregroundStyle(pal.textSecondary)
                             .lineLimit(1)
                     }
-                    Text(line.facts)
-                        .font(.system(size: 10.5))
-                        .monospacedDigit()
-                        .foregroundStyle(pal.textSecondary)
-                        .padding(.leading, 11)
+                    if line.status != nil {
+                        Text(line.facts)
+                            .font(.system(size: 10.5))
+                            .monospacedDigit()
+                            .foregroundStyle(pal.textSecondary)
+                            .padding(.leading, 11)
+                    }
                     if let note = line.note {
                         Text(note)
                             .font(.system(size: 10, design: .monospaced))
@@ -876,15 +919,62 @@ struct ErrorRow: View {
 /// The one list of cluster accounts: each cluster session with its state,
 /// what that means for its jobs, and the one button that helps (Sign in,
 /// Retry). Sessions that need a sign-in come first; more than
-/// `BarViewModel.listedSessions` collapse behind Show all.
+/// `BarViewModel.listedSessions` collapse behind Show all. While every
+/// session is live there is nothing to do here, so the list folds into one
+/// line until it is opened.
 struct AccountsSection: View {
     @ObservedObject var vm: BarViewModel
     let pal: DesignPalette
 
     var body: some View {
+        if vm.everyAccountHealthy {
+            VStack(spacing: 0) {
+                healthyLine
+                if vm.accountsExpanded { rows }
+            }
+            .background(pal.surfaceInset)
+        } else {
+            rows
+        }
+    }
+
+    /// `✓ 3 clusters connected ⌄`.
+    private var healthyLine: some View {
+        let count = vm.sortedSessions.count
+        let title = count == 1 ? "1 cluster connected" : "\(count) clusters connected"
+        return Button(action: toggle) {
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .monospacedDigit()
+                Image(systemName: "checkmark")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(pal.healthyLabel)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .rotationEffect(.degrees(vm.accountsExpanded ? 180 : 0))
+            }
+            .foregroundStyle(pal.textSecondary)
+            .padding(.horizontal, 16)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(vm.accountsExpanded ? "expanded" : "collapsed")
+    }
+
+    private func toggle() {
+        withAnimation(vm.motionAllowed ? .easeInOut(duration: 0.2) : nil) {
+            vm.accountsExpanded.toggle()
+        }
+    }
+
+    private var rows: some View {
         let all = vm.sortedSessions
         let listed = vm.listedSessions
-        TimelineView(.animation(minimumInterval: 1, paused: !vm.isPopoverShown)) { context in
+        return TimelineView(.animation(minimumInterval: 1, paused: !vm.isPopoverShown)) { context in
             let now = unixTimestamp(context.date)
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
@@ -898,12 +988,8 @@ struct AccountsSection: View {
                         .foregroundStyle(pal.textSecondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    if all.count > BarViewModel.listedSessions {
-                        Button(vm.accountsExpanded ? "Show fewer" : "Show all \(all.count)") {
-                            withAnimation(vm.motionAllowed ? .easeInOut(duration: 0.2) : nil) {
-                                vm.accountsExpanded.toggle()
-                            }
-                        }
+                    if all.count > BarViewModel.listedSessions, !vm.everyAccountHealthy {
+                        Button(vm.accountsExpanded ? "Show fewer" : "Show all \(all.count)", action: toggle)
                         .buttonStyle(.plain)
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(pal.textPrimary)
@@ -1021,7 +1107,9 @@ struct AccountRow: View {
                 return (text, session.note ?? "Automatic polling stops while nothing runs; only a manual refresh finds new jobs")
             }
             let state = freshness == .offline ? "Not reachable" : "Delayed"
-            let text = ([state] + (active > 0 ? ["\(jobs) not updating"] : []) + [lastUpdate, session.note].compactMap { $0 })
+            // A note that only repeats the state adds nothing.
+            let reason = session.note.flatMap { $0 == ProjectPollState.unreachable.words ? nil : $0 }
+            let text = ([state] + (active > 0 ? ["\(jobs) not updating"] : []) + [lastUpdate, reason].compactMap { $0 })
                 .joined(separator: " · ")
             return (text, session.note ?? "\(session.loginHost) did not answer the last poll")
         }
@@ -1119,21 +1207,155 @@ struct AccountRow: View {
 // MARK: Settings
 
 struct BarSettingsView: View {
+    enum Tab: String, CaseIterable {
+        case general, projects, notifications, about
+    }
+
+    @ObservedObject var vm: BarViewModel
+    @ViewState var tab: Tab = .general
     @AppStorage(BarDefaults.petEnabled) private var petEnabled = true
     @AppStorage(BarDefaults.fleetSummary) private var fleetSummary = true
     @AppStorage(BarDefaults.menuBarIcon) private var menuBarIcon = MenuBarIconStyle.chip.rawValue
+    @AppStorage(BarDefaults.soundForUrgentOnly) private var soundForUrgentOnly = true
 
     var body: some View {
+        TabView(selection: $tab) {
+            general.tabItem { Label("General", systemImage: "gearshape") }.tag(Tab.general)
+            projects.tabItem { Label("Projects", systemImage: "folder") }.tag(Tab.projects)
+            notifications.tabItem { Label("Notifications", systemImage: "bell") }.tag(Tab.notifications)
+            about.tabItem { Label("About", systemImage: "info.circle") }.tag(Tab.about)
+        }
+        .frame(width: 480, height: 430)
+        .task {
+            vm.refreshLaunchAtLogin()
+            await vm.loadToolInfo()
+        }
+    }
+
+    private var general: some View {
         Form {
-            Toggle("Fleet summary", isOn: $fleetSummary)
-            Toggle("Show Batch in popover", isOn: $petEnabled)
-            Picker("Menu bar icon", selection: $menuBarIcon) {
-                ForEach(MenuBarIconStyle.allCases) { style in
-                    Text(style.title).tag(style.rawValue)
+            Section {
+                Toggle("Launch at login", isOn: Binding(
+                    get: { vm.launchAtLogin.isEnabled },
+                    set: { vm.setLaunchAtLogin($0) }
+                ))
+                .disabled(!vm.launchAtLogin.canChange)
+            } footer: {
+                if let note = vm.launchAtLogin.note { footnote(note) }
+            }
+            Section {
+                Picker("Menu bar icon", selection: $menuBarIcon) {
+                    ForEach(MenuBarIconStyle.allCases) { style in
+                        Text(style.title).tag(style.rawValue)
+                    }
                 }
+                Toggle("Show Batch in popover", isOn: $petEnabled)
+                Toggle("Fleet summary", isOn: $fleetSummary)
+            }
+            Section("Polling") {
+                Text(vm.toolInfo.config?.pollingSummary ?? configUnavailable)
+                footnote("Set poll_interval_seconds and keepalive_policy in config.toml.")
             }
         }
-        .padding(20)
-        .frame(width: 360)
+        .formStyle(.grouped)
+    }
+
+    private var projects: some View {
+        let tracked = vm.monitoredIsExample ? [] : vm.monitoredSnapshot?.projects ?? []
+        return Form {
+            Section {
+                if tracked.isEmpty { Text("No projects tracked yet").foregroundStyle(.secondary) }
+                ForEach(Array(tracked.enumerated()), id: \.offset) { _, project in
+                    let remote = !(project.remote ?? "").isEmpty
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(project.alias)
+                            Text(project.projectRoot)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(project.projectRoot)
+                                .textSelection(.enabled)
+                        }
+                        Spacer(minLength: 8)
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Label(remote ? project.placement : "Local", systemImage: remote ? "network" : "laptopcomputer")
+                                .font(.system(size: 11))
+                                .help(project.remote ?? "Runs on this machine")
+                            Text(project.state.words)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .help(project.note ?? "")
+                        }
+                    }
+                }
+            }
+            Section {
+                Button("Open projects.toml") { vm.openProjectsFile() }
+            } footer: {
+                footnote("Add and remove projects in \(BarViewModel.projectsFile.path).")
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var notifications: some View {
+        let clock = Calendar.current.dateComponents([.hour, .minute], from: Date())
+        let minute = (clock.hour ?? 0) * 60 + (clock.minute ?? 0)
+        return Form {
+            if vm.notificationsDenied {
+                Section {
+                    LabeledContent("Notifications are off for this app") {
+                        Button("Open System Settings") { vm.openNotificationSettings() }
+                    }
+                }
+            }
+            Section {
+                Toggle("Sound for urgent alerts only", isOn: $soundForUrgentOnly)
+            } footer: {
+                footnote("Urgent: a job failed, or a running job needs you.")
+            }
+            Section {
+                LabeledContent("Quiet hours") {
+                    Text(vm.toolInfo.config?.quietHoursSummary(minuteOfDay: minute) ?? configUnavailable)
+                }
+            } footer: {
+                footnote("Other alerts wait until quiet hours end; urgent ones do not. Set [quiet_hours] in config.toml.")
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var about: some View {
+        Form {
+            tool("hpc-compose-bar", version: vm.toolInfo.barVersion, path: vm.toolInfo.barPath)
+            tool("hpc-compose", version: vm.toolInfo.hpcComposeVersion, path: vm.toolInfo.hpcComposePath)
+        }
+        .formStyle(.grouped)
+    }
+
+    private func tool(_ name: String, version: String?, path: String?) -> some View {
+        Section(name) {
+            LabeledContent("Version", value: version ?? "unknown")
+            LabeledContent("Path") {
+                Text(path ?? "not found")
+                    .font(.system(size: 11, design: .monospaced))
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    private var configUnavailable: String {
+        vm.toolInfo.configError.map { "config.toml could not be read: \($0)" } ?? "Reading config.toml…"
+    }
+
+    private func footnote(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }

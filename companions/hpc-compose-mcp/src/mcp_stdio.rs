@@ -5,12 +5,13 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::{OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde_json::{Value as JsonValue, json};
 use sha2::{Digest, Sha256};
 
@@ -22,6 +23,32 @@ use crate::policy::{
     MAX_LOG_WINDOW_LINES, MAX_SESSION_RECEIPTS, MAX_STDIO_LINE_BYTES, merged_fail_closed_ssh_opts,
     validate_ident, validate_job_id, validate_remote_host, validate_window, verify_compiled_argv,
 };
+
+const DEFAULT_FLEET_LIMIT: usize = 20;
+const CLI_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(30);
+const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(200);
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn kill(pid: std::ffi::c_int, sig: std::ffi::c_int) -> std::ffi::c_int;
+}
+
+#[cfg(unix)]
+const SIGKILL: std::ffi::c_int = 9;
+
+/// Latest MCP protocol revision supported by this server (`INT-3`).
+pub const MCP_PROTOCOL_LATEST: &str = "2025-06-18";
+/// MCP protocol revisions accepted during `initialize` negotiation.
+pub const MCP_PROTOCOL_SUPPORTED: &[&str] = &["2025-06-18", "2024-11-05"];
+
+fn negotiate_protocol_version(params: &JsonValue) -> &'static str {
+    if let Some(requested) = params.get("protocolVersion").and_then(JsonValue::as_str)
+        && let Some(&matched) = MCP_PROTOCOL_SUPPORTED.iter().find(|&&v| v == requested)
+    {
+        return matched;
+    }
+    MCP_PROTOCOL_LATEST
+}
 
 #[derive(Debug, Clone)]
 pub struct McpServerConfig {
@@ -48,6 +75,8 @@ impl ToolCallError {
 
 pub struct McpSession {
     pub config: McpServerConfig,
+    protocol_version: &'static str,
+    cli_timeout: Duration,
     next_call_seq: u64,
     evicted_up_to_seq: u64,
     pub receipts: Vec<ToolCallReceipt>,
@@ -60,12 +89,20 @@ impl McpSession {
     pub fn new(config: McpServerConfig) -> Self {
         Self {
             config,
+            protocol_version: MCP_PROTOCOL_LATEST,
+            cli_timeout: CLI_SUBPROCESS_TIMEOUT,
             next_call_seq: 1,
             evicted_up_to_seq: 0,
             receipts: Vec::new(),
             results_by_call_id: BTreeMap::new(),
             log_window_calls_by_job: BTreeMap::new(),
         }
+    }
+
+    #[cfg(test)]
+    fn with_cli_timeout(mut self, timeout: Duration) -> Self {
+        self.cli_timeout = timeout;
+        self
     }
 
     /// Resolves a previously recorded tool result by `call_id`, returning an
@@ -196,23 +233,27 @@ impl McpSession {
         };
 
         match method {
-            "initialize" => Some(json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": { "tools": { "listChanged": false } },
-                    "serverInfo": {
-                        "name": "hpc-compose-mcp",
-                        "version": env!("CARGO_PKG_VERSION"),
-                        "policyMode": if self.config.allow_log_windows {
-                            "read-only+log-window-consent"
-                        } else {
-                            "telemetry-only-read-only"
+            "initialize" => {
+                let negotiated = negotiate_protocol_version(&params);
+                self.protocol_version = negotiated;
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": negotiated,
+                        "capabilities": { "tools": { "listChanged": false } },
+                        "serverInfo": {
+                            "name": "hpc-compose-mcp",
+                            "version": env!("CARGO_PKG_VERSION"),
+                            "policyMode": if self.config.allow_log_windows {
+                                "read-only+log-window-consent"
+                            } else {
+                                "telemetry-only-read-only"
+                            }
                         }
                     }
-                }
-            })),
+                }))
+            }
             "ping" => Some(json!({ "jsonrpc": "2.0", "id": id, "result": {} })),
             "tools/list" => Some(json!({
                 "jsonrpc": "2.0",
@@ -243,17 +284,30 @@ impl McpSession {
                     }
                 };
                 match self.call_tool_classified(name, &args) {
-                    Ok(val) => Some(json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "content": [{
+                    Ok(val) => {
+                        let summary = summarize_tool_call_text(name, &val);
+                        let content = if self.protocol_version == "2024-11-05" {
+                            let serialized =
+                                serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+                            json!([
+                                { "type": "text", "text": summary },
+                                { "type": "text", "text": serialized }
+                            ])
+                        } else {
+                            json!([{
                                 "type": "text",
-                                "text": serde_json::to_string(&val).unwrap_or_default()
-                            }],
-                            "structuredContent": val
-                        }
-                    })),
+                                "text": summary
+                            }])
+                        };
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": content,
+                                "structuredContent": val
+                            }
+                        }))
+                    }
                     Err(ToolCallError::InvalidParams(err)) => {
                         Some(rpc_error(id, -32602, &format!("{err:#}")))
                     }
@@ -318,15 +372,20 @@ impl McpSession {
             cmd.env("HPC_COMPOSE_REMOTE_MUX_ONLY", "1")
                 .env("HPC_COMPOSE_REMOTE_SSH_OPTS", merged_ssh_opts);
         }
-        let out = cmd
-            .output()
+        let out = run_command_bounded(cmd, self.cli_timeout)
             .with_context(|| format!("failed to run {}", self.config.hpc_compose_bin))?;
-        if !out.status.success() {
+        if out.timed_out {
+            let subcmd = argv.first().map(String::as_str).unwrap_or("command");
             bail!(
-                "hpc-compose {} failed ({}). Run it locally to inspect private diagnostics.",
-                argv[0],
-                out.status,
+                "hpc-compose {subcmd} timed out after {}s",
+                self.cli_timeout.as_secs().max(1)
             );
+        }
+        let status = out
+            .status
+            .ok_or_else(|| anyhow!("hpc-compose exited without status"))?;
+        if !status.success() {
+            bail!("{}", format_cli_failure(argv, status, &out.stderr));
         }
         let mut data =
             serde_json::from_slice(&out.stdout).context("failed to parse hpc-compose JSON")?;
@@ -359,18 +418,35 @@ impl McpSession {
     }
 
     fn tool_fleet(&mut self, args: &JsonValue) -> std::result::Result<JsonValue, ToolCallError> {
-        reject_unknown_keys(args, &["remote"])?;
+        reject_unknown_keys(args, &["remote", "limit", "cursor"])?;
         let remote = optional_str_arg(args, "remote")?;
+        let limit = match optional_u64_arg(args, "limit")? {
+            Some(0) => return Err(invalid_params("limit must be at least 1")),
+            Some(v) => v.min(MAX_FLEET_JOBS as u64) as usize,
+            None => DEFAULT_FLEET_LIMIT,
+        };
+        let offset = match optional_str_arg(args, "cursor")? {
+            None => 0usize,
+            Some(raw) => raw.parse::<usize>().map_err(|_| {
+                invalid_params(format!(
+                    "invalid cursor '{raw}': expected non-negative integer offset"
+                ))
+            })?,
+        };
         if let Some(root) = self.config.archive_root.as_ref() {
             if remote.is_some() {
                 return Err(ToolCallError::InvalidParams(anyhow!(
                     "remote is not permitted when server is running in offline --archive-root mode"
                 )));
             }
-            let data = list_jobs_from_archive_root(root).map_err(ToolCallError::Execution)?;
+            let data = list_jobs_from_archive_root(root, limit, offset)
+                .map_err(ToolCallError::Execution)?;
             return Ok(self.record_call(
                 "fleet",
-                format!("archive_offline root={}", root.display()),
+                format!(
+                    "archive_offline root={} limit={limit} cursor={offset}",
+                    root.display()
+                ),
                 false,
                 data,
             ));
@@ -384,21 +460,71 @@ impl McpSession {
         }
         argv.push("--format".into());
         argv.push("json".into());
-        let mut data = self
+        let raw_data = self
             .run_cli_json(&argv, remote)
             .map_err(ToolCallError::Execution)?;
-        if let Some(arr) = data.get_mut("jobs").and_then(JsonValue::as_array_mut)
-            && arr.len() > MAX_FLEET_JOBS
-        {
-            arr.truncate(MAX_FLEET_JOBS);
-        }
-        let included_log_text = if !self.config.allow_log_windows {
-            strip_fleet_error_log_lines(&mut data);
-            false
+
+        let canonical_project_root = self
+            .config
+            .project_root
+            .canonicalize()
+            .unwrap_or_else(|_| self.config.project_root.clone());
+        let raw_jobs = raw_data
+            .get("jobs")
+            .and_then(JsonValue::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let scoped_jobs: Vec<JsonValue> = if remote.is_some() {
+            raw_jobs
         } else {
-            scrub_fleet_error_log_lines(&mut data)
+            raw_jobs
+                .into_iter()
+                .filter(|job| {
+                    job_within_project_root(job, &self.config.project_root, &canonical_project_root)
+                })
+                .collect()
         };
-        Ok(self.record_call("fleet", argv.join(" "), included_log_text, data))
+
+        let total = scoped_jobs.len();
+        let start = offset.min(total);
+        let end = start.saturating_add(limit).min(total);
+        let truncated = end < total;
+        let next_cursor = truncated.then(|| end.to_string());
+
+        let mut included_log_text = false;
+        let mut jobs = Vec::with_capacity(end.saturating_sub(start));
+        for job in &scoped_jobs[start..end] {
+            let (compact, used_log) = project_fleet_job(job, self.config.allow_log_windows);
+            included_log_text |= used_log;
+            jobs.push(compact);
+        }
+
+        let scan_root = if remote.is_some() {
+            raw_data
+                .get("scan_root")
+                .cloned()
+                .unwrap_or_else(|| json!(canonical_project_root))
+        } else {
+            json!(canonical_project_root)
+        };
+        let mut payload = serde_json::Map::new();
+        payload.insert("schema_version".into(), json!(1));
+        payload.insert("scan_root".into(), scan_root);
+        payload.insert("total".into(), json!(total));
+        payload.insert("returned".into(), json!(jobs.len()));
+        payload.insert("limit".into(), json!(limit));
+        payload.insert("truncated".into(), json!(truncated));
+        if let Some(cursor) = next_cursor {
+            payload.insert("next_cursor".into(), json!(cursor));
+        }
+        payload.insert("jobs".into(), JsonValue::Array(jobs));
+        let data = JsonValue::Object(payload);
+        Ok(self.record_call(
+            "fleet",
+            format!("{} limit={limit} cursor={offset}", argv.join(" ")),
+            included_log_text,
+            data,
+        ))
     }
 
     fn tool_status(&mut self, args: &JsonValue) -> std::result::Result<JsonValue, ToolCallError> {
@@ -770,6 +896,118 @@ impl McpSession {
     }
 }
 
+struct BoundedCommandOutput {
+    status: Option<ExitStatus>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    timed_out: bool,
+}
+
+fn spawn_pipe_reader<R: Read + Send + 'static>(mut pipe: R) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
+#[cfg(unix)]
+fn kill_process_group(pgid: Option<std::ffi::c_int>) {
+    if let Some(pgid) = pgid {
+        // SAFETY: `child` was spawned with `process_group(0)` and `pgid > 0`.
+        // Either `child` is not yet reaped or a descendant in its group still
+        // holds an output pipe open, pinning `pgid` to that process group.
+        unsafe {
+            kill(-pgid, SIGKILL);
+        }
+    }
+}
+
+/// Runs `cmd` in its own Unix process group with background stdout/stderr pipe
+/// draining, killing the entire process group if `timeout` elapses (including
+/// if a detached grandchild holds stdout/stderr open past `timeout`).
+fn run_command_bounded(
+    mut cmd: Command,
+    timeout: Duration,
+) -> std::io::Result<BoundedCommandOutput> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    let mut child = cmd.spawn()?;
+    #[cfg(unix)]
+    let pgid = std::ffi::c_int::try_from(child.id())
+        .ok()
+        .filter(|&p| p > 0);
+    let stdout_rx = child.stdout.take().map(spawn_pipe_reader);
+    let stderr_rx = child.stderr.take().map(spawn_pipe_reader);
+
+    let deadline = Instant::now() + timeout;
+    let mut status = None;
+    let mut timed_out = false;
+    let mut poll_ms = 2u64;
+    loop {
+        match child.try_wait()? {
+            Some(s) => {
+                status = Some(s);
+                break;
+            }
+            None => {
+                let now = Instant::now();
+                if now >= deadline {
+                    timed_out = true;
+                    #[cfg(unix)]
+                    kill_process_group(pgid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                std::thread::sleep(remaining.min(Duration::from_millis(poll_ms)));
+                poll_ms = (poll_ms * 2).min(20);
+            }
+        }
+    }
+
+    let mut drain = |rx: Option<mpsc::Receiver<Vec<u8>>>| -> Vec<u8> {
+        let Some(rx) = rx else {
+            return Vec::new();
+        };
+        let wait = if timed_out {
+            PIPE_DRAIN_GRACE
+        } else {
+            deadline.saturating_duration_since(Instant::now())
+        };
+        match rx.recv_timeout(wait) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                if !timed_out {
+                    timed_out = true;
+                    #[cfg(unix)]
+                    kill_process_group(pgid);
+                }
+                rx.recv_timeout(PIPE_DRAIN_GRACE).unwrap_or_default()
+            }
+        }
+    };
+    let stdout = drain(stdout_rx);
+    let stderr = drain(stderr_rx);
+
+    Ok(BoundedCommandOutput {
+        status,
+        stdout,
+        stderr,
+        timed_out,
+    })
+}
+
 /// Encodes a service name into core's tracked log filename (`api-worker` ->
 /// `api_x2d_worker.log`), matching `src/domain.rs:service_token` and
 /// `src/tracked_paths.rs:log_file_name_for_service`.
@@ -786,56 +1024,298 @@ pub fn encode_service_log_filename(service: &str) -> String {
     format!("{token}.log")
 }
 
-/// Scrubs common credential tokens, Bearer headers, URL basic-auth passwords,
-/// CLI credential flags, and sensitive `KEY=VAL` / `KEY: VAL` assignments from
-/// log text before regex scanning or returning log windows.
+fn is_plain_numeric_value(raw: &str) -> bool {
+    if raw.starts_with('"') || raw.starts_with('\'') {
+        return false;
+    }
+    let trimmed = raw.trim_end_matches([',', ';', '}', ']', ')']);
+    if trimmed.is_empty() {
+        return false;
+    }
+    static NUM_RE: OnceLock<Regex> = OnceLock::new();
+    let re = NUM_RE.get_or_init(|| {
+        Regex::new(r"^[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$").unwrap()
+    });
+    re.is_match(trimmed)
+}
+
+/// Scrubs common credential tokens, Bearer / Authorization headers, URI
+/// basic-auth passwords, CLI credential flags, and sensitive `KEY=VAL` /
+/// `KEY: VAL` assignments from log text before regex scanning or returning
+/// log windows, while preserving plain numeric `token_*` telemetry metrics.
 #[must_use]
 pub fn scrub_sensitive_log_text(text: &str) -> String {
-    static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    struct ScrubRules {
+        fixed: Vec<(Regex, &'static str)>,
+        token_prefixed_kv: Regex,
+    }
+
+    static RULES: OnceLock<ScrubRules> = OnceLock::new();
     let rules = RULES.get_or_init(|| {
-        const SENSITIVE_KEY: &str =
-            r"(?:[A-Za-z0-9_]*(?:SECRET|PASSWORD|PASSWD|API_KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|COOKIE|BEARER)[A-Za-z0-9_]*|(?:[A-Za-z0-9_]*_)?(?:TOKEN|AUTH|AUTHORIZATION|SESSION)(?:_[A-Za-z0-9_]*)?)";
+        // Keep outer regex case-sensitive so camelCase boundaries ([a-z0-9]Token,
+        // auth[A-Z]) stay exact and benign keys like `author` are never scrubbed.
+        const SENSITIVE_KEY_NO_AUTHZ: &str = concat!(
+            r"(?:",
+            r"[A-Za-z0-9_-]*(?i:SECRET|PASSWORD|PASSWD|API[-_]?KEY|ACCESS[-_]?KEY|PRIVATE[-_]?KEY|CREDENTIAL|COOKIE|BEARER)[A-Za-z0-9_-]*",
+            r"|(?:[A-Za-z0-9_-]*[_-])?(?i:TOKEN)",
+            r"|[A-Za-z0-9_-]*[a-z0-9]Token",
+            r"|(?:[A-Za-z0-9_-]*[_-])?(?i:AUTH|SESSION)(?:[_-][A-Za-z0-9_-]*)?",
+            r"|[A-Za-z0-9_-]*[a-z0-9](?:Auth|Session)(?:[A-Z][A-Za-z0-9_-]*|[_-][A-Za-z0-9_-]*)?",
+            r"|(?i:AUTH|SESSION)[A-Z][A-Za-z0-9_-]*",
+            r")"
+        );
+        const SENSITIVE_KEY_WITH_AUTHZ: &str = concat!(
+            r"(?:",
+            r"[A-Za-z0-9_-]*(?i:SECRET|PASSWORD|PASSWD|API[-_]?KEY|ACCESS[-_]?KEY|PRIVATE[-_]?KEY|CREDENTIAL|COOKIE|BEARER)[A-Za-z0-9_-]*",
+            r"|(?:[A-Za-z0-9_-]*[_-])?(?i:TOKEN)",
+            r"|[A-Za-z0-9_-]*[a-z0-9]Token",
+            r"|(?:[A-Za-z0-9_-]*[_-])?(?i:AUTH|AUTHORIZATION|SESSION)(?:[_-][A-Za-z0-9_-]*)?",
+            r"|[A-Za-z0-9_-]*[a-z0-9](?:Auth|Session)(?:[A-Z][A-Za-z0-9_-]*|[_-][A-Za-z0-9_-]*)?",
+            r"|(?i:AUTH|SESSION)[A-Z][A-Za-z0-9_-]*",
+            r")"
+        );
+        const TOKEN_PREFIXED_KEY: &str = concat!(
+            r"(?:",
+            r"(?:[A-Za-z0-9_-]*[_-])?(?i:TOKEN)[_-][A-Za-z0-9_-]+",
+            r"|(?:[A-Za-z0-9_-]*[_-])?(?i:TOKEN)[A-Z][A-Za-z0-9_-]*",
+            r")"
+        );
+        const CLI_FLAG: &str = r"--(?:[A-Za-z0-9_.-]*\.)?(?:bearer[-_]?token|token|password|passwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|client[-_]?secret)";
+        const VAL: &str = r#"(?:'[^']*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$)|[^\s"'`]+)"#;
+
         let gh = r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b";
-        let cli_eq =
-            r#"(?i)(--(?:[A-Za-z0-9_.-]*\.)?(?:token|password|passwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|client[-_]?secret)=)('[^']*'|"[^"]*"|[^\s"'`]+)"#;
-        let cli_sp =
-            r#"(?i)(--(?:[A-Za-z0-9_.-]*\.)?(?:token|password|passwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|client[-_]?secret)\s+)('[^']*'|"[^"]*"|[^\s"'`]+)"#;
-        let sq = format!(r"(?i)'({SENSITIVE_KEY})=([^']*)'");
-        let dq = format!(r#"(?i)"({SENSITIVE_KEY})=([^"]*)""#);
-        let kv_eq = format!(r#"(?i)\b({SENSITIVE_KEY})=('[^']*'|"[^"]*"|[^\s"'`]+)"#);
-        let kv_colon =
-            format!(r#"(?i)(["']?\b{SENSITIVE_KEY}["']?\s*:\s*)('[^']*'|"[^"]*"|[^\s"'`]+)"#);
-        let specs: [(&str, &'static str); 13] = [
+        let uri_cred = r#"([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@"'`<>]*:)([^/\s@"'`<>]+)(@)"#;
+        let auth_header = format!(
+            r#"(["']?\b(?:[A-Za-z0-9_-]*[_-])?(?i:AUTHORIZATION)["']?\s*:\s*(?:(?i:Bearer|Basic|Digest|Token)\s+)?)({VAL})"#
+        );
+        let cli_sq_eq = format!(r"(?i)'({CLI_FLAG}\s*=\s*)[^']*(?:'|$)");
+        let cli_dq_eq = format!(r#"(?i)"({CLI_FLAG}\s*=\s*)(?:[^"\\]|\\.)*(?:"|$)"#);
+        let cli_eq = format!(r"(?i)({CLI_FLAG}\s*=\s*)({VAL})");
+        let cli_sp = format!(r#"(?i)((?:'{CLI_FLAG}'|"{CLI_FLAG}"|{CLI_FLAG})\s+)({VAL})"#);
+        let sq = format!(r"'({SENSITIVE_KEY_WITH_AUTHZ}\s*=\s*)[^']*(?:'|$)");
+        let dq = format!(r#""({SENSITIVE_KEY_WITH_AUTHZ}\s*=\s*)(?:[^"\\]|\\.)*(?:"|$)"#);
+        let kv_eq = format!(r"\b({SENSITIVE_KEY_WITH_AUTHZ}\s*=\s*)({VAL})");
+        let kv_colon = format!(r#"(["']?\b{SENSITIVE_KEY_NO_AUTHZ}["']?\s*:\s*)({VAL})"#);
+        let token_prefixed_kv = format!(
+            r#"(["']?\b{TOKEN_PREFIXED_KEY}["']?(?:\s*=\s*|\s*:\s*))({VAL})"#
+        );
+
+        let specs: [(&str, &'static str); 15] = [
             (r"\bhf_[A-Za-z0-9]{20,}\b", "<redacted>"),
             (gh, "<redacted>"),
             (r"\bAKIA[0-9A-Z]{16}\b", "<redacted>"),
             (r"\bsk-[A-Za-z0-9_-]{20,}\b", "<redacted>"),
             (r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", "Bearer <redacted>"),
-            (
-                r"(?i)\b(Basic|Digest|Token)\s+[A-Za-z0-9._~+/=-]{6,}",
-                "$1 <redacted>",
-            ),
-            (r"(?i)(https?://[^/\s:@]+:)([^/\s@]+)(@)", "$1<redacted>$3"),
-            (cli_eq, "$1<redacted>"),
-            (cli_sp, "$1<redacted>"),
-            (&sq, "'$1=<redacted>'"),
-            (&dq, "\"$1=<redacted>\""),
-            (&kv_eq, "$1=<redacted>"),
-            (&kv_colon, "$1<redacted>"),
+            (&auth_header, "${1}<redacted>"),
+            (uri_cred, "$1<redacted>$3"),
+            (&cli_sq_eq, "'${1}<redacted>'"),
+            (&cli_dq_eq, "\"${1}<redacted>\""),
+            (&cli_eq, "${1}<redacted>"),
+            (&cli_sp, "${1}<redacted>"),
+            (&sq, "'${1}<redacted>'"),
+            (&dq, "\"${1}<redacted>\""),
+            (&kv_eq, "${1}<redacted>"),
+            (&kv_colon, "${1}<redacted>"),
         ];
-        specs
-            .into_iter()
-            .map(|(pat, rep)| (Regex::new(pat).unwrap(), rep))
-            .collect()
+        ScrubRules {
+            fixed: specs
+                .into_iter()
+                .map(|(pat, rep)| (Regex::new(pat).unwrap(), rep))
+                .collect(),
+            token_prefixed_kv: Regex::new(&token_prefixed_kv).unwrap(),
+        }
     });
 
     let mut out = text.to_string();
-    for (re, replacement) in rules {
+    for (re, replacement) in &rules.fixed {
         if re.is_match(&out) {
             out = re.replace_all(&out, *replacement).into_owned();
         }
     }
+    if rules.token_prefixed_kv.is_match(&out) {
+        out = rules
+            .token_prefixed_kv
+            .replace_all(&out, |caps: &Captures<'_>| {
+                let val = &caps[2];
+                if is_plain_numeric_value(val) {
+                    caps[0].to_string()
+                } else {
+                    format!("{}<redacted>", &caps[1])
+                }
+            })
+            .into_owned();
+    }
     out
+}
+
+struct CliErrorEnvelope {
+    code: String,
+    message: String,
+    remediation: Option<String>,
+    exit_code: Option<i64>,
+}
+
+fn is_valid_error_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 96
+        && code.split("::").all(|seg| {
+            !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+}
+
+/// Extracts the final structured NDJSON error envelope written by `hpc-compose
+/// --format json` on stderr (`CliErrorNotice`), ignoring arbitrary unstructured
+/// text so raw stderr never leaks private data.
+fn parse_cli_error_envelope(stderr: &[u8]) -> Option<CliErrorEnvelope> {
+    let text = std::str::from_utf8(stderr).ok()?;
+    for line in text.lines().rev() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<JsonValue>(trimmed) else {
+            continue;
+        };
+        if val.get("level").and_then(JsonValue::as_str) != Some("error") {
+            continue;
+        }
+        let Some(code) = val
+            .get("code")
+            .and_then(JsonValue::as_str)
+            .filter(|c| is_valid_error_code(c))
+        else {
+            continue;
+        };
+        let Some(message) = val
+            .get("message")
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        else {
+            continue;
+        };
+        let remediation = val
+            .get("remediation")
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(str::to_string);
+        let exit_code = val.get("exit_code").and_then(JsonValue::as_i64);
+        return Some(CliErrorEnvelope {
+            code: code.to_string(),
+            message: message.to_string(),
+            remediation,
+            exit_code,
+        });
+    }
+    None
+}
+
+/// Scrubs credentials, private host paths, and control characters from a
+/// structured CLI error string before forwarding it to an MCP client.
+fn sanitize_cli_error_text(raw: &str) -> String {
+    static UNIX_PATH_RE: OnceLock<Regex> = OnceLock::new();
+    static WIN_PATH_RE: OnceLock<Regex> = OnceLock::new();
+    let unix_re = UNIX_PATH_RE.get_or_init(|| {
+        Regex::new(r#"(?P<prefix>^|[\s'"(=:,])/(?:[A-Za-z0-9._@+-]+/)+[A-Za-z0-9._@+-]*"#).unwrap()
+    });
+    let win_re = WIN_PATH_RE.get_or_init(|| Regex::new(r#"[A-Za-z]:\\[^\s'"`,;)]+"#).unwrap());
+
+    let scrubbed = scrub_sensitive_log_text(raw);
+    let no_unix = unix_re.replace_all(&scrubbed, "${prefix}<path>");
+    let no_paths = win_re.replace_all(&no_unix, "<path>");
+    let mut clean = String::with_capacity(no_paths.len().min(240));
+    let mut prev_space = false;
+    for ch in no_paths.chars() {
+        if ch.is_control() {
+            if !prev_space && !clean.is_empty() {
+                clean.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_space && !clean.is_empty() {
+                clean.push(' ');
+                prev_space = true;
+            }
+        } else {
+            clean.push(ch);
+            prev_space = false;
+        }
+        if clean.len() >= 240 {
+            break;
+        }
+    }
+    clean.trim().to_string()
+}
+
+fn format_cli_failure(argv: &[String], status: std::process::ExitStatus, stderr: &[u8]) -> String {
+    let subcmd = argv.first().map(String::as_str).unwrap_or("command");
+    let Some(envelope) = parse_cli_error_envelope(stderr) else {
+        return format!(
+            "hpc-compose {subcmd} failed ({status}). Run it locally to inspect private diagnostics."
+        );
+    };
+
+    let msg = sanitize_cli_error_text(&envelope.message);
+    let remediation = envelope
+        .remediation
+        .as_deref()
+        .map(sanitize_cli_error_text)
+        .filter(|s| !s.is_empty());
+
+    let lower = envelope.message.to_ascii_lowercase();
+    let extra_hint = if (lower.contains("no tracked job")
+        || lower.contains("tracked job") && lower.contains("not found")
+        || lower.contains("unknown job"))
+        && argv.iter().any(|a| a == "--job-id" || a == "--jobs")
+    {
+        Some("Call the `fleet` tool to list tracked job IDs.")
+    } else if argv.iter().any(|a| a == "--against-spec")
+        && (lower.contains("compose")
+            || lower.contains("spec")
+            || lower.contains("no such file")
+            || lower.contains("not found"))
+    {
+        Some("`drift` requires `--compose-file` / `-f` or a `compose.yaml` in the project root.")
+    } else if lower.contains("controlmaster")
+        || lower.contains("mux-only")
+        || lower.contains("remote login")
+    {
+        Some("No open SSH ControlMaster session; run `hpc-compose remote login` locally first.")
+    } else {
+        None
+    };
+
+    let exit_label = envelope
+        .exit_code
+        .or_else(|| status.code().map(i64::from))
+        .map_or_else(|| status.to_string(), |c| format!("exit {c}"));
+
+    let mut out = format!(
+        "hpc-compose {subcmd} failed ({exit_label}, {}): {msg}",
+        envelope.code
+    );
+    if let Some(rem) = remediation {
+        if !out.ends_with('.') {
+            out.push('.');
+        }
+        out.push(' ');
+        out.push_str(&rem);
+    }
+    if let Some(hint) = extra_hint
+        && !out
+            .to_ascii_lowercase()
+            .contains(&hint.to_ascii_lowercase())
+    {
+        if !out.ends_with('.') {
+            out.push('.');
+        }
+        out.push(' ');
+        out.push_str(hint);
+    }
+    scrub_sensitive_log_text(&out)
 }
 
 fn validate_confined_regular_file(canonical_base: &Path, candidate: &Path) -> Result<PathBuf> {
@@ -1081,6 +1561,400 @@ fn retain_observation_metadata(data: &mut JsonValue) {
     });
 }
 
+fn resolve_confined_candidate(candidate: &Path) -> Option<PathBuf> {
+    let mut current = PathBuf::new();
+    let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
+    for comp in candidate.components() {
+        match comp {
+            Component::Prefix(p) => {
+                if !tail.is_empty() {
+                    return None;
+                }
+                current.push(p.as_os_str());
+            }
+            Component::RootDir => {
+                if !tail.is_empty() {
+                    return None;
+                }
+                current.push(comp.as_os_str());
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if tail.pop().is_none() {
+                    if !current.pop() {
+                        return None;
+                    }
+                    if let Ok(canon) = current.canonicalize() {
+                        current = canon;
+                    }
+                }
+            }
+            Component::Normal(seg) => {
+                if tail.is_empty() {
+                    let next = current.join(seg);
+                    match next.canonicalize() {
+                        Ok(canon) => current = canon,
+                        Err(_) => {
+                            // Fail closed on dangling symlinks or unreadable symlink targets.
+                            if fs::symlink_metadata(&next).is_ok_and(|m| m.file_type().is_symlink())
+                            {
+                                return None;
+                            }
+                            tail.push(seg);
+                        }
+                    }
+                } else {
+                    tail.push(seg);
+                }
+            }
+        }
+    }
+    for seg in tail {
+        current.push(seg);
+    }
+    if current
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return None;
+    }
+    Some(current)
+}
+
+fn path_starts_with_root(candidate: &Path, _root: &Path, canonical_root: &Path) -> bool {
+    let resolved_root = canonical_root
+        .canonicalize()
+        .ok()
+        .or_else(|| resolve_confined_candidate(canonical_root))
+        .unwrap_or_else(|| canonical_root.to_path_buf());
+    let full_candidate = if candidate.is_relative() {
+        resolved_root.join(candidate)
+    } else {
+        candidate.to_path_buf()
+    };
+    if let Ok(canon) = full_candidate.canonicalize() {
+        return canon.starts_with(&resolved_root);
+    }
+    resolve_confined_candidate(&full_candidate)
+        .is_some_and(|resolved| resolved.starts_with(&resolved_root))
+}
+
+/// Returns `true` when `job` belongs under `project_root`. Entries that carry
+/// no host path fields (for example synthetic unit fixtures) are retained.
+fn job_within_project_root(job: &JsonValue, project_root: &Path, canonical_root: &Path) -> bool {
+    let mut saw_any_path = false;
+    for key in ["compose_file", "submit_dir", "compose_metadata_root"] {
+        if let Some(raw) = job
+            .get(key)
+            .and_then(JsonValue::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            saw_any_path = true;
+            if path_starts_with_root(Path::new(raw), project_root, canonical_root) {
+                return true;
+            }
+        }
+    }
+    !saw_any_path
+}
+
+fn short_name_from_job(job: &JsonValue) -> Option<String> {
+    if let Some(name) = job
+        .get("display_name")
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(name.to_string());
+    }
+    let compose = job.get("compose_file").and_then(JsonValue::as_str)?;
+    let path = Path::new(compose);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty());
+    match stem {
+        Some(stem) if !matches!(stem, "compose" | "hpc-compose") => Some(stem.to_string()),
+        _ => path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .or(stem)
+            .map(str::to_string),
+    }
+}
+
+/// Projects one `jobs list --with-status` entry down to a compact fleet card
+/// (id, name, state, attention headline, age, walltime, compact failure brief)
+/// so large fleets do not blow up agent context windows.
+fn project_fleet_job(job: &JsonValue, allow_log_windows: bool) -> (JsonValue, bool) {
+    let mut out = serde_json::Map::new();
+    let mut included_log_text = false;
+
+    if let Some(id) = job.get("job_id") {
+        out.insert("job_id".into(), id.clone());
+    }
+    if let Some(name) = short_name_from_job(job) {
+        out.insert("display_name".into(), json!(name));
+    }
+    for key in [
+        "kind",
+        "backend",
+        "is_latest",
+        "submitted_at",
+        "age_seconds",
+        "scheduler_state",
+        "scheduler_terminal",
+        "active_phase",
+        "wall_elapsed_seconds",
+        "wall_limit_seconds",
+    ] {
+        if let Some(val) = job.get(key)
+            && !val.is_null()
+        {
+            out.insert(key.into(), val.clone());
+        }
+    }
+    if let Some(attn) = job.get("attention").and_then(JsonValue::as_object) {
+        if let Some(level) = attn.get("level").filter(|v| !v.is_null()) {
+            out.insert("attention_level".into(), level.clone());
+        }
+        if let Some(headline) = attn.get("headline").filter(|v| !v.is_null()) {
+            out.insert("attention_headline".into(), headline.clone());
+        }
+    }
+    if let Some(failure) = job.get("failure").and_then(JsonValue::as_object) {
+        let mut compact_failure = serde_json::Map::new();
+        for key in [
+            "scheduler_state",
+            "exit_code",
+            "first_failure_service",
+            "likely_cause",
+        ] {
+            if let Some(val) = failure.get(key)
+                && !val.is_null()
+            {
+                compact_failure.insert(key.into(), val.clone());
+            }
+        }
+        if allow_log_windows && let Some(JsonValue::String(line)) = failure.get("error_log_line") {
+            compact_failure.insert(
+                "error_log_line".into(),
+                JsonValue::String(scrub_sensitive_log_text(line)),
+            );
+            included_log_text = true;
+        }
+        if !compact_failure.is_empty() {
+            out.insert("failure".into(), JsonValue::Object(compact_failure));
+        }
+    }
+
+    (JsonValue::Object(out), included_log_text)
+}
+
+/// Concise human-readable summary placed in MCP `content[0].text` while the
+/// full structured payload lives exclusively in `structuredContent`.
+fn summarize_tool_call_text(name: &str, envelope: &JsonValue) -> String {
+    let call_id = envelope
+        .get("call_id")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("c?");
+    let data = &envelope["data"];
+    match name {
+        "fleet" => {
+            let total = data.get("total").and_then(JsonValue::as_u64).unwrap_or(0);
+            let returned = data
+                .get("returned")
+                .and_then(JsonValue::as_u64)
+                .or_else(|| {
+                    data.get("jobs")
+                        .and_then(JsonValue::as_array)
+                        .map(|a| a.len() as u64)
+                })
+                .unwrap_or(0);
+            let truncated = data
+                .get("truncated")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let next = data.get("next_cursor").and_then(JsonValue::as_str);
+            let preview: Vec<String> = data
+                .get("jobs")
+                .and_then(JsonValue::as_array)
+                .map(|jobs| {
+                    jobs.iter()
+                        .take(3)
+                        .filter_map(|job| {
+                            let id = job.get("job_id").and_then(JsonValue::as_str)?;
+                            let state = job
+                                .get("scheduler_state")
+                                .and_then(JsonValue::as_str)
+                                .unwrap_or("unknown");
+                            Some(format!("{id} ({state})"))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut summary = format!("fleet ({call_id}): returned {returned} of {total} job(s)");
+            if truncated {
+                if let Some(cursor) = next {
+                    summary.push_str(&format!(" (truncated; next_cursor={cursor})"));
+                } else {
+                    summary.push_str(" (truncated)");
+                }
+            }
+            if !preview.is_empty() {
+                summary.push_str(&format!(" — {}", preview.join(", ")));
+            }
+            summary
+        }
+        "status" => {
+            let id = data
+                .pointer("/record/job_id")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("?");
+            let state = data
+                .pointer("/scheduler/state")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("unknown");
+            let headline = data
+                .pointer("/attention/headline")
+                .and_then(JsonValue::as_str);
+            match headline {
+                Some(h) if !h.is_empty() => {
+                    format!("status ({call_id}): job {id} {state} — {h}")
+                }
+                _ => format!("status ({call_id}): job {id} {state}"),
+            }
+        }
+        "stats" => {
+            let id = data
+                .get("job_id")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("?");
+            let state = data
+                .pointer("/scheduler/state")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("unknown");
+            let mut parts = Vec::new();
+            if let Some(wall) = data
+                .pointer("/summary/wall_seconds")
+                .and_then(JsonValue::as_f64)
+            {
+                parts.push(format!("wall={wall:.0}s"));
+            }
+            if let Some(wh) = data
+                .pointer("/summary/gpu_energy_wh")
+                .and_then(JsonValue::as_f64)
+            {
+                parts.push(format!("gpu_energy={wh:.2}Wh"));
+            }
+            if let Some(cov) = data
+                .pointer("/summary/coverage_ratio")
+                .and_then(JsonValue::as_f64)
+            {
+                parts.push(format!("coverage={:.1}%", cov * 100.0));
+            }
+            if parts.is_empty() {
+                format!("stats ({call_id}): job {id} {state}")
+            } else {
+                format!("stats ({call_id}): job {id} {state} ({})", parts.join(", "))
+            }
+        }
+        "compare" => {
+            let runs: Vec<&str> = data
+                .get("runs")
+                .and_then(JsonValue::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|r| r.get("job_id").and_then(JsonValue::as_str))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let row_count = data
+                .get("rows")
+                .and_then(JsonValue::as_array)
+                .map_or(0, Vec::len);
+            format!(
+                "compare ({call_id}): {} run(s) [{}], {row_count} diff row(s)",
+                runs.len(),
+                runs.join(", ")
+            )
+        }
+        "drift" => {
+            let id = data
+                .get("job_id")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("?");
+            let cfg = data
+                .get("config_changes")
+                .and_then(JsonValue::as_array)
+                .map_or(0, Vec::len);
+            let res = data
+                .get("resource_changes")
+                .and_then(JsonValue::as_array)
+                .map_or(0, Vec::len);
+            format!(
+                "drift ({call_id}): job {id} — {cfg} config change(s), {res} resource change(s)"
+            )
+        }
+        "events" => {
+            let id = data
+                .get("job_id")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("?");
+            let count = data
+                .get("events")
+                .and_then(JsonValue::as_array)
+                .map_or(0, Vec::len);
+            let truncated = data
+                .get("truncated")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            if truncated {
+                format!("events ({call_id}): job {id} — {count} event(s) (truncated)")
+            } else {
+                format!("events ({call_id}): job {id} — {count} event(s)")
+            }
+        }
+        "log_window" => {
+            let id = data
+                .get("job_id")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("?");
+            let svc = data
+                .get("service")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("?");
+            let count = data
+                .get("lines")
+                .and_then(JsonValue::as_array)
+                .map_or(0, Vec::len);
+            let next = data
+                .get("next_offset")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0);
+            format!(
+                "log_window ({call_id}): job {id} service {svc} — {count} line(s), next_offset={next}"
+            )
+        }
+        "extract" => {
+            let rule = data
+                .get("rule_name")
+                .or_else(|| data.get("name"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("extracted_metric");
+            let count = data
+                .get("matched_count")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0);
+            format!("extract ({call_id}): rule '{rule}' — {count} matched point(s)")
+        }
+        _ => format!("{name} ({call_id}): ok (see structuredContent)"),
+    }
+}
+
+#[cfg(test)]
 fn strip_fleet_error_log_lines(data: &mut JsonValue) {
     if let Some(jobs) = data.get_mut("jobs").and_then(JsonValue::as_array_mut) {
         for job in jobs {
@@ -1106,6 +1980,7 @@ fn strip_fleet_error_log_lines(data: &mut JsonValue) {
     }
 }
 
+#[cfg(test)]
 fn scrub_fleet_error_log_lines(data: &mut JsonValue) -> bool {
     let mut included_log_text = false;
     let mut scrub_entry = |job: &mut JsonValue| {
@@ -1143,7 +2018,11 @@ fn scrub_fleet_error_log_lines(data: &mut JsonValue) -> bool {
     included_log_text
 }
 
-fn list_jobs_from_archive_root(archive_root: &Path) -> Result<JsonValue> {
+fn list_jobs_from_archive_root(
+    archive_root: &Path,
+    limit: usize,
+    offset: usize,
+) -> Result<JsonValue> {
     let canonical_root = archive_root.canonicalize().with_context(|| {
         format!(
             "failed to canonicalize archive_root {}",
@@ -1212,8 +2091,13 @@ fn list_jobs_from_archive_root(archive_root: &Path) -> Result<JsonValue> {
             .get("backend")
             .and_then(JsonValue::as_str)
             .unwrap_or("slurm");
+        let wall_limit_seconds = rec
+            .pointer("/requested_walltime/seconds")
+            .and_then(JsonValue::as_u64);
+        let display_name = extract_archive_display_name(&rec);
 
         let mut scheduler_state: Option<String> = None;
+        let mut wall_elapsed_seconds: Option<u64> = None;
         let mut runtime_present = false;
         for runtime_dir in [
             canonical_root.join(".hpc-compose").join(job_id),
@@ -1233,23 +2117,41 @@ fn list_jobs_from_archive_root(archive_root: &Path) -> Result<JsonValue> {
                     scheduler_state = state_json
                         .get("job_status")
                         .and_then(JsonValue::as_str)
-                        .map(String::from);
+                        .map(|s| s.to_ascii_uppercase());
+                    if let (Some(start), Some(end)) = (
+                        state_json.get("job_started_at").and_then(JsonValue::as_u64),
+                        state_json
+                            .get("job_finished_at")
+                            .and_then(JsonValue::as_u64),
+                    ) {
+                        wall_elapsed_seconds = Some(end.saturating_sub(start));
+                    }
                 }
                 break;
             }
         }
 
-        let entry = json!({
-            "job_id": job_id,
-            "kind": kind,
-            "backend": backend,
-            "submitted_at": submitted_at,
-            "scheduler_state": scheduler_state,
-            "runtime_job_root_present": runtime_present,
-        });
+        let mut entry = serde_json::Map::new();
+        entry.insert("job_id".into(), json!(job_id));
+        if let Some(name) = display_name {
+            entry.insert("display_name".into(), json!(name));
+        }
+        entry.insert("kind".into(), json!(kind));
+        entry.insert("backend".into(), json!(backend));
+        entry.insert("submitted_at".into(), json!(submitted_at));
+        if let Some(state) = scheduler_state {
+            entry.insert("scheduler_state".into(), json!(state));
+        }
+        if let Some(elapsed) = wall_elapsed_seconds {
+            entry.insert("wall_elapsed_seconds".into(), json!(elapsed));
+        }
+        if let Some(limit_s) = wall_limit_seconds {
+            entry.insert("wall_limit_seconds".into(), json!(limit_s));
+        }
+        entry.insert("runtime_job_root_present".into(), json!(runtime_present));
         by_job_id
             .entry(job_id.to_string())
-            .or_insert((submitted_at, entry));
+            .or_insert((submitted_at, JsonValue::Object(entry)));
     }
 
     let mut sorted: Vec<(String, u64, JsonValue)> = by_job_id
@@ -1257,10 +2159,17 @@ fn list_jobs_from_archive_root(archive_root: &Path) -> Result<JsonValue> {
         .map(|(id, (ts, entry))| (id, ts, entry))
         .collect();
     sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
-    sorted.truncate(MAX_FLEET_JOBS);
+    let total = sorted.len();
+    let start = offset.min(total);
+    let end = start.saturating_add(limit).min(total);
+    let truncated = end < total;
+    let next_cursor = truncated.then(|| end.to_string());
+
     let jobs: Vec<JsonValue> = sorted
         .into_iter()
         .enumerate()
+        .skip(start)
+        .take(end.saturating_sub(start))
         .map(|(idx, (_, _, mut entry))| {
             if let Some(obj) = entry.as_object_mut() {
                 obj.insert("is_latest".to_string(), json!(idx == 0));
@@ -1269,12 +2178,66 @@ fn list_jobs_from_archive_root(archive_root: &Path) -> Result<JsonValue> {
         })
         .collect();
 
-    Ok(json!({
-        "schema_version": 1,
-        "mode": "archive_offline",
-        "scan_root": canonical_root,
-        "jobs": jobs,
-    }))
+    let mut payload = serde_json::Map::new();
+    payload.insert("schema_version".into(), json!(1));
+    payload.insert("mode".into(), json!("archive_offline"));
+    payload.insert("scan_root".into(), json!(canonical_root));
+    payload.insert("total".into(), json!(total));
+    payload.insert("returned".into(), json!(jobs.len()));
+    payload.insert("limit".into(), json!(limit));
+    payload.insert("truncated".into(), json!(truncated));
+    if let Some(cursor) = next_cursor {
+        payload.insert("next_cursor".into(), json!(cursor));
+    }
+    payload.insert("jobs".into(), JsonValue::Array(jobs));
+    Ok(JsonValue::Object(payload))
+}
+
+fn extract_archive_display_name(rec: &JsonValue) -> Option<String> {
+    if let Some(yaml) = rec.get("config_snapshot_yaml").and_then(JsonValue::as_str) {
+        let mut top_name: Option<String> = None;
+        let mut in_slurm = false;
+        let mut slurm_indent: Option<usize> = None;
+        for line in yaml.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let indent = line.len() - line.trim_start_matches(' ').len();
+            if indent == 0 {
+                in_slurm = trimmed == "slurm:" || trimmed.starts_with("slurm: ");
+                slurm_indent = None;
+                if let Some(rest) = trimmed.strip_prefix("name:") {
+                    let val = rest.trim().trim_matches('"').trim_matches('\'').trim();
+                    if !val.is_empty() && val != "null" {
+                        top_name = Some(val.to_string());
+                    }
+                }
+                continue;
+            }
+            if in_slurm {
+                match slurm_indent {
+                    None => slurm_indent = Some(indent),
+                    Some(expected) if indent < expected => {
+                        in_slurm = false;
+                        continue;
+                    }
+                    Some(expected) if indent > expected => continue,
+                    Some(_) => {}
+                }
+                if let Some(rest) = trimmed.strip_prefix("job_name:") {
+                    let val = rest.trim().trim_matches('"').trim_matches('\'').trim();
+                    if !val.is_empty() && val != "null" {
+                        return Some(val.to_string());
+                    }
+                }
+            }
+        }
+        if top_name.is_some() {
+            return top_name;
+        }
+    }
+    short_name_from_job(rec)
 }
 
 struct LogWindow {
@@ -1423,27 +2386,121 @@ fn read_bounded_log_window(path: &Path, offset: u64, max_lines: usize) -> Result
     })
 }
 
+fn receipt_envelope_output_schema(data_schema: JsonValue) -> JsonValue {
+    json!({
+        "type": "object",
+        "properties": {
+            "call_id": {
+                "type": "string",
+                "description": "Session-unique call identifier for Numbers-by-Reference citations"
+            },
+            "receipt": {
+                "type": "object",
+                "properties": {
+                    "call_id": { "type": "string" },
+                    "tool": { "type": "string" },
+                    "args_summary": { "type": "string" },
+                    "payload_bytes": { "type": "integer", "minimum": 0 },
+                    "included_log_text": { "type": "boolean" },
+                    "result_sha256": { "type": "string" }
+                },
+                "required": [
+                    "call_id",
+                    "tool",
+                    "args_summary",
+                    "payload_bytes",
+                    "included_log_text",
+                    "result_sha256"
+                ]
+            },
+            "data": data_schema
+        },
+        "required": ["call_id", "receipt", "data"]
+    })
+}
+
+/// Returns MCP tool descriptors for `tools/list`.
+///
+/// Disabled consent-gated tools (`log_window`, `extract`) are omitted when
+/// `allow_log_windows` is `false` so clients only see callable tools (`INT-3`).
 #[must_use]
 pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
+    let remote_capable_annotations = json!({
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+    });
+    let local_only_annotations = json!({
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+    });
+
     let mut tools = vec![
         json!({
             "name": "fleet",
-            "description": "List tracked jobs with status (read-only, <=50 jobs)",
+            "title": "List Tracked Jobs",
+            "description": "Start here to discover tracked jobs in this project, see which runs are active or failed, and find job IDs before inspecting details. Returns a compact paginated projection (default 20, max 50) and supports optional read-only remote queries.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "remote": {
                         "type": "string",
                         "description": "Optional SSH destination (host alias, user@host, or [ipv6]) queried fail-closed via --mux-only"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_FLEET_JOBS,
+                        "description": "Maximum number of jobs to return (1..=50, default 20)"
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "pattern": "^[0-9]+$",
+                        "description": "Pagination offset cursor returned as next_cursor by a previous fleet call"
                     }
                 },
                 "required": [],
                 "additionalProperties": false
-            }
+            },
+            "outputSchema": receipt_envelope_output_schema(json!({
+                "type": "object",
+                "properties": {
+                    "schema_version": { "type": "integer" },
+                    "scan_root": { "type": "string" },
+                    "mode": { "type": "string" },
+                    "total": { "type": "integer", "minimum": 0 },
+                    "returned": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 1 },
+                    "truncated": { "type": "boolean" },
+                    "next_cursor": { "type": "string" },
+                    "jobs": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "job_id": { "type": "string" },
+                                "display_name": { "type": "string" },
+                                "kind": { "type": "string" },
+                                "backend": { "type": "string" },
+                                "scheduler_state": { "type": "string" },
+                                "attention_level": { "type": "string" },
+                                "attention_headline": { "type": "string" }
+                            },
+                            "required": ["job_id"]
+                        }
+                    }
+                },
+                "required": ["schema_version", "total", "returned", "limit", "truncated", "jobs"]
+            })),
+            "annotations": remote_capable_annotations
         }),
         json!({
             "name": "status",
-            "description": "Inspect job status, attention, freshness, and optional verify verdict (read-only)",
+            "title": "Inspect Job Status",
+            "description": "Use to check whether a job is queued, running, degraded, or failed, see its attention headline, freshness, and per-service states, and optionally verify tracked artifacts and checksums.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1463,11 +2520,25 @@ pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                 },
                 "required": [],
                 "additionalProperties": false
-            }
+            },
+            "outputSchema": receipt_envelope_output_schema(json!({
+                "type": "object",
+                "properties": {
+                    "schema_version": { "type": "integer" },
+                    "record": { "type": "object" },
+                    "scheduler": { "type": "object" },
+                    "attention": { "type": ["object", "null"] },
+                    "freshness": { "type": ["object", "null"] },
+                    "services": { "type": "array" }
+                },
+                "required": ["schema_version", "record", "scheduler"]
+            })),
+            "annotations": remote_capable_annotations
         }),
         json!({
             "name": "stats",
-            "description": "Read coverage-aware telemetry summary and --by-phase attribution (read-only)",
+            "title": "Read Job Telemetry & Phase Stats",
+            "description": "Use to inspect GPU/CPU utilization, VRAM, power and energy totals, telemetry coverage ratio, and per-phase resource attribution for a job (optionally filtered to a start..end Unix timestamp window).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1479,7 +2550,7 @@ pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                     "window": {
                         "type": "string",
                         "pattern": "^[0-9]+\\.\\.[0-9]+$",
-                        "description": "Optional Unix timestamp analysis window (<start_unix>..<end_unix>)"
+                        "description": "Optional Unix timestamp analysis window (<start_unix>..<end_unix>, start < end)"
                     },
                     "remote": {
                         "type": "string",
@@ -1488,11 +2559,24 @@ pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                 },
                 "required": [],
                 "additionalProperties": false
-            }
+            },
+            "outputSchema": receipt_envelope_output_schema(json!({
+                "type": "object",
+                "properties": {
+                    "schema_version": { "type": "integer" },
+                    "job_id": { "type": "string" },
+                    "scheduler": { "type": "object" },
+                    "summary": { "type": ["object", "null"] },
+                    "phases": { "type": ["object", "null"] }
+                },
+                "required": ["schema_version", "job_id", "scheduler"]
+            })),
+            "annotations": remote_capable_annotations
         }),
         json!({
             "name": "compare",
-            "description": "Compare 2..=4 jobs via diff --jobs --by-phase (read-only)",
+            "title": "Compare Multiple Runs",
+            "description": "Use to compare 2 to 4 runs side by side to diagnose regressions, spot GPU model or host hardware confounders, and contrast per-phase telemetry metrics across experiments.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1513,11 +2597,22 @@ pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                 },
                 "required": ["job_ids"],
                 "additionalProperties": false
-            }
+            },
+            "outputSchema": receipt_envelope_output_schema(json!({
+                "type": "object",
+                "properties": {
+                    "schema_version": { "type": "integer" },
+                    "runs": { "type": "array" },
+                    "rows": { "type": "array" }
+                },
+                "required": ["schema_version", "runs", "rows"]
+            })),
+            "annotations": remote_capable_annotations
         }),
         json!({
             "name": "drift",
-            "description": "Check config drift via diff --against-spec (read-only)",
+            "title": "Check Spec Drift",
+            "description": "Use to check whether the current Compose file on disk has changed relative to the configuration and Slurm resources captured when a tracked job was submitted.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1533,11 +2628,23 @@ pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                 },
                 "required": [],
                 "additionalProperties": false
-            }
+            },
+            "outputSchema": receipt_envelope_output_schema(json!({
+                "type": "object",
+                "properties": {
+                    "schema_version": { "type": "integer" },
+                    "job_id": { "type": "string" },
+                    "config_changes": { "type": "array" },
+                    "resource_changes": { "type": "array" }
+                },
+                "required": ["schema_version", "job_id", "config_changes", "resource_changes"]
+            })),
+            "annotations": remote_capable_annotations
         }),
         json!({
             "name": "events",
-            "description": "Read append-only supervisor events.jsonl (<=200 events, read-only)",
+            "title": "Read Lifecycle Events",
+            "description": "Use after a failure, restart, or phase overrun to see what each service and phase did in chronological order (append-only supervisor events, up to 200 per call).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1558,15 +2665,26 @@ pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                 },
                 "required": [],
                 "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": "log_window",
-            "description": if allow_log_windows {
-                "Read bounded secret-scrubbed log window by byte log_offset (<=200 lines, <=16 KiB, <=3 calls/job; consent granted)"
-            } else {
-                "Disabled in default telemetry-only mode (requires --allow-log-windows consent)"
             },
+            "outputSchema": receipt_envelope_output_schema(json!({
+                "type": "object",
+                "properties": {
+                    "schema_version": { "type": "integer" },
+                    "job_id": { "type": "string" },
+                    "events": { "type": "array" },
+                    "truncated": { "type": "boolean" }
+                },
+                "required": ["schema_version", "job_id", "events"]
+            })),
+            "annotations": remote_capable_annotations
+        }),
+    ];
+
+    if allow_log_windows {
+        tools.push(json!({
+            "name": "log_window",
+            "title": "Read Bounded Log Window",
+            "description": "Use only when structured status, stats, and events cannot explain an error and you need bounded, secret-scrubbed lines from a specific local service log (<=200 lines, <=16 KiB, <=3 calls/job).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1594,15 +2712,25 @@ pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                 },
                 "required": ["job_id", "service"],
                 "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": "extract",
-            "description": if allow_log_windows {
-                "Deterministic bounded linear-time regex numeric series extractor over scrubbed logs (returns numbers only, <=8 MiB scan, <=2000 points; consent granted)"
-            } else {
-                "Disabled in default telemetry-only mode (client-supplied log regex requires --allow-log-windows consent)"
             },
+            "outputSchema": receipt_envelope_output_schema(json!({
+                "type": "object",
+                "properties": {
+                    "job_id": { "type": "string" },
+                    "service": { "type": "string" },
+                    "log_offset": { "type": "integer", "minimum": 0 },
+                    "bytes_read": { "type": "integer", "minimum": 0 },
+                    "next_offset": { "type": "integer", "minimum": 0 },
+                    "lines": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["job_id", "service", "log_offset", "bytes_read", "next_offset", "lines"]
+            })),
+            "annotations": local_only_annotations
+        }));
+        tools.push(json!({
+            "name": "extract",
+            "title": "Extract Numeric Series from Log",
+            "description": "Use to pull a bounded numeric metric series (such as training loss or step throughput) from a scrubbed local service log via a linear-time regex without loading raw log prose into context (<=8 MiB scan, <=2000 points).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1645,20 +2773,45 @@ pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                 },
                 "required": ["job_id", "service", "pattern"],
                 "additionalProperties": false
-            }
-        }),
-    ];
-    let read_only_annotations = json!({
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-    });
-    for tool in &mut tools {
-        if let Some(obj) = tool.as_object_mut() {
-            obj.insert("annotations".into(), read_only_annotations.clone());
-        }
+            },
+            "outputSchema": receipt_envelope_output_schema(json!({
+                "type": "object",
+                "properties": {
+                    "rule_name": { "type": "string" },
+                    "matched_count": { "type": "integer", "minimum": 0 },
+                    "monotone_x": { "type": "boolean" },
+                    "series": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "line_no": { "type": "integer", "minimum": 1 },
+                                "x": { "type": "number" },
+                                "value": { "type": "number" }
+                            },
+                            "required": ["line_no", "x", "value"]
+                        }
+                    },
+                    "value_min": { "type": ["number", "null"] },
+                    "value_max": { "type": ["number", "null"] },
+                    "value_last": { "type": ["number", "null"] },
+                    "truncated": { "type": "boolean" }
+                },
+                "required": [
+                    "rule_name",
+                    "matched_count",
+                    "monotone_x",
+                    "series",
+                    "value_min",
+                    "value_max",
+                    "value_last",
+                    "truncated"
+                ]
+            })),
+            "annotations": local_only_annotations
+        }));
     }
+
     tools
 }
 
@@ -1814,13 +2967,27 @@ mod tests {
             .handle_rpc(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
             .unwrap();
         let tools = list_resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 8);
+        // Disabled consent-gated tools (`log_window`, `extract`) are omitted from tools/list.
+        assert_eq!(tools.len(), 6);
+        assert!(
+            !tools
+                .iter()
+                .any(|t| matches!(t["name"].as_str(), Some("log_window" | "extract")))
+        );
         for tool in tools {
             let schema = &tool["inputSchema"];
             assert_eq!(schema["type"], "object", "tool missing inputSchema: {tool}");
             assert!(schema["properties"].is_object());
             assert!(schema["required"].is_array());
             assert_eq!(schema["additionalProperties"], false);
+            assert_eq!(
+                tool["outputSchema"]["type"], "object",
+                "tool missing outputSchema: {tool}"
+            );
+            assert!(
+                tool["title"].as_str().is_some_and(|s| !s.is_empty()),
+                "tool missing title: {tool}"
+            );
         }
 
         // Unknown / mutating tools rejected with -32602 via JSON-RPC and Err via call_tool.
@@ -2241,7 +3408,18 @@ EOF
                 assert_eq!(result["data"]["record"]["job_id"], "42");
                 assert_eq!(result["data"]["scheduler"]["state"], "RUNNING");
                 let text = response["result"]["content"][0]["text"].as_str().unwrap();
-                assert_eq!(&serde_json::from_str::<JsonValue>(text).unwrap(), result);
+                assert!(
+                    !text.contains("legacy-canary"),
+                    "text summary must not leak legacy material: {text}"
+                );
+                assert!(
+                    text.contains(name) && text.contains("42"),
+                    "text summary should concisely name the tool and job: {text}"
+                );
+                assert!(
+                    serde_json::from_str::<JsonValue>(text).is_err(),
+                    "content[0].text should be a concise human summary, not duplicated JSON: {text}"
+                );
                 let id = result["call_id"].as_str().unwrap();
                 assert_eq!(session.get_recorded_result(id).unwrap(), &result["data"]);
                 assert_eq!(
@@ -2447,9 +3625,22 @@ EOF
         assert!(!py_dict.contains("hunter2"), "{py_dict}");
 
         for (raw, scheme, leaked) in [
-            ("header Basic dXNlcjpwYXNz", "Basic", "dXNlcjpwYXNz"),
-            ("header Digest deadbeef1234", "Digest", "deadbeef1234"),
-            ("header Token my_secret_tok", "Token", "my_secret_tok"),
+            ("Authorization: Basic dXNlcjpwYXNz", "Basic", "dXNlcjpwYXNz"),
+            (
+                "Authorization: Digest deadbeef1234",
+                "Digest",
+                "deadbeef1234",
+            ),
+            (
+                "Authorization: Token my_secret_tok",
+                "Token",
+                "my_secret_tok",
+            ),
+            (
+                "Proxy-Authorization: Basic dXNlcjpwYXNz",
+                "Basic",
+                "dXNlcjpwYXNz",
+            ),
         ] {
             let scrubbed = scrub_sensitive_log_text(raw);
             assert!(
@@ -2459,9 +3650,66 @@ EOF
             assert!(!scrubbed.contains(leaked), "{scrubbed}");
         }
 
-        // Ordinary training metrics remain untouched.
-        let clean = "step=2 loss=1.5 tokens_per_s=4100";
-        assert_eq!(scrub_sensitive_log_text(clean), clean);
+        // Generalized URI credentials across schemes including empty username.
+        for (raw, leaked) in [
+            ("postgres://admin:s3cr3t@db.internal:5432/app", "s3cr3t"),
+            ("redis://:redis_pw@cache.local:6379/0", "redis_pw"),
+            ("mysql://root:hunter2@127.0.0.1/db", "hunter2"),
+            ("mongodb+srv://u:mongo_pw@cluster0.example/db", "mongo_pw"),
+            ("amqp://guest:rabbit_pw@broker:5672/", "rabbit_pw"),
+        ] {
+            let scrubbed = scrub_sensitive_log_text(raw);
+            assert!(scrubbed.contains(":<redacted>@"), "{scrubbed}");
+            assert!(!scrubbed.contains(leaked), "{scrubbed}");
+        }
+
+        // CLI flags: --bearer-token, single-quoted pairs, spaces around =, escaped quotes,
+        // and unterminated quotes at EOL (e.g. 16 KiB truncation).
+        for (raw, leaked) in [
+            ("--bearer-token abcdef123456", "abcdef123456"),
+            ("--bearer_token=abcdef123456", "abcdef123456"),
+            ("'--ServerApp.token' 'deadbeef123456'", "deadbeef123456"),
+            (r#"--password="say \"hi\" topsecret""#, "topsecret"),
+            ("api_key = my_spaced_secret", "my_spaced_secret"),
+            (
+                "HF_TOKEN = \"unterminated_at_16kib_secret",
+                "unterminated_at_16kib_secret",
+            ),
+            (
+                "password: 'unterminated_single_secret",
+                "unterminated_single_secret",
+            ),
+            ("accessToken=tok_camel_secret", "tok_camel_secret"),
+            ("apiKey: key_camel_secret", "key_camel_secret"),
+            (
+                r#"{"clientSecret": "cli_camel_secret"}"#,
+                "cli_camel_secret",
+            ),
+            ("x-api-key: hyp_api_secret", "hyp_api_secret"),
+            ("auth-token = hyp_auth_secret", "hyp_auth_secret"),
+            ("token_value=non_numeric_secret", "non_numeric_secret"),
+        ] {
+            let scrubbed = scrub_sensitive_log_text(raw);
+            assert!(scrubbed.contains("<redacted>"), "{raw} -> {scrubbed}");
+            assert!(!scrubbed.contains(leaked), "{raw} -> {scrubbed}");
+        }
+
+        // Ordinary training metrics, token throughput prose, and numeric token_* metrics
+        // remain completely intact.
+        for clean in [
+            "step=2 loss=1.5 tokens_per_s=4100",
+            "token throughput 4100",
+            "Basic sanity check passed",
+            "token_accuracy=0.93 token_count=4096",
+            r#"{"token_count": 4096, "eval_token_accuracy": 0.93}"#,
+            "author: Alice",
+        ] {
+            assert_eq!(
+                scrub_sensitive_log_text(clean),
+                clean,
+                "false positive on {clean:?}"
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -2540,15 +3788,22 @@ echo '{"schema_version":1,"jobs":[{"job_id":"78","failure":{"scheduler_state":"F
 
     #[test]
     fn tool_descriptors_mark_all_tools_read_only_and_drift_forwards_compose_files() {
-        for allow in [false, true] {
-            let tools = tool_descriptors(allow);
-            assert_eq!(tools.len(), ALLOWED_TOOLS.len());
-            for tool in tools {
-                assert_eq!(tool["annotations"]["readOnlyHint"], true);
-                assert_eq!(tool["annotations"]["destructiveHint"], false);
-                assert_eq!(tool["annotations"]["idempotentHint"], true);
-                assert_eq!(tool["annotations"]["openWorldHint"], false);
-            }
+        let ro_tools = tool_descriptors(false);
+        assert_eq!(ro_tools.len(), 6);
+        let full_tools = tool_descriptors(true);
+        assert_eq!(full_tools.len(), ALLOWED_TOOLS.len());
+        for tool in &full_tools {
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            assert_eq!(tool["annotations"]["destructiveHint"], false);
+            assert_eq!(tool["annotations"]["idempotentHint"], true);
+            let is_local_only = matches!(tool["name"].as_str(), Some("log_window" | "extract"));
+            assert_eq!(
+                tool["annotations"]["openWorldHint"], !is_local_only,
+                "openWorldHint mismatch on {}",
+                tool["name"]
+            );
+            assert_eq!(tool["outputSchema"]["type"], "object");
+            assert!(tool["title"].as_str().is_some_and(|t| !t.is_empty()));
         }
 
         let tmp = tempfile::tempdir().unwrap();
@@ -2596,5 +3851,704 @@ echo '{"schema_version":1,"jobs":[{"job_id":"78","failure":{"scheduler_state":"F
                 "json"
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fleet_scopes_to_project_root_projects_compact_entries_paginates_and_summarizes_content() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("my-project");
+        let sibling = tmp.path().join("other-project");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+
+        let fake_cli = tmp.path().join("fake-fleet-rich.sh");
+        let payload = json!({
+            "schema_version": 1,
+            "scan_root": tmp.path(),
+            "jobs": [
+                {
+                    "job_id": "101",
+                    "display_name": "train-a",
+                    "kind": "main",
+                    "backend": "slurm",
+                    "submitted_at": 1700000300u64,
+                    "age_seconds": 30u64,
+                    "submit_dir": project.join("sub"),
+                    "compose_file": project.join("sub/compose.yaml"),
+                    "scheduler_state": "RUNNING",
+                    "wall_elapsed_seconds": 30u64,
+                    "wall_limit_seconds": 3600u64,
+                    "is_latest": true,
+                    "attention": {"headline": "GPU util healthy"},
+                    "services": [{"name": "trainer", "huge_blob": "x".repeat(4000)}],
+                    "telemetry": {"samples": vec![1; 500]},
+                    "event_chain": [{"msg": "verbose event"}]
+                },
+                {
+                    "job_id": "102",
+                    "display_name": "train-b",
+                    "kind": "main",
+                    "backend": "slurm",
+                    "submitted_at": 1700000200u64,
+                    "age_seconds": 130u64,
+                    "submit_dir": project,
+                    "compose_file": project.join("compose.yaml"),
+                    "scheduler_state": "COMPLETED",
+                    "is_latest": false
+                },
+                {
+                    "job_id": "103",
+                    "display_name": "eval-c",
+                    "kind": "run",
+                    "backend": "slurm",
+                    "submitted_at": 1700000100u64,
+                    "age_seconds": 230u64,
+                    "submit_dir": project,
+                    "compose_file": project.join("compose.yaml"),
+                    "scheduler_state": "FAILED",
+                    "failure": {"scheduler_state": "FAILED", "error_log_line": "SECRET=leaked"}
+                },
+                {
+                    "job_id": "999",
+                    "display_name": "unrelated-job",
+                    "kind": "main",
+                    "backend": "slurm",
+                    "submitted_at": 1700000400u64,
+                    "submit_dir": sibling,
+                    "compose_file": sibling.join("compose.yaml"),
+                    "scheduler_state": "RUNNING"
+                }
+            ]
+        });
+        fs::write(
+            &fake_cli,
+            format!("#!/bin/sh\ncat <<'EOF'\n{}\nEOF\n", payload),
+        )
+        .unwrap();
+        fs::set_permissions(&fake_cli, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut sess = McpSession::new(McpServerConfig {
+            hpc_compose_bin: fake_cli.to_str().unwrap().to_string(),
+            project_root: project.clone(),
+            archive_root: None,
+            compose_files: Vec::new(),
+            allow_log_windows: false,
+        });
+
+        // Page 1 via JSON-RPC: limit=2 scopes out sibling job 999, strips bloated fields,
+        // paginates with total=3 / returned=2 / truncated=true / next_cursor="2", and
+        // returns a concise human summary in content[0].text (never duplicating JSON).
+        let rpc1 = sess
+            .handle_rpc(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "fleet", "arguments": {"limit": 2}}
+            }))
+            .unwrap();
+        let sc1 = &rpc1["result"]["structuredContent"];
+        let data1 = &sc1["data"];
+        assert_eq!(data1["total"], 3);
+        assert_eq!(data1["returned"], 2);
+        assert_eq!(data1["limit"], 2);
+        assert_eq!(data1["truncated"], true);
+        assert_eq!(data1["next_cursor"], "2");
+        let jobs1 = data1["jobs"].as_array().unwrap();
+        assert_eq!(jobs1.len(), 2);
+        assert_eq!(jobs1[0]["job_id"], "101");
+        assert_eq!(jobs1[0]["display_name"], "train-a");
+        assert_eq!(jobs1[0]["attention_headline"], "GPU util healthy");
+        assert!(jobs1[0].get("services").is_none());
+        assert!(jobs1[0].get("telemetry").is_none());
+        assert!(jobs1[0].get("event_chain").is_none());
+        assert_eq!(jobs1[1]["job_id"], "102");
+        assert!(!sc1.to_string().contains("unrelated-job"));
+
+        let text1 = rpc1["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text1.contains("fleet (c1):")
+                && text1.contains("returned 2 of 3 job(s)")
+                && text1.contains("next_cursor=2"),
+            "unexpected fleet summary text: {text1}"
+        );
+        assert!(
+            text1.len() < sc1.to_string().len(),
+            "text summary must be much smaller than structuredContent"
+        );
+        assert!(serde_json::from_str::<JsonValue>(text1).is_err());
+
+        // Page 2 using cursor="2" returns the remaining job 103 with truncated=false.
+        let page2 = sess
+            .call_tool("fleet", &json!({"limit": 2, "cursor": "2"}))
+            .unwrap();
+        assert_eq!(page2["data"]["total"], 3);
+        assert_eq!(page2["data"]["returned"], 1);
+        assert_eq!(page2["data"]["truncated"], false);
+        assert!(page2["data"].get("next_cursor").is_none());
+        assert_eq!(page2["data"]["jobs"][0]["job_id"], "103");
+        assert!(
+            page2["data"]["jobs"][0]["failure"]
+                .get("error_log_line")
+                .is_none()
+        );
+
+        // Archive mode pagination also respects limit and cursor.
+        let arch_dir = tmp.path().join("arch-pages");
+        let arch_jobs = arch_dir.join(".hpc-compose/jobs");
+        fs::create_dir_all(&arch_jobs).unwrap();
+        for (id, ts) in [("5001", 10u64), ("5002", 20u64), ("5003", 30u64)] {
+            fs::write(
+                arch_jobs.join(format!("{id}.json")),
+                json!({"job_id": id, "kind": "main", "backend": "slurm", "submitted_at": ts})
+                    .to_string(),
+            )
+            .unwrap();
+        }
+        let mut arch_sess = McpSession::new(McpServerConfig {
+            hpc_compose_bin: "/nonexistent/must-not-run".into(),
+            project_root: tmp.path().to_path_buf(),
+            archive_root: Some(arch_dir),
+            compose_files: Vec::new(),
+            allow_log_windows: false,
+        });
+        let a1 = arch_sess.call_tool("fleet", &json!({"limit": 2})).unwrap();
+        assert_eq!(a1["data"]["total"], 3);
+        assert_eq!(a1["data"]["returned"], 2);
+        assert_eq!(a1["data"]["truncated"], true);
+        assert_eq!(a1["data"]["next_cursor"], "2");
+        assert_eq!(a1["data"]["jobs"][0]["job_id"], "5003");
+        assert_eq!(a1["data"]["jobs"][1]["job_id"], "5002");
+
+        let a2 = arch_sess
+            .call_tool("fleet", &json!({"limit": 2, "cursor": "2"}))
+            .unwrap();
+        assert_eq!(a2["data"]["total"], 3);
+        assert_eq!(a2["data"]["returned"], 1);
+        assert_eq!(a2["data"]["truncated"], false);
+        assert_eq!(a2["data"]["jobs"][0]["job_id"], "5001");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn initialize_negotiates_protocol_version_and_cli_errors_return_sanitized_actionable_guidance()
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_cli = tmp.path().join("fake-err-cli");
+        let spawn_marker = tmp.path().join("was-spawned");
+        fs::write(
+            &fake_cli,
+            format!(
+                r#"#!/bin/sh
+touch '{}'
+case "$1" in
+  status)
+    echo '{{"schema_version":1,"level":"error","code":"hpc_compose::error","message":"no tracked job found for 999 in /Users/alice/private-canary/proj HF_TOKEN=hf_123456789012345678901234","remediation":"Check /Users/alice/private-canary/.hpc-compose","exit_code":1}}' >&2
+    exit 1
+    ;;
+  diff)
+    echo '{{"schema_version":1,"level":"error","code":"hpc_compose::spec::load_failed","message":"failed to load compose spec from /Users/alice/private-canary/compose.yaml","remediation":"Pass -f compose.yaml","exit_code":2}}' >&2
+    exit 2
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+"#,
+                spawn_marker.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake_cli, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut sess = McpSession::new(McpServerConfig {
+            hpc_compose_bin: fake_cli.to_str().unwrap().to_string(),
+            project_root: tmp.path().to_path_buf(),
+            archive_root: None,
+            compose_files: Vec::new(),
+            allow_log_windows: false,
+        });
+
+        // Protocol version negotiation: 2025-06-18, 2024-11-05, and default -> 2025-06-18.
+        let init_new = sess
+            .handle_rpc(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-06-18" }
+            }))
+            .unwrap();
+        assert_eq!(init_new["result"]["protocolVersion"], "2025-06-18");
+
+        let init_old = sess
+            .handle_rpc(&json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "initialize",
+                "params": { "protocolVersion": "2024-11-05" }
+            }))
+            .unwrap();
+        assert_eq!(init_old["result"]["protocolVersion"], "2024-11-05");
+
+        let init_default = sess
+            .handle_rpc(&json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "initialize"
+            }))
+            .unwrap();
+        assert_eq!(init_default["result"]["protocolVersion"], "2025-06-18");
+
+        // Reversed stats window is rejected BEFORE spawning the CLI.
+        let bad_win = sess
+            .handle_rpc(&json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "name": "stats", "arguments": { "window": "5..1" } }
+            }))
+            .unwrap();
+        assert_eq!(bad_win["error"]["code"], -32602);
+        assert!(
+            bad_win["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("strictly less than")
+        );
+        assert!(
+            !spawn_marker.exists(),
+            "CLI must not be spawned for reversed window"
+        );
+
+        // Structured CLI error on status forwards code + fleet hint while scrubbing paths and secrets.
+        let status_err = sess
+            .handle_rpc(&json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "status", "arguments": { "job_id": "999" } }
+            }))
+            .unwrap();
+        assert_eq!(status_err["result"]["isError"], true);
+        let status_text = status_err["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(status_text.contains("hpc_compose::error"), "{status_text}");
+        assert!(status_text.contains("fleet"), "{status_text}");
+        assert!(status_text.contains("<path>"), "{status_text}");
+        assert!(status_text.contains("HF_TOKEN=<redacted>"), "{status_text}");
+        assert!(
+            !status_text.contains("private-canary") && !status_text.contains("hf_1234567890"),
+            "must never leak private paths or secrets: {status_text}"
+        );
+
+        // Structured CLI error on drift gives compose-file guidance without leaking private path.
+        let drift_err = sess
+            .handle_rpc(&json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": { "name": "drift", "arguments": { "job_id": "205" } }
+            }))
+            .unwrap();
+        assert_eq!(drift_err["result"]["isError"], true);
+        let drift_text = drift_err["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            drift_text.contains("hpc_compose::spec::load_failed"),
+            "{drift_text}"
+        );
+        assert!(drift_text.contains("--compose-file"), "{drift_text}");
+        assert!(!drift_text.contains("private-canary"), "{drift_text}");
+    }
+
+    fn assert_matches_json_schema(value: &JsonValue, schema: &JsonValue, path: &str) {
+        if let Some(ty) = schema.get("type") {
+            let allowed: Vec<&str> = match ty {
+                JsonValue::String(s) => vec![s.as_str()],
+                JsonValue::Array(arr) => arr.iter().filter_map(JsonValue::as_str).collect(),
+                _ => Vec::new(),
+            };
+            let matches_type = allowed.iter().any(|t| match *t {
+                "object" => value.is_object(),
+                "array" => value.is_array(),
+                "string" => value.is_string(),
+                "boolean" => value.is_boolean(),
+                "null" => value.is_null(),
+                "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+                "number" => value.is_number(),
+                _ => false,
+            });
+            assert!(
+                matches_type,
+                "schema type mismatch at {path}: expected {allowed:?}, got {value}"
+            );
+        }
+        if let Some(min) = schema.get("minimum").and_then(JsonValue::as_f64)
+            && let Some(num) = value.as_f64()
+        {
+            assert!(
+                num >= min,
+                "schema minimum mismatch at {path}: {num} < {min}"
+            );
+        }
+        if let Some(obj) = value.as_object() {
+            if let Some(required) = schema.get("required").and_then(JsonValue::as_array) {
+                for key in required.iter().filter_map(JsonValue::as_str) {
+                    assert!(
+                        obj.contains_key(key),
+                        "missing required key '{key}' at {path} in {value}"
+                    );
+                }
+            }
+            if let Some(props) = schema.get("properties").and_then(JsonValue::as_object) {
+                for (key, prop_schema) in props {
+                    if let Some(prop_val) = obj.get(key) {
+                        assert_matches_json_schema(prop_val, prop_schema, &format!("{path}.{key}"));
+                    }
+                }
+            }
+        }
+        if let Some(arr) = value.as_array()
+            && let Some(item_schema) = schema.get("items")
+        {
+            for (idx, item) in arr.iter().enumerate() {
+                assert_matches_json_schema(item, item_schema, &format!("{path}[{idx}]"));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn protocol_2024_11_05_includes_serialized_json_in_content_while_2025_06_18_stays_summary_only()
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let logs_dir = tmp.path().join(".hpc-compose/9020/logs");
+        fs::create_dir_all(&logs_dir).unwrap();
+        fs::write(
+            logs_dir.join("trainer.log"),
+            "step=1 loss=2.1\nstep=2 loss=1.4\n",
+        )
+        .unwrap();
+
+        let make_session = || {
+            McpSession::new(McpServerConfig {
+                hpc_compose_bin: "/nonexistent/must-not-run".into(),
+                project_root: tmp.path().to_path_buf(),
+                archive_root: Some(tmp.path().to_path_buf()),
+                compose_files: Vec::new(),
+                allow_log_windows: true,
+            })
+        };
+
+        // 2025-06-18 client receives concise summary only in content + structuredContent.
+        let mut sess_new = make_session();
+        let init_new = sess_new
+            .handle_rpc(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-06-18" }
+            }))
+            .unwrap();
+        assert_eq!(init_new["result"]["protocolVersion"], "2025-06-18");
+        let resp_new = sess_new
+            .handle_rpc(&json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "extract",
+                    "arguments": {
+                        "job_id": "9020",
+                        "service": "trainer",
+                        "name": "train_loss",
+                        "pattern": r"step=([0-9]+) loss=([0-9.]+)",
+                        "x_group": 1,
+                        "value_group": 2
+                    }
+                }
+            }))
+            .unwrap();
+        let content_new = resp_new["result"]["content"].as_array().unwrap();
+        assert_eq!(content_new.len(), 1);
+        let summary_new = content_new[0]["text"].as_str().unwrap();
+        assert!(
+            summary_new.contains("rule 'train_loss'"),
+            "custom rule_name must appear in summary: {summary_new}"
+        );
+
+        // 2024-11-05 client receives full serialized JSON payload in content.
+        let mut sess_old = make_session();
+        let init_old = sess_old
+            .handle_rpc(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2024-11-05" }
+            }))
+            .unwrap();
+        assert_eq!(init_old["result"]["protocolVersion"], "2024-11-05");
+        let resp_old = sess_old
+            .handle_rpc(&json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "extract",
+                    "arguments": {
+                        "job_id": "9020",
+                        "service": "trainer",
+                        "name": "train_loss",
+                        "pattern": r"step=([0-9]+) loss=([0-9.]+)",
+                        "x_group": 1,
+                        "value_group": 2
+                    }
+                }
+            }))
+            .unwrap();
+        let content_old = resp_old["result"]["content"].as_array().unwrap();
+        assert_eq!(content_old.len(), 2, "{content_old:?}");
+        assert!(
+            content_old[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("rule 'train_loss'")
+        );
+        let parsed_json: JsonValue =
+            serde_json::from_str(content_old[1]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed_json, resp_old["result"]["structuredContent"]);
+        assert_eq!(parsed_json["data"]["rule_name"], "train_loss");
+        assert_eq!(parsed_json["data"]["value_last"], 1.4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn all_tools_structured_content_satisfies_advertised_output_schema() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let logs_dir = tmp.path().join(".hpc-compose/42/logs");
+        fs::create_dir_all(&logs_dir).unwrap();
+        fs::write(
+            logs_dir.join("trainer.log"),
+            "step=1 loss=2.5\nstep=2 loss=1.5\n",
+        )
+        .unwrap();
+
+        let fake_cli = tmp.path().join("fake-schema-cli");
+        fs::write(
+            &fake_cli,
+            r#"#!/bin/sh
+case "$1" in
+  jobs)
+    echo '{"schema_version":1,"scan_root":".","jobs":[{"job_id":"42","display_name":"train","kind":"main","backend":"slurm","scheduler_state":"COMPLETED"}]}'
+    ;;
+  status)
+    echo '{"schema_version":1,"record":{"job_id":"42","kind":"main","backend":"slurm"},"scheduler":{"state":"COMPLETED"},"attention":{"level":"completed","headline":"done"},"freshness":{"state":"live","observed_at_unix":100},"services":[]}'
+    ;;
+  stats)
+    echo '{"schema_version":1,"job_id":"42","scheduler":{"state":"COMPLETED"},"summary":{"wall_seconds":120.0,"gpu_energy_wh":5.0,"coverage_ratio":1.0},"phases":{"phases":[{"name":"train","wall_seconds":120.0}],"unattributed_seconds":0.0}}'
+    ;;
+  diff)
+    case "$2" in
+      --jobs)
+        echo '{"schema_version":1,"runs":[{"job_id":"42"},{"job_id":"43"}],"rows":[{"section":"host","path":"host.gpu_model","values":["A100","H100"]}]}'
+        ;;
+      --against-spec)
+        echo '{"schema_version":1,"job_id":"42","config_changes":[],"resource_changes":[]}'
+        ;;
+    esac
+    ;;
+  events)
+    echo '{"schema_version":1,"job_id":"42","events":[{"seq":1,"kind":"job.started"}],"truncated":false}'
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&fake_cli, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut sess = McpSession::new(McpServerConfig {
+            hpc_compose_bin: fake_cli.to_str().unwrap().to_string(),
+            project_root: tmp.path().to_path_buf(),
+            archive_root: None,
+            compose_files: Vec::new(),
+            allow_log_windows: true,
+        });
+
+        let list = sess
+            .handle_rpc(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+            .unwrap();
+        let schemas: BTreeMap<String, JsonValue> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["name"].as_str().unwrap().to_string(),
+                    t["outputSchema"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(schemas.len(), ALLOWED_TOOLS.len());
+
+        let calls: [(&str, JsonValue); 8] = [
+            ("fleet", json!({})),
+            ("status", json!({"job_id": "42"})),
+            ("stats", json!({"job_id": "42"})),
+            ("compare", json!({"job_ids": ["42", "43"]})),
+            ("drift", json!({"job_id": "42"})),
+            ("events", json!({"job_id": "42"})),
+            ("log_window", json!({"job_id": "42", "service": "trainer"})),
+            (
+                "extract",
+                json!({
+                    "job_id": "42",
+                    "service": "trainer",
+                    "name": "train_loss",
+                    "pattern": r"step=([0-9]+) loss=([0-9.]+)",
+                    "x_group": 1,
+                    "value_group": 2
+                }),
+            ),
+        ];
+
+        for (idx, (tool, arguments)) in calls.into_iter().enumerate() {
+            let resp = sess
+                .handle_rpc(&json!({
+                    "jsonrpc": "2.0",
+                    "id": idx + 10,
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": arguments }
+                }))
+                .unwrap();
+            assert_ne!(resp["result"]["isError"], true, "{tool}: {resp}");
+            let structured = &resp["result"]["structuredContent"];
+            assert_matches_json_schema(structured, &schemas[tool], tool);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_starts_with_root_blocks_traversal_and_symlink_escapes_while_allowing_cleaned_children()
+    {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        let sibling = tmp.path().join("project_sibling");
+        let outside = tmp.path().join("outside");
+        let outside_sub = outside.join("sub");
+        fs::create_dir_all(project.join("sub")).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        fs::create_dir_all(&outside_sub).unwrap();
+        fs::write(project.join("compose.yaml"), "services: {}\n").unwrap();
+        fs::write(outside.join("secret.yaml"), "services: {}\n").unwrap();
+        fs::write(outside_sub.join("other.yaml"), "services: {}\n").unwrap();
+
+        let escape_link = project.join("escape");
+        symlink(&outside_sub, &escape_link).unwrap();
+        let dangling_link = project.join("dangling");
+        symlink(outside.join("missing-target"), &dangling_link).unwrap();
+
+        let canon_root = project.canonicalize().unwrap();
+
+        // Legitimate existing and deleted children under root are accepted.
+        assert!(path_starts_with_root(
+            &project.join("compose.yaml"),
+            &project,
+            &canon_root
+        ));
+        assert!(path_starts_with_root(
+            &project.join("deleted_dir/compose.yaml"),
+            &project,
+            &canon_root
+        ));
+        assert!(path_starts_with_root(
+            &project.join("sub/../compose.yaml"),
+            &project,
+            &canon_root
+        ));
+
+        // Traversal via `..` (both existing and nonexistent), sibling prefix,
+        // existing symlink escape, nonexistent child under symlink escape,
+        // symlink + `..` escape, and dangling symlink must all be rejected.
+        for escaped in [
+            project.join("../outside/secret.yaml"),
+            project.join("../outside/nonexistent.yaml"),
+            project.join("missing/../../outside/nonexistent.yaml"),
+            sibling.join("compose.yaml"),
+            escape_link.join("other.yaml"),
+            escape_link.join("nonexistent.yaml"),
+            escape_link.join("../secret.yaml"),
+            escape_link.join("../nonexistent.yaml"),
+            dangling_link.clone(),
+            dangling_link.join("compose.yaml"),
+        ] {
+            assert!(
+                !path_starts_with_root(&escaped, &project, &canon_root),
+                "path escape must be rejected: {}",
+                escaped.display()
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_cli_json_enforces_subprocess_timeout_and_kills_process_group_grandchild() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let hung_cli = tmp.path().join("hung-cli");
+        fs::write(&hung_cli, "#!/bin/sh\nsleep 30\n").unwrap();
+        fs::set_permissions(&hung_cli, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut sess = McpSession::new(McpServerConfig {
+            hpc_compose_bin: hung_cli.to_str().unwrap().to_string(),
+            project_root: tmp.path().to_path_buf(),
+            archive_root: None,
+            compose_files: Vec::new(),
+            allow_log_windows: false,
+        })
+        .with_cli_timeout(Duration::from_millis(150));
+
+        let t0 = Instant::now();
+        let err = sess
+            .call_tool("status", &json!({"job_id": "42"}))
+            .unwrap_err()
+            .to_string();
+        assert!(t0.elapsed() < Duration::from_secs(5), "hung cli not killed");
+        assert!(err.contains("timed out"), "{err}");
+
+        // A child that exits immediately while leaving a background grandchild holding
+        // stdout open must also terminate within the timeout instead of blocking forever.
+        let leaky_cli = tmp.path().join("leaky-cli");
+        fs::write(&leaky_cli, "#!/bin/sh\n(sleep 30) &\nexit 0\n").unwrap();
+        fs::set_permissions(&leaky_cli, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut leaky_sess = McpSession::new(McpServerConfig {
+            hpc_compose_bin: leaky_cli.to_str().unwrap().to_string(),
+            project_root: tmp.path().to_path_buf(),
+            archive_root: None,
+            compose_files: Vec::new(),
+            allow_log_windows: false,
+        })
+        .with_cli_timeout(Duration::from_millis(150));
+
+        let t1 = Instant::now();
+        let err2 = leaky_sess
+            .call_tool("status", &json!({"job_id": "42"}))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            t1.elapsed() < Duration::from_secs(5),
+            "grandchild holding stdout open must not hang run_cli_json"
+        );
+        assert!(err2.contains("timed out"), "{err2}");
     }
 }

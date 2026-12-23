@@ -143,14 +143,10 @@ where
             break;
         }
         if total_bytes.saturating_add(n) > max_bytes {
-            let remaining = max_bytes.saturating_sub(total_bytes);
-            buf.truncate(remaining);
             truncated = true;
-            if remaining == 0 {
-                break;
-            }
+            break;
         }
-        total_bytes = total_bytes.saturating_add(buf.len());
+        total_bytes = total_bytes.saturating_add(n);
         line_no += 1;
 
         while matches!(buf.last(), Some(b'\n' | b'\r')) {
@@ -184,9 +180,6 @@ where
                 prev_x = Some(x);
                 series.push(ExtractedPoint { line_no, x, value });
             }
-        }
-        if truncated {
-            break;
         }
     }
 
@@ -764,6 +757,51 @@ mod tests {
         .unwrap();
         assert!(capped_bytes.matched_count < 20);
         assert!(capped_bytes.truncated);
+    }
+
+    #[test]
+    fn bounded_extract_drops_partial_line_crossing_max_bytes_instead_of_emitting_truncated_number()
+    {
+        let log = "step=1 loss=2.5000\nstep=2 loss=1.2345\n";
+        let rule = ExtractRuleSpec {
+            name: "loss".into(),
+            service: "trainer".into(),
+            pattern: r"step=([0-9]+) loss=([0-9.]+)".into(),
+            value_group: 2,
+            x_group: Some(1),
+            unit: None,
+            monotone: true,
+        };
+
+        // Line 1 is 19 bytes ("step=1 loss=2.5000\n"). A cap of 34 bytes cuts
+        // line 2 mid-number at "step=2 loss=1.2" and must NOT emit 1.2.
+        let res =
+            run_extract_rule_bounded(Cursor::new(log.as_bytes()), &rule, 34, 100, str::to_string)
+                .unwrap();
+        assert!(res.truncated);
+        assert_eq!(res.matched_count, 1);
+        assert_eq!(res.value_last, Some(2.5));
+
+        // Exact line boundary includes complete line 1 and stops cleanly before line 2.
+        let exact =
+            run_extract_rule_bounded(Cursor::new(log.as_bytes()), &rule, 19, 100, str::to_string)
+                .unwrap();
+        assert!(exact.truncated);
+        assert_eq!(exact.matched_count, 1);
+        assert_eq!(exact.value_last, Some(2.5));
+
+        // Complete EOF fitting exactly within max_bytes is NOT marked truncated.
+        let full = run_extract_rule_bounded(
+            Cursor::new(log.as_bytes()),
+            &rule,
+            log.len(),
+            100,
+            str::to_string,
+        )
+        .unwrap();
+        assert!(!full.truncated);
+        assert_eq!(full.matched_count, 2);
+        assert_eq!(full.value_last, Some(1.2345));
     }
 
     #[test]

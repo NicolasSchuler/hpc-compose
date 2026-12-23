@@ -11,7 +11,8 @@ import SwiftUI
 /// A snapshot file that does not exist renders the state before the first
 /// poll; one that does not decode renders the unreadable-file state.
 /// `--confirm-rerun` and `--confirm-stop` render the confirmation alert for
-/// `--job` instead and print where its buttons are.
+/// `--job` instead and print where its buttons are; `--settings` renders one
+/// tab of the Settings window with sample tool paths.
 @MainActor
 struct OffscreenRenderRequest {
     static let usage = """
@@ -19,6 +20,7 @@ struct OffscreenRenderRequest {
                                    [--filter all|active|alerts] [--expand JOB_ID]... [--expand-arrays]
                                    [--expand-accounts] [--search TEXT] [--hover-pet] [--no-fleet-summary]
                                    [--example-data] [--confirm-rerun COMMAND | --confirm-stop] [--job JOB_ID] [--height POINTS]
+                                   [--settings general|projects|notifications|about]
         """
 
     var output: URL
@@ -37,7 +39,9 @@ struct OffscreenRenderRequest {
     var job: String?
     /// The popover's maximum height; taller than the real popover to show a
     /// whole expanded card.
-    var height = PopoverLayout.maxHeight
+    var height = PopoverLayout.offscreenMaxHeight
+    /// Renders this tab of the Settings window instead of the popover.
+    var settings: BarSettingsView.Tab?
 
     /// `nil` when the arguments do not ask for a render; exits with usage on
     /// malformed render arguments.
@@ -78,6 +82,11 @@ struct OffscreenRenderRequest {
             case "--confirm-rerun": confirmRerun = value(arg)
             case "--confirm-stop": confirmStop = true
             case "--job": job = value(arg)
+            case "--settings":
+                guard let tab = BarSettingsView.Tab(rawValue: value(arg)) else {
+                    Self.fail("--settings must be general, projects, notifications, or about")
+                }
+                settings = tab
             case "--height":
                 guard let points = Double(value(arg)), points >= 200 else { Self.fail("--height takes points, at least 200") }
                 height = CGFloat(points)
@@ -123,6 +132,7 @@ struct OffscreenRenderRequest {
         let jobs = decoded?.jobs ?? []
         for wanted in expand {
             for job in jobs where job.jobId == wanted || job.id == wanted {
+                vm.openRowIds.insert(job.id)
                 vm.expandedJobIds.insert(job.id)
             }
         }
@@ -132,7 +142,14 @@ struct OffscreenRenderRequest {
             }
         }
 
-        let root = PopoverContentView(vm: vm, maxHeight: height)
+        let content: AnyView
+        if let settings {
+            vm.previewToolInfo(.preview)
+            content = AnyView(BarSettingsView(vm: vm, tab: settings))
+        } else {
+            content = AnyView(PopoverContentView(vm: vm, maxHeight: height))
+        }
+        let root = content
             .environment(\.colorScheme, dark ? .dark : .light)
             .defaultAppStorage(vm.defaults)
         let host = NSHostingView(rootView: root)
@@ -143,6 +160,17 @@ struct OffscreenRenderRequest {
             backing: .buffered,
             defer: false
         )
+        window.appearance = host.appearance
+        if settings != nil {
+            window.isOpaque = true
+            host.appearance?.performAsCurrentDrawingAppearance {
+                window.backgroundColor = .windowBackgroundColor
+            }
+            host.wantsLayer = true
+            host.appearance?.performAsCurrentDrawingAppearance {
+                host.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+            }
+        }
         window.isReleasedWhenClosed = false
         window.contentView = host
         // The job list sizes itself from measured preferences, which need a
@@ -154,7 +182,7 @@ struct OffscreenRenderRequest {
             host.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.15))
         }
-        return write(host, what: "popover")
+        return write(host, what: settings == nil ? "popover" : "settings")
     }
 
     /// Renders the rerun or stop confirmation for `--job` (or the first job)
@@ -233,4 +261,23 @@ struct OffscreenRenderRequest {
         print("Rendered the \(Int(size.width))x\(Int(size.height))pt \(what) at 2x to \(output.path)")
         return 0
     }
+}
+
+private extension ToolInfo {
+    /// Sample tools and settings: a render runs no process and reads no config.
+    static let preview = ToolInfo(
+        config: EffectiveConfig(toml: """
+            poll_interval_seconds = 30
+            [keepalive_policy]
+            mode = "while_jobs_active"
+            [quiet_hours]
+            enabled = true
+            start = "22:00"
+            end = "07:00"
+            """),
+        barPath: "/opt/homebrew/bin/hpc-compose-bar",
+        barVersion: "0.0.0",
+        hpcComposePath: "/opt/homebrew/bin/hpc-compose",
+        hpcComposeVersion: "0.0.0"
+    )
 }

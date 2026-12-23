@@ -1,72 +1,7 @@
 import AppKit
 import HpcComposeBarCore
+import ServiceManagement
 import SwiftUI
-
-enum JobFilter: String, CaseIterable, Identifiable {
-    case all = "All"
-    case active = "Active"
-    case alerts = "Alerts"
-
-    var id: String { rawValue }
-
-    func includes(_ job: JobCardSnapshot) -> Bool {
-        switch self {
-        case .all: return true
-        case .active: return !job.terminal
-        case .alerts: return job.isAlert
-        }
-    }
-}
-
-/// Whether `job` matches a search of the job list: its name, job or task id,
-/// project, profile, or login host contains `query` (case-insensitive).
-func jobMatches(_ job: JobCardSnapshot, query: String) -> Bool {
-    let needle = query.trimmingCharacters(in: .whitespaces)
-    guard !needle.isEmpty else { return true }
-    return [job.displayName, job.jobId, job.projectAlias, job.profile ?? "", job.remote ?? ""]
-        .contains { $0.localizedCaseInsensitiveContains(needle) }
-}
-
-/// What the job list says when it has nothing to show, and the one or two
-/// actions that help.
-struct EmptyListState: Equatable {
-    enum Action: Equatable {
-        /// A manual poll, with the button's title.
-        case refresh(String)
-        case showExample
-        case clearSearch
-    }
-
-    let symbol: String
-    let title: String
-    let detail: String
-    var actions: [Action] = []
-    /// Tracked projects the last poll did not update, one line each.
-    var projects: [ProjectLine] = []
-}
-
-/// One tracked project that did not update: `ml-train · cannot reach
-/// hpc-compose`, where its jobs run and when it last updated, and why.
-struct ProjectLine: Equatable, Hashable {
-    let name: String
-    let status: String
-    let facts: String
-    let note: String?
-
-    init(_ project: ProjectStatus, nowUnix: UInt64) {
-        name = project.label
-        status = project.state.words
-        var facts = [project.placement]
-        facts.append(project.lastSuccessUnix.map { "updated \(shortAge(nowUnix.saturatingSub($0))) ago" } ?? "never updated")
-        // A paused project says so in its state; a failed one that is not
-        // retried on its own says that.
-        if !project.automaticPolling, project.state != .live, project.state != .paused {
-            facts.append("no automatic retry")
-        }
-        self.facts = facts.joined(separator: " · ")
-        note = project.note.flatMap { $0.isEmpty ? nil : $0 }
-    }
-}
 
 enum MenuBarIconStyle: String, CaseIterable, Identifiable {
     case chip
@@ -94,6 +29,8 @@ enum BarDefaults {
     static let knownProjectRoots = "hpcComposeBar.knownProjectRoots"
     /// Menu bar icon style, a `MenuBarIconStyle` raw value.
     static let menuBarIcon = "hpcComposeBar.menuBarIcon"
+    /// Only urgent alerts play a sound (on by default).
+    static let soundForUrgentOnly = "hpcComposeBar.soundForUrgentOnly"
     static let acknowledgedTransitions = "hpcComposeBar.acknowledgedTransitions"
     static let announcedTransitions = "hpcComposeBar.announcedTransitions"
     /// Keys remembered per list: the transitions whose toast was
@@ -103,137 +40,6 @@ enum BarDefaults {
     /// released alerts for 10 minutes, so this comfortably covers every
     /// live one.
     static let rememberedKeys = 64
-}
-
-/// Transitions of several tasks of one Slurm array, shown as one toast that
-/// states what the whole array did, so a failed task is never hidden behind
-/// the completions of its siblings.
-struct ArrayToast: Equatable {
-    /// `ArrayGroup.id` of the array.
-    let groupId: String
-    let members: [AlertTransition]
-    /// `sweep · array 501`.
-    let title: String
-    /// `9 completed · 1 failed · task 9 out of memory`.
-    let summary: String
-    /// A task of the array failed or needs action.
-    let hasFailure: Bool
-    /// The card Inspect opens: the first failed task, else the newest member.
-    let inspectKey: String
-
-    var atUnix: UInt64 { members.map(\.atUnix).max() ?? 0 }
-}
-
-/// One in-popover alert: a job transition, the transitions of one array, or
-/// a cluster sign-in change.
-enum AlertToast: Equatable, Identifiable {
-    case job(AlertTransition)
-    case array(ArrayToast)
-    case session(SessionTransition)
-
-    /// How the toast is drawn: its glyph and accent colour.
-    enum Tone: Equatable {
-        case failure
-        case needsAction
-        case degraded
-        case success
-        case ready
-        case recovered
-        case signIn
-    }
-
-    var id: String {
-        switch self {
-        case .job(let transition): return transition.id
-        case .array(let toast): return "array|\(toast.groupId)|\(toast.members.map(\.id).joined(separator: ","))"
-        case .session(let transition): return transition.id
-        }
-    }
-
-    /// The transition keys a dismissal acknowledges.
-    var memberIds: [String] {
-        switch self {
-        case .job(let transition): return [transition.id]
-        case .array(let toast): return toast.members.map(\.id)
-        case .session(let transition): return [transition.id]
-        }
-    }
-
-    /// Session changes are never urgent, matching the Rust ledger events.
-    var urgent: Bool {
-        switch self {
-        case .job(let transition): return transition.urgent
-        case .array(let toast): return toast.hasFailure || toast.members.contains(where: \.urgent)
-        case .session: return false
-        }
-    }
-
-    var atUnix: UInt64 {
-        switch self {
-        case .job(let transition): return transition.atUnix
-        case .array(let toast): return toast.atUnix
-        case .session(let transition): return transition.atUnix
-        }
-    }
-
-    var title: String {
-        switch self {
-        case .job(let transition): return transition.title
-        case .array(let toast): return toast.title
-        case .session(let transition): return transition.title
-        }
-    }
-
-    /// The line under the title; a session change drops the clause the title
-    /// already carries.
-    var summary: String {
-        switch self {
-        case .job(let transition): return transition.summary
-        case .array(let toast): return toast.summary
-        case .session(let transition): return transition.detail
-        }
-    }
-
-    var tone: Tone {
-        switch self {
-        case .job(let transition):
-            switch transition.kind {
-            case .failed: return .failure
-            case .degraded: return transition.urgent ? .needsAction : .degraded
-            case .completed: return .success
-            case .ready: return .ready
-            case .recovered: return .recovered
-            }
-        case .array(let toast):
-            if toast.hasFailure { return .failure }
-            if toast.members.contains(where: { $0.kind == .degraded && $0.urgent }) { return .needsAction }
-            if toast.members.contains(where: { $0.kind == .degraded }) { return .degraded }
-            return .success
-        case .session(let transition):
-            return transition.kind == .signInRequired ? .signIn : .recovered
-        }
-    }
-}
-
-/// `transitions` as toasts: one per job, one per array (see
-/// `groupTransitionsByArray`).
-func coalescedJobToasts(_ transitions: [AlertTransition], jobs: [JobCardSnapshot]) -> [AlertToast] {
-    groupTransitionsByArray(transitions, jobs: jobs).map { group in
-        switch group {
-        case .single(let transition):
-            return .job(transition)
-        case .array(let array, let members):
-            let firstFailure = array.failed.first
-            return .array(ArrayToast(
-                groupId: array.id,
-                members: members,
-                title: "\(array.displayName) · array \(array.parentId)",
-                summary: array.summary,
-                hasFailure: firstFailure != nil,
-                inspectKey: firstFailure?.id ?? members.max { $0.atUnix < $1.atUnix }?.cardKey ?? ""
-            ))
-        }
-    }
 }
 
 @MainActor
@@ -259,6 +65,8 @@ final class BarViewModel: ObservableObject {
     @Published var filter: JobFilter = .all
     @Published var searchText = ""
     @Published var expandedJobIds: Set<String> = []
+    /// Jobs of a compact list shown as their full card (`JobCardSnapshot.id`).
+    @Published var openRowIds: Set<String> = []
     /// Arrays whose finished tasks are shown (`ArrayGroup.id`).
     @Published var expandedArrayIds: Set<String> = []
     /// Whether the accounts list shows every cluster session.
@@ -280,6 +88,9 @@ final class BarViewModel: ObservableObject {
     @Published private(set) var lastError: String?
     @Published private(set) var motionAllowed = true
     @Published private(set) var notificationsDenied = false
+    @Published private(set) var launchAtLogin = LaunchAtLogin.unavailable
+    /// What the Settings window shows about the tools behind the app.
+    @Published private(set) var toolInfo = ToolInfo()
     /// The fleet summary strip; on by default and independent of the pet.
     @Published var showFleetSummary: Bool {
         didSet {
@@ -336,6 +147,12 @@ final class BarViewModel: ObservableObject {
         accountsExpanded ? [] : Array(sortedSessions.dropFirst(Self.listedSessions))
     }
 
+    /// Every cluster session is live, so the accounts list has nothing to
+    /// ask for and folds into one line.
+    var everyAccountHealthy: Bool {
+        sortedSessions.allSatisfy { effectiveFreshness(for: $0) == .live }
+    }
+
     /// Clusters that need a sign-in; the accounts list has a button for each.
     var signInSessions: [ClusterSessionSnapshot] {
         sortedSessions.filter { $0.freshness == .authRequired }
@@ -345,6 +162,8 @@ final class BarViewModel: ObservableObject {
     var iconInputsChanged: (() -> Void)?
     /// Asks the app delegate to show the popover (banner clicks).
     var onRequestPopover: (() -> Void)?
+    /// Asks the app delegate to show the Settings window.
+    var onRequestSettings: (() -> Void)?
 
     let mode: Mode
     let defaults: UserDefaults
@@ -355,8 +174,11 @@ final class BarViewModel: ObservableObject {
     private var knownProjectRoots: [String: String]
     private let notifier: BannerNotifier?
     private var watcher: SnapshotDirectoryWatcher?
+    private var localProjectWatchers: [String: SnapshotDirectoryWatcher] = [:]
+    private var localWatchDebounce: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
     private var pollLoop: Task<Void, Never>?
+    private var pollCoalescer = PollCoalescer()
     private var staleExpiry: Task<Void, Never>?
     private var toastDismissal: Task<Void, Never>?
     private var lastPollAttempt: Date?
@@ -446,6 +268,7 @@ final class BarViewModel: ObservableObject {
             self?.notificationsDenied = denied
         }
         notifier?.activate()
+        refreshLaunchAtLogin()
         reloadSnapshot()
         watcher = SnapshotDirectoryWatcher(directory: stateDir) { [weak self] in
             MainActor.assumeIsolated { self?.reloadSnapshot() }
@@ -493,6 +316,7 @@ final class BarViewModel: ObservableObject {
         monitoredSnapshot = snap
         lastAttention = snap.worstAttention
         rememberProjectRoots(in: snap)
+        updateLocalProjectWatchers(for: snap)
         scheduleStaleExpiry(for: snap)
         refreshToasts()
         announceNewTransitions(in: snap)
@@ -592,6 +416,7 @@ final class BarViewModel: ObservableObject {
         withAnimation(motionAllowed ? .easeInOut(duration: 0.2) : nil) {
             exampleSnapshot = nil
             expandedJobIds = []
+            openRowIds = []
             expandedArrayIds = []
             searchText = ""
         }
@@ -604,256 +429,16 @@ final class BarViewModel: ObservableObject {
     /// first launch, an unreadable status file, a cluster that cannot be
     /// reached or needs a sign-in, polling paused, or simply nothing to show.
     func emptyState(for filter: JobFilter) -> EmptyListState {
-        guard let snap = snapshot else {
-            if let snapshotReadError {
-                return EmptyListState(
-                    symbol: "exclamationmark.triangle",
-                    title: "Status file unreadable",
-                    detail: "snapshot.json could not be read (\(snapshotReadError)). A refresh writes a new one.",
-                    actions: [.refresh("Refresh now")]
-                )
-            }
-            return EmptyListState(
-                symbol: "hourglass",
-                title: "Waiting for the first poll",
-                detail: "No status has been written yet. Refresh to poll your tracked projects now.",
-                actions: [.refresh("Refresh now"), .showExample]
-            )
-        }
-        if !searchText.trimmingCharacters(in: .whitespaces).isEmpty, !jobs(for: filter, searching: false).isEmpty {
-            return EmptyListState(
-                symbol: "magnifyingglass",
-                title: "No matching jobs",
-                detail: "No job, task, project, or cluster matches “\(searchText)”.",
-                actions: [.clearSearch]
-            )
-        }
-        let now = unixTimestamp()
-        let checked = "Last poll \(shortAge(now.saturatingSub(snap.generatedAtUnix))) ago."
-        if let state = snap.monitoringState {
-            return emptyState(for: filter, monitoring: state, snap: snap, now: now, checked: checked)
-        }
-        // A snapshot from a poller that does not report its projects: what
-        // the cluster sessions say.
-        let sessions = sortedSessions
-        let needSignIn = sessions.filter { effectiveFreshness(for: $0) == .authRequired }
-        let paused = sessions.filter { snap.isPaused($0) }
-        let unreachable = sessions.filter {
-            let freshness = effectiveFreshness(for: $0)
-            return (freshness == .offline || freshness == .stale) && !snap.isPaused($0)
-        }
-        if snap.jobs.isEmpty {
-            if !needSignIn.isEmpty {
-                return EmptyListState(
-                    symbol: "key",
-                    title: "Sign in to see jobs on \(names(needSignIn))",
-                    detail: "Jobs there are not polled until you sign in (below). \(checked)"
-                )
-            }
-            if let first = unreachable.first {
-                let why = first.note.map { " \($0)." } ?? ""
-                return EmptyListState(
-                    symbol: "wifi.exclamationmark",
-                    title: "Cannot reach \(first.loginHost)",
-                    detail: "Jobs of \(first.profile) are unknown, not absent.\(why) \(checked) "
-                        + "No automatic retry until a job is known.",
-                    actions: [.refresh("Retry")]
-                )
-            }
-            if !paused.isEmpty {
-                return EmptyListState(
-                    symbol: "pause.circle",
-                    title: "Polling paused",
-                    detail: "No job runs, so automatic polling of \(names(paused)) stopped to keep SSH closed. "
-                        + "Only a manual refresh (⌘R) finds new jobs. \(checked)",
-                    actions: [.refresh("Check now")]
-                )
-            }
-            return EmptyListState(
-                symbol: "tray",
-                title: "No jobs in tracked projects",
-                detail: "Automatic polling stops while nothing runs: refresh or reopen this menu to see new jobs. "
-                    + "Projects are tracked in projects.toml. \(checked)",
-                actions: [.refresh("Check now")]
-            )
-        }
-        switch filter {
-        case .alerts:
-            let notUpdating = needSignIn + unreachable
-            if !notUpdating.isEmpty {
-                return EmptyListState(
-                    symbol: "checkmark.seal",
-                    title: "No job alerts in the data shown",
-                    detail: "\(notUpdating.count == 1 ? "1 cluster is" : "\(notUpdating.count) clusters are") not updating "
-                        + "(\(names(notUpdating))); alerts from there are unknown until it reconnects."
-                )
-            }
-            return EmptyListState(
-                symbol: "checkmark.seal",
-                title: "No job alerts",
-                detail: "No listed job has failed or is degraded."
-            )
-        case .active:
-            return EmptyListState(
-                symbol: "moon.zzz",
-                title: "No active jobs",
-                detail: "Automatic polling stops while nothing runs; refresh to see new jobs. \(checked)",
-                actions: [.refresh("Check now")]
-            )
-        case .all:
-            return EmptyListState(symbol: "tray", title: "No jobs", detail: checked)
-        }
-    }
-
-    /// The empty list for a snapshot that says what monitoring can say as a
-    /// whole (`monitoring_state`) and how each project fared: an empty list
-    /// is never presented as an empty installation, and a project that did
-    /// not update is named with why and since when.
-    private func emptyState(
-        for filter: JobFilter,
-        monitoring state: MonitoringState,
-        snap: BarSnapshot,
-        now: UInt64,
-        checked: String
-    ) -> EmptyListState {
-        let notUpdating = snap.projectsNotUpdating
-        let lines = notUpdating.map { ProjectLine($0, nowUnix: now) }
-        let lastSuccess = snap.lastSuccessUnix
-            .map { "Last successful poll \(shortAge(now.saturatingSub($0))) ago." } ?? "No poll has succeeded yet."
-        let configFile = "~/.config/hpc-compose-bar/projects.toml"
-        let unknown = "Your jobs are unknown, not absent."
-        // Whether new jobs show up without a manual refresh: this app polls
-        // on its own only while a job is active, and polls again when the
-        // menu opens, but a project the keepalive policy paused is queried
-        // by a manual refresh only.
-        let pollingNote = snap.projects.allSatisfy(\.automaticPolling)
-            ? "While nothing runs, new jobs appear when you open this menu or refresh."
-            : "Polling is paused while nothing runs: only a manual refresh (⌘R) finds new jobs."
-        let notUpdatingCount = notUpdating.count == 1
-            ? "1 of \(snap.projects.count) projects is not updating"
-            : "\(notUpdating.count) of \(snap.projects.count) projects are not updating"
-        if snap.jobs.isEmpty {
-            switch state {
-            case .firstSync:
-                return EmptyListState(
-                    symbol: "hourglass",
-                    title: "Waiting for the first poll",
-                    detail: "No poll has completed yet. Refresh to poll your tracked projects now.",
-                    actions: [.refresh("Refresh now"), .showExample]
-                )
-            case .noProjects:
-                return EmptyListState(
-                    symbol: "folder.badge.plus",
-                    title: "No projects tracked",
-                    detail: "Add a project to \(configFile), then refresh.",
-                    actions: [.refresh("Refresh now"), .showExample]
-                )
-            case .active, .connectedIdle:
-                return EmptyListState(
-                    symbol: "checkmark.circle",
-                    title: "Connected · no running or queued jobs",
-                    detail: "\(snap.projects.count == 1 ? "The project" : "All \(snap.projects.count) projects") "
-                        + "updated in the last poll. \(pollingNote) \(checked)",
-                    actions: [.refresh("Check now")]
-                )
-            case .paused:
-                return EmptyListState(
-                    symbol: "pause.circle",
-                    title: "Polling paused",
-                    detail: "No job runs, so automatic polling stopped to keep SSH closed. "
-                        + "Only a manual refresh (⌘R) finds new jobs. \(lastSuccess)",
-                    actions: [.refresh("Check now")],
-                    projects: lines
-                )
-            case .authRequired:
-                return EmptyListState(
-                    symbol: "key",
-                    title: "Sign in to see your jobs",
-                    detail: "Nothing was polled: a cluster needs a sign-in (below). \(unknown) \(lastSuccess)",
-                    projects: lines
-                )
-            case .unreachable:
-                let retries = secondsUntilNextPoll() != nil
-                    && notUpdating.contains { $0.state == .unreachable && $0.automaticPolling }
-                return EmptyListState(
-                    symbol: "wifi.exclamationmark",
-                    title: "Cannot reach hpc-compose",
-                    detail: "\(unknown) "
-                        + (retries ? "Retrying with the next automatic poll. " : "No automatic retry while no job is known to run. ")
-                        + lastSuccess,
-                    actions: [.refresh("Retry now")],
-                    projects: lines
-                )
-            case .unreadable:
-                return EmptyListState(
-                    symbol: "exclamationmark.triangle",
-                    title: "Job records unreadable",
-                    detail: "hpc-compose answered in a form this hpc-compose-bar cannot read; "
-                        + "install matching releases of both. \(unknown) \(lastSuccess)",
-                    actions: [.refresh("Retry now")],
-                    projects: lines
-                )
-            case .misconfigured:
-                return EmptyListState(
-                    symbol: "exclamationmark.triangle",
-                    title: "Invalid projects.toml entry",
-                    detail: "Fix the entry in \(configFile), then refresh. \(unknown)",
-                    actions: [.refresh("Refresh now")],
-                    projects: lines
-                )
-            case .partial:
-                return EmptyListState(
-                    symbol: "exclamationmark.circle",
-                    title: "No jobs in the projects that updated",
-                    detail: "\(notUpdatingCount); jobs there are unknown, not absent. \(checked)",
-                    actions: [.refresh("Retry now")],
-                    projects: lines
-                )
-            }
-        }
-        switch filter {
-        case .alerts:
-            if !notUpdating.isEmpty {
-                return EmptyListState(
-                    symbol: "checkmark.seal",
-                    title: "No job alerts in the projects that updated",
-                    detail: "\(notUpdatingCount); alerts from there are unknown until "
-                        + (notUpdating.count == 1 ? "it updates." : "they update."),
-                    projects: lines
-                )
-            }
-            return EmptyListState(
-                symbol: "checkmark.seal",
-                title: "No job alerts",
-                detail: "No listed job has failed or is degraded."
-            )
-        case .active:
-            if !notUpdating.isEmpty {
-                return EmptyListState(
-                    symbol: "moon.zzz",
-                    title: "No active jobs in the projects that updated",
-                    detail: "\(notUpdatingCount); jobs there are unknown, not absent. \(checked)",
-                    actions: [.refresh("Retry now")],
-                    projects: lines
-                )
-            }
-            return EmptyListState(
-                symbol: "moon.zzz",
-                title: "No running or queued jobs",
-                detail: "\(pollingNote) \(checked)",
-                actions: [.refresh("Check now")]
-            )
-        case .all:
-            return EmptyListState(symbol: "tray", title: "No jobs", detail: checked, projects: lines)
-        }
-    }
-
-    /// `haicore, horeka +2`: the distinct profiles of `sessions`.
-    private func names(_ sessions: [ClusterSessionSnapshot]) -> String {
-        var seen: [String] = []
-        for session in sessions where !seen.contains(session.profile) { seen.append(session.profile) }
-        let shown = seen.prefix(2).joined(separator: ", ")
-        return seen.count > 2 ? "\(shown) +\(seen.count - 2)" : shown
+        _ = clockTick
+        return resolveEmptyListState(
+            snapshot: snapshot,
+            snapshotReadError: snapshotReadError,
+            filter: filter,
+            searchText: searchText,
+            nowUnix: unixTimestamp(),
+            pollIntervalOverride: effectivePollInterval(for: snapshot),
+            willRetryAutomatically: secondsUntilNextPoll() != nil
+        )
     }
 
     func effectiveFreshness(for job: JobCardSnapshot) -> Freshness {
@@ -874,6 +459,25 @@ final class BarViewModel: ObservableObject {
         ) ?? session.freshness
     }
 
+    var everySessionEffectivelyLive: Bool {
+        _ = clockTick
+        return snapshot?.everySessionLive(
+            nowUnix: unixTimestamp(),
+            pollIntervalOverride: effectivePollInterval(for: snapshot)
+        ) ?? true
+    }
+
+    func headerFreshnessLabel(_ freshness: Freshness, now: Date) -> String {
+        guard let snapshot else {
+            return snapshotReadError == nil ? "Waiting for the first poll" : "Status file unreadable"
+        }
+        return snapshot.freshnessLabel(
+            freshness,
+            nowUnix: unixTimestamp(now),
+            pollIntervalOverride: effectivePollInterval(for: snapshot)
+        )
+    }
+
     var petState: PetState {
         _ = clockTick
         guard let snapshot else { return .sleeping }
@@ -891,18 +495,11 @@ final class BarViewModel: ObservableObject {
     /// snapshot is reconciled on decoding), and `searching` applies the
     /// search field.
     func jobs(for filter: JobFilter, searching: Bool = true) -> [JobCardSnapshot] {
-        func rank(_ job: JobCardSnapshot) -> Int {
-            switch job.attention {
-            case .actionRequired: return 0
-            case .degraded: return 1
-            default: return job.terminal ? 3 : 2
-            }
-        }
-        let query = searching ? searchText : ""
-        return (snapshot?.jobs ?? []).enumerated()
-            .filter { filter.includes($0.element) && jobMatches($0.element, query: query) }
-            .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
-            .map(\.element)
+        filteredAndRankedJobs(
+            from: snapshot?.jobs ?? [],
+            filter: filter,
+            searchText: searching ? searchText : ""
+        )
     }
 
     /// The list for `filter`: jobs, with the tasks of each Slurm array
@@ -952,29 +549,10 @@ final class BarViewModel: ObservableObject {
     /// one toast, urgent ones first, then the job most in need of attention,
     /// then the newest.
     private func refreshToasts() {
-        // Example data in snapshot.json (`poll --demo`) raises no toasts.
-        let snap = monitoredIsExample ? nil : monitoredSnapshot
-        let jobs = snap?.jobs ?? []
-        let open = (snap?.transitions ?? []).filter { !acknowledged.contains($0.id) }
-        let jobToasts = coalescedJobToasts(open, jobs: jobs)
-        // The accounts list has a Sign in button for every cluster that
-        // needs one, so a toast saying the same would only repeat it.
-        let needSignIn = Set((snap?.sessions ?? []).filter { $0.freshness == .authRequired }.map(\.id))
-        let sessionToasts = (snap?.sessionTransitions ?? [])
-            .filter { !($0.kind == .signInRequired && needSignIn.contains($0.sessionKey)) }
-            .filter { !acknowledged.contains($0.id) }
-            .map(AlertToast.session)
-        let urgency = Dictionary(jobs.map { ($0.id, $0.attention.urgency) }, uniquingKeysWith: max)
-        func cardUrgency(_ toast: AlertToast) -> Int {
-            switch toast {
-            case .job(let transition): return urgency[transition.cardKey] ?? 0
-            case .array(let array): return array.hasFailure ? VisualAttention.actionRequired.urgency : 0
-            case .session: return 0
-            }
-        }
-        let pending = (jobToasts + sessionToasts).sorted {
-            ($0.urgent ? 1 : 0, cardUrgency($0), $0.atUnix) > ($1.urgent ? 1 : 0, cardUrgency($1), $1.atUnix)
-        }
+        let pending = buildPendingToasts(
+            snapshot: monitoredIsExample ? nil : monitoredSnapshot,
+            acknowledged: acknowledged
+        )
         if pending != pendingToasts {
             withAnimation(motionAllowed ? .spring(response: 0.30, dampingFraction: 0.82) : nil) {
                 pendingToasts = pending
@@ -1040,6 +618,7 @@ final class BarViewModel: ObservableObject {
         if !filter.includes(job) { filter = .all }
         if !jobMatches(job, query: searchText) { searchText = "" }
         if let group = arrayGroupId(of: job) { expandedArrayIds.insert(group) }
+        openRowIds.insert(job.id)
         expandedJobIds.insert(job.id)
         scrollTargetJobId = job.id
     }
@@ -1057,7 +636,9 @@ final class BarViewModel: ObservableObject {
             nowUnix: unixTimestamp(),
             maxAgeSeconds: Self.maxBannerAgeSeconds
         )
-        for banner in banners {
+        let everyAlertSounds = defaults.object(forKey: BarDefaults.soundForUrgentOnly) as? Bool == false
+        for var banner in banners {
+            if everyAlertSounds { banner.sound = true }
             if isPopoverShown {
                 // No banner over an open popover; the alert still counts as
                 // announced, so closing the popover does not post it later.
@@ -1069,63 +650,73 @@ final class BarViewModel: ObservableObject {
     }
 
     private func remember(_ key: String, in list: inout [String], defaultsKey: String) {
-        guard !list.contains(key) else { return }
-        list.append(key)
-        if list.count > BarDefaults.rememberedKeys {
-            list.removeFirst(list.count - BarDefaults.rememberedKeys)
-        }
+        guard rememberKey(key, in: &list, maxCount: BarDefaults.rememberedKeys) else { return }
         if mode == .interactive { defaults.set(list, forKey: defaultsKey) }
     }
 
-    // MARK: Polling
+    // MARK: Polling & local project directory watching (BAR-9)
 
-    /// Effective poll interval (at least 30 s, stretched to 120 s in Low Power
-    /// Mode), shared by background polling and staleness clamping so LPM or
-    /// short `poll_interval_seconds` configs never flap to `Delayed`.
+    /// Watches `<project>/.hpc-compose/` (and `jobs/`, or `<project>` before
+    /// the first submission) for local projects without a `remote` host so
+    /// newly submitted local jobs refresh automatically while idle. Remote
+    /// projects are never watched or polled here, preserving the 0-packet
+    /// 2FA guard.
+    private func updateLocalProjectWatchers(for snap: BarSnapshot) {
+        guard mode == .interactive else { return }
+        let desired = Set(localProjectWatchPaths(from: snap) { path in
+            var isDir: ObjCBool = false
+            return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
+        })
+        for existing in Array(localProjectWatchers.keys) where !desired.contains(existing) {
+            localProjectWatchers.removeValue(forKey: existing)
+        }
+        for path in desired where localProjectWatchers[path] == nil {
+            localProjectWatchers[path] = SnapshotDirectoryWatcher(
+                directory: URL(fileURLWithPath: path)
+            ) { [weak self] in
+                MainActor.assumeIsolated { self?.scheduleLocalWatchRefresh() }
+            }
+        }
+    }
+
+    private func scheduleLocalWatchRefresh() {
+        guard mode == .interactive else { return }
+        localWatchDebounce?.cancel()
+        localWatchDebounce = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(750))
+            guard !Task.isCancelled, let self else { return }
+            self.localWatchDebounce = nil
+            // Non-manual poll: refreshes local projects immediately while
+            // keeping remote projects behind the 0-packet 2FA + keepalive guard.
+            await self.poll(manual: false)
+        }
+    }
+
     /// The fleet at a glance for `snap` as of now.
     func fleetGlance(of snap: BarSnapshot?) -> FleetGlance {
         _ = clockTick
         return FleetGlance(snapshot: snap, nowUnix: unixTimestamp(), pollIntervalOverride: effectivePollInterval(for: snap))
     }
 
+    /// Effective poll interval (at least 30 s, stretched to 120 s in Low Power
+    /// Mode), shared by background polling and staleness clamping so LPM or
+    /// short `poll_interval_seconds` configs never flap to `Delayed`.
     private func effectivePollInterval(for snap: BarSnapshot?) -> UInt64 {
-        let configured = snap?.pollIntervalSeconds ?? 30
-        let floor: UInt64 = ProcessInfo.processInfo.isLowPowerModeEnabled ? 120 : 30
-        return max(configured, floor)
-    }
-
-    private var backgroundPollInterval: TimeInterval {
-        TimeInterval(effectivePollInterval(for: monitoredSnapshot))
+        effectivePollIntervalSeconds(
+            configured: snap?.pollIntervalSeconds,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+        )
     }
 
     /// Delay until the next background poll, or `nil` when idle (all jobs
     /// terminal and no quiet-hours / flap-guard deferred alert waiting).
     private func secondsUntilNextPoll() -> TimeInterval? {
-        guard let snap = monitoredSnapshot else { return nil }
-        let now = Date().timeIntervalSince1970
-        let lastData = TimeInterval(snap.generatedAtUnix)
-        let lastTry = lastPollAttempt?.timeIntervalSince1970 ?? 0
-        let regularDelay = max(1, max(lastData, lastTry) + backgroundPollInterval - now)
-
-        let hasActiveJobs = snap.jobs.contains { !$0.terminal }
-        var deferredDelay: TimeInterval?
-        if let releaseUnix = snap.nextDeferredReleaseUnix {
-            let wakeAt = TimeInterval(releaseUnix.saturatingAdd(1))
-            if wakeAt > now {
-                deferredDelay = max(1, wakeAt - now)
-            } else if max(lastData, lastTry) < wakeAt {
-                deferredDelay = 1
-            } else {
-                deferredDelay = regularDelay
-            }
-        }
-
-        switch (hasActiveJobs, deferredDelay) {
-        case (true, let d?): return min(regularDelay, d)
-        case (true, nil): return regularDelay
-        case (false, let d?): return d
-        case (false, nil): return nil
-        }
+        secondsUntilNextBackgroundPoll(
+            snapshot: monitoredSnapshot,
+            nowSeconds: Date().timeIntervalSince1970,
+            lastPollAttemptSeconds: lastPollAttempt?.timeIntervalSince1970,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+        )
     }
 
     /// Arms a single cancellable background wake while any job is active or a
@@ -1148,26 +739,40 @@ final class BarViewModel: ObservableObject {
     /// alerts the poll releases (`banner_alerts` in snapshot.json) as native
     /// banners itself, so the desktop sink would show each of them twice.
     /// `manual` bypasses the keepalive pause like the refresh button.
+    ///
+    /// Concurrent triggers while a poll is in flight are coalesced into one
+    /// follow-up poll (preserving `manual = true` if any queued trigger was
+    /// manual) so manual refreshes and FSEvents triggers are never silently
+    /// dropped.
     func poll(manual: Bool) async {
-        guard mode == .interactive, !isPolling else { return }
+        guard mode == .interactive else { return }
+        guard pollCoalescer.request(manual: manual) else { return }
         isPolling = true
         pollLoop?.cancel()
         pollLoop = nil
         defer {
+            pollCoalescer.cancelAll()
             isPolling = false
             updatePollLoop()
         }
-        lastPollAttempt = Date()
-        var args = ["poll", "--no-desktop-notify"]
-        if manual { args.append("--manual") }
-        let result = await BarCli.run(args, timeoutSeconds: 45)
-        guard !Task.isCancelled else { return }
-        if result.succeeded {
-            lastError = nil
-        }
-        reloadSnapshot()
-        if let diagnostic = result.diagnostic {
-            lastError = "Refresh failed: \(diagnostic)"
+        var currentManual = manual
+        while true {
+            lastPollAttempt = Date()
+            var args = ["poll", "--no-desktop-notify"]
+            if currentManual { args.append("--manual") }
+            let result = await BarCli.run(args, timeoutSeconds: 45)
+            guard !Task.isCancelled else { return }
+            if result.succeeded {
+                lastError = nil
+            }
+            reloadSnapshot()
+            if let diagnostic = result.diagnostic {
+                lastError = "Refresh failed: \(diagnostic)"
+            }
+            guard let nextManual = pollCoalescer.consumeNextOrFinish() else {
+                return
+            }
+            currentManual = nextManual
         }
     }
 
@@ -1230,7 +835,7 @@ final class BarViewModel: ObservableObject {
                 return
             }
             let alert = RerunConfirmation.makeAlert(job: job, command: command)
-            guard alert.runModal() == RerunConfirmation.rerunResponse else { return }
+            guard alert.runModal() == ConfirmationDialog.changeResponse else { return }
             guard !isShowingExample else { return }
             runAction(args + ["--expect-command", command])
         }
@@ -1246,7 +851,7 @@ final class BarViewModel: ObservableObject {
               actions.changeUnavailable == nil
         else { return }
         let alert = StopConfirmation.makeAlert(job: job, withdraw: change == .withdraw)
-        guard alert.runModal() == StopConfirmation.stopResponse else { return }
+        guard alert.runModal() == ConfirmationDialog.changeResponse else { return }
         open(change.action, job: job)
     }
 
@@ -1382,6 +987,86 @@ final class BarViewModel: ObservableObject {
         }
     }
 
+    // MARK: Settings
+
+    /// Mirrors `default_config_dir` in `src/config.rs`.
+    static var projectsFile: URL {
+        let env = ProcessInfo.processInfo.environment
+        func set(_ name: String) -> URL? {
+            env[name].flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : URL(fileURLWithPath: $0) }
+        }
+        let folder = set("HPC_COMPOSE_BAR_CONFIG_DIR")
+            ?? set("XDG_CONFIG_HOME")?.appendingPathComponent("hpc-compose-bar")
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/hpc-compose-bar")
+        return folder.appendingPathComponent("projects.toml")
+    }
+
+    /// Opens `projects.toml` in the user's editor for it, else in TextEdit.
+    func openProjectsFile() {
+        guard mode == .interactive else { return }
+        let file = Self.projectsFile
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            lastError = "\(file.path) does not exist yet; create it to track a project."
+            return
+        }
+        if NSWorkspace.shared.urlForApplication(toOpen: file) != nil, NSWorkspace.shared.open(file) { return }
+        NSWorkspace.shared.open(
+            [file],
+            withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
+            configuration: NSWorkspace.OpenConfiguration()
+        )
+    }
+
+    /// The login item as macOS has it now; the user can also change it in
+    /// System Settings.
+    func refreshLaunchAtLogin() {
+        guard mode == .interactive else { return }
+        launchAtLogin = .current
+    }
+
+    /// Adds or removes the login item. A failure is shown beside the toggle,
+    /// which keeps showing what macOS has.
+    func setLaunchAtLogin(_ enabled: Bool) {
+        guard mode == .interactive, launchAtLogin.canChange else { return }
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            launchAtLogin = .current
+        } catch {
+            launchAtLogin = .current
+            launchAtLogin.note = "macOS refused the change: \(error.localizedDescription)"
+        }
+    }
+
+    /// Reads the effective config and the versions of both tools, locally.
+    func loadToolInfo() async {
+        guard mode == .interactive else { return }
+        var info = ToolInfo()
+        info.barPath = BarCli.executable()?.path
+        async let config = BarCli.run(["config"], timeoutSeconds: 10)
+        async let barVersion = BarCli.run(["--version"], timeoutSeconds: 10)
+        let printed = await config
+        if printed.succeeded { info.config = EffectiveConfig(toml: printed.stdout) }
+        info.configError = printed.diagnostic
+        info.barVersion = await barVersion.versionText
+        if let tool = BarCli.resolve(info.config?.hpcComposeBin ?? "hpc-compose") {
+            info.hpcComposePath = tool.path
+            info.hpcComposeVersion = await BarCli.runProcess(
+                tool, ["--version"], environment: BarCli.environment(), timeoutSeconds: 10
+            ).versionText
+        }
+        toolInfo = info
+    }
+
+    /// Preview mode only: what the Settings window shows about the tools.
+    func previewToolInfo(_ info: ToolInfo) {
+        guard mode == .preview else { return }
+        toolInfo = info
+    }
+
     // MARK: Motion
 
     private func triggerOneShotBlink() {
@@ -1408,4 +1093,44 @@ final class BarViewModel: ObservableObject {
             iconInputsChanged?()
         }
     }
+}
+
+/// Whether macOS starts the app at login (`SMAppService`, macOS 13 and later;
+/// the app itself needs macOS 14).
+struct LaunchAtLogin: Equatable {
+    var isEnabled = false
+    /// Only a packaged app can be a login item, not a bare executable from
+    /// `.build/`.
+    var canChange = false
+    /// Why the toggle is off or cannot be used.
+    var note: String?
+
+    static let unavailable = LaunchAtLogin(note: "Available in the packaged app (scripts/bundle-app.sh).")
+
+    static var current: LaunchAtLogin {
+        guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil else {
+            return .unavailable
+        }
+        switch SMAppService.mainApp.status {
+        case .enabled: return LaunchAtLogin(isEnabled: true, canChange: true)
+        case .requiresApproval:
+            return LaunchAtLogin(
+                isEnabled: true,
+                canChange: true,
+                note: "Waiting for your approval in System Settings › General › Login Items."
+            )
+        case .notRegistered, .notFound: return LaunchAtLogin(canChange: true)
+        @unknown default: return LaunchAtLogin(canChange: true)
+        }
+    }
+}
+
+/// The two command line tools behind the app, and their settings.
+struct ToolInfo: Equatable {
+    var config: EffectiveConfig?
+    var configError: String?
+    var barPath: String?
+    var barVersion: String?
+    var hpcComposePath: String?
+    var hpcComposeVersion: String?
 }

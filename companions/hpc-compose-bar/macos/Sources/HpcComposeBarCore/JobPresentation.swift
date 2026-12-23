@@ -170,10 +170,20 @@ public extension JobCardSnapshot {
         return text.isEmpty || text.lowercased() == "none" ? nil : text
     }
 
-    /// `Queued · waiting for Resources`, or `Queued` without a known reason.
+    /// `Queued · waiting for free nodes`, or `Queued` without a known
+    /// reason. A reason without plain words keeps Slurm's own name.
     var queueLine: String? {
         guard lifecycle == .queued else { return nil }
-        return queueReason.map { "Queued · waiting for \($0)" } ?? "Queued"
+        guard let reason = queueReason else { return "Queued" }
+        switch reason.lowercased() {
+        case "priority": return "Queued · other jobs have priority"
+        case "resources": return "Queued · waiting for free nodes"
+        case "dependency": return "Queued · waiting for another job to finish"
+        case "begintime": return "Queued · waiting for its start time"
+        case "jobhelduser": return "Queued · held by you"
+        case "jobheldadmin": return "Queued · held by an administrator"
+        default: return "Queued · Slurm reason: \(reason)"
+        }
     }
 
     /// The job finished and did not end well (`ended_in_failure` in
@@ -188,6 +198,192 @@ public extension JobCardSnapshot {
     /// A finished failure that was acknowledged: it no longer counts as an
     /// alert, but it is still drawn and explained as a failure.
     var isAcknowledgedFailure: Bool { hasFailedOutcome && attention != .actionRequired }
+
+    /// A running job that needs action because its time limit is near, not
+    /// because anything failed.
+    var isNearWalltime: Bool {
+        guard !terminal, firstFailure == nil, attention == .actionRequired || attention == .degraded else { return false }
+        if let kind = reasonKind?.lowercased() {
+            return kind.contains("walltime") || kind == "approaching_limit"
+        }
+        return walltimePressure == .critical
+    }
+
+    /// The few words a one-line row has room for: what ended a finished job,
+    /// what a queued one is, and where a running one runs or what is wrong.
+    var compactStatus: String {
+        switch lifecycle {
+        case .queued: return attention == .actionRequired ? "blocked" : "queued"
+        case .finished:
+            let state = schedulerStateName
+            if state == "TIMEOUT" || state == "DEADLINE" { return "time limit" }
+            return (plainEndState(state) ?? state).lowercased()
+        case .running:
+            if isNearWalltime {
+                guard let elapsed = wallElapsedSeconds, let limit = wallLimitSeconds, limit > elapsed else {
+                    return "time limit near"
+                }
+                return "\(shortAge(limit - elapsed)) left"
+            }
+            if attention == .actionRequired { return "needs action" }
+            if attention == .degraded {
+                return observedNodes < expectedNodes ? "\(observedNodes) of \(expectedNodes) nodes" : "degraded"
+            }
+            let nodes = Set(serviceRows.compactMap(\.node))
+            if expectedNodes > 1 { return "\(expectedNodes) nodes" }
+            return nodes.count == 1 ? nodes.first! : "running"
+        }
+    }
+}
+
+/// `Out of memory` for `OUT_OF_MEMORY`: how a finished job ended, in plain
+/// words; `nil` for a state this version has no words for.
+func plainEndState(_ state: String) -> String? {
+    switch state {
+    case "OUT_OF_MEMORY": return "Out of memory"
+    case "TIMEOUT", "DEADLINE": return "Time limit reached"
+    case "FAILED": return "Failed"
+    case "NODE_FAIL": return "Node failed"
+    case "BOOT_FAIL": return "Node did not start"
+    case "PREEMPTED": return "Preempted"
+    case "CANCELLED": return "Cancelled"
+    case "COMPLETED": return "Completed"
+    default: return nil
+    }
+}
+
+// MARK: One bucket per job
+
+/// How many jobs are in each state, every job counted once: a job that needs
+/// you is not also degraded, and a degraded one is not also healthy, so the
+/// five counts always add up to the number of jobs.
+public struct JobTally: Equatable, Sendable {
+    public enum Bucket: CaseIterable, Sendable {
+        case needsYou
+        case degraded
+        case healthy
+        case queued
+        case finished
+
+        public init(_ job: JobCardSnapshot) {
+            // As in `fleetCounts`: a finished job marked seen asks for nothing.
+            let settled = job.terminal && job.seen == true
+            switch job.attention {
+            case .actionRequired where !settled: self = .needsYou
+            case .degraded where !settled: self = .degraded
+            default:
+                switch job.lifecycle {
+                case .queued: self = .queued
+                case .finished: self = .finished
+                case .running: self = .healthy
+                }
+            }
+        }
+    }
+
+    private let counts: [Bucket: Int]
+    /// Finished jobs that completed and were not looked at yet.
+    public let unseenCompletions: Int
+
+    public init(_ jobs: [JobCardSnapshot]) {
+        counts = Dictionary(jobs.map { (Bucket($0), 1) }, uniquingKeysWith: +)
+        unseenCompletions = jobs.filter { $0.terminal && $0.attention == .completed && $0.seen != true }.count
+    }
+
+    public subscript(bucket: Bucket) -> Int { counts[bucket] ?? 0 }
+    public var total: Int { counts.values.reduce(0, +) }
+}
+
+// MARK: Failure explanations
+
+public extension JobCardSnapshot {
+    /// What tripped the alert, in words, from the hpc-compose rule behind it
+    /// (`a service exited with an error` for `service_failed`); `nil` for a
+    /// rule without words, whose identifier would explain nothing.
+    var triggerText: String? {
+        switch reasonKind {
+        case "service_failed": return "a service exited with an error"
+        case "assertion_failed": return "a check after the run failed"
+        case "service_restarting": return "a service is waiting to restart"
+        case "scheduler_failed": return "Slurm reported that the job failed"
+        case "walltime_imminent": return "over 90% of the time limit is used"
+        case "queue_blocked": return "Slurm is holding the job in the queue"
+        case "phase_overrun": return "a phase ran longer than expected"
+        case "phase_too_short": return "a phase ended sooner than expected"
+        case "watchdog_warning": return "the watchdog raised a warning"
+        default: return nil
+        }
+    }
+
+    /// What to change before the next run: hpc-compose's own recommendation
+    /// (or a `fix` that is advice, not a command), else guidance for how the
+    /// job ended. `nil` when there is nothing useful to say.
+    var suggestedRemedy: String? {
+        if let recommendation = postMortem?.recommendation { return recommendation }
+        if let fix = postMortem?.fix, postMortem?.fixCommand == nil, !fix.hasPrefix("hpc-compose ") { return fix }
+        if isNearWalltime || ["TIMEOUT", "DEADLINE"].contains(schedulerStateName) {
+            return "Raise slurm.time or enable checkpointing."
+        }
+        guard schedulerStateName == "OUT_OF_MEMORY" else { return nil }
+        let used = postMortem?.likelyCause.flatMap(memoryPeak)
+        return "Raise slurm.mem above \(used ?? "the current limit"), or reduce batch size / --max-model-len."
+    }
+}
+
+/// `500 GiB` from evidence such as `MaxRSS 498/500 GiB`: the job's memory
+/// limit when the evidence names it, else the peak it reached.
+private func memoryPeak(_ evidence: String) -> String? {
+    let pattern = #/MaxRSS[ =:]*([0-9.]+)(?: ?[KMGT]i?B?(?=/))?(?:/([0-9.]+))? ?([KMGT])(i?)B?/#.ignoresCase()
+    guard let match = evidence.firstMatch(of: pattern) else { return nil }
+    return "\(match.2 ?? match.1) \(match.3.uppercased())\(match.4)B"
+}
+
+public extension PostMortemSnapshot {
+    /// `outcome` without the name of the accounting tool it was read from.
+    var plainOutcome: String {
+        let source = " · sacct"
+        return outcome.hasSuffix(source) ? String(outcome.dropLast(source.count)) : outcome
+    }
+
+    /// `OK (1 warning)` for the verdict `consistent · 0 errors · 1 warning`:
+    /// whether the job's records agree with each other. Clauses after the
+    /// counts say what the warning is (`OK (1 warning: clock skew)`). A
+    /// verdict of another shape is shown as it is.
+    var recordsCheck: String? {
+        guard let verdict = verifyVerdict else { return nil }
+        let clauses = verdict.components(separatedBy: " · ")
+        func count(_ word: String) -> Int? {
+            clauses.lazy.compactMap { clause -> Int? in
+                let parts = clause.split(separator: " ")
+                return parts.count == 2 && parts[1].hasPrefix(word) ? Int(parts[0]) : nil
+            }.first
+        }
+        guard clauses.first == "consistent", count("error") ?? 0 == 0 else { return verdict }
+        guard let warnings = count("warning"), warnings > 0 else { return "OK" }
+        let detail = clauses.dropFirst().filter { clause in
+            !clause.hasSuffix("error") && !clause.hasSuffix("errors")
+                && !clause.hasSuffix("warning") && !clause.hasSuffix("warnings")
+        }
+        return "OK (\(warnings) warning\(warnings == 1 ? "" : "s")"
+            + (detail.isEmpty ? "" : ": \(detail.joined(separator: ", "))") + ")"
+    }
+}
+
+public extension PatternFindingBrief {
+    /// What to try about the pattern; `nil` for one that is only described.
+    var suggestedRemedy: String? {
+        switch id {
+        case "periodic_dips", "io_starvation":
+            return "Increase DataLoader workers or stage data on faster storage."
+        case "gpu_never_used", "gpu_unused_devices":
+            return "Request fewer GPUs, or check that the program uses every GPU it was given."
+        case "gpu_imbalance":
+            return "Check that work is split evenly across the GPUs."
+        case "vram_growth":
+            return "Look for tensors kept between steps before memory runs out."
+        default: return nil
+        }
+    }
 }
 
 // MARK: Telemetry- and phase-reactive companion pet state
@@ -328,6 +524,31 @@ public func derivePetState(snapshot: BarSnapshot, nowUnix: UInt64) -> PetState {
         return .celebrating
     }
     return .sleeping
+}
+
+/// The colour role of the pet, so that it never borrows a colour that means
+/// something else: blue only for a needed sign-in, the failure colour only
+/// for a job that needs action, amber for a degraded one.
+public enum PetTintRole: Equatable, Sendable {
+    case signIn
+    case action
+    case degraded
+    case healthy
+    case neutral
+
+    public init(state: PetState, attention: VisualAttention, freshness: Freshness) {
+        if freshness == .authRequired {
+            self = .signIn
+            return
+        }
+        switch state {
+        case .alert: self = attention == .actionRequired ? .action : .degraded
+        case .sweating, .dozing: self = .degraded
+        case .sprinting, .working: self = attention == .degraded ? .degraded : .healthy
+        case .celebrating: self = .healthy
+        case .loading, .sleeping: self = .neutral
+        }
+    }
 }
 
 // MARK: Age of the telemetry readings
@@ -556,7 +777,7 @@ public struct ArrayGroup: Identifiable, Sendable, Equatable {
     public var runningCount: Int { tasks.filter { $0.lifecycle == .running }.count }
     public var queuedCount: Int { tasks.filter { $0.lifecycle == .queued }.count }
 
-    /// `9 completed · 1 failed · task 9 out of memory`: the task outcomes
+    /// `9 completed · 1 failed · task 9 ran out of memory`: the task outcomes
     /// in a fixed order, then what the first failure was.
     public var summary: String {
         var parts: [String] = []
@@ -564,13 +785,33 @@ public struct ArrayGroup: Identifiable, Sendable, Equatable {
         if !failed.isEmpty { parts.append("\(failed.count) failed") }
         if runningCount > 0 { parts.append("\(runningCount) running") }
         if queuedCount > 0 { parts.append("\(queuedCount) queued") }
-        if let first = failed.first, let task = arrayTaskParts(first.jobId)?.task {
-            let what = first.terminal
-                ? first.schedulerStateName.lowercased().replacingOccurrences(of: "_", with: " ")
-                : "needs action"
-            parts.append("task \(task) \(what)")
-        }
+        if let failure = firstFailureText { parts.append(failure) }
         return parts.joined(separator: " · ")
+    }
+
+    /// `1 failed, 3 done · task 3 ran out of memory`: the alert's version of
+    /// `summary`, what went wrong first.
+    public var alertSummary: String {
+        let counts = [
+            (failed.count, "failed"), (completedCount, "done"), (runningCount, "running"), (queuedCount, "queued"),
+        ].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
+        return [counts, firstFailureText].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// `task 9 ran out of memory`.
+    private var firstFailureText: String? {
+        guard let first = failed.first, let task = arrayTaskParts(first.jobId)?.task else { return nil }
+        guard first.terminal else { return "task \(task) needs action" }
+        let what: String
+        switch first.schedulerStateName {
+        case "OUT_OF_MEMORY": what = "ran out of memory"
+        case "TIMEOUT", "DEADLINE": what = "reached its time limit"
+        case "NODE_FAIL", "BOOT_FAIL": what = "lost its node"
+        case "PREEMPTED": what = "was preempted"
+        case "CANCELLED": what = "was cancelled"
+        default: what = "failed"
+        }
+        return "task \(task) \(what)"
     }
 }
 

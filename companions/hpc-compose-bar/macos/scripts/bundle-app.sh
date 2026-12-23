@@ -21,6 +21,7 @@ EOF
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 package_dir="$(cd "${script_dir}/.." && pwd)"
+bar_dir="$(cd "${package_dir}/.." && pwd)"
 configuration="release"
 output_dir="${package_dir}/.build/bundle"
 skip_build=0
@@ -59,6 +60,26 @@ fi
 mkdir -p "${output_dir}"
 output_dir="$(cd "${output_dir}" && pwd)"
 
+# Resolve any relative CARGO_TARGET_DIR against the caller's working directory
+# BEFORE changing into ${package_dir} so cargo build and the bundled CLI path
+# always agree and never fall back silently to a stale binary on PATH.
+if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
+  if [[ "${CARGO_TARGET_DIR}" != /* ]]; then
+    if [[ -d "${CARGO_TARGET_DIR}" ]]; then
+      CARGO_TARGET_DIR="$(cd "${CARGO_TARGET_DIR}" && pwd)"
+    elif [[ "${skip_build}" -eq 0 ]]; then
+      mkdir -p "${CARGO_TARGET_DIR}"
+      CARGO_TARGET_DIR="$(cd "${CARGO_TARGET_DIR}" && pwd)"
+    else
+      CARGO_TARGET_DIR="${PWD}/${CARGO_TARGET_DIR}"
+    fi
+  fi
+  export CARGO_TARGET_DIR
+  cargo_target_dir="${CARGO_TARGET_DIR}"
+else
+  cargo_target_dir="${bar_dir}/target"
+fi
+
 cd "${package_dir}"
 if [[ "${skip_build}" -eq 0 ]]; then
   swift build --configuration "${configuration}" --product hpc-compose-bar-app
@@ -67,6 +88,21 @@ bin_dir="$(swift build --configuration "${configuration}" --show-bin-path)"
 executable="${bin_dir}/hpc-compose-bar-app"
 if [[ ! -x "${executable}" ]]; then
   echo "bundle-app.sh: ${executable} is missing; build it or drop --skip-build" >&2
+  exit 1
+fi
+
+# Build and bundle the companion Rust CLI (`hpc-compose-bar`) beside the app
+# executable so Finder/Spotlight launches work without cargo/PATH setup.
+if [[ "${skip_build}" -eq 0 ]]; then
+  if [[ "${configuration}" == "release" ]]; then
+    (cd "${bar_dir}" && cargo build --locked --release)
+  else
+    (cd "${bar_dir}" && cargo build --locked)
+  fi
+fi
+bar_cli="${cargo_target_dir}/${configuration}/hpc-compose-bar"
+if [[ ! -x "${bar_cli}" ]]; then
+  echo "bundle-app.sh: expected built CLI binary at ${bar_cli}, but it was not found; build companions/hpc-compose-bar (configuration: ${configuration}) or drop --skip-build" >&2
   exit 1
 fi
 
@@ -100,6 +136,8 @@ app="${output_dir}/HpcComposeBar.app"
 rm -rf "${app}"
 mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources"
 cp "${executable}" "${app}/Contents/MacOS/hpc-compose-bar-app"
+cp "${bar_cli}" "${app}/Contents/MacOS/hpc-compose-bar"
+chmod 755 "${app}/Contents/MacOS/hpc-compose-bar-app" "${app}/Contents/MacOS/hpc-compose-bar"
 cp "${icons}/Batch.icns" "${app}/Contents/Resources/"
 
 cat >"${app}/Contents/Info.plist" <<EOF
@@ -138,6 +176,7 @@ cat >"${app}/Contents/Info.plist" <<EOF
 EOF
 plutil -lint "${app}/Contents/Info.plist" >/dev/null
 
+codesign --force --sign - --timestamp=none "${app}/Contents/MacOS/hpc-compose-bar"
 codesign --force --sign - --timestamp=none "${app}"
 codesign --verify --strict "${app}"
 echo "Built ${app} (${configuration}, version ${version}, ad-hoc signed)"
