@@ -221,3 +221,124 @@ fn installer_accepts_checksums_that_list_dist_prefixed_paths() {
         install_dir.join(BINARY_NAME).display()
     );
 }
+
+#[test]
+fn installer_rejects_invalid_version_and_repo_inputs() {
+    let temp = tempdir().expect("create tempdir");
+    let dist_dir = temp.path().join("dist");
+    let install_dir = temp.path().join("install-root/bin");
+    fs::create_dir_all(&dist_dir).expect("create dist directory");
+    fs::create_dir_all(&install_dir).expect("create install directory");
+
+    for bad_version in [
+        "0.5.3",
+        "latest",
+        "../v0.5.3",
+        "v0.5.3/../../evil",
+        "v0.5.3-..",
+        "v0.5.3 extra",
+        "v0.5.3\nevil",
+    ] {
+        let output = run_installer(&dist_dir, bad_version, &install_dir);
+        assert!(
+            !output.status.success(),
+            "expected version {bad_version:?} to be rejected"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("invalid release version"),
+            "unexpected stderr for version {bad_version:?}:\n{stderr}"
+        );
+    }
+
+    for bad_repo in [
+        "justowner",
+        "owner/repo/extra",
+        "../evil",
+        "owner/..",
+        "./repo",
+        "owner/.",
+        "owner repo",
+        "owner/repo\nevil",
+    ] {
+        let output = Command::new("sh")
+            .arg(installer_path())
+            .env(
+                "HPC_COMPOSE_BASE_URL",
+                format!("file://{}", dist_dir.display()),
+            )
+            .env("HPC_COMPOSE_VERSION", "v0.5.3")
+            .env("HPC_COMPOSE_REPO", bad_repo)
+            .env("HPC_COMPOSE_INSTALL_DIR", &install_dir)
+            .output()
+            .expect("run install.sh");
+        assert!(
+            !output.status.success(),
+            "expected repo {bad_repo:?} to be rejected"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("invalid HPC_COMPOSE_REPO"),
+            "unexpected stderr for repo {bad_repo:?}:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn installer_enforces_https_tls12_for_default_github_downloads() {
+    let temp = tempdir().expect("create tempdir");
+    let fake_bin = temp.path().join("bin");
+    let install_dir = temp.path().join("install-root/bin");
+    let curl_log = temp.path().join("curl.log");
+    fs::create_dir_all(&fake_bin).expect("create fake bin");
+    fs::create_dir_all(&install_dir).expect("create install dir");
+
+    let fake_curl = fake_bin.join("curl");
+    fs::write(
+        &fake_curl,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FAKE_CURL_LOG\"\nexit 1\n",
+    )
+    .expect("write fake curl");
+    let mut perms = fs::metadata(&fake_curl)
+        .expect("fake curl metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_curl, perms).expect("chmod fake curl");
+
+    let old_path = std::env::var_os("PATH").unwrap_or_default();
+    let path = format!("{}:{}", fake_bin.display(), old_path.to_string_lossy());
+
+    // 1. Resolving latest release tag when neither BASE_URL nor VERSION is set.
+    let latest_out = Command::new("sh")
+        .arg(installer_path())
+        .env("PATH", &path)
+        .env("FAKE_CURL_LOG", &curl_log)
+        .env("HPC_COMPOSE_INSTALL_DIR", &install_dir)
+        .env_remove("HPC_COMPOSE_BASE_URL")
+        .env_remove("HPC_COMPOSE_VERSION")
+        .output()
+        .expect("run install.sh for latest");
+    assert!(!latest_out.status.success());
+
+    // 2. Downloading a pinned release asset when BASE_URL is unset.
+    let pinned_out = Command::new("sh")
+        .arg(installer_path())
+        .env("PATH", &path)
+        .env("FAKE_CURL_LOG", &curl_log)
+        .env("HPC_COMPOSE_VERSION", "v0.5.3")
+        .env("HPC_COMPOSE_INSTALL_DIR", &install_dir)
+        .env_remove("HPC_COMPOSE_BASE_URL")
+        .output()
+        .expect("run install.sh for pinned version");
+    assert!(!pinned_out.status.success());
+
+    let log = fs::read_to_string(&curl_log).expect("read curl log");
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "expected 2 curl invocations, got:\n{log}");
+    for line in lines {
+        assert!(
+            line.contains("--proto =https --tlsv1.2"),
+            "default GitHub curl invocation must enforce HTTPS + TLS 1.2:\n{line}"
+        );
+    }
+}

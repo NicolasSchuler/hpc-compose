@@ -1,0 +1,22 @@
+{
+  "name": "hpc-compose (contributor & artifact evaluation)",
+  "image": "rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "24"
+    }
+  },
+  "postCreateCommand": "set -eu; apt-get update && apt-get install -y --no-install-recommends git procps python3 curl rsync openssh-client tmux shellcheck ca-certificates && rm -rf /var/lib/apt/lists/*; rustup show active-toolchain; command -v just >/dev/null 2>&1 || cargo install just --locked",
+  "containerEnv": {
+    "PYTHONDONTWRITEBYTECODE": "1"
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "tamasfe.even-better-toml",
+        "redhat.vscode-yaml"
+      ]
+    }
+  }
+}

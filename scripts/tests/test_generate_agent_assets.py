@@ -260,6 +260,7 @@ class AgentAssetGeneratorTests(unittest.TestCase):
         )
         self.assertIn(Path("schema/hpc-compose.schema.json"), outputs)
         self.assertIn(Path("schema/hpc-compose-settings.schema.json"), outputs)
+        self.assertIn(Path("schema/bar-prompt.schema.json"), outputs)
         expected_output_schemas = {
             Path("schema/outputs") / path.name
             for path in (assets.ROOT / "schema/outputs").glob("*.schema.json")
@@ -273,6 +274,37 @@ class AgentAssetGeneratorTests(unittest.TestCase):
                     self.assertIsNone(
                         re.search(rb"(?m)^#{1,6} .+ \{#[^}\n]+\}$", content)
                     )
+
+    @unittest.skipUnless(shutil.which("mdbook"), "requires mdBook")
+    def test_rendered_404_page_relative_links_resolve_and_verifier_catches_broken_links(
+        self,
+    ) -> None:
+        policy = assets.load_toml(assets.POLICY_SOURCE)
+        outputs = assets.site_outputs(policy)
+        with tempfile.TemporaryDirectory() as directory:
+            site_dir = Path(directory)
+            subprocess.run(
+                [
+                    "mdbook",
+                    "build",
+                    str(assets.DOCS_SOURCE.parent),
+                    "--dest-dir",
+                    directory,
+                ],
+                check=True,
+            )
+            assets.write_or_check(outputs, check=False, base=site_dir)
+            rendered_404 = (site_dir / "404.html").read_text(encoding="utf-8")
+            self.assertNotIn('href="README.html"', rendered_404)
+            self.assertIn('href="./"', rendered_404)
+            assets.verify_404_page_links(site_dir)
+
+            (site_dir / "404.html").write_text(
+                '<html><body><a href="README.html">Overview</a></body></html>',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(assets.GenerationError, "README.html"):
+                assets.verify_404_page_links(site_dir)
 
     def test_compact_skill_reference_contains_every_policy_override(self) -> None:
         policy = assets.load_toml(assets.POLICY_SOURCE)

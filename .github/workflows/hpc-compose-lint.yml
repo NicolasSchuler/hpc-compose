@@ -1,13 +1,17 @@
 name: hpc-compose lint
 
 # Reusable workflow that installs a pinned hpc-compose release and validates
-# and lints a compose file. Consumer repos can call it with:
+# and lints one or more compose files (including overlays and optional
+# settings/profile selection). Consumer repos can call it with:
 #
 #   jobs:
 #     hpc-compose:
 #       uses: NicolasSchuler/hpc-compose/.github/workflows/hpc-compose-lint.yml@vX.Y.Z
 #       with:
-#         compose-file: compose.yaml
+#         compose-files: |
+#           compose.yaml
+#           compose.gpu.yaml
+#         settings-file: .hpc-compose/settings.toml
 #         version: vX.Y.Z
 #         strict: true
 #
@@ -17,9 +21,24 @@ on:
   workflow_call:
     inputs:
       compose-file:
-        description: Path to the compose file to validate and lint.
+        description: Path to a single compose file to validate and lint (ignored when compose-files is set).
         required: false
         default: compose.yaml
+        type: string
+      compose-files:
+        description: Newline- or space-separated list of compose files merged left-to-right via repeated -f flags (overrides compose-file when non-empty).
+        required: false
+        default: ""
+        type: string
+      settings-file:
+        description: Optional path to a settings.toml file passed via --settings-file.
+        required: false
+        default: ""
+        type: string
+      profile:
+        description: Optional profile name from settings.toml passed via --profile.
+        required: false
+        default: ""
         type: string
       version:
         description: Pinned hpc-compose release tag to install (e.g. vX.Y.Z).
@@ -45,26 +64,54 @@ jobs:
           persist-credentials: false
 
       - name: Install hpc-compose
+        shell: bash
         env:
           HPC_COMPOSE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          curl -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${HPC_COMPOSE_VERSION}/install.sh" \
+          if [[ ! "${HPC_COMPOSE_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]]; then
+            echo "error: invalid hpc-compose version '${HPC_COMPOSE_VERSION}' (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+          curl --proto '=https' --tlsv1.2 -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${HPC_COMPOSE_VERSION}/install.sh" \
             | env HPC_COMPOSE_VERSION="${HPC_COMPOSE_VERSION}" sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Validate
+      - name: Validate and lint
+        shell: bash
         env:
           COMPOSE_FILE: ${{ inputs.compose-file }}
-        run: hpc-compose validate -f "${COMPOSE_FILE}"
-
-      - name: Lint
-        env:
-          COMPOSE_FILE: ${{ inputs.compose-file }}
+          COMPOSE_FILES: ${{ inputs.compose-files }}
+          SETTINGS_FILE: ${{ inputs.settings-file }}
+          PROFILE: ${{ inputs.profile }}
           STRICT: ${{ inputs.strict }}
         run: |
-          if [ "${STRICT}" = "true" ]; then
-            hpc-compose lint -f "${COMPOSE_FILE}"
+          set -euo pipefail
+          common_args=()
+          if [ -n "${COMPOSE_FILES}" ]; then
+            set -f
+            while IFS= read -r line; do
+              for file in $line; do
+                common_args+=(-f "$file")
+              done
+            done <<< "${COMPOSE_FILES}"
+            set +f
           else
-            hpc-compose lint -f "${COMPOSE_FILE}" --allow-warnings
+            common_args+=(-f "${COMPOSE_FILE}")
+          fi
+          if [ "${#common_args[@]}" -eq 0 ]; then
+            common_args+=(-f "${COMPOSE_FILE}")
+          fi
+          if [ -n "${SETTINGS_FILE}" ]; then
+            common_args+=(--settings-file "${SETTINGS_FILE}")
+          fi
+          if [ -n "${PROFILE}" ]; then
+            common_args+=(--profile "${PROFILE}")
+          fi
+
+          hpc-compose validate "${common_args[@]}"
+          if [ "${STRICT}" = "true" ]; then
+            hpc-compose lint "${common_args[@]}"
+          else
+            hpc-compose lint "${common_args[@]}" --allow-warnings
           fi

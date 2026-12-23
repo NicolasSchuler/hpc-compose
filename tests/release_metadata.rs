@@ -564,6 +564,418 @@ fn schema_nested_definitions_match_spec_struct_fields() {
     assert_definition_matches_struct!("/definitions/dependencyCondition", DependsOnConditionSpec);
 }
 
+/// Discovers the exact serde variant spellings of a unit/string Rust enum by
+/// feeding a sentinel string and parsing serde's `unknown variant` error.
+fn serde_enum_variants<E: DeserializeOwned>() -> BTreeSet<String> {
+    const SENTINEL: &str = "__hpc_compose_enum_gate_sentinel__";
+    let message = match serde_json::from_value::<E>(JsonValue::String(SENTINEL.into())) {
+        Ok(_) => panic!("enum under test must reject unknown sentinel variant"),
+        Err(error) => error.to_string(),
+    };
+    let tail = message
+        .split_once("expected")
+        .map(|(_, rest)| rest)
+        .unwrap_or_else(|| panic!("serde error is not an 'expected one of' list: {message}"));
+    let variants: BTreeSet<String> = tail
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect();
+    assert!(
+        !variants.is_empty(),
+        "recovered an empty variant set from serde error: {message}"
+    );
+    variants
+}
+
+/// Discovers the exact serde tag values of an internally tagged Rust enum
+/// (`#[serde(tag = "...")]`) by feeding an object with a sentinel tag value.
+fn serde_tagged_enum_variants<E: DeserializeOwned>(tag: &str) -> BTreeSet<String> {
+    const SENTINEL: &str = "__hpc_compose_tagged_enum_sentinel__";
+    let probe = serde_json::json!({ tag: SENTINEL });
+    let message = match serde_json::from_value::<E>(probe) {
+        Ok(_) => panic!("tagged enum under test must reject unknown sentinel tag"),
+        Err(error) => error.to_string(),
+    };
+    let tail = message
+        .split_once("expected")
+        .map(|(_, rest)| rest)
+        .unwrap_or_else(|| panic!("serde error is not an 'expected one of' list: {message}"));
+    let variants: BTreeSet<String> = tail
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect();
+    assert!(
+        !variants.is_empty(),
+        "recovered an empty tagged variant set from serde error: {message}"
+    );
+    variants
+}
+
+fn json_string_enum_set(schema: &JsonValue, pointer: &str) -> BTreeSet<String> {
+    schema
+        .pointer(pointer)
+        .unwrap_or_else(|| panic!("missing schema enum pointer {pointer}"))
+        .as_array()
+        .unwrap_or_else(|| panic!("schema pointer {pointer} is not an array"))
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .unwrap_or_else(|| panic!("schema pointer {pointer} contains non-string {item}"))
+                .to_string()
+        })
+        .collect()
+}
+
+fn collect_all_enum_pointers(value: &JsonValue, current: &str, out: &mut BTreeSet<String>) {
+    match value {
+        JsonValue::Object(map) => {
+            for (k, v) in map {
+                let next = format!("{current}/{k}");
+                if k == "enum" {
+                    out.insert(next);
+                } else {
+                    collect_all_enum_pointers(v, &next, out);
+                }
+            }
+        }
+        JsonValue::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                let next = format!("{current}/{idx}");
+                collect_all_enum_pointers(item, &next, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Pins EVERY `"enum"` list and tagged variant union in
+/// `schema/hpc-compose.schema.json` against the exact serde variants of the
+/// corresponding Rust enums using runtime sentinel introspection (`ARCH-15`),
+/// and fails if any new `"enum"` is added to the schema without pinning it.
+#[test]
+fn schema_enum_lists_match_rust_enums_exhaustively() {
+    use hpc_compose::spec::{
+        ArtifactCollectPolicy, DependencyCondition, HfStageKind, JobDependencyCondition,
+        MetricDirection, MetricsCollector, MpiImplementation, MpiProfile, NotifyEvent,
+        PhaseIdleResource, PhaseServiceEvent, PhaseTriggerSpec, ReadinessSpec, RuntimeBackend,
+        RuntimeCacheCleanupPolicy, RuntimeGpuPolicy, RuntimeVerifyMethod, ScratchCleanupPolicy,
+        ScratchScope, ServiceFailureMode, ServiceHookContext, ServiceHookEvent, SignalName,
+        SignalShellTarget, StageMode, StageOutWhen, WatchdogAction,
+    };
+    use hpc_compose::trust::ContainerTrustPolicy;
+
+    let schema: JsonValue = serde_json::from_str(
+        &fs::read_to_string(repo_root().join("schema/hpc-compose.schema.json"))
+            .expect("read schema"),
+    )
+    .expect("parse schema");
+
+    let mut pinned_pointers = BTreeSet::new();
+
+    macro_rules! assert_enum_matches {
+        ($pointer:expr, $enum_ty:ty) => {{
+            assert!(
+                pinned_pointers.insert($pointer.to_string()),
+                "duplicate enum pointer {}",
+                $pointer
+            );
+            let schema_set = json_string_enum_set(&schema, $pointer);
+            let rust_set = serde_enum_variants::<$enum_ty>();
+            assert_eq!(
+                schema_set,
+                rust_set,
+                "schema enum {} drifted from Rust enum {}",
+                $pointer,
+                stringify!($enum_ty),
+            );
+        }};
+    }
+
+    assert_enum_matches!(
+        "/definitions/jobDependency/properties/condition/enum",
+        JobDependencyCondition
+    );
+    assert_enum_matches!(
+        "/definitions/runtime/properties/backend/enum",
+        RuntimeBackend
+    );
+    assert_enum_matches!("/definitions/runtime/properties/gpu/enum", RuntimeGpuPolicy);
+    assert_enum_matches!(
+        "/definitions/runtime/properties/verify/oneOf/0/enum",
+        ContainerTrustPolicy
+    );
+    assert_enum_matches!(
+        "/definitions/runtimeVerify/properties/policy/enum",
+        ContainerTrustPolicy
+    );
+    assert_enum_matches!(
+        "/definitions/runtimeVerify/properties/method/enum",
+        RuntimeVerifyMethod
+    );
+    assert_enum_matches!("/definitions/scratch/properties/scope/enum", ScratchScope);
+    assert_enum_matches!(
+        "/definitions/scratch/properties/cleanup/enum",
+        ScratchCleanupPolicy
+    );
+    assert_enum_matches!(
+        "/definitions/cleanup/properties/runtime_cache/enum",
+        RuntimeCacheCleanupPolicy
+    );
+    assert_enum_matches!("/definitions/stageMode/enum", StageMode);
+    assert_enum_matches!(
+        "/definitions/hfStageSource/properties/kind/enum",
+        HfStageKind
+    );
+    assert_enum_matches!("/definitions/stageOut/properties/when/enum", StageOutWhen);
+    assert_enum_matches!(
+        "/definitions/metrics/properties/collectors/items/enum",
+        MetricsCollector
+    );
+    assert_enum_matches!(
+        "/definitions/watchdog/properties/action/enum",
+        WatchdogAction
+    );
+    assert_enum_matches!("/definitions/watchdogSpec/oneOf/1/enum", WatchdogAction);
+    assert_enum_matches!(
+        "/definitions/phase/properties/expect_idle/items/enum",
+        PhaseIdleResource
+    );
+    assert_enum_matches!(
+        "/definitions/phaseTrigger/oneOf/1/properties/on/enum",
+        PhaseServiceEvent
+    );
+    assert_enum_matches!(
+        "/definitions/artifacts/properties/collect/enum",
+        ArtifactCollectPolicy
+    );
+    assert_enum_matches!("/definitions/notify/properties/on/items/enum", NotifyEvent);
+    assert_enum_matches!(
+        "/definitions/dependencyCondition/properties/condition/enum",
+        DependencyCondition
+    );
+    assert_enum_matches!(
+        "/definitions/serviceHook/oneOf/1/properties/context/enum",
+        ServiceHookContext
+    );
+    assert_enum_matches!(
+        "/definitions/serviceEventHook/properties/on/enum",
+        ServiceHookEvent
+    );
+    assert_enum_matches!("/definitions/mpi/properties/profile/enum", MpiProfile);
+    assert_enum_matches!(
+        "/definitions/mpi/properties/implementation/enum",
+        MpiImplementation
+    );
+    assert_enum_matches!(
+        "/definitions/signal/properties/shell/enum",
+        SignalShellTarget
+    );
+    assert_enum_matches!(
+        "/definitions/failurePolicy/properties/mode/enum",
+        ServiceFailureMode
+    );
+    assert_enum_matches!(
+        "/definitions/extractRule/properties/direction/enum",
+        MetricDirection
+    );
+
+    // Special-case enums with shorthands, intentional subsets, or numeric aliases:
+    // 1. `dependsOn` string shorthand = canonical DependencyCondition + v2 short aliases.
+    let depends_on_shorthand_ptr =
+        "/definitions/dependsOn/oneOf/1/additionalProperties/oneOf/0/enum";
+    pinned_pointers.insert(depends_on_shorthand_ptr.to_string());
+    let mut expected_dep_shorthands = serde_enum_variants::<DependencyCondition>();
+    for short in ["started", "healthy", "completed_successfully"] {
+        expected_dep_shorthands.insert(short.to_string());
+    }
+    assert_eq!(
+        json_string_enum_set(&schema, depends_on_shorthand_ptr),
+        expected_dep_shorthands,
+        "dependsOn string shorthand enum drifted from DependencyCondition"
+    );
+
+    // 2. `serviceEventHook.context` is intentionally restricted to `host` subset of ServiceHookContext.
+    let event_hook_ctx_ptr = "/definitions/serviceEventHook/properties/context/enum";
+    pinned_pointers.insert(event_hook_ctx_ptr.to_string());
+    let event_hook_ctx_set = json_string_enum_set(&schema, event_hook_ctx_ptr);
+    let hook_ctx_variants = serde_enum_variants::<ServiceHookContext>();
+    assert_eq!(event_hook_ctx_set, BTreeSet::from(["host".to_string()]));
+    assert!(event_hook_ctx_set.is_subset(&hook_ctx_variants));
+
+    // 3. `signalName` uses custom untagged deserialization for uppercase names + numeric aliases.
+    let signal_str_ptr = "/definitions/signalName/oneOf/0/enum";
+    let signal_num_ptr = "/definitions/signalName/oneOf/1/enum";
+    pinned_pointers.insert(signal_str_ptr.to_string());
+    pinned_pointers.insert(signal_num_ptr.to_string());
+    let expected_signal_names: BTreeSet<String> = [
+        SignalName::Hup,
+        SignalName::Int,
+        SignalName::Quit,
+        SignalName::Usr1,
+        SignalName::Usr2,
+        SignalName::Term,
+    ]
+    .into_iter()
+    .map(|sig| sig.as_str().to_string())
+    .collect();
+    assert_eq!(
+        json_string_enum_set(&schema, signal_str_ptr),
+        expected_signal_names,
+        "signalName string enum drifted from SignalName"
+    );
+    let num_entries = schema
+        .pointer(signal_num_ptr)
+        .expect("signalName numeric enum")
+        .as_array()
+        .expect("numeric array");
+    assert_eq!(num_entries.len(), expected_signal_names.len());
+    let mut parsed_from_nums = BTreeSet::new();
+    for entry in num_entries {
+        let parsed: SignalName = serde_json::from_value(entry.clone())
+            .unwrap_or_else(|e| panic!("signalName numeric entry {entry} failed to parse: {e}"));
+        parsed_from_nums.insert(parsed.as_str().to_string());
+    }
+    assert_eq!(
+        parsed_from_nums, expected_signal_names,
+        "signalName numeric aliases must map 1:1 to SignalName variants"
+    );
+
+    // 4. Internally tagged enums (`readiness` and `phaseTrigger` `type: const`).
+    let readiness_tags: BTreeSet<String> = schema
+        .pointer("/definitions/readiness/oneOf")
+        .expect("readiness oneOf")
+        .as_array()
+        .expect("array")
+        .iter()
+        .filter_map(|v| {
+            v.pointer("/properties/type/const")
+                .and_then(JsonValue::as_str)
+        })
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        readiness_tags,
+        serde_tagged_enum_variants::<ReadinessSpec>("type"),
+        "readiness object variants drifted from ReadinessSpec"
+    );
+
+    let phase_trigger_tags: BTreeSet<String> = schema
+        .pointer("/definitions/phaseTrigger/oneOf")
+        .expect("phaseTrigger oneOf")
+        .as_array()
+        .expect("array")
+        .iter()
+        .filter_map(|v| {
+            v.pointer("/properties/type/const")
+                .and_then(JsonValue::as_str)
+        })
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        phase_trigger_tags,
+        serde_tagged_enum_variants::<PhaseTriggerSpec>("type"),
+        "phaseTrigger object variants drifted from PhaseTriggerSpec"
+    );
+
+    // Exhaustiveness guard: EVERY `"enum"` array anywhere in the schema must be pinned above.
+    let mut all_schema_enums = BTreeSet::new();
+    collect_all_enum_pointers(&schema, "", &mut all_schema_enums);
+    assert_eq!(
+        all_schema_enums, pinned_pointers,
+        "every enum array in schema/hpc-compose.schema.json must be pinned in schema_enum_lists_match_rust_enums_exhaustively"
+    );
+}
+
+#[test]
+fn compose_schema_documents_slurm_and_service_fields_and_validates_memory_and_integer_time() {
+    let schema: JsonValue = serde_json::from_str(
+        &fs::read_to_string(repo_root().join("schema/hpc-compose.schema.json"))
+            .expect("read schema"),
+    )
+    .expect("parse schema");
+
+    for pointer in [
+        "/definitions/slurm/properties",
+        "/definitions/service/properties",
+        "/definitions/serviceSlurm/properties",
+    ] {
+        let props = schema
+            .pointer(pointer)
+            .unwrap_or_else(|| panic!("missing {pointer}"))
+            .as_object()
+            .expect("properties object");
+        let missing: Vec<&str> = props
+            .iter()
+            .filter(|(_, def)| {
+                def.get("description")
+                    .and_then(JsonValue::as_str)
+                    .is_none_or(|d| d.trim().is_empty())
+            })
+            .map(|(k, _)| k.as_str())
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "schema properties under {pointer} missing descriptions: {missing:?}"
+        );
+    }
+
+    // `slurm.mem`, `slurm.mem_per_gpu`, and `serviceSlurm.mem_per_gpu` must reference
+    // `slurmMemory`, whose regex rejects `"4 G"` and `"1.5G"` and accepts `"4G"`/`"512M"`/`"4000"`.
+    for ptr in [
+        "/definitions/slurm/properties/mem/$ref",
+        "/definitions/slurm/properties/mem_per_gpu/$ref",
+        "/definitions/serviceSlurm/properties/mem_per_gpu/$ref",
+    ] {
+        assert_eq!(
+            schema.pointer(ptr).and_then(JsonValue::as_str),
+            Some("#/definitions/slurmMemory"),
+            "{ptr} must reference #/definitions/slurmMemory"
+        );
+    }
+    let mem_pattern = schema
+        .pointer("/definitions/slurmMemory/allOf/1/pattern")
+        .and_then(JsonValue::as_str)
+        .expect("slurmMemory regex pattern");
+    let mem_re = regex::Regex::new(mem_pattern).expect("valid slurmMemory regex");
+    for valid in ["0", "4000", "512M", "4G", "32GB", "2t", "1024K"] {
+        assert!(
+            mem_re.is_match(valid),
+            "expected slurmMemory to accept {valid:?}"
+        );
+    }
+    for invalid in ["4 G", "1.5G", "4GiB", "G", "", "-4G", "4G "] {
+        assert!(
+            !mem_re.is_match(invalid),
+            "expected slurmMemory to reject {invalid:?}"
+        );
+    }
+
+    // `walltime` must allow non-negative integer minutes as well as string formats.
+    let walltime_branches = schema
+        .pointer("/definitions/walltime/oneOf")
+        .and_then(JsonValue::as_array)
+        .expect("walltime oneOf");
+    assert!(
+        walltime_branches
+            .iter()
+            .any(
+                |branch| branch.get("type").and_then(JsonValue::as_str) == Some("integer")
+                    && branch.get("minimum").and_then(JsonValue::as_i64) == Some(0)
+            ),
+        "walltime must accept non-negative integer minutes"
+    );
+    assert!(
+        walltime_branches
+            .iter()
+            .any(|branch| branch.get("type").and_then(JsonValue::as_str) == Some("string")),
+        "walltime must continue accepting Slurm time strings"
+    );
+}
+
 #[test]
 fn all_shipped_examples_conform_to_draft07_compose_schema() {
     let schema: JsonValue = serde_json::from_str(
@@ -1180,6 +1592,99 @@ fn release_formula_refresh_rejects_stale_or_rollback_tags() {
     assert!(
         latest_recheck < stale_pr_close && latest_recheck < push,
         "latest-release recheck must precede stale-PR closure and branch push"
+    );
+}
+
+#[test]
+fn release_workflow_toolchains_match_rust_toolchain_toml_and_use_dist_profile() {
+    let toolchain_toml = fs::read_to_string(repo_root().join("rust-toolchain.toml"))
+        .expect("read rust-toolchain.toml")
+        .parse::<Table>()
+        .expect("parse rust-toolchain.toml");
+    let pinned_channel = toolchain_toml["toolchain"]["channel"]
+        .as_str()
+        .expect("rust-toolchain.toml [toolchain].channel");
+
+    let manifest = cargo_manifest();
+    assert!(
+        manifest
+            .get("profile")
+            .and_then(Value::as_table)
+            .and_then(|profiles| profiles.get("dist"))
+            .is_some(),
+        "Cargo.toml should define [profile.dist]"
+    );
+
+    let env_rustup_toolchain = |table: &serde_norway::Value| -> Option<String> {
+        table
+            .get("env")
+            .and_then(|env| env.get("RUSTUP_TOOLCHAIN"))
+            .and_then(serde_norway::Value::as_str)
+            .map(str::to_string)
+    };
+
+    let mut release_toolchain_steps = 0usize;
+    for path in workflow_files() {
+        let raw = fs::read_to_string(&path).expect("read workflow");
+        let parsed: serde_norway::Value =
+            serde_norway::from_str(&raw).expect("parse workflow YAML");
+        let workflow_override = env_rustup_toolchain(&parsed);
+        let Some(jobs) = parsed.get("jobs").and_then(serde_norway::Value::as_mapping) else {
+            continue;
+        };
+        let is_release = path.file_name().and_then(|n| n.to_str()) == Some("release.yml");
+        for (job_key, job) in jobs {
+            let job_name = job_key.as_str().unwrap_or("<unnamed>");
+            let job_override = env_rustup_toolchain(job);
+            let Some(steps) = job.get("steps").and_then(serde_norway::Value::as_sequence) else {
+                continue;
+            };
+            for step in steps {
+                let Some(uses) = step.get("uses").and_then(serde_norway::Value::as_str) else {
+                    continue;
+                };
+                if !uses.starts_with("dtolnay/rust-toolchain@") {
+                    continue;
+                }
+                if is_release {
+                    release_toolchain_steps += 1;
+                }
+                let step_override = env_rustup_toolchain(step);
+                let expected = step_override
+                    .as_deref()
+                    .or(job_override.as_deref())
+                    .or(workflow_override.as_deref())
+                    .unwrap_or(pinned_channel);
+                let actual = step
+                    .get("with")
+                    .and_then(|with| with.get("toolchain"))
+                    .and_then(serde_norway::Value::as_str);
+                assert_eq!(
+                    actual,
+                    Some(expected),
+                    "{} job `{job_name}` must configure dtolnay/rust-toolchain with toolchain `{expected}` \
+                     (matching rust-toolchain.toml unless RUSTUP_TOOLCHAIN is explicitly set in env)",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    assert!(
+        release_toolchain_steps >= 2,
+        "expected dtolnay/rust-toolchain in both verify and build jobs of release.yml, found {release_toolchain_steps}"
+    );
+
+    let release_workflow = fs::read_to_string(repo_root().join(".github/workflows/release.yml"))
+        .expect("read release workflow");
+    assert!(
+        release_workflow.contains("cargo build --locked --profile dist --target"),
+        "release.yml should build published artifacts with Cargo [profile.dist]"
+    );
+    assert!(
+        release_workflow.contains("target/${MATRIX_TARGET}/dist/")
+            && release_workflow.contains("target/$env:MATRIX_TARGET/dist/"),
+        "release.yml packaging steps should collect binaries from the dist profile target directory"
     );
 }
 
@@ -1982,4 +2487,866 @@ fn reusable_lint_workflow_exists_and_is_sha_pinned() {
             );
         }
     }
+}
+
+#[test]
+fn reusable_lint_workflow_validates_version_enforces_https_and_disables_globbing() {
+    let workflow = fs::read_to_string(repo_root().join(".github/workflows/hpc-compose-lint.yml"))
+        .expect("read reusable lint workflow");
+
+    let install_step = workflow
+        .split("- name: Install hpc-compose")
+        .nth(1)
+        .and_then(|rest| rest.split("- name: Validate and lint").next())
+        .expect("Install hpc-compose step");
+    let version_regex = "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9._-]+)?$";
+    let validate_pos = install_step
+        .find(version_regex)
+        .expect("Install hpc-compose must validate HPC_COMPOSE_VERSION against a semver tag regex");
+    let curl_pos = install_step
+        .find("curl --proto '=https' --tlsv1.2")
+        .expect("Install hpc-compose must pass --proto '=https' --tlsv1.2 to curl");
+    assert!(
+        validate_pos < curl_pos,
+        "HPC_COMPOSE_VERSION validation must run before invoking curl"
+    );
+
+    let validate_step = workflow
+        .split("- name: Validate and lint")
+        .nth(1)
+        .expect("Validate and lint step");
+    let set_f_pos = validate_step
+        .find("set -f")
+        .expect("Validate and lint must disable pathname expansion with set -f");
+    let loop_pos = validate_step
+        .find("for file in $line;")
+        .expect("Validate and lint splits COMPOSE_FILES lines");
+    let set_plus_f_pos = validate_step
+        .find("set +f")
+        .expect("Validate and lint must re-enable pathname expansion with set +f");
+    assert!(
+        set_f_pos < loop_pos && loop_pos < set_plus_f_pos,
+        "set -f must wrap unquoted $line word splitting and restore set +f immediately after"
+    );
+}
+
+/// Extracts an explicitly pinned integer schema version from an output schema
+/// (`x-schema-version`, `properties.schema_version.const`, single-element `enum`,
+/// or `default`), defaulting to `None` when the schema only constrains the type.
+///
+/// Note: `schemars`-generated output schemas currently constrain
+/// `properties.schema_version` by integer type only (`None` returned), so
+/// compatibility against `schema/outputs/released/` is always strictly enforced
+/// unless an intentional breaking version bump pins a higher version via
+/// `x-schema-version` or `properties.schema_version.const`.
+fn declared_output_schema_version(doc: &JsonValue) -> Option<u64> {
+    if let Some(v) = doc.get("x-schema-version").and_then(JsonValue::as_u64) {
+        return Some(v);
+    }
+    let prop = doc.pointer("/properties/schema_version")?;
+    if let Some(v) = prop.get("const").and_then(JsonValue::as_u64) {
+        return Some(v);
+    }
+    if let Some(v) = prop.get("default").and_then(JsonValue::as_u64) {
+        return Some(v);
+    }
+    if let Some(arr) = prop.get("enum").and_then(JsonValue::as_array)
+        && arr.len() == 1
+        && let Some(v) = arr[0].as_u64()
+    {
+        return Some(v);
+    }
+    None
+}
+
+fn resolve_schema_node<'a>(
+    root: &'a JsonValue,
+    node: &'a JsonValue,
+) -> (&'a JsonValue, Option<&'a str>) {
+    if let Some(ref_str) = node.get("$ref").and_then(JsonValue::as_str)
+        && let Some(pointer) = ref_str.strip_prefix('#')
+        && let Some(target) = root.pointer(pointer)
+    {
+        return (target, Some(ref_str));
+    }
+    (node, None)
+}
+
+fn collect_schema_types(root: &JsonValue, node: &JsonValue) -> BTreeSet<String> {
+    fn inner(
+        root: &JsonValue,
+        node: &JsonValue,
+        seen_refs: &mut BTreeSet<String>,
+        out: &mut BTreeSet<String>,
+    ) {
+        let (resolved, ref_opt) = resolve_schema_node(root, node);
+        if let Some(r) = ref_opt
+            && !seen_refs.insert(r.to_string())
+        {
+            return;
+        }
+        let Some(obj) = resolved.as_object() else {
+            return;
+        };
+        if let Some(ty) = obj.get("type") {
+            match ty {
+                JsonValue::String(s) => {
+                    out.insert(s.clone());
+                }
+                JsonValue::Array(items) => {
+                    for item in items {
+                        if let Some(s) = item.as_str() {
+                            out.insert(s.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for combinator in ["anyOf", "oneOf", "allOf"] {
+            if let Some(branches) = obj.get(combinator).and_then(JsonValue::as_array) {
+                for branch in branches {
+                    inner(root, branch, seen_refs, out);
+                }
+            }
+        }
+        if out.is_empty()
+            && let Some(c) = obj.get("const")
+        {
+            let inferred = match c {
+                JsonValue::Null => "null",
+                JsonValue::Bool(_) => "boolean",
+                JsonValue::Number(n) if n.is_i64() || n.is_u64() => "integer",
+                JsonValue::Number(_) => "number",
+                JsonValue::String(_) => "string",
+                JsonValue::Array(_) => "array",
+                JsonValue::Object(_) => "object",
+            };
+            out.insert(inferred.to_string());
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = BTreeSet::new();
+    inner(root, node, &mut seen, &mut out);
+    out
+}
+
+fn collect_string_enum_variants(root: &JsonValue, node: &JsonValue) -> Option<BTreeSet<String>> {
+    let (resolved, _) = resolve_schema_node(root, node);
+    let obj = resolved.as_object()?;
+    if obj.contains_key("properties") {
+        return None;
+    }
+    if let Some(arr) = obj.get("enum").and_then(JsonValue::as_array) {
+        let strings: Option<BTreeSet<String>> = arr
+            .iter()
+            .filter(|v| !v.is_null())
+            .map(|v| v.as_str().map(str::to_string))
+            .collect();
+        return strings.filter(|s| !s.is_empty());
+    }
+    for combinator in ["oneOf", "anyOf"] {
+        if let Some(branches) = obj.get(combinator).and_then(JsonValue::as_array) {
+            let mut variants = BTreeSet::new();
+            let mut all_string_enum_branches = true;
+            for branch in branches {
+                let (b, _) = resolve_schema_node(root, branch);
+                if b.get("type").and_then(JsonValue::as_str) == Some("null") {
+                    continue;
+                }
+                if b.get("properties").is_some() {
+                    all_string_enum_branches = false;
+                    break;
+                }
+                if let Some(s) = b.get("const").and_then(JsonValue::as_str) {
+                    variants.insert(s.to_string());
+                } else if let Some(arr) = b.get("enum").and_then(JsonValue::as_array) {
+                    let mut branch_ok = !arr.is_empty();
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            variants.insert(s.to_string());
+                        } else if !item.is_null() {
+                            branch_ok = false;
+                            break;
+                        }
+                    }
+                    if !branch_ok {
+                        all_string_enum_branches = false;
+                        break;
+                    }
+                } else {
+                    all_string_enum_branches = false;
+                    break;
+                }
+            }
+            if all_string_enum_branches && !variants.is_empty() {
+                return Some(variants);
+            }
+        }
+    }
+    None
+}
+
+fn is_null_branch(root: &JsonValue, branch: &JsonValue) -> bool {
+    let (resolved, _) = resolve_schema_node(root, branch);
+    resolved.get("type").and_then(JsonValue::as_str) == Some("null")
+}
+
+/// Extracts the non-null branches of a `oneOf`/`anyOf` combinator, if present.
+fn non_null_union_branches<'a>(
+    root: &'a JsonValue,
+    node: &'a JsonValue,
+) -> Option<(&'static str, Vec<&'a JsonValue>)> {
+    let (resolved, _) = resolve_schema_node(root, node);
+    let obj = resolved.as_object()?;
+    for combinator in ["oneOf", "anyOf"] {
+        if let Some(branches) = obj.get(combinator).and_then(JsonValue::as_array) {
+            let non_null: Vec<&JsonValue> = branches
+                .iter()
+                .filter(|b| !is_null_branch(root, b))
+                .collect();
+            return Some((combinator, non_null));
+        }
+    }
+    None
+}
+
+/// Unwraps `anyOf`/`oneOf` wrappers of the form `[<non-null branch>, {"type": "null"}]`
+/// and single-element `allOf` wrappers generated by `schemars`.
+fn unwrap_single_branch<'a>(root: &'a JsonValue, node: &'a JsonValue) -> &'a JsonValue {
+    fn inner<'a>(root: &'a JsonValue, node: &'a JsonValue, depth: usize) -> &'a JsonValue {
+        if depth >= 32 {
+            return node;
+        }
+        let (resolved, _) = resolve_schema_node(root, node);
+        let Some(obj) = resolved.as_object() else {
+            return resolved;
+        };
+        if let Some(all_of) = obj.get("allOf").and_then(JsonValue::as_array)
+            && all_of.len() == 1
+            && !obj.contains_key("properties")
+            && !obj.contains_key("items")
+        {
+            return inner(root, &all_of[0], depth + 1);
+        }
+        for combinator in ["anyOf", "oneOf"] {
+            if let Some(branches) = obj.get(combinator).and_then(JsonValue::as_array) {
+                let non_null: Vec<&JsonValue> = branches
+                    .iter()
+                    .filter(|b| !is_null_branch(root, b))
+                    .collect();
+                if non_null.len() == 1 && non_null.len() < branches.len() {
+                    return inner(root, non_null[0], depth + 1);
+                }
+            }
+        }
+        resolved
+    }
+    inner(root, node, 0)
+}
+
+/// Derives a structural key identifying one branch of a multi-branch
+/// `oneOf`/`anyOf`/`allOf` combinator so branches can be matched across
+/// released and current schemas independent of ordering.
+fn branch_identity(root: &JsonValue, raw_branch: &JsonValue) -> Option<String> {
+    let (resolved, ref_opt) = resolve_schema_node(root, raw_branch);
+    if let Some(obj) = resolved.as_object() {
+        // 1. Internally tagged object (`properties.type.const`, or any property with `const`).
+        if let Some(props) = obj.get("properties").and_then(JsonValue::as_object) {
+            if let Some(tag) = props
+                .get("type")
+                .and_then(|p| p.get("const"))
+                .and_then(JsonValue::as_str)
+            {
+                return Some(format!("tag:type={tag}"));
+            }
+            let mut const_tags: Vec<(String, String)> = props
+                .iter()
+                .filter_map(|(k, v)| {
+                    v.get("const")
+                        .and_then(JsonValue::as_str)
+                        .map(|c| (k.clone(), c.to_string()))
+                })
+                .collect();
+            const_tags.sort();
+            if const_tags.len() == 1 {
+                let (k, c) = &const_tags[0];
+                return Some(format!("tag:{k}={c}"));
+            }
+        }
+        // 2. Top-level `const` literal branch.
+        if let Some(c) = obj.get("const") {
+            return Some(format!("const:{c}"));
+        }
+    }
+    // 3. `$ref` target name (e.g. `ArtifactExportReport` / `ArtifactVerifyReport`).
+    if let Some(r) = ref_opt {
+        return Some(format!("ref:{r}"));
+    }
+    // 4. Externally tagged single-key object (`required: [k]`, `properties: {k: ...}`).
+    if let Some(obj) = resolved.as_object()
+        && let Some(props) = obj.get("properties").and_then(JsonValue::as_object)
+        && props.len() == 1
+        && let Some(only_key) = props.keys().next()
+        && obj
+            .get("required")
+            .and_then(JsonValue::as_array)
+            .is_some_and(|req| req.len() == 1 && req[0].as_str() == Some(only_key.as_str()))
+    {
+        return Some(format!("variant:{only_key}"));
+    }
+    // 5. Distinct JSON primitive/container type (e.g. `SpecDuration`: integer vs string).
+    let non_null_types: Vec<String> = collect_schema_types(root, resolved)
+        .into_iter()
+        .filter(|t| t != "null")
+        .collect();
+    if non_null_types.len() == 1 {
+        return Some(format!("type:{}", non_null_types[0]));
+    }
+    None
+}
+
+/// Checks backward compatibility of a JSON **output** schema (producer -> consumer)
+/// under **covariant** rules:
+/// - Properties in the released schema must remain present (adding properties is allowed).
+/// - Every `required` field in the released schema must remain `required` (making
+///   additional fields `required` strengthens the producer guarantee and is allowed).
+/// - Output types must not widen (every type the current schema can emit must be
+///   covered by the released schema, allowing narrowings such as `["string", "null"] -> "string"`
+///   and `"number" -> "integer"`, while forbidding `"string" -> ["string", "null"]`
+///   and `"integer" -> "number"`).
+/// - Output string enums forbid removing existing variants while allowing additive
+///   variants (e.g. `PromptStateKind::NeedsAction` in `prompt.schema.json`) as
+///   forward-compatible extensions.
+/// - Multi-branch `oneOf`/`anyOf`/`allOf` combinators recurse into matched branches
+///   and forbid widening a structural union with new unmatched branches.
+fn check_schema_backward_compatible(
+    released_root: &JsonValue,
+    current_root: &JsonValue,
+) -> Vec<String> {
+    let released_ver_opt = declared_output_schema_version(released_root);
+    let current_ver_opt = declared_output_schema_version(current_root);
+    if let (Some(old_ver), Some(new_ver)) = (released_ver_opt, current_ver_opt)
+        && new_ver < old_ver
+    {
+        return vec![format!(
+            "$: schema_version regressed from {old_ver} to {new_ver}"
+        )];
+    }
+    let released_ver = released_ver_opt.unwrap_or(1);
+    if let Some(current_ver) = current_ver_opt
+        && current_ver > released_ver
+    {
+        return Vec::new();
+    }
+
+    struct SchemaWalkCtx<'a> {
+        old_root: &'a JsonValue,
+        new_root: &'a JsonValue,
+        visited: BTreeSet<(String, String)>,
+        errors: Vec<String>,
+    }
+
+    impl<'a> SchemaWalkCtx<'a> {
+        fn compare_branch_lists(
+            &mut self,
+            old_branches: &[&'a JsonValue],
+            new_branches: &[&'a JsonValue],
+            combinator: &str,
+            forbid_new_unmatched: bool,
+            path: &str,
+        ) {
+            let mut old_key_counts: BTreeMap<String, usize> = BTreeMap::new();
+            let old_keys: Vec<Option<String>> = old_branches
+                .iter()
+                .map(|b| {
+                    let k = branch_identity(self.old_root, b);
+                    if let Some(ref key) = k {
+                        *old_key_counts.entry(key.clone()).or_insert(0) += 1;
+                    }
+                    k
+                })
+                .collect();
+            let mut old_by_unique_key: BTreeMap<String, &'a JsonValue> = BTreeMap::new();
+            let mut old_unkeyed: Vec<&'a JsonValue> = Vec::new();
+            for (branch, key_opt) in old_branches.iter().zip(old_keys.iter()) {
+                if let Some(key) = key_opt
+                    && old_key_counts.get(key) == Some(&1)
+                {
+                    old_by_unique_key.insert(key.clone(), *branch);
+                } else {
+                    old_unkeyed.push(*branch);
+                }
+            }
+
+            let mut new_key_counts: BTreeMap<String, usize> = BTreeMap::new();
+            let new_keys: Vec<Option<String>> = new_branches
+                .iter()
+                .map(|b| {
+                    let k = branch_identity(self.new_root, b);
+                    if let Some(ref key) = k {
+                        *new_key_counts.entry(key.clone()).or_insert(0) += 1;
+                    }
+                    k
+                })
+                .collect();
+
+            let mut new_unmatched: Vec<(&'a JsonValue, Option<String>)> = Vec::new();
+            for (&branch, key_opt) in new_branches.iter().zip(new_keys.iter()) {
+                if let Some(key) = key_opt
+                    && new_key_counts.get(key) == Some(&1)
+                    && let Some(&old_branch) = old_by_unique_key.get(key)
+                {
+                    self.walk(old_branch, branch, &format!("{path}[{combinator}:{key}]"));
+                } else {
+                    new_unmatched.push((branch, key_opt.clone()));
+                }
+            }
+
+            if !new_unmatched.is_empty() {
+                if new_unmatched.len() == old_unkeyed.len() {
+                    for (idx, (&old_branch, (new_branch, _))) in
+                        old_unkeyed.iter().zip(new_unmatched.iter()).enumerate()
+                    {
+                        self.walk(
+                            old_branch,
+                            new_branch,
+                            &format!("{path}[{combinator}:{idx}]"),
+                        );
+                    }
+                } else if forbid_new_unmatched {
+                    for (_, key_opt) in new_unmatched {
+                        let label = key_opt.as_deref().unwrap_or("anonymous");
+                        self.errors.push(format!(
+                            "{path}: {combinator} widened with unmatched branch '{label}'"
+                        ));
+                    }
+                }
+            }
+        }
+
+        fn walk(&mut self, old_node: &'a JsonValue, new_node: &'a JsonValue, path: &str) {
+            let (old_res, old_ref) = resolve_schema_node(self.old_root, old_node);
+            let (new_res, new_ref) = resolve_schema_node(self.new_root, new_node);
+            if let (Some(r1), Some(r2)) = (old_ref, new_ref)
+                && !self.visited.insert((r1.to_string(), r2.to_string()))
+            {
+                return;
+            }
+
+            // 1. Covariant output type check: widening such as `string -> [string, null]`
+            //    or `integer -> number` breaks existing consumers; narrowing
+            //    (`[string, null] -> string`, `number -> integer`) is safe.
+            let old_types = collect_schema_types(self.old_root, old_res);
+            let new_types = collect_schema_types(self.new_root, new_res);
+            if !old_types.is_empty() && !new_types.is_empty() {
+                for ty in &new_types {
+                    let covered =
+                        old_types.contains(ty) || (ty == "integer" && old_types.contains("number"));
+                    if !covered {
+                        self.errors.push(format!(
+                            "{path}: type widened (released allowed {old_types:?}, current allows {new_types:?})"
+                        ));
+                    }
+                }
+            }
+
+            // 2. Output string enum / const-union check: removing released variants is
+            //    breaking; additive string enum variants are allowed as forward-compatible.
+            let old_enum = collect_string_enum_variants(self.old_root, old_res);
+            let new_enum = collect_string_enum_variants(self.new_root, new_res);
+            match (&old_enum, &new_enum) {
+                (Some(old_variants), Some(new_variants)) => {
+                    for removed in old_variants.difference(new_variants) {
+                        self.errors
+                            .push(format!("{path}: enum variant '{removed}' was removed"));
+                    }
+                    return;
+                }
+                (Some(_), None) => {
+                    self.errors.push(format!(
+                        "{path}: string enum constraint was removed (widened to arbitrary string)"
+                    ));
+                    return;
+                }
+                _ => {}
+            }
+
+            // 3. Multi-branch `allOf` combinators.
+            if let (Some(old_all), Some(new_all)) = (
+                old_res.get("allOf").and_then(JsonValue::as_array),
+                new_res.get("allOf").and_then(JsonValue::as_array),
+            ) && (old_all.len() > 1 || new_all.len() > 1)
+            {
+                let old_refs: Vec<&JsonValue> = old_all.iter().collect();
+                let new_refs: Vec<&JsonValue> = new_all.iter().collect();
+                self.compare_branch_lists(&old_refs, &new_refs, "allOf", false, path);
+            }
+
+            // 4. Multi-branch `oneOf`/`anyOf` structural unions (not already handled
+            //    as pure string enums above and not simple single-branch nullable wrappers).
+            let old_union = non_null_union_branches(self.old_root, old_res);
+            let new_union = non_null_union_branches(self.new_root, new_res);
+            let has_multi_union = old_union.as_ref().is_some_and(|(_, b)| b.len() > 1)
+                || new_union.as_ref().is_some_and(|(_, b)| b.len() > 1);
+            if has_multi_union {
+                let combinator = new_union
+                    .as_ref()
+                    .or(old_union.as_ref())
+                    .map(|(c, _)| *c)
+                    .unwrap_or("oneOf");
+                let old_branches: Vec<&JsonValue> = old_union
+                    .map(|(_, b)| b)
+                    .unwrap_or_else(|| vec![unwrap_single_branch(self.old_root, old_res)]);
+                let new_branches: Vec<&JsonValue> = new_union
+                    .map(|(_, b)| b)
+                    .unwrap_or_else(|| vec![unwrap_single_branch(self.new_root, new_res)]);
+                self.compare_branch_lists(&old_branches, &new_branches, combinator, true, path);
+            }
+
+            // Unwrap nullable `Option<T>` / single-element `allOf` wrappers to compare
+            // any object or array constraints on this node.
+            let old_inner = unwrap_single_branch(self.old_root, old_res);
+            let new_inner = unwrap_single_branch(self.new_root, new_res);
+            let (Some(old_obj), Some(new_obj)) = (old_inner.as_object(), new_inner.as_object())
+            else {
+                return;
+            };
+
+            // 5. Object properties: every released property must still exist and stay compatible.
+            if let Some(old_props) = old_obj.get("properties").and_then(JsonValue::as_object) {
+                let new_props = new_obj.get("properties").and_then(JsonValue::as_object);
+                for (prop_name, old_prop_schema) in old_props {
+                    let child_path = format!("{path}.{prop_name}");
+                    match new_props.and_then(|props| props.get(prop_name)) {
+                        Some(new_prop_schema) => {
+                            self.walk(old_prop_schema, new_prop_schema, &child_path)
+                        }
+                        None => self
+                            .errors
+                            .push(format!("{child_path}: property was removed")),
+                    }
+                }
+            }
+
+            // 6. Required fields (covariant): dropping a previously guaranteed `required`
+            //    field from an existing object breaks consumers; adding new `required`
+            //    fields strengthens the producer guarantee and is backward compatible.
+            let new_is_object = new_obj.contains_key("properties")
+                || new_types.contains("object")
+                || new_obj.contains_key("required");
+            if new_is_object
+                && let Some(old_req) = old_obj.get("required").and_then(JsonValue::as_array)
+            {
+                let new_req: BTreeSet<&str> = new_obj
+                    .get("required")
+                    .and_then(JsonValue::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(JsonValue::as_str)
+                    .collect();
+                for field in old_req.iter().filter_map(JsonValue::as_str) {
+                    if !new_req.contains(field) {
+                        self.errors.push(format!(
+                            "{path}: required field '{field}' was dropped from existing object"
+                        ));
+                    }
+                }
+            }
+
+            // 7. Map value schemas (`additionalProperties`).
+            if let (Some(old_addl), Some(new_addl)) = (
+                old_obj.get("additionalProperties"),
+                new_obj.get("additionalProperties"),
+            ) && old_addl.is_object()
+                && new_addl.is_object()
+            {
+                self.walk(old_addl, new_addl, &format!("{path}.*"));
+            }
+
+            // 8. Array element schemas (`items`).
+            if let (Some(old_items), Some(new_items)) = (old_obj.get("items"), new_obj.get("items"))
+                && old_items.is_object()
+                && new_items.is_object()
+            {
+                self.walk(old_items, new_items, &format!("{path}[]"));
+            }
+        }
+    }
+
+    let mut ctx = SchemaWalkCtx {
+        old_root: released_root,
+        new_root: current_root,
+        visited: BTreeSet::new(),
+        errors: Vec::new(),
+    };
+    ctx.walk(released_root, current_root, "$");
+    ctx.errors
+}
+
+/// Ensures every current JSON output schema under `schema/outputs/` remains
+/// backward compatible with the released contract baseline under
+/// `schema/outputs/released/` under covariant output-schema rules: removing a
+/// property, dropping a `required` field, widening a field's type, removing an
+/// enum variant, or breaking/widening a `oneOf`/`anyOf`/`allOf` branch fails
+/// unless `schema_version` was bumped.
+#[test]
+fn output_schemas_are_backward_compatible_with_released_baseline() {
+    let outputs_dir = repo_root().join("schema/outputs");
+    let released_dir = outputs_dir.join("released");
+    assert!(
+        released_dir.is_dir(),
+        "missing released output schema baseline directory {}",
+        released_dir.display()
+    );
+
+    let mut released_files: Vec<PathBuf> = fs::read_dir(&released_dir)
+        .expect("read schema/outputs/released")
+        .map(|entry| entry.expect("released schema entry").path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".schema.json"))
+        })
+        .collect();
+    released_files.sort();
+    assert!(
+        !released_files.is_empty(),
+        "schema/outputs/released must contain the released *.schema.json baseline"
+    );
+
+    let mut all_violations = Vec::new();
+    for released_path in released_files {
+        let name = released_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("UTF-8 schema name");
+        let current_path = outputs_dir.join(name);
+        if !current_path.is_file() {
+            all_violations.push(format!("{name}: released output schema was removed"));
+            continue;
+        }
+        let released_doc: JsonValue = serde_json::from_str(
+            &fs::read_to_string(&released_path).expect("read released schema"),
+        )
+        .unwrap_or_else(|e| panic!("invalid JSON in {}: {e}", released_path.display()));
+        let current_doc: JsonValue =
+            serde_json::from_str(&fs::read_to_string(&current_path).expect("read current schema"))
+                .unwrap_or_else(|e| panic!("invalid JSON in {}: {e}", current_path.display()));
+        for err in check_schema_backward_compatible(&released_doc, &current_doc) {
+            all_violations.push(format!("{name}: {err}"));
+        }
+    }
+
+    assert!(
+        all_violations.is_empty(),
+        "breaking JSON output schema changes detected against schema/outputs/released/ \
+         (keep changes additive/covariant or bump schema_version):\n{}",
+        all_violations.join("\n")
+    );
+}
+
+#[test]
+fn output_schema_compatibility_checker_enforces_covariance_and_branch_recursion() {
+    let baseline = serde_json::json!({
+        "type": "object",
+        "required": ["schema_version", "job_id", "count"],
+        "properties": {
+            "schema_version": { "type": "integer", "const": 1 },
+            "job_id": { "type": "string" },
+            "count": { "type": "integer" },
+            "note": { "type": ["string", "null"] },
+            "ratio": { "type": "number" },
+            "status": { "enum": ["ok", "warn"] },
+            "check": {
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "required": ["type", "port"],
+                        "properties": {
+                            "type": { "const": "tcp", "type": "string" },
+                            "port": { "type": "integer" }
+                        }
+                    },
+                    {
+                        "type": "object",
+                        "required": ["type", "url"],
+                        "properties": {
+                            "type": { "const": "http", "type": "string" },
+                            "url": { "type": "string" }
+                        }
+                    }
+                ]
+            }
+        }
+    });
+
+    // Covariant / additive changes pass: new optional field, newly required field,
+    // additive enum variant, and type narrowings (`[string, null] -> string`,
+    // `number -> integer`).
+    let compatible = serde_json::json!({
+        "type": "object",
+        "required": ["schema_version", "job_id", "count", "note"],
+        "properties": {
+            "schema_version": { "type": "integer", "const": 1 },
+            "job_id": { "type": "string" },
+            "count": { "type": "integer" },
+            "note": { "type": "string" },
+            "ratio": { "type": "integer" },
+            "status": { "enum": ["ok", "warn", "needs_action"] },
+            "check": baseline["properties"]["check"].clone(),
+            "extra_optional": { "type": "boolean" }
+        }
+    });
+    assert!(
+        check_schema_backward_compatible(&baseline, &compatible).is_empty(),
+        "additive fields, newly required fields, additive enum variants, and type narrowings must be accepted"
+    );
+
+    // Removing a property fails.
+    let removed_prop = serde_json::json!({
+        "type": "object",
+        "required": ["schema_version", "job_id", "count"],
+        "properties": {
+            "schema_version": { "type": "integer", "const": 1 },
+            "job_id": { "type": "string" },
+            "count": { "type": "integer" },
+            "ratio": { "type": "number" },
+            "status": { "enum": ["ok", "warn"] },
+            "check": baseline["properties"]["check"].clone()
+        }
+    });
+    let errs = check_schema_backward_compatible(&baseline, &removed_prop);
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("$.note: property was removed")),
+        "expected removed property error, got {errs:?}"
+    );
+
+    // Dropping a `required` field fails.
+    let dropped_required = serde_json::json!({
+        "type": "object",
+        "required": ["schema_version", "count"],
+        "properties": baseline["properties"].clone()
+    });
+    let errs = check_schema_backward_compatible(&baseline, &dropped_required);
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("required field 'job_id' was dropped")),
+        "expected dropped required field error, got {errs:?}"
+    );
+
+    // Widening types (`string -> [string, null]`, `integer -> number`) and
+    // removing enum variants fail.
+    let widened = serde_json::json!({
+        "type": "object",
+        "required": ["schema_version", "job_id", "count"],
+        "properties": {
+            "schema_version": { "type": "integer", "const": 1 },
+            "job_id": { "type": ["string", "null"] },
+            "count": { "type": "number" },
+            "note": { "type": ["string", "null"] },
+            "ratio": { "type": "number" },
+            "status": { "enum": ["ok"] },
+            "check": baseline["properties"]["check"].clone()
+        }
+    });
+    let errs = check_schema_backward_compatible(&baseline, &widened);
+    assert!(
+        errs.iter().any(|e| e.contains("$.job_id: type widened")),
+        "expected nullability widening error, got {errs:?}"
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("$.count: type widened")),
+        "expected numeric widening error, got {errs:?}"
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("enum variant 'warn' was removed")),
+        "expected removed enum variant error, got {errs:?}"
+    );
+
+    // Breaking a multi-branch `oneOf` (dropping a property inside a branch or
+    // widening the union with a brand-new structural branch) fails.
+    let broken_one_of = serde_json::json!({
+        "type": "object",
+        "required": ["schema_version", "job_id", "count"],
+        "properties": {
+            "schema_version": { "type": "integer", "const": 1 },
+            "job_id": { "type": "string" },
+            "count": { "type": "integer" },
+            "note": { "type": ["string", "null"] },
+            "ratio": { "type": "number" },
+            "status": { "enum": ["ok", "warn"] },
+            "check": {
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "required": ["type"],
+                        "properties": {
+                            "type": { "const": "tcp", "type": "string" }
+                        }
+                    },
+                    {
+                        "type": "object",
+                        "required": ["type", "url"],
+                        "properties": {
+                            "type": { "const": "http", "type": "string" },
+                            "url": { "type": ["string", "null"] }
+                        }
+                    },
+                    {
+                        "type": "object",
+                        "required": ["type"],
+                        "properties": {
+                            "type": { "const": "grpc", "type": "string" }
+                        }
+                    }
+                ]
+            }
+        }
+    });
+    let errs = check_schema_backward_compatible(&baseline, &broken_one_of);
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("$.check[oneOf:tag:type=tcp].port: property was removed")),
+        "expected removed property inside oneOf branch error, got {errs:?}"
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("$.check[oneOf:tag:type=http].url: type widened")),
+        "expected widened property inside oneOf branch error, got {errs:?}"
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("$.check: oneOf widened with unmatched branch 'tag:type=grpc'")),
+        "expected widened oneOf union branch error, got {errs:?}"
+    );
+
+    // Bumping `schema_version` permits breaking changes, while regressing it fails.
+    let bumped = serde_json::json!({
+        "type": "object",
+        "required": ["schema_version"],
+        "properties": {
+            "schema_version": { "type": "integer", "const": 2 }
+        }
+    });
+    assert!(
+        check_schema_backward_compatible(&baseline, &bumped).is_empty(),
+        "bumping schema_version must allow breaking changes"
+    );
+    let regressed = serde_json::json!({
+        "type": "object",
+        "required": ["schema_version"],
+        "properties": {
+            "schema_version": { "type": "integer", "const": 1 }
+        }
+    });
+    let errs = check_schema_backward_compatible(&bumped, &regressed);
+    assert!(
+        errs.iter().any(|e| e.contains("schema_version regressed")),
+        "expected schema_version regression error, got {errs:?}"
+    );
 }

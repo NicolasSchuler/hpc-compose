@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import re
 from pathlib import Path
+
+VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 TEMPLATE = """class HpcCompose < Formula
@@ -43,6 +47,7 @@ TEMPLATE = """class HpcCompose < Formula
   def install
     bin.install "hpc-compose"
     man1.install Dir["share/man/man1/*.1"]
+    pkgshare.install "examples" if File.directory?("examples")
     generate_completions_from_executable(bin/"hpc-compose", "completions")
   end
 
@@ -53,28 +58,57 @@ end
 """
 
 
-def parse_args() -> argparse.Namespace:
+def validate_version(value: str) -> str:
+    if not VERSION_RE.fullmatch(value):
+        raise argparse.ArgumentTypeError(
+            f"invalid version {value!r}: expected MAJOR.MINOR.PATCH (for example 0.5.2)"
+        )
+    return value
+
+
+def validate_sha256(value: str) -> str:
+    if not SHA256_RE.fullmatch(value):
+        raise argparse.ArgumentTypeError(
+            f"invalid SHA-256 digest {value!r}: expected 64 lowercase hexadecimal characters"
+        )
+    return value
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Render the Homebrew formula for the latest published hpc-compose release."
     )
-    parser.add_argument("--version", required=True, help="Release version without the leading v.")
-    parser.add_argument("--arm64-sha256", required=True, help="SHA-256 of the arm64 macOS tarball.")
+    parser.add_argument(
+        "--version",
+        required=True,
+        type=validate_version,
+        help="Release version without the leading v (MAJOR.MINOR.PATCH).",
+    )
+    parser.add_argument(
+        "--arm64-sha256",
+        required=True,
+        type=validate_sha256,
+        help="SHA-256 of the arm64 macOS tarball.",
+    )
     parser.add_argument(
         "--x86-64-sha256",
         dest="x86_64_sha256",
         required=True,
+        type=validate_sha256,
         help="SHA-256 of the x86_64 macOS tarball.",
     )
     parser.add_argument(
         "--linux-arm64-sha256",
         dest="linux_arm64_sha256",
         required=True,
+        type=validate_sha256,
         help="SHA-256 of the arm64 Linux musl tarball.",
     )
     parser.add_argument(
         "--linux-x86-64-sha256",
         dest="linux_x86_64_sha256",
         required=True,
+        type=validate_sha256,
         help="SHA-256 of the x86_64 Linux musl tarball.",
     )
     parser.add_argument(
@@ -82,14 +116,34 @@ def parse_args() -> argparse.Namespace:
         default="Formula/hpc-compose.rb",
         help="Path to the formula file to write.",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main() -> None:
-    args = parse_args()
+def render_formula(
+    *,
+    version: str,
+    arm64_sha256: str,
+    x86_64_sha256: str,
+    linux_arm64_sha256: str,
+    linux_x86_64_sha256: str,
+) -> str:
+    validate_version(version)
+    for digest in (arm64_sha256, x86_64_sha256, linux_arm64_sha256, linux_x86_64_sha256):
+        validate_sha256(digest)
+    return TEMPLATE.format(
+        version=version,
+        arm64_sha256=arm64_sha256,
+        x86_64_sha256=x86_64_sha256,
+        linux_arm64_sha256=linux_arm64_sha256,
+        linux_x86_64_sha256=linux_x86_64_sha256,
+    )
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    rendered = TEMPLATE.format(
+    rendered = render_formula(
         version=args.version,
         arm64_sha256=args.arm64_sha256,
         x86_64_sha256=args.x86_64_sha256,

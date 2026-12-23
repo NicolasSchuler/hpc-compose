@@ -76,6 +76,28 @@ resolve_target() {
   esac
 }
 
+validate_repo() {
+  case "$1" in
+    "" | ./* | */. | ../* | */.. | *..* | */*/* | *[[:space:]]*)
+      fail "invalid HPC_COMPOSE_REPO (expected owner/name): $1"
+      ;;
+  esac
+  if ! printf '%s\n' "$1" | awk 'NR == 1 && /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/ { ok = 1 } NR > 1 { ok = 0 } END { exit !ok }'; then
+    fail "invalid HPC_COMPOSE_REPO (expected owner/name): $1"
+  fi
+}
+
+validate_version() {
+  case "$1" in
+    "" | */* | *..* | *[[:space:]]*)
+      fail "invalid release version (expected vMAJOR.MINOR.PATCH): $1"
+      ;;
+  esac
+  if ! printf '%s\n' "$1" | awk 'NR == 1 && /^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9._-]+)?$/ { ok = 1 } NR > 1 { ok = 0 } END { exit !ok }'; then
+    fail "invalid release version (expected vMAJOR.MINOR.PATCH): $1"
+  fi
+}
+
 resolve_version() {
   if [ -n "${BASE_URL}" ] && [ -z "${HPC_COMPOSE_VERSION:-}" ]; then
     fail "HPC_COMPOSE_VERSION is required when HPC_COMPOSE_BASE_URL is set"
@@ -87,7 +109,7 @@ resolve_version() {
   fi
 
   latest_url="https://github.com/${REPO}/releases/latest"
-  latest_location="$(curl -fsSIL -o /dev/null -w '%{url_effective}' "${latest_url}")" \
+  latest_location="$(curl --proto '=https' --tlsv1.2 -fsSIL -o /dev/null -w '%{url_effective}' "${latest_url}")" \
     || fail "failed to resolve the latest release tag"
   latest_tag="${latest_location##*/}"
 
@@ -172,8 +194,10 @@ main() {
   need_cmd install
   need_cmd mktemp
 
+  validate_repo "${REPO}"
   target="$(resolve_target)"
   version="$(resolve_version)"
+  validate_version "${version}"
   asset="${BINARY_NAME}-${version}-${target}.tar.gz"
   if [ -n "${BASE_URL}" ]; then
     asset_url="${BASE_URL%/}/${asset}"
@@ -190,8 +214,13 @@ main() {
   checksum_path="${archive_path}.sha256"
 
   log "Downloading ${asset}"
-  curl -fsSL "${asset_url}" -o "${archive_path}" || fail "failed to download ${asset_url}"
-  curl -fsSL "${checksum_url}" -o "${checksum_path}" || fail "failed to download ${checksum_url}"
+  if [ -n "${BASE_URL}" ]; then
+    curl -fsSL "${asset_url}" -o "${archive_path}" || fail "failed to download ${asset_url}"
+    curl -fsSL "${checksum_url}" -o "${checksum_path}" || fail "failed to download ${checksum_url}"
+  else
+    curl --proto '=https' --tlsv1.2 -fsSL "${asset_url}" -o "${archive_path}" || fail "failed to download ${asset_url}"
+    curl --proto '=https' --tlsv1.2 -fsSL "${checksum_url}" -o "${checksum_path}" || fail "failed to download ${checksum_url}"
+  fi
   verify_checksum "${archive_path}" "${checksum_path}"
 
   mkdir -p "${INSTALL_DIR}"
@@ -200,12 +229,44 @@ main() {
   install_manpages
 
   log "Installed ${BINARY_NAME} ${version} to ${INSTALL_DIR}/${BINARY_NAME}"
-  case ":${PATH:-}:" in
-    *:"${INSTALL_DIR}":*) ;;
+
+  installed_path="${INSTALL_DIR%/}/${BINARY_NAME}"
+  shell_name="$(basename "${SHELL:-sh}")"
+  case "${shell_name}" in
+    zsh)
+      rc_file="\$HOME/.zshrc"
+      comp_hint="hpc-compose completions zsh > \"\${ZDOTDIR:-\$HOME}/.zfunc/_hpc-compose\""
+      ;;
+    fish)
+      rc_file="\$HOME/.config/fish/config.fish"
+      comp_hint="hpc-compose completions fish > \"\$HOME/.config/fish/completions/hpc-compose.fish\""
+      ;;
     *)
-      log "Add ${INSTALL_DIR} to PATH if it is not already there."
+      rc_file="\$HOME/.bashrc"
+      comp_hint="hpc-compose completions bash > \"\$HOME/.local/share/bash-completion/completions/hpc-compose\""
       ;;
   esac
+
+  case ":${PATH:-}:" in
+    *:"${INSTALL_DIR}":* | *:"${INSTALL_DIR%/}":*)
+      resolved_bin="$(command -v "${BINARY_NAME}" 2>/dev/null || true)"
+      if [ -n "${resolved_bin}" ] && [ "${resolved_bin}" != "${installed_path}" ]; then
+        warn "another ${BINARY_NAME} earlier on PATH (${resolved_bin}) shadows ${installed_path}"
+        log "Put ${INSTALL_DIR} earlier on PATH or remove ${resolved_bin} to use ${version}."
+      fi
+      ;;
+    *)
+      log ""
+      log "Add ${INSTALL_DIR} to PATH (append to ${rc_file}):"
+      log "  export PATH=\"${INSTALL_DIR}:\$PATH\""
+      ;;
+  esac
+
+  log ""
+  log "Next steps:"
+  log "  ${BINARY_NAME} --version"
+  log "  ${comp_hint}"
+  log "  Quickstart: https://nicolasschuler.github.io/hpc-compose/quickstart.html"
 }
 
 main "$@"

@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    # Weekly latest-stable lint check to surface upcoming compiler/clippy lints early.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -35,6 +39,7 @@ env:
 jobs:
   changes:
     name: Detect Changed Areas
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -115,6 +120,7 @@ jobs:
 
   workflow-lint:
     name: Workflow Lint
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -181,6 +187,7 @@ jobs:
 
   docs:
     name: Docs
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     outputs:
@@ -194,7 +201,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -334,7 +341,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
           components: rustfmt
 
       - name: Check formatting
@@ -355,17 +362,25 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
           components: clippy
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ${{ github.job }}
+          workspaces: |
+            . -> target
+            fuzz -> fuzz/target
           cache-bin: false
 
       - name: Run clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Check fuzzing feature and fuzz targets compilation
+        run: |
+          cargo check --lib --locked --features fuzzing
+          cargo check --manifest-path fuzz/Cargo.toml --bins --locked
 
   msrv:
     name: MSRV
@@ -400,60 +415,6 @@ jobs:
           cargo build --locked --manifest-path companions/hpc-compose-bar/Cargo.toml
           cargo build --locked --manifest-path companions/hpc-compose-mcp/Cargo.toml
 
-  test:
-    name: Test
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ${{ github.job }}
-          cache-bin: false
-
-      # The browser-parity tests run the JavaScript of the HTML report in
-      # Node.js and fail without it.
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
-        env:
-          CARGO_NEXTEST_VERSION: "0.9.152"
-        with:
-          tool: nextest@${{ env.CARGO_NEXTEST_VERSION }}
-
-      - name: Run test suite
-        run: |
-          cargo nextest run --workspace --locked --profile ci
-          cargo test --workspace --doc --locked
-
-      - name: Smoke test cargo install surface
-        shell: bash
-        run: |
-          set -euo pipefail
-          install_root="$PWD/.tmp/cargo-install"
-          rm -rf "$install_root"
-          # `--debug` checks the same autobins/feature-gated binary surface
-          # without spending ~2 minutes on a redundant thin-LTO release link.
-          cargo install --debug --path . --locked --offline --root "$install_root"
-          test -x "$install_root/bin/hpc-compose"
-          test ! -e "$install_root/bin/gen-manpages"
-
   shellcheck:
     name: Shellcheck
     needs: changes
@@ -481,7 +442,7 @@ jobs:
     # keep x86_64 coverage without paying the 10x Intel runner cost on every PR.
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -495,7 +456,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -514,8 +475,20 @@ jobs:
         with:
           node-version: "24"
 
+      - name: Install cargo-nextest (macOS arm64)
+        if: matrix.os == 'macos-15'
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        env:
+          CARGO_NEXTEST_VERSION: "0.9.152"
+        with:
+          tool: nextest@${{ env.CARGO_NEXTEST_VERSION }}
+
       - name: Run authoring-focused tests
         run: cargo test --workspace --locked --test cli_authoring --test project_contracts
+
+      - name: Run unit and runtime CLI tests (macOS arm64)
+        if: matrix.os == 'macos-15'
+        run: cargo nextest run --lib --test cli_runtime --locked --profile ci
 
       - name: Smoke test authoring commands
         shell: bash
@@ -562,7 +535,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -604,7 +577,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -634,7 +607,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
 
       - name: Install cargo-deny
         uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
@@ -661,7 +634,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
           components: rustfmt, clippy
 
       - name: Cache Rust dependencies
@@ -742,7 +715,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
           targets: ${{ matrix.target }}
 
       - name: Cache Rust dependencies
@@ -911,11 +884,11 @@ jobs:
           test -f "${prefix}/share/man/man1/hpc-compose.1"
 
   coverage:
-    name: Coverage
+    name: Test & Coverage
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -925,7 +898,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
           components: llvm-tools-preview
 
       - name: Cache Rust dependencies
@@ -950,7 +923,7 @@ jobs:
         with:
           tool: cargo-llvm-cov@${{ env.CARGO_LLVM_COV_VERSION }},nextest@${{ env.CARGO_NEXTEST_VERSION }}
 
-      - name: Collect coverage data
+      - name: Collect coverage data (workspace test suite)
         run: cargo llvm-cov nextest --workspace --locked --profile ci --no-report
 
       - name: Enforce coverage gate
@@ -979,6 +952,9 @@ jobs:
       - name: Generate LCOV coverage report
         run: cargo llvm-cov report --lcov --locked --output-path lcov.info
 
+      - name: Report production-only coverage (excluding inline tests)
+        run: python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --by-module
+
       - name: Upload LCOV coverage artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -986,6 +962,54 @@ jobs:
           path: lcov.info
           if-no-files-found: error
           retention-days: 14
+
+      - name: Run doc tests
+        run: cargo test --workspace --doc --locked
+
+      - name: Smoke test cargo install surface
+        shell: bash
+        run: |
+          set -euo pipefail
+          install_root="$PWD/.tmp/cargo-install"
+          rm -rf "$install_root"
+          # `--debug` checks the same autobins/feature-gated binary surface
+          # without spending ~2 minutes on a redundant thin-LTO release link.
+          cargo install --debug --path . --locked --offline --root "$install_root"
+          test -x "$install_root/bin/hpc-compose"
+          test ! -e "$install_root/bin/gen-manpages"
+
+  latest-stable:
+    name: Latest Stable Lint
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # Override rust-toolchain.toml so the weekly check actually runs latest stable.
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up latest stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ${{ github.job }}
+          cache-bin: false
+
+      - name: Check formatting, clippy, and fuzzing feature on latest stable
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo check --lib --locked --features fuzzing
+          cargo check --manifest-path fuzz/Cargo.toml --bins --locked
 
   dev-cluster-e2e:
     name: Dev Cluster E2E

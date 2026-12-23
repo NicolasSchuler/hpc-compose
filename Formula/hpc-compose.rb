@@ -35,6 +35,7 @@ class HpcCompose < Formula
   def install
     bin.install "hpc-compose"
     man1.install Dir["share/man/man1/*.1"]
+    pkgshare.install "examples" if File.directory?("examples")
     generate_completions_from_executable(bin/"hpc-compose", "completions")
   end
 

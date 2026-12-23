@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Opt-in contributor pre-commit hook. Enable with:
+#   git config core.hooksPath .githooks
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+if command -v just >/dev/null 2>&1; then
+  exec just pre-commit
+fi
+
+cargo fmt --all -- --check
+cargo clippy -p hpc-compose --lib --locked -- -D warnings
+if command -v node >/dev/null 2>&1; then
+  node --check src/report/assets/ports.js
+  node --check src/report/assets/app.js
+elif [[ "${HPC_COMPOSE_SKIP_NODE_TESTS:-0}" == "1" ]]; then
+  echo "skip: node not installed and HPC_COMPOSE_SKIP_NODE_TESTS=1" >&2
+else
+  echo "missing required tool: node (install Node.js or set HPC_COMPOSE_SKIP_NODE_TESTS=1)" >&2
+  exit 1
+fi
