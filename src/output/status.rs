@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::io::{self, Write};
+use std::path::Path;
 
 use hpc_compose::job::{
     ArtifactExportReport, PsSnapshot, StatusSnapshot, StatusVerificationReport, WatchdogSnapshot,
@@ -30,23 +31,56 @@ pub(crate) fn print_status_snapshot(
     snapshot: &StatusSnapshot,
     diagnosis_context: Option<DiagnosisContext<'_>>,
 ) -> io::Result<()> {
-    let archive_mode = matches!(diagnosis_context, Some(DiagnosisContext::Archive(_)));
-    print_status_snapshot_for_mode(snapshot, diagnosis_context, archive_mode)
+    print_status_view(
+        snapshot,
+        diagnosis_context,
+        StatusView {
+            archive: matches!(diagnosis_context, Some(DiagnosisContext::Archive(_))),
+            details: true,
+            logs: true,
+            cwd: None,
+        },
+    )
 }
 
-/// Prints `status` with an explicit `archive_mode` toggle so archive-only
-/// callers such as `debug` never misreport unexported logs as "not created yet".
-pub(crate) fn print_status_snapshot_for_mode(
+/// Where the scheduler state came from, in the words of the verdict line.
+pub(super) fn scheduler_source_text(
+    source: hpc_compose::job::SchedulerSource,
+    terminal: bool,
+) -> &'static str {
+    if source == hpc_compose::job::SchedulerSource::LocalOnly && terminal {
+        "from saved files; Slurm not asked"
+    } else {
+        scheduler_source_label(source)
+    }
+}
+
+/// How much of a tracked job the `status` text shows.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct StatusView<'a> {
+    /// The job comes from an exported archive, so a missing log was left out
+    /// of the export rather than not created yet.
+    pub(crate) archive: bool,
+    /// `-v`: also the paths and the script hash of the submission.
+    pub(crate) details: bool,
+    /// List the log files. `debug` prints their last lines instead.
+    pub(crate) logs: bool,
+    /// Log paths below this directory are shown relative to it.
+    pub(crate) cwd: Option<&'a Path>,
+}
+
+/// Prints `status` as described by `view`.
+pub(crate) fn print_status_view(
     snapshot: &StatusSnapshot,
     diagnosis_context: Option<DiagnosisContext<'_>>,
-    archive_mode: bool,
+    view: StatusView<'_>,
 ) -> io::Result<()> {
-    write_status_snapshot_for_mode(
+    write_status_view(
         &mut io::stdout(),
         &StyleContext::stdout(),
         snapshot,
         diagnosis_context,
-        archive_mode,
+        view,
     )
 }
 
@@ -85,16 +119,21 @@ pub(super) fn write_status_snapshot(
     snapshot: &StatusSnapshot,
     diagnosis_context: Option<DiagnosisContext<'_>>,
 ) -> io::Result<()> {
-    let archive_mode = matches!(diagnosis_context, Some(DiagnosisContext::Archive(_)));
-    write_status_snapshot_for_mode(writer, style, snapshot, diagnosis_context, archive_mode)
+    let view = StatusView {
+        archive: matches!(diagnosis_context, Some(DiagnosisContext::Archive(_))),
+        details: true,
+        logs: true,
+        cwd: None,
+    };
+    write_status_view(writer, style, snapshot, diagnosis_context, view)
 }
 
-pub(super) fn write_status_snapshot_for_mode(
+pub(super) fn write_status_view(
     writer: &mut impl Write,
     style: &StyleContext,
     snapshot: &StatusSnapshot,
     diagnosis_context: Option<DiagnosisContext<'_>>,
-    archive_mode: bool,
+    view: StatusView<'_>,
 ) -> io::Result<()> {
     let attempt = snapshot.attempt.map(|attempt| format!("attempt {attempt}"));
     write_verdict_line(
@@ -102,14 +141,21 @@ pub(super) fn write_status_snapshot_for_mode(
         style,
         &snapshot.record.job_id,
         &snapshot.scheduler.state,
-        Some(scheduler_source_label(snapshot.scheduler.source)),
+        Some(scheduler_source_text(
+            snapshot.scheduler.source,
+            snapshot.scheduler.terminal,
+        )),
         attempt.as_deref(),
     )?;
     write_scheduler_details(
         writer,
         style,
         snapshot.scheduler.detail.as_deref(),
-        snapshot.queue_diagnostics.as_ref(),
+        // Once a job has ended, when it was eligible and started is history.
+        snapshot
+            .queue_diagnostics
+            .as_ref()
+            .filter(|_| view.details || !snapshot.scheduler.terminal),
     )?;
     if let Some(diagnosis_context) = diagnosis_context {
         write_run_diagnosis(
@@ -147,38 +193,27 @@ pub(super) fn write_status_snapshot_for_mode(
         write_array_status(writer, style, array)?;
     }
 
-    write_section(writer, style, "Runtime")?;
-    let mut runtime = vec![
-        (
-            "compose file",
-            snapshot.record.compose_file.display().to_string(),
-        ),
-        ("script", snapshot.record.script_path.display().to_string()),
-        ("cache dir", snapshot.record.cache_dir.display().to_string()),
-        ("log dir", snapshot.log_dir.display().to_string()),
-        (
-            "batch log",
-            format!(
-                "{}  {}",
-                snapshot.batch_log.path.display(),
-                style.muted(&format!(
-                    "({})",
-                    log_freshness(
-                        snapshot.batch_log.present,
-                        snapshot.batch_log.updated_age_seconds,
-                        archive_mode,
-                    )
-                ))
+    let mut runtime = Vec::new();
+    if view.details {
+        runtime.extend([
+            (
+                "compose file",
+                snapshot.record.compose_file.display().to_string(),
             ),
-        ),
-    ];
+            ("script", snapshot.record.script_path.display().to_string()),
+            ("cache dir", snapshot.record.cache_dir.display().to_string()),
+            ("log dir", snapshot.log_dir.display().to_string()),
+        ]);
+    }
     if let Some(is_resume) = snapshot.is_resume {
         runtime.push(("resumed", yes_no(is_resume).to_string()));
     }
     if let Some(resume_dir) = &snapshot.resume_dir {
         runtime.push(("resume dir", resume_dir.display().to_string()));
     }
-    if let Some(sha) = &snapshot.record.script_sha256 {
+    if view.details
+        && let Some(sha) = &snapshot.record.script_sha256
+    {
         let short: String = sha.chars().take(12).collect();
         runtime.push(("script sha256", short));
     }
@@ -193,45 +228,95 @@ pub(super) fn write_status_snapshot_for_mode(
             ),
         ));
     }
-    write_kv_block(writer, style, 2, &runtime)?;
-
-    if !snapshot.services.is_empty() {
-        let ordered = ordered_service_rows(&snapshot.record, &snapshot.services);
-        write_section(writer, style, "Logs")?;
-        let mut logs = Table::new(vec![
-            Column::new(""),
-            Column::new("").shrink(Shrink::Middle),
-            Column::new(""),
-        ])
-        .indent(2);
-        for service in ordered {
-            logs.push_row(vec![
-                Cell::plain(service.service_name.as_str()),
-                Cell::plain(service.path.display().to_string()),
-                Cell::muted(log_freshness(
-                    service.present,
-                    service.updated_age_seconds,
-                    archive_mode,
-                )),
-            ]);
-        }
-        logs.write(writer, style)?;
+    if !runtime.is_empty() {
+        write_section(writer, style, "Runtime")?;
+        write_kv_block(writer, style, 2, &runtime)?;
+    }
+    if view.logs {
+        write_log_files(writer, style, snapshot, view)?;
     }
     Ok(())
 }
 
-/// Human freshness of a log file: `updated 3m ago`, `not created yet`, or
-/// archive omission guidance when viewing an exported archive without logs
-/// (`ANA-17`).
-fn log_freshness(present: bool, updated_age_seconds: Option<u64>, archive_mode: bool) -> String {
-    match (present, updated_age_seconds, archive_mode) {
-        (false, _, true) => {
-            "logs are not part of this export (re-export with jobs export --include-logs)"
-                .to_string()
-        }
-        (false, _, false) => "not created yet".to_string(),
-        (true, Some(seconds), _) => format!("updated {}", format_age_seconds(seconds)),
-        (true, None, _) => "present".to_string(),
+/// Lists the batch log and the service logs, or says once that there are none.
+fn write_log_files(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    snapshot: &StatusSnapshot,
+    view: StatusView<'_>,
+) -> io::Result<()> {
+    let batch = &snapshot.batch_log;
+    if !batch.present && !snapshot.services.iter().any(|service| service.present) {
+        return write_no_logs(writer, style, view.archive);
+    }
+    write_section(writer, style, "Logs")?;
+    let mut logs = Table::new(vec![
+        Column::new(""),
+        Column::new("").shrink(Shrink::Middle),
+        Column::new(""),
+    ])
+    .indent(2);
+    let mut push = |name: Cell, path: &Path, present: bool, age: Option<u64>| {
+        let path = view.cwd.map_or_else(
+            || path.display().to_string(),
+            |cwd| crate::path_util::relative_display_path(path, cwd),
+        );
+        logs.push_row(vec![
+            name,
+            Cell::plain(path),
+            Cell::muted(log_freshness(
+                present,
+                age,
+                view.archive,
+                snapshot.scheduler.terminal,
+            )),
+        ]);
+    };
+    push(
+        Cell::muted("batch"),
+        &batch.path,
+        batch.present,
+        batch.updated_age_seconds,
+    );
+    for service in ordered_service_rows(&snapshot.record, &snapshot.services) {
+        push(
+            Cell::plain(service.service_name.as_str()),
+            &service.path,
+            service.present,
+            service.updated_age_seconds,
+        );
+    }
+    logs.write(writer, style)
+}
+
+/// The one line for a job without any log file.
+pub(crate) fn write_no_logs(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    archive: bool,
+) -> io::Result<()> {
+    let text = if archive {
+        "not part of this export (add them with `jobs export --include-logs`)"
+    } else {
+        "none yet"
+    };
+    writeln!(writer)?;
+    writeln!(writer, "{}  {}", style.heading("Logs:"), style.muted(text))
+}
+
+/// Human freshness of a log file: `updated 3m ago`, or why it is missing.
+fn log_freshness(
+    present: bool,
+    updated_age_seconds: Option<u64>,
+    archive: bool,
+    job_ended: bool,
+) -> String {
+    match (present, updated_age_seconds) {
+        (true, Some(seconds)) => format!("updated {}", format_age_seconds(seconds)),
+        (true, None) => "present".to_string(),
+        (false, _) if archive => "not exported".to_string(),
+        (false, _) if job_ended => "not found".to_string(),
+        (false, _) => "not created yet".to_string(),
     }
 }
 

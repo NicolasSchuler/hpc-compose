@@ -62,6 +62,7 @@ pub(crate) fn status(
         verify,
         quiet,
         false,
+        false,
     )
 }
 
@@ -75,6 +76,7 @@ pub(crate) fn status_with_offline(
     verify: bool,
     quiet: bool,
     offline: bool,
+    details: bool,
 ) -> Result<()> {
     let lookup_job_id = if array {
         job_id
@@ -131,10 +133,15 @@ pub(crate) fn status_with_offline(
                     output::DiagnosisContext::Live(live_command_context.as_deref().unwrap_or(""))
                 }
             };
-            output::print_status_snapshot_for_mode(
+            output::print_status_view(
                 &snapshot,
                 Some(diagnosis_context),
-                archive_root.is_some(),
+                output::StatusView {
+                    archive: archive_root.is_some(),
+                    details,
+                    logs: true,
+                    cwd: (!details).then_some(context.cwd.as_path()),
+                },
             )
             .context("failed to write status output")?;
             if quiet {
@@ -163,7 +170,7 @@ pub(crate) fn status_with_offline(
                     hinted_job_id,
                     export_dir_configured,
                     live_command_context.as_deref().unwrap_or(""),
-                    snapshot.scheduler.terminal,
+                    output::JobStage::of(&snapshot.scheduler),
                 ));
             }
         }
@@ -221,6 +228,8 @@ pub(crate) struct StatsRenderOptions {
     pub(crate) badge_out: Option<PathBuf>,
     pub(crate) include_annotations: bool,
     pub(crate) offline: bool,
+    /// `-v`: see [`output::StatsTextContext::details`].
+    pub(crate) details: bool,
 }
 
 impl StatsRenderOptions {
@@ -532,6 +541,7 @@ pub(crate) fn stats(
                 sampling_adequacy: sampling_adequacy.as_ref(),
                 cpu_only_job,
                 windowed: parsed_window.is_some(),
+                details: render.details,
             };
             output::print_stats_snapshot_with_context(&snapshot, &text_ctx)
                 .context("failed to write stats output")?;
@@ -1281,9 +1291,12 @@ pub(super) fn quote_job_list_for_display(joined: &str) -> String {
 pub(crate) fn tracked_job_hint(job_id: Option<&str>) -> String {
     match job_id {
         Some(job_id) => format!(
-            "tracked job '{job_id}' was not found from this repository; run `hpc-compose jobs list` to inspect known tracked jobs"
+            "no tracked job '{job_id}' in this project; `hpc-compose jobs list` shows the tracked jobs"
         ),
-        None => "no tracked job was found for the active compose file; run `hpc-compose jobs list` to inspect known tracked jobs".to_string(),
+        None => {
+            "no tracked job for this compose file; `hpc-compose jobs list` shows the tracked jobs"
+                .to_string()
+        }
     }
 }
 

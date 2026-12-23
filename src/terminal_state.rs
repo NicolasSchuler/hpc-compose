@@ -183,6 +183,30 @@ fn cancelled_diagnosis(normalized: &str) -> RunDiagnosis {
     }
 }
 
+/// Whether a log line reports that a GPU ran out of memory.
+pub(crate) fn reports_gpu_out_of_memory(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    [
+        "cuda out of memory",
+        "outofmemoryerror",
+        "cuda error: out of memory",
+    ]
+    .iter()
+    .any(|needle| line.contains(needle))
+}
+
+/// Explains a failure from the log line that caused it, for the causes that
+/// neither the Slurm state nor the exit code shows.
+pub(crate) fn diagnose_log_line(line: &str) -> Option<RunDiagnosis> {
+    reports_gpu_out_of_memory(line).then(|| {
+        RunDiagnosis::new(
+            "the GPU ran out of memory",
+            "lower the batch size or the sequence length, or request a GPU with more memory",
+            NextStep::Logs,
+        )
+    })
+}
+
 fn diagnose_exit_code(code: i64) -> Option<RunDiagnosis> {
     let diagnosis = match code {
         137 => RunDiagnosis::new(

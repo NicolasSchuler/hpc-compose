@@ -172,6 +172,19 @@ fn help_and_template_discovery_surface_guided_workflows() {
     let submit_help = run_cli(tmpdir.path(), &["submit", "--help"]);
     assert_failure(&submit_help);
     assert!(stderr_text(&submit_help).contains("unrecognized subcommand 'submit'"));
+    assert!(stderr_text(&submit_help).contains("'submit' is now 'hpc-compose up'"));
+    let tip = |typo: &str| {
+        let output = run_cli(tmpdir.path(), &[typo]);
+        assert_eq!(output.status.code(), Some(2), "{typo}");
+        stderr_text(&output)
+            .lines()
+            .find(|line| line.contains("tip:"))
+            .map(str::to_string)
+    };
+    // The likeliest command comes first, and a far one is not suggested.
+    assert!(tip("stauts").is_some_and(|tip| tip.ends_with(": 'status', 'stats'")));
+    assert!(tip("tmux").is_some_and(|tip| tip.contains("logs --tmux")));
+    assert_eq!(tip("weather"), None);
 
     let plan_help = run_cli(tmpdir.path(), &["plan", "--help"]);
     assert_success(&plan_help);
@@ -189,12 +202,17 @@ fn help_and_template_discovery_surface_guided_workflows() {
     assert!(up_help_stdout.contains("--watch-mode <MODE>"));
     assert!(!up_help_stdout.contains("--no-tui"));
     assert!(up_help_stdout.contains("Tool overrides"));
+    // The options every command shares are listed once, on the root page.
+    assert!(!up_help_stdout.contains("--settings-file"));
+    assert!(up_help_stdout.contains("hpc-compose --help"));
+    let via_help = run_cli(tmpdir.path(), &["help", "up"]);
+    assert_eq!(stdout_text(&via_help), up_help_stdout);
 
     let debug_help = run_cli(tmpdir.path(), &["debug", "--help"]);
     assert_success(&debug_help);
     let debug_help_stdout = stdout_text(&debug_help);
     assert!(debug_help_stdout.contains("--preflight"));
-    assert!(debug_help_stdout.contains("scheduler state"));
+    assert!(debug_help_stdout.contains("likely cause"));
 
     let cli_reference = include_str!("../docs/src/cli-reference.md");
     assert!(cli_reference.contains("| `doctor cluster-report` |"));

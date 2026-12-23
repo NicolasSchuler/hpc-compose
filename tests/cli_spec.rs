@@ -2258,7 +2258,7 @@ fn inspect_and_preflight_commands_cover_dev_workflow() {
     assert!(
         normalized_lines(&inspect_stdout)
             .iter()
-            .any(|line| line == "SERVICE IMAGE CACHE MODE NODES NTASKS"),
+            .any(|line| line == "SERVICE IMAGE CACHE"),
         "{inspect_stdout}"
     );
     // The per-service reuse policy is part of the verbose breakdown.
@@ -2272,6 +2272,14 @@ fn inspect_and_preflight_commands_cover_dev_workflow() {
         ],
     );
     assert_success(&verbose_inspect);
+    // Columns that only hold defaults wait for `-v` too.
+    assert!(
+        normalized_lines(&stdout_text(&verbose_inspect))
+            .iter()
+            .any(|line| line == "SERVICE IMAGE CACHE MODE NODES NTASKS"),
+        "{}",
+        stdout_text(&verbose_inspect)
+    );
     assert_eq!(
         kv_value(&stdout_text(&verbose_inspect), "reuse policy").as_deref(),
         Some("reuse prepared image when the cached artifact is committed")
@@ -6846,7 +6854,7 @@ services:
 }
 
 #[test]
-fn missing_spec_error_includes_minimal_snippet_and_raw_github_url() {
+fn missing_spec_error_leads_with_the_path_and_shows_a_minimal_spec() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let output = run_cli(tmpdir.path(), &["validate"]);
     assert_eq!(output.status.code(), Some(2));
@@ -6855,9 +6863,11 @@ fn missing_spec_error_includes_minimal_snippet_and_raw_github_url() {
         stderr.contains("cpus_per_task: 2") && stderr.contains("image: python:3.11-slim"),
         "missing-spec hint should contain copyable minimal spec snippet:\n{stderr}"
     );
+    let lines: Vec<&str> = stderr.trim().lines().collect();
+    assert!(lines[0].contains("compose spec not found at "), "{stderr}");
     assert!(
-        stderr.contains("https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/examples/minimal-batch.yaml"),
-        "missing-spec hint should contain raw GitHub URL for examples/minimal-batch.yaml:\n{stderr}"
+        lines[lines.len() - 1].ends_with("code: hpc_compose::spec::file_not_found"),
+        "{stderr}"
     );
 }
 
@@ -6973,7 +6983,8 @@ fn cli_renders_unified_miette_spec_errors_with_suggestions_plain_types_and_json_
         &["validate", "-f", bad_type.to_str().unwrap()],
     );
     assert_eq!(type_out.status.code(), Some(2));
-    let stderr = stderr_text(&type_out);
+    // Where the message wraps depends on the length of the temporary path.
+    let stderr = stderr_text(&type_out).replace("\n  | ", " ");
     assert!(
         stderr.contains("expected a whole number, e.g. gpus: 2")
             && !stderr.contains("expected u32"),

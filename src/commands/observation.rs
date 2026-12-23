@@ -47,6 +47,7 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
                     verify,
                     options.quiet,
                     options.offline,
+                    detail_enabled(options),
                 )
             }
         }
@@ -333,6 +334,7 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             ) {
                 return result;
             }
+            let asked_for_logs = service.is_some() || has_long_flag(options, "--lines");
             runtime::debug(
                 context,
                 job_id,
@@ -343,6 +345,7 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
                 format,
                 options.quiet,
                 options.verbose > 0,
+                asked_for_logs || detail_enabled(options),
             )
         }
         ObservationCommand::MetricsProbe {

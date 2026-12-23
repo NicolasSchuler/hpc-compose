@@ -14,7 +14,7 @@ Run these commands from the project folder where you submitted the job. Tracked 
 | Per-service readiness, exit codes, and restarts | `hpc-compose ps -f compose.yaml` | `--job-id 12345` targets a specific job. |
 | [Live terminal view](#watch-ui) | `hpc-compose watch -f compose.yaml` | `--hold-on-exit always` keeps the final screen open; `--watch-mode line` prints plain text. |
 | [Service logs](#logs) | `hpc-compose logs -f compose.yaml` | `--follow` streams new lines; `--grep 'error\|oom' --since 30m` filters output. |
-| [Metrics](#metrics) and step statistics | `hpc-compose stats -f compose.yaml` | `--summary` prints rollups; `--by-phase` breaks down phases; `--accounting` adds `sacct` data. |
+| [Metrics](#metrics) and step statistics | `hpc-compose stats -f compose.yaml` | `-v` adds the host, collectors, samples, and Slurm steps; `--by-phase` breaks down phases; `--accounting` adds `sacct` data. |
 | [Compare runs](#diffing-runs) | `hpc-compose diff 12345 12346 -f compose.yaml` | `--jobs a,b,c` builds a matrix; `--html report.html` saves an interactive report. |
 | Structured lifecycle events | `hpc-compose events -f compose.yaml` | `--since`, `--service`, `--kind`, `--attempt`, `--limit`. |
 
@@ -131,7 +131,7 @@ Each service writes its own log at `<runtime-root>/<job-id>/logs/<service>.log`,
 
 Every run automatically records a redaction-safe hardware snapshot in `<runtime-root>/<job-id>/host.json` (CPU, memory, GPU model/driver/VRAM, Slurm version). When `slurm.metrics` is enabled, periodic samplers also write [JSONL](glossary.md#jsonl) files under `<runtime-root>/<job-id>/metrics/` (`gpu.jsonl`, `cpu.jsonl`, `coverage.jsonl`, `slurm.jsonl`, `steps.jsonl`).
 
-Run `hpc-compose stats --summary -f compose.yaml` for a whole-run rollup:
+Run `hpc-compose stats -f compose.yaml` for a whole-run rollup. A finished job shows its summary and requested vs used resources; add `-v` for the host, the collectors, the last samples, and the Slurm steps:
 
 ```text
 Summary:

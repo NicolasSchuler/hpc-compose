@@ -241,6 +241,7 @@ fn jobs_list_reports_legacy_runtime_root_and_disk_usage() {
     assert_success(&text);
     let stdout = stdout_text(&text);
     let row = latest_row(&stdout, "55556").unwrap_or_else(|| panic!("{stdout}"));
+    let row = row.trim_end_matches(" latest");
     assert!(row.contains(" submit "), "{row}");
     assert!(row.ends_with(" B") || row.ends_with("iB"), "{row}");
     assert!(
@@ -272,6 +273,7 @@ fn jobs_list_reports_disk_usage_in_text_when_requested() {
     let stdout = stdout_text(&text);
     assert!(stdout.starts_with("Tracked jobs in "), "{stdout}");
     let row = latest_row(&stdout, "55555").unwrap_or_else(|| panic!("{stdout}"));
+    let row = row.trim_end_matches(" latest");
     assert!(row.contains(" submit "), "{row}");
     assert!(row.ends_with(" B") || row.ends_with("iB"), "{row}");
 }
@@ -408,6 +410,32 @@ fn jobs_list_ignores_stale_latest_pointer() {
 }
 
 #[test]
+fn jobs_list_reports_many_unreadable_records_in_one_line() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    fs::create_dir_all(tmpdir.path().join(".git")).expect("git root");
+    for project in ["first", "second"] {
+        let jobs_dir = tmpdir.path().join(project).join(".hpc-compose/jobs");
+        fs::create_dir_all(&jobs_dir).expect("jobs dir");
+        for id in ["1", "2"] {
+            fs::write(jobs_dir.join(format!("{id}.json")), "{not json").expect("record");
+        }
+    }
+    let list = run_cli(tmpdir.path(), &["jobs", "list"]);
+    assert_success(&list);
+    let stderr = stderr_text(&list);
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(
+        stderr.contains("ignoring 4 job records that cannot be read, such as "),
+        "{stderr}"
+    );
+    assert!(
+        stdout_text(&list).contains("no tracked jobs yet; preview one with `hpc-compose plan`"),
+        "{}",
+        stdout_text(&list)
+    );
+}
+
+#[test]
 fn jobs_list_ignores_corrupt_records_and_reports_valid_jobs() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     fs::create_dir_all(tmpdir.path().join(".git")).expect("git root");
@@ -499,12 +527,11 @@ fn jobs_list_ignores_latest_pointer_to_missing_record() {
 }
 
 /// The whitespace-normalized `jobs list` row for `job_id` when it carries the
-/// latest marker (`●` on UTF-8 terminals, `*` otherwise).
+/// `latest` marker.
 fn latest_row(text: &str, job_id: &str) -> Option<String> {
-    normalized_lines(text).into_iter().find(|line| {
-        line.starts_with(&format!("\u{25cf} {job_id} "))
-            || line.starts_with(&format!("* {job_id} "))
-    })
+    normalized_lines(text)
+        .into_iter()
+        .find(|line| line.starts_with(&format!("{job_id} ")) && line.ends_with(" latest"))
 }
 
 #[test]

@@ -23,6 +23,7 @@ use super::layout::{
     PLACEHOLDER, format_decimal, format_human_timestamp, value_or_placeholder, write_empty_state,
     write_kv_block, write_section, write_verdict_line,
 };
+use super::status::scheduler_source_text;
 use super::status::{write_telemetry_coverage_warnings, write_watchdog_snapshot};
 use super::table::{Cell, Column, Shrink, Table};
 
@@ -38,6 +39,9 @@ pub(crate) struct StatsTextContext<'a> {
     pub(crate) cpu_only_job: bool,
     /// True when `--window A..B` was requested.
     pub(crate) windowed: bool,
+    /// `-v`: a finished job also shows its host, watchdog, collectors, last
+    /// samples and Slurm steps. A running job always does.
+    pub(crate) details: bool,
 }
 
 pub(crate) fn print_stats_snapshot(snapshot: &StatsSnapshot) -> io::Result<()> {
@@ -93,17 +97,6 @@ fn process_gpu_name(
             || recorded.to_string(),
             |index| device_display_name(Some(index), uuid),
         )
-}
-
-fn human_stats_scheduler_source(
-    source: hpc_compose::job::SchedulerSource,
-    terminal: bool,
-) -> &'static str {
-    if source == hpc_compose::job::SchedulerSource::LocalOnly && terminal {
-        "from saved files; Slurm not asked"
-    } else {
-        scheduler_source_label(source)
-    }
 }
 
 fn snapshot_metrics_explicitly_off(snapshot: &StatsSnapshot) -> bool {
@@ -214,7 +207,11 @@ pub(super) fn write_stats_snapshot(
     style: &StyleContext,
     snapshot: &StatsSnapshot,
 ) -> io::Result<()> {
-    write_stats_snapshot_with_context(writer, style, snapshot, &StatsTextContext::default())
+    let ctx = StatsTextContext {
+        details: true,
+        ..StatsTextContext::default()
+    };
+    write_stats_snapshot_with_context(writer, style, snapshot, &ctx)
 }
 
 pub(super) fn write_stats_snapshot_with_context(
@@ -229,13 +226,14 @@ pub(super) fn write_stats_snapshot_with_context(
         style,
         &snapshot.job_id,
         &snapshot.scheduler.state,
-        Some(human_stats_scheduler_source(
+        Some(scheduler_source_text(
             snapshot.scheduler.source,
             snapshot.scheduler.terminal,
         )),
         attempt.as_deref(),
     )?;
     let finished_summary_mode = snapshot.scheduler.terminal && snapshot.summary.is_some();
+    let brief = finished_summary_mode && !ctx.details;
     let mut header_meta = Vec::new();
     if !finished_summary_mode {
         header_meta.push(("stats source", snapshot.source.clone()));
@@ -252,7 +250,9 @@ pub(super) fn write_stats_snapshot_with_context(
     if let Some(resume_dir) = &snapshot.resume_dir {
         header_meta.push(("resume dir", resume_dir.display().to_string()));
     }
-    if let Some(reason) = &snapshot.reason {
+    // Why Slurm's step statistics are missing; a finished job only shows them
+    // with the details.
+    if !brief && let Some(reason) = &snapshot.reason {
         let reason = if snapshot.available {
             reason.clone()
         } else {
@@ -285,7 +285,11 @@ pub(super) fn write_stats_snapshot_with_context(
         style,
         &[sampler_coverage.as_slice(), watchdog_coverage.as_slice()],
     )?;
-    if let Some(warn) = ctx.sampling_adequacy.and_then(|a| a.warning.as_deref()) {
+    // Without a single sample, the summary's telemetry line says so already.
+    let adequacy = ctx
+        .sampling_adequacy
+        .filter(|adequacy| adequacy.sample_count > 0 || snapshot.summary.is_none());
+    if let Some(warn) = adequacy.and_then(|adequacy| adequacy.warning.as_deref()) {
         writeln!(writer)?;
         writeln!(
             writer,
@@ -329,40 +333,44 @@ pub(super) fn write_stats_snapshot_with_context(
     if let Some(phases) = &snapshot.phases {
         write_phase_telemetry_report(writer, style, phases)?;
     }
-    if let Some(watchdog) = &snapshot.watchdog {
+    if let Some(watchdog) = &snapshot.watchdog
+        && (!brief || !watchdog.observations.is_empty())
+    {
         write_watchdog_snapshot(writer, style, watchdog)?;
     }
     if let Some(accounting) = &snapshot.accounting {
         write_accounting_summary(writer, style, accounting)?;
     }
-    if let Some(host_facts) = &snapshot.host_facts {
+    if !brief && let Some(host_facts) = &snapshot.host_facts {
         write_host_facts_summary(writer, style, host_facts)?;
     }
     if let Some(failure) = &snapshot.first_failure {
         write_section(writer, style, "First failure")?;
-        write_kv_block(
+        let mut pairs = vec![
+            ("service", style.danger(&failure.service)),
+            ("exit code", failure.exit_code.to_string()),
+        ];
+        let known = [
+            ("at", failure.at_unix.map(format_human_timestamp)),
+            ("node", failure.node.clone()),
+            ("rank", failure.rank.clone()),
+        ];
+        pairs.extend(
+            known
+                .into_iter()
+                .filter_map(|(key, value)| Some((key, value?))),
+        );
+        write_kv_block(writer, style, 2, &pairs)?;
+    }
+    if brief {
+        writeln!(writer)?;
+        return writeln!(
             writer,
-            style,
-            2,
-            &[
-                ("service", style.danger(&failure.service)),
-                ("exit code", failure.exit_code.to_string()),
-                (
-                    "at",
-                    failure
-                        .at_unix
-                        .map_or_else(|| PLACEHOLDER.to_string(), format_human_timestamp),
-                ),
-                (
-                    "node",
-                    failure.node.as_deref().unwrap_or(PLACEHOLDER).to_string(),
-                ),
-                (
-                    "rank",
-                    failure.rank.as_deref().unwrap_or(PLACEHOLDER).to_string(),
-                ),
-            ],
-        )?;
+            "{}",
+            style.muted(
+                "Add -v for the host, the collectors, the last samples and the Slurm steps."
+            )
+        );
     }
     if let Some(sampler) = &snapshot.sampler {
         write_sampler_telemetry(
@@ -680,7 +688,10 @@ fn write_telemetry_rollup_summary(
             },
         ));
     }
-    if let Some(tail) = summary.unobserved_tail_seconds.filter(|&s| s > 0) {
+    if let Some(tail) = summary
+        .unobserved_tail_seconds
+        .filter(|&s| s > 0 && ctx.details)
+    {
         pairs.push((
             "unobserved tail".to_string(),
             format!("{} (after sampler stop)", format_duration_human(tail)),

@@ -595,9 +595,10 @@ pub(crate) enum SchedulerTone {
 /// token. Kept in lockstep with `JobState::scheduler_tone` across every
 /// documented Slurm state (`TST-09`).
 pub(crate) fn classify_scheduler_state(state: &str) -> SchedulerTone {
+    // The state may follow its one-character symbol.
     let token = state
         .split_whitespace()
-        .next()
+        .find(|token| token.chars().count() > 1)
         .unwrap_or_default()
         .trim_end_matches('+')
         .to_ascii_uppercase();
@@ -986,12 +987,25 @@ impl StyleContext {
     /// that carry no verdict (unknown or local pseudo states).
     #[must_use]
     pub(crate) fn scheduler_state_glyph(&self, state: &str) -> Option<String> {
+        let symbol = self.scheduler_state_symbol(state)?;
+        Some(match classify_scheduler_state(state) {
+            SchedulerTone::Running => self.success(symbol),
+            SchedulerTone::Completed => self.info(symbol),
+            SchedulerTone::Waiting | SchedulerTone::Interrupted => self.warning(symbol),
+            SchedulerTone::Failed => self.danger(symbol),
+            SchedulerTone::Other => symbol.to_string(),
+        })
+    }
+
+    /// The verdict glyph for a scheduler state without its color.
+    #[must_use]
+    pub(crate) fn scheduler_state_symbol(&self, state: &str) -> Option<&'static str> {
         match classify_scheduler_state(state) {
-            SchedulerTone::Running => Some(self.success(self.glyph_active())),
-            SchedulerTone::Completed => Some(self.info(self.glyph_ok())),
-            SchedulerTone::Waiting => Some(self.warning(self.glyph_waiting())),
-            SchedulerTone::Interrupted => Some(self.warning(self.glyph_warn())),
-            SchedulerTone::Failed => Some(self.danger(self.glyph_fail())),
+            SchedulerTone::Running => Some(self.glyph_active()),
+            SchedulerTone::Completed => Some(self.glyph_ok()),
+            SchedulerTone::Waiting => Some(self.glyph_waiting()),
+            SchedulerTone::Interrupted => Some(self.glyph_warn()),
+            SchedulerTone::Failed => Some(self.glyph_fail()),
             SchedulerTone::Other => None,
         }
     }

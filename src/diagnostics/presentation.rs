@@ -11,21 +11,43 @@ use crate::spec_error::SpecError;
 use crate::term::{self, StyleContext};
 
 pub(super) fn cli_error_report(error: anyhow::Error) -> miette::Report {
-    miette::Report::new(CliError(error))
+    miette::Report::new(CliError {
+        error,
+        show_code: true,
+    })
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error(transparent)]
-struct CliError(anyhow::Error);
+#[derive(Debug)]
+struct CliError {
+    error: anyhow::Error,
+    /// Miette prints the code above the message. The terminal text turns this
+    /// off and puts the code last, below what the reader needs first.
+    show_code: bool,
+}
+
+impl Display for CliError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Display::fmt(&self.error, formatter)
+    }
+}
+
+impl std::error::Error for CliError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.error.source()
+    }
+}
 
 impl CliError {
     fn spec_error(&self) -> Option<&SpecError> {
-        self.0.downcast_ref::<SpecError>()
+        self.error.downcast_ref::<SpecError>()
     }
 }
 
 impl miette::Diagnostic for CliError {
     fn code<'a>(&'a self) -> Option<Box<dyn Display + 'a>> {
+        if !self.show_code {
+            return None;
+        }
         self.spec_error()
             .and_then(|error| error.code())
             .or_else(|| Some(Box::new("hpc_compose::error")))
@@ -248,8 +270,15 @@ pub(super) fn render_cli_error(
     if crate::exit::is_already_reported(&error) {
         return Some(format!("{error_label} {error}\n"));
     }
-    if error.downcast_ref::<SpecError>().is_some() {
-        return Some(format!("{:?}\n", cli_error_report(error)));
+    if let Some(spec_error) = error.downcast_ref::<SpecError>() {
+        let code = miette::Diagnostic::code(spec_error)
+            .map(|code| format!("  {}\n", style.muted(&format!("code: {code}"))))
+            .unwrap_or_default();
+        let report = miette::Report::new(CliError {
+            error,
+            show_code: false,
+        });
+        return Some(format!("{report:?}\n{code}"));
     }
     let mut text = format!("{error_label} {error}\n");
     for cause in distinct_causes(&error) {
@@ -348,7 +377,9 @@ pub(super) fn install_miette_handler() {
         // there instead of Miette's 80-column default.
         let mut options = miette::MietteHandlerOpts::new()
             .color(StyleContext::stderr().color())
-            .unicode(term::unicode_allowed_raw());
+            .unicode(term::unicode_allowed_raw())
+            // Never break a file name or an option at its hyphen.
+            .word_splitter(textwrap::WordSplitter::NoHyphenation);
         if !io::stderr().is_terminal() {
             options = options.width(PIPED_DIAGNOSTIC_WIDTH);
         }
@@ -686,8 +717,14 @@ mod tests {
         let error = anyhow::Error::from(SpecError::MissingServices);
         let rendered =
             render_cli_error(error, false, 2, &StyleContext::plain()).expect("spec diagnostic");
-        assert!(rendered.contains("hpc_compose::spec::"), "{rendered}");
         assert!(!rendered.starts_with("error:"), "{rendered}");
+        // The message leads and the stable code closes the text.
+        let lines: Vec<&str> = rendered.trim().lines().collect();
+        assert!(lines[0].contains("services"), "{rendered}");
+        assert!(
+            lines[lines.len() - 1].contains("code: hpc_compose::spec::"),
+            "{rendered}"
+        );
     }
 
     #[test]

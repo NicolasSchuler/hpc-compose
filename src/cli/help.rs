@@ -342,6 +342,8 @@ Examples:
   hpc-compose status -f compose.yaml --verify --format json
   hpc-compose status --remote -f compose.yaml
 
+Add -v for file paths, the script hash, and where each log lives.
+
 Use --verify to report contradictions between scheduler state, tracked runtime
 files, logs, checkpoints, and artifacts. It is read-only and suggests explicit
 next commands instead of repairing state automatically.";
@@ -352,7 +354,10 @@ Examples:
   hpc-compose stats -f compose.yaml --format json
   hpc-compose stats -f compose.yaml --receipt --format markdown
   hpc-compose stats -f compose.yaml --accounting --format csv
-  hpc-compose stats -f compose.yaml --format csv";
+  hpc-compose stats -f compose.yaml --format csv
+
+A finished job shows its summary and requested vs used resources. Add -v for
+the host, the collectors, the last samples, and the Slurm steps.";
 
 pub(super) const DIFF_HELP: &str = "\
 Examples:
@@ -412,7 +417,10 @@ Examples:
   hpc-compose debug -f compose.yaml --preflight
   hpc-compose debug -f compose.yaml --service app --lines 200
   hpc-compose debug -f compose.yaml --format json
-  hpc-compose debug --remote -f compose.yaml";
+  hpc-compose debug --remote -f compose.yaml
+
+A job that succeeded gets one line and a next command. Add -v, --service, or
+--lines to see its services and logs anyway.";
 
 pub(super) const CANCEL_HELP: &str = "\
 Examples:

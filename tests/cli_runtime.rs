@@ -2375,22 +2375,52 @@ fn status_and_logs_commands_use_submission_metadata() {
         "{status_stdout}"
     );
     assert!(status_stdout.contains("\nServices:\n"));
-    assert!(status_stdout.contains("\nRuntime:\n"));
+    assert!(status_stdout.contains("\nLogs:\n"));
+    let lines = normalized_lines(&status_stdout);
+    let log_row = |name: &str, path: &str| {
+        lines
+            .iter()
+            .any(|line| line.starts_with(&format!("{name} {path} ")))
+    };
+    assert!(
+        log_row("batch", ".hpc-compose/logs/hpc-compose-12345.out"),
+        "{status_stdout}"
+    );
+    let app_log = format!(
+        ".hpc-compose/12345/logs/{}",
+        log_file_name_for_service("app")
+    );
+    assert!(log_row("app", &app_log), "{status_stdout}");
+    // The first follow-up of a successful run is its receipt.
+    assert!(
+        status_stdout.contains("\nNext:\n  hpc-compose stats --receipt\n")
+            || status_stdout.contains(" --receipt\n  hpc-compose logs"),
+        "{status_stdout}"
+    );
+    // Paths and the script hash wait for `-v`.
+    assert!(!status_stdout.contains("\nRuntime:\n"), "{status_stdout}");
+    let detailed = run_cli(
+        tmpdir.path(),
+        &[
+            "-v",
+            "status",
+            "-f",
+            compose.to_str().expect("path"),
+            "--squeue-bin",
+            squeue.to_str().expect("path"),
+            "--sacct-bin",
+            sacct.to_str().expect("path"),
+        ],
+    );
+    assert_success(&detailed);
+    let detailed = stdout_text(&detailed);
     assert_eq!(
-        kv_value(&status_stdout, "compose file").as_deref(),
+        kv_value(&detailed, "compose file").as_deref(),
         Some(compose.to_str().expect("path"))
     );
     assert!(
-        kv_value(&status_stdout, "batch log")
-            .is_some_and(|value| value.contains("hpc-compose-12345.out")),
-        "{status_stdout}"
-    );
-    assert!(status_stdout.contains("\nLogs:\n"));
-    assert!(
-        normalized_lines(&status_stdout)
-            .iter()
-            .any(|line| line.starts_with("app ") && line.contains(&log_path.display().to_string())),
-        "{status_stdout}"
+        detailed.contains(&log_path.display().to_string()),
+        "{detailed}"
     );
     // A finished job shows no queue diagnostics.
     assert!(!status_stdout.contains("pending reason:"));
@@ -2724,7 +2754,10 @@ fn status_reports_pending_queue_diagnostics_in_text_and_json() {
         kv_value(&status_stdout, "start time").as_deref(),
         Some("2026-04-07T12:34:56")
     );
-    assert!(status_stdout.contains("\nRuntime:\n"));
+    assert!(
+        status_stdout.contains("\nLogs:  none yet\n"),
+        "{status_stdout}"
+    );
 
     let status_json = run_cli(
         tmpdir.path(),
@@ -4840,7 +4873,7 @@ fn cancel_reports_missing_record_and_scancel_failure() {
         &["cancel", "-f", compose.to_str().expect("path"), "--yes"],
     );
     assert_failure(&missing);
-    assert!(stderr_text(&missing).contains("no tracked submission metadata exists"));
+    assert!(stderr_text(&missing).contains("no tracked job for "));
 
     let scancel_log = tmpdir.path().join("scancel-fail.log");
     let scancel = write_fake_scancel(tmpdir.path(), &scancel_log, false);
@@ -5052,7 +5085,7 @@ services:
             .join("hpc-compose-run-svc_x2e_name.sbatch")
             .exists()
     );
-    assert!(stdout_text(&run).contains(".hpc-compose/latest-run.json"));
+    assert!(tmpdir.path().join(".hpc-compose/latest-run.json").exists());
 }
 
 #[test]
@@ -5117,7 +5150,6 @@ services:
     let stdout = stdout_text(&run);
     assert_submitted(&run, "12345");
     assert!(stdout.contains("watching job 12345"));
-    assert!(stdout.contains(".hpc-compose/latest-run.json"));
 
     let latest_run = tmpdir.path().join(".hpc-compose/latest-run.json");
     assert!(latest_run.exists());
@@ -5554,9 +5586,8 @@ fn run_image_mode_submits_ephemeral_one_service_plan() {
         ],
     );
     assert_success(&run);
-    let stdout = stdout_text(&run);
     assert_submitted(&run, "12345");
-    assert!(stdout.contains(".hpc-compose/latest-run.json"));
+    assert!(tmpdir.path().join(".hpc-compose/latest-run.json").exists());
     let script = fs::read_to_string(&script_out).expect("script");
     assert!(script.contains("#SBATCH --mem=2G"));
     assert!(script.contains("hpc-compose:run"));
@@ -6969,7 +7000,7 @@ fn status_reports_missing_record_cleanly() {
         &["status", "-f", compose.to_str().expect("path")],
     );
     assert_failure(&status);
-    assert!(stderr_text(&status).contains("no tracked submission metadata exists"));
+    assert!(stderr_text(&status).contains("no tracked job for "));
 }
 
 #[test]
@@ -7056,10 +7087,57 @@ fn debug_reports_missing_and_failed_tracked_runs() {
     );
     assert_success(&debug);
     let debug_stdout = stdout_text(&debug);
-    assert!(debug_stdout.contains("state: FAILED"));
-    assert!(debug_stdout.contains("Batch log"));
+    assert!(debug_stdout.starts_with("Verdict: "), "{debug_stdout}");
+    assert!(debug_stdout.contains("FAILED"), "{debug_stdout}");
+    assert!(debug_stdout.contains("batch log: "), "{debug_stdout}");
     assert!(debug_stdout.contains("batch fail"));
-    assert!(debug_stdout.contains("Service log tails:"));
+    assert!(debug_stdout.contains("app log: "), "{debug_stdout}");
+
+    // Once the state names the failed service, its error leads, each fact is
+    // stated once, and the advice points at that service.
+    fs::write(
+        log_dir.join(log_file_name_for_service("app")),
+        "step 12\nTraceback (most recent call last):\n  File \"train.py\", line 88\ntorch.OutOfMemoryError: CUDA out of memory.\n",
+    )
+    .expect("service log");
+    fs::write(
+        log_dir.parent().expect("job dir").join("state.json"),
+        r#"{"job_status":"FAILED","job_exit_code":1,"services":[{"service_name":"app","step_name":"hpc-compose:app","log_path":"/unused","status":"failed","last_exit_code":1}]}"#,
+    )
+    .expect("state");
+    let scheduler = [
+        "--squeue-bin",
+        squeue.to_str().expect("path"),
+        "--sacct-bin",
+        sacct.to_str().expect("path"),
+    ];
+    let run = |command: &[&str]| {
+        let output = run_cli(tmpdir.path(), &[command, &scheduler].concat());
+        assert_success(&output);
+        stdout_text(&output)
+    };
+    let text = run(&["debug"]);
+    assert_eq!(
+        text.lines().next(),
+        Some(
+            "Verdict: service 'app' failed (exit 1); log: torch.OutOfMemoryError: CUDA out of memory."
+        ),
+        "{text}"
+    );
+    for once in [
+        "likely cause: the GPU ran out of memory",
+        "  fix: ",
+        "  next command: ",
+    ] {
+        assert_eq!(text.matches(once).count(), 1, "{once}\n{text}");
+    }
+    assert!(text.contains(" --service app"), "{text}");
+    assert!(!text.contains("--preflight"), "{text}");
+    let status = run(&["status"]);
+    assert!(
+        status.contains("\nNext:\n  hpc-compose debug\n"),
+        "{status}"
+    );
     assert!(debug_stdout.contains("service boom"));
     assert!(debug_stdout.contains("hpc-compose debug"));
     assert!(debug_stdout.contains("--preflight"));
@@ -14411,6 +14489,7 @@ fn stats_summary_diff_jobs_csv_and_archive_root_replay() {
         &unrelated_cwd,
         &[
             "--offline",
+            "-v",
             "stats",
             "--summary",
             "--archive-root",
@@ -17354,7 +17433,7 @@ fn scoped_selection_down_and_clean_never_target_a_sibling_compose_file() {
     assert_eq!(fs::read_to_string(&log).unwrap().trim(), "70102");
     let missing = run_cli(root, &args);
     assert_failure(&missing);
-    assert!(stderr_text(&missing).contains("no tracked submission metadata"));
+    assert!(stderr_text(&missing).contains("no tracked job "));
     assert_eq!(fs::read_to_string(&log).unwrap().trim(), "70102");
     assert_eq!(
         load_submission_record(&sibling, None).unwrap().job_id,
@@ -18262,6 +18341,35 @@ fn write_fake_watch_sbatch_uses_distinct_scripts_per_job_id() {
     );
 }
 
+/// The default text of these commands fits on a small terminal; the rest is
+/// one `-v` away.
+#[test]
+fn default_reports_of_a_finished_job_stay_within_twenty_lines() {
+    let fixture = repo_root().join("tests/fixtures/run-receipts");
+    let show = |args: &[&str]| {
+        let mut all = vec!["--offline"];
+        all.extend(args);
+        all.extend(["--archive-root", ".", "--job-id", "205"]);
+        let output = run_cli(&fixture, &all);
+        assert_success(&output);
+        stdout_text(&output)
+    };
+    for command in ["status", "stats", "debug"] {
+        let text = show(&[command]);
+        assert!(text.lines().count() <= 20, "{command}:\n{text}");
+        assert!(
+            show(&["-v", command]).lines().count() > text.lines().count(),
+            "-v adds to {command}"
+        );
+    }
+    assert_eq!(show(&["stats"]), show(&["stats", "--summary"]));
+    let stats = show(&["stats"]);
+    assert!(stats.contains("\nRequested vs used:\n"), "{stats}");
+    for hidden in ["Host facts:", "Watchdog:", "Telemetry:", "Steps:"] {
+        assert!(!stats.contains(hidden), "{hidden}\n{stats}");
+    }
+}
+
 #[test]
 fn review_remediation_cli_outputs_stats_events_debug_and_trailing_jobs_comma() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-receipts");
@@ -18273,6 +18381,7 @@ fn review_remediation_cli_outputs_stats_events_debug_and_trailing_jobs_comma() {
         &fixture,
         &[
             "--offline",
+            "-v",
             "stats",
             "--archive-root",
             fixture_arg,
@@ -18417,6 +18526,7 @@ fn review_remediation_cli_outputs_stats_events_debug_and_trailing_jobs_comma() {
         &fixture,
         &[
             "--offline",
+            "-v",
             "debug",
             "--archive-root",
             fixture_arg,
@@ -18426,11 +18536,10 @@ fn review_remediation_cli_outputs_stats_events_debug_and_trailing_jobs_comma() {
     );
     assert_success(&dbg);
     let dbg_stdout = stdout_text(&dbg);
-    assert!(
-        dbg_stdout.contains(
-            "logs are not part of this export (re-export with jobs export --include-logs)"
-        ),
-        "{dbg_stdout}"
+    assert_eq!(
+        dbg_stdout.matches("not part of this export").count(),
+        1,
+        "the missing logs are explained once:\n{dbg_stdout}"
     );
     assert!(!dbg_stdout.contains("not created yet"), "{dbg_stdout}");
     assert!(
@@ -18620,10 +18729,31 @@ fn offline_status_and_debug_verdict_and_duplicate_up_warning_work_end_to_end() {
         debug_out.starts_with("Verdict: job 12346 completed normally"),
         "expected Verdict on line 1:\n{debug_out}"
     );
+    // Nothing failed: the verdict and one next step are the whole answer.
+    assert_eq!(debug_out.lines().count(), 2, "{debug_out}");
+    assert!(
+        debug_out.contains("\nNext: hpc-compose stats") && debug_out.contains("--receipt"),
+        "{debug_out}"
+    );
+    let full = run_cli(
+        tmpdir.path(),
+        &[
+            "-v",
+            "debug",
+            "--job-id",
+            "12346",
+            "--squeue-bin",
+            squeue_empty.to_str().expect("squeue"),
+            "--sacct-bin",
+            sacct_done.to_str().expect("sacct"),
+        ],
+    );
+    assert_success(&full);
+    let full = stdout_text(&full);
     assert_eq!(
-        debug_out.matches("compose file:").count(),
+        full.matches("compose file:").count(),
         1,
-        "compose file should appear only once in debug output:\n{debug_out}"
+        "compose file should appear only once in debug output:\n{full}"
     );
     let _ = compose;
 }

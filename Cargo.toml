@@ -74,6 +74,8 @@ sha2 = "0.11.0"
 shellexpand = "3.1.1"
 ssh-key = { version = "0.7.0", default-features = false, features = ["alloc", "ed25519", "std"] }
 tar = "0.4.46"
+# Only to choose how Miette wraps lines; the version Miette uses.
+textwrap = { version = "0.16", default-features = false }
 thiserror = "2"
 toml = "1.1.2"
 tracing = "0.1.41"

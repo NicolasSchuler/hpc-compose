@@ -78,35 +78,65 @@ pub(crate) fn inspect_next_commands(
     export_dir_configured: bool,
     command_context: &str,
 ) -> Vec<String> {
-    inspect_next_commands_for_state(job_id, export_dir_configured, command_context, false)
+    inspect_next_commands_for_state(
+        job_id,
+        export_dir_configured,
+        command_context,
+        JobStage::Active,
+    )
+}
+
+/// How far a job has come, as far as its next steps are concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JobStage {
+    Active,
+    /// Ended without a failure.
+    Succeeded,
+    /// Failed or was stopped.
+    Failed,
+}
+
+impl JobStage {
+    pub(crate) fn of(scheduler: &hpc_compose::job::SchedulerStatus) -> Self {
+        match (scheduler.terminal, scheduler.failed) {
+            (false, _) => Self::Active,
+            (true, false) => Self::Succeeded,
+            (true, true) => Self::Failed,
+        }
+    }
 }
 
 /// Suggested next commands after an inspect read such as `status`, tailored to
-/// whether the job has reached a terminal state. While active, suggests
-/// `cancel` (keeps logs); once terminal, omits stop/destructive commands.
+/// how far the job has come. While active, suggests `cancel` (keeps logs);
+/// a finished job gets no stop or destructive command. A successful one
+/// starts with its receipt, a failed one with `debug`.
 pub(crate) fn inspect_next_commands_for_state(
     job_id: Option<&str>,
     export_dir_configured: bool,
     command_context: &str,
-    terminal: bool,
+    stage: JobStage,
 ) -> Vec<String> {
     let target = format_job_target(command_context, job_id);
-    let mut commands = if terminal {
-        vec![
+    let mut commands = match stage {
+        JobStage::Succeeded => vec![
+            format!("hpc-compose stats{target} --receipt"),
+            format!("hpc-compose logs{target}"),
+        ],
+        JobStage::Failed => vec![
+            format!("hpc-compose debug{target}"),
             format!("hpc-compose logs{target}"),
             format!("hpc-compose stats{target}"),
-        ]
-    } else {
-        vec![
+        ],
+        JobStage::Active => vec![
             format!("hpc-compose logs{target} --follow"),
             format!("hpc-compose stats{target}"),
-        ]
+        ],
     };
     if export_dir_configured {
         commands.push(format!("hpc-compose artifacts{target}"));
         commands.push(format!("hpc-compose pull{target}"));
     }
-    if !terminal {
+    if stage == JobStage::Active {
         commands.push(format!("hpc-compose cancel{target}"));
     }
     commands
@@ -141,7 +171,7 @@ pub(crate) fn archive_inspect_next_commands_for_snapshot(
             ));
         }
         cmds.push(format!(
-            "hpc-compose stats --archive-root {archive}{job_flag} --summary"
+            "hpc-compose stats --archive-root {archive}{job_flag}"
         ));
         cmds.push(format!(
             "hpc-compose events --archive-root {archive}{job_flag}"
@@ -150,7 +180,7 @@ pub(crate) fn archive_inspect_next_commands_for_snapshot(
     }
     vec![
         format!("hpc-compose logs --archive-root {archive}{job_flag}"),
-        format!("hpc-compose stats --archive-root {archive}{job_flag} --summary"),
+        format!("hpc-compose stats --archive-root {archive}{job_flag}"),
         format!("hpc-compose ps --archive-root {archive}{job_flag}"),
     ]
 }

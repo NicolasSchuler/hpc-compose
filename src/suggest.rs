@@ -93,6 +93,45 @@ pub(crate) fn suggestion_suffix(given: &str, candidates: &[&str]) -> String {
     suffix
 }
 
+/// The candidates that could be meant by `target`, most likely first.
+///
+/// Two swapped neighbouring letters count as one typo here. Among equally
+/// distant candidates, one that `target` begins wins, then one of the same
+/// length: `statu` and `stauts` are `status` before they are `stats`.
+#[must_use]
+pub(crate) fn rank_typos<'a>(target: &str, candidates: &[&'a str]) -> Vec<&'a str> {
+    let target = target.to_ascii_lowercase();
+    let mut ranked: Vec<_> = candidates
+        .iter()
+        .map(|candidate| {
+            (
+                typo_distance(&target, candidate),
+                !candidate.starts_with(&target),
+                candidate.len().abs_diff(target.len()),
+                *candidate,
+            )
+        })
+        .filter(|(distance, ..)| *distance <= default_max_distance(&target))
+        .collect();
+    ranked.sort_by_key(|(distance, unfinished, length, _)| (*distance, *unfinished, *length));
+    ranked
+        .into_iter()
+        .map(|(.., candidate)| candidate)
+        .collect()
+}
+
+/// Edit distance in which one swap of neighbouring letters is a single edit.
+fn typo_distance(target: &str, candidate: &str) -> usize {
+    let letters: Vec<char> = target.chars().collect();
+    (1..letters.len())
+        .map(|index| {
+            let mut swapped = letters.clone();
+            swapped.swap(index - 1, index);
+            1 + levenshtein(&swapped.into_iter().collect::<String>(), candidate)
+        })
+        .fold(levenshtein(target, candidate), usize::min)
+}
+
 /// Classic two-row Levenshtein edit distance over `char`s.
 fn levenshtein(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
@@ -148,6 +187,14 @@ mod tests {
             nearest_default("service_completed_succesfully", &candidates),
             Some("service_completed_successfully")
         );
+    }
+
+    #[test]
+    fn a_swap_of_two_letters_ranks_before_a_missing_one() {
+        let commands = ["restart", "status", "stats"];
+        assert_eq!(rank_typos("stauts", &commands), ["status", "stats"]);
+        assert_eq!(rank_typos("statu", &commands), ["status", "stats"]);
+        assert!(rank_typos("weather", &["watch"]).is_empty());
     }
 
     #[test]

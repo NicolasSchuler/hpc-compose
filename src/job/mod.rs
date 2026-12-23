@@ -97,8 +97,8 @@ pub mod repository {
         write_submission_record, write_submission_record_with_script_bytes,
     };
     pub(crate) use super::record::{
-        find_submission_record_by_id, load_latest_submission_record, protected_image_paths,
-        scan_project_records,
+        find_submission_record_by_id, load_latest_submission_record, no_tracked_job_message,
+        protected_image_paths, scan_project_records,
     };
 }
 

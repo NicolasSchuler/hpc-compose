@@ -812,6 +812,7 @@ fn update_latest_index_for_written_record(
     // so kind-agnostic lookups never miss pre-existing records of another kind.
     match scan_job_records_with_paths(metadata_root, ScanMode::Inventory) {
         Ok(scan) => {
+            warn_about_unreadable_records(&scan.unreadable);
             let records: Vec<SubmissionRecord> =
                 scan.records.into_iter().map(|(_, rec)| rec).collect();
             rebuild_complete_latest_index_locked(metadata_root, &records);
@@ -939,13 +940,9 @@ pub fn remove_submission_record(record: &SubmissionRecord) -> Result<()> {
 /// history can span files and pointer repair must see every submission.
 pub fn scan_job_records(spec_path: &Path) -> Result<Vec<SubmissionRecord>> {
     let compose_file = absolute_path_cwd(spec_path)?;
-    Ok(
-        scan_job_records_with_paths(&metadata_root_for(&compose_file), ScanMode::Inventory)?
-            .records
-            .into_iter()
-            .map(|(_, record)| record)
-            .collect(),
-    )
+    let scan = scan_job_records_with_paths(&metadata_root_for(&compose_file), ScanMode::Inventory)?;
+    warn_about_unreadable_records(&scan.unreadable);
+    Ok(scan.records.into_iter().map(|(_, record)| record).collect())
 }
 
 /// Load all tracked submissions before releasing a workspace or cache entry.
@@ -1047,6 +1044,7 @@ fn scan_job_inventory_inner(
     let mut seen_roots = BTreeSet::new();
     let mut skipped_archive_records = 0usize;
     let mut skipped_archive_dirs = 0usize;
+    let mut unreadable = Vec::new();
 
     let mut scan_one_root = |metadata_root: &Path| -> Result<()> {
         let key = crate::path_util::comparable_path(metadata_root);
@@ -1060,6 +1058,7 @@ fn scan_job_inventory_inner(
             skipped_archive_dirs += 1;
         }
         jobs.extend(outcome.entries);
+        unreadable.extend(outcome.unreadable);
         Ok(())
     };
 
@@ -1068,6 +1067,7 @@ fn scan_job_inventory_inner(
     visit_ancestor_metadata_roots(scan_start, scan_root, &mut scan_one_root)?;
     visit_metadata_roots(scan_root, ScanMode::Inventory, &mut scan_one_root)?;
 
+    warn_about_unreadable_records(&unreadable);
     if skipped_archive_records > 0 {
         crate::diagnostics::notice_with_code(
             "exported_archives_skipped",
@@ -1167,13 +1167,15 @@ fn archive_record_path_for_entry(canonical_root: &Path, job_id: &str) -> PathBuf
 /// root or current directory.
 pub fn find_submission_record_in_repo(scan_start: &Path, job_id: &str) -> Result<SubmissionRecord> {
     let root = crate::path_util::repo_root_or_cwd(scan_start);
-    find_record_in_tree(&root, job_id)?.with_context(|| {
-        format!(
-            "no tracked submission metadata exists for job '{}' under {}",
-            job_id,
-            root.display()
-        )
-    })
+    find_record_in_tree(&root, job_id)?.with_context(|| untracked_job_message(job_id, &root))
+}
+
+/// What to say when `job_id` has no record at or below `root`.
+fn untracked_job_message(job_id: &str, root: &Path) -> String {
+    format!(
+        "no tracked job '{job_id}' in {}; `hpc-compose jobs list` shows the tracked jobs",
+        root.display()
+    )
 }
 
 fn find_record_in_tree(root: &Path, job_id: &str) -> Result<Option<SubmissionRecord>> {
@@ -1270,19 +1272,25 @@ pub(crate) fn load_latest_submission_record(
     kind: Option<SubmissionKind>,
 ) -> Result<SubmissionRecord> {
     let compose_file = absolute_path_cwd(spec_path)?;
-    latest_record_for_primary(&compose_file, kind)?.with_context(|| {
-        if !compose_file.exists() {
-            format!(
-                "no compose file found at {} and no tracked submission metadata exists; create a compose.yaml or pass -f <file>",
-                compose_file.display()
-            )
-        } else {
-            format!(
-                "no tracked submission metadata exists for {}; run 'hpc-compose up' first",
-                compose_file.display()
-            )
-        }
-    })
+    latest_record_for_primary(&compose_file, kind)?
+        .with_context(|| no_tracked_job_message(&compose_file))
+}
+
+/// Says that `compose_file` has no tracked job yet, and what to do about it.
+pub(crate) fn no_tracked_job_message(compose_file: &Path) -> String {
+    let file = std::env::current_dir().map_or_else(
+        |_| compose_file.display().to_string(),
+        |cwd| crate::path_util::relative_display_path(compose_file, &cwd),
+    );
+    if compose_file.exists() {
+        format!(
+            "no tracked job for {file} yet; preview one with `hpc-compose plan`, submit it with `hpc-compose up`"
+        )
+    } else {
+        format!(
+            "no tracked job and no compose file at {file}; pass -f <file> or change to your project folder"
+        )
+    }
 }
 
 /// Loads a specific job in the local metadata directory or the newest main
@@ -1294,10 +1302,8 @@ pub fn load_submission_record(spec_path: &Path, job_id: Option<&str>) -> Result<
     let compose_file = absolute_path_cwd(spec_path)?;
     let root = metadata_root_for(&compose_file);
     record_by_id(&root, job_id)?.with_context(|| {
-        format!(
-            "no tracked submission metadata exists for job '{}' under {}; run 'hpc-compose up' for {} first",
-            job_id, root.display(), compose_file.display()
-        )
+        let project = root.parent().unwrap_or(&root);
+        untracked_job_message(job_id, project)
     })
 }
 
@@ -2689,14 +2695,37 @@ fn visit_metadata_roots_depth(
     Ok(())
 }
 
+#[derive(Default)]
 struct MetadataRootScan {
     records: Vec<(PathBuf, SubmissionRecord)>,
     skipped_portable_archives: usize,
+    unreadable: Vec<UnreadableRecord>,
 }
 
 struct InventoryBuildOutcome {
     entries: Vec<JobInventoryEntry>,
     skipped_portable_archives: usize,
+    unreadable: Vec<UnreadableRecord>,
+}
+
+/// A record an inventory scan had to leave out, and why.
+struct UnreadableRecord {
+    path: PathBuf,
+    reason: String,
+}
+
+/// One warning however many records are unreadable: a copied or moved project
+/// can have dozens, all for the same reason.
+fn warn_about_unreadable_records(unreadable: &[UnreadableRecord]) {
+    let Some(first) = unreadable.first() else {
+        return;
+    };
+    let example = format!("{} ({})", first.path.display(), first.reason);
+    let message = match unreadable.len() {
+        1 => format!("ignoring corrupt job record {example}"),
+        count => format!("ignoring {count} job records that cannot be read, such as {example}"),
+    };
+    crate::diagnostics::warn_with_code("corrupt_job_record", message);
 }
 
 #[derive(Debug, Deserialize)]
@@ -2862,10 +2891,10 @@ pub(super) fn build_inventory_entries_for_metadata_root(
     include_disk_usage: bool,
     now: u64,
 ) -> Result<Vec<JobInventoryEntry>> {
-    Ok(
-        build_inventory_entries_with_stats(metadata_root, primary_file, include_disk_usage, now)?
-            .entries,
-    )
+    let outcome =
+        build_inventory_entries_with_stats(metadata_root, primary_file, include_disk_usage, now)?;
+    warn_about_unreadable_records(&outcome.unreadable);
+    Ok(outcome.entries)
 }
 
 fn build_inventory_entries_with_stats(
@@ -2883,6 +2912,7 @@ fn build_inventory_entries_with_stats(
         return Ok(InventoryBuildOutcome {
             entries: Vec::new(),
             skipped_portable_archives: scan.skipped_portable_archives,
+            unreadable: scan.unreadable,
         });
     }
 
@@ -2903,6 +2933,7 @@ fn build_inventory_entries_with_stats(
     Ok(InventoryBuildOutcome {
         entries,
         skipped_portable_archives: scan.skipped_portable_archives,
+        unreadable: scan.unreadable,
     })
 }
 
@@ -2986,21 +3017,16 @@ fn build_inventory_entry(
 
 fn scan_job_records_with_paths(metadata_root: &Path, mode: ScanMode) -> Result<MetadataRootScan> {
     if !managed_directory_exists(metadata_root, "metadata directory")? {
-        return Ok(MetadataRootScan {
-            records: Vec::new(),
-            skipped_portable_archives: 0,
-        });
+        return Ok(MetadataRootScan::default());
     }
     let jobs_dir = metadata_root.join(tracked_paths::JOBS_DIR_NAME);
     if !managed_directory_exists(&jobs_dir, "jobs directory")? {
-        return Ok(MetadataRootScan {
-            records: Vec::new(),
-            skipped_portable_archives: 0,
-        });
+        return Ok(MetadataRootScan::default());
     }
 
     let mut records = Vec::new();
     let mut skipped_portable_archives = 0usize;
+    let mut unreadable = Vec::new();
     for entry in
         fs::read_dir(&jobs_dir).context(format!("failed to read {}", jobs_dir.display()))?
     {
@@ -3013,13 +3039,10 @@ fn scan_job_records_with_paths(metadata_root: &Path, mode: ScanMode) -> Result<M
             if mode == ScanMode::Protection {
                 bail!("managed record {} is not a regular file", path.display());
             }
-            crate::diagnostics::warn_with_code(
-                "corrupt_job_record",
-                format!(
-                    "ignoring job record {} because it is not a regular file",
-                    path.display()
-                ),
-            );
+            unreadable.push(UnreadableRecord {
+                path,
+                reason: "not a regular file".to_string(),
+            });
             continue;
         }
         let parsed = read_json::<SubmissionRecord>(&path);
@@ -3039,22 +3062,23 @@ fn scan_job_records_with_paths(metadata_root: &Path, mode: ScanMode) -> Result<M
                 ) {
                     Ok(valid) => records.push((path, valid)),
                     Err(err) if mode == ScanMode::Protection => return Err(err),
-                    Err(err) => crate::diagnostics::warn_with_code(
-                        "corrupt_job_record",
-                        format!("ignoring corrupt job record {} ({err})", path.display()),
-                    ),
+                    Err(err) => unreadable.push(UnreadableRecord {
+                        path,
+                        reason: err.to_string(),
+                    }),
                 }
             }
             Err(err) if mode == ScanMode::Protection => return Err(err),
-            Err(err) => crate::diagnostics::warn_with_code(
-                "corrupt_job_record",
-                format!("ignoring corrupt job record {} ({err})", path.display()),
-            ),
+            Err(err) => unreadable.push(UnreadableRecord {
+                path,
+                reason: err.to_string(),
+            }),
         }
     }
     Ok(MetadataRootScan {
         records,
         skipped_portable_archives,
+        unreadable,
     })
 }
 
@@ -4233,11 +4257,11 @@ mod tests {
         let missing_err = load_latest_submission_record(&missing, Some(SubmissionKind::Main))
             .expect_err("missing compose");
         assert!(
-            missing_err.to_string().contains("no compose file found"),
+            missing_err.to_string().contains("no compose file at "),
             "{missing_err:#}"
         );
         assert!(
-            !missing_err.to_string().contains("run 'hpc-compose up'"),
+            !missing_err.to_string().contains("hpc-compose up"),
             "{missing_err:#}"
         );
 

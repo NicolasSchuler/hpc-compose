@@ -349,7 +349,7 @@ pub(crate) enum SpecError {
     #[diagnostic(
         code(hpc_compose::spec::file_not_found),
         help(
-            "No spec file at that path. Without -f, hpc-compose uses the active context compose file, then ./hpc-compose.yaml, ./hpc-compose.yml, ./compose.yaml, then ./compose.yml. Pass `-f <path>`, set HPC_COMPOSE_FILE, or create a minimal hpc-compose.yaml:\n\n  slurm:\n    time: \"00:10:00\"\n    mem: 4G\n    cpus_per_task: 2\n  services:\n    app:\n      image: python:3.11-slim\n      command: python -c \"print('Hello from Slurm!')\"\n\nOr download the minimal example:\n  curl -fsSLO https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/examples/minimal-batch.yaml"
+            "Pass `-f <path>`, or save this example as compose.yaml:\n\n  slurm:\n    time: \"00:10:00\"\n    mem: 4G\n    cpus_per_task: 2\n  services:\n    app:\n      image: python:3.11-slim\n      command: python -c \"print('Hello from Slurm!')\""
         )
     )]
     SpecFileNotFound { path: PathBuf },

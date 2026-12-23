@@ -746,10 +746,9 @@ pub(crate) fn jobs_export(
         } else {
             let rec =
                 resolve_tracked_record(context, options.job_id.as_deref())?.ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "no tracked submission found for compose file {}",
-                        context.compose_file.value.display()
-                    )
+                    anyhow::anyhow!(crate::job::repository::no_tracked_job_message(
+                        &context.compose_file.value
+                    ))
                 })?;
             vec![rec]
         }
@@ -997,10 +996,9 @@ pub(crate) fn restart(context: ResolvedContext, options: RestartCliOptions) -> R
     };
 
     let record = resolve_tracked_record(&context, options.job_id.as_deref())?.ok_or_else(|| {
-        anyhow::anyhow!(
-            "no tracked submission found for compose file {}",
-            context.compose_file.value.display()
-        )
+        anyhow::anyhow!(crate::job::repository::no_tracked_job_message(
+            &context.compose_file.value
+        ))
     })?;
 
     // Verify job is live and running before writing a control request.
@@ -1786,10 +1784,7 @@ fn likely_failure_cause(
     let state = scheduler_state.to_ascii_uppercase();
     let line = error_line.unwrap_or_default().to_ascii_lowercase();
     let signal = signal.unwrap_or_default().to_ascii_uppercase();
-    let cause = if line.contains("cuda out of memory")
-        || line.contains("outofmemoryerror")
-        || line.contains("cuda error: out of memory")
-    {
+    let cause = if crate::terminal_state::reports_gpu_out_of_memory(&line) {
         "GPU out of memory".to_string()
     } else if state.contains("OUT_OF_MEMORY") {
         "host out of memory (Slurm OUT_OF_MEMORY)".to_string()

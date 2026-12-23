@@ -176,7 +176,7 @@ services:
     // Raw sbatch chatter moves to stderr; stdout carries the result block.
     assert!(stderr_text(&output).contains("Submitted batch job 42424"));
     assert!(submitted_headline(&stdout, "42424"), "{stdout}");
-    assert!(kv_value(&stdout, "cache").is_some(), "{stdout}");
+    assert!(kv_value(&stdout, "logs").is_some(), "{stdout}");
 }
 
 #[test]
@@ -252,7 +252,7 @@ srun = "{}"
     // Raw sbatch chatter moves to stderr; stdout carries the result block.
     assert!(stderr_text(&output).contains("Submitted batch job 12345"));
     assert!(submitted_headline(&stdout, "12345"), "{stdout}");
-    assert!(kv_value(&stdout, "cache").is_some(), "{stdout}");
+    assert!(kv_value(&stdout, "logs").is_some(), "{stdout}");
 }
 
 #[test]

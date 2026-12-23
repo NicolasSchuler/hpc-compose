@@ -688,6 +688,7 @@ dependencies = [
  "shellexpand",
  "ssh-key",
  "tar",
+ "textwrap",
  "thiserror",
  "toml",
  "tracing",

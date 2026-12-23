@@ -132,6 +132,14 @@ impl Cell {
         Self::new(text, Tone::SchedulerState)
     }
 
+    /// A scheduler state with its symbol in front, as on the verdict line.
+    pub(crate) fn marked_scheduler_state(style: &StyleContext, state: &str) -> Self {
+        Self::scheduler_state(match style.scheduler_state_symbol(state) {
+            Some(symbol) => format!("{symbol} {state}"),
+            None => state.to_string(),
+        })
+    }
+
     pub(crate) fn service_status(text: impl Into<String>) -> Self {
         Self::new(text, Tone::ServiceStatus)
     }

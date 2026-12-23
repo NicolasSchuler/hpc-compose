@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use clap::builder::styling::{AnsiColor, Styles};
+use clap::error::{ContextKind, ContextValue};
 use clap::parser::ValueSource;
 use clap::{Arg, ColorChoice, CommandFactory, FromArgMatches, ValueEnum};
 
@@ -221,7 +222,11 @@ pub fn parse_cli_from(raw_args: &[OsString]) -> Cli {
     let mut explicit_files = Vec::new();
     let invocation = Invocation::capture(raw_args, &mut explicit_files);
     let policy = init_early_presentation(&invocation.flags);
-    let mut command = ignore_empty_env_defaults(build_cli_command(), |name| {
+    let mut command = build_cli_command();
+    if asks_for_subcommand_help(&command, &invocation.flags) {
+        command = without_global_options_in_help(command);
+    }
+    let mut command = ignore_empty_env_defaults(command, |name| {
         std::env::var_os(name).is_some_and(|value| value.is_empty())
     })
     .color(match policy {
@@ -235,7 +240,8 @@ pub fn parse_cli_from(raw_args: &[OsString]) -> Cli {
     }
     let matches = command
         .try_get_matches_from_mut(raw_args)
-        .unwrap_or_else(|err| {
+        .unwrap_or_else(|mut err| {
+            improve_subcommand_tip(&mut err);
             if is_bare_logs_follow_mistake(raw_args, &err) {
                 let _ = err.print();
                 eprintln!(
@@ -739,6 +745,89 @@ fn compact_short_help(mut cmd: clap::Command, is_root: bool) -> clap::Command {
         cmd = cmd.mut_subcommand(name, |sub| compact_short_help(sub, false));
     }
     cmd
+}
+
+/// Commands of earlier releases that became an option of another command.
+const MOVED_COMMANDS: [(&str, &str); 3] = [
+    ("submit", "up"),
+    ("tmux", "logs --tmux"),
+    ("replay", "watch --replay"),
+];
+
+/// Names the replacement of a removed command, and puts the likeliest command
+/// first for a typo. Clap ranks by its own measure and also suggests names
+/// that share little more than a few letters.
+fn improve_subcommand_tip(err: &mut clap::Error) {
+    let Some(ContextValue::String(given)) = err.get(ContextKind::InvalidSubcommand).cloned() else {
+        return;
+    };
+    let suggested = err.remove(ContextKind::SuggestedSubcommand);
+    if let Some((_, now)) = MOVED_COMMANDS.iter().find(|(old, _)| *old == given) {
+        let tip = format!("'{given}' is now 'hpc-compose {now}'");
+        err.insert(
+            ContextKind::Suggested,
+            ContextValue::StyledStrs(vec![tip.into()]),
+        );
+        return;
+    }
+    let candidates = match suggested {
+        Some(ContextValue::String(one)) => vec![one],
+        Some(ContextValue::Strings(many)) => many,
+        _ => return,
+    };
+    let names: Vec<&str> = candidates.iter().map(String::as_str).collect();
+    let ranked = crate::suggest::rank_typos(&given, &names);
+    if ranked.is_empty() {
+        // Clap leaves an empty list here, which would print a blank line.
+        if matches!(err.get(ContextKind::Suggested), Some(ContextValue::StyledStrs(tips)) if tips.is_empty())
+        {
+            err.remove(ContextKind::Suggested);
+        }
+    } else {
+        err.insert(
+            ContextKind::SuggestedSubcommand,
+            ContextValue::Strings(ranked.into_iter().map(str::to_string).collect()),
+        );
+    }
+}
+
+/// Whether the arguments ask for the help of a subcommand rather than of
+/// `hpc-compose` itself.
+fn asks_for_subcommand_help(root: &clap::Command, args: &[OsString]) -> bool {
+    let args: Vec<_> = args.iter().skip(1).filter_map(|arg| arg.to_str()).collect();
+    let is_subcommand = |arg: &&str| root.find_subcommand(arg).is_some();
+    if args.first() == Some(&"help") {
+        return args.iter().any(is_subcommand);
+    }
+    let help = args.iter().position(|arg| *arg == "--help");
+    let subcommand = args.iter().position(is_subcommand);
+    matches!((subcommand, help), (Some(subcommand), Some(help)) if subcommand < help)
+}
+
+/// Replaces the global options, which are the same for every command, by a
+/// pointer to `hpc-compose --help`. Applied to the running CLI only: manpages
+/// and completions are built from [`build_cli_command`] and list every option.
+fn without_global_options_in_help(root: clap::Command) -> clap::Command {
+    let globals: Vec<clap::Id> = root
+        .get_arguments()
+        .filter(|arg| arg.is_global_set())
+        .map(|arg| arg.get_id().clone())
+        .collect();
+    let root = globals.into_iter().fold(root, |root, id| {
+        root.mut_arg(id, |arg| arg.hide_long_help(true))
+    });
+    root.mut_subcommands(point_to_global_options)
+}
+
+fn point_to_global_options(command: clap::Command) -> clap::Command {
+    let note = "Global options (-f, --profile, -v, ...): hpc-compose --help";
+    let text = match command.get_after_long_help().map(ToString::to_string) {
+        Some(text) if !text.trim().is_empty() => format!("{text}\n\n{note}"),
+        _ => note.to_string(),
+    };
+    command
+        .after_long_help(text)
+        .mut_subcommands(point_to_global_options)
 }
 
 /// Detects Docker-reflex `hpc-compose logs -f` (bare `-f` with no value) so

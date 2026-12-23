@@ -101,7 +101,11 @@ pub(crate) fn artifact_export_configured(plan: &RuntimePlan) -> bool {
 }
 
 pub(crate) fn print_prepare_summary(summary: &PrepareSummary) {
-    for service in &summary.services {
+    // Services without an image, as with the host runtime, have nothing to report.
+    let prepared = summary.services.iter().filter(|service| {
+        service.base_image.is_some() || !service.runtime_image.path.as_os_str().is_empty()
+    });
+    for service in prepared {
         if let Some(base) = &service.base_image {
             println!(
                 "[service {} {}] base image {}",
@@ -162,7 +166,8 @@ pub(crate) fn print_submit_result(result: &SubmitResult<'_>, quiet: bool) -> io:
         }
         return Ok(());
     }
-    write_submit_result(&mut stdout, &StyleContext::stdout(), result)?;
+    let details = crate::diagnostics::verbose();
+    write_submit_result(&mut stdout, &StyleContext::stdout(), result, details)?;
     if let (Some(record), Some(_)) = (result.record, result.tracked_metadata_path) {
         print_next_steps(&submit_next_commands_for_record(
             record,
@@ -177,6 +182,7 @@ pub(super) fn write_submit_result(
     writer: &mut impl Write,
     style: &StyleContext,
     result: &SubmitResult<'_>,
+    details: bool,
 ) -> io::Result<()> {
     let service_count = result.plan.ordered_services.len();
     let noun = if service_count == 1 {
@@ -207,9 +213,11 @@ pub(super) fn write_submit_result(
             pairs.push(("batch log", record.batch_log.display().to_string()));
         }
     }
-    pairs.push(("cache", result.plan.cache_dir.display().to_string()));
-    if let Some(path) = result.tracked_metadata_path {
-        pairs.push(("track", path.display().to_string()));
+    if details {
+        pairs.push(("cache", result.plan.cache_dir.display().to_string()));
+        if let Some(path) = result.tracked_metadata_path {
+            pairs.push(("track", path.display().to_string()));
+        }
     }
     write_kv_block(writer, style, 2, &pairs)
 }
@@ -221,6 +229,7 @@ pub(crate) fn print_dry_run_result(
     script_path: &Path,
     local: bool,
     quiet: bool,
+    details: bool,
 ) -> io::Result<()> {
     let mut stdout = io::stdout();
     if quiet {
@@ -232,6 +241,7 @@ pub(crate) fn print_dry_run_result(
         plan,
         script_path,
         local,
+        details,
     )
 }
 
@@ -241,6 +251,7 @@ pub(super) fn write_dry_run_result(
     plan: &RuntimePlan,
     script_path: &Path,
     local: bool,
+    details: bool,
 ) -> io::Result<()> {
     let skipped = if local {
         "local launch"
@@ -259,20 +270,23 @@ pub(super) fn write_dry_run_result(
         style.info(style.glyph_ok()),
         style.muted(&format!("({service_count} {noun})"))
     )?;
-    write_kv_block(
-        writer,
-        style,
-        2,
-        &[
-            ("script", script_path.display().to_string()),
-            ("cache", plan.cache_dir.display().to_string()),
-        ],
-    )?;
+    let mut paths = vec![("script", script_path.display().to_string())];
+    if details {
+        paths.push(("cache", plan.cache_dir.display().to_string()));
+    }
+    write_kv_block(writer, style, 2, &paths)?;
     if local {
         return Ok(());
     }
     write_section(writer, style, "Allocation")?;
-    write_kv_block(writer, style, 2, &allocation_summary_rows(plan))?;
+    let mut rows = allocation_summary_rows(plan);
+    if !details {
+        rows.retain(|(key, value)| *key != "backend" && !(*key == "gpus" && value == "none"));
+    }
+    write_kv_block(writer, style, 2, &rows)?;
+    if !details {
+        return Ok(());
+    }
     let line_note = std::fs::read_to_string(script_path)
         .ok()
         .map(|text| text.lines().count())
@@ -747,6 +761,7 @@ mod tests {
             &StyleContext::plain(),
             &gpu_and_cpu,
             Path::new("/project/job.sbatch"),
+            false,
             false,
         )
         .expect("write dry run");

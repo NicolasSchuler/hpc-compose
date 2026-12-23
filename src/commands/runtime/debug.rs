@@ -24,6 +24,7 @@ pub(crate) fn debug(
     format: Option<OutputFormat>,
     quiet: bool,
     verbose: bool,
+    full: bool,
 ) -> Result<()> {
     let output_format = output::resolve_output_format(format);
     let mut notes = Vec::new();
@@ -125,7 +126,7 @@ pub(crate) fn debug(
             recommendation,
             preflight: preflight_json,
         };
-        emit_debug_report(&report, output_format, archive_mode)?;
+        emit_debug_report(&report, output_format, archive_mode, true, verbose)?;
         if preflight_failed {
             return Err(crate::exit::already_reported(
                 crate::exit::EnvironmentError::new("preflight failed"),
@@ -218,7 +219,11 @@ pub(crate) fn debug(
         status_snapshot.queue_diagnostics.as_ref(),
         &status_snapshot.record.job_id,
         diagnosis_context,
-    );
+    )
+    .or_else(|| {
+        let failed = status_snapshot.failed_service()?;
+        crate::terminal_state::diagnose_log_line(failure_line(&service_logs, &failed.service_name)?)
+    });
     let (next_command, recommendation) = debug_guidance(
         diagnosis_context,
         &status_snapshot,
@@ -241,7 +246,13 @@ pub(crate) fn debug(
         recommendation,
         preflight: preflight_json,
     };
-    emit_debug_report(&report, output_format, archive_mode)?;
+    emit_debug_report(
+        &report,
+        output_format,
+        archive_mode,
+        full || run_preflight_again,
+        verbose,
+    )?;
     if preflight_failed {
         return Err(crate::exit::already_reported(
             crate::exit::EnvironmentError::new("preflight failed"),
@@ -281,6 +292,8 @@ fn emit_debug_report(
     report: &DebugReport,
     output_format: OutputFormat,
     archive_mode: bool,
+    full: bool,
+    verbose: bool,
 ) -> Result<()> {
     match output_format {
         OutputFormat::Json => {
@@ -292,32 +305,48 @@ fn emit_debug_report(
         }
         OutputFormat::Text => {
             if !report.tracked {
-                println!(
-                    "{}",
-                    hpc_compose::term::styled_label(
-                        "compose file",
-                        &report.compose_file.display().to_string()
-                    )
-                );
-                println!("tracked job: none");
-                print_debug_summary(&report.summary);
                 for note in &report.notes {
-                    println!("note: {note}");
+                    println!("{note}");
                 }
-                println!("recommendation: {}", report.recommendation);
+                // The note for a folder without jobs names the next step.
+                if report.notes.is_empty() || archive_mode {
+                    println!("{}", report.recommendation);
+                }
                 return Ok(());
             }
             if let Some(verdict) = build_debug_verdict(report) {
                 println!("{verdict}");
             }
-            print_debug_summary(&report.summary);
+            // A job that succeeded has nothing to debug: the verdict and one
+            // next step are the whole answer unless more was asked for.
+            let succeeded = report
+                .status
+                .as_ref()
+                .is_some_and(|status| status.scheduler.terminal && !status.scheduler.failed)
+                && report.summary.failed_service.is_none();
+            if succeeded && !full {
+                println!("Next: {}", report.summary.next_command);
+                for note in &report.notes {
+                    println!("note: {note}");
+                }
+                return Ok(());
+            }
+            print_debug_summary(&report.summary, &report.recommendation);
             if let Some(status) = report.status.as_ref() {
-                // The verdict and diagnosis already lead the debug summary
-                // above; `status` renders the job header, service table, and
-                // compose file once (`ANA-17`, `CLI-20`), so we neither repeat
-                // `compose file:` above nor duplicate a second `ps` table here.
-                output::print_status_snapshot_for_mode(status, None, archive_mode)
-                    .context("failed to write debug status output")?;
+                // `status` renders the job header and the service table once
+                // (`ANA-17`, `CLI-20`). The diagnosis is above and the logs
+                // follow below, so both are left out here.
+                output::print_status_view(
+                    status,
+                    None,
+                    output::StatusView {
+                        archive: archive_mode,
+                        details: verbose,
+                        logs: false,
+                        cwd: None,
+                    },
+                )
+                .context("failed to write debug status output")?;
             } else if let Some(ps) = report.ps.as_ref() {
                 println!(
                     "{}",
@@ -333,26 +362,82 @@ fn emit_debug_report(
                 output::print_ps_snapshot(ps, true, None)
                     .context("failed to write debug ps output")?;
             }
-            if let Some(batch_log) = report.batch_log.as_ref() {
-                print_debug_log_tail("Batch log", batch_log);
-            }
-            if !report.service_logs.is_empty() {
-                println!(
-                    "{}",
-                    hpc_compose::term::styled_section_header("Service log tails:")
-                );
-                for log in &report.service_logs {
-                    let label = log.service_name.as_deref().unwrap_or("service");
-                    print_debug_log_tail(label, log);
+            let logs = || report.batch_log.iter().chain(&report.service_logs);
+            if logs().any(|log| log.present) {
+                let failed = report.summary.failed_service.as_deref().filter(|_| !full);
+                let (shown, others) = logs_to_show(logs().collect(), failed);
+                for log in shown {
+                    print_debug_log_tail(log.service_name.as_deref().unwrap_or("batch"), log);
                 }
+                if !others.is_empty() {
+                    println!("\nOther logs: {}. Add -v to see them.", others.join(", "));
+                }
+            } else {
+                output::write_no_logs(
+                    &mut std::io::stdout(),
+                    &hpc_compose::term::StyleContext::stdout(),
+                    archive_mode,
+                )
+                .context("failed to write debug log output")?;
             }
             for note in &report.notes {
                 println!("note: {note}");
             }
-            println!("recommendation: {}", report.recommendation);
         }
     }
     Ok(())
+}
+
+/// The logs worth reading first, and the names of the rest. With a failed
+/// service these are its own log and a batch log that says something; without
+/// one, all of them.
+fn logs_to_show<'a>(
+    logs: Vec<&'a DebugLogTail>,
+    failed_service: Option<&str>,
+) -> (Vec<&'a DebugLogTail>, Vec<&'a str>) {
+    let Some(failed_service) = failed_service else {
+        return (logs, Vec::new());
+    };
+    let (shown, rest): (Vec<_>, Vec<_>) =
+        logs.into_iter()
+            .partition(|log| match log.service_name.as_deref() {
+                Some(service) => service == failed_service,
+                None => !log.lines.is_empty(),
+            });
+    let others = rest
+        .into_iter()
+        .filter(|log| !log.lines.is_empty())
+        .map(|log| log.service_name.as_deref().unwrap_or("batch"))
+        .collect();
+    (shown, others)
+}
+
+/// The line of a service's log that best says why it failed: the last error,
+/// or the start of a traceback when nothing names the error itself.
+fn failure_line<'a>(logs: &'a [DebugLogTail], service: &str) -> Option<&'a str> {
+    let log = logs
+        .iter()
+        .find(|log| log.service_name.as_deref() == Some(service))?;
+    let last = |matches: fn(&str) -> bool| {
+        let line = log.lines.iter().rev().find(|line| matches(line))?;
+        Some(line.trim())
+    };
+    last(|line| line_looks_like_failure_cause(line) && !starts_traceback(line))
+        .or_else(|| last(starts_traceback))
+}
+
+fn starts_traceback(line: &str) -> bool {
+    contains_ascii_word(&line.to_ascii_lowercase(), "traceback")
+}
+
+/// Whether the line starts with an exception's name, as the last line of a
+/// Python traceback does: `torch.OutOfMemoryError: CUDA out of memory`.
+fn names_an_exception(line: &str) -> bool {
+    let name = line.trim().split(':').next().unwrap_or_default();
+    (name.ends_with("Error") || name.ends_with("Exception"))
+        && name
+            .bytes()
+            .all(|byte| is_ascii_word_byte(byte) || byte == b'.')
 }
 
 fn is_ascii_word_byte(byte: u8) -> bool {
@@ -427,6 +512,7 @@ fn line_looks_like_failure_cause(line: &str) -> bool {
         || contains_ascii_word(&lower, "oom")
         || contains_ascii_word(&lower, "killed")
         || contains_non_zero_error_word(&lower)
+        || names_an_exception(line)
 }
 
 /// Concise top-line verdict for `debug` text output, answering whether anything
@@ -444,17 +530,8 @@ fn build_debug_verdict(report: &DebugReport) -> Option<String> {
             .duration_seconds
             .map(|secs| format!(" after {}", crate::time_util::format_duration_human(secs)))
             .unwrap_or_default();
-        let first_err = report
-            .service_logs
-            .iter()
-            .find(|log| log.service_name.as_deref() == Some(failed.service_name.as_str()))
-            .and_then(|log| {
-                log.lines
-                    .iter()
-                    .rev()
-                    .find(|line| line_looks_like_failure_cause(line))
-            })
-            .map(|line| format!("; log: {}", line.trim()));
+        let first_err = failure_line(&report.service_logs, &failed.service_name)
+            .map(|line| format!("; log: {line}"));
         return Some(format!(
             "{} service '{}' failed{exit_detail}{duration_detail}{}",
             style.danger("Verdict:"),
@@ -503,19 +580,13 @@ fn build_debug_verdict(report: &DebugReport) -> Option<String> {
     ))
 }
 
-fn print_debug_summary(summary: &DebugSummary) {
-    println!(
-        "{}",
-        hpc_compose::term::styled_section_header("Debug summary:")
-    );
-    if let Some(state) = summary.scheduler_state.as_deref() {
-        println!("  scheduler state: {state}");
-    }
-    if let Some(service) = summary.failed_service.as_deref() {
-        println!("  failed service: {service}");
-    }
-    if let Some(exit_code) = summary.exit_code {
-        println!("  exit code: {exit_code}");
+/// The answer below the verdict: cause, fix and next command of a diagnosed
+/// failure, or the recommendation, which names the next command itself. State,
+/// service and exit code are on the verdict line.
+fn print_debug_summary(summary: &DebugSummary, recommendation: &str) {
+    if summary.likely_cause.is_none() && summary.fix.is_none() {
+        println!("  {recommendation}");
+        return;
     }
     if let Some(cause) = summary.likely_cause.as_deref() {
         println!("  likely cause: {cause}");
@@ -524,27 +595,22 @@ fn print_debug_summary(summary: &DebugSummary) {
         println!("  fix: {fix}");
     }
     println!("  next command: {}", summary.next_command);
-    if let Some(path) = summary.log_path.as_ref() {
-        println!("  relevant log: {}", path.display());
-    }
 }
 
 fn print_debug_log_tail(label: &str, log: &DebugLogTail) {
+    println!();
     println!(
-        "{} {} (present: {})",
-        hpc_compose::term::styled_section_header(label),
+        "{} {}",
+        hpc_compose::term::styled_section_header(&format!("{label} log:")),
         log.path.display(),
-        if log.present { "yes" } else { "no" }
     );
     if let Some(note) = &log.note {
-        println!("  note: {note}");
+        println!("  {note}");
+    } else if log.lines.is_empty() {
+        println!("  (empty)");
     }
-    if log.lines.is_empty() {
-        println!("  <no log lines>");
-    } else {
-        for line in &log.lines {
-            println!("  {line}");
-        }
+    for line in &log.lines {
+        println!("  {line}");
     }
 }
 
@@ -640,6 +706,14 @@ fn debug_guidance(
         );
         return (next, recommendation);
     }
+    if snapshot.scheduler.failed
+        && let Some(failed) = failed_service
+    {
+        let name = crate::shell_quote::quote_if_needed_for_display(failed);
+        let next = format!("hpc-compose logs{target} --service {name}");
+        let recommendation = format!("Read the end of its log; `{next}` prints the whole file.");
+        return (next, recommendation);
+    }
     if snapshot.scheduler.failed {
         let next = if preflight_was_run {
             logs
@@ -648,11 +722,11 @@ fn debug_guidance(
         };
         let recommendation = if preflight_was_run {
             format!(
-                "The tracked job failed. Inspect the batch log above and use `{next}` for service logs."
+                "The tracked job failed. Read the batch log, and use `{next}` for service logs."
             )
         } else {
             format!(
-                "The tracked job failed. Run `{next}` to check prerequisites, then inspect the batch log above."
+                "The tracked job failed. Read the batch log, and use `{next}` to check prerequisites."
             )
         };
         (next, recommendation)
@@ -664,15 +738,19 @@ fn debug_guidance(
             .is_some_and(|path| !path.trim().is_empty());
         let next = if export_configured {
             format!("hpc-compose artifacts{target}")
-        } else {
+        } else if service.is_some() {
             logs
+        } else {
+            format!("hpc-compose stats{target} --receipt")
         };
         let recommendation = if export_configured {
             format!("The tracked job is terminal. Use `{next}` to export its configured artifacts.")
-        } else {
+        } else if service.is_some() {
             format!(
                 "The tracked job is terminal. Use `{next}` to review its service logs; no artifact export directory was configured."
             )
+        } else {
+            format!("The tracked job is terminal. Use `{next}` to review the run.")
         };
         (next, recommendation)
     } else if snapshot.scheduler.source == hpc_compose::job::repository::SchedulerSource::LocalOnly
@@ -792,11 +870,54 @@ mod tests {
             "finished with 3 errors",
             "errors: 2 failed checks",
             "ERROR: aborting (0 errors allowed)",
+            "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB",
+            "KeyError: 'lr'",
         ] {
             assert!(
                 line_looks_like_failure_cause(real_failure),
                 "failure line must match: {real_failure:?}"
             );
         }
+    }
+
+    fn log(service: Option<&str>, lines: &[&str]) -> DebugLogTail {
+        DebugLogTail {
+            service_name: service.map(str::to_string),
+            path: PathBuf::from("unused.log"),
+            present: true,
+            lines: lines.iter().map(|line| line.to_string()).collect(),
+            note: None,
+        }
+    }
+
+    #[test]
+    fn a_traceback_is_summed_up_by_the_error_it_ends_with() {
+        let traceback = "Traceback (most recent call last):";
+        let named = [log(
+            Some("trainer"),
+            &["step 12", traceback, "  File \"t.py\"", "KeyError: 'lr'"],
+        )];
+        assert_eq!(failure_line(&named, "trainer"), Some("KeyError: 'lr'"));
+        assert_eq!(failure_line(&named, "other"), None);
+        // Cut off before the error: the traceback itself is still a lead.
+        let cut = [log(Some("trainer"), &[traceback, "  File \"t.py\""])];
+        assert_eq!(failure_line(&cut, "trainer"), Some(traceback));
+    }
+
+    #[test]
+    fn a_failed_service_shows_its_own_log_and_names_the_others() {
+        let logs = [
+            log(None, &[]),
+            log(Some("tensorboard"), &["ready"]),
+            log(Some("trainer"), &["boom"]),
+        ];
+        let names = |logs: &[&DebugLogTail]| -> Vec<Option<String>> {
+            logs.iter().map(|log| log.service_name.clone()).collect()
+        };
+        let (shown, others) = logs_to_show(logs.iter().collect(), Some("trainer"));
+        assert_eq!(names(&shown), [Some("trainer".to_string())]);
+        assert_eq!(others, ["tensorboard"]);
+        let (shown, others) = logs_to_show(logs.iter().collect(), None);
+        assert_eq!((shown.len(), others.len()), (3, 0));
     }
 }
