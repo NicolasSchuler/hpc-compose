@@ -7,6 +7,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-23
+
 ### Added
 
 - **Run receipt at the end of a watched run (`up`, `watch`, `--no-receipt`):** Once the job an attached `up` or `watch` followed has completed or failed, the final watch summary is followed by the summary run receipt and the `stats --receipt` command for the full one. `--no-receipt` or `--quiet` leaves it out, detached and `--format json` output never carries it, and it never changes the exit code. A terminal or locale without UTF-8 glyphs (`LC_ALL=C`, `TERM=dumb`, or `watch --glyphs ascii`) gets the same receipt in ASCII (as does `stats --receipt`). A job whose tracked state never recorded how it ended gets no automatic receipt; one whose logs and metric samples exceed 16 MiB gets the `stats --receipt` command instead; and when the tracked state and the scheduler's final state disagree (for example `COMPLETED` against `OUT_OF_MEMORY`) the receipt is left out and one line names both. `stats --remote --receipt` (including `--receipt-layout` and `--co2-g-per-kwh`) is now supported over SSH, so both `up --remote` and `watch --remote` print the laptop-ready `stats --remote=... --receipt` hint, and `up --remote --no-receipt` forwards the flag.
