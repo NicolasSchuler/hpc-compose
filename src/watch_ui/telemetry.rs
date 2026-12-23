@@ -1164,21 +1164,33 @@ pub(super) fn requested_resources(record: &SubmissionRecord) -> Vec<String> {
         format!("{number} {noun}{plural}")
     };
     let tasks = request.ntasks.filter(|tasks| *tasks > 1);
+    let tasks_per_node = request.ntasks_per_node.filter(|tasks| *tasks > 1);
+    let multi_task = tasks.is_some() || tasks_per_node.is_some();
     let cpus = request.cpus_per_task.map(|cpus| {
-        let each = if tasks.is_some() { " per task" } else { "" };
+        let each = if multi_task { " per task" } else { "" };
         format!("{}{each}", count(cpus, "CPU"))
     });
-    let gpus = request.gpus.filter(|gpus| *gpus > 0).map_or_else(
-        || {
-            let per_node = request.gpus_per_node.filter(|gpus| *gpus > 0);
-            per_node.map(|gpus| format!("{} per node", count(gpus, "GPU")))
-        },
-        |gpus| Some(count(gpus, "GPU")),
-    );
+    let gpus = request
+        .gpus
+        .filter(|gpus| *gpus > 0)
+        .map(|gpus| count(gpus, "GPU"))
+        .or_else(|| {
+            request
+                .gpus_per_node
+                .filter(|gpus| *gpus > 0)
+                .map(|gpus| format!("{} per node", count(gpus, "GPU")))
+        })
+        .or_else(|| {
+            request
+                .gpus_per_task
+                .filter(|gpus| *gpus > 0)
+                .map(|gpus| format!("{} per task", count(gpus, "GPU")))
+        });
     [
         request.nodes.map(|nodes| count(nodes, "node")),
         gpus.or(request.gres),
         tasks.map(|tasks| count(tasks, "task")),
+        tasks_per_node.map(|tasks| format!("{} per node", count(tasks, "task"))),
         cpus,
         request.mem.map(|mem| format!("{mem} memory")),
         request.partition.map(|name| format!("partition {name}")),

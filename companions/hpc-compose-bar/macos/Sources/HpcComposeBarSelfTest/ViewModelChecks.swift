@@ -345,6 +345,9 @@ func viewModelAndTokenChecks(designTokensPath: String?) throws {
     check(PetTintRole(state: .loading, attention: .progressing, freshness: .live) == .neutral
             && PetTintRole(state: .alert, attention: .degraded, freshness: .live) == .degraded,
           "loading is calm and degraded is amber")
+    check(PetState.celebrating.frames == [.celebrateHop] && PetState.celebrating.frames.count == 1
+            && PetState.alert.frames == [.alertBounce] && PetState.alert.frames.count == 1,
+          "celebrating and alert stay single-frame instead of looping forever")
 
     // The parts of a toast: a verb that is never cut, the name, the rest.
     let arrayToast = pending.first { if case .array = $0 { return true } else { return false } }

@@ -184,6 +184,7 @@ final class BarViewModel: ObservableObject {
     private var watcher: SnapshotDirectoryWatcher?
     private var localProjectWatchers: [String: SnapshotDirectoryWatcher] = [:]
     private var localWatchDebounce: Task<Void, Never>?
+    private var freshlyReadyTasks: [String: Task<Void, Never>] = [:]
     private var observers: [NSObjectProtocol] = []
     private var pollLoop: Task<Void, Never>?
     private var pollCoalescer = PollCoalescer()
@@ -232,6 +233,7 @@ final class BarViewModel: ObservableObject {
         guard mode == .interactive else { return }
         let summary = defaults.object(forKey: BarDefaults.fleetSummary) as? Bool ?? true
         if summary != showFleetSummary { showFleetSummary = summary }
+        if !petEnabled { hopDue = false }
     }
 
     /// Preview mode only: show `snapshot` as example data, as the Show
@@ -268,8 +270,12 @@ final class BarViewModel: ObservableObject {
             }
         }
         notifier?.onDismissAlert = { [weak self] key, dismissal in
-            guard let self, let job = self.monitoredSnapshot?.jobs.first(where: { $0.id == key }) else { return }
-            self.dismissAlert(of: job, dismissal)
+            guard let self,
+                  !self.monitoredIsExample,
+                  let job = self.monitoredSnapshot?.jobs.first(where: { $0.id == key }),
+                  job.dismissal(nowUnix: unixTimestamp()) == dismissal
+            else { return }
+            await self.dismissAlert(of: job, dismissal)
         }
         notifier?.onDelivered = { [weak self] id in
             guard let self else { return }
@@ -339,22 +345,68 @@ final class BarViewModel: ObservableObject {
         if let previousAttention, previousAttention != snap.worstAttention, menuBarIconStyle == .pet {
             triggerOneShotBlink()
         }
-        show(news)
+        if snap.worstAttention == .actionRequired || snap.demo || !motionAllowed || !petEnabled {
+            hopDue = false
+        }
+        if !motionAllowed {
+            clearFreshlyReady()
+        }
+        show(news, isDemo: snap.demo)
         iconInputsChanged?()
     }
 
+    /// Whether Batch the lynx is enabled in the popover (`BarDefaults.petEnabled`).
+    var petEnabled: Bool {
+        defaults.object(forKey: BarDefaults.petEnabled) as? Bool ?? true
+    }
+
+    private func clearFreshlyReady() {
+        for task in freshlyReadyTasks.values { task.cancel() }
+        freshlyReadyTasks.removeAll()
+        if !freshlyReady.isEmpty { freshlyReady = [] }
+    }
+
     /// Ready services glow for two seconds while the popover is open; the hop
-    /// waits until it is opened. Neither happens while motion is off.
-    private func show(_ news: GoodNews) {
-        guard motionAllowed else { return }
-        hopDue = hopDue || news.jobCompleted
-        guard isPopoverShown, !news.readyServices.isEmpty else { return }
-        freshlyReady = news.readyServices
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(2))
-            guard let self, self.freshlyReady == news.readyServices else { return }
-            withAnimation(.easeOut(duration: 0.6)) { self.freshlyReady = [] }
+    /// waits until it is opened. Neither happens while motion is off or on
+    /// example data.
+    private func show(_ news: GoodNews, isDemo: Bool) {
+        guard motionAllowed, !isDemo else { return }
+        if petEnabled, news.jobCompleted {
+            hopDue = true
         }
+        guard isPopoverShown, !news.readyServices.isEmpty else { return }
+        freshlyReady.formUnion(news.readyServices)
+        for key in news.readyServices {
+            freshlyReadyTasks[key]?.cancel()
+            freshlyReadyTasks[key] = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, let self else { return }
+                self.freshlyReadyTasks.removeValue(forKey: key)
+                guard self.freshlyReady.contains(key) else { return }
+                if self.motionAllowed {
+                    withAnimation(.easeOut(duration: 0.6)) {
+                        _ = self.freshlyReady.remove(key)
+                    }
+                } else {
+                    self.freshlyReady.remove(key)
+                }
+            }
+        }
+    }
+
+    /// Current Unix timestamp for time-dependent card state: deterministic
+    /// (`snapshot?.generatedAtUnix`) in `.preview` mode, wall clock otherwise.
+    var currentNowUnix: UInt64 {
+        _ = clockTick
+        if mode == .preview, let generated = snapshot?.generatedAtUnix {
+            return generated
+        }
+        return unixTimestamp()
+    }
+
+    /// Whether `job` currently has an active snooze (never true for terminal jobs).
+    func isSnoozed(_ job: JobCardSnapshot) -> Bool {
+        !job.terminal && job.isSnoozed(nowUnix: currentNowUnix)
     }
 
     /// Whether the pet hops now; asking uses the hop up.
@@ -417,7 +469,12 @@ final class BarViewModel: ObservableObject {
     /// Shows a job of a compact list as its card, or as one line again.
     func setOpen(_ job: JobCardSnapshot, _ open: Bool) {
         animated {
-            if open { openRowIds.insert(job.id) } else { openRowIds.remove(job.id) }
+            if open {
+                openRowIds.insert(job.id)
+            } else {
+                openRowIds.remove(job.id)
+                expandedJobIds.remove(job.id)
+            }
         }
     }
 
@@ -446,10 +503,19 @@ final class BarViewModel: ObservableObject {
         switch key {
         case .move(let step):
             guard let next = movedSelection(in: jobs.map(\.id), from: selected?.id, by: step) else { return false }
-            selectedJobId = next
+            if selectedJobId != next {
+                selectedJobId = next
+                if let nextJob = jobs.first(where: { $0.id == next }) {
+                    announceKeyboardSelection(nextJob)
+                }
+            }
         case .jump(let number):
-            guard number <= jobs.count else { return false }
-            selectedJobId = jobs[number - 1].id
+            guard number >= 1, number <= jobs.count else { return false }
+            let nextJob = jobs[number - 1]
+            if selectedJobId != nextJob.id {
+                selectedJobId = nextJob.id
+                announceKeyboardSelection(nextJob)
+            }
         case .toggleDetails:
             guard let selected else { return false }
             if usesCompactRows(entries) {
@@ -477,16 +543,51 @@ final class BarViewModel: ObservableObject {
             guard let selected else { return false }
             copyText(selected.jobId)
         case .leave:
-            if !searchText.isEmpty { searchText = "" }
-            else if selectedJobId != nil { selectedJobId = nil }
-            else if filter != .all { animated { filter = .all } }
-            else { return false }
+            switch resolvePopoverLeave(
+                searchText: searchText,
+                selectedJobId: &selectedJobId,
+                visibleJobIds: jobs.map(\.id),
+                filter: filter
+            ) {
+            case .clearSearch:
+                searchText = ""
+            case .clearSelection:
+                break
+            case .clearFilter:
+                animated { filter = .all }
+            case .closePopover:
+                return false
+            }
         }
         return true
     }
 
+    private func announceKeyboardSelection(_ job: JobCardSnapshot) {
+        guard mode == .interactive, let app = NSApp else { return }
+        let element: Any = app.keyWindow ?? app
+        let announcement = "\(job.displayName), \(job.compactStatus), job \(job.jobId)"
+        NSAccessibility.post(
+            element: element,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: announcement,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ]
+        )
+    }
+
     /// The pointer or Tab took over from the arrow keys.
     func clearSelection() { selectedJobId = nil }
+
+    private func resetListPresentationState() {
+        filter = .all
+        searchText = ""
+        selectedJobId = nil
+        expandedJobIds = []
+        openRowIds = []
+        expandedArrayIds = []
+        evidenceJobIds = []
+    }
 
     // MARK: Example data
 
@@ -513,8 +614,7 @@ final class BarViewModel: ObservableObject {
                 let example = try JSONDecoder().decode(BarSnapshot.self, from: Data(result.stdout.utf8))
                 withAnimation(motionAllowed ? .easeInOut(duration: 0.2) : nil) {
                     exampleSnapshot = example
-                    filter = .all
-                    searchText = ""
+                    resetListPresentationState()
                 }
             } catch {
                 lastError = "Example data unavailable: \(error.localizedDescription)"
@@ -526,16 +626,16 @@ final class BarViewModel: ObservableObject {
     /// --demo`) is replaced by an ordinary poll.
     func exitExampleData() {
         if exampleSnapshot == nil, monitoredIsExample {
+            withAnimation(motionAllowed ? .easeInOut(duration: 0.2) : nil) {
+                resetListPresentationState()
+            }
             refreshNow()
             return
         }
         guard exampleSnapshot != nil else { return }
         withAnimation(motionAllowed ? .easeInOut(duration: 0.2) : nil) {
             exampleSnapshot = nil
-            expandedJobIds = []
-            openRowIds = []
-            expandedArrayIds = []
-            searchText = ""
+            resetListPresentationState()
         }
         refreshToasts()
     }
@@ -762,9 +862,11 @@ final class BarViewModel: ObservableObject {
         let everyAlertSounds = defaults.object(forKey: BarDefaults.soundForUrgentOnly) as? Bool == false
         for var banner in banners {
             if everyAlertSounds { banner.sound = true }
-            if isPopoverShown {
-                // No banner over an open popover; the alert still counts as
-                // announced, so closing the popover does not post it later.
+            if isPopoverShown && !isShowingExample {
+                // No banner over an open popover showing the user's own jobs;
+                // the alert still counts as announced, so closing the popover
+                // does not post it later. While viewing example data, real
+                // toasts are hidden so native banners keep posting.
                 remember(banner.id, in: &announced, defaultsKey: BarDefaults.announcedTransitions)
             } else {
                 notifier?.post(banner)
@@ -968,6 +1070,7 @@ final class BarViewModel: ObservableObject {
                 return
             }
             let alert = RerunConfirmation.makeAlert(job: job, command: command)
+            NSApp.activate()
             guard alert.runModal() == ConfirmationDialog.changeResponse else { return }
             guard !isShowingExample else { return }
             runAction(args + ["--expect-command", command])
@@ -984,30 +1087,46 @@ final class BarViewModel: ObservableObject {
               actions.changeUnavailable == nil
         else { return }
         let alert = StopConfirmation.makeAlert(job: job, withdraw: change == .withdraw)
+        NSApp.activate()
         guard alert.runModal() == ConfirmationDialog.changeResponse else { return }
         open(change.action, job: job)
     }
 
     /// The dismissal to offer for `job` now; `nil` when there is none.
     func dismissal(for job: JobCardSnapshot) -> AlertDismissal? {
-        _ = clockTick
-        return isShowingExample ? nil : job.dismissal(nowUnix: unixTimestamp())
+        return isShowingExample ? nil : job.dismissal(nowUnix: currentNowUnix)
     }
 
     /// Marks `job` as seen or mutes it. The CLI rewrites snapshot.json, which
     /// updates the card, the counts, and the menu bar icon.
     func dismissAlert(of job: JobCardSnapshot) {
         guard let dismissal = dismissal(for: job) else { return }
-        dismissAlert(of: job, dismissal)
+        Task { await dismissAlert(of: job, dismissal) }
     }
 
-    /// The toast about the job goes too: the user has answered it.
-    private func dismissAlert(of job: JobCardSnapshot, _ dismissal: AlertDismissal) {
-        for transition in monitoredSnapshot?.transitions ?? [] where transition.cardKey == job.id {
+    /// Runs `ack` or `snooze` first; only on success acknowledges matching
+    /// transitions (for `.snooze`, non-urgent transitions only so failures and
+    /// urgent alerts remain visible), removes matching Notification Center
+    /// banners, and reloads `snapshot.json`.
+    private func dismissAlert(of job: JobCardSnapshot, _ dismissal: AlertDismissal) async {
+        guard mode == .interactive else { return }
+        let args = dismissal.arguments(for: job)
+        let result = await BarCli.run(args, timeoutSeconds: 10)
+        if let diagnostic = result.diagnostic {
+            lastError = "\(args.first ?? "Action") failed: \(diagnostic)"
+            return
+        }
+        lastError = nil
+        for transition in monitoredSnapshot?.transitions ?? [] where shouldAcknowledgeTransition(
+            transition,
+            forCardKey: job.id,
+            dismissal: dismissal
+        ) {
             remember(transition.id, in: &acknowledged, defaultsKey: BarDefaults.acknowledgedTransitions)
         }
         refreshToasts()
-        runAction(dismissal.arguments(for: job))
+        notifier?.removeDeliveredNotifications(forCardKey: job.id, matching: dismissal)
+        reloadSnapshot()
     }
 
     /// Opens an interactive SSH sign-in for a cluster session, preserving
@@ -1276,7 +1395,11 @@ final class BarViewModel: ObservableObject {
         lastBlinkAt = Date()
         Task { @MainActor [weak self] in
             for frame in [PetBlinkFrame.squashOld, .closedNew, .squashNew] {
-                self?.blinkFrame = frame
+                guard let self, self.motionAllowed else {
+                    self?.blinkFrame = nil
+                    return
+                }
+                self.blinkFrame = frame
                 try? await Task.sleep(for: .milliseconds(30))
             }
             self?.blinkFrame = nil
@@ -1286,6 +1409,10 @@ final class BarViewModel: ObservableObject {
     private func refreshMotionAllowed() {
         motionAllowed = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        if !motionAllowed {
+            hopDue = false
+            clearFreshlyReady()
+        }
         if let snap = monitoredSnapshot {
             scheduleStaleExpiry(for: snap)
             updatePollLoop()

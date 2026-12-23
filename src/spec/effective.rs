@@ -681,9 +681,11 @@ fn slurm_mapping_requests_gpu(map: &serde_norway::Mapping) -> bool {
 pub(crate) struct SnapshotResources {
     pub(crate) nodes: Option<u64>,
     pub(crate) ntasks: Option<u64>,
+    pub(crate) ntasks_per_node: Option<u64>,
     pub(crate) cpus_per_task: Option<u64>,
     pub(crate) gpus: Option<u64>,
     pub(crate) gpus_per_node: Option<u64>,
+    pub(crate) gpus_per_task: Option<u64>,
     pub(crate) gres: Option<String>,
     pub(crate) mem: Option<String>,
     pub(crate) partition: Option<String>,

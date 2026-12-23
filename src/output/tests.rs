@@ -5201,3 +5201,101 @@ fn write_events_report_keeps_delta_columns_aligned_when_ansi_color_is_enabled() 
         "ANSI-styled event rows must align identically to plain rows:\n{stripped}"
     );
 }
+
+#[test]
+fn status_verbose_shows_missing_log_paths_and_ended_jobs_say_none_found() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let plan = RuntimePlan {
+        name: "demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![runtime_service(
+            ImageSource::Remote("docker://redis:7".into()),
+            tmpdir.path().join("prepared.sqsh"),
+            None,
+        )],
+    };
+    let record = submission_record(tmpdir.path(), &plan, "12345");
+    let make_snapshot = |state: &str, terminal: bool| StatusSnapshot {
+        record: record.clone(),
+        scheduler: SchedulerStatus {
+            state: state.into(),
+            source: SchedulerSource::Squeue,
+            terminal,
+            failed: false,
+            detail: None,
+        },
+        queue_diagnostics: None,
+        array: None,
+        verification: None,
+        log_dir: tmpdir.path().join(".hpc-compose/12345/logs"),
+        batch_log: BatchLogStatus {
+            path: tmpdir.path().join("slurm-12345.out"),
+            present: false,
+            updated_at: None,
+            updated_age_seconds: None,
+        },
+        services: vec![ServiceLogStatus {
+            service_name: "app".into(),
+            present: false,
+            updated_at: None,
+            updated_age_seconds: None,
+            ..sample_service_status(tmpdir.path().join(".hpc-compose/12345/logs/app.log"))
+        }],
+        telemetry_coverage: Vec::new(),
+        watchdog: None,
+        attempt: None,
+        is_resume: None,
+        resume_dir: None,
+        attention: Default::default(),
+        freshness: Default::default(),
+        phase_strip: None,
+        job_started_at_unix: None,
+    };
+
+    let render = |snapshot: &StatusSnapshot, details: bool| {
+        let mut buf = Vec::new();
+        super::status::write_status_view(
+            &mut buf,
+            &StyleContext::plain(),
+            snapshot,
+            None,
+            StatusView {
+                archive: false,
+                details,
+                logs: true,
+                cwd: Some(tmpdir.path()),
+            },
+        )
+        .expect("write status");
+        String::from_utf8(buf).expect("utf8")
+    };
+
+    let pending_default = render(&make_snapshot("PENDING", false), false);
+    assert!(
+        pending_default.contains("Logs:  none yet"),
+        "{pending_default}"
+    );
+
+    let pending_verbose = render(&make_snapshot("PENDING", false), true);
+    assert!(
+        pending_verbose.contains("slurm-12345.out"),
+        "{pending_verbose}"
+    );
+    assert!(pending_verbose.contains("app.log"), "{pending_verbose}");
+    assert!(
+        pending_verbose.contains("not created yet"),
+        "{pending_verbose}"
+    );
+
+    let ended_default = render(&make_snapshot("COMPLETED", true), false);
+    assert!(
+        ended_default.contains("Logs:  none found"),
+        "{ended_default}"
+    );
+
+    let ended_verbose = render(&make_snapshot("COMPLETED", true), true);
+    assert!(ended_verbose.contains("slurm-12345.out"), "{ended_verbose}");
+    assert!(ended_verbose.contains("not found"), "{ended_verbose}");
+}

@@ -242,6 +242,18 @@ impl WatchEventSource for ScriptedEvents {
                 .unwrap_or(WatchInput::Normal(WatchKey::Interrupt)),
         ))
     }
+
+    fn poll_interrupt(&mut self, _timeout: Duration) -> Result<bool> {
+        if matches!(
+            self.events.front(),
+            Some(WatchInput::Normal(WatchKey::Interrupt))
+        ) {
+            self.events.pop_front();
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        Ok(false)
+    }
 }
 
 fn normal(key: WatchKey) -> WatchInput {
@@ -10506,6 +10518,21 @@ fn a_job_without_a_supervisor_offers_no_restart_and_no_graceful_stop() {
         ("PENDING", true, "restart: the job is not running yet"),
         ("REQUEUE_HOLD", true, "restart: the job is not running yet"),
         ("CONFIGURING", false, "restart: the job is not running yet"),
+        (
+            "WAITING_FOR_SCHEDULER",
+            false,
+            "restart: the job is not running yet",
+        ),
+        (
+            "WAITING_FOR_ACCOUNTING",
+            false,
+            "restart: the job is not running yet",
+        ),
+        ("COMPLETING", false, "restart: the job is not running yet"),
+        ("STAGE_OUT", false, "restart: the job is not running yet"),
+        ("SUSPENDED", false, "restart: the job is not running yet"),
+        ("STOPPED", false, "restart: the job is not running yet"),
+        ("UNKNOWN", false, "restart: the job is not running yet"),
     ] {
         let mut model = sample_watch_model();
         model.snapshot.scheduler = status(state, SchedulerSource::Squeue);
@@ -10516,7 +10543,11 @@ fn a_job_without_a_supervisor_offers_no_restart_and_no_graceful_stop() {
             .to_string();
         assert!(!footer.contains("r restart"), "{state}: {footer}");
         assert!(!footer.contains("c stop"), "{state}: {footer}");
-        assert_eq!(footer.contains("c withdraw"), offers_withdraw, "{footer}");
+        assert_eq!(
+            footer.contains("c withdraw"),
+            offers_withdraw,
+            "{state}: {footer}"
+        );
 
         let record = model.snapshot.record.clone();
         let mut session = session_for(&record, model.snapshot.clone());
@@ -10593,4 +10624,373 @@ fn the_small_screen_stays_within_its_text_limits() {
             .count();
         assert!((2..=4).contains(&text), "{action:?}: {text} lines");
     }
+}
+
+#[test]
+fn centered_overlays_emit_no_ansi_under_plain_style_and_dim_both_margins_in_color() {
+    for (title, setup) in [
+        (
+            " Keybindings ",
+            (|m: &mut WatchModel| m.show_help = true) as fn(&mut WatchModel),
+        ),
+        (" Copy to clipboard ", |m: &mut WatchModel| {
+            m.input_mode = InputMode::CopyMenu
+        }),
+        (" Confirm ", |m: &mut WatchModel| {
+            m.input_mode = InputMode::Confirm(ConfirmAction::GracefulCancel);
+        }),
+    ] {
+        let mut plain = sample_watch_model();
+        plain.style = plain_style();
+        setup(&mut plain);
+        let plain_frame = render_watch_frame(&plain, 120, 30);
+        assert!(
+            !plain_frame.contains('\x1b'),
+            "NO_COLOR overlay {title} leaked ANSI escape:\n{plain_frame:?}"
+        );
+
+        let mut colored = sample_watch_model();
+        colored.style = StyleContext::for_test(true, true);
+        setup(&mut colored);
+        let color_frame = render_watch_frame(&colored, 120, 30);
+        // The modal's top border row should dim its left margin when left >= 6.
+        let border_row = color_frame
+            .lines()
+            .find(|line| line.contains(title))
+            .unwrap_or_else(|| panic!("missing framed overlay title {title}:\n{color_frame}"));
+        let left_margin = border_row
+            .split('\u{250c}')
+            .next()
+            .expect("left margin before border");
+        assert!(
+            left_margin.starts_with("\u{1b}[2m"),
+            "expected dimmed left margin beside {title} modal: {left_margin:?}"
+        );
+    }
+}
+
+#[test]
+fn copy_menu_compacts_on_short_terminals_and_labels_archive_export_as_verify() {
+    let mut short = sample_watch_model();
+    short.input_mode = InputMode::CopyMenu;
+    let frame = render_watch_frame(&short, 80, 14);
+    assert!(frame.contains("x export"), "{frame}");
+    assert!(frame.contains("y "), "{frame}");
+
+    let mut archive = sample_watch_model();
+    archive.archive_mode = true;
+    archive.hint_context.archive_root = Some("/tmp/archive".into());
+    archive.input_mode = InputMode::CopyMenu;
+    let frame = render_watch_frame(&archive, 100, 24);
+    assert!(frame.contains("x verify"), "{frame}");
+    assert!(frame.contains("--verify"), "{frame}");
+    let (_, label) = super::actions::copy_menu_command(
+        CopyKey::Export,
+        &archive.snapshot.record,
+        None,
+        &archive.hint_context,
+        true,
+    )
+    .expect("archive verify copy command");
+    assert_eq!(label, "verify command");
+}
+
+#[test]
+fn queued_help_and_narrow_queued_log_pane_stay_clean_and_truthful() {
+    let mut queued = sample_watch_model();
+    queued.snapshot.scheduler = status("PENDING", SchedulerSource::Squeue);
+    queued.requested_resources = vec![
+        "2 nodes".into(),
+        "4 tasks per node".into(),
+        "8 CPUs per task".into(),
+        "1 GPU per task".into(),
+    ];
+    queued.show_help = true;
+    let help = render_watch_frame(&queued, 100, 24);
+    assert!(help.contains("detach (stays queued)"), "{help}");
+    assert!(!help.contains("detach (job runs on)"), "{help}");
+
+    queued.show_help = false;
+    // At narrow width 21 (content_width 17 < 18), lynx must be hidden and prose must wrap cleanly.
+    let narrow = render_watch_frame(&queued, 21, 28);
+    assert!(!narrow.contains("z Z"), "{narrow}");
+    assert!(narrow.contains("queue."), "{narrow}");
+    // At width 40 (content_width 36), prose wraps cleanly without chopping "place in the queue."
+    let mid = render_watch_frame(&queued, 40, 24);
+    assert!(mid.contains("place in"), "{mid}");
+    assert!(mid.contains("queue."), "{mid}");
+}
+
+#[test]
+fn newly_ready_highlight_prunes_failed_services_and_preserves_staggered_ready() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let mut snapshot = local_snapshot(tmpdir.path());
+    snapshot.services.truncate(1);
+    snapshot.services[0].service_name = "db".into();
+    snapshot.services[0].healthy = Some(false);
+    let mut api = snapshot.services[0].clone();
+    api.service_name = "api".into();
+    api.healthy = Some(false);
+    snapshot.services.push(api);
+    let record = snapshot.record.clone();
+    let mut session = session_for(&record, snapshot.clone());
+
+    let t0 = Instant::now();
+    // t0: db becomes ready.
+    let mut snap1 = snapshot.clone();
+    snap1.services[0].healthy = Some(true);
+    session.apply_worker(
+        super::worker::DrainedWorker {
+            snapshot: Some(Ok(Box::new(snap1.clone()))),
+            telemetry: None,
+            probes: Vec::new(),
+        },
+        t0,
+    );
+    assert_eq!(session.newly_ready, vec!["db".to_string()]);
+
+    // t0 + 500ms: api becomes ready while db is still ready -> both stay highlighted.
+    let mut snap2 = snap1.clone();
+    snap2.services[1].healthy = Some(true);
+    session.apply_worker(
+        super::worker::DrainedWorker {
+            snapshot: Some(Ok(Box::new(snap2.clone()))),
+            telemetry: None,
+            probes: Vec::new(),
+        },
+        t0 + Duration::from_millis(500),
+    );
+    assert_eq!(
+        session.newly_ready,
+        vec!["db".to_string(), "api".to_string()]
+    );
+
+    // t0 + 700ms: db fails -> db is immediately pruned from newly_ready, api stays.
+    let mut snap3 = snap2;
+    snap3.services[0].status = Some("failed".into());
+    snap3.services[0].last_exit_code = Some(1);
+    session.apply_worker(
+        super::worker::DrainedWorker {
+            snapshot: Some(Ok(Box::new(snap3))),
+            telemetry: None,
+            probes: Vec::new(),
+        },
+        t0 + Duration::from_millis(700),
+    );
+    assert_eq!(session.newly_ready, vec!["api".to_string()]);
+}
+
+#[test]
+fn widened_finished_chart_aligns_nodes_track_with_waveform_gaps() {
+    let mut model = telemetry_model();
+    model.style = plain_style();
+    model.snapshot.scheduler = SchedulerStatus {
+        state: "COMPLETED".into(),
+        source: SchedulerSource::Sacct,
+        terminal: true,
+        failed: false,
+        detail: None,
+    };
+    let make_tick = |ts: u64, util: f64| TelemetryTickSample {
+        at: Some(ts),
+        gpu_util_pct: Some(util),
+        vram_pct: Some(25.0),
+        power_w: Some(150.0),
+        cpu_util_pct: Some(20.0),
+        nodes_reporting: 1,
+        nodes_expected: 1,
+        ..TelemetryTickSample::default()
+    };
+    let ticks = vec![make_tick(1_000, 80.0), make_tick(1_020, 80.0)];
+    model.finished = Some(FinishedRun {
+        headline: RunTelemetryHeadline {
+            telemetry_uptime_pct: Some(60.0),
+            largest_gap_s: 15.0,
+            unobserved_seconds: Some(10.0),
+            interval_seconds: 5,
+            sample_count: 2,
+            observed_nodes: 1,
+            expected_nodes: 1,
+            allocation_evidence: Some(AllocationEvidence::LowerBound),
+        },
+        findings: Vec::new(),
+        pattern_interval_seconds: 5,
+        gpu_util: None,
+        cpu_util: None,
+        energy_wh: None,
+        energy_evidence: AllocationEvidence::LowerBound,
+        idle_gpu_seconds: None,
+        idle_evidence: AllocationEvidence::LowerBound,
+        partial_stretches: Vec::new(),
+        // Exercise the live-nodes-track fallback on a finished run with a 15s gap.
+        coverage_windows: Vec::new(),
+        wall_seconds: Some(25),
+        t0_unix: 1_000,
+        t_end_unix: 1_025,
+        ticks,
+    });
+    let g = Glyphs::for_style(&model.style);
+    let fm = WatchFrameModel::from(&model);
+    let panel = super::charts::render_telemetry_panel(&fm, &g, 100, false, 1);
+    let gpu_row = panel
+        .rows
+        .iter()
+        .find(|row| row.contains("GPU %"))
+        .expect("GPU row");
+    let nodes_row = panel
+        .rows
+        .iter()
+        .find(|row| row.contains("NODES"))
+        .expect("NODES row");
+    let hatch = g.hatch.chars().next().expect("hatch glyph");
+    let gpu_gap_cols: Vec<usize> = gpu_row
+        .chars()
+        .enumerate()
+        .filter_map(|(i, ch)| (ch == hatch).then_some(i))
+        .collect();
+    let nodes_gap_cols: Vec<usize> = nodes_row
+        .chars()
+        .enumerate()
+        .filter_map(|(i, ch)| (ch == hatch).then_some(i))
+        .collect();
+    assert!(
+        !gpu_gap_cols.is_empty(),
+        "expected gap in GPU row:\n{gpu_row}"
+    );
+    assert_eq!(
+        gpu_gap_cols, nodes_gap_cols,
+        "widened NODES track must align gap cells with GPU waveform:\n{gpu_row}\n{nodes_row}"
+    );
+}
+
+#[test]
+fn failed_finished_run_retains_uptime_in_telemetry_nodes_text() {
+    let mut model = telemetry_model();
+    model.snapshot.scheduler = SchedulerStatus {
+        state: "FAILED".into(),
+        source: SchedulerSource::Sacct,
+        terminal: true,
+        failed: true,
+        detail: None,
+    };
+    model.finished = Some(FinishedRun {
+        headline: RunTelemetryHeadline {
+            telemetry_uptime_pct: Some(72.0),
+            largest_gap_s: 28.0,
+            unobserved_seconds: Some(28.0),
+            interval_seconds: 5,
+            sample_count: 14,
+            observed_nodes: 1,
+            expected_nodes: 1,
+            allocation_evidence: Some(AllocationEvidence::LowerBound),
+        },
+        findings: Vec::new(),
+        pattern_interval_seconds: 5,
+        gpu_util: None,
+        cpu_util: None,
+        energy_wh: None,
+        energy_evidence: AllocationEvidence::LowerBound,
+        idle_gpu_seconds: None,
+        idle_evidence: AllocationEvidence::LowerBound,
+        partial_stretches: Vec::new(),
+        coverage_windows: Vec::new(),
+        wall_seconds: Some(100),
+        t0_unix: 1_000,
+        t_end_unix: 1_100,
+        ticks: Vec::new(),
+    });
+    let g = Glyphs::for_style(&model.style);
+    let fm = WatchFrameModel::from(&model);
+    let text = telemetry_nodes_text(&fm, &g);
+    assert!(text.contains("telemetry uptime 72%"), "{text}");
+}
+
+#[test]
+fn requested_resources_formats_tasks_per_node_and_gpus_per_task() {
+    let mut record = sample_watch_model().snapshot.record;
+    record.config_snapshot_yaml = Some(
+        r#"
+version: "2"
+slurm:
+  nodes: 2
+  ntasks_per_node: 4
+  cpus_per_task: 8
+  gpus_per_task: 1
+  mem: 64G
+services:
+  app:
+    image: alpine:3.20
+    command: ["true"]
+"#
+        .to_string(),
+    );
+    let items = super::telemetry::requested_resources(&record);
+    assert!(items.contains(&"2 nodes".to_string()), "{items:?}");
+    assert!(items.contains(&"4 tasks per node".to_string()), "{items:?}");
+    assert!(items.contains(&"8 CPUs per task".to_string()), "{items:?}");
+    assert!(items.contains(&"1 GPU per task".to_string()), "{items:?}");
+}
+
+#[test]
+fn withdraw_already_ended_and_overlay_only_phase_strip_render_cleanly() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmpdir.path());
+    let record = snapshot.record.clone();
+    let mut session = session_for(&record, snapshot);
+    session.report_withdrawal(Ok(crate::job::lifecycle::WithdrawOutcome::AlreadyEnded {
+        state: "DEADLINE".into(),
+    }));
+    assert_eq!(
+        session.notice.as_deref(),
+        Some("job 12345 had already ended (DEADLINE); nothing was withdrawn")
+    );
+
+    let mut model = sample_watch_model();
+    model.snapshot.phase_strip = Some(hpc_compose::job::LivePhaseStrip {
+        main_phases: Vec::new(),
+        active_overlays: vec![hpc_compose::job::LivePhaseOverlayItem {
+            track: "io".into(),
+            name: "checkpoint".into(),
+            elapsed_seconds: 12,
+            overrun: false,
+        }],
+    });
+    let g = Glyphs::for_style(&plain_style());
+    let fm = WatchFrameModel::from(&model);
+    let strip = super::header::render_phase_strip(&fm, &g, 100).expect("overlay strip");
+    assert!(strip.contains("PHASE [io:checkpoint 12s]"), "{strip:?}");
+    assert!(!strip.contains("PHASE  "), "{strip:?}");
+    let status_row = super::header::header_status_row(&fm, &g, 100);
+    assert!(!status_row.contains("queue"), "{status_row:?}");
+}
+
+#[test]
+fn selected_detail_lines_omits_orphan_divider_and_dash_node() {
+    let mut model = sample_watch_model();
+    model.snapshot.services[0].nodelist = None;
+    model.snapshot.services[0].nodes = Some(1);
+    model.snapshot.services[0].ntasks = Some(1);
+    model.snapshot.services[0].failure_policy_mode = None;
+    model.snapshot.services[0].launcher_pid = None;
+    let frame = render_watch_frame(&model, 120, 30);
+    assert!(!frame.contains("node   -"), "{frame}");
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_interrupts_slow_queued_job_withdrawal() {
+    let queue = FakeQueue::new("PENDING");
+    queue.script("scancel", "sleep 10");
+    let started = Instant::now();
+    let run = queue.harness().run([
+        normal(WatchKey::GracefulCancel),
+        WatchInput::Confirm(ConfirmKey::Yes),
+        normal(WatchKey::Interrupt),
+    ]);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "Ctrl-C should interrupt withdrawal promptly, took {:?}",
+        started.elapsed()
+    );
+    assert!(matches!(run.result.outcome, WatchOutcome::Interrupted(_)));
 }

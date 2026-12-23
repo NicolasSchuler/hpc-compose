@@ -2,7 +2,7 @@
 
 use super::display::FrameRenderer;
 use super::frame::render_watch_frame_model;
-use super::input::{TerminalEventSource, WatchEventSource};
+use super::input::{TerminalEventSource, WatchEventSource, WatchInput, WatchKey};
 use super::jobs::{
     ListedJobState, WatchObservation, discover_job_list, same_job, switchable_job_list,
     watch_service_graph,
@@ -569,13 +569,51 @@ fn run_watch_session<'a>(
                     }
                 }
                 InputEffect::WithdrawJob => {
-                    // The notice says so before the (possibly slow) calls.
+                    // Paint the notice immediately and run scancel + re-probe
+                    // on a background thread so Ctrl-C and signals stay live.
                     draw(&mut session, renderer, now, walltime.as_ref(), &badge, size)?;
-                    let outcome =
-                        withdraw_queued_job(&record.job_id, &session.prefs.scancel_bin, options);
-                    session.report_withdrawal(outcome);
                     if let Some(worker) = &worker {
+                        worker.pause(true);
+                    }
+                    let job_id = record.job_id.clone();
+                    let scancel_bin = session.prefs.scancel_bin.clone();
+                    let probe_options = options.clone();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let outcome = withdraw_queued_job(&job_id, &scancel_bin, &probe_options);
+                        let _ = tx.send(outcome);
+                    });
+                    let interrupted = loop {
+                        if let Some(signum) = pending_terminal_signal() {
+                            if let Some(worker) = &worker {
+                                worker.pause(false);
+                            }
+                            return Err(anyhow::Error::new(WatchTerminatedBySignal { signum }));
+                        }
+                        match rx.try_recv() {
+                            Ok(result) => {
+                                session.report_withdrawal(result);
+                                break false;
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                session.set_notice("withdraw interrupted before Slurm replied");
+                                break false;
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                        }
+                        if events.poll_interrupt(Duration::from_millis(25))? {
+                            break true;
+                        }
+                    };
+                    if let Some(worker) = &worker {
+                        worker.pause(false);
                         worker.refresh();
+                    }
+                    if interrupted
+                        && let InputEffect::Exit(outcome) =
+                            session.handle_input(WatchInput::Normal(WatchKey::Interrupt))
+                    {
+                        break outcome;
                     }
                 }
                 InputEffect::SwitchJob(index) => {

@@ -7817,3 +7817,44 @@ fn yaml_syntax_error_spans_handle_multibyte_utf8_and_eof_without_panicking() {
         );
     }
 }
+
+#[test]
+fn snapshot_resources_parses_v2_v1_and_rejects_malformed_yaml() {
+    let v2 = r#"
+version: "2"
+slurm:
+  nodes: 2
+  ntasks_per_node: 4
+  cpus_per_task: 8
+  gpus_per_task: 1
+  mem: 64G
+  partition: gpu
+services:
+  app:
+    image: alpine:3.20
+    command: ["true"]
+"#;
+    let parsed = EffectiveComposeConfig::snapshot_resources(v2).expect("parse v2 resources");
+    assert_eq!(parsed.nodes, Some(2));
+    assert_eq!(parsed.ntasks_per_node, Some(4));
+    assert_eq!(parsed.cpus_per_task, Some(8));
+    assert_eq!(parsed.gpus_per_task, Some(1));
+    assert_eq!(parsed.mem.as_deref(), Some("64G"));
+    assert_eq!(parsed.partition.as_deref(), Some("gpu"));
+
+    let v1 = r#"
+x-slurm:
+  nodes: 1
+  gpus_per_node: 2
+  mem: 32G
+services:
+  app:
+    image: alpine:3.20
+"#;
+    let legacy = EffectiveComposeConfig::snapshot_resources(v1).expect("upgrade v1 resources");
+    assert_eq!(legacy.nodes, Some(1));
+    assert_eq!(legacy.gpus_per_node, Some(2));
+    assert_eq!(legacy.mem.as_deref(), Some("32G"));
+
+    assert!(EffectiveComposeConfig::snapshot_resources("slurm: [unclosed").is_none());
+}

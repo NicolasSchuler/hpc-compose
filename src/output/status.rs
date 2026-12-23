@@ -246,8 +246,11 @@ fn write_log_files(
     view: StatusView<'_>,
 ) -> io::Result<()> {
     let batch = &snapshot.batch_log;
-    if !batch.present && !snapshot.services.iter().any(|service| service.present) {
-        return write_no_logs(writer, style, view.archive);
+    if !batch.present
+        && !snapshot.services.iter().any(|service| service.present)
+        && (!view.details || view.archive)
+    {
+        return write_no_logs(writer, style, view.archive, snapshot.scheduler.terminal);
     }
     write_section(writer, style, "Logs")?;
     let mut logs = Table::new(vec![
@@ -294,9 +297,12 @@ pub(crate) fn write_no_logs(
     writer: &mut impl Write,
     style: &StyleContext,
     archive: bool,
+    job_ended: bool,
 ) -> io::Result<()> {
     let text = if archive {
         "not part of this export (add them with `jobs export --include-logs`)"
+    } else if job_ended {
+        "none found"
     } else {
         "none yet"
     };

@@ -377,6 +377,10 @@ fn emit_debug_report(
                     &mut std::io::stdout(),
                     &hpc_compose::term::StyleContext::stdout(),
                     archive_mode,
+                    report
+                        .status
+                        .as_ref()
+                        .is_some_and(|status| status.scheduler.terminal),
                 )
                 .context("failed to write debug log output")?;
             }
@@ -632,11 +636,10 @@ fn debug_guidance(
     preflight_was_run: bool,
     diagnosis: Option<&crate::terminal_state::RunDiagnosis>,
 ) -> (String, String) {
-    let failed_service = service.or_else(|| {
-        snapshot
-            .failed_service()
-            .map(|failed| failed.service_name.as_str())
-    });
+    let snapshot_failed_service = snapshot
+        .failed_service()
+        .map(|failed| failed.service_name.as_str());
+    let failed_service = service.or(snapshot_failed_service);
     let command_context = match diagnosis_context {
         output::DiagnosisContext::Live(context) => context,
         output::DiagnosisContext::Archive(root) => {
@@ -645,7 +648,9 @@ fn debug_guidance(
             let id = crate::shell_quote::quote_if_needed_for_display(&snapshot.record.job_id);
             let logs_present =
                 snapshot.batch_log.present || snapshot.services.iter().any(|svc| svc.present);
-            let completed = snapshot.scheduler.terminal && !snapshot.scheduler.failed;
+            let completed = snapshot.scheduler.terminal
+                && !snapshot.scheduler.failed
+                && snapshot_failed_service.is_none();
             if completed && diagnosis.is_none() {
                 let next =
                     format!("hpc-compose stats --archive-root {archive} --job-id {id} --receipt");
@@ -706,10 +711,11 @@ fn debug_guidance(
         );
         return (next, recommendation);
     }
-    if snapshot.scheduler.failed
-        && let Some(failed) = failed_service
+    if (snapshot.scheduler.failed || snapshot.scheduler.terminal)
+        && let Some(failed) = snapshot_failed_service
     {
-        let name = crate::shell_quote::quote_if_needed_for_display(failed);
+        let target_service = service.unwrap_or(failed);
+        let name = crate::shell_quote::quote_if_needed_for_display(target_service);
         let next = format!("hpc-compose logs{target} --service {name}");
         let recommendation = format!("Read the end of its log; `{next}` prints the whole file.");
         return (next, recommendation);

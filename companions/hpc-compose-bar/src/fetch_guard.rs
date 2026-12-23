@@ -1324,12 +1324,16 @@ fn carry_forward_jobs(
         if job.seen {
             job.attention = VisualAttention::None;
         }
-        job.snoozed_until_unix = seen.snooze_until(
-            job.profile.as_deref(),
-            job.remote.as_deref(),
-            &job.job_id,
-            now,
-        );
+        job.snoozed_until_unix = (!job.terminal)
+            .then(|| {
+                seen.snooze_until(
+                    job.profile.as_deref(),
+                    job.remote.as_deref(),
+                    &job.job_id,
+                    now,
+                )
+            })
+            .flatten();
         jobs_out.push(job);
     }
 }
@@ -2359,12 +2363,16 @@ pub fn parse_jobs_list_payload(
             project.remote.as_deref(),
             &job_id,
         );
-        let snoozed_until_unix = seen.snooze_until(
-            project.profile.as_deref(),
-            project.remote.as_deref(),
-            &job_id,
-            observed_at_unix,
-        );
+        let snoozed_until_unix = (!terminal)
+            .then(|| {
+                seen.snooze_until(
+                    project.profile.as_deref(),
+                    project.remote.as_deref(),
+                    &job_id,
+                    observed_at_unix,
+                )
+            })
+            .flatten();
         let wire_attn = item
             .pointer("/attention/level")
             .and_then(JsonValue::as_str)
@@ -3649,11 +3657,18 @@ mod tests {
             "bare job ID must not match cluster-qualified job"
         );
 
-        // Cluster-qualified ack marks only the matching cluster's job seen.
+        // Cluster-qualified ack marks only the matching cluster's job seen, and
+        // a terminal job never carries snoozed_until_unix even if snoozed earlier.
         seen.mark_job_seen(
             Some("haicore"),
             Some("researcher@haicore.example"),
             "4242137",
+        );
+        seen.set_job_snooze(
+            Some("haicore"),
+            Some("researcher@haicore.example"),
+            "4242137",
+            9_999,
         );
         out.clear();
         carry_forward_jobs(
@@ -3668,6 +3683,10 @@ mod tests {
         assert_eq!(out[0].freshness, Freshness::AuthRequired);
         assert!(out[0].seen);
         assert_eq!(out[0].attention, VisualAttention::None);
+        assert_eq!(
+            out[0].snoozed_until_unix, None,
+            "terminal carried-forward job must not carry snoozed_until_unix"
+        );
         assert_eq!(
             out[0].observed_at_unix,
             Some(1_000),

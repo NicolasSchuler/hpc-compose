@@ -139,7 +139,6 @@ Summary:
   time to ready:     16m 59s
   wall time:         55m 09s
   telemetry uptime:  97.0% (53m 18s observed, 1m 53s not observed)
-  unobserved tail:   2s (after sampler stop)
   cpu util:          min 0.0%  mean 36.4%  p95 52.3%  max 53.0% (1326 samples)
   gpu util:          min 0.1%  mean 51.8%  p95 91.1%  max 95.2% (645 samples)
   peak gpu mem:      63173 MiB

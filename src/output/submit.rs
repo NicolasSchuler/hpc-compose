@@ -100,12 +100,14 @@ pub(crate) fn artifact_export_configured(plan: &RuntimePlan) -> bool {
         .is_some_and(|export_dir| !export_dir.trim().is_empty())
 }
 
-pub(crate) fn print_prepare_summary(summary: &PrepareSummary) {
+pub(crate) fn print_prepare_summary(summary: &PrepareSummary) -> usize {
     // Services without an image, as with the host runtime, have nothing to report.
     let prepared = summary.services.iter().filter(|service| {
         service.base_image.is_some() || !service.runtime_image.path.as_os_str().is_empty()
     });
+    let mut printed = 0;
     for service in prepared {
+        printed += 1;
         if let Some(base) = &service.base_image {
             println!(
                 "[service {} {}] base image {}",
@@ -128,6 +130,7 @@ pub(crate) fn print_prepare_summary(summary: &PrepareSummary) {
             );
         }
     }
+    printed
 }
 
 fn styled_action_label(action: ArtifactAction) -> String {

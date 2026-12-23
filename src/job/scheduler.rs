@@ -1999,8 +1999,13 @@ pub(crate) fn cancel_job(job_id: &str, scancel_bin: &str) -> Result<String> {
 pub(crate) enum WithdrawOutcome {
     /// Slurm cancelled the job before it started.
     Withdrawn,
-    /// The job had left the queue on its own, so nothing was cancelled.
+    /// The job had already started or moved out of the queue, so nothing was cancelled.
     AlreadyStarted {
+        /// The state Slurm reports now.
+        state: String,
+    },
+    /// The job had already ended in a non-cancelled terminal state.
+    AlreadyEnded {
         /// The state Slurm reports now.
         state: String,
     },
@@ -2017,15 +2022,28 @@ pub(crate) fn withdraw_queued_job(
     options: &SchedulerOptions,
 ) -> Result<WithdrawOutcome> {
     let sent = run_scancel(job_id, scancel_bin, &["--state=PENDING"]);
+    if let Err(err) = &sent {
+        let gone = err
+            .downcast_ref::<ScancelFailure>()
+            .is_some_and(ScancelFailure::job_already_gone);
+        if !gone {
+            return Err(sent.unwrap_err());
+        }
+    }
     let status = probe_scheduler_status(job_id, options);
     match JobState::parse(&status.state) {
         JobState::Cancelled => Ok(WithdrawOutcome::Withdrawn),
-        JobState::Running | JobState::Configuring | JobState::Completing => {
-            Ok(WithdrawOutcome::AlreadyStarted {
-                state: status.state,
-            })
-        }
-        _ if status.terminal => Ok(WithdrawOutcome::AlreadyStarted {
+        JobState::Running
+        | JobState::Configuring
+        | JobState::Completing
+        | JobState::StageOut
+        | JobState::Suspended
+        | JobState::Stopped
+        | JobState::Signaling
+        | JobState::Resizing => Ok(WithdrawOutcome::AlreadyStarted {
+            state: status.state,
+        }),
+        _ if status.terminal => Ok(WithdrawOutcome::AlreadyEnded {
             state: status.state,
         }),
         _ => sent.map(|_| WithdrawOutcome::Unconfirmed),
@@ -3493,5 +3511,99 @@ printf '126_1|COMPLETED|2026-04-10T10:00:00|2026-04-10T10:01:00|None\n'
             lineage: None,
             cluster_profile: None,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn withdraw_queued_job_classifies_outcomes_and_propagates_scancel_errors() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let ok_scancel = write_fake_script(tmpdir.path(), "scancel-ok", "#!/bin/sh\nexit 0\n");
+        let denied_scancel = write_fake_script(
+            tmpdir.path(),
+            "scancel-denied",
+            "#!/bin/sh\necho 'scancel: error: Access/permission denied' >&2\nexit 1\n",
+        );
+        let gone_scancel = write_fake_script(
+            tmpdir.path(),
+            "scancel-gone",
+            "#!/bin/sh\necho 'scancel: error: Job/step already completing or completed' >&2\nexit 1\n",
+        );
+        let probe_opts = |name: &str, squeue_out: &str, sacct_out: &str| {
+            let squeue = write_fake_script(
+                tmpdir.path(),
+                &format!("squeue-{name}"),
+                &format!("#!/bin/sh\nprintf '%s\\n' '{squeue_out}'\n"),
+            );
+            let sacct = write_fake_script(
+                tmpdir.path(),
+                &format!("sacct-{name}"),
+                &format!("#!/bin/sh\nprintf '%s\\n' '{sacct_out}'\n"),
+            );
+            SchedulerOptions {
+                squeue_bin: squeue.display().to_string(),
+                sacct_bin: sacct.display().to_string(),
+            }
+        };
+
+        // Real permission failure must propagate even if the job is already RUNNING or CANCELLED.
+        let running = probe_opts("running", "RUNNING|None|N/A", "");
+        let err = withdraw_queued_job("42", denied_scancel.to_str().unwrap(), &running)
+            .expect_err("permission error must not be swallowed");
+        assert!(format!("{err:#}").contains("permission denied"), "{err:#}");
+
+        let cancelled = probe_opts(
+            "cancelled",
+            "",
+            "CANCELLED|2026-01-01T00:00:00|2026-01-01T00:01:00|None",
+        );
+        let err = withdraw_queued_job("42", denied_scancel.to_str().unwrap(), &cancelled)
+            .expect_err("permission error must not be swallowed on CANCELLED");
+        assert!(format!("{err:#}").contains("permission denied"), "{err:#}");
+
+        // Slurm's "job already completing or completed" falls through to the probe.
+        assert_eq!(
+            withdraw_queued_job("42", gone_scancel.to_str().unwrap(), &running)
+                .expect("job_already_gone falls through"),
+            WithdrawOutcome::AlreadyStarted {
+                state: "RUNNING".into()
+            }
+        );
+
+        // Active non-queued states (`SUSPENDED`, `STAGE_OUT`) report AlreadyStarted, not Unconfirmed.
+        for active in ["RUNNING", "SUSPENDED", "STAGE_OUT"] {
+            let opts = probe_opts(active, &format!("{active}|None|N/A"), "");
+            assert_eq!(
+                withdraw_queued_job("42", ok_scancel.to_str().unwrap(), &opts).expect(active),
+                WithdrawOutcome::AlreadyStarted {
+                    state: active.into()
+                }
+            );
+        }
+
+        // Pre-start terminal failures (`DEADLINE`, `BOOT_FAIL`) report AlreadyEnded, not AlreadyStarted.
+        let deadline = probe_opts(
+            "deadline",
+            "",
+            "DEADLINE|2026-01-01T00:00:00|2026-01-01T00:01:00|None",
+        );
+        assert_eq!(
+            withdraw_queued_job("42", ok_scancel.to_str().unwrap(), &deadline).expect("deadline"),
+            WithdrawOutcome::AlreadyEnded {
+                state: "DEADLINE".into()
+            }
+        );
+
+        // Still PENDING after scancel accepted -> Unconfirmed.
+        let pending = probe_opts("pending", "PENDING|Priority|N/A", "");
+        assert_eq!(
+            withdraw_queued_job("42", ok_scancel.to_str().unwrap(), &pending).expect("pending"),
+            WithdrawOutcome::Unconfirmed
+        );
+
+        // CANCELLED -> Withdrawn.
+        assert_eq!(
+            withdraw_queued_job("42", ok_scancel.to_str().unwrap(), &cancelled).expect("cancelled"),
+            WithdrawOutcome::Withdrawn
+        );
     }
 }

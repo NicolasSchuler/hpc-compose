@@ -21,7 +21,7 @@ use super::selection::{
     effective_services, first_failed_service_name, initial_selected_index, preserve_selected_index,
     selected_effective_service,
 };
-use super::services::newly_ready;
+use super::services::{newly_ready, service_is_live_ready};
 use super::telemetry::{
     FinishedRun, LiveRunStats, TELEMETRY_RING_CAPACITY, TelemetryTickSample, WatchTelemetry,
     finished_run_history, gpu_is_primary, live_chart_origin, live_pattern_findings,
@@ -259,10 +259,10 @@ pub(super) struct WatchSession<'r> {
     gpu_requested: Option<bool>,
     /// What the job asked Slurm for, shown while it is queued.
     requested_resources: Vec<String>,
-    /// Services that became ready with a recent snapshot, and until when
-    /// their rows stay lit.
-    newly_ready: Vec<String>,
-    newly_ready_until: Option<Instant>,
+    /// Services that became ready with a recent snapshot, and per-service
+    /// deadlines until their rows stop lighting up.
+    pub(super) newly_ready: Vec<String>,
+    newly_ready_expiries: Vec<(String, Instant)>,
     archive_time: Option<u64>,
     liveness: SourceLiveness,
     pub(super) status_error: Option<String>,
@@ -509,7 +509,7 @@ impl<'r> WatchSession<'r> {
             gpu_requested,
             requested_resources: requested_resources(record),
             newly_ready: Vec::new(),
-            newly_ready_until: None,
+            newly_ready_expiries: Vec::new(),
             archive_time,
             liveness,
             status_error: state_error,
@@ -729,10 +729,16 @@ impl<'r> WatchSession<'r> {
         if notice_over {
             self.clear_notice();
         }
-        let highlight_over = is_over(self.newly_ready_until);
+        let before_len = self.newly_ready_expiries.len();
+        self.newly_ready_expiries
+            .retain(|(_, deadline)| now < *deadline);
+        let highlight_over = self.newly_ready_expiries.len() != before_len;
         if highlight_over {
-            self.newly_ready.clear();
-            self.newly_ready_until = None;
+            self.newly_ready = self
+                .newly_ready_expiries
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect();
         }
         notice_over || highlight_over
     }
@@ -810,10 +816,29 @@ impl<'r> WatchSession<'r> {
             match result {
                 Ok(snapshot) => {
                     let ready = newly_ready(&self.snapshot.services, &snapshot.services);
-                    if !ready.is_empty() {
-                        self.newly_ready = ready;
-                        self.newly_ready_until = Some(now + NEWLY_READY_DURATION);
+                    self.newly_ready_expiries.retain(|(name, deadline)| {
+                        now < *deadline
+                            && snapshot.services.iter().any(|service| {
+                                service.service_name == *name && service_is_live_ready(service)
+                            })
+                    });
+                    for name in ready {
+                        let deadline = now + NEWLY_READY_DURATION;
+                        if let Some(entry) = self
+                            .newly_ready_expiries
+                            .iter_mut()
+                            .find(|(existing, _)| *existing == name)
+                        {
+                            entry.1 = deadline;
+                        } else {
+                            self.newly_ready_expiries.push((name, deadline));
+                        }
                     }
+                    self.newly_ready = self
+                        .newly_ready_expiries
+                        .iter()
+                        .map(|(name, _)| name.clone())
+                        .collect();
                     self.apply_snapshot(*snapshot);
                     self.status_error = None;
                     self.status_ok_at = now;
@@ -1529,6 +1554,9 @@ impl<'r> WatchSession<'r> {
             Ok(WithdrawOutcome::Withdrawn) => format!("job {job_id} withdrawn from the queue"),
             Ok(WithdrawOutcome::AlreadyStarted { state }) => {
                 format!("job {job_id} had already started ({state}); nothing was withdrawn")
+            }
+            Ok(WithdrawOutcome::AlreadyEnded { state }) => {
+                format!("job {job_id} had already ended ({state}); nothing was withdrawn")
             }
             Ok(WithdrawOutcome::Unconfirmed) => {
                 format!("withdrawal of job {job_id} sent; waiting for Slurm to confirm")

@@ -55,6 +55,9 @@ public enum PetState: String, Codable, Sendable, CaseIterable {
     case alert
 
     /// Two-frame (or static single-frame) pose loop shown while motion is allowed.
+    /// `celebrating` keeps its happy `^.^` static pose (`primaryPose == .celebrateHop`)
+    /// so the one-shot `hop()` bounces once when a job completes instead of looping
+    /// forever; `alert` stays still at `.alertBounce`.
     public var frames: [PetPose] {
         switch self {
         case .sleeping: return [.sleepingZ]
@@ -63,8 +66,8 @@ public enum PetState: String, Codable, Sendable, CaseIterable {
         case .sprinting: return [.sprintingA, .sprintingB]
         case .sweating: return [.sweating, .rest]
         case .dozing: return [.dozing, .sleepingZ]
-        case .celebrating: return [.celebrateHop, .rest]
-        case .alert: return [.alertBounce, .rest]
+        case .celebrating: return [.celebrateHop]
+        case .alert: return [.alertBounce]
         }
     }
 
@@ -1409,16 +1412,24 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
         return bannerAlerts.reversed()
             .filter { $0.wantsBanner && known.insert($0.id).inserted }
             .map { alert in
-                BannerRequest(
+                let cardKey = alert.jobCardKey.flatMap { $0.isEmpty ? nil : $0 }
+                let candidateDismissal = AlertDismissal(alertKind: alert.kind)
+                // A coalesced burst names one job and counts the rest; its button
+                // would silently cover only the first. Alerts without a card key
+                // cannot target a job, and urgent alerts cannot be snoozed.
+                let dismissal: AlertDismissal? = (
+                    cardKey != nil
+                        && !alert.body.hasSuffix(" more)")
+                        && !(candidateDismissal == .snooze && alert.urgent)
+                ) ? candidateDismissal : nil
+                return BannerRequest(
                     id: alert.id,
                     title: alert.title,
                     body: alert.body,
-                    thread: alert.jobCardKey ?? alert.sessionKey.map { "session|\($0)" } ?? alert.id,
-                    cardKey: alert.jobCardKey ?? "",
+                    thread: cardKey ?? alert.sessionKey.map { "session|\($0)" } ?? alert.id,
+                    cardKey: cardKey ?? "",
                     sound: alert.urgent,
-                    // A coalesced burst names one job and counts the rest;
-                    // its button would silently cover only the first.
-                    dismissal: alert.body.hasSuffix(" more)") ? nil : AlertDismissal(alertKind: alert.kind),
+                    dismissal: dismissal,
                     atUnix: alert.releasedAtUnix
                 )
             }
@@ -1563,10 +1574,12 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
         return nil
     }
 
-    /// Seconds until the next freshness or menu-bar age-label change, or `nil`
-    /// when no wakeup is needed at rest. Schedules age-label ticks from
-    /// `fleetDataAge` immediately when `effectiveFreshness == .stale` and
-    /// avoids minute wakeups for `.offline` and `.authRequired`.
+    /// Seconds until the next freshness, snooze-expiry, or menu-bar age-label
+    /// change, or `nil` when no wakeup is needed at rest. Schedules age-label
+    /// ticks from `fleetDataAge` immediately when `effectiveFreshness == .stale`,
+    /// avoids minute wakeups for `.offline` and `.authRequired`, and wakes when
+    /// the earliest future non-terminal job snooze expires even while polling is
+    /// paused or manual.
     public func nextFreshnessTickDelay(
         nowUnix: UInt64,
         pollIntervalOverride: UInt64? = nil
@@ -1576,24 +1589,37 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
         let deadlineDelay: UInt64? = deadline > nowUnix ? deadline - nowUnix : nil
         let hasLiveItems = jobs.contains { $0.freshness == .live }
             || sessions.contains { $0.freshness == .live }
+        let freshnessDelay: UInt64?
         switch effective {
         case .live:
-            return deadlineDelay
+            freshnessDelay = deadlineDelay
         case .stale:
             let ageDelay: UInt64? = jobs.contains { !$0.terminal }
                 ? fleetDataAge(nowUnix: nowUnix).map { secondsUntilAgeLabelChanges(ageSeconds: $0) }
                 : nil
             let itemStaleDelay: UInt64? = hasLiveItems ? deadlineDelay : nil
             switch (ageDelay, itemStaleDelay) {
-            case let (a?, b?): return min(a, b)
-            case let (a?, nil): return a
-            case let (nil, b?): return b
-            case (nil, nil): return nil
+            case let (a?, b?): freshnessDelay = min(a, b)
+            case let (a?, nil): freshnessDelay = a
+            case let (nil, b?): freshnessDelay = b
+            case (nil, nil): freshnessDelay = nil
             }
         case .authRequired:
-            return hasLiveItems ? deadlineDelay : nil
+            freshnessDelay = hasLiveItems ? deadlineDelay : nil
         case .offline:
-            return nil
+            freshnessDelay = nil
+        }
+        let snoozeDelay: UInt64? = jobs
+            .filter { !$0.terminal }
+            .compactMap(\.snoozedUntilUnix)
+            .filter { $0 > nowUnix }
+            .min()
+            .map { $0 - nowUnix }
+        switch (freshnessDelay, snoozeDelay) {
+        case let (a?, b?): return min(a, b)
+        case let (a?, nil): return a
+        case let (nil, b?): return b
+        case (nil, nil): return nil
         }
     }
 

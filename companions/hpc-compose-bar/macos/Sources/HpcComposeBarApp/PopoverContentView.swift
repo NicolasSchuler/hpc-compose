@@ -454,6 +454,7 @@ struct TallyFilter: View {
         let selected = vm.filter == .bucket(bucket)
         let empty = tally[bucket] == 0
         return Button {
+            vm.clearSelection()
             withAnimation(vm.motionAllowed ? .spring(response: 0.3, dampingFraction: 0.8) : nil) {
                 vm.filter = vm.filter.toggled(bucket)
             }

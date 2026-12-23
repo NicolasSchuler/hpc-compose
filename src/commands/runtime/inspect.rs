@@ -170,7 +170,7 @@ pub(crate) fn status_with_offline(
                     hinted_job_id,
                     export_dir_configured,
                     live_command_context.as_deref().unwrap_or(""),
-                    output::JobStage::of(&snapshot.scheduler),
+                    output::JobStage::for_snapshot(&snapshot),
                 ));
             }
         }

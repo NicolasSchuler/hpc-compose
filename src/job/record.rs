@@ -2717,7 +2717,7 @@ struct UnreadableRecord {
 /// One warning however many records are unreadable: a copied or moved project
 /// can have dozens, all for the same reason.
 fn warn_about_unreadable_records(unreadable: &[UnreadableRecord]) {
-    let Some(first) = unreadable.first() else {
+    let Some(first) = unreadable.iter().min_by_key(|record| &record.path) else {
         return;
     };
     let example = format!("{} ({})", first.path.display(), first.reason);

@@ -104,6 +104,15 @@ impl JobStage {
             (true, true) => Self::Failed,
         }
     }
+
+    /// Considers a finished job with a failed service (for example under
+    /// `on_failure: continue`) failed for next-step guidance.
+    pub(crate) fn for_snapshot(snapshot: &hpc_compose::job::StatusSnapshot) -> Self {
+        if snapshot.scheduler.terminal && snapshot.failed_service().is_some() {
+            return Self::Failed;
+        }
+        Self::of(&snapshot.scheduler)
+    }
 }
 
 /// Suggested next commands after an inspect read such as `status`, tailored to

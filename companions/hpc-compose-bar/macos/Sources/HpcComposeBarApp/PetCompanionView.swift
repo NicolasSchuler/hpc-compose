@@ -17,6 +17,7 @@ struct PetCompanionButton: View {
     @ViewState private var hovering = false
     @ViewState private var celebrating = false
     @ViewState private var hopOffset: CGFloat = 0
+    @ViewState private var hopTask: Task<Void, Never>?
 
     var body: some View {
         let hovered = hovering || vm.previewPetHover
@@ -64,6 +65,10 @@ struct PetCompanionButton: View {
         .onChange(of: vm.hopDue && vm.isPopoverShown, initial: true) { _, due in
             if due, vm.takeHop() { hop() }
         }
+        .onChange(of: vm.motionAllowed) { _, allowed in
+            if !allowed { cancelHop() }
+        }
+        .onDisappear { cancelHop() }
         .help(description)
         .accessibilityLabel("Batch the lynx")
         .accessibilityValue(description)
@@ -80,15 +85,30 @@ struct PetCompanionButton: View {
         }
     }
 
+    private func cancelHop() {
+        hopTask?.cancel()
+        hopTask = nil
+        hopOffset = 0
+        celebrating = false
+    }
+
     private func hop() {
         guard vm.motionAllowed else { return }
+        hopTask?.cancel()
         celebrating = true
         withAnimation(.spring(response: 0.18, dampingFraction: 0.5)) { hopOffset = -4 }
-        Task { @MainActor in
+        hopTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(180))
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) { hopOffset = 0 }
+            guard !Task.isCancelled else { return }
+            if vm.motionAllowed {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) { hopOffset = 0 }
+            } else {
+                hopOffset = 0
+            }
             try? await Task.sleep(for: .milliseconds(420))
+            guard !Task.isCancelled else { return }
             celebrating = false
+            hopTask = nil
         }
     }
 }

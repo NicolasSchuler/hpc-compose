@@ -30,7 +30,13 @@ struct JobCardView: View {
         let effectiveFreshness = freshness
         let generatedAt = snapshotGeneratedAt
         VStack(alignment: .leading, spacing: 10) {
-            CardTitleRow(job: job, freshness: effectiveFreshness, pal: pal, onFold: onFold)
+            CardTitleRow(
+                job: job,
+                freshness: effectiveFreshness,
+                isSnoozed: vm.isSnoozed(job),
+                pal: pal,
+                onFold: onFold
+            )
             if job.isTargetAmbiguous {
                 AmbiguityNote(pal: pal)
             }
@@ -129,6 +135,9 @@ struct JobCardView: View {
             if failureDetails != nil { return "Details" }
             return count > 0 ? "\(count) service\(count == 1 ? "" : "s")" : "More"
         }()
+        let showsReadiness = !isFailure && !job.terminal && count > 0
+        let settled = showsReadiness ? job.serviceRows.filter(\.isSettled).count : 0
+        let spokenLabel = showsReadiness ? "\(title), \(settled) of \(count) ready" : title
         return Button { vm.toggleDetails(of: job) } label: {
             HStack(spacing: 6) {
                 Image(systemName: "chevron.right")
@@ -137,8 +146,7 @@ struct JobCardView: View {
                 Text(title)
                     .font(.system(size: 11.5, weight: .medium))
                 Spacer(minLength: 4)
-                if !isFailure, !job.terminal, count > 0 {
-                    let settled = job.serviceRows.filter(\.isSettled).count
+                if showsReadiness {
                     // A last-known count gets no state colour.
                     let color = freshness != .live
                         ? pal.textMuted
@@ -154,7 +162,7 @@ struct JobCardView: View {
             .clickTarget()
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(title)
+        .accessibilityLabel(spokenLabel)
         .accessibilityValue(expanded ? "expanded" : "collapsed")
     }
 }
@@ -270,6 +278,7 @@ struct CompactJobRow: View {
                                 color: walltimeColor(job.walltimePressure ?? .normal, freshness: freshness, pal: pal),
                                 track: pal.surfaceInset
                             )
+                            .accessibilityHidden(true)
                         }
                     }
                 Text(job.displayName)
@@ -309,7 +318,31 @@ struct CompactJobRow: View {
         .help(details)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(rowAccessibilityLabel)
+        .accessibilityHint(rowAccessibilityHint)
         .accessibilityValue("collapsed")
+    }
+
+    private var rowAccessibilityLabel: String {
+        var parts = [job.displayName, job.compactStatus]
+        if freshness.isHollow && !job.terminal {
+            parts.append("last known")
+        }
+        if job.lifecycle != .queued, let elapsed = job.wallElapsedSeconds {
+            parts.append(elapsed < 3600 ? shortAge(elapsed) : formatDuration(elapsed))
+        }
+        if let used = ringFraction {
+            parts.append("\(Int((used * 100).rounded())) percent walltime used")
+        }
+        parts.append("job \(job.jobId)")
+        return parts.joined(separator: ", ")
+    }
+
+    private var rowAccessibilityHint: String {
+        if let used = ringFraction, let limit = job.wallLimitSeconds {
+            return "\(Int((used * 100).rounded())) percent of \(formatDuration(limit)) limit used"
+        }
+        return ""
     }
 
     /// Time used of the limit, drawn around the small dot of a job that is
@@ -345,6 +378,7 @@ struct CompactJobRow: View {
 struct CardTitleRow: View {
     let job: JobCardSnapshot
     let freshness: Freshness
+    let isSnoozed: Bool
     let pal: DesignPalette
     var onFold: (() -> Void)?
 
@@ -360,7 +394,7 @@ struct CardTitleRow: View {
                     .truncationMode(.middle)
                     .help(job.displayName)
                     .layoutPriority(0)
-                if let until = job.snoozedUntilUnix, job.isSnoozed(nowUnix: unixTimestamp()) {
+                if isSnoozed, !job.terminal, let until = job.snoozedUntilUnix {
                     let words = "Alerts muted until \(clockTime(until)); a failure still alerts"
                     Image(systemName: "bell.slash")
                         .font(.system(size: 10.5))
@@ -1834,20 +1868,49 @@ struct JobActionsRow: View {
 
     var body: some View {
         let actions = vm.actions(for: job)
-        HStack(spacing: 6) {
-            if actions.primary != "logs" {
-                Button("Logs") { vm.open("logs", job: job) }
-                    .disabled(actions.logsUnavailable != nil)
-                    .help(actions.logsUnavailable ?? "Open the job's logs in Terminal (⌘L)")
+        // Omit Logs when unavailable for this job's lifecycle/backend (e.g.
+        // queued jobs have no logs yet); keep preview-disabled Logs on example
+        // jobs that normally offer logs.
+        let showLogs = actions.primary != "logs"
+            && (actions.logsUnavailable == nil || (!actions.handoffsAllowed && job.offeredActions.contains("logs")))
+        let hasDismissal = showsDismissal && vm.dismissal(for: job) != nil
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                if showLogs { logsButton(actions) }
+                copyCommandButton(actions)
+                if hasDismissal { DismissalButton(job: job, vm: vm, pal: pal) }
+                Spacer(minLength: 0)
+                changeButton(actions)
             }
-            Button("Copy Command") { vm.copyCommand(actions.primary, job: job) }
-                .disabled(!actions.handoffsAllowed)
-                .help(actions.handoffsAllowed ? "Copy the \(actions.primary) command for this job" : actions.primaryHelp)
-            if showsDismissal { DismissalButton(job: job, vm: vm, pal: pal) }
-            Spacer(minLength: 0)
-            changeButton(actions)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    if showLogs { logsButton(actions) }
+                    copyCommandButton(actions)
+                    Spacer(minLength: 0)
+                    if !hasDismissal { changeButton(actions) }
+                }
+                if hasDismissal {
+                    HStack(spacing: 6) {
+                        DismissalButton(job: job, vm: vm, pal: pal)
+                        Spacer(minLength: 0)
+                        changeButton(actions)
+                    }
+                }
+            }
         }
         .buttonStyle(CardButtonStyle(pal: pal))
+    }
+
+    private func logsButton(_ actions: JobActions) -> some View {
+        Button("Logs") { vm.open("logs", job: job) }
+            .disabled(actions.logsUnavailable != nil)
+            .help(actions.logsUnavailable ?? "Open the job's logs in Terminal (⌘L)")
+    }
+
+    private func copyCommandButton(_ actions: JobActions) -> some View {
+        Button("Copy Command") { vm.copyCommand(actions.primary, job: job) }
+            .disabled(!actions.handoffsAllowed)
+            .help(actions.handoffsAllowed ? "Copy the \(actions.primary) command for this job" : actions.primaryHelp)
     }
 
     @ViewBuilder

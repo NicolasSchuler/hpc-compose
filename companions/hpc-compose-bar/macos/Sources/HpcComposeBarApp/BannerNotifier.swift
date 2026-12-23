@@ -29,7 +29,7 @@ final class BannerNotifier: NSObject, UNUserNotificationCenterDelegate {
     var onInspect: ((String) -> Void)?
     /// Called with `JobCardSnapshot.id` when the user presses a banner's
     /// button instead of the banner.
-    var onDismissAlert: ((String, AlertDismissal) -> Void)?
+    var onDismissAlert: ((String, AlertDismissal) async -> Void)?
     /// Called with `BannerRequest.id` once the notification is accepted by
     /// Notification Center / `osascript`, or when authorization is explicitly denied.
     var onDelivered: ((String) -> Void)?
@@ -99,6 +99,32 @@ final class BannerNotifier: NSObject, UNUserNotificationCenterDelegate {
             }
         } else {
             deliverViaOsascript(banner)
+        }
+    }
+
+    /// Removes delivered (and queued) notifications for a dismissed job card
+    /// key. When `dismissal == .snooze`, only snooze-eligible (non-urgent)
+    /// notifications are removed so urgent alerts stay visible in Notification
+    /// Center.
+    func removeDeliveredNotifications(forCardKey cardKey: String, matching dismissal: AlertDismissal? = nil) {
+        guard !cardKey.isEmpty else { return }
+        pending.removeAll { banner in
+            banner.cardKey == cardKey && (dismissal != .snooze || banner.dismissal == .snooze)
+        }
+        guard native else { return }
+        UNUserNotificationCenter.current().getDeliveredNotifications { notifications in
+            let ids = notifications.compactMap { notification -> String? in
+                let content = notification.request.content
+                guard (content.userInfo["card_key"] as? String) == cardKey else { return nil }
+                if dismissal == .snooze, content.categoryIdentifier != AlertDismissal.snooze.rawValue {
+                    return nil
+                }
+                return notification.request.identifier
+            }
+            guard !ids.isEmpty else { return }
+            Task { @MainActor in
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+            }
         }
     }
 
@@ -258,14 +284,15 @@ final class BannerNotifier: NSObject, UNUserNotificationCenterDelegate {
     ) {
         let key = response.notification.request.content.userInfo["card_key"] as? String
         let action = response.actionIdentifier
+        nonisolated(unsafe) let finish = completionHandler
         Task { @MainActor in
+            defer { finish() }
             guard let key else { return }
             if let dismissal = AlertDismissal(rawValue: action) {
-                self.onDismissAlert?(key, dismissal)
+                await self.onDismissAlert?(key, dismissal)
             } else if action == UNNotificationDefaultActionIdentifier {
                 self.onInspect?(key)
             }
         }
-        completionHandler()
     }
 }

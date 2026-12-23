@@ -12,13 +12,13 @@ use super::header::{
 use super::input::{ConfirmAction, CopyKey};
 use super::jobs::{ListedJob, ListedJobState, same_job};
 use super::logs::log_line_at;
-use super::model::{WatchFrameModel, shown_findings};
+use super::model::{WatchFrameModel, job_is_queued, shown_findings};
 use super::preferences::QuitAction;
 use super::services::{FINDING_WRAP_MIN_WIDTH, service_viewport_start};
 use super::telemetry::{WatchTelemetry, format_bytes_compact, telemetry_history_interval};
 use super::text::{
-    ANSI_RESET_ALL, fit_line, pad_line, sanitize_plain_text, skip_cells, strip_ansi, truncate_cell,
-    visible_width, wrap_words,
+    fit_line, pad_line, sanitize_plain_text, skip_cells, strip_ansi, truncate_cell, visible_width,
+    wrap_words,
 };
 use super::widgets::{Glyphs, ellipsize, ellipsize_command, ellipsize_middle, framed_panel};
 use crate::insight::files::{JobFileEntry, JobFilesInventory};
@@ -61,6 +61,7 @@ fn help_groups(m: &WatchFrameModel<'_>) -> Vec<HelpGroup> {
         "exit"
     } else {
         match m.quit_action {
+            QuitAction::Detach if job_is_queued(&m.snapshot.scheduler) => "detach (stays queued)",
             QuitAction::Detach => "detach (job runs on)",
             QuitAction::StopJob => "stop job & quit",
         }
@@ -401,13 +402,12 @@ fn place_box(
         let (before, after) = if left < OVERLAY_MIN_MARGIN {
             (" ".repeat(left), String::new())
         } else {
-            let after = skip_cells(&strip_ansi(row), left + box_width).to_string();
-            (
-                pad_line(&truncate_cell(row, left), left),
-                style.muted(&after),
-            )
+            let plain = strip_ansi(row);
+            let before = pad_line(&truncate_cell(&plain, left), left);
+            let after = skip_cells(&plain, left + box_width);
+            (style.muted(&before), style.muted(after))
         };
-        *row = fit_line(&format!("{before}{ANSI_RESET_ALL}{line}{after}"), width);
+        *row = fit_line(&format!("{before}{line}{after}"), width);
     }
 }
 
@@ -1215,7 +1215,12 @@ pub(super) fn overlay_copy_menu(
     let style = &m.style;
     let service = selected.map(|service| service.service_name.as_str());
     let preview_width = width.saturating_sub(6 + 2 + LABEL + 1).clamp(16, 96);
-    let mut lines = Vec::new();
+    let export_label = if m.hint_context.archive_root.is_some() {
+        "verify"
+    } else {
+        "export"
+    };
+    let mut entries: Vec<(&str, &str, String, bool)> = Vec::new();
     for (key, label, copy_key) in [
         ("l", "logs", CopyKey::Logs),
         ("a", "artifacts", CopyKey::Artifacts),
@@ -1223,7 +1228,7 @@ pub(super) fn overlay_copy_menu(
         ("s", "stats", CopyKey::Stats),
         ("d", "debug", CopyKey::Debug),
         ("h", "shell", CopyKey::Shell),
-        ("x", "export", CopyKey::Export),
+        ("x", export_label, CopyKey::Export),
     ] {
         // An archive replay lists only the keys that copy something there,
         // as its footer and help do.
@@ -1232,21 +1237,15 @@ pub(super) fn overlay_copy_menu(
         }
         let command =
             copy_menu_command(copy_key, &m.snapshot.record, service, m.hint_context, false);
-        let row = match command {
-            Ok((command, _)) => format!(
-                "{} {} {}",
-                style.heading(key),
-                pad_line(label, LABEL),
-                ellipsize_command(&sanitize_plain_text(&command), preview_width, g)
-            ),
-            Err(reason) => format!(
-                "{} {} {}",
-                style.muted(key),
-                style.muted(&pad_line(label, LABEL)),
-                style.muted(&ellipsize(reason, preview_width, g))
-            ),
-        };
-        lines.push(row);
+        match command {
+            Ok((command, _)) => entries.push((
+                key,
+                label,
+                ellipsize_command(&sanitize_plain_text(&command), preview_width, g),
+                true,
+            )),
+            Err(reason) => entries.push((key, label, ellipsize(reason, preview_width, g), false)),
+        }
     }
     // The line `y` copies is named for what it is: the cursor line, the
     // newest line on screen while paused, or the latest line.
@@ -1267,11 +1266,58 @@ pub(super) fn overlay_copy_menu(
             )
         }
     };
+    let mut lines: Vec<String> = entries
+        .iter()
+        .map(|(key, label, preview, enabled)| {
+            if *enabled {
+                format!(
+                    "{} {} {preview}",
+                    style.heading(key),
+                    pad_line(label, LABEL)
+                )
+            } else {
+                format!(
+                    "{} {} {}",
+                    style.muted(key),
+                    style.muted(&pad_line(label, LABEL)),
+                    style.muted(preview)
+                )
+            }
+        })
+        .collect();
     lines.push(format!(
         "{} {} {log_preview}",
         style.heading("y"),
         pad_line(log_label, LABEL.max(visible_width(log_label)))
     ));
+    // On short terminals where the framed single-column menu would clip lower
+    // rows (`x`, `y`), pack key+label pairs into two columns so every key stays visible.
+    if body.len() < lines.len() + 2 && width >= 36 {
+        let mut compact: Vec<String> = entries
+            .iter()
+            .map(|(key, label, _, enabled)| {
+                if *enabled {
+                    format!("{} {}", style.heading(key), label)
+                } else {
+                    style.muted(&format!("{key} {label}"))
+                }
+            })
+            .collect();
+        compact.push(format!("{} {log_label}", style.heading("y")));
+        let half = compact.len().div_ceil(2);
+        let col_width = compact
+            .iter()
+            .take(half)
+            .map(|cell| visible_width(cell))
+            .max()
+            .unwrap_or(10);
+        lines = (0..half)
+            .map(|idx| match compact.get(idx + half) {
+                Some(right) => format!("{}  {right}", pad_line(&compact[idx], col_width)),
+                None => compact[idx].clone(),
+            })
+            .collect();
+    }
     overlay_centered_box(body, " Copy to clipboard ", lines, g, style, width)
 }
 

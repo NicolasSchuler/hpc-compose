@@ -39,20 +39,37 @@ public enum PopoverKey: Equatable, Sendable {
     /// Esc: step out of the search, the selection, then the filter.
     case leave
 
+    /// Physical ANSI top-row digit keyCodes (`1`..`9`), so `⌘1`–`⌘9` work on
+    /// non-US layouts (such as AZERTY) without pressing Shift.
+    private static let digitKeyCodes: [UInt16: Int] = [
+        18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9,
+    ]
+
     /// `nil` for a key that means nothing here, or one held with a modifier
     /// other than ⌘.
     public init?(keyCode: UInt16, characters: String?, command: Bool, otherModifiers: Bool) {
         guard !otherModifiers else { return nil }
         if command {
             switch characters?.lowercased() {
-            case "l": self = .logs
-            case "c": self = .copyJobId
+            case "l":
+                self = .logs
+                return
+            case "c":
+                self = .copyJobId
+                return
             case let digit?:
-                guard let number = Int(digit), (1...9).contains(number) else { return nil }
-                self = .jump(number)
-            case nil: return nil
+                if let number = Int(digit), (1...9).contains(number) {
+                    self = .jump(number)
+                    return
+                }
+            case nil:
+                break
             }
-            return
+            if let number = Self.digitKeyCodes[keyCode] {
+                self = .jump(number)
+                return
+            }
+            return nil
         }
         switch keyCode {
         case 125: self = .move(1)
@@ -63,6 +80,38 @@ public enum PopoverKey: Equatable, Sendable {
         default: return nil
         }
     }
+}
+
+/// Result of pressing `Esc` (`.leave`) in the open popover.
+public enum PopoverLeaveOutcome: Equatable, Sendable {
+    case clearSearch
+    case clearSelection
+    case clearFilter
+    case closePopover
+}
+
+/// Resolves the next step for `Esc` (`.leave`), reconciling any stale
+/// `selectedJobId` that is no longer present in `visibleJobIds` so an
+/// invisible selection never swallows a keypress before clearing `filter`
+/// or closing the popover.
+public func resolvePopoverLeave(
+    searchText: String,
+    selectedJobId: inout String?,
+    visibleJobIds: [String],
+    filter: JobFilter
+) -> PopoverLeaveOutcome {
+    if !searchText.isEmpty {
+        return .clearSearch
+    }
+    if let current = selectedJobId, visibleJobIds.contains(current) {
+        selectedJobId = nil
+        return .clearSelection
+    }
+    selectedJobId = nil
+    if filter != .all {
+        return .clearFilter
+    }
+    return .closePopover
 }
 
 /// The id `step` places from `current` in `ids`, stopping at both ends; the

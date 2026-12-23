@@ -21,8 +21,8 @@ use hpc_compose_bar::render_text::{render_swiftbar, render_tmux, render_waybar_j
 use hpc_compose_bar::sanitize::{validate_job_id, validate_remote_host, validate_safe_ident};
 use hpc_compose_bar::snapshot::{
     BarSnapshot, Freshness, StateLock, VisualAttention, demo_snapshot, empty_offline_snapshot,
-    job_cluster_key, load_seen_state, read_snapshot, reduce_fleet, retain_transitions,
-    save_seen_state, write_demo_snapshot, write_snapshot_atomic,
+    job_card_key_for, job_cluster_key, load_seen_state, read_snapshot, reduce_fleet,
+    retain_transitions, save_seen_state, write_demo_snapshot, write_snapshot_atomic,
 };
 
 #[derive(Parser)]
@@ -652,6 +652,7 @@ fn main() -> Result<()> {
             let mut seen = load_seen_state(&state_dir);
             seen.mark_job_seen(profile.as_deref(), remote.as_deref(), &job);
             save_seen_state(&state_dir, &seen)?;
+            let card_key = job_card_key_for(profile.as_deref(), remote.as_deref(), &job);
             if let Some(mut snap) = snapshot {
                 let mut changed = false;
                 for card in &mut snap.jobs {
@@ -664,6 +665,12 @@ fn main() -> Result<()> {
                         card.attention = VisualAttention::None;
                         changed = true;
                     }
+                }
+                let before_alerts = snap.banner_alerts.len();
+                snap.banner_alerts
+                    .retain(|alert| alert.job_card_key.as_deref() != Some(card_key.as_str()));
+                if snap.banner_alerts.len() != before_alerts {
+                    changed = true;
                 }
                 if changed {
                     let now = now_unix();
@@ -690,21 +697,43 @@ fn main() -> Result<()> {
             let _lock = StateLock::acquire(&state_dir)?;
             let snapshot =
                 snapshot_for_job(&state_dir, &job, profile.as_deref(), remote.as_deref())?;
+            let target_cluster = job_cluster_key(profile.as_deref(), remote.as_deref());
+            if let Some(card) = snapshot.as_ref().and_then(|snap| {
+                snap.jobs
+                    .iter()
+                    .find(|card| card.job_id == job && card.cluster_key() == target_cluster)
+            }) && card.terminal
+            {
+                bail!(
+                    "job {job} has already finished ({}): snoozing is for active jobs; use `hpc-compose-bar ack` instead",
+                    card.scheduler_state.to_lowercase()
+                );
+            }
             let mut seen = load_seen_state(&state_dir);
             seen.set_job_snooze(profile.as_deref(), remote.as_deref(), &job, until);
             seen.prune_expired_snoozes(now);
             save_seen_state(&state_dir, &seen)?;
+            let card_key = job_card_key_for(profile.as_deref(), remote.as_deref(), &job);
             if let Some(mut snap) = snapshot {
-                let target_cluster = job_cluster_key(profile.as_deref(), remote.as_deref());
                 for card in &mut snap.jobs {
                     if card.job_id == job && card.cluster_key() == target_cluster {
                         card.snoozed_until_unix = (until > now).then_some(until);
                     }
                 }
+                if until > now {
+                    snap.banner_alerts.retain(|alert| {
+                        alert.urgent || alert.job_card_key.as_deref() != Some(card_key.as_str())
+                    });
+                    snap.transitions.retain(|transition| {
+                        transition.urgent || transition.card_key() != card_key
+                    });
+                }
                 snap.snoozed_until_unix = seen.active_snooze_until(now);
                 write_snapshot_atomic(&state_dir, &snap)?;
             }
-            if let Some(job_root) = job_root {
+            if until > now
+                && let Some(job_root) = job_root
+            {
                 record_snooze_annotation(&job_root, &job, now, until)?;
             }
         }

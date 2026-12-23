@@ -10,7 +10,7 @@
 /// `service_completed_successfully`) still match on reasonable typos, while
 /// short garbage tokens rarely produce false suggestions.
 fn default_max_distance(target: &str) -> usize {
-    (target.len() / 3).max(2)
+    (target.chars().count() / 3).max(2)
 }
 
 /// Returns the closest candidate to `target` within `max_distance` edits.
@@ -96,40 +96,70 @@ pub(crate) fn suggestion_suffix(given: &str, candidates: &[&str]) -> String {
 /// The candidates that could be meant by `target`, most likely first.
 ///
 /// Two swapped neighbouring letters count as one typo here. Among equally
-/// distant candidates, one that `target` begins wins, then one of the same
-/// length: `statu` and `stauts` are `status` before they are `stats`.
+/// distant candidates, one that `target` begins wins, then a pure letter swap
+/// over a substitution, then one of the same length: `statu` and `stauts` are
+/// `status` before they are `stats`, and `pu` is `up` before `ps`.
 #[must_use]
 pub(crate) fn rank_typos<'a>(target: &str, candidates: &[&'a str]) -> Vec<&'a str> {
     let target = target.to_ascii_lowercase();
+    let target_chars = target.chars().count();
+    let max_distance = default_max_distance(&target);
     let mut ranked: Vec<_> = candidates
         .iter()
-        .map(|candidate| {
-            (
-                typo_distance(&target, candidate),
-                !candidate.starts_with(&target),
-                candidate.len().abs_diff(target.len()),
+        .filter_map(|candidate| {
+            let lower = candidate.to_ascii_lowercase();
+            let distance = osa_distance(&target, &lower);
+            if distance > max_distance {
+                return None;
+            }
+            let is_swap_preference = distance == 1 && levenshtein(&target, &lower) > distance;
+            Some((
+                distance,
+                !lower.starts_with(&target),
+                !is_swap_preference,
+                lower.chars().count().abs_diff(target_chars),
                 *candidate,
-            )
+            ))
         })
-        .filter(|(distance, ..)| *distance <= default_max_distance(&target))
         .collect();
-    ranked.sort_by_key(|(distance, unfinished, length, _)| (*distance, *unfinished, *length));
+    ranked.sort_by_key(|(distance, unfinished, not_swap, length, _)| {
+        (*distance, *unfinished, *not_swap, *length)
+    });
     ranked
         .into_iter()
         .map(|(.., candidate)| candidate)
         .collect()
 }
 
-/// Edit distance in which one swap of neighbouring letters is a single edit.
-fn typo_distance(target: &str, candidate: &str) -> usize {
-    let letters: Vec<char> = target.chars().collect();
-    (1..letters.len())
-        .map(|index| {
-            let mut swapped = letters.clone();
-            swapped.swap(index - 1, index);
-            1 + levenshtein(&swapped.into_iter().collect::<String>(), candidate)
-        })
-        .fold(levenshtein(target, candidate), usize::min)
+/// Optimal String Alignment (Damerau-Levenshtein) edit distance where swapping
+/// two adjacent characters counts as a single edit.
+#[must_use]
+pub(crate) fn osa_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    if a.is_empty() {
+        return b.len();
+    }
+    if b.is_empty() {
+        return a.len();
+    }
+    let mut prev2 = vec![0_usize; b.len() + 1];
+    let mut prev = (0..=b.len()).collect::<Vec<_>>();
+    let mut curr = vec![0_usize; b.len() + 1];
+    for i in 1..=a.len() {
+        curr[0] = i;
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (prev[j] + 1).min(curr[j - 1] + 1).min(prev[j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(prev2[j - 2] + 1);
+            }
+            curr[j] = best;
+        }
+        std::mem::swap(&mut prev2, &mut prev);
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
 }
 
 /// Classic two-row Levenshtein edit distance over `char`s.
@@ -265,5 +295,20 @@ mod tests {
         assert_eq!(nearest("abc", &candidates, 0), Some("abc"));
         assert_eq!(nearest("abd", &candidates, 0), None);
         assert_eq!(nearest("abd", &candidates, 1), Some("abc"));
+    }
+
+    #[test]
+    fn rank_typos_handles_mixed_case_swaps_and_multibyte_chars() {
+        assert_eq!(
+            rank_typos("stauts", &["Status", "Stats"]),
+            ["Status", "Stats"]
+        );
+        assert_eq!(
+            rank_typos("pu", &["pull", "ps", "up"]),
+            ["up", "ps", "pull"]
+        );
+        assert_eq!(rank_typos("sp", &["up", "ps"]), ["ps", "up"]);
+        // Three 4-byte emoji characters have char length 3 (max_distance 2), not byte length 12.
+        assert!(rank_typos("🚀🚀🚀", &["up", "status"]).is_empty());
     }
 }

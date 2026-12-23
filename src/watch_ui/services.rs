@@ -345,6 +345,13 @@ fn service_node_width(effective: &[&PsServiceRow]) -> usize {
     )
 }
 
+/// Whether `service` is currently healthy and still live (not ended or failed).
+pub(super) fn service_is_live_ready(service: &PsServiceRow) -> bool {
+    service.healthy == Some(true)
+        && !service_has_ended(service)
+        && !service_matches_failure(service)
+}
+
 /// The services that were seen not ready in `before` and are ready in `after`.
 pub(super) fn newly_ready(before: &[PsServiceRow], after: &[PsServiceRow]) -> Vec<String> {
     let was_waiting = |name: &str| {
@@ -354,7 +361,7 @@ pub(super) fn newly_ready(before: &[PsServiceRow], after: &[PsServiceRow]) -> Ve
     };
     after
         .iter()
-        .filter(|service| service.healthy == Some(true) && !service_has_ended(service))
+        .filter(|service| service_is_live_ready(service))
         .filter(|service| was_waiting(&service.service_name))
         .map(|service| service.service_name.clone())
         .collect()
@@ -441,7 +448,10 @@ fn service_row(
         row.push_str(&format!(" {}", style.muted(ENDS_JOB_LABEL)));
     }
     let row = fit_line(&row, width);
-    if m.newly_ready.contains(&service.service_name) && style.color() {
+    if m.newly_ready.contains(&service.service_name)
+        && style.color()
+        && service_is_live_ready(service)
+    {
         // Lit for a moment; the `ready` label says the same without colour.
         style.highlight(&style.success(&strip_ansi(&row)))
     } else if selected && style.color() {
@@ -707,7 +717,7 @@ fn selected_detail_lines(
         many(service.nodes, "nodes"),
         many(service.ntasks, "tasks")
     );
-    if !size.is_empty() || visible_width(&nodelist) > columns.node {
+    if !size.is_empty() || (service.nodelist.is_some() && visible_width(&nodelist) > columns.node) {
         fact("node", format!("{nodelist}{size}"));
     }
     if !columns.up
@@ -720,6 +730,9 @@ fn selected_detail_lines(
     }
     if let Some(pid) = service.launcher_pid {
         fact("pid", pid.to_string());
+    }
+    if lines.len() <= 1 {
+        return Vec::new();
     }
     lines
 }

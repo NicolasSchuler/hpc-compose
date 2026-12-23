@@ -8,7 +8,7 @@ use super::preferences::QuitAction;
 use super::services::pane_title;
 use super::text::{
     ANSI_RESET_ALL, fit_line, highlight_matches, pad_line, sanitize_plain_text, skip_cells,
-    strip_ansi, truncate_cell, visible_width, wrap_cells,
+    strip_ansi, truncate_cell, visible_width, wrap_cells, wrap_words,
 };
 use super::widgets::{Glyphs, framed_panel};
 use crate::insight::files::{LogSeverity, log_severity};
@@ -353,6 +353,9 @@ const NAPPING_LYNX: [&str; 4] = [
     r"    `----'",
 ];
 
+/// Minimum content width required to draw `NAPPING_LYNX` without clipping.
+const NAPPING_LYNX_MIN_WIDTH: usize = 18;
+
 /// What the log pane shows while the job is queued: what it asked for and
 /// what happens next. The header says why it waits, since when, and when
 /// Slurm expects to start it. The lynx shows when there is room for it.
@@ -362,14 +365,21 @@ fn queued_panel_lines(
     width: usize,
     rows: usize,
 ) -> Vec<String> {
+    let prose_width = width.saturating_sub(2).max(1);
     let mut text = vec![String::new()];
     text.extend(request_lines(m.requested_resources, g, width));
-    text.push("  Logs appear here when the job starts.".to_string());
-    if m.quit_action == QuitAction::Detach && !m.archive_mode {
-        let quit = "  You can quit: the job keeps its place in the queue.";
-        text.push(m.style.muted(quit));
+    for line in wrap_words("Logs appear here when the job starts.", prose_width) {
+        text.push(format!("  {line}"));
     }
-    if text.len() + NAPPING_LYNX.len() < rows {
+    if m.quit_action == QuitAction::Detach && !m.archive_mode {
+        for line in wrap_words(
+            "You can quit: the job keeps its place in the queue.",
+            prose_width,
+        ) {
+            text.push(m.style.muted(&format!("  {line}")));
+        }
+    }
+    if width >= NAPPING_LYNX_MIN_WIDTH && text.len() + NAPPING_LYNX.len() < rows {
         let lynx = NAPPING_LYNX.iter().map(|art| m.style.muted(art));
         text.splice(0..0, std::iter::once(String::new()).chain(lynx));
     }
@@ -385,8 +395,28 @@ fn request_lines(request: &[String], g: &Glyphs, width: usize) -> Vec<String> {
             Some(line) if visible_width(line) + visible_width(part) + 3 <= width => {
                 line.push_str(&format!(" {} {part}", g.dot));
             }
-            Some(_) => lines.push(format!("{}{part}", " ".repeat(LABEL.len()))),
-            None => lines.push(format!("{LABEL}{part}")),
+            Some(_) => {
+                let indent = if width >= LABEL.len() + 6 {
+                    " ".repeat(LABEL.len())
+                } else {
+                    "  ".to_string()
+                };
+                let avail = width.saturating_sub(indent.len()).max(1);
+                for wrapped in wrap_words(part, avail) {
+                    lines.push(format!("{indent}{wrapped}"));
+                }
+            }
+            None => {
+                let lead = format!("{LABEL}{part}");
+                if visible_width(&lead) <= width {
+                    lines.push(lead);
+                } else {
+                    let avail = width.saturating_sub(2).max(1);
+                    for wrapped in wrap_words(&format!("Requested {part}"), avail) {
+                        lines.push(format!("  {wrapped}"));
+                    }
+                }
+            }
         }
     }
     lines

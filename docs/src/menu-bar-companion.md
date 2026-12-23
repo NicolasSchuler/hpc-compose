@@ -338,9 +338,11 @@ urgent state can trigger one short blink. In the popover, Batch looks
 left and right while working, flattens both ears for an alert, hops
 once when a job completes and sleeps when idle.
 
-In a long list, the ring around a job's dot shows how much of its time
-limit is used. It turns amber at 75 % and orange at 90 %. A service that
-has just become ready glows for two seconds while the popover is open.
+In a long list, healthy and starting running rows draw a ring around the
+job's dot showing how much of its time limit is used. The ring turns amber at
+75 % and orange at 90 %; once a walltime warning triggers, the row switches to
+the warning clock icon instead. A service that has just become ready glows for
+two seconds while the popover is open.
 
 Reduce Motion and Low Power Mode suppress the hop, the glow and the blink.
 
@@ -394,9 +396,12 @@ projects. This can contact remote clusters and send job notifications.
 hpc-compose-bar poll
 ```
 
-The macOS app polls on its own and would replace the example data within
-seconds. To look at the demo there, use a throwaway state directory and start
-the app's executable from the same shell so it inherits the variable:
+In the macOS app, open **Options** (⋯) and choose **Show example data** to
+browse example jobs without touching your real `snapshot.json`, polling, or
+alerts; click **Leave** or press `Esc` to return to your own jobs. To load
+`poll --demo` from the CLI into the app without its background poller replacing
+the snapshot, use a throwaway state directory and start the app's executable
+from the same shell so it inherits the variable:
 
 ```bash
 HPC_COMPOSE_BAR_STATE_DIR="$(mktemp -d)" &&
@@ -416,8 +421,9 @@ starting. A ring instead of a dot means that the state of at least one of
 these jobs is only last known.
 
 A card says what is wrong, what to try, and offers the one action that helps
-most. **Details** holds the evidence and the services. Right-click a job for
-every action.
+most. The drawer (**Details** on failures, **`N` services** when a job has
+services, or **More** otherwise) holds the evidence, services, and further
+actions. Right-click a job for every action.
 
 | Key | Action |
 | --- | --- |
@@ -427,7 +433,7 @@ every action.
 | `Return` | Run the main action of the selected job, such as **Watch** |
 | `⌘L` | Open the logs of the selected job |
 | `⌘C` | Copy the ID of the selected job |
-| `Esc` | Clear the search, the selection, then the filter; then close |
+| `Esc` | Clear the search, the selection, then the filter; then leave example data (if open) or close |
 | `⌘R` | Poll now |
 
 ## What the Actions Do

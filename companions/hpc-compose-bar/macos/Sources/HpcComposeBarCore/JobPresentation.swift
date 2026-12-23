@@ -111,8 +111,17 @@ public enum JobLifecycle: Equatable, Sendable {
 }
 
 /// Scheduler states of a job that holds no running allocation yet
-/// (`is_queued_scheduler_state` in `snapshot.rs`).
-let queuedSchedulerStates: Set<String> = ["PENDING", "CONFIGURING"]
+/// (`is_queued_scheduler_state` in `snapshot.rs`, aligned with core CLI
+/// `JobState::is_queued()`).
+let queuedSchedulerStates: Set<String> = [
+    "PENDING",
+    "CONFIGURING",
+    "REQUEUED",
+    "REQUEUE_HOLD",
+    "REQUEUE_FED",
+    "RESV_DEL_HOLD",
+    "SPECIAL_EXIT",
+]
 
 /// Scheduler states of a finished job that ended well (`ended_in_failure`
 /// in `snapshot.rs` treats every other end as a failure).
@@ -1158,8 +1167,8 @@ public enum AlertDismissal: String, CaseIterable, Sendable {
 }
 
 public extension JobCardSnapshot {
-    /// Whether the job's non-urgent alerts are muted now.
-    func isSnoozed(nowUnix: UInt64) -> Bool { (snoozedUntilUnix ?? 0) > nowUnix }
+    /// Whether the job's non-urgent alerts are muted now (never true for terminal jobs).
+    func isSnoozed(nowUnix: UInt64) -> Bool { !terminal && (snoozedUntilUnix ?? 0) > nowUnix }
 
     /// The dismissal offered on the card: a finished job nobody looked at
     /// yet can be marked as seen, a live one snoozed unless it is muted
@@ -1167,6 +1176,21 @@ public extension JobCardSnapshot {
     func dismissal(nowUnix: UInt64) -> AlertDismissal? {
         if terminal { return seen == true || attention == .none ? nil : .markSeen }
         return attention == .actionRequired || isSnoozed(nowUnix: nowUnix) ? nil : .snooze
+    }
+}
+
+/// Whether dismissing `cardKey` with `dismissal` should also acknowledge
+/// `transition` in the popover's toast list. Snoozing never silences urgent
+/// transitions (failures or live jobs needing action).
+public func shouldAcknowledgeTransition(
+    _ transition: AlertTransition,
+    forCardKey cardKey: String,
+    dismissal: AlertDismissal
+) -> Bool {
+    guard transition.cardKey == cardKey else { return false }
+    switch dismissal {
+    case .markSeen: return true
+    case .snooze: return !transition.urgent
     }
 }
 

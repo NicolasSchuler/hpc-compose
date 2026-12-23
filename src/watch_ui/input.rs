@@ -238,6 +238,13 @@ pub(super) trait WatchEventSource {
     /// `Ok(None)` means no event arrived within the timeout, which lets the
     /// loop tick its time-based refreshes.
     fn poll_event(&mut self, timeout: Duration, mode: InputMode) -> Result<Option<WatchInput>>;
+
+    /// Polls briefly for an explicit user interrupt (Ctrl-C) while a bounded
+    /// background action is running. Returns `Ok(true)` when Ctrl-C arrived.
+    fn poll_interrupt(&mut self, timeout: Duration) -> Result<bool> {
+        let _ = timeout;
+        Ok(false)
+    }
 }
 
 /// Live terminal event source backed by crossterm.
@@ -246,6 +253,13 @@ pub(super) struct TerminalEventSource;
 impl WatchEventSource for TerminalEventSource {
     fn poll_event(&mut self, timeout: Duration, mode: InputMode) -> Result<Option<WatchInput>> {
         read_watch_event(timeout, mode)
+    }
+
+    fn poll_interrupt(&mut self, timeout: Duration) -> Result<bool> {
+        Ok(matches!(
+            read_watch_event(timeout, InputMode::Normal)?,
+            Some(WatchInput::Normal(WatchKey::Interrupt))
+        ))
     }
 }
 

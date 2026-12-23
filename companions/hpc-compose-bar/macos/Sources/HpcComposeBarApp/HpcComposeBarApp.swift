@@ -137,7 +137,14 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverDidShow(_ notification: Notification) {
         vm?.isPopoverShown = true
-        keyMonitor = keyMonitor ?? NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        keyMonitor = keyMonitor ?? NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .leftMouseDown, .rightMouseDown]
+        ) { [weak self] event in
+            let window = event.windowNumber
+            if event.type == .leftMouseDown || event.type == .rightMouseDown {
+                MainActor.assumeIsolated { self?.handlePointerDown(window: window) }
+                return event
+            }
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
             let key = PopoverKey(
                 keyCode: event.keyCode,
@@ -145,7 +152,6 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 command: modifiers.contains(.command),
                 otherModifiers: !modifiers.subtracting(.command).isEmpty
             )
-            let window = event.windowNumber
             let isTab = event.keyCode == 48
             let consumed = MainActor.assumeIsolated { self?.handle(key, isTab: isTab, window: window) ?? false }
             return consumed ? nil : event
@@ -159,14 +165,31 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         keyMonitor = nil
     }
 
+    private func handlePointerDown(window: Int) {
+        guard let vm, let popoverWindow = popover?.contentViewController?.view.window,
+              popoverWindow.windowNumber == window
+        else { return }
+        vm.clearSelection()
+    }
+
     /// Runs a key press on the popover; `false` leaves it to AppKit. Text
-    /// being edited or selected keeps every key but Esc.
+    /// being edited or selected keeps every key but Esc; pressing Esc inside a
+    /// text field clears any non-empty search text and resigns first responder
+    /// so focus leaves `SearchField` before closing the popover.
     private func handle(_ key: PopoverKey?, isTab: Bool, window: Int) -> Bool {
         guard let vm, let popoverWindow = popover?.contentViewController?.view.window,
               popoverWindow.windowNumber == window
         else { return false }
         if isTab { vm.clearSelection() }
-        guard let key, key == .leave || !(popoverWindow.firstResponder is NSText) else { return false }
+        let editingText = popoverWindow.firstResponder is NSText
+        if key == .leave, editingText {
+            if !vm.searchText.isEmpty {
+                vm.searchText = ""
+            }
+            popoverWindow.makeFirstResponder(nil)
+            return true
+        }
+        guard let key, !editingText else { return false }
         return vm.handle(key)
     }
 

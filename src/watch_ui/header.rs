@@ -1220,6 +1220,15 @@ fn styled_phase_chip(
     }
 }
 
+/// Whether the job has declared phases or active phase overlays to show in the
+/// dedicated `PHASE` strip.
+fn has_declared_phases(m: &WatchFrameModel<'_>) -> bool {
+    m.snapshot
+        .phase_strip
+        .as_ref()
+        .is_some_and(|strip| !strip.main_phases.is_empty() || !strip.active_overlays.is_empty())
+}
+
 /// `PHASE ✓ stage_weights 3m 58s ▸ ● train 4h 15m / 5h`: the declared
 /// phases, fitted to `width` cells; `None` when the job declares none.
 pub(super) fn render_phase_strip(
@@ -1227,12 +1236,11 @@ pub(super) fn render_phase_strip(
     g: &Glyphs,
     width: usize,
 ) -> Option<String> {
+    if !has_declared_phases(m) {
+        return None;
+    }
     let style = &m.style;
-    let strip = m
-        .snapshot
-        .phase_strip
-        .as_ref()
-        .filter(|strip| !strip.main_phases.is_empty() || !strip.active_overlays.is_empty())?;
+    let strip = m.snapshot.phase_strip.as_ref()?;
     let overlays = strip
         .active_overlays
         .iter()
@@ -1258,7 +1266,11 @@ pub(super) fn render_phase_strip(
             .iter()
             .map(|item| styled_phase_chip(style, item.state, &phase_chip_text(item, detail, g)))
             .collect::<Vec<_>>();
-        let mut line = format!("{lead} {}", chips.join(&arrow));
+        let mut line = if chips.is_empty() {
+            lead.clone()
+        } else {
+            format!("{lead} {}", chips.join(&arrow))
+        };
         for overlay in &overlays {
             line.push(' ');
             line.push_str(overlay);
@@ -1371,11 +1383,7 @@ fn stage_trail(m: &WatchFrameModel<'_>, g: &Glyphs) -> String {
 /// without declared phases leaves room for it.
 pub(super) fn header_status_row(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
     let status = header_attention_row(m, g, width, true);
-    let declared = m
-        .snapshot
-        .phase_strip
-        .as_ref()
-        .is_some_and(|strip| !strip.main_phases.is_empty());
+    let declared = has_declared_phases(m);
     // A run that ended well passed every stage.
     let done = m.snapshot.scheduler.terminal && !m.snapshot.scheduler.failed;
     if declared || done || m.band_mode == BandMode::Off {

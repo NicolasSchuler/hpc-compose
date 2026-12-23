@@ -35,8 +35,18 @@ pub(super) fn stop_mode(record: &SubmissionRecord, scheduler: &SchedulerStatus) 
         JobState::WaitingForScheduler => {
             StopMode::NotYet("Slurm does not list the job yet; try again in a moment")
         }
+        JobState::WaitingForAccounting => {
+            StopMode::NotYet("waiting for Slurm accounting; try again in a moment")
+        }
+        JobState::Completing | JobState::StageOut => {
+            StopMode::NotYet("the job is already finishing")
+        }
+        JobState::Suspended | JobState::Stopped => {
+            StopMode::NotYet("the job is paused in Slurm; resume it before signaling services")
+        }
         state if state.is_queued() => StopMode::Withdraw,
-        _ => StopMode::Graceful,
+        JobState::Running | JobState::Resizing | JobState::Signaling => StopMode::Graceful,
+        _ => StopMode::NotYet("job state is not ready for live control; try again in a moment"),
     }
 }
 
@@ -76,6 +86,7 @@ pub(super) fn copy_menu_command(
         CopyKey::Logs => "logs command",
         CopyKey::Stats => "stats command",
         CopyKey::Debug => "debug command",
+        CopyKey::Export if hint_context.archive_root.is_some() => "verify command",
         CopyKey::Export => "export command",
         CopyKey::Artifacts => "artifacts command",
         CopyKey::Pull => "pull command",

@@ -348,7 +348,7 @@ impl CliErrorNotice {
 }
 
 pub(super) fn init_logging(verbose: u8, debug: bool) {
-    VERBOSE_OUTPUT.with(|cell| cell.set(verbose > 0));
+    VERBOSE_OUTPUT.with(|cell| cell.set(verbose > 0 || debug));
     let default_filter = if debug || verbose > 1 {
         "hpc_compose=debug"
     } else if verbose > 0 {

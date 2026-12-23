@@ -19,7 +19,12 @@ pub(super) fn queued_banner(m: &WatchFrameModel<'_>, g: &Glyphs) -> String {
     let mut parts = vec![match reason {
         None => "Queued".to_string(),
         Some(reason) => match translate_pending_reason(reason) {
-            Some(text) => text[..1].to_uppercase() + &text[1..],
+            Some(text) => {
+                let mut chars = text.chars();
+                chars.next().map_or_else(String::new, |first| {
+                    format!("{}{}", first.to_uppercase(), chars.as_str())
+                })
+            }
             None => format!("Queued ({})", sanitize_plain_text(reason)),
         },
     }];
