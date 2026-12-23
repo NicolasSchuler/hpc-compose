@@ -538,6 +538,7 @@ fn run_watch_session<'a>(
                 InputEffect::Exit(outcome) => break outcome,
                 InputEffect::Redraw => renderer.invalidate(),
                 InputEffect::Refresh => {
+                    renderer.invalidate();
                     if let Some(worker) = &worker {
                         worker.refresh();
                     }

@@ -51,9 +51,11 @@ Press `q` to detach from `watch` — your Slurm job keeps running. *(In `dev --t
 
 ### Services table & telemetry panel
 
-While a job is `PENDING`, the log pane shows the queue reason and estimated start time (when Slurm supplies one). Once `RUNNING`, the services table shows state, dependencies (`db ═▶` under **NEEDS**), readiness (`-` if no check is configured), compute node, uptime, restarts, and exit code. After a failure, services that never launched are marked `NOTRUN`.
+While a job is `PENDING`, the header shows how long it has waited, the queue reason and the estimated start time (when Slurm supplies one). Once `RUNNING`, the services table shows state, dependencies (`db ═▶` under **NEEDS**), readiness (`-` if no check is configured), compute node, uptime, restarts, and exit code. After a failure, services that never launched are marked `NOTRUN`.
 
-At `100×30` or larger, `watch` displays the phase strip and live GPU/CPU/VRAM/power charts automatically (smaller terminals show a condensed single-line summary so logs stay readable; narrow panes stack vertically). Press `v` for the **quality overlay** (telemetry uptime, largest gap, collector status, and pattern findings). Stretches with missing samples are hatched (`╱ not observed`, `▒ partial`) so gaps are never mistaken for idle GPUs.
+The header says what state the job is in and which stage it has reached (`queue ▸ start ▸ run ▸ stop`, or the [phases](spec-reference.md#slurmphases) you declared). After a failure it adds the likely **Cause** and the **Fix**.
+
+At `100×30` or larger, `watch` also displays live GPU/CPU/VRAM/power charts (smaller terminals show at most one extra line so logs stay readable; narrow panes stack vertically). Press `v` for the **quality overlay** (telemetry uptime, largest gap, collector status, and pattern findings). Stretches with missing samples are hatched (`╱ not observed`, `▒ partial`) so gaps are never mistaken for idle GPUs.
 
 On a finished or archived job, `watch` reads the exact same summary as `stats --summary` and the HTML report:
 
@@ -78,7 +80,7 @@ Press `?` inside `watch` to list only the shortcuts active in the current mode.
 | `f` | Search within log lines as you type; jumps to the newest match. |
 | `n` / `N` | Jump to the previous (older) or next (newer) search match. |
 | `e` / `E` | Jump to the previous or next error line (`error`, `fatal`, `panic`, `traceback`). |
-| `Space` / `p` | Pause or resume live log following (shows `+N new` while paused). |
+| `Space` | Pause or resume live log following (shows `+N new` while paused). |
 | `PgUp` / `PgDn` | Scroll the log pane by one page. |
 | `Home` / `End` | Jump to the oldest buffered line, or back to live follow. |
 | `a` | Toggle between the selected service log and all service logs merged (arrival order, labeled per service). |
@@ -92,12 +94,11 @@ Press `?` inside `watch` to list only the shortcuts active in the current mode.
 | `<` / `>` / `J` | Switch to the previous/next tracked job, or open the recent-jobs picker. |
 | `r` | Prompt (`y` only) to restart the selected service once the job runs (disabled under `--readonly` / `--archive-root`). |
 | `c` | Prompt (`y` only) to stop a running job gracefully while keeping logs and records, or to withdraw a queued job with `scancel --state=PENDING` (disabled under `--readonly` / `--archive-root`). |
-| `R` | Refresh scheduler state immediately. |
-| `d` / `l` / `s` / `x` / `X` | Copy the exact `debug`, `logs`, `stats`, `jobs export`, or `shell --service` command for the current job/service. |
-| `y` | Open the copy menu (`l`/`a`/`p`/`s`/`d`/`h` for commands, `y` to copy the current log line). |
+| `y` | Open the copy menu: one more key copies the exact `logs`, `artifacts`, `pull`, `stats`, `debug`, `shell` or `jobs export` command, or the current log line. |
+| `d` | Copy the `debug` command (after a failure). |
 | `L` | Open the full selected service log in `$PAGER` (default `less -R +G`). |
 | `m` | Toggle mouse-wheel scrolling (off by default so native terminal text selection works). |
-| `Ctrl-L` | Redraw the screen. |
+| `Ctrl-L` | Refresh the job state now and redraw the screen. |
 | `?` / `Esc` | Open help / close overlays, clear active filters, or exit zoom. |
 | `q` / `Ctrl-C` | Detach from `watch` (the Slurm job keeps running). |
 

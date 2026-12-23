@@ -13,8 +13,8 @@ use super::footer::footer_status;
 use super::frame::{render_watch_frame, render_watch_frame_model};
 use super::header::{data_state_badge, factual_service_counts, headline_segments, liveness_text};
 use super::input::{
-    BandMode, ConfirmAction, ConfirmKey, CopyKey, InputMode, LogViewMode, PaneFocus, PickerKey,
-    SearchKey, TelemetryWindow, WatchEventSource, WatchHoldState, WatchInput, WatchKey,
+    BandMode, COPY_MOVED, ConfirmAction, ConfirmKey, CopyKey, InputMode, LogViewMode, PaneFocus,
+    PickerKey, SearchKey, TelemetryWindow, WatchEventSource, WatchHoldState, WatchInput, WatchKey,
     apply_watch_key, map_key_event, map_mouse_event,
 };
 use super::jobs::{
@@ -1107,10 +1107,8 @@ fn plain_keys_map_to_watch_actions() {
         (KeyCode::PageUp, WatchKey::PageUp),
         (KeyCode::Char(' '), WatchKey::TogglePause),
         (KeyCode::Char('a'), WatchKey::ToggleAllLogs),
-        (KeyCode::Char('d'), WatchKey::DebugHint),
-        (KeyCode::Char('l'), WatchKey::LogsHint),
+        (KeyCode::Char('d'), WatchKey::CopyDebug),
         (KeyCode::Char('L'), WatchKey::OpenPager),
-        (KeyCode::Char('s'), WatchKey::StatsHint),
         (KeyCode::Char('f'), WatchKey::LogSearch),
         (KeyCode::Char('/'), WatchKey::Search),
         (KeyCode::Char('n'), WatchKey::MatchOlder),
@@ -1118,7 +1116,6 @@ fn plain_keys_map_to_watch_actions() {
         (KeyCode::Char('e'), WatchKey::ErrorOlder),
         (KeyCode::Char('E'), WatchKey::ErrorNewer),
         (KeyCode::Char('r'), WatchKey::Restart),
-        (KeyCode::Char('R'), WatchKey::Refresh),
         (KeyCode::Char('z'), WatchKey::Zoom),
         (KeyCode::Char('m'), WatchKey::ToggleMouse),
         (KeyCode::Char('?'), WatchKey::Help),
@@ -1191,24 +1188,24 @@ fn paging_harness(root: &Path) -> WatchHarness {
 #[test]
 fn page_up_uses_visible_rows_and_clamps_to_the_oldest_line() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
-    // 120x30: 5 header rows (including phase strip), 2 footer rows, 1 log title row -> 22 log rows.
+    // 120x30: 3 header rows, 2 footer rows, 2 frame rows -> 23 log rows.
     let run = paging_harness(tmpdir.path()).run([normal(WatchKey::PageUp); 3]);
-    assert_eq!(run.result.state.log_scroll, 66);
+    assert_eq!(run.result.state.log_scroll, 69);
     assert!(!run.result.state.follow_logs);
-    assert!(run.last_frame_text().contains("lines 13\u{2013}34 of 100"));
+    assert!(run.last_frame_text().contains("lines 9\u{2013}31 of 100"));
 
     let run = paging_harness(tmpdir.path()).run([normal(WatchKey::PageUp); 10]);
     assert_eq!(
-        run.result.state.log_scroll, 78,
+        run.result.state.log_scroll, 77,
         "clamped to the oldest page"
     );
-    assert!(run.last_frame_text().contains("lines 1\u{2013}22 of 100"));
+    assert!(run.last_frame_text().contains("lines 1\u{2013}23 of 100"));
 
     let mut keys = vec![normal(WatchKey::PageUp); 10];
     keys.push(normal(WatchKey::PageDown));
     let run = paging_harness(tmpdir.path()).run(keys);
     assert_eq!(
-        run.result.state.log_scroll, 56,
+        run.result.state.log_scroll, 54,
         "one page down from the clamped top, not from an overshoot"
     );
 
@@ -1224,7 +1221,7 @@ fn page_up_uses_visible_rows_and_clamps_to_the_oldest_line() {
 fn home_and_end_jump_to_the_oldest_and_live_lines() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let run = paging_harness(tmpdir.path()).run([normal(WatchKey::Home)]);
-    assert_eq!(run.result.state.log_scroll, 78);
+    assert_eq!(run.result.state.log_scroll, 77);
     assert!(!run.result.state.follow_logs);
 
     let run = paging_harness(tmpdir.path()).run([normal(WatchKey::Home), normal(WatchKey::End)]);
@@ -1547,30 +1544,60 @@ fn wrap_and_sort_toggles_keep_the_selected_service() {
 }
 
 #[test]
-fn command_hints_work_while_the_job_is_running() {
+fn d_copies_the_debug_command_only_after_a_failure() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let snapshot = local_snapshot(tmpdir.path());
-    let expected = command_hint_for_key(WatchKey::DebugHint, &snapshot.record, None);
 
-    let run = WatchHarness::new(snapshot.clone()).run([normal(WatchKey::DebugHint)]);
-    assert!(matches!(run.result.outcome, WatchOutcome::Interrupted(_)));
+    let run = WatchHarness::new(snapshot.clone()).run([normal(WatchKey::CopyDebug)]);
+    assert_eq!(run.result.command_hint, None);
+    assert_eq!(run.result.state.notice.as_deref(), Some(COPY_MOVED));
+
+    let mut failed = snapshot;
+    failed.scheduler.state = "FAILED".into();
+    failed.scheduler.terminal = true;
+    failed.scheduler.failed = true;
+    let expected = command_hint_for_key(CopyKey::Debug, &failed.record, None);
+    let mut harness = WatchHarness::new(failed);
+    harness.hold_on_exit = HoldOnExit::Failure;
+    let run = harness.run([normal(WatchKey::CopyDebug)]);
     assert_eq!(run.result.command_hint.as_deref(), Some(expected.as_str()));
     assert_eq!(
-        run.result.state.notice,
-        Some(format!("sent to clipboard (OSC 52): {expected}"))
+        run.result.state.notice.as_deref(),
+        Some("sent debug command to clipboard (OSC 52)")
     );
-    assert!(
-        run.last_frame_text()
-            .contains("sent to clipboard (OSC 52): hpc-compose debug")
-    );
+}
 
-    let run = WatchHarness::new(snapshot).run([normal(WatchKey::LogsHint)]);
-    assert!(
-        run.result
-            .command_hint
-            .as_deref()
-            .is_some_and(|hint| hint.contains("--service api --lines 200"))
-    );
+/// Keys people learned before keep telling them where the action went, and
+/// never do something else.
+#[test]
+fn retired_keys_name_their_replacement() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmpdir.path());
+    for (code, replacement) in [
+        ('l', "y"),
+        ('s', "y"),
+        ('x', "y"),
+        ('X', "y"),
+        ('p', "Space"),
+        ('R', "Ctrl-L"),
+    ] {
+        let input = map_key_event(
+            key(KeyCode::Char(code), KeyModifiers::NONE),
+            InputMode::Normal,
+        )
+        .expect("a mapped key");
+        let run = WatchHarness::new(snapshot.clone()).run([input]);
+        assert_eq!(run.result.command_hint, None, "{code}");
+        assert!(
+            run.result
+                .state
+                .notice
+                .as_deref()
+                .is_some_and(|notice| notice.ends_with(replacement)),
+            "{code}: {:?}",
+            run.result.state.notice
+        );
+    }
 }
 
 #[test]
@@ -1588,14 +1615,14 @@ fn footer_says_what_quit_does() {
     );
     assert!(footer.starts_with("NAV "), "{footer}");
     assert!(
-        footer.contains("VIEW D dag  F files  v quality  t window  L pager"),
+        footer.contains("VIEW D dag  F files  v quality  L pager"),
         "{footer}"
     );
     // Narrower ones keep every keycap and give up the group labels and the
     // explanation first.
     let run = WatchHarness::new(snapshot.clone()).run([]);
     let footer = run.last_frame().last().cloned().unwrap_or_default();
-    assert!(footer.contains("t window"), "{footer}");
+    assert!(footer.contains("v quality"), "{footer}");
     assert!(footer.contains("r restart  c stop"), "{footer}");
     assert!(footer.ends_with("? help  q detach"), "{footer}");
 
@@ -1791,10 +1818,10 @@ fn mouse_toggle_and_refresh_report_through_notices() {
     let run = harness.run([normal(WatchKey::ToggleMouse)]);
     assert!(!run.result.state.mouse_enabled);
 
-    let run = WatchHarness::new(snapshot).run([normal(WatchKey::Refresh)]);
+    let run = WatchHarness::new(snapshot).run([normal(WatchKey::Redraw)]);
     assert_eq!(
         run.result.state.notice.as_deref(),
-        Some("refreshing scheduler state now")
+        Some("refreshing job state")
     );
 }
 
@@ -1816,15 +1843,18 @@ fn failed_job_holds_on_the_failing_service_with_remediation() {
     assert_eq!(run.result.state.selected_service.as_deref(), Some("worker"));
     let lines = run.last_frame();
     assert!(
-        lines[2].starts_with(
-            "\u{2717} FAILED · worker exit 1 · press L to read the failing log, d to copy the debug command"
-        ),
+        lines[2].starts_with("\u{2717} FAILED · worker exit 1 "),
+        "{lines:#?}"
+    );
+    // Only the log explains an ordinary exit code, so the advice leads there.
+    assert!(
+        lines[3].starts_with("Next   read the failing log: e "),
         "{lines:#?}"
     );
     let footer = lines.last().cloned().unwrap_or_default();
-    // A failed job offers the debug command next to the copy menu; quitting
-    // just exits because the job already ended.
-    assert!(footer.contains("COPY y\u{2026} cmds  d debug"), "{footer}");
+    // A failed job offers the debug command first; quitting just exits
+    // because the job already ended.
+    assert!(footer.contains("d copy debug  L log"), "{footer}");
     assert!(!footer.contains("ACT "), "{footer}");
     assert!(footer.ends_with("? help  q exit"), "{footer}");
     let exit_tail = run.result.exit_tail.expect("exit tail");
@@ -2427,7 +2457,7 @@ fn worker_errors_keep_the_last_state_and_raise_a_banner() {
     let lines = canonical_frame_lines(&frame.text);
     assert!(
         lines[28].contains(
-            "status refresh failed: state.json is unreadable · showing state from 0s ago · R retry"
+            "status refresh failed: state.json is unreadable · showing state from 0s ago · Ctrl-L retry"
         ),
         "{lines:#?}"
     );
@@ -2716,48 +2746,56 @@ fn wide_frame_uses_the_split_mission_control_layout() {
         lines[0]
     );
     assert_eq!(lines[1], "WALL 00:10:00");
-    assert_eq!(lines[2], "\u{2713} 1 ready · 1 running");
-    assert!(lines[3].starts_with("PHASE "), "{}", lines[3]);
+    // The status row ends with the stage the job is in.
+    assert!(
+        lines[2].starts_with("\u{2713} 1 ready · 1 running  "),
+        "{}",
+        lines[2]
+    );
+    assert!(
+        lines[2].ends_with("\u{25b8} \u{25cf} run \u{25b8} · stop"),
+        "{}",
+        lines[2]
+    );
     // Framed panels start right below the header: no hairline in between.
     assert!(
-        lines[4].starts_with("\u{256d}\u{2500} [Services] (2) \u{2500}"),
+        lines[3].starts_with("\u{256d}\u{2500} [Services] (2) \u{2500}"),
         "{}",
-        lines[4]
+        lines[3]
     );
     assert!(
-        lines[4].contains("\u{256e} \u{256d}\u{2500} Logs · api  FOLLOW \u{2500}"),
+        lines[3].contains("\u{256e} \u{256d}\u{2500} Logs · api  FOLLOW \u{2500}"),
         "{}",
-        lines[4]
+        lines[3]
     );
     assert_eq!(
-        panel_cells(&lines[5]),
+        panel_cells(&lines[4]),
         [
             "   STATE  SERVICE READY   NODE    UP    RST   EXT",
             "no log lines yet"
         ]
     );
     assert_eq!(
-        panel_cells(&lines[6])[0],
+        panel_cells(&lines[5])[0],
         "\u{25b8}1 READY  api     probe \u{2713} node001 -     1/3   -"
     );
     assert_eq!(
-        panel_cells(&lines[7])[0],
+        panel_cells(&lines[6])[0],
         " 2 RUN    worker  -       -       -     -     -"
     );
     let detail = anchor_line(&lines, "\u{2500} api \u{2500}");
     let detail_line = |offset: usize| panel_cells(&lines[detail + offset])[0].clone();
-    assert!(detail_line(1).starts_with("status ready · pid 4242"));
-    assert!(detail_line(2).starts_with("ready  yes"));
-    assert!(detail_line(3).starts_with("node   node001 · 1 node · 1 task"));
-    assert!(detail_line(4).starts_with("policy restart_on_failure · 1/3 restarts"));
+    // Only what the table above does not say.
+    assert_eq!(detail_line(1), "policy restart_on_failure");
+    assert_eq!(detail_line(2), "pid    4242");
+    assert_eq!(detail_line(3), "");
     assert!(lines[27].starts_with("\u{2570}\u{2500}"), "{}", lines[27]);
     assert_eq!(lines[28], "\u{2500}".repeat(120));
-    // At 120 columns every keycap stays; the group labels give way.
     assert_eq!(
         lines[29],
         format!(
             "{:<104}? help  q detach",
-            "↑↓ svc  Tab pane | D dag  F files  v quality  t window  L pager | y\u{2026} cmds | r restart  c stop"
+            "NAV ↑↓ svc  Tab pane | VIEW D dag  F files  v quality  L pager | COPY y\u{2026} cmds | ACT r restart  c stop"
         )
     );
 }
@@ -2770,22 +2808,22 @@ fn standard_terminal_frame_stacks_services_above_logs() {
     assert_frame_fits(&frame, 80, 24);
     let lines = canonical_frame_lines(&frame);
     assert!(
-        lines[4].starts_with("\u{256d}\u{2500} [Services] (2) \u{2500}"),
+        lines[3].starts_with("\u{256d}\u{2500} [Services] (2) \u{2500}"),
         "{}",
-        lines[4]
+        lines[3]
     );
     assert_eq!(
-        panel_cells(&lines[5])[0],
+        panel_cells(&lines[4])[0],
         "   STATE  SERVICE READY   NODE    UP    RST   EXT"
     );
-    assert!(panel_cells(&lines[6])[0].starts_with("\u{25b8}1 READY  api"));
-    assert!(panel_cells(&lines[7])[0].starts_with(" 2 RUN    worker"));
-    assert!(lines[8].starts_with("\u{2570}\u{2500}"), "{}", lines[8]);
+    assert!(panel_cells(&lines[5])[0].starts_with("\u{25b8}1 READY  api"));
+    assert!(panel_cells(&lines[6])[0].starts_with(" 2 RUN    worker"));
+    assert!(lines[7].starts_with("\u{2570}\u{2500}"), "{}", lines[7]);
     assert!(
-        lines[9]
-            .starts_with("\u{256d}\u{2500} Logs · api  FOLLOW  lines 30\u{2013}40 of 40 \u{2500}"),
+        lines[8]
+            .starts_with("\u{256d}\u{2500} Logs · api  FOLLOW  lines 29\u{2013}40 of 40 \u{2500}"),
         "{}",
-        lines[9]
+        lines[8]
     );
     assert_eq!(panel_cells(&lines[20])[0], "  log 39");
     assert!(lines[21].starts_with("\u{2570}\u{2500}"), "{}", lines[21]);
@@ -2914,9 +2952,10 @@ fn queued_job_shows_queue_context_instead_of_empty_logs() {
     let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
     assert!(lines[0].contains("[PENDING 00:02:05]"), "{}", lines[0]);
     assert_eq!(lines[1], "WALL 00:10:00 requested");
-    assert_eq!(
-        lines[2],
-        "QUEUED · queued behind higher-priority jobs · waited 00:02:05"
+    assert!(
+        lines[2].starts_with("\u{2026} Queued behind higher-priority jobs  "),
+        "{}",
+        lines[2]
     );
     let row = anchor_line(&lines, "1 QUEUED api");
     assert!(
@@ -2925,9 +2964,11 @@ fn queued_job_shows_queue_context_instead_of_empty_logs() {
         lines[row]
     );
     let frame = lines.join("\n");
-    assert!(frame.contains("QUEUED · job has not started"));
-    assert!(frame.contains("reason  Priority \u{2013} queued behind higher-priority jobs"));
-    assert!(frame.contains("logs appear when the job starts"));
+    assert!(frame.contains("Logs appear here when the job starts."));
+    // Each fact once: the reason, and the time waited so far.
+    for fact in ["higher-priority jobs", "00:02:05"] {
+        assert_eq!(frame.matches(fact).count(), 1, "{fact}: {frame}");
+    }
 }
 
 #[test]
@@ -3021,21 +3062,22 @@ fn failure_banner_explains_the_terminal_state() {
     assert!(lines[0].contains("[OUT_OF_MEMORY]"));
     let diagnosis =
         crate::terminal_state::diagnose_run("OUT_OF_MEMORY", Some(137), None).expect("diagnosis");
-    let remediation = format!("{}; {}", diagnosis.likely_cause, diagnosis.fix);
     assert!(
-        lines[2].starts_with(&format!(
-            "\u{2717} OUT_OF_MEMORY · api exit 137 · {}",
-            &remediation[..60]
-        )),
+        lines[2].starts_with("\u{2717} OUT_OF_MEMORY · api exit 137  "),
         "{}",
         lines[2]
+    );
+    assert_eq!(lines[3], format!("Cause  {}", diagnosis.likely_cause));
+    assert_eq!(
+        lines[4],
+        format!("Fix    {}", diagnosis.fix.replace('`', ""))
     );
     let row = anchor_line(&lines, "1 FAIL   api");
     let cell = panel_cells(&lines[row])[0].clone();
     assert!(cell.starts_with("\u{25b8}1 FAIL   api"), "{cell}");
     assert!(cell.contains(" 137"), "{cell}");
     assert!(
-        lines[29].contains("COPY y\u{2026} cmds  d debug"),
+        lines[29].starts_with("NEXT d copy debug  L log"),
         "{}",
         lines[29]
     );
@@ -3068,9 +3110,10 @@ fn services_without_probes_are_neutral_in_triage_and_details() {
         ..sample_watch_model()
     };
     let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
-    assert_eq!(
-        lines[2], "\u{25b2} 1 of 4 failing: batch (exit 2)",
-        "failures outrank starting services"
+    assert!(
+        lines[2].starts_with("\u{25b2} 1 of 4 failing: batch (exit 2)  "),
+        "failures outrank starting services: {}",
+        lines[2]
     );
 }
 
@@ -3081,7 +3124,11 @@ fn starting_services_are_named_in_the_banner() {
     db.readiness_configured = Some(true);
     model.snapshot.services.push(db);
     let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
-    assert_eq!(lines[2], "\u{25d0} 1 of 3 starting: db");
+    assert!(
+        lines[2].starts_with("\u{25d0} 1 of 3 starting: db  "),
+        "{}",
+        lines[2]
+    );
     assert!(lines.iter().any(|line| line.contains("START  db")));
 }
 
@@ -3139,8 +3186,7 @@ fn help_is_a_centered_two_column_overlay_that_fits_80x24() {
             "e E         older / newer error",
             "z           zoom pane (clean copy)",
             "L           open log in $PAGER",
-            "R           refresh scheduler now",
-            "Ctrl-L      redraw screen",
+            "Ctrl-L      refresh and redraw",
             "q           detach (job runs on)",
         ] {
             assert!(
@@ -3194,7 +3240,6 @@ fn render_service_detail_surfaces_table_omitted_fields() {
     assert!(visible.contains("placement   primary"));
     assert!(visible.contains("nodelist    node001"));
     assert!(visible.contains("restarts    1/3"));
-    assert!(visible.contains("Esc/Enter back"));
 
     let mut combining = model.snapshot.services[0].clone();
     combining.step_name = Some("e\u{301}-step".into());
@@ -3288,19 +3333,19 @@ fn command_hints_preserve_conditional_shell_quoting_and_exact_bytes() {
     record.job_id = "job:17".into();
 
     assert_eq!(
-        command_hint_for_key(WatchKey::DebugHint, &record, None),
+        command_hint_for_key(CopyKey::Debug, &record, None),
         "hpc-compose debug -f '/tmp/team dir/demo'\\''spec.yaml' --job-id job:17"
     );
     assert_eq!(
-        command_hint_for_key(WatchKey::LogsHint, &record, Some("api worker's")),
+        command_hint_for_key(CopyKey::Logs, &record, Some("api worker's")),
         "hpc-compose logs -f '/tmp/team dir/demo'\\''spec.yaml' --job-id job:17 --service 'api worker'\\''s' --lines 200"
     );
     assert_eq!(
-        command_hint_for_key(WatchKey::LogsHint, &record, None),
+        command_hint_for_key(CopyKey::Logs, &record, None),
         "hpc-compose logs -f '/tmp/team dir/demo'\\''spec.yaml' --job-id job:17 --lines 200"
     );
     assert_eq!(
-        command_hint_for_key(WatchKey::StatsHint, &record, None),
+        command_hint_for_key(CopyKey::Stats, &record, None),
         "hpc-compose stats -f '/tmp/team dir/demo'\\''spec.yaml' --job-id job:17"
     );
 }
@@ -3384,10 +3429,9 @@ fn an_ended_service_is_not_shown_waiting_for_its_probe() {
         .unwrap_or_else(|| panic!("{name} row:\n{}", lines.join("\n")));
     assert!(table_row.contains("probe \u{2014}"), "{table_row}");
     assert!(!table_row.contains('\u{2026}'), "{table_row}");
-    assert!(
-        lines.iter().any(|line| line.contains("ready  - (ended)")),
-        "{}",
-        lines.join("\n")
+    assert_eq!(
+        readiness_label(&model.snapshot.services[index]),
+        "- (ended)"
     );
 }
 
@@ -3857,7 +3901,7 @@ fn golden_frames_cover_short_narrow_standard_wide_and_ascii_breakpoints() {
         // Wide 160x45: synchronized telemetry band + missing-bucket hatch + phase strip.
         let wide = render_watch_frame(&m, 160, 45);
         assert_frame_fits(&wide, 160, 45);
-        assert!(wide.contains("PHASE "));
+        assert!(wide.contains("queue "), "the stage trail");
         assert!(wide.contains("GPU %"));
         assert!(wide.contains("NODES"));
         assert!(wide.contains(if unicode { "\u{2571}" } else { "/" }));
@@ -3945,8 +3989,8 @@ fn render_phase_strip_displays_declared_phases_overruns_and_overlays() {
     );
 }
 
-#[test]
-fn phase_strip_fits_80_columns_by_dropping_completed_limits_first() {
+/// Declared phases of a training run: two done, one running, one to come.
+fn train_phase_strip() -> hpc_compose::job::LivePhaseStrip {
     use hpc_compose::job::{LivePhaseStripItem, LivePhaseStripItemState as State};
     let phase = |name: &str, state, elapsed, expect| LivePhaseStripItem {
         name: name.into(),
@@ -3957,9 +4001,7 @@ fn phase_strip_fits_80_columns_by_dropping_completed_limits_first() {
         expect_seconds: Some(expect),
         warn_after_seconds: None,
     };
-    let mut model = sample_watch_model();
-    model.band_mode = BandMode::On;
-    model.snapshot.phase_strip = Some(hpc_compose::job::LivePhaseStrip {
+    hpc_compose::job::LivePhaseStrip {
         main_phases: vec![
             phase("stage_weights", State::Completed, Some(238), 300),
             phase("warmup_compile", State::Completed, Some(1_210), 1_800),
@@ -3967,7 +4009,14 @@ fn phase_strip_fits_80_columns_by_dropping_completed_limits_first() {
             phase("evaluate", State::Pending, None, 3_600),
         ],
         active_overlays: Vec::new(),
-    });
+    }
+}
+
+#[test]
+fn phase_strip_fits_80_columns_by_dropping_completed_limits_first() {
+    let mut model = sample_watch_model();
+    model.band_mode = BandMode::On;
+    model.snapshot.phase_strip = Some(train_phase_strip());
     let strip_at = |width: usize| {
         let lines = canonical_frame_lines(&render_watch_frame(&model, width, 30));
         lines[anchor_line(&lines, "PHASE ")].trim_end().to_string()
@@ -4413,15 +4462,10 @@ fn archive_session_freezes_time_and_telemetry_at_the_recorded_end_without_a_work
     )
     .expect("archive session");
     assert_eq!(session.observation_time(), finished_at);
+    // Nothing on the cluster is read for an archive: Ctrl-L only redraws.
     assert_eq!(
-        session.handle_input(normal(WatchKey::Refresh)),
-        InputEffect::None
-    );
-    assert!(
-        session
-            .notice
-            .as_deref()
-            .is_some_and(|s| s.contains("archive replay"))
+        session.handle_input(normal(WatchKey::Redraw)),
+        InputEffect::Redraw
     );
     assert_eq!(session.observation_time(), finished_at);
 }
@@ -4433,7 +4477,7 @@ fn live_session_requests_a_refresh_without_accessing_the_scheduler() {
     let record = snapshot.record.clone();
     let mut session = session_for(&record, snapshot);
     assert_eq!(
-        session.handle_input(normal(WatchKey::Refresh)),
+        session.handle_input(normal(WatchKey::Redraw)),
         InputEffect::Refresh
     );
 }
@@ -4675,7 +4719,7 @@ fn jobs_strip_lists_tracked_jobs_and_keeps_the_watched_one_visible() {
         ),
         "{strip}"
     );
-    assert!(strip.ends_with("< > switch · J recent"), "{strip}");
+    assert!(strip.ends_with("  J list"), "{strip}");
     let footer = lines.last().cloned().unwrap_or_default();
     assert!(footer.starts_with("< > job  "), "{footer}");
     assert!(
@@ -4928,14 +4972,12 @@ fn job_picker_overlay_marks_the_cursor_and_the_watched_job() {
     assert_frame_fits(&frame, 120, 30);
     let lines = canonical_frame_lines(&frame);
     let top = anchor_line(&lines, " Recent jobs (3) ");
-    let rows = lines[top + 1..top + 4]
-        .iter()
-        .map(|line| line.trim().trim_matches('|').trim().to_string())
+    let rows = (1..4)
+        .map(|offset| boxed_line(&lines, top, offset))
         .collect::<Vec<_>>();
     assert_eq!(rows[0], "\u{25cf} 12345 train running   watching");
     assert_eq!(rows[1], "\u{25b8} \u{2717} 91001 vllm  failed");
     assert_eq!(rows[2], "\u{2713} 91000 prep  completed");
-    assert!(lines[top + 5].contains("j/k move · Enter switch · Esc close"));
     assert_eq!(
         lines.last().map(String::as_str),
         Some("j/k move  Enter switch  Esc close")
@@ -4976,23 +5018,6 @@ fn copy_menu_and_job_picker_keys_map_only_inside_their_overlays() {
         press(KeyCode::Char('F'), InputMode::Normal),
         Some(normal(WatchKey::ToggleFiles))
     );
-    // The single-key shortcuts stay as they were.
-    assert_eq!(
-        press(KeyCode::Char('d'), InputMode::Normal),
-        Some(normal(WatchKey::DebugHint))
-    );
-    assert_eq!(
-        press(KeyCode::Char('l'), InputMode::Normal),
-        Some(normal(WatchKey::LogsHint))
-    );
-    assert_eq!(
-        press(KeyCode::Char('s'), InputMode::Normal),
-        Some(normal(WatchKey::StatsHint))
-    );
-    assert_eq!(
-        press(KeyCode::Char('x'), InputMode::Normal),
-        Some(normal(WatchKey::ExportHint))
-    );
     for (code, copy) in [
         ('l', CopyKey::Logs),
         ('a', CopyKey::Artifacts),
@@ -5000,6 +5025,7 @@ fn copy_menu_and_job_picker_keys_map_only_inside_their_overlays() {
         ('s', CopyKey::Stats),
         ('d', CopyKey::Debug),
         ('h', CopyKey::Shell),
+        ('x', CopyKey::Export),
         ('y', CopyKey::LogLine),
         ('z', CopyKey::Cancel),
     ] {
@@ -5457,6 +5483,7 @@ fn copy_menu_keys_copy_commands_and_the_selected_log_line() {
         (CopyKey::Stats, "stats", "stats command"),
         (CopyKey::Debug, "debug", "debug command"),
         (CopyKey::Shell, "shell", "shell command"),
+        (CopyKey::Export, "jobs export", "export command"),
     ] {
         let run = copy(vec![normal(WatchKey::Yank), WatchInput::Copy(key)]);
         let hint = run.result.command_hint.clone().unwrap_or_default();
@@ -5520,13 +5547,7 @@ fn copy_menu_overlay_previews_every_command() {
     assert_frame_fits(&frame, 120, 30);
     let lines = canonical_frame_lines(&frame);
     let top = anchor_line(&lines, " Copy to clipboard ");
-    let row = |offset: usize| {
-        lines[top + offset]
-            .trim()
-            .trim_matches('|')
-            .trim()
-            .to_string()
-    };
+    let row = |offset: usize| boxed_line(&lines, top, offset);
     assert!(
         row(1).starts_with("l logs       hpc-compose logs "),
         "{}",
@@ -5538,28 +5559,18 @@ fn copy_menu_overlay_previews_every_command() {
     assert!(row(4).starts_with("s stats      hpc-compose stats "));
     assert!(row(5).starts_with("d debug      hpc-compose debug "));
     assert!(row(6).starts_with("h shell      hpc-compose shell "));
+    assert!(row(7).starts_with("x export     hpc-compose jobs export "));
     // The log row names the line it copies.
-    assert_eq!(row(7), "y latest line step 9 loss 0.1");
-    assert_eq!(row(9), "copies via OSC 52 · Esc cancels");
-    assert!(
-        lines
-            .last()
-            .is_some_and(|line| line.starts_with("l logs  a artifacts  p pull"))
-    );
+    assert_eq!(row(8), "y latest line step 9 loss 0.1");
+    // The menu lists its keys, so the footer does not repeat them.
+    assert_eq!(lines.last().map(String::as_str), Some("Esc cancel"));
 
-    // An archive replay lists only the commands that work offline, as its
-    // footer and help do.
+    // An archive replay lists only the commands that work offline.
     let mut archive = model.clone();
     archive.archive_mode = true;
     let lines = canonical_frame_lines(&render_watch_frame(&archive, 120, 30));
     let top = anchor_line(&lines, " Copy to clipboard ");
-    let row = |offset: usize| {
-        lines[top + offset]
-            .trim()
-            .trim_matches('|')
-            .trim()
-            .to_string()
-    };
+    let row = |offset: usize| boxed_line(&lines, top, offset);
     assert!(
         row(1).starts_with("l logs       hpc-compose logs "),
         "{}",
@@ -5567,17 +5578,12 @@ fn copy_menu_overlay_previews_every_command() {
     );
     assert!(row(2).starts_with("s stats      hpc-compose stats "));
     assert!(row(3).starts_with("d debug      hpc-compose debug "));
-    assert_eq!(row(4), "y latest line step 9 loss 0.1");
+    assert!(row(4).starts_with("x export     hpc-compose jobs export "));
+    assert_eq!(row(5), "y latest line step 9 loss 0.1");
     let text = lines.join("\n");
     assert!(
         !text.contains("live only") && !text.contains("p pull"),
         "{text}"
-    );
-    // The footer lists the same keys.
-    let footer = lines.last().cloned().unwrap_or_default();
-    assert!(
-        footer.starts_with("l logs  s stats  d debug  y log line  Esc cancel"),
-        "{footer}"
     );
 }
 
@@ -5629,7 +5635,7 @@ fn quality_overlay_reports_uptime_and_heuristic_patterns() {
         "{text}"
     );
     assert!(text.contains("  sampled every 5s · charts: "), "{text}");
-    assert!(text.contains(" per column (whole run)"), "{text}");
+    assert!(text.contains("charts: one point per "), "{text}");
     assert!(text.contains("Patterns (heuristic, run so far)"));
     assert!(
         text.contains("\u{25b2} Slow GPU start · +0:00\u{2013}+5:00"),
@@ -5734,9 +5740,9 @@ fn quality_overlay_names_the_lagging_gpu_by_node_and_index_and_never_by_uuid() {
         .position(|line| line.contains("Uneven GPU utilization"))
         .unwrap_or_else(|| panic!("no uneven-utilization finding in\n{}", lines.join("\n")));
     // With room to spare the full summary wraps under its title.
-    let summary = lines[title + 1..]
-        .iter()
-        .map(|line| line.trim().trim_matches('|').trim())
+    let top = anchor_line(&lines, " Data Quality & Patterns ");
+    let summary = (title + 1 - top..lines.len() - top)
+        .map(|offset| boxed_line(&lines, top, offset))
         .take_while(|line| !line.is_empty() && !line.starts_with('\u{25b2}'))
         .collect::<Vec<_>>()
         .join(" ");
@@ -5892,7 +5898,7 @@ fn narrow_footers_keep_quit_visible_and_drop_keycaps_by_priority() {
     assert!(at_40.ends_with("? help  q detach"), "{at_40}");
     // Too narrow to pin anything: quit comes first so it is never cut off.
     let at_30 = footer(30);
-    assert!(at_30.starts_with("q detach  ? help"), "{at_30}");
+    assert!(at_30.starts_with("q detach  Tab pane  ? help"), "{at_30}");
 }
 
 #[cfg(unix)]
@@ -6171,7 +6177,7 @@ fn services_waiting_on_a_dependency_read_wait_in_rows_detail_and_counts() {
     // The detail under the table and the full-screen detail say what for.
     model.selected_index = 1;
     let text = canonical_frame_lines(&render_watch_frame(&model, 160, 40)).join("\n");
-    assert!(text.contains("status waiting for db"), "{text}");
+    assert!(text.contains("needs  waiting for db"), "{text}");
     model.show_detail = true;
     let text = canonical_frame_lines(&render_watch_frame(&model, 160, 40)).join("\n");
     assert!(text.contains("[ api ]  WAIT"), "{text}");
@@ -6325,8 +6331,9 @@ fn attention_rows_colour_their_glyph_and_keep_the_text_plain() {
     );
     // The glyph carries the colour; the words after it carry none.
     let text_start = row.find("1 of 2 failing").expect("text");
+    let text_end = row.find("(exit 137)").expect("text");
     assert!(row[..text_start].contains("\x1b[31m"), "{row:?}");
-    assert!(!row[text_start..].contains("\x1b[3"), "{row:?}");
+    assert!(!row[text_start..text_end].contains("\x1b[3"), "{row:?}");
 
     // Nearly full GPU memory gets a glyph; the numbers stay plain.
     let g = Glyphs::for_style(&model.style);
@@ -7465,22 +7472,20 @@ fn watch_dag_navigation_overlay_exclusivity_confirm_recheck_log_partials_and_fin
     model.log_lines = vec!["one hit".into()];
     model.log_partials = vec!["partial hit".into()];
     let g = Glyphs::for_style(&plain_style());
-    let status = footer_status(&WatchFrameModel::from(&model), &g, 200).expect("status");
+    let status = footer_status(&WatchFrameModel::from(&model), &g).expect("status");
     assert!(status.contains("2 matching lines"), "{status}");
 
-    // 5. `help_entries` gates `q exit`, `R`, and `r`/`c` on archive/hold/terminal.
+    // 5. `help_entries` gates `q exit` and `r`/`c` on archive/hold/terminal.
     let mut archive = sample_watch_model();
     archive.archive_mode = true;
     let entries = help_entries(&WatchFrameModel::from(&archive));
     assert!(entries.iter().any(|&(k, a)| k == "q" && a == "exit"));
-    assert!(!entries.iter().any(|&(k, _)| k == "R"));
     assert!(!entries.iter().any(|&(k, _)| k == "r" || k == "c"));
 
     let mut held = sample_watch_model();
     held.hold_state = Some(WatchHoldState { failed: false });
     let held_entries = help_entries(&WatchFrameModel::from(&held));
     assert!(held_entries.iter().any(|&(k, a)| k == "q" && a == "exit"));
-    assert!(held_entries.iter().any(|&(k, _)| k == "R"));
     assert!(!held_entries.iter().any(|&(k, _)| k == "r" || k == "c"));
 
     // 6. `render_service_detail` respects `queued` and uses `format_duration_human`.
@@ -7793,21 +7798,16 @@ fn confirmation_rechecks_the_job_before_sending() {
 }
 
 #[test]
-fn confirm_footer_names_only_the_prompt_keys() {
+fn a_confirmation_names_its_keys_once() {
     let mut model = sample_watch_model();
     model.input_mode = InputMode::Confirm(ConfirmAction::GracefulCancel);
     let g = Glyphs::for_style(&model.style);
-    let status = footer_status(&WatchFrameModel::from(&model), &g, 120).expect("status");
-    let status = strip_ansi(&status);
-    assert!(status.contains("graceful stop: sent only on y"), "{status}");
-    assert!(!status.contains("q quit"), "{status}");
-    // The key row names the prompt's keys, never `q quit`.
-    let frame = render_watch_frame(&model, 120, 30);
-    let keys = frame.lines().last().unwrap_or_default();
-    assert!(
-        keys.contains("n/Esc cancel") && !keys.contains("q quit"),
-        "{keys}"
-    );
+    assert_eq!(footer_status(&WatchFrameModel::from(&model), &g), None);
+    let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 30));
+    let frame = lines.join("\n");
+    assert_eq!(frame.matches("n/Esc keep").count(), 1, "{frame}");
+    // `q` answers the prompt here, so the key row does not offer to quit.
+    assert_eq!(lines.last().map(String::as_str), Some("Ctrl-C quit"));
 }
 
 #[test]
@@ -8169,7 +8169,7 @@ fn an_explicit_service_stays_selected_when_the_job_fails() {
     let healthy = snapshot.services[0].service_name.clone();
     let mut harness = WatchHarness::new(snapshot);
     harness.initial_service = Some(healthy.clone());
-    let run = harness.run([normal(WatchKey::Refresh)]);
+    let run = harness.run([normal(WatchKey::Redraw)]);
     assert_eq!(
         run.result.state.selected_service.as_deref(),
         Some(healthy.as_str())
@@ -8318,7 +8318,7 @@ fn a_failed_job_does_not_show_unstarted_services_as_run() {
     assert!(frame.contains("2 not started"), "{frame}");
 
     // A dependent left unstarted by a service that ran and failed is NOTRUN;
-    // the phase strip stops at the phase the job failed in.
+    // the stage trail stops at the stage the job failed in.
     model.snapshot.services[0].status = Some("failed".into());
     model.snapshot.services[0].started_at = Some(900);
     model.snapshot.services[0].last_exit_code = Some(137);
@@ -8326,9 +8326,11 @@ fn a_failed_job_does_not_show_unstarted_services_as_run() {
     let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 36));
     assert!(row_in(&lines, "api").contains("FAIL"), "{lines:#?}");
     assert!(row_in(&lines, "worker").contains("NOTRUN"), "{lines:#?}");
-    let phase = &lines[anchor_line(&lines, "PHASE ")];
-    assert!(phase.contains("\u{2717}"), "{phase}");
-    assert!(!phase.contains("\u{2713} teardown"), "{phase}");
+    assert!(
+        lines[2].ends_with("\u{2713} queue \u{25b8} \u{2717} start \u{25b8} · run \u{25b8} · stop"),
+        "{}",
+        lines[2]
+    );
 
     // A service whose own launch failed, with nothing else failing, keeps
     // its failure.
@@ -8337,6 +8339,27 @@ fn a_failed_job_does_not_show_unstarted_services_as_run() {
     model.snapshot.services[0].last_exit_code = None;
     let lines = canonical_frame_lines(&render_watch_frame(&model, 120, 36));
     assert!(row_in(&lines, "worker").contains("FAIL"), "{lines:#?}");
+}
+
+/// The text of the row `offset` rows below the top border of an overlay,
+/// without the panes that stay visible beside it.
+fn boxed_line(lines: &[String], top: usize, offset: usize) -> String {
+    let cells = |line: &str| line.chars().collect::<Vec<_>>();
+    let border = cells(&lines[top]);
+    let left = border
+        .iter()
+        .position(|cell| *cell == '\u{250c}')
+        .expect("corner");
+    let right = border
+        .iter()
+        .position(|cell| *cell == '\u{2510}')
+        .expect("corner");
+    let row = cells(&lines[top + offset]);
+    row[(left + 1).min(row.len())..right.min(row.len())]
+        .iter()
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// The services-table row of `name` in a rendered frame.
@@ -9323,11 +9346,11 @@ fn sub_half_second_unobserved_time_never_claims_no_gaps_or_complete() {
     let fin_nodes = telemetry_nodes_text(&fin_fm, &colored_g);
     let fin_digest = render_telemetry_digest(&fin_fm, &colored_g, 100);
     assert!(
-        fin_nodes.contains("99%")
-            && fin_digest.contains(&fin_nodes)
-            && !fin_digest.contains(&colored.warning(&fin_nodes)),
+        fin_digest.contains(&format!("nodes {fin_nodes}")),
         "a finished run with 0.25s unobserved reads calm: {fin_digest:?}"
     );
+    // The uptime itself is on the status row.
+    assert!(!fin_digest.contains("uptime"), "{fin_digest:?}");
 }
 
 #[test]
@@ -9461,7 +9484,8 @@ fn exit_text_skips_last_viewed_without_log_lines_and_keeps_hint_job_after_switch
     harness.jobs = jobs;
     let run = harness.run([
         normal(WatchKey::NextJob),
-        normal(WatchKey::StatsHint),
+        normal(WatchKey::Yank),
+        WatchInput::Copy(CopyKey::Stats),
         normal(WatchKey::PrevJob),
     ]);
     assert_eq!(run.result.state.job_id, first.job_id);
@@ -9609,11 +9633,8 @@ fn replay_session_job_205_reconstructs_full_lifecycle_from_events_and_falls_back
         early[2]
     );
     assert!(
-        early[2].contains("RUNNING")
-            && early[2].contains("starting: vllm")
-            && early[2].contains("client waiting for vllm")
-            && early[2].contains("model_load 10s"),
-        "status row at +10s must show RUNNING, vllm starting, client waiting, active phase:\n{}",
+        early[2].contains("starting: vllm") && early[2].contains("client waiting for vllm"),
+        "status row at +10s must show vllm starting and client waiting:\n{}",
         early[2]
     );
     assert!(
@@ -9659,11 +9680,8 @@ fn replay_session_job_205_reconstructs_full_lifecycle_from_events_and_falls_back
         mid[0]
     );
     assert!(
-        mid[2].contains("RUNNING")
-            && mid[2].contains("1 ready")
-            && mid[2].contains("1 running")
-            && mid[2].contains("warmup 7s"),
-        "status row at +65s must show ready/running and active warmup:\n{}",
+        mid[2].contains("1 ready") && mid[2].contains("1 running"),
+        "status row at +65s must show ready/running:\n{}",
         mid[2]
     );
     assert!(
@@ -9696,8 +9714,8 @@ fn replay_session_job_205_reconstructs_full_lifecycle_from_events_and_falls_back
         teardown[0]
     );
     assert!(
-        teardown[2].contains("stopping vllm") && teardown[2].contains("teardown 1s"),
-        "status row at +124s must show vllm stopping and teardown active:\n{}",
+        teardown[2].contains("stopping vllm"),
+        "status row at +124s must show vllm stopping:\n{}",
         teardown[2]
     );
     assert!(
@@ -10149,6 +10167,11 @@ fn state_glyphs_are_the_design_tokens() {
                     .any(|line| line.starts_with(&format!("{fail} FAILED"))),
                 "{width}x{height}: {lines:#?}"
             );
+            if height == 24 {
+                // The advice for the failure takes the strip's room.
+                assert!(lines[4].starts_with("Fix "), "{lines:#?}");
+                continue;
+            }
             let strip = &lines[anchor_line(&lines, "JOBS  ")];
             assert!(strip.contains(&format!("[{fail} 12345")), "{strip}");
             assert!(strip.contains(&format!("{fail} 12300")), "{strip}");
@@ -10159,6 +10182,7 @@ fn state_glyphs_are_the_design_tokens() {
 #[test]
 fn the_phase_strip_sits_directly_above_the_charts() {
     let mut model = telemetry_model();
+    model.snapshot.phase_strip = Some(train_phase_strip());
     let job = |id: &str| ListedJob {
         record: SubmissionRecord {
             job_id: id.into(),
@@ -10200,7 +10224,7 @@ fn help_groups_the_keybindings_under_titles() {
     assert!(row("f           find in logs") < row(&heading("TELEMETRY")));
     assert!(row("P           cycle telemetry panel") > row(&heading("TELEMETRY")));
     assert!(row("D F         service DAG / files") > row(&heading("ACTIONS")));
-    assert!(row("x X         copy export / shell") > row(&heading("COPY")));
+    assert!(row("y           copy a command or line") > row(&heading("COPY")));
 
     // Narrow and tall: one column, the groups in reading order.
     let lines = canonical_frame_lines(&render_watch_frame(&model, 80, 50));
@@ -10420,5 +10444,68 @@ fn a_job_without_a_supervisor_offers_no_restart_and_no_graceful_stop() {
             InputMode::Confirm(ConfirmAction::GracefulCancel)
         );
         assert!(control_requests(&record).is_empty());
+    }
+}
+
+/// How much a person has to read before the panes on a small terminal.
+#[test]
+fn the_small_screen_stays_within_its_text_limits() {
+    let running = sample_watch_model();
+    let mut failed = sample_watch_model();
+    failed.snapshot.scheduler = SchedulerStatus {
+        state: "OUT_OF_MEMORY".into(),
+        source: SchedulerSource::Sacct,
+        terminal: true,
+        failed: true,
+        detail: None,
+    };
+    failed.snapshot.services[0].status = Some("failed".into());
+    failed.snapshot.services[0].last_exit_code = Some(137);
+    let mut busy = telemetry_model();
+    busy.snapshot.phase_strip = Some(train_phase_strip());
+    let job = |id: &str| ListedJob {
+        record: SubmissionRecord {
+            job_id: id.into(),
+            ..busy.snapshot.record.clone()
+        },
+        name: "train".into(),
+        state: ListedJobState::Running,
+        state_at_unix: None,
+    };
+    busy.jobs = vec![job("12345"), job("12300")];
+    busy.jobs_total = 2;
+    for (name, model, header_rows) in [
+        ("running", &running, 4),
+        ("failed", &failed, 5),
+        ("busy", &busy, 4),
+    ] {
+        let lines = canonical_frame_lines(&render_watch_frame(model, 80, 24));
+        let panes = anchor_line(&lines, "[Services]");
+        assert!(panes <= header_rows, "{name}: {lines:#?}");
+        let hints = lines[23].split("  ").filter(|hint| !hint.trim().is_empty());
+        assert!(hints.count() <= 8, "{name}: {}", lines[23]);
+    }
+
+    let mut model = running.clone();
+    model.show_help = true;
+    let help = render_watch_frame(&model, 80, 24);
+    assert!(!help.contains("more below"), "{help}");
+
+    for action in [
+        ConfirmAction::RestartService,
+        ConfirmAction::GracefulCancel,
+        ConfirmAction::WithdrawQueued,
+    ] {
+        let mut model = running.clone();
+        model.input_mode = InputMode::Confirm(action);
+        model.pending_confirm_service = Some("api".into());
+        let lines = canonical_frame_lines(&render_watch_frame(&model, 80, 24));
+        let top = anchor_line(&lines, " Confirm ");
+        let text = (1..lines.len() - top)
+            .map(|offset| boxed_line(&lines, top, offset))
+            .take_while(|line| !line.starts_with('\u{2500}'))
+            .filter(|line| !line.is_empty())
+            .count();
+        assert!((2..=4).contains(&text), "{action:?}: {text} lines");
     }
 }

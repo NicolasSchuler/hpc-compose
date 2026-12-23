@@ -120,7 +120,7 @@ fn diagnose_state(key: &str, normalized: &str) -> Option<RunDiagnosis> {
     let diagnosis = match key {
         "OUT_OF_MEMORY" | "OOM" => RunDiagnosis::new(
             "the job exceeded its memory allocation and Slurm killed it",
-            "check peak memory with `hpc-compose stats --accounting`, then raise slurm.mem (memory per node, shared by the service steps on it)",
+            "check peak memory with `hpc-compose stats --accounting` and raise slurm.mem (per node, shared by its services)",
             NextStep::Accounting,
         ),
         "TIMEOUT" => RunDiagnosis::new(

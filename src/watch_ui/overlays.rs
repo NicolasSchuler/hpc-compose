@@ -1,9 +1,6 @@
 //! Help, confirmations, evidence, file inventory and job selection.
 
-use super::actions::{
-    StopMode, command_hint_for_key_with_context, copy_key_is_live_only, copy_menu_command,
-    stop_mode,
-};
+use super::actions::{StopMode, copy_key_is_live_only, copy_menu_command, stop_mode};
 use super::charts::{
     floor_uptime_percent, job_is_cpu_only, live_uptime_for_model, ruler_label,
     sampler_interval_seconds,
@@ -12,7 +9,7 @@ use super::header::{
     evidence_note, evidence_value, fallback_terminal_summary_evidence, format_energy_compact,
     headline_segments,
 };
-use super::input::{ConfirmAction, CopyKey, WatchKey};
+use super::input::{ConfirmAction, CopyKey};
 use super::jobs::{ListedJob, ListedJobState, same_job};
 use super::logs::log_line_at;
 use super::model::{WatchFrameModel, shown_findings};
@@ -21,7 +18,7 @@ use super::services::{FINDING_WRAP_MIN_WIDTH, service_viewport_start};
 use super::telemetry::{WatchTelemetry, format_bytes_compact, telemetry_history_interval};
 use super::text::{
     ANSI_RESET_ALL, fit_line, pad_line, sanitize_plain_text, skip_cells, strip_ansi, truncate_cell,
-    visible_width, wrap_cells,
+    visible_width, wrap_words,
 };
 use super::widgets::{Glyphs, ellipsize, ellipsize_command, ellipsize_middle, framed_panel};
 use crate::insight::files::{JobFileEntry, JobFilesInventory};
@@ -78,7 +75,7 @@ fn help_groups(m: &WatchFrameModel<'_>) -> Vec<HelpGroup> {
         ("f", "find in logs (live)"),
         ("n N", "older / newer match"),
         ("e E", "older / newer error"),
-        ("Space / p", "pause / follow logs"),
+        ("Space", "pause / follow logs"),
         ("PgUp PgDn", "page the log"),
         // A replay's log ends where the recording does.
         (
@@ -109,30 +106,22 @@ fn help_groups(m: &WatchFrameModel<'_>) -> Vec<HelpGroup> {
             StopMode::NotYet(_) => {}
         }
     }
-    if !m.archive_mode {
-        actions.push(("R", "refresh scheduler now"));
-    }
     actions.extend([
         ("m", "mouse wheel / drag copy"),
-        ("Ctrl-L", "redraw screen"),
+        (
+            "Ctrl-L",
+            if m.archive_mode {
+                "redraw screen"
+            } else {
+                "refresh and redraw"
+            },
+        ),
     ]);
-    // Copy keys only where they copy something: a replay has no cluster to
-    // pull from or open a shell on (the copy menu and footer agree).
-    let copy = if m.archive_mode {
-        vec![
-            ("y", "copy: l s d y"),
-            ("d l s", "copy debug, logs, stats"),
-            ("x", "copy export"),
-            ("z", "zoom pane (clean copy)"),
-        ]
-    } else {
-        vec![
-            ("y", "copy: l a p s d h y"),
-            ("d l s", "copy debug, logs, stats"),
-            ("x X", "copy export / shell"),
-            ("z", "zoom pane (clean copy)"),
-        ]
-    };
+    let mut copy = vec![("y", "copy a command or line")];
+    if m.snapshot.scheduler.failed {
+        copy.push(("d", "copy debug command"));
+    }
+    copy.push(("z", "zoom pane (clean copy)"));
     [
         ("NAV", false, nav),
         ("LOGS", true, logs),
@@ -182,36 +171,6 @@ pub(super) fn segment_lines(
         }
     }
     if !line.is_empty() {
-        lines.push(line);
-    }
-    lines
-}
-
-/// Splits plain `text` into lines of at most `width` cells at spaces; a
-/// word longer than a line is split by cells.
-fn wrap_words(text: &str, width: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    for word in text.split_whitespace() {
-        let word_width = UnicodeWidthStr::width(word);
-        let line_width = UnicodeWidthStr::width(line.as_str());
-        if !line.is_empty() && line_width + 1 + word_width <= width {
-            line.push(' ');
-            line.push_str(word);
-            continue;
-        }
-        if !line.is_empty() {
-            lines.push(std::mem::take(&mut line));
-        }
-        if word_width <= width {
-            line.push_str(word);
-        } else {
-            let mut parts = wrap_cells(word, width.max(1));
-            line = parts.pop().unwrap_or_default();
-            lines.extend(parts);
-        }
-    }
-    if !line.is_empty() || lines.is_empty() {
         lines.push(line);
     }
     lines
@@ -420,20 +379,36 @@ pub(super) fn overlay_help(
         style.muted(&g.hbar.repeat(box_width - 2)),
         style.muted(g.box_br)
     ));
-    let top = (height - frame.len()) / 2;
-    let left = width.saturating_sub(box_width) / 2;
-    for (offset, line) in frame.into_iter().enumerate() {
-        let row = &mut body[top + offset];
-        *row = splice_row(row, left, &line, box_width, width);
-    }
+    place_box(&mut body, frame, box_width, width, style);
     (body, scroll)
 }
 
-/// Replaces `insert_width` cells of `row` starting at column `col`.
-fn splice_row(row: &str, col: usize, insert: &str, insert_width: usize, width: usize) -> String {
-    let left = pad_line(&truncate_cell(row, col), col);
-    let suffix = skip_cells(&strip_ansi(row), col + insert_width).to_string();
-    fit_line(&format!("{left}{ANSI_RESET_ALL}{insert}{suffix}"), width)
+/// Rows and columns of the panes stay visible around a box with at least
+/// this many cells beside it; a narrower strip would be clutter.
+const OVERLAY_MIN_MARGIN: usize = 6;
+
+/// Draws a framed box centered over the body.
+fn place_box(
+    body: &mut [String],
+    frame: Vec<String>,
+    box_width: usize,
+    width: usize,
+    style: &StyleContext,
+) {
+    let top = body.len().saturating_sub(frame.len()) / 2;
+    let left = width.saturating_sub(box_width) / 2;
+    for (row, line) in body.iter_mut().skip(top).zip(frame) {
+        let (before, after) = if left < OVERLAY_MIN_MARGIN {
+            (" ".repeat(left), String::new())
+        } else {
+            let after = skip_cells(&strip_ansi(row), left + box_width).to_string();
+            (
+                pad_line(&truncate_cell(row, left), left),
+                style.muted(&after),
+            )
+        };
+        *row = fit_line(&format!("{before}{ANSI_RESET_ALL}{line}{after}"), width);
+    }
 }
 
 fn overlay_centered_box(
@@ -496,19 +471,13 @@ fn overlay_centered_box(
         style.muted(&g.hbar.repeat(box_width.saturating_sub(2))),
         style.muted(g.box_br)
     ));
-    let top = height.saturating_sub(frame.len()) / 2;
-    let left_pad = " ".repeat(width.saturating_sub(box_width) / 2);
-    for (offset, row) in frame.into_iter().enumerate() {
-        if let Some(slot) = body.get_mut(top + offset) {
-            *slot = fit_line(&format!("{left_pad}{row}"), width);
-        }
-    }
+    place_box(&mut body, frame, box_width, width, style);
     body
 }
 
-/// A confirmation's lines wrapped to one width: the action and its whole
-/// target, the keys (both required), and the explanation that goes first
-/// when rows are short.
+/// A confirmation's lines wrapped to one width: the sentence naming the
+/// action and its whole target, the keys (both required), and the
+/// explanation that goes first when rows are short.
 struct ConfirmLines {
     target: Vec<String>,
     keys: Vec<String>,
@@ -521,108 +490,52 @@ impl ConfirmLines {
     }
 }
 
-/// The lines of a confirmation wrapped to `inner` cells: the action, the
-/// whole target (service and job, and the cluster profile when the record
-/// names one) and the keys. Nothing is cut: a long name wraps by cells.
+/// The lines of a confirmation wrapped to `inner` cells. The sentence names
+/// the action, the service and job, and the cluster profile when the record
+/// has one. Nothing is cut: a long name wraps by cells.
 fn confirm_lines(m: &WatchFrameModel<'_>, action: ConfirmAction, inner: usize) -> ConfirmLines {
     let style = &m.style;
     let inner = inner.max(1);
-    let indent = if inner >= 12 { "  " } else { "" };
-    let indented = |text: &str| {
-        wrap_cells(text, inner.saturating_sub(indent.len()).max(1))
-            .into_iter()
-            .map(|part| format!("{indent}{part}"))
-            .collect::<Vec<_>>()
-    };
     let job_id = sanitize_plain_text(&m.snapshot.record.job_id);
-    let mut target = Vec::new();
-    let explanation = match action {
+    let (mut target, explanation, keys) = match action {
         ConfirmAction::RestartService => {
             let service = sanitize_plain_text(m.pending_confirm_service.unwrap_or(""));
-            target.extend(wrap_words("Restart service", inner));
-            target.extend(indented(&service));
-            target.extend(wrap_words("in job", inner));
-            target.extend(indented(&job_id));
-            "Writes a restart request; the job keeps running."
+            (
+                format!("Restart {service} in job {job_id}"),
+                "The other services and the job keep running.",
+                "y restart  n/Esc keep",
+            )
         }
-        ConfirmAction::GracefulCancel => {
-            target.extend(wrap_words("Gracefully stop job", inner));
-            target.extend(indented(&job_id));
-            "SIGTERM, then artifacts and stage-out; does not call scancel."
-        }
-        ConfirmAction::WithdrawQueued => {
-            target.extend(wrap_words("Withdraw queued job", inner));
-            target.extend(indented(&job_id));
-            "Leaves the queue before anything runs."
-        }
+        ConfirmAction::GracefulCancel => (
+            format!("Stop job {job_id}"),
+            "Services get SIGTERM, then artifacts are saved.",
+            "y stop  n/Esc keep",
+        ),
+        ConfirmAction::WithdrawQueued => (
+            format!("Withdraw queued job {job_id}"),
+            "It leaves the queue before anything runs.",
+            "y withdraw  n/Esc keep",
+        ),
     };
     if let Some(profile) = m.hint_context.profile.as_deref() {
-        target.extend(wrap_words("on cluster profile", inner));
-        target.extend(indented(&sanitize_plain_text(profile)));
+        target.push_str(&format!(
+            " on cluster profile {}",
+            sanitize_plain_text(profile)
+        ));
     }
-    let keys = match action {
-        ConfirmAction::RestartService => "y restart   n/Esc keep",
-        ConfirmAction::GracefulCancel => "y stop job   n/Esc keep",
-        ConfirmAction::WithdrawQueued => "y withdraw   n/Esc keep",
-    };
-    let with_enter = format!("{keys}   (Enter ignored)");
-    let keys = if visible_width(&with_enter) <= inner {
-        vec![with_enter]
+    let keys = if visible_width(keys) <= inner {
+        vec![keys.to_string()]
     } else {
         wrap_words(keys, inner)
     };
     ConfirmLines {
-        target,
+        target: wrap_words(&target, inner),
         keys: keys.iter().map(|line| style.warning(line)).collect(),
         explanation: wrap_words(explanation, inner)
             .iter()
             .map(|line| style.muted(line))
             .collect(),
     }
-}
-
-/// The shortest complete confirmation for a tiny screen: `Restart <service>`,
-/// `in job <id>`, the profile when the record names one, and the keys, each
-/// wrapped by cells so nothing is cut.
-fn compact_confirm_lines(
-    m: &WatchFrameModel<'_>,
-    action: ConfirmAction,
-    width: usize,
-) -> Vec<String> {
-    let style = &m.style;
-    let width = width.max(1);
-    let job_id = sanitize_plain_text(&m.snapshot.record.job_id);
-    let mut lines = match action {
-        ConfirmAction::RestartService => {
-            let service = sanitize_plain_text(m.pending_confirm_service.unwrap_or(""));
-            let mut lines = wrap_cells(&format!("Restart {service}"), width);
-            lines.extend(wrap_cells(&format!("in job {job_id}"), width));
-            lines
-        }
-        ConfirmAction::GracefulCancel => {
-            wrap_words(&format!("Gracefully stop job {job_id}"), width)
-        }
-        ConfirmAction::WithdrawQueued => {
-            wrap_words(&format!("Withdraw queued job {job_id}"), width)
-        }
-    };
-    if let Some(profile) = m.hint_context.profile.as_deref() {
-        lines.extend(wrap_cells(
-            &format!("on {}", sanitize_plain_text(profile)),
-            width,
-        ));
-    }
-    let keys = match action {
-        ConfirmAction::RestartService => "y restart n/Esc keep",
-        ConfirmAction::GracefulCancel => "y stop n/Esc keep",
-        ConfirmAction::WithdrawQueued => "y withdraw n/Esc keep",
-    };
-    lines.extend(
-        wrap_words(keys, width)
-            .iter()
-            .map(|line| style.warning(line)),
-    );
-    lines
 }
 
 /// Draws the restart or graceful-stop confirmation over the body and says
@@ -641,9 +554,9 @@ pub(super) fn overlay_confirm(
     let style = &m.style;
     let height = body.len();
     let title = match action {
-        ConfirmAction::RestartService => " Confirm Restart ",
-        ConfirmAction::GracefulCancel => " Confirm Graceful Stop ",
-        ConfirmAction::WithdrawQueued => " Confirm Withdrawal ",
+        ConfirmAction::RestartService => " Confirm restart ",
+        ConfirmAction::GracefulCancel => " Confirm stop ",
+        ConfirmAction::WithdrawQueued => " Confirm withdrawal ",
     };
     if action == ConfirmAction::RestartService && m.pending_confirm_service.is_none() {
         return (body, false);
@@ -678,20 +591,15 @@ pub(super) fn overlay_confirm(
             );
         }
     }
-    // No frame: the whole width and height for the required lines, in the
-    // labelled form or, when that is too tall, the compact one.
+    // No frame: the whole width and height for the required lines.
     let lines = confirm_lines(m, action, width);
-    let content = if lines.required_rows() <= height {
-        Some(
-            lines
-                .target
-                .into_iter()
-                .chain(lines.keys)
-                .collect::<Vec<_>>(),
-        )
-    } else {
-        Some(compact_confirm_lines(m, action, width)).filter(|lines| lines.len() <= height)
-    };
+    let content = (lines.required_rows() <= height).then(|| {
+        lines
+            .target
+            .into_iter()
+            .chain(lines.keys)
+            .collect::<Vec<_>>()
+    });
     if let Some(content) = content {
         let top = (height - content.len()) / 2;
         for row in body.iter_mut() {
@@ -864,7 +772,7 @@ pub(super) fn overlay_evidence(
     };
     if let Some(per_column) = chart_seconds_per_column {
         sampling.get_or_insert_with(Vec::new).push(format!(
-            "charts: {} per column ({})",
+            "charts: one point per {} ({})",
             format_duration_human(per_column),
             m.telemetry_window.label()
         ));
@@ -1000,55 +908,14 @@ pub(super) fn overlay_evidence(
         )));
         out
     };
-    // Commands keep their distinguishing end when they have to be cut.
-    let command_room = inner.saturating_sub(8);
-    let commands = [
-        String::new(),
-        style.muted(&format!(
-            "Stats:  {}",
-            ellipsize_command(
-                &sanitize_plain_text(&m.hint_context.format_command(
-                    "stats",
-                    Some(&m.snapshot.record.job_id),
-                    &[]
-                )),
-                command_room,
-                g
-            )
-        )),
-        style.muted(&format!(
-            "Export: {}",
-            ellipsize_command(
-                &sanitize_plain_text(&command_hint_for_key_with_context(
-                    WatchKey::ExportHint,
-                    &m.snapshot.record,
-                    None,
-                    m.hint_context,
-                )),
-                command_room,
-                g
-            )
-        )),
-    ];
-    let close = style.muted("Press v or Esc to close.");
     // The box shrinks to its height: wrapped summaries give way to their
-    // one-line forms, then the commands go, before anything is cut.
+    // one-line forms, and the full form scrolls when that is not enough.
     let rows = body.len().saturating_sub(2);
-    let assemble = |wrap: bool, with_commands: bool| {
-        let mut assembled = lines.clone();
-        assembled.extend(pattern_lines(wrap));
-        if with_commands {
-            assembled.extend(commands.iter().cloned());
-        }
-        assembled.push(close.clone());
-        assembled
-    };
-    // The full form scrolls when no shorter form fits; nothing is cut.
-    let assembled = [(true, true), (false, true), (false, false)]
+    let assembled = [true, false]
         .into_iter()
-        .map(|(wrap, with_commands)| assemble(wrap, with_commands))
+        .map(|wrap| [lines.clone(), pattern_lines(wrap)].concat())
         .find(|assembled| assembled.len() <= rows)
-        .unwrap_or_else(|| assemble(true, true));
+        .unwrap_or_else(|| [lines.clone(), pattern_lines(true)].concat());
     let (assembled, scroll) = scrolled_rows(assembled, rows, m.overlay_scroll, g, style);
     (
         overlay_centered_box(
@@ -1356,6 +1223,7 @@ pub(super) fn overlay_copy_menu(
         ("s", "stats", CopyKey::Stats),
         ("d", "debug", CopyKey::Debug),
         ("h", "shell", CopyKey::Shell),
+        ("x", "export", CopyKey::Export),
     ] {
         // An archive replay lists only the keys that copy something there,
         // as its footer and help do.
@@ -1404,8 +1272,6 @@ pub(super) fn overlay_copy_menu(
         style.heading("y"),
         pad_line(log_label, LABEL.max(visible_width(log_label)))
     ));
-    lines.push(String::new());
-    lines.push(style.muted(&format!("copies via OSC 52 {} Esc cancels", g.dot)));
     overlay_centered_box(body, " Copy to clipboard ", lines, g, style, width)
 }
 
@@ -1459,9 +1325,8 @@ pub(super) fn overlay_job_picker(
         .max()
         .unwrap_or(4)
         .min(24);
-    // Two frame rows plus the blank and hint rows below the list, and the
-    // route to the full list when this one is cut.
-    let below = 4 + usize::from(m.jobs_total > m.jobs.len());
+    // Two frame rows, and the route to the full list when this one is cut.
+    let below = if m.jobs_total > m.jobs.len() { 4 } else { 2 };
     let visible = body.len().saturating_sub(below).max(1);
     let first = service_viewport_start(m.job_picker_index, m.jobs.len(), visible);
     // The watched job's state is live; the others were read from their
@@ -1537,15 +1402,11 @@ pub(super) fn overlay_job_picker(
             row(job.state.styled(style, job.state.glyph(g)))
         });
     }
-    lines.push(String::new());
     if m.jobs_total > m.jobs.len() {
         // The route to the jobs this list leaves out.
+        lines.push(String::new());
         lines.push(style.muted("all tracked jobs: hpc-compose jobs list"));
     }
-    lines.push(style.muted(&format!(
-        "j/k move {} Enter switch {} Esc close",
-        g.dot, g.dot
-    )));
     // The list holds the most recent tracked jobs; say so when it is cut.
     let title = if m.jobs_total > m.jobs.len() {
         format!(

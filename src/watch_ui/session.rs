@@ -1,12 +1,12 @@
 //! State transitions for a single watched job, independent of terminal control.
 
 use super::actions::{
-    StopMode, command_hint_for_key_with_context, copy_menu_command, copy_to_clipboard,
-    request_service_restart, restart_supported, stop_mode,
+    StopMode, copy_menu_command, copy_to_clipboard, request_service_restart, restart_supported,
+    stop_mode,
 };
 use super::input::{
-    BandMode, ConfirmAction, ConfirmKey, CopyKey, InputMode, LogViewMode, PaneFocus, PickerKey,
-    SearchKey, TelemetryWindow, WatchHoldState, WatchInput, WatchKey, apply_watch_key,
+    BandMode, COPY_MOVED, ConfirmAction, ConfirmKey, CopyKey, InputMode, LogViewMode, PaneFocus,
+    PickerKey, SearchKey, TelemetryWindow, WatchHoldState, WatchInput, WatchKey, apply_watch_key,
 };
 use super::jobs::{ListedJob, ListedJobState, WatchObservation, same_job};
 use super::liveness::{LivenessBadge, SourceLiveness};
@@ -1570,7 +1570,14 @@ impl<'r> WatchSession<'r> {
                     WatchOutcome::Interrupted(self.snapshot.scheduler.clone())
                 }));
             }
-            WatchKey::Redraw => return InputEffect::Redraw,
+            WatchKey::Redraw if self.archive_mode => return InputEffect::Redraw,
+            WatchKey::Redraw => {
+                if self.input_mode == InputMode::Normal {
+                    self.set_notice("refreshing job state");
+                }
+                return InputEffect::Refresh;
+            }
+            WatchKey::Moved(notice) => self.set_notice(notice),
             WatchKey::Help => {
                 self.clear_notice();
                 self.show_help = !self.show_help;
@@ -1659,14 +1666,6 @@ impl<'r> WatchSession<'r> {
                     self.after_selection_change();
                 }
             }
-            WatchKey::Refresh => {
-                if self.archive_mode {
-                    self.set_notice("archive replay: live cluster actions disabled");
-                } else {
-                    self.set_notice("refreshing scheduler state now");
-                    return InputEffect::Refresh;
-                }
-            }
             WatchKey::Yank => {
                 self.show_help = false;
                 self.clear_notice();
@@ -1705,32 +1704,12 @@ impl<'r> WatchSession<'r> {
                     self.files_inventory = Some(self.load_files_inventory());
                 }
             }
-            WatchKey::DebugHint
-            | WatchKey::LogsHint
-            | WatchKey::StatsHint
-            | WatchKey::ExportHint
-            | WatchKey::ShellHint => {
+            // One key away right after a failure; the copy menu has it always.
+            WatchKey::CopyDebug if self.snapshot.scheduler.failed => {
                 self.show_help = false;
-                if key == WatchKey::ShellHint && self.archive_mode {
-                    self.set_notice("archive replay: live cluster actions disabled");
-                } else if key == WatchKey::ShellHint && self.selected_name().is_none() {
-                    self.set_notice("shell hint: no service selected");
-                } else {
-                    let service = self.selected_name();
-                    let command = command_hint_for_key_with_context(
-                        key,
-                        self.record,
-                        service.as_deref(),
-                        &self.hint_context,
-                    );
-                    let notice = match copy_to_clipboard(&command) {
-                        Ok(()) => format!("sent to clipboard (OSC 52): {command}"),
-                        Err(err) => format!("{command}  (copy failed: {err})"),
-                    };
-                    self.set_notice(notice);
-                    self.command_hint = Some(command);
-                }
+                self.handle_copy_key(CopyKey::Debug);
             }
+            WatchKey::CopyDebug => self.set_notice(COPY_MOVED),
             WatchKey::OpenPager => {
                 self.show_help = false;
                 match self.selected_row() {

@@ -1,9 +1,10 @@
 //! Render log rows, match indicators and scroll position.
 
-use super::footer::estimated_start_label;
+use super::graph::service_lifecycle_lines;
 use super::input::{LogViewMode, PaneFocus};
 use super::logs::{count_log_matches, line_matches_query, log_line_at};
 use super::model::{LogViewport, WatchFrameModel, job_is_queued};
+use super::preferences::QuitAction;
 use super::services::pane_title;
 use super::text::{
     ANSI_RESET_ALL, fit_line, highlight_matches, pad_line, sanitize_plain_text, skip_cells,
@@ -11,7 +12,7 @@ use super::text::{
 };
 use super::widgets::{Glyphs, framed_panel};
 use crate::insight::files::{LogSeverity, log_severity};
-use crate::job::observations::{PsServiceRow, format_walltime_duration, translate_pending_reason};
+use crate::job::observations::PsServiceRow;
 use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
 
@@ -59,7 +60,7 @@ pub(super) fn render_logs_pane(
     };
     if total_lines == 0 {
         if job_is_queued(&m.snapshot.scheduler) {
-            body = queued_panel_lines(m, g)
+            body = queued_panel_lines(m)
                 .into_iter()
                 .map(|line| fit_line(&line, content_width))
                 .collect();
@@ -72,6 +73,15 @@ pub(super) fn render_logs_pane(
                 )),
                 content_width,
             ));
+            // A recording without logs still knows when each service ran.
+            if m.archive_mode && content_width >= LIFECYCLE_MIN_WIDTH {
+                body.push(pad_line("", content_width));
+                body.extend(
+                    service_lifecycle_lines(m, content_width, g)
+                        .iter()
+                        .map(|line| fit_line(line, content_width)),
+                );
+            }
         }
     } else {
         let rows = log_display_rows(m, text_width);
@@ -330,47 +340,24 @@ fn log_pane_title(
     parts.join("  ")
 }
 
+/// Below this width the lifecycle tracks are too short to read.
+const LIFECYCLE_MIN_WIDTH: usize = 50;
 const MERGED_ORDER_NOTE: &str = "arrival order, not time-sorted";
 const MERGED_ORDER_NOTE_SHORT: &str = "not time-sorted";
 
-fn queued_panel_lines(m: &WatchFrameModel<'_>, g: &Glyphs) -> Vec<String> {
-    let style = &m.style;
+/// What the log pane shows while the job is queued; the header says why it
+/// waits and since when.
+fn queued_panel_lines(m: &WatchFrameModel<'_>) -> Vec<String> {
     let mut lines = vec![
         String::new(),
-        format!(
-            "  {} {} job has not started",
-            style.warning(&style.heading("QUEUED")),
-            g.dot
-        ),
+        "  Logs appear here when the job starts.".to_string(),
     ];
-    let queue = m.snapshot.queue_diagnostics.as_ref();
-    if let Some(reason) = queue.and_then(|queue| queue.pending_reason.as_deref()) {
-        let explanation = translate_pending_reason(reason)
-            .map(|text| format!(" {} {text}", g.dash))
-            .unwrap_or_default();
-        lines.push(format!(
-            "  {}  {}{explanation}",
-            style.muted("reason"),
-            sanitize_plain_text(reason),
-        ));
+    if m.quit_action == QuitAction::Detach && !m.archive_mode {
+        lines.push(
+            m.style
+                .muted("  You can quit: the job keeps its place in the queue."),
+        );
     }
-    if let Some(start) = queue.and_then(|queue| queue.start_time.as_deref()) {
-        lines.push(format!(
-            "  {}    {}",
-            style.muted("est."),
-            estimated_start_label(&sanitize_plain_text(start), m.now)
-        ));
-    }
-    let submitted = m.snapshot.record.submitted_at;
-    if submitted > 0 && m.now >= submitted {
-        lines.push(format!(
-            "  {}  {}",
-            style.muted("waited"),
-            format_walltime_duration(m.now - submitted)
-        ));
-    }
-    lines.push(String::new());
-    lines.push(style.muted("  logs appear when the job starts"));
     lines
 }
 

@@ -544,7 +544,7 @@ fn services_table_lines(
     }
 
     let details = match selected.filter(|_| with_details) {
-        Some(service) => selected_detail_lines(m, service, g, width),
+        Some(service) => selected_detail_lines(m, service, columns, g, width),
         None => Vec::new(),
     };
     let gpu_probe = if with_details {
@@ -639,9 +639,12 @@ pub(super) fn readiness_label(service: &PsServiceRow) -> &'static str {
     }
 }
 
+/// The selected service under the table: only what the table has no room
+/// for (`columns` says what it shows). `Enter` shows everything.
 fn selected_detail_lines(
     m: &WatchFrameModel<'_>,
     service: &PsServiceRow,
+    columns: TableColumns,
     g: &Glyphs,
     width: usize,
 ) -> Vec<String> {
@@ -654,72 +657,50 @@ fn selected_detail_lines(
         style.heading(&service_name),
         g.hbar.repeat(label_width)
     ))];
+    let mut fact = |label: &str, value: String| {
+        lines.push(format!("{} {value}", style.muted(&pad_line(label, 6))));
+    };
     let waiting = waiting_for(m, service);
-    let mut status = if waiting.is_empty() {
-        service
-            .status
-            .as_deref()
-            .map(|raw| sanitize_plain_text(raw).into_owned())
-            .unwrap_or_else(|| "unknown".to_string())
-    } else {
+    if !waiting.is_empty() {
         let deps = waiting
             .iter()
             .map(|dep| sanitize_plain_text(dep))
             .collect::<Vec<_>>()
             .join(", ");
-        format!("waiting for {deps}")
-    };
-    if let Some(pid) = service.launcher_pid {
-        status.push_str(&format!(" {} pid {pid}", g.dot));
+        fact("needs", format!("waiting for {deps}"));
     }
-    lines.push(format!("{} {status}", style.muted("status")));
-    lines.push(format!(
-        "{}  {}",
-        style.muted("ready"),
-        readiness_label(service)
-    ));
-    let mut placement = service
+    if columns.ready == 0 {
+        fact("ready", readiness_label(service).to_string());
+    }
+    let nodelist = service
         .nodelist
         .as_deref()
-        .map(|raw| sanitize_plain_text(raw).into_owned())
-        .unwrap_or_else(|| "-".to_string());
-    if let Some(nodes) = service.nodes {
-        placement.push_str(&format!(
-            " {} {nodes} node{}",
-            g.dot,
-            if nodes == 1 { "" } else { "s" }
-        ));
+        .map_or(Cow::Borrowed("-"), sanitize_plain_text);
+    let many = |count: Option<u32>, noun: &str| {
+        count
+            .filter(|count| *count > 1)
+            .map(|count| format!(" {} {count} {noun}", g.dot))
+            .unwrap_or_default()
+    };
+    let size = format!(
+        "{}{}",
+        many(service.nodes, "nodes"),
+        many(service.ntasks, "tasks")
+    );
+    if !size.is_empty() || visible_width(&nodelist) > columns.node {
+        fact("node", format!("{nodelist}{size}"));
     }
-    if let Some(tasks) = service.ntasks {
-        placement.push_str(&format!(
-            " {} {tasks} task{}",
-            g.dot,
-            if tasks == 1 { "" } else { "s" }
-        ));
+    if !columns.up
+        && let Some(seconds) = service.duration_seconds
+    {
+        fact("up", format_duration_human(seconds));
     }
-    lines.push(format!("{}   {placement}", style.muted("node")));
     if let Some(policy) = &service.failure_policy_mode {
-        lines.push(format!(
-            "{} {} {} {} restarts",
-            style.muted("policy"),
-            sanitize_plain_text(policy),
-            g.dot,
-            restart_summary(service)
-        ));
+        fact("policy", sanitize_plain_text(policy).into_owned());
     }
-    let up = service
-        .duration_seconds
-        .map(format_duration_human)
-        .unwrap_or_else(|| "-".to_string());
-    let exit = service
-        .last_exit_code
-        .map(|code| code.to_string())
-        .unwrap_or_else(|| "-".to_string());
-    lines.push(format!(
-        "{}     {up} {} exit {exit}",
-        style.muted("up"),
-        g.dot
-    ));
+    if let Some(pid) = service.launcher_pid {
+        fact("pid", pid.to_string());
+    }
     lines
 }
 
@@ -1183,9 +1164,6 @@ pub(super) fn render_service_detail(
         "log         {}",
         sanitize_plain_text(&service.path.display().to_string())
     ));
-    rows.push(String::new());
-    rows.push(style.muted("Esc/Enter back   j/k change service   L open log in pager"));
-
     rows.into_iter()
         .take(height)
         .map(|line| fit_line(&line, width))

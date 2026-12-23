@@ -1,39 +1,32 @@
 //! Queue information, status and keyboard shortcuts.
 
 use super::actions::{StopMode, stop_mode};
-use super::input::{ConfirmAction, InputMode, PaneFocus};
+use super::input::{InputMode, PaneFocus};
 use super::logs::count_log_matches;
 use super::model::WatchFrameModel;
 use super::preferences::QuitAction;
 use super::text::{fit_line, sanitize_plain_text, visible_width};
 use super::widgets::{Glyphs, compose_left_right, fit_segments, format_compact_duration, hairline};
-use crate::job::observations::{
-    format_walltime_duration, parse_scheduler_timestamp, translate_pending_reason,
-};
+use crate::job::observations::{parse_scheduler_timestamp, translate_pending_reason};
 use crate::term::StyleContext;
 use crate::time_util::format_duration_human;
 
+/// Why the job waits and when Slurm expects to start it. The title chip has
+/// the time waited so far.
 pub(super) fn queued_banner(m: &WatchFrameModel<'_>, g: &Glyphs) -> String {
-    let mut parts = vec!["QUEUED".to_string()];
     let queue = m.snapshot.queue_diagnostics.as_ref();
-    if let Some(reason) = queue.and_then(|queue| queue.pending_reason.as_deref()) {
-        parts.push(
-            translate_pending_reason(reason)
-                .map(str::to_string)
-                .unwrap_or_else(|| sanitize_plain_text(reason).into_owned()),
-        );
-    }
+    let reason = queue.and_then(|queue| queue.pending_reason.as_deref());
+    let mut parts = vec![match reason {
+        None => "Queued".to_string(),
+        Some(reason) => match translate_pending_reason(reason) {
+            Some(text) => text[..1].to_uppercase() + &text[1..],
+            None => format!("Queued ({})", sanitize_plain_text(reason)),
+        },
+    }];
     if let Some(start) = queue.and_then(|queue| queue.start_time.as_deref()) {
         parts.push(format!(
             "est. start {}",
             estimated_start_label(&sanitize_plain_text(start), m.now)
-        ));
-    }
-    let submitted = m.snapshot.record.submitted_at;
-    if submitted > 0 && m.now >= submitted {
-        parts.push(format!(
-            "waited {}",
-            format_walltime_duration(m.now - submitted)
         ));
     }
     parts.join(&format!(" {} ", g.dot))
@@ -64,7 +57,7 @@ pub(super) fn footer_rows(
     full: bool,
     error_shown_above: bool,
 ) -> Vec<String> {
-    let status = footer_status(m, g, width).filter(|_| {
+    let status = footer_status(m, g).filter(|_| {
         !(error_shown_above
             && m.notice.is_none()
             && matches!(
@@ -86,25 +79,11 @@ pub(super) fn footer_rows(
 }
 
 /// The footer status line: an open prompt, a transient notice, or an error.
-pub(super) fn footer_status(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> Option<String> {
+pub(super) fn footer_status(m: &WatchFrameModel<'_>, g: &Glyphs) -> Option<String> {
     let style = &m.style;
     match m.input_mode {
-        InputMode::Confirm(action) => {
-            // The dialog names the whole target and the key row below says
-            // which keys answer it; the status row says that nothing has
-            // been sent, dropping whole segments when narrow.
-            let lead = match action {
-                ConfirmAction::RestartService => "restart: sent only on y",
-                ConfirmAction::GracefulCancel => "graceful stop: sent only on y",
-                ConfirmAction::WithdrawQueued => "withdraw: sent only on y",
-            };
-            let segments = [lead, "Enter ignored"]
-                .into_iter()
-                .map(str::to_string)
-                .collect::<Vec<_>>();
-            let sep = format!(" {} ", g.dot);
-            return Some(style.warning(&fit_segments(&segments, &sep, width, g, style)));
-        }
+        // The dialog says what happens and which keys answer it.
+        InputMode::Confirm(_) => return None,
         InputMode::Search => {
             return Some(format!(
                 "{} {}{}",
@@ -139,7 +118,7 @@ pub(super) fn footer_status(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -
     }
     m.error_banner.as_deref().map(|error| {
         format!(
-            "{} {} {} {} {} R retry",
+            "{} {} {} {} {} Ctrl-L retry",
             style.danger(g.warn),
             sanitize_plain_text(error),
             g.dot,
@@ -158,6 +137,11 @@ fn quit_hint(m: &WatchFrameModel<'_>) -> &'static str {
         QuitAction::StopJob => "q stop & quit",
     }
 }
+
+/// Below this width the footer names few keys; `?` lists all of them.
+const WIDE_FOOTER_MIN_WIDTH: usize = 100;
+/// Keycaps of a narrow footer, besides help and quit.
+const NARROW_FOOTER_CAPS: usize = 6;
 
 /// A footer keycap: the key in bold, then what it does.
 fn keycap(style: &StyleContext, key: &str, action: &str) -> String {
@@ -185,7 +169,7 @@ fn footer_keys(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
         fit_segments(&owned, "  ", width, g, style)
     };
     match m.input_mode {
-        InputMode::Confirm(_) => return simple(&["y confirm", "n/Esc cancel", "Ctrl-C quit"]),
+        InputMode::Confirm(_) => return simple(&["Ctrl-C quit"]),
         InputMode::Search | InputMode::LogSearch => {
             return simple(&[
                 "Enter keep",
@@ -194,22 +178,8 @@ fn footer_keys(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
                 "Backspace delete",
             ]);
         }
-        // An archive replay lists only the keys that copy something there.
-        InputMode::CopyMenu if m.archive_mode => {
-            return simple(&["l logs", "s stats", "d debug", "y log line", "Esc cancel"]);
-        }
-        InputMode::CopyMenu => {
-            return simple(&[
-                "l logs",
-                "a artifacts",
-                "p pull",
-                "s stats",
-                "d debug",
-                "h shell",
-                "y log line",
-                "Esc cancel",
-            ]);
-        }
+        // The menu itself lists its keys.
+        InputMode::CopyMenu => return simple(&["Esc cancel"]),
         InputMode::JobPicker => return simple(&["j/k move", "Enter switch", "Esc close"]),
         InputMode::Normal => {}
     }
@@ -217,7 +187,7 @@ fn footer_keys(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
         return simple(&["? close help", "Esc close", quit]);
     }
     if m.show_evidence {
-        return simple(&["v close quality", "Esc close", "s stats", quit]);
+        return simple(&["v close quality", "Esc close", "y copy menu", quit]);
     }
     if m.show_files {
         return simple(&["F close files", "Esc close", "y copy menu", quit]);
@@ -235,6 +205,7 @@ fn footer_keys(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
     } else {
         "j/k"
     };
+    let failed = m.snapshot.scheduler.failed;
     let mut nav: Vec<(&str, &str)> = Vec::new();
     if m.jobs.len() >= 2 {
         nav.push(("< >", "job"));
@@ -246,24 +217,18 @@ fn footer_keys(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
     }
     nav.push(("Tab", "pane"));
     let copy = format!("y{}", g.ellipsis);
-    let mut copy_caps = vec![(copy.as_str(), "cmds")];
-    if m.snapshot.scheduler.failed {
-        copy_caps.push(("d", "debug"));
+    let mut view = vec![("D", "dag"), ("F", "files"), ("v", "quality")];
+    if !failed {
+        view.push(("L", "pager"));
     }
     let mut groups: Vec<(&str, Vec<(&str, &str)>)> = vec![
         ("NAV", nav),
-        (
-            "VIEW",
-            vec![
-                ("D", "dag"),
-                ("F", "files"),
-                ("v", "quality"),
-                ("t", "window"),
-                ("L", "pager"),
-            ],
-        ),
-        ("COPY", copy_caps),
+        ("VIEW", view),
+        ("COPY", vec![(copy.as_str(), "cmds")]),
     ];
+    if failed {
+        groups.insert(0, ("NEXT", vec![("d", "copy debug"), ("L", "log")]));
+    }
     if m.replay_badge.is_some() {
         let step_keys = if style.unicode() {
             "\u{2190}/\u{2192}"
@@ -317,12 +282,21 @@ fn footer_keys(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
     // Prefer every keycap with group labels and the full quit hint; give up
     // the labels, then the quit explanation, before dropping keycaps.
     let short_quit = quit.split(" (").next().unwrap_or(quit);
+    let caps_total = groups.iter().map(|(_, caps)| caps.len()).sum::<usize>();
+    let shown = if width < WIDE_FOOTER_MIN_WIDTH {
+        NARROW_FOOTER_CAPS
+    } else {
+        caps_total
+    };
     for (labels, quit) in [
         (true, quit),
         (false, quit),
         (true, short_quit),
         (false, short_quit),
     ] {
+        if caps_total > shown {
+            break;
+        }
         let left = segments(labels).join(&separator);
         let right = right_for(quit);
         if visible_width(&left) + 2 + visible_width(&right) <= width {
@@ -332,15 +306,15 @@ fn footer_keys(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
     let right = right_for(short_quit);
     if visible_width(&right) + 20 > width {
         // Narrow: quit first so it is never cut off.
-        return simple(&[
-            short_quit, "? help", "Tab pane", "D dag", "F files", "y copy",
-        ]);
+        let next = if failed { "d copy debug" } else { "Tab pane" };
+        return simple(&[short_quit, next, "? help", "D dag", "F files", "y copy"]);
     }
     // Still too wide: drop labels and keep as many keycaps as fit, in
     // priority order.
     let caps = groups
         .iter()
         .flat_map(|(_, caps)| caps.iter())
+        .take(shown)
         .map(|(key, action)| keycap(style, key, action))
         .collect::<Vec<_>>();
     let left = fit_segments(

@@ -795,7 +795,13 @@ impl StyleContext {
     /// Search-match emphasis (reverse video).
     #[must_use]
     pub(crate) fn highlight(&self, text: &str) -> String {
-        self.paint(text, |t| t.reversed().to_string())
+        // Dimmed text ends with a full reset, which would end the reverse
+        // video in the middle: turn it on again after each one.
+        self.paint(text, |t| {
+            t.replace("\u{1b}[0m", "\u{1b}[0m\u{1b}[7m")
+                .reversed()
+                .to_string()
+        })
     }
 
     // --- badges (bold) ---------------------------------------------------
@@ -1740,5 +1746,13 @@ mod tests {
         // Long payloads are capped at 256 chars.
         let huge = "a".repeat(400);
         assert_eq!(sanitize_notification_text(&huge).chars().count(), 256);
+    }
+
+    #[test]
+    fn a_highlight_survives_dimmed_text_inside_it() {
+        let style = StyleContext::for_test(true, true);
+        let row = style.highlight(&format!("a {} b", style.muted("dim")));
+        let after = row.split("dim").nth(1).expect("text after the dimmed part");
+        assert!(after.starts_with("\u{1b}[0m\u{1b}[7m b"), "{row:?}");
     }
 }
