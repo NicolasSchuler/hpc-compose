@@ -335,9 +335,14 @@ The final rows show poses and a blink.
 
 Batch rests in the menu bar and perks up on hover. A change in the most
 urgent state can trigger one short blink. In the popover, Batch looks
-left and right while working, flattens both ears for an alert, hops on
-completion and sleeps when idle. Reduce Motion and Low Power Mode
-suppress animation.
+left and right while working, flattens both ears for an alert, hops
+once when a job completes and sleeps when idle.
+
+In a long list, the ring around a job's dot shows how much of its time
+limit is used. It turns amber at 75 % and orange at 90 %. A service that
+has just become ready glows for two seconds while the popover is open.
+
+Reduce Motion and Low Power Mode suppress the hop, the glow and the blink.
 
 [![Seven poses from rest through sleep, followed by three 30 millisecond blink frames](brand/batch-poses.svg)](brand/batch-poses.svg)
 

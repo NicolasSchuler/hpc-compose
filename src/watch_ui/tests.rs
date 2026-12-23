@@ -38,6 +38,7 @@ use super::selection::{
     effective_services, filtered_services, initial_selected_index, preserve_selected_index,
     service_triage_rank,
 };
+use super::services::newly_ready;
 use super::services::{
     NODE_COLUMN_MAX_WIDTH, NODE_COLUMN_MIN_WIDTH, gpu_node_lines, node_column_width,
     readiness_label, render_service_detail, table_columns,
@@ -46,6 +47,7 @@ use super::session::{
     EXIT_LOG_TAIL_LINES, ExitLogTail, ExitTargets, InputEffect, MOUSE_SCROLL_ROWS, WatchLoopConfig,
     WatchLoopResult, WatchSession, order_services_topologically, should_hold_on_exit,
 };
+use super::telemetry::requested_resources;
 use super::telemetry::{
     FinishedRun, LiveRunStats, LiveSeries, TELEMETRY_RING_CAPACITY, TelemetryTickSample,
     TickDevice, WatchTelemetry, WatchTerminalSummary, aggregate_gpu_nodes, collector_warnings,
@@ -424,6 +426,8 @@ fn sample_watch_model() -> WatchModel {
         finished: None,
         live_findings: Vec::new(),
         gpu_requested: None,
+        requested_resources: Vec::new(),
+        newly_ready: Vec::new(),
         show_help: false,
         show_evidence: false,
         band_mode: BandMode::Auto,
@@ -2965,10 +2969,91 @@ fn queued_job_shows_queue_context_instead_of_empty_logs() {
     );
     let frame = lines.join("\n");
     assert!(frame.contains("Logs appear here when the job starts."));
+    assert!(frame.contains("z Z"), "{frame}");
+    // The request joins the text, whole, and the lynx gives way to it.
+    model.requested_resources = ["2 nodes", "4 GPUs per node", "64G memory", "partition gpu"]
+        .map(String::from)
+        .to_vec();
+    for (width, height, lynx) in [(80, 24, true), (120, 30, true), (80, 18, false)] {
+        let shown = render_watch_frame(&model, width, height);
+        for part in ["Requested 2 nodes", "partition gpu"] {
+            assert_eq!(shown.matches(part).count(), 1, "{part}: {shown}");
+        }
+        assert_eq!(shown.contains("z Z"), lynx, "{shown}");
+        // Nothing runs yet, so nothing can keep running.
+        assert!(!shown.contains("keeps running"), "{shown}");
+    }
     // Each fact once: the reason, and the time waited so far.
     for fact in ["higher-priority jobs", "00:02:05"] {
         assert_eq!(frame.matches(fact).count(), 1, "{fact}: {frame}");
     }
+}
+
+#[test]
+fn requested_resources_read_the_tracked_spec_in_plain_words() {
+    let mut record = sample_snapshot().record;
+    let mut request = |yaml: &str| {
+        record.config_snapshot_yaml = Some(yaml.to_string());
+        requested_resources(&record).join(" - ")
+    };
+    assert_eq!(
+        request(
+            "slurm: {nodes: 2, gpus_per_node: 4, ntasks: 8, cpus_per_task: 6, mem: 64G, partition: gpu, time: '01:00:00'}\nservices: {}\n"
+        ),
+        "2 nodes - 4 GPUs per node - 8 tasks - 6 CPUs per task - 64G memory - partition gpu"
+    );
+    assert_eq!(
+        request("slurm: {gpus: 1, cpus_per_task: 8}\nservices: {}\n"),
+        "1 GPU - 8 CPUs"
+    );
+    // Nothing requested, or nothing readable: the line is left out.
+    assert_eq!(request("slurm: {time: '01:00:00'}\nservices: {}\n"), "");
+    assert_eq!(request("not: [valid"), "");
+}
+
+#[test]
+fn a_service_that_becomes_ready_lights_up_only_with_colour() {
+    let mut model = sample_watch_model();
+    let after = model.snapshot.services.clone();
+    let mut before = after.clone();
+    before[0].healthy = Some(false);
+    let name = after[0].service_name.clone();
+    let mut ready = after.clone();
+    ready[0].healthy = Some(true);
+    assert_eq!(newly_ready(&before, &ready), std::slice::from_ref(&name));
+    // Already ready, or never seen before: no news.
+    assert!(newly_ready(&ready, &ready).is_empty());
+    assert!(newly_ready(&[], &ready).is_empty());
+
+    model.snapshot.services = ready;
+    model.selected_index = 1;
+    let row = |model: &WatchModel| {
+        render_watch_frame(model, 120, 30)
+            .lines()
+            .find(|line| {
+                strip_ansi(line).contains(&format!("1 READY {name}"))
+                    || strip_ansi(line).contains(&format!(" {name} "))
+            })
+            .expect("service row")
+            .to_string()
+    };
+    model.style = StyleContext::for_test(true, true);
+    let calm = row(&model);
+    model.newly_ready = vec![name.clone()];
+    let lit = row(&model);
+    assert!(
+        !calm.contains("\u{1b}[7m") && lit.contains("\u{1b}[7m"),
+        "{lit:?}"
+    );
+    assert_eq!(
+        strip_ansi(&calm),
+        strip_ansi(&lit),
+        "only the colour changes"
+    );
+    model.style = plain_style();
+    let plain = row(&model);
+    model.newly_ready.clear();
+    assert_eq!(plain, row(&model), "nothing changes without colour");
 }
 
 #[test]

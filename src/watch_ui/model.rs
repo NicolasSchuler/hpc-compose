@@ -116,6 +116,8 @@ pub(super) struct WatchModel {
     pub(super) finished: Option<FinishedRun>,
     pub(super) live_findings: Vec<PatternFinding>,
     pub(super) gpu_requested: Option<bool>,
+    pub(super) requested_resources: Vec<String>,
+    pub(super) newly_ready: Vec<String>,
     pub(super) show_help: bool,
     pub(super) show_evidence: bool,
     pub(super) band_mode: BandMode,
@@ -186,6 +188,10 @@ pub(super) struct WatchFrameModel<'a> {
     pub(super) live_findings: &'a [PatternFinding],
     /// Whether the spec asks for GPUs; `None` when unknown.
     pub(super) gpu_requested: Option<bool>,
+    /// What the job asked Slurm for; empty when the spec does not say.
+    pub(super) requested_resources: &'a [String],
+    /// Services that became ready a moment ago: their rows light up briefly.
+    pub(super) newly_ready: &'a [String],
     pub(super) show_help: bool,
     pub(super) show_evidence: bool,
     pub(super) band_mode: BandMode,
@@ -256,6 +262,8 @@ impl<'a> From<&'a WatchModel> for WatchFrameModel<'a> {
             finished: model.finished.as_ref(),
             live_findings: &model.live_findings,
             gpu_requested: model.gpu_requested,
+            requested_resources: &model.requested_resources,
+            newly_ready: &model.newly_ready,
             show_help: model.show_help,
             show_evidence: model.show_evidence,
             band_mode: model.band_mode,

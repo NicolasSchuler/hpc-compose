@@ -6,7 +6,9 @@ use super::model::{WatchFrameModel, job_is_queued};
 use super::preferences::ServiceSort;
 use super::selection::{service_has_ended, service_matches_failure};
 use super::telemetry::WatchTelemetry;
-use super::text::{fit_line, pad_line, sanitize_plain_text, visible_width, yes_no_short};
+use super::text::{
+    fit_line, pad_line, sanitize_plain_text, strip_ansi, visible_width, yes_no_short,
+};
 use super::widgets::{
     Glyphs, ellipsize, ellipsize_middle, ellipsize_start, format_compact_duration, framed_panel,
     gauge_bar, memory_usage_text, mib_to_gib,
@@ -343,6 +345,21 @@ fn service_node_width(effective: &[&PsServiceRow]) -> usize {
     )
 }
 
+/// The services that were seen not ready in `before` and are ready in `after`.
+pub(super) fn newly_ready(before: &[PsServiceRow], after: &[PsServiceRow]) -> Vec<String> {
+    let was_waiting = |name: &str| {
+        before
+            .iter()
+            .any(|service| service.service_name == name && service.healthy != Some(true))
+    };
+    after
+        .iter()
+        .filter(|service| service.healthy == Some(true) && !service_has_ended(service))
+        .filter(|service| was_waiting(&service.service_name))
+        .map(|service| service.service_name.clone())
+        .collect()
+}
+
 fn service_row(
     m: &WatchFrameModel<'_>,
     index: usize,
@@ -424,7 +441,10 @@ fn service_row(
         row.push_str(&format!(" {}", style.muted(ENDS_JOB_LABEL)));
     }
     let row = fit_line(&row, width);
-    if selected && style.color() {
+    if m.newly_ready.contains(&service.service_name) && style.color() {
+        // Lit for a moment; the `ready` label says the same without colour.
+        style.highlight(&style.success(&strip_ansi(&row)))
+    } else if selected && style.color() {
         style.highlight(&row)
     } else {
         row

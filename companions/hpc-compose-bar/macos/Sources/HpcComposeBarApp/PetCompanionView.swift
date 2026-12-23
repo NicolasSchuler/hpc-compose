@@ -5,7 +5,7 @@ import SwiftUI
 /// The in-popover companion: a 32x26pt button whose pet loops a two-frame
 /// pose for its mood (1.2 s cycle) only while the popover is open, no job
 /// needs action, and neither Reduce Motion nor Low Power Mode is on. Hovering perks it up with a spring
-/// tilt; clicking makes it hop. It is decoration: the fleet summary has its
+/// tilt; clicking makes it hop, and so does, once, a job that completed. It is decoration: the fleet summary has its
 /// own setting, and the pet's line about the fleet is a tooltip, so nothing
 /// the pet does covers the title or the freshness pill. The pet is drawn for
 /// the fleet's freshness like the menu bar icon: an outline once data is
@@ -31,7 +31,7 @@ struct PetCompanionButton: View {
         let tilt = hovered && (vm.motionAllowed || vm.mode == .preview)
         let description = "\(state.statusNote) · \(glance.bubble)"
 
-        Button(action: tapped) {
+        Button(action: hop) {
             TimelineView(.animation(minimumInterval: 0.6, paused: !animate)) { context in
                 let frame = animate ? Int(context.date.timeIntervalSinceReferenceDate / 0.6) : 0
                 let pose: PetPose = hovered
@@ -61,6 +61,9 @@ struct PetCompanionButton: View {
                 hovering = inside
             }
         }
+        .onChange(of: vm.hopDue && vm.isPopoverShown, initial: true) { _, due in
+            if due, vm.takeHop() { hop() }
+        }
         .help(description)
         .accessibilityLabel("Batch the lynx")
         .accessibilityValue(description)
@@ -77,7 +80,7 @@ struct PetCompanionButton: View {
         }
     }
 
-    private func tapped() {
+    private func hop() {
         guard vm.motionAllowed else { return }
         celebrating = true
         withAnimation(.spring(response: 0.18, dampingFraction: 0.5)) { hopOffset = -4 }

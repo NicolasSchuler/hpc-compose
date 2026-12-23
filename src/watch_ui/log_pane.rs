@@ -60,7 +60,7 @@ pub(super) fn render_logs_pane(
     };
     if total_lines == 0 {
         if job_is_queued(&m.snapshot.scheduler) {
-            body = queued_panel_lines(m)
+            body = queued_panel_lines(m, g, content_width, rows_available)
                 .into_iter()
                 .map(|line| fit_line(&line, content_width))
                 .collect();
@@ -345,18 +345,49 @@ const LIFECYCLE_MIN_WIDTH: usize = 50;
 const MERGED_ORDER_NOTE: &str = "arrival order, not time-sorted";
 const MERGED_ORDER_NOTE_SHORT: &str = "not time-sorted";
 
-/// What the log pane shows while the job is queued; the header says why it
-/// waits and since when.
-fn queued_panel_lines(m: &WatchFrameModel<'_>) -> Vec<String> {
-    let mut lines = vec![
-        String::new(),
-        "  Logs appear here when the job starts.".to_string(),
-    ];
+/// Batch, the project's lynx, naps while the job waits.
+const NAPPING_LYNX: [&str; 4] = [
+    r"  /'\____/'\   z Z",
+    r"  ( -    - ) z",
+    r"  =\  ''  /=",
+    r"    `----'",
+];
+
+/// What the log pane shows while the job is queued: what it asked for and
+/// what happens next. The header says why it waits, since when, and when
+/// Slurm expects to start it. The lynx shows when there is room for it.
+fn queued_panel_lines(
+    m: &WatchFrameModel<'_>,
+    g: &Glyphs,
+    width: usize,
+    rows: usize,
+) -> Vec<String> {
+    let mut text = vec![String::new()];
+    text.extend(request_lines(m.requested_resources, g, width));
+    text.push("  Logs appear here when the job starts.".to_string());
     if m.quit_action == QuitAction::Detach && !m.archive_mode {
-        lines.push(
-            m.style
-                .muted("  You can quit: the job keeps its place in the queue."),
-        );
+        let quit = "  You can quit: the job keeps its place in the queue.";
+        text.push(m.style.muted(quit));
+    }
+    if text.len() + NAPPING_LYNX.len() < rows {
+        let lynx = NAPPING_LYNX.iter().map(|art| m.style.muted(art));
+        text.splice(0..0, std::iter::once(String::new()).chain(lynx));
+    }
+    text
+}
+
+/// `Requested 2 GPUs · 8 CPUs`, continued below when the pane is narrow.
+fn request_lines(request: &[String], g: &Glyphs, width: usize) -> Vec<String> {
+    const LABEL: &str = "  Requested ";
+    let mut lines: Vec<String> = Vec::new();
+    for part in request {
+        match lines.last_mut() {
+            Some(line) if visible_width(line) + visible_width(part) + 3 <= width => {
+                line.push_str(&format!(" {} {part}", g.dot));
+            }
+            Some(_) => lines.push(format!("{}{part}", " ".repeat(LABEL.len()))),
+            None => lines.push(format!("{LABEL}{part}")),
+        }
     }
     lines
 }

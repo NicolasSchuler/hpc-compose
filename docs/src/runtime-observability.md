@@ -51,7 +51,7 @@ Press `q` to detach from `watch` — your Slurm job keeps running. *(In `dev --t
 
 ### Services table & telemetry panel
 
-While a job is `PENDING`, the header shows how long it has waited, the queue reason and the estimated start time (when Slurm supplies one). Once `RUNNING`, the services table shows state, dependencies (`db ═▶` under **NEEDS**), readiness (`-` if no check is configured), compute node, uptime, restarts, and exit code. After a failure, services that never launched are marked `NOTRUN`.
+While a job is `PENDING`, the header shows how long it has waited, the queue reason and the estimated start time (when Slurm supplies one), and the log pane lists the resources the job asked for. A service that becomes ready lights up for two seconds (not with `NO_COLOR`). Once `RUNNING`, the services table shows state, dependencies (`db ═▶` under **NEEDS**), readiness (`-` if no check is configured), compute node, uptime, restarts, and exit code. After a failure, services that never launched are marked `NOTRUN`.
 
 The header says what state the job is in and which stage it has reached (`queue ▸ start ▸ run ▸ stop`, or the [phases](spec-reference.md#slurmphases) you declared). After a failure it adds the likely **Cause** and the **Fix**.
 

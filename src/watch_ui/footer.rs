@@ -3,7 +3,7 @@
 use super::actions::{StopMode, stop_mode};
 use super::input::{InputMode, PaneFocus};
 use super::logs::count_log_matches;
-use super::model::WatchFrameModel;
+use super::model::{WatchFrameModel, job_is_queued};
 use super::preferences::QuitAction;
 use super::text::{fit_line, sanitize_plain_text, visible_width};
 use super::widgets::{Glyphs, compose_left_right, fit_segments, format_compact_duration, hairline};
@@ -133,6 +133,8 @@ fn quit_hint(m: &WatchFrameModel<'_>) -> &'static str {
         return "q exit";
     }
     match m.quit_action {
+        // Nothing runs yet; the log pane says that the job stays queued.
+        QuitAction::Detach if job_is_queued(&m.snapshot.scheduler) => "q detach",
         QuitAction::Detach => "q detach (job keeps running)",
         QuitAction::StopJob => "q stop & quit",
     }

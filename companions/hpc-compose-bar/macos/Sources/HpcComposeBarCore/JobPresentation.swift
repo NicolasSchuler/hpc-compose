@@ -568,6 +568,36 @@ public func derivePetState(snapshot: BarSnapshot, nowUnix: UInt64) -> PetState {
     return .sleeping
 }
 
+/// Good news between two polls, each shown once: a service that became ready,
+/// a job that completed. The first poll after a start is no news.
+public struct GoodNews: Equatable, Sendable {
+    /// `serviceKey` of every service that became ready.
+    public let readyServices: Set<String>
+    /// Whether a job completed while no job needs action.
+    public let jobCompleted: Bool
+
+    public init(from old: BarSnapshot?, to new: BarSnapshot) {
+        let before = Dictionary((old?.jobs ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var ready: Set<String> = []
+        var completed = false
+        for job in new.jobs {
+            guard let was = before[job.id] else { continue }
+            completed = completed || (job.terminal && !was.terminal && job.attention == .completed)
+            guard !job.terminal else { continue }
+            let waiting = Set((was.services ?? []).filter { !$0.ready }.map(\.name))
+            for service in job.services ?? [] where service.ready && waiting.contains(service.name) {
+                ready.insert(Self.serviceKey(job: job, service: service.name))
+            }
+        }
+        readyServices = ready
+        jobCompleted = completed && new.worstAttention != .actionRequired
+    }
+
+    public static func serviceKey(job: JobCardSnapshot, service: String) -> String {
+        "\(job.id)|\(service)"
+    }
+}
+
 /// The colour role of the pet, so that it never borrows a colour that means
 /// something else: blue only for a needed sign-in, the failure colour only
 /// for a job that needs action, amber for a degraded one.

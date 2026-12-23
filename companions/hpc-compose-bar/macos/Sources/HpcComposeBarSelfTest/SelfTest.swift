@@ -1328,6 +1328,20 @@ struct SelfTest {
         let alertCovJob = jobJSON("106", extra: "\"telemetry\":{\"telemetry_uptime_pct\":32.0}")
         check(derivePetState(snapshot: try petSnap(worst: "degraded", jobsJSON: "\(dozingJob),\(alertCovJob)"), nowUnix: petNow) == .alert, "alert coverage beats dozing")
 
+        // Good news is what changed since the last poll, never a first look.
+        let waitingJob = jobJSON("107", extra: "\"services\":[{\"name\":\"api\",\"status\":\"starting\",\"ready\":false}]")
+        let readyJob = jobJSON("107", extra: "\"services\":[{\"name\":\"api\",\"status\":\"ready\",\"ready\":true}]")
+        let waiting = try petSnap(worst: "progressing", jobsJSON: waitingJob)
+        let ready = try petSnap(worst: "healthy", jobsJSON: readyJob)
+        check(GoodNews(from: waiting, to: ready).readyServices == ["\(ready.jobs[0].id)|api"], "a service that became ready is news")
+        check(GoodNews(from: nil, to: ready).readyServices.isEmpty && GoodNews(from: ready, to: ready).readyServices.isEmpty, "ready before the last poll is no news")
+        let wasRunning = try petSnap(worst: "healthy", jobsJSON: jobJSON("100"))
+        check(GoodNews(from: wasRunning, to: try petSnap(worst: "completed", jobsJSON: doneJob)).jobCompleted, "a completed job is news")
+        let stillFailing = try petSnap(worst: "action_required", jobsJSON: "\(doneJob),\(jobJSON("108", state: "FAILED", terminal: true, attention: "action_required"))")
+        check(!GoodNews(from: wasRunning, to: stillFailing).jobCompleted, "no celebration while a job needs action")
+        let failedNow = try petSnap(worst: "completed", jobsJSON: jobJSON("100", state: "CANCELLED", terminal: true, attention: "none"))
+        check(!GoodNews(from: wasRunning, to: failedNow).jobCompleted, "a cancelled job is not celebrated")
+
         try viewModelAndTokenChecks(designTokensPath: value(of: "--design-tokens"))
 
         if let path = value(of: "--icon-sheet") {

@@ -263,6 +263,15 @@ struct CompactJobRow: View {
             HStack(spacing: 6) {
                 JobStatusGlyph(job: job, freshness: freshness, pal: pal)
                     .frame(width: 16)
+                    .overlay {
+                        if let used = ringFraction {
+                            WalltimeRing(
+                                fraction: used,
+                                color: walltimeColor(job.walltimePressure ?? .normal, freshness: freshness, pal: pal),
+                                track: pal.surfaceInset
+                            )
+                        }
+                    }
                 Text(job.displayName)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(pal.textPrimary)
@@ -297,10 +306,27 @@ struct CompactJobRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("\(job.displayName)\n\(job.locationLine)\n\(job.postMortem == nil ? job.headline : job.failureHeadline)")
+        .help(details)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityValue("collapsed")
+    }
+
+    /// Time used of the limit, drawn around the small dot of a job that is
+    /// well; a job that is not has a larger symbol of its own there.
+    private var ringFraction: Double? {
+        guard !job.terminal, [.healthy, .progressing].contains(job.attention), job.lifecycle != .queued,
+              let elapsed = job.wallElapsedSeconds, let limit = job.wallLimitSeconds, limit > 0
+        else { return nil }
+        return min(1, Double(elapsed) / Double(limit))
+    }
+
+    private var details: String {
+        var lines = [job.displayName, job.locationLine, job.postMortem == nil ? job.headline : job.failureHeadline]
+        if let used = ringFraction, let limit = job.wallLimitSeconds {
+            lines.append("\(Int((used * 100).rounded()))% of the \(formatDuration(limit)) limit used")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func statusColor(live: Bool) -> Color {
@@ -539,7 +565,7 @@ struct WalltimeRow: View {
                 let isDegradedBar = freshness == .live && pressure == .warning
                 ProgressCapsule(
                     fraction: fraction,
-                    color: barColor(pressure),
+                    color: walltimeColor(pressure, freshness: freshness, pal: pal),
                     keyline: isDegradedBar ? pal.degradedKeyline : .clear,
                     track: pal.surfaceInset
                 )
@@ -548,22 +574,43 @@ struct WalltimeRow: View {
         }
     }
 
-    /// Last-known walltime must not look live, so a job that is not observed
-    /// live gets no state colour. The bar speaks about time alone: from 90 %
-    /// of the limit it takes the action colour, from 75 % the warning, and
-    /// a job that is unwell for another reason keeps a calm bar.
-    private func barColor(_ pressure: WalltimePressure) -> Color {
-        if freshness != .live { return pal.textMuted.opacity(0.7) }
-        switch pressure {
-        case .critical: return pal.actionFill
-        case .warning: return pal.degradedFill
-        default: return pal.healthyFill
-        }
-    }
-
     private func labelColor(_ pressure: WalltimePressure) -> Color {
         if freshness != .live { return pal.textMuted }
         return pressure == .critical ? pal.actionLabel : pal.textSecondary
+    }
+}
+
+/// The colour of the time bar and ring. Last-known walltime must not look
+/// live, so a job that is not observed live gets no state colour. It speaks
+/// about time alone: from 90 % of the limit it takes the action colour, from
+/// 75 % the warning, and a job that is unwell for another reason stays calm.
+private func walltimeColor(_ pressure: WalltimePressure, freshness: Freshness, pal: DesignPalette) -> Color {
+    if freshness != .live { return pal.textMuted.opacity(0.7) }
+    switch pressure {
+    case .critical: return pal.actionFill
+    case .warning: return pal.degradedFill
+    case .normal: return pal.healthyFill
+    }
+}
+
+/// The walltime bar of a card, as a ring around a compact row's state dot.
+struct WalltimeRing: View {
+    let fraction: Double
+    let color: Color
+    let track: Color
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(track, lineWidth: 2)
+            Circle()
+                .trim(from: 0, to: max(0.03, fraction))
+                .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: 16, height: 16)
+        .accessibilityElement()
+        .accessibilityLabel("Walltime used")
+        .accessibilityValue("\(Int((fraction * 100).rounded())) percent")
     }
 }
 
@@ -1472,6 +1519,11 @@ struct ServiceRow: View {
             .padding(.leading, 10)
             .padding(.trailing, 4)
             .frame(height: minimumClickTarget)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(pal.healthyFill)
+                    .opacity(vm.freshlyReady.contains(GoodNews.serviceKey(job: job, service: service.name)) ? 0.22 : 0)
+            )
             .contentShape(Rectangle())
         }
     }

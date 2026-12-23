@@ -505,7 +505,7 @@ fn run_watch_session<'a>(
                 }
             }
         }
-        dirty |= session.expire_notice(Instant::now());
+        dirty |= session.expire_transients(Instant::now());
         let badge = session.badge(Instant::now());
         if last_badge.as_ref() != Some(&badge) {
             dirty = true;

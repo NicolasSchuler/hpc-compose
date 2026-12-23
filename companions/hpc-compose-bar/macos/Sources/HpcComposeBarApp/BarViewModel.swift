@@ -105,6 +105,10 @@ final class BarViewModel: ObservableObject {
             }
         }
     }
+    /// Services that became ready a moment ago (`GoodNews.serviceKey`).
+    @Published private(set) var freshlyReady: Set<String> = []
+    /// A job completed and the pet has not hopped for it yet.
+    @Published private(set) var hopDue = false
     /// Preview mode only: draw the companion as if hovered.
     @Published var previewPetHover = false
 
@@ -323,6 +327,7 @@ final class BarViewModel: ObservableObject {
     private func apply(_ snap: BarSnapshot) {
         guard snap != monitoredSnapshot else { return }
         let previousAttention = lastAttention
+        let news = GoodNews(from: monitoredSnapshot, to: snap)
         monitoredSnapshot = snap
         lastAttention = snap.worstAttention
         rememberProjectRoots(in: snap)
@@ -334,7 +339,29 @@ final class BarViewModel: ObservableObject {
         if let previousAttention, previousAttention != snap.worstAttention, menuBarIconStyle == .pet {
             triggerOneShotBlink()
         }
+        show(news)
         iconInputsChanged?()
+    }
+
+    /// Ready services glow for two seconds while the popover is open; the hop
+    /// waits until it is opened. Neither happens while motion is off.
+    private func show(_ news: GoodNews) {
+        guard motionAllowed else { return }
+        hopDue = hopDue || news.jobCompleted
+        guard isPopoverShown, !news.readyServices.isEmpty else { return }
+        freshlyReady = news.readyServices
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, self.freshlyReady == news.readyServices else { return }
+            withAnimation(.easeOut(duration: 0.6)) { self.freshlyReady = [] }
+        }
+    }
+
+    /// Whether the pet hops now; asking uses the hop up.
+    func takeHop() -> Bool {
+        guard hopDue else { return false }
+        hopDue = false
+        return motionAllowed && !isShowingExample
     }
 
     var menuBarIconStyle: MenuBarIconStyle {

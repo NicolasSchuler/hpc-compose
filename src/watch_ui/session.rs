@@ -21,10 +21,11 @@ use super::selection::{
     effective_services, first_failed_service_name, initial_selected_index, preserve_selected_index,
     selected_effective_service,
 };
+use super::services::newly_ready;
 use super::telemetry::{
     FinishedRun, LiveRunStats, TELEMETRY_RING_CAPACITY, TelemetryTickSample, WatchTelemetry,
     finished_run_history, gpu_is_primary, live_chart_origin, live_pattern_findings,
-    push_recent_sample, push_telemetry_sample, spec_requests_gpu,
+    push_recent_sample, push_telemetry_sample, requested_resources, spec_requests_gpu,
 };
 use super::text::{skip_cells, strip_ansi, visible_width, wrapped_row_count};
 use super::widgets::Glyphs;
@@ -61,6 +62,8 @@ const LIVE_FINDINGS_INTERVAL: Duration = Duration::from_secs(5);
 const DECLARED_IDLE_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 const NOTICE_DURATION: Duration = Duration::from_secs(4);
+/// How long the row of a service that just became ready stays lit.
+const NEWLY_READY_DURATION: Duration = Duration::from_secs(2);
 
 /// The outcome to report for `status`: detached while the job runs, else
 /// its terminal result.
@@ -254,6 +257,12 @@ pub(super) struct WatchSession<'r> {
     declared_idle_at: Option<Instant>,
     /// Whether the spec asks for GPUs; `None` when it cannot be read.
     gpu_requested: Option<bool>,
+    /// What the job asked Slurm for, shown while it is queued.
+    requested_resources: Vec<String>,
+    /// Services that became ready with a recent snapshot, and until when
+    /// their rows stay lit.
+    newly_ready: Vec<String>,
+    newly_ready_until: Option<Instant>,
     archive_time: Option<u64>,
     liveness: SourceLiveness,
     pub(super) status_error: Option<String>,
@@ -498,6 +507,9 @@ impl<'r> WatchSession<'r> {
             declared_idle: Vec::new(),
             declared_idle_at: None,
             gpu_requested,
+            requested_resources: requested_resources(record),
+            newly_ready: Vec::new(),
+            newly_ready_until: None,
             archive_time,
             liveness,
             status_error: state_error,
@@ -709,14 +721,20 @@ impl<'r> WatchSession<'r> {
         self.notice_until = None;
     }
 
-    /// Expires the transient notice; returns whether the view changed.
-    pub(super) fn expire_notice(&mut self, now: Instant) -> bool {
-        if self.notice_until.is_some_and(|deadline| now >= deadline) {
-            self.notice = None;
-            self.notice_until = None;
-            return true;
+    /// Ends the transient notice and highlight whose time is up; returns
+    /// whether the view changed.
+    pub(super) fn expire_transients(&mut self, now: Instant) -> bool {
+        let is_over = |until: Option<Instant>| until.is_some_and(|deadline| now >= deadline);
+        let notice_over = is_over(self.notice_until);
+        if notice_over {
+            self.clear_notice();
         }
-        false
+        let highlight_over = is_over(self.newly_ready_until);
+        if highlight_over {
+            self.newly_ready.clear();
+            self.newly_ready_until = None;
+        }
+        notice_over || highlight_over
     }
 
     fn reset_log_view(&mut self) {
@@ -791,6 +809,11 @@ impl<'r> WatchSession<'r> {
             changed = true;
             match result {
                 Ok(snapshot) => {
+                    let ready = newly_ready(&self.snapshot.services, &snapshot.services);
+                    if !ready.is_empty() {
+                        self.newly_ready = ready;
+                        self.newly_ready_until = Some(now + NEWLY_READY_DURATION);
+                    }
                     self.apply_snapshot(*snapshot);
                     self.status_error = None;
                     self.status_ok_at = now;
@@ -1218,6 +1241,8 @@ impl<'r> WatchSession<'r> {
                 .flatten(),
             live_findings: &self.live_findings,
             gpu_requested: self.gpu_requested,
+            requested_resources: &self.requested_resources,
+            newly_ready: &self.newly_ready,
             show_help: self.show_help,
             show_evidence: self.show_evidence,
             band_mode: self.band_mode,
