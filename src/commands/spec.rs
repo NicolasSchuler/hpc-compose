@@ -1463,7 +1463,13 @@ pub(crate) fn prepare(
     })?;
     match output_format {
         OutputFormat::Text if !quiet => {
-            output_spec::print_prepare_summary(&summary);
+            if output_spec::print_prepare_summary(&summary) == 0 {
+                println!(
+                    "{}",
+                    hpc_compose::term::StyleContext::stdout()
+                        .muted("No container images to prepare for this runtime.")
+                );
+            }
             output::print_next_steps(&output::ready_to_run_next_commands(
                 None,
                 &output::command_context_args(&context, &context.compose_file.value),

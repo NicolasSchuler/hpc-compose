@@ -5,7 +5,7 @@ import HpcComposeBarCore
 /// the right as the default (Return, and Escape), and the change on its left
 /// without a key, so no key press changes a job. Keep button titles to about
 /// ten characters: AppKit stacks the buttons once a title needs more than
-/// 110pt.
+/// 110pt. Only a change that ends a job is styled as destructive.
 @MainActor
 enum ConfirmationDialog {
     static let panelWidth: CGFloat = 440
@@ -18,10 +18,11 @@ enum ConfirmationDialog {
         detail: String,
         facts grid: NSGridView,
         keepTitle: String,
-        changeTitle: String
+        changeTitle: String,
+        destructive: Bool
     ) -> NSAlert {
         let alert = NSAlert()
-        alert.alertStyle = .warning
+        alert.alertStyle = destructive ? .warning : .informational
         alert.messageText = title
         alert.informativeText = detail
         grid.translatesAutoresizingMaskIntoConstraints = false
@@ -40,7 +41,7 @@ enum ConfirmationDialog {
         panel.safeButton = keep
         let change = alert.addButton(withTitle: changeTitle)
         change.keyEquivalent = ""
-        change.hasDestructiveAction = true
+        change.hasDestructiveAction = destructive
         alert.layout()
         return alert
     }
@@ -93,13 +94,14 @@ enum RerunConfirmation {
     static let commandHeight: CGFloat = 58
 
     static func makeAlert(job: JobCardSnapshot, command: String) -> NSAlert {
-        // Unlike a stop, `hpc-compose up` asks nothing before it submits.
+        // `hpc-compose up` asks nothing before it submits.
         let alert = ConfirmationDialog.makeAlert(
             title: "Rerun job \(job.jobId)?",
-            detail: "Terminal will open and submit the files as they are now, not as they were for the original run.",
+            detail: "Submits the files as they are now, as soon as Terminal opens.",
             facts: facts(job: job, summary: RerunCommandSummary(command: command), command: command),
             keepTitle: "Cancel",
-            changeTitle: "Rerun"
+            changeTitle: "Rerun",
+            destructive: false
         )
         // The command shows from its beginning (`cd …`), wherever layout
         // left the scroll position.
@@ -179,24 +181,24 @@ enum RerunConfirmation {
 
 /// The confirmation before asking a running job's supervisor to stop it
 /// (`hpc-compose cancel --graceful`) or before withdrawing a queued job
-/// (`hpc-compose cancel`), each of which Terminal confirms once more.
+/// (`hpc-compose cancel`). `StopPrompt` words it, because only a remote job
+/// is confirmed once more in Terminal.
 @MainActor
 enum StopConfirmation {
     /// `withdraw` asks about a queued job instead of a running one.
     static func makeAlert(job: JobCardSnapshot, withdraw: Bool = false) -> NSAlert {
+        let prompt = StopPrompt(job: job, withdraw: withdraw)
         let grid = ConfirmationDialog.makeGrid()
-        ConfirmationDialog.add("Job", "\(job.displayName) · \(job.jobId)", to: grid)
+        ConfirmationDialog.add("Name", job.displayName, to: grid)
         ConfirmationDialog.add("Cluster", job.locationLine, to: grid)
         if !job.projectRoot.isEmpty { ConfirmationDialog.add("Folder", job.projectRoot, mono: true, to: grid) }
-        let what = withdraw
-            ? "Takes the job out of the queue before it starts."
-            : "Asks the job's supervisor to stop its services and end the job."
         return ConfirmationDialog.makeAlert(
-            title: withdraw ? "Withdraw queued job \(job.jobId)?" : "Request a graceful stop of job \(job.jobId)?",
-            detail: "\(what) Terminal will open so you can confirm with y before anything is sent.",
+            title: prompt.title,
+            detail: prompt.detail,
             facts: grid,
             keepTitle: "Keep Job",
-            changeTitle: withdraw ? "Withdraw" : "Stop Job"
+            changeTitle: prompt.changeTitle,
+            destructive: true
         )
     }
 }

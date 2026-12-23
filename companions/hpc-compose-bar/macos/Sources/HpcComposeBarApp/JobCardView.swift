@@ -30,7 +30,13 @@ struct JobCardView: View {
         let effectiveFreshness = freshness
         let generatedAt = snapshotGeneratedAt
         VStack(alignment: .leading, spacing: 10) {
-            CardTitleRow(job: job, freshness: effectiveFreshness, pal: pal, onFold: onFold)
+            CardTitleRow(
+                job: job,
+                freshness: effectiveFreshness,
+                isSnoozed: vm.isSnoozed(job),
+                pal: pal,
+                onFold: onFold
+            )
             if job.isTargetAmbiguous {
                 AmbiguityNote(pal: pal)
             }
@@ -38,30 +44,14 @@ struct JobCardView: View {
                 WalltimeRow(job: job, freshness: effectiveFreshness, elapsed: elapsed, pal: pal)
             }
             if isFailure {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    alertLine(job.failureHeadline, acknowledged: job.isAcknowledgedFailure)
-                    Spacer(minLength: 0)
-                    if let elapsed = job.wallElapsedSeconds {
-                        Text("ran \(formatDuration(elapsed))")
-                            .font(.system(size: 11, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(pal.textMuted)
-                            .fixedSize()
-                            .accessibilityLabel("Ran for \(formatDuration(elapsed))")
-                    }
-                }
-                if job.isAcknowledgedFailure {
-                    Text("Acknowledged · no longer counted as an alert")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(pal.textSecondary)
-                }
+                advice(alert: job.cardAlertLine ?? job.headline)
             } else if job.lifecycle == .queued {
                 QueueLine(job: job, freshness: effectiveFreshness, pal: pal)
             } else if !job.terminal {
-                if let line = job.liveActionLine {
-                    alertLine(line)
+                if let line = job.cardAlertLine {
+                    advice(alert: line)
                 } else if job.attention == .degraded {
-                    DegradedNote(job: job, pal: pal)
+                    DegradedNote(job: job, expanded: expanded, pal: pal)
                 }
                 let readings = vm.readingsAge(for: job)
                 TelemetryStrip(
@@ -71,26 +61,23 @@ struct JobCardView: View {
                     readings: readings,
                     pal: pal
                 )
-                if !job.insights.isEmpty {
+                // The open drawer lists every insight.
+                if !job.insights.isEmpty, !expanded {
                     InsightRow(job: job, freshness: effectiveFreshness, snapshotGeneratedAt: generatedAt, pal: pal)
                 }
             } else {
-                HStack(spacing: 6) {
-                    Text(job.headline)
-                        .font(.system(size: 11.5))
-                        .monospacedDigit()
-                        .foregroundStyle(pal.textSecondary)
-                        .lineLimit(2)
-                    Spacer(minLength: 4)
-                    if let elapsed = job.wallElapsedSeconds {
-                        Text(formatDuration(elapsed))
-                            .font(.system(size: 11, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(pal.textMuted)
-                    }
-                }
+                Text(job.headline)
+                    .font(.system(size: 11.5))
+                    .monospacedDigit()
+                    .foregroundStyle(pal.textSecondary)
+                    .lineLimit(expanded ? nil : 1)
+                    .help(job.headline)
             }
-            disclosure(freshness: effectiveFreshness)
+            HStack(spacing: 6) {
+                disclosure(freshness: effectiveFreshness)
+                if isFailure { DismissalButton(job: job, vm: vm, pal: pal) }
+                PrimaryActionButton(job: job, vm: vm, pal: pal)
+            }
             if expanded {
                 VStack(alignment: .leading, spacing: 10) {
                     if let postMortem = failureDetails {
@@ -102,7 +89,7 @@ struct JobCardView: View {
                     if !job.serviceRows.isEmpty {
                         ServicesList(job: job, freshness: effectiveFreshness, vm: vm, pal: pal)
                     }
-                    JobActionsRow(job: job, vm: vm, pal: pal)
+                    JobActionsRow(job: job, showsDismissal: !isFailure, vm: vm, pal: pal)
                 }
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
@@ -113,19 +100,25 @@ struct JobCardView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(borderColor(freshness: effectiveFreshness), lineWidth: 1)
         )
+        .contextMenu { JobMenuItems(job: job, vm: vm) }
         .accessibilityElement(children: .contain)
     }
 
-    /// The one line of prose that takes the action colour: what failed, or
-    /// why a running job needs action. An acknowledged failure keeps the
-    /// words and loses the colour.
-    private func alertLine(_ text: String, acknowledged: Bool = false) -> some View {
-        Text(breakingBetweenClauses(text))
-            .font(.system(size: 12, weight: .medium))
-            .monospacedDigit()
-            .foregroundStyle(acknowledged ? pal.textPrimary : pal.actionLabel)
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
+    /// What is wrong and what to try. The alert is the one line of prose that
+    /// takes the action colour; an acknowledged failure keeps the words and
+    /// loses the colour.
+    private func advice(alert: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(breakingBetweenClauses(alert))
+                .font(.system(size: 12, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(job.isAcknowledgedFailure ? pal.textPrimary : pal.actionLabel)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            if let remedy = job.suggestedRemedy {
+                TryLine(text: remedy, lineLimit: expanded ? nil : 1, pal: pal)
+            }
+        }
     }
 
     private func borderColor(freshness: Freshness) -> Color {
@@ -138,30 +131,22 @@ struct JobCardView: View {
 
     private func disclosure(freshness: Freshness) -> some View {
         let count = job.serviceRows.count
-        let services = "\(count) service\(count == 1 ? "" : "s")"
         let title: String = {
-            if failureDetails != nil { return count > 0 ? "Details & \(services)" : "Details" }
-            if count > 0 { return job.terminal ? "\(services) (final state)" : services }
-            return "Actions"
+            if failureDetails != nil { return "Details" }
+            return count > 0 ? "\(count) service\(count == 1 ? "" : "s")" : "More"
         }()
-        return Button {
-            withAnimation(vm.motionAllowed ? .spring(response: 0.3, dampingFraction: 0.86) : nil) {
-                if expanded {
-                    vm.expandedJobIds.remove(job.id)
-                } else {
-                    vm.expandedJobIds.insert(job.id)
-                }
-            }
-        } label: {
+        let showsReadiness = !isFailure && !job.terminal && count > 0
+        let settled = showsReadiness ? job.serviceRows.filter(\.isSettled).count : 0
+        let spokenLabel = showsReadiness ? "\(title), \(settled) of \(count) ready" : title
+        return Button { vm.toggleDetails(of: job) } label: {
             HStack(spacing: 6) {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 10, weight: .bold))
                     .rotationEffect(.degrees(expanded ? 90 : 0))
                 Text(title)
                     .font(.system(size: 11.5, weight: .medium))
                 Spacer(minLength: 4)
-                if !isFailure, !job.terminal, count > 0 {
-                    let settled = job.serviceRows.filter(\.isSettled).count
+                if showsReadiness {
                     // A last-known count gets no state colour.
                     let color = freshness != .live
                         ? pal.textMuted
@@ -173,11 +158,45 @@ struct JobCardView: View {
                 }
             }
             .foregroundStyle(pal.textSecondary)
-            .contentShape(Rectangle())
+            .frame(maxWidth: .infinity)
+            .clickTarget()
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(title)
+        .accessibilityLabel(spokenLabel)
         .accessibilityValue(expanded ? "expanded" : "collapsed")
+    }
+}
+
+/// The hand-off that helps most with the job as it is (Watch, Debug, Status).
+struct PrimaryActionButton: View {
+    let job: JobCardSnapshot
+    @ObservedObject var vm: BarViewModel
+    let pal: DesignPalette
+
+    var body: some View {
+        let actions = vm.actions(for: job)
+        let alerts = !job.isAcknowledgedFailure && job.attention == .actionRequired
+        Button(actions.primaryTitle) { vm.open(actions.primary, job: job) }
+            .buttonStyle(CardButtonStyle(pal: pal, tint: alerts ? pal.actionLabel : pal.textPrimary))
+            .disabled(!actions.handoffsAllowed)
+            .help(actions.handoffsAllowed ? "\(actions.primaryHelp) (↩)" : actions.primaryHelp)
+    }
+}
+
+/// Mark as Seen or Snooze 1 Hour, where one applies.
+struct DismissalButton: View {
+    let job: JobCardSnapshot
+    @ObservedObject var vm: BarViewModel
+    let pal: DesignPalette
+
+    var body: some View {
+        if let dismissal = vm.dismissal(for: job) {
+            Button(dismissal.title) { vm.dismissAlert(of: job) }
+                .buttonStyle(CardButtonStyle(pal: pal))
+                .help(dismissal == .markSeen
+                    ? "No longer count this job as an alert"
+                    : "Mute alerts of this job; a failure still alerts")
+        }
     }
 }
 
@@ -190,24 +209,48 @@ struct JobListItem: View {
     let pal: DesignPalette
 
     var body: some View {
-        if !compact {
-            JobCardView(job: job, vm: vm, pal: pal)
-        } else if vm.openRowIds.contains(job.id) {
-            JobCardView(job: job, vm: vm, pal: pal, onFold: { setOpen(false) })
-                .transition(.opacity)
-        } else {
-            CompactJobRow(job: job, freshness: vm.effectiveFreshness(for: job), pal: pal, onOpen: { setOpen(true) })
-                .transition(.opacity)
-        }
-    }
-
-    private func setOpen(_ open: Bool) {
-        withAnimation(vm.motionAllowed ? .spring(response: 0.3, dampingFraction: 0.86) : nil) {
-            if open {
-                vm.openRowIds.insert(job.id)
+        let asRow = compact && !vm.openRowIds.contains(job.id)
+        Group {
+            if asRow {
+                CompactJobRow(job: job, freshness: vm.effectiveFreshness(for: job), pal: pal) {
+                    vm.setOpen(job, true)
+                }
+                .contextMenu { JobMenuItems(job: job, vm: vm) }
             } else {
-                vm.openRowIds.remove(job.id)
+                JobCardView(job: job, vm: vm, pal: pal, onFold: compact ? { vm.setOpen(job, false) } : nil)
             }
+        }
+        .transition(.opacity)
+        .selectionRing(vm.selectedJobId == job.id, cornerRadius: asRow ? 8 : 12)
+    }
+}
+
+/// Every action of a job as menu items: the right-click menu of its card and
+/// of its row.
+struct JobMenuItems: View {
+    let job: JobCardSnapshot
+    @ObservedObject var vm: BarViewModel
+
+    var body: some View {
+        let actions = vm.actions(for: job)
+        if let dismissal = vm.dismissal(for: job) {
+            Button(dismissal.title) { vm.dismissAlert(of: job) }
+            Divider()
+        }
+        Button(actions.primaryTitle) { vm.open(actions.primary, job: job) }
+            .disabled(!actions.handoffsAllowed)
+        if actions.primary != "logs" {
+            Button("Logs") { vm.open("logs", job: job) }
+                .disabled(actions.logsUnavailable != nil)
+        }
+        Divider()
+        Button("Copy Job ID") { vm.copyText(job.jobId) }
+        Button("Copy \(actions.primaryTitle) Command") { vm.copyCommand(actions.primary, job: job) }
+            .disabled(!actions.handoffsAllowed)
+        if let title = actions.changeTitle {
+            Divider()
+            Button(title) { vm.change(job) }
+                .disabled(actions.changeUnavailable != nil || vm.rerunningJobIds.contains(job.id))
         }
     }
 }
@@ -228,6 +271,16 @@ struct CompactJobRow: View {
             HStack(spacing: 6) {
                 JobStatusGlyph(job: job, freshness: freshness, pal: pal)
                     .frame(width: 16)
+                    .overlay {
+                        if let used = ringFraction {
+                            WalltimeRing(
+                                fraction: used,
+                                color: walltimeColor(job.walltimePressure ?? .normal, freshness: freshness, pal: pal),
+                                track: pal.surfaceInset
+                            )
+                            .accessibilityHidden(true)
+                        }
+                    }
                 Text(job.displayName)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(pal.textPrimary)
@@ -262,10 +315,51 @@ struct CompactJobRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("\(job.displayName)\n\(job.locationLine)\n\(job.postMortem == nil ? job.headline : job.failureHeadline)")
+        .help(details)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(rowAccessibilityLabel)
+        .accessibilityHint(rowAccessibilityHint)
         .accessibilityValue("collapsed")
+    }
+
+    private var rowAccessibilityLabel: String {
+        var parts = [job.displayName, job.compactStatus]
+        if freshness.isHollow && !job.terminal {
+            parts.append("last known")
+        }
+        if job.lifecycle != .queued, let elapsed = job.wallElapsedSeconds {
+            parts.append(elapsed < 3600 ? shortAge(elapsed) : formatDuration(elapsed))
+        }
+        if let used = ringFraction {
+            parts.append("\(Int((used * 100).rounded())) percent walltime used")
+        }
+        parts.append("job \(job.jobId)")
+        return parts.joined(separator: ", ")
+    }
+
+    private var rowAccessibilityHint: String {
+        if let used = ringFraction, let limit = job.wallLimitSeconds {
+            return "\(Int((used * 100).rounded())) percent of \(formatDuration(limit)) limit used"
+        }
+        return ""
+    }
+
+    /// Time used of the limit, drawn around the small dot of a job that is
+    /// well; a job that is not has a larger symbol of its own there.
+    private var ringFraction: Double? {
+        guard !job.terminal, [.healthy, .progressing].contains(job.attention), job.lifecycle != .queued,
+              let elapsed = job.wallElapsedSeconds, let limit = job.wallLimitSeconds, limit > 0
+        else { return nil }
+        return min(1, Double(elapsed) / Double(limit))
+    }
+
+    private var details: String {
+        var lines = [job.displayName, job.locationLine, job.postMortem == nil ? job.headline : job.failureHeadline]
+        if let used = ringFraction, let limit = job.wallLimitSeconds {
+            lines.append("\(Int((used * 100).rounded()))% of the \(formatDuration(limit)) limit used")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func statusColor(live: Bool) -> Color {
@@ -280,10 +374,11 @@ struct CompactJobRow: View {
 
 /// Row one: the state glyph, the workload name (cut in the middle when it
 /// must be), and the full job or task id, which is never cut. Row two: where
-/// the job runs (profile and login host, or this machine), which may wrap.
+/// the job runs (profile and login host, or this machine).
 struct CardTitleRow: View {
     let job: JobCardSnapshot
     let freshness: Freshness
+    let isSnoozed: Bool
     let pal: DesignPalette
     var onFold: (() -> Void)?
 
@@ -299,6 +394,14 @@ struct CardTitleRow: View {
                     .truncationMode(.middle)
                     .help(job.displayName)
                     .layoutPriority(0)
+                if isSnoozed, !job.terminal, let until = job.snoozedUntilUnix {
+                    let words = "Alerts muted until \(clockTime(until)); a failure still alerts"
+                    Image(systemName: "bell.slash")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(pal.textSecondary)
+                        .help(words)
+                        .accessibilityLabel(words)
+                }
                 Spacer(minLength: 6)
                 Text(job.jobId)
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
@@ -310,23 +413,23 @@ struct CardTitleRow: View {
                 if let onFold {
                     Button(action: onFold) {
                         Image(systemName: "chevron.up")
-                            .font(.system(size: 9.5, weight: .bold))
+                            .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(pal.textSecondary)
-                            .frame(width: 18, height: 18)
-                            .contentShape(Rectangle())
+                            .clickTarget()
                     }
                     .buttonStyle(.plain)
                     .help("Back to one line")
                     .accessibilityLabel("Collapse \(job.displayName)")
+                    .padding(.vertical, -6)
+                    .padding(.trailing, -8)
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(job.locationLine)
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(pal.textSecondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
                     .truncationMode(.middle)
-                    .fixedSize(horizontal: false, vertical: true)
                     .help(job.projectRoot.isEmpty ? job.locationLine : "\(job.locationLine)\n\(job.projectRoot)")
                 if let array = job.arraySummary, !array.isEmpty {
                     Text("· \(array)")
@@ -334,8 +437,28 @@ struct CardTitleRow: View {
                         .foregroundStyle(pal.textSecondary)
                         .lineLimit(1)
                 }
+                if job.terminal {
+                    Spacer(minLength: 4)
+                    outcomeFacts
+                }
             }
             .padding(.leading, 24)
+        }
+    }
+}
+
+private extension CardTitleRow {
+    /// `ran 6m`, and `seen` once a failure was acknowledged.
+    @ViewBuilder var outcomeFacts: some View {
+        let ran = job.wallElapsedSeconds.map { "ran \(formatDuration($0))" }
+        let facts = [ran, job.isAcknowledgedFailure ? "seen" : nil].compactMap { $0 }
+        if !facts.isEmpty {
+            Text(facts.joined(separator: " · "))
+                .font(.system(size: 10.5))
+                .monospacedDigit()
+                .foregroundStyle(pal.textSecondary)
+                .fixedSize()
+                .help(job.isAcknowledgedFailure ? "You marked this failure as seen; it no longer counts as an alert" : "")
         }
     }
 }
@@ -404,11 +527,12 @@ struct AmbiguityNote: View {
                 .font(.system(size: 10.5))
                 .foregroundStyle(pal.degradedLabel)
                 .accessibilityHidden(true)
-            Text("More than one tracked project lists this job, and which one submitted it is not known. Stop, Withdraw, Rerun, and Shell are off.")
+            Text("In several projects · actions that change it are off")
                 .font(.system(size: 10.5))
                 .foregroundStyle(pal.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1)
         }
+        .help("More than one tracked project lists this job, and which one submitted it is not known")
         .accessibilityElement(children: .combine)
     }
 }
@@ -472,13 +596,10 @@ struct WalltimeRow: View {
             }
             if limit > 0 {
                 let fraction = min(1, Double(elapsed) / Double(limit))
-                let isDegradedBar = freshness == .live
-                    && job.attention != .actionRequired
-                    && pressure != .critical
-                    && (job.attention == .degraded || pressure == .warning)
+                let isDegradedBar = freshness == .live && pressure == .warning
                 ProgressCapsule(
                     fraction: fraction,
-                    color: barColor(pressure),
+                    color: walltimeColor(pressure, freshness: freshness, pal: pal),
                     keyline: isDegradedBar ? pal.degradedKeyline : .clear,
                     track: pal.surfaceInset
                 )
@@ -487,19 +608,43 @@ struct WalltimeRow: View {
         }
     }
 
-    /// Last-known walltime must not look live, so a job that is not observed
-    /// live gets no state colour. From 90 % of the limit the bar takes the
-    /// action colour whatever the job's attention is; from 75 % the warning.
-    private func barColor(_ pressure: WalltimePressure) -> Color {
-        if freshness != .live { return pal.textMuted.opacity(0.7) }
-        if job.attention == .actionRequired || pressure == .critical { return pal.actionFill }
-        if job.attention == .degraded || pressure == .warning { return pal.degradedFill }
-        return pal.healthyFill
-    }
-
     private func labelColor(_ pressure: WalltimePressure) -> Color {
         if freshness != .live { return pal.textMuted }
         return pressure == .critical ? pal.actionLabel : pal.textSecondary
+    }
+}
+
+/// The colour of the time bar and ring. Last-known walltime must not look
+/// live, so a job that is not observed live gets no state colour. It speaks
+/// about time alone: from 90 % of the limit it takes the action colour, from
+/// 75 % the warning, and a job that is unwell for another reason stays calm.
+private func walltimeColor(_ pressure: WalltimePressure, freshness: Freshness, pal: DesignPalette) -> Color {
+    if freshness != .live { return pal.textMuted.opacity(0.7) }
+    switch pressure {
+    case .critical: return pal.actionFill
+    case .warning: return pal.degradedFill
+    case .normal: return pal.healthyFill
+    }
+}
+
+/// The walltime bar of a card, as a ring around a compact row's state dot.
+struct WalltimeRing: View {
+    let fraction: Double
+    let color: Color
+    let track: Color
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(track, lineWidth: 2)
+            Circle()
+                .trim(from: 0, to: max(0.03, fraction))
+                .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: 16, height: 16)
+        .accessibilityElement()
+        .accessibilityLabel("Walltime used")
+        .accessibilityValue("\(Int((fraction * 100).rounded())) percent")
     }
 }
 
@@ -527,6 +672,8 @@ struct ProgressCapsule: View {
 
 struct DegradedNote: View {
     let job: JobCardSnapshot
+    /// Whether the further reasons are shown; they are in the tooltip else.
+    let expanded: Bool
     let pal: DesignPalette
 
     var body: some View {
@@ -541,7 +688,7 @@ struct DegradedNote: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(pal.textPrimary)
-                if !detail.isEmpty {
+                if !detail.isEmpty, expanded {
                     Text(detail)
                         .font(.system(size: 10.5))
                         .monospacedDigit()
@@ -553,7 +700,9 @@ struct DegradedNote: View {
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(pal.degradedTint))
+        .help(detail)
         .accessibilityElement(children: .combine)
+        .accessibilityHint(expanded ? "" : detail)
     }
 }
 
@@ -589,7 +738,7 @@ struct TelemetryStrip: View {
     /// every cell. The value row is as tall as the sparkline needs to stay
     /// readable under its time-scale caption.
     enum Row {
-        static let caption: CGFloat = 10
+        static let caption: CGFloat = 12
         static let value: CGFloat = 18
         static let spacing: CGFloat = 2
         static let both = caption + spacing + value
@@ -718,7 +867,7 @@ struct TelemetryStrip: View {
                 VStack(alignment: .leading, spacing: Row.spacing) {
                     sparkline.frame(height: Row.value)
                     Text(live ? "last 15 min" : "15 min")
-                        .font(.system(size: 8.5, weight: .medium))
+                        .font(.system(size: 10))
                         .foregroundStyle(pal.textMuted)
                         .lineLimit(1)
                         .fixedSize()
@@ -743,8 +892,8 @@ struct MetricCaption: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 8.5, weight: .semibold))
-            .kerning(0.6)
+            .font(.system(size: 10, weight: .medium))
+            .kerning(0.2)
             .monospacedDigit()
             .foregroundStyle(pal.textMuted)
             .lineLimit(1)
@@ -1014,8 +1163,8 @@ struct InsightRow: View {
     }
 }
 
-/// Every pattern finding of the job in the expanded card: its title and the
-/// full explanation, under a heading that names the telemetry span they
+/// Every pattern finding of the job in the expanded card: its title and what
+/// to try (the full explanation is the tooltip), under a heading that names the telemetry span they
 /// were computed over (`INSIGHTS · LAST 15 MIN` while live, or
 /// `INSIGHTS · 15 MIN · AS OF HH:MM` when last-known).
 struct InsightsSection: View {
@@ -1029,7 +1178,7 @@ struct InsightsSection: View {
         let heading = job.insightsHeading(live: live, fallbackTimestampUnix: snapshotGeneratedAt)
         VStack(alignment: .leading, spacing: 8) {
             Text(heading)
-                .font(.system(size: 9.5, weight: .semibold))
+                .font(.system(size: 10, weight: .semibold))
                 .kerning(0.7)
                 .monospacedDigit()
                 .foregroundStyle(pal.textSecondary)
@@ -1042,20 +1191,13 @@ struct InsightsSection: View {
                         .monospacedDigit()
                         .foregroundStyle(live ? pal.textPrimary : pal.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    if !finding.summary.isEmpty {
-                        // Secondary, not muted: this is the inset surface.
-                        Text(finding.summary)
-                            .font(.system(size: 11))
-                            .monospacedDigit()
-                            .foregroundStyle(pal.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                    }
                     if let remedy = finding.suggestedRemedy {
                         TryLine(text: remedy, pal: pal)
                     }
                 }
+                .help(finding.summary)
                 .accessibilityElement(children: .combine)
+                .accessibilityHint(finding.summary)
             }
         }
         .padding(12)
@@ -1068,6 +1210,7 @@ struct InsightsSection: View {
 /// was observed.
 struct TryLine: View {
     let text: String
+    var lineLimit: Int?
     let pal: DesignPalette
 
     var body: some View {
@@ -1076,11 +1219,12 @@ struct TryLine: View {
                 .font(.system(size: 10.5, weight: .bold))
             Text(text)
                 .font(.system(size: 11))
+                .lineLimit(lineLimit)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
+                .help(text)
         }
         .foregroundStyle(pal.textPrimary)
-        .padding(.top, 2)
     }
 }
 
@@ -1095,22 +1239,17 @@ struct WhatHappenedGrid: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("WHAT HAPPENED")
-                .font(.system(size: 9.5, weight: .semibold))
+                .font(.system(size: 10, weight: .semibold))
                 .kerning(0.7)
                 .foregroundStyle(pal.textSecondary)
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 7) {
-                row("State") {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(breakingBetweenClauses(postMortem.plainOutcome))
-                        if let phase = postMortem.phaseAtFailure {
-                            Text("phase \(phase)")
-                                .foregroundStyle(pal.textSecondary)
-                        }
-                    }
-                }
                 if let first = job.firstFailure {
                     row("First failure") {
                         Text(breakingBetweenClauses(firstFailureText(first)))
+                    }
+                } else {
+                    row("State") {
+                        Text(breakingBetweenClauses(postMortem.plainOutcome))
                     }
                 }
                 if let evidence = postMortem.likelyCause {
@@ -1119,30 +1258,9 @@ struct WhatHappenedGrid: View {
                             .font(.system(size: 11, design: .monospaced))
                     }
                 }
-                if !postMortem.eventChain.isEmpty {
-                    row("Event chain") {
-                        EventChainLines(lines: Array(postMortem.eventChain.suffix(5)), pal: pal)
-                    }
-                } else if !postMortem.timeline.isEmpty {
-                    row("Event chain") {
-                        EventChain(rows: postMortem.timeline, pal: pal)
-                    }
-                }
-                if let trigger = job.triggerText {
-                    row("Trigger") {
-                        Text(trigger)
-                    }
-                }
-                if let check = postMortem.recordsCheck {
-                    row("Records check") {
-                        Text(check)
-                    }
-                }
-                if let remedy = job.suggestedRemedy {
-                    row("Try", strong: true) {
-                        Text(remedy)
-                            .fontWeight(.medium)
-                    }
+                // Records that contradict each other put the rest in doubt.
+                if let check = postMortem.recordsCheck, !check.hasPrefix("OK") {
+                    row("Records check") { Text(check) }
                 }
                 if let fix = postMortem.fix, fix != job.suggestedRemedy {
                     // Shown and copied as it must run for this job: in its
@@ -1165,23 +1283,71 @@ struct WhatHappenedGrid: View {
                     }
                 }
             }
+            if hasMore {
+                Button { vm.toggleEvidence(of: job) } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .rotationEffect(.degrees(showsMore ? 90 : 0))
+                        Text("More evidence")
+                            .font(.system(size: 10.5, weight: .medium))
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(pal.textSecondary)
+                    .clickTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(showsMore ? "expanded" : "collapsed")
+                .padding(.vertical, -4)
+                if showsMore { evidence }
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(pal.surfaceInset))
     }
 
+    private var showsMore: Bool { vm.evidenceJobIds.contains(job.id) }
+
+    private var hasMore: Bool {
+        !postMortem.eventChain.isEmpty || !postMortem.timeline.isEmpty || job.triggerText != nil
+            || postMortem.phaseAtFailure != nil || postMortem.recordsCheck?.hasPrefix("OK") == true
+    }
+
+    /// The facts that rarely change what to do next.
+    private var evidence: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 7) {
+            if !postMortem.eventChain.isEmpty {
+                row("Event chain") {
+                    EventChainLines(lines: Array(postMortem.eventChain.suffix(5)), pal: pal)
+                }
+            } else if !postMortem.timeline.isEmpty {
+                row("Event chain") {
+                    EventChain(rows: postMortem.timeline, pal: pal)
+                }
+            }
+            if let phase = postMortem.phaseAtFailure {
+                row("Phase") { Text(phase) }
+            }
+            if let trigger = job.triggerText {
+                row("Trigger") { Text(trigger) }
+            }
+            if let check = postMortem.recordsCheck, check.hasPrefix("OK") {
+                row("Records check") { Text(check) }
+            }
+        }
+    }
+
     private func row<Content: View>(
         _ label: String,
-        strong: Bool = false,
         @ViewBuilder content: () -> Content
     ) -> some View {
         GridRow {
             // Secondary, not muted: muted text on the inset surface falls
             // below 4.5:1 in Light mode.
             Text(label)
-                .font(.system(size: 10.5, weight: strong ? .bold : .medium))
-                .foregroundStyle(strong ? pal.textPrimary : pal.textSecondary)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(pal.textSecondary)
                 .gridColumnAlignment(.leading)
             content()
                 .font(.system(size: 11.5))
@@ -1212,9 +1378,12 @@ struct WhatHappenedGrid: View {
             vm.copyNextCommand(postMortem, job: job)
         } label: {
             Image(systemName: "doc.on.doc")
-                .font(.system(size: 10))
+                .font(.system(size: 11))
+                .clickTarget()
         }
         .buttonStyle(.borderless)
+        .padding(.vertical, -8)
+        .padding(.leading, -8)
         .disabled(vm.isShowingExample)
         .help(vm.isShowingExample ? "Example data: actions are off" : "Copy the command for this job")
         .accessibilityLabel("Copy next command")
@@ -1383,7 +1552,12 @@ struct ServiceRow: View {
             }
             .padding(.leading, 10)
             .padding(.trailing, 4)
-            .frame(height: 26)
+            .frame(height: minimumClickTarget)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(pal.healthyFill)
+                    .opacity(vm.freshlyReady.contains(GoodNews.serviceKey(job: job, service: service.name)) ? 0.22 : 0)
+            )
             .contentShape(Rectangle())
         }
     }
@@ -1397,7 +1571,7 @@ struct ServiceRow: View {
             Image(systemName: "ellipsis")
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(pal.textSecondary)
-                .frame(width: 18, height: 20)
+                .clickTarget()
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -1681,87 +1855,71 @@ struct ServiceStatusDot: View {
     }
 }
 
-/// The job's actions, all derived from `JobActions`: the primary terminal
-/// hand-off, Logs, Copy (the same command the primary button opens), and at
-/// the trailing edge the one action that changes the job (Request graceful
-/// stop…, Withdraw queued job…, or Rerun…), disabled with the reason when it
-/// cannot run. Where the row is too narrow, the change moves to a line of
-/// its own under the hand-offs.
+/// The further actions in the drawer, all derived from `JobActions`: Logs,
+/// Copy (the command the card's main button opens), the dismissal when the
+/// card itself does not show it, and at the trailing edge the one action that
+/// changes the job (Stop…, Withdraw…, or Rerun…), disabled with the reason
+/// when it cannot run.
 struct JobActionsRow: View {
     let job: JobCardSnapshot
+    let showsDismissal: Bool
     @ObservedObject var vm: BarViewModel
     let pal: DesignPalette
 
     var body: some View {
         let actions = vm.actions(for: job)
+        // Omit Logs when unavailable for this job's lifecycle/backend (e.g.
+        // queued jobs have no logs yet); keep preview-disabled Logs on example
+        // jobs that normally offer logs.
+        let showLogs = actions.primary != "logs"
+            && (actions.logsUnavailable == nil || (!actions.handoffsAllowed && job.offeredActions.contains("logs")))
+        let hasDismissal = showsDismissal && vm.dismissal(for: job) != nil
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 6) {
-                handoffs(actions)
-                Spacer(minLength: 6)
+                if showLogs { logsButton(actions) }
+                copyCommandButton(actions)
+                if hasDismissal { DismissalButton(job: job, vm: vm, pal: pal) }
+                Spacer(minLength: 0)
                 changeButton(actions)
             }
-            VStack(alignment: .trailing, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    handoffs(actions)
+                    if showLogs { logsButton(actions) }
+                    copyCommandButton(actions)
                     Spacer(minLength: 0)
+                    if !hasDismissal { changeButton(actions) }
                 }
-                changeButton(actions)
+                if hasDismissal {
+                    HStack(spacing: 6) {
+                        DismissalButton(job: job, vm: vm, pal: pal)
+                        Spacer(minLength: 0)
+                        changeButton(actions)
+                    }
+                }
             }
         }
+        .buttonStyle(CardButtonStyle(pal: pal))
     }
 
-    @ViewBuilder
-    private func handoffs(_ actions: JobActions) -> some View {
-        let failure = job.hasFailedOutcome || job.attention == .actionRequired
-        let primaryForeground = failure ? pal.actionLabel : pal.textPrimary
-        let primaryBorder = failure ? pal.actionLabel.opacity(0.55) : pal.borderControl.opacity(0.75)
-            Button(action: { vm.open(actions.primary, job: job) }) {
-                Text(actions.primaryTitle)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(actions.handoffsAllowed ? primaryForeground : pal.textMuted)
-                    .padding(.horizontal, 10)
-                    .frame(height: 22)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(pal.surfaceCard))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(primaryBorder, lineWidth: 1)
-                    )
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+    private func logsButton(_ actions: JobActions) -> some View {
+        Button("Logs") { vm.open("logs", job: job) }
+            .disabled(actions.logsUnavailable != nil)
+            .help(actions.logsUnavailable ?? "Open the job's logs in Terminal (⌘L)")
+    }
+
+    private func copyCommandButton(_ actions: JobActions) -> some View {
+        Button("Copy Command") { vm.copyCommand(actions.primary, job: job) }
             .disabled(!actions.handoffsAllowed)
-            .help(actions.primaryHelp)
-            Button("Logs") { vm.open("logs", job: job) }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(actions.logsUnavailable != nil)
-                .help(actions.logsUnavailable ?? "Open the job's logs in Terminal")
-            Button("Copy") { vm.copyCommand(actions.primary, job: job) }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(!actions.handoffsAllowed)
-                .help(actions.handoffsAllowed ? "Copy the \(actions.primary) command for this job" : actions.primaryHelp)
+            .help(actions.handoffsAllowed ? "Copy the \(actions.primary) command for this job" : actions.primaryHelp)
     }
 
     @ViewBuilder
     private func changeButton(_ actions: JobActions) -> some View {
         if let title = actions.changeTitle {
             let rerunning = actions.change == .rerun && vm.rerunningJobIds.contains(job.id)
-            let disabled = actions.changeUnavailable != nil || rerunning
-            Button(title) {
-                switch actions.change {
-                case .rerun: vm.rerun(job)
-                case .requestStop, .withdraw: vm.requestStop(job)
-                case nil: break
-                }
-            }
-            .buttonStyle(.borderless)
-            .disabled(disabled)
-            .help(rerunning ? "Preparing rerun confirmation for job \(job.jobId)…" : actions.changeHelp)
-            .font(.system(size: 11))
-            // Unavailable reads as such, not only as a quieter label.
-            .foregroundStyle(!disabled ? pal.textSecondary : pal.textMuted.opacity(0.75))
-            .fixedSize()
+            Button(title) { vm.change(job) }
+                .disabled(actions.changeUnavailable != nil || rerunning)
+                .help(rerunning ? "Preparing rerun confirmation for job \(job.jobId)…" : actions.changeHelp)
         }
     }
 }
@@ -1780,8 +1938,7 @@ struct ArrayGroupView: View {
 
     var body: some View {
         let expanded = vm.expandedArrayIds.contains(group.id)
-        let flagged = shown.filter { $0.hasFailedOutcome || $0.attention == .actionRequired || $0.attention == .degraded }
-        let others = shown.filter { task in !flagged.contains { $0.id == task.id } }
+        let (flagged, others) = splitArrayTasks(shown)
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .center, spacing: 8) {
@@ -1832,14 +1989,14 @@ struct ArrayGroupView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .bold))
+                            .font(.system(size: 10, weight: .bold))
                             .rotationEffect(.degrees(expanded ? 90 : 0))
                         Text(flagged.isEmpty ? "\(others.count) tasks" : "\(others.count) other tasks")
                             .font(.system(size: 11.5, weight: .medium))
                         Spacer(minLength: 0)
                     }
                     .foregroundStyle(pal.textSecondary)
-                    .contentShape(Rectangle())
+                    .clickTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityValue(expanded ? "expanded" : "collapsed")

@@ -683,6 +683,7 @@ dependencies = [
  "ssh-key",
  "tar",
  "tempfile",
+ "textwrap",
  "thiserror",
  "toml",
  "tracing",

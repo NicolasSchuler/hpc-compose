@@ -3,8 +3,8 @@ import HpcComposeBarCore
 import SwiftUI
 
 /// `hpc-compose-bar-app --render-png OUT.png [--snapshot FILE] [--appearance dark|light]
-/// [--filter all|active|alerts] [--expand JOB_ID]... [--expand-arrays] [--expand-accounts]
-/// [--search TEXT] [--hover-pet] [--no-fleet-summary] [--example-data]
+/// [--filter needs-you|degraded|healthy|waiting|finished] [--expand JOB_ID]... [--evidence]
+/// [--select JOB_ID] [--expand-arrays] [--expand-accounts] [--search TEXT] [--hover-pet] [--no-fleet-summary] [--example-data]
 /// [--confirm-rerun COMMAND | --confirm-stop] [--job JOB_ID] [--height POINTS]`
 /// renders the popover offscreen at 2x through `NSHostingView` (for docs and
 /// visual checks) and exits without touching the menu bar or the network.
@@ -17,7 +17,8 @@ import SwiftUI
 struct OffscreenRenderRequest {
     static let usage = """
         usage: hpc-compose-bar-app --render-png OUT.png [--snapshot FILE] [--appearance dark|light]
-                                   [--filter all|active|alerts] [--expand JOB_ID]... [--expand-arrays]
+                                   [--filter needs-you|degraded|healthy|waiting|finished]
+                                   [--expand JOB_ID]... [--evidence] [--select JOB_ID] [--expand-arrays]
                                    [--expand-accounts] [--search TEXT] [--hover-pet] [--no-fleet-summary]
                                    [--example-data] [--confirm-rerun COMMAND | --confirm-stop] [--job JOB_ID] [--height POINTS]
                                    [--settings general|projects|notifications|about]
@@ -30,6 +31,10 @@ struct OffscreenRenderRequest {
     var expand: [String] = []
     var expandArrays = false
     var expandAccounts = false
+    /// Draw this job as selected with the keyboard.
+    var select: String?
+    /// Also show the further evidence of expanded failures.
+    var evidence = false
     var search = ""
     var hoverPet = false
     var fleetSummary = true
@@ -66,14 +71,15 @@ struct OffscreenRenderRequest {
                 default: Self.fail("--appearance must be dark or light")
                 }
             case "--filter":
-                let raw = value(arg)
-                guard let match = JobFilter.allCases.first(where: { $0.rawValue.lowercased() == raw }) else {
-                    Self.fail("--filter must be all, active, or alerts")
+                guard let bucket = JobTally.Bucket(rawValue: value(arg)) else {
+                    Self.fail("--filter must be needs-you, degraded, healthy, waiting, or finished")
                 }
-                filter = match
+                filter = .bucket(bucket)
             case "--expand": expand.append(value(arg))
             case "--expand-arrays": expandArrays = true
             case "--expand-accounts": expandAccounts = true
+            case "--select": select = value(arg)
+            case "--evidence": evidence = true
             case "--search": search = value(arg)
             case "--hover-pet": hoverPet = true
             case "--fleet-summary": fleetSummary = true
@@ -136,6 +142,8 @@ struct OffscreenRenderRequest {
                 vm.expandedJobIds.insert(job.id)
             }
         }
+        if evidence { vm.evidenceJobIds = vm.expandedJobIds }
+        if let job = jobs.first(where: { $0.jobId == select }) { vm.previewSelection(job) }
         if expandArrays {
             for job in jobs {
                 if let group = arrayGroupId(of: job) { vm.expandedArrayIds.insert(group) }

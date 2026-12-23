@@ -373,6 +373,12 @@ pub(crate) fn set_notice_format(format: NoticeFormat) {
     presentation::set_notice_format(format);
 }
 
+/// Whether this run was started with `-v`, for text output whose command does
+/// not otherwise handle verbosity.
+pub(crate) fn verbose() -> bool {
+    presentation::is_verbose()
+}
+
 /// Emits a warning notice to stderr using the active notice format.
 pub(crate) fn warn(message: impl Into<String>) {
     emit(Notice::warning(message));

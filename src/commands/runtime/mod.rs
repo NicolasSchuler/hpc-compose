@@ -1742,8 +1742,14 @@ fn launch_with_options_and_lock(
     if dry_run {
         match output_format {
             OutputFormat::Text => {
-                output::print_dry_run_result(&runtime_plan, &script_path, local, quiet)
-                    .context("failed to write up output")?;
+                output::print_dry_run_result(
+                    &runtime_plan,
+                    &script_path,
+                    local,
+                    quiet,
+                    crate::diagnostics::verbose(),
+                )
+                .context("failed to write up output")?;
             }
             OutputFormat::Json => {
                 let (endpoints, next_commands) = if print_endpoints {

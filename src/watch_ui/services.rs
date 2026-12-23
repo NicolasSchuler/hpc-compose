@@ -6,7 +6,9 @@ use super::model::{WatchFrameModel, job_is_queued};
 use super::preferences::ServiceSort;
 use super::selection::{service_has_ended, service_matches_failure};
 use super::telemetry::WatchTelemetry;
-use super::text::{fit_line, pad_line, sanitize_plain_text, visible_width, yes_no_short};
+use super::text::{
+    fit_line, pad_line, sanitize_plain_text, strip_ansi, visible_width, yes_no_short,
+};
 use super::widgets::{
     Glyphs, ellipsize, ellipsize_middle, ellipsize_start, format_compact_duration, framed_panel,
     gauge_bar, memory_usage_text, mib_to_gib,
@@ -343,6 +345,28 @@ fn service_node_width(effective: &[&PsServiceRow]) -> usize {
     )
 }
 
+/// Whether `service` is currently healthy and still live (not ended or failed).
+pub(super) fn service_is_live_ready(service: &PsServiceRow) -> bool {
+    service.healthy == Some(true)
+        && !service_has_ended(service)
+        && !service_matches_failure(service)
+}
+
+/// The services that were seen not ready in `before` and are ready in `after`.
+pub(super) fn newly_ready(before: &[PsServiceRow], after: &[PsServiceRow]) -> Vec<String> {
+    let was_waiting = |name: &str| {
+        before
+            .iter()
+            .any(|service| service.service_name == name && service.healthy != Some(true))
+    };
+    after
+        .iter()
+        .filter(|service| service_is_live_ready(service))
+        .filter(|service| was_waiting(&service.service_name))
+        .map(|service| service.service_name.clone())
+        .collect()
+}
+
 fn service_row(
     m: &WatchFrameModel<'_>,
     index: usize,
@@ -424,7 +448,13 @@ fn service_row(
         row.push_str(&format!(" {}", style.muted(ENDS_JOB_LABEL)));
     }
     let row = fit_line(&row, width);
-    if selected && style.color() {
+    if m.newly_ready.contains(&service.service_name)
+        && style.color()
+        && service_is_live_ready(service)
+    {
+        // Lit for a moment; the `ready` label says the same without colour.
+        style.highlight(&style.success(&strip_ansi(&row)))
+    } else if selected && style.color() {
         style.highlight(&row)
     } else {
         row
@@ -544,7 +574,7 @@ fn services_table_lines(
     }
 
     let details = match selected.filter(|_| with_details) {
-        Some(service) => selected_detail_lines(m, service, g, width),
+        Some(service) => selected_detail_lines(m, service, columns, g, width),
         None => Vec::new(),
     };
     let gpu_probe = if with_details {
@@ -639,9 +669,12 @@ pub(super) fn readiness_label(service: &PsServiceRow) -> &'static str {
     }
 }
 
+/// The selected service under the table: only what the table has no room
+/// for (`columns` says what it shows). `Enter` shows everything.
 fn selected_detail_lines(
     m: &WatchFrameModel<'_>,
     service: &PsServiceRow,
+    columns: TableColumns,
     g: &Glyphs,
     width: usize,
 ) -> Vec<String> {
@@ -654,72 +687,53 @@ fn selected_detail_lines(
         style.heading(&service_name),
         g.hbar.repeat(label_width)
     ))];
+    let mut fact = |label: &str, value: String| {
+        lines.push(format!("{} {value}", style.muted(&pad_line(label, 6))));
+    };
     let waiting = waiting_for(m, service);
-    let mut status = if waiting.is_empty() {
-        service
-            .status
-            .as_deref()
-            .map(|raw| sanitize_plain_text(raw).into_owned())
-            .unwrap_or_else(|| "unknown".to_string())
-    } else {
+    if !waiting.is_empty() {
         let deps = waiting
             .iter()
             .map(|dep| sanitize_plain_text(dep))
             .collect::<Vec<_>>()
             .join(", ");
-        format!("waiting for {deps}")
-    };
-    if let Some(pid) = service.launcher_pid {
-        status.push_str(&format!(" {} pid {pid}", g.dot));
+        fact("needs", format!("waiting for {deps}"));
     }
-    lines.push(format!("{} {status}", style.muted("status")));
-    lines.push(format!(
-        "{}  {}",
-        style.muted("ready"),
-        readiness_label(service)
-    ));
-    let mut placement = service
+    if columns.ready == 0 {
+        fact("ready", readiness_label(service).to_string());
+    }
+    let nodelist = service
         .nodelist
         .as_deref()
-        .map(|raw| sanitize_plain_text(raw).into_owned())
-        .unwrap_or_else(|| "-".to_string());
-    if let Some(nodes) = service.nodes {
-        placement.push_str(&format!(
-            " {} {nodes} node{}",
-            g.dot,
-            if nodes == 1 { "" } else { "s" }
-        ));
+        .map_or(Cow::Borrowed("-"), sanitize_plain_text);
+    let many = |count: Option<u32>, noun: &str| {
+        count
+            .filter(|count| *count > 1)
+            .map(|count| format!(" {} {count} {noun}", g.dot))
+            .unwrap_or_default()
+    };
+    let size = format!(
+        "{}{}",
+        many(service.nodes, "nodes"),
+        many(service.ntasks, "tasks")
+    );
+    if !size.is_empty() || (service.nodelist.is_some() && visible_width(&nodelist) > columns.node) {
+        fact("node", format!("{nodelist}{size}"));
     }
-    if let Some(tasks) = service.ntasks {
-        placement.push_str(&format!(
-            " {} {tasks} task{}",
-            g.dot,
-            if tasks == 1 { "" } else { "s" }
-        ));
+    if !columns.up
+        && let Some(seconds) = service.duration_seconds
+    {
+        fact("up", format_duration_human(seconds));
     }
-    lines.push(format!("{}   {placement}", style.muted("node")));
     if let Some(policy) = &service.failure_policy_mode {
-        lines.push(format!(
-            "{} {} {} {} restarts",
-            style.muted("policy"),
-            sanitize_plain_text(policy),
-            g.dot,
-            restart_summary(service)
-        ));
+        fact("policy", sanitize_plain_text(policy).into_owned());
     }
-    let up = service
-        .duration_seconds
-        .map(format_duration_human)
-        .unwrap_or_else(|| "-".to_string());
-    let exit = service
-        .last_exit_code
-        .map(|code| code.to_string())
-        .unwrap_or_else(|| "-".to_string());
-    lines.push(format!(
-        "{}     {up} {} exit {exit}",
-        style.muted("up"),
-        g.dot
-    ));
+    if let Some(pid) = service.launcher_pid {
+        fact("pid", pid.to_string());
+    }
+    if lines.len() <= 1 {
+        return Vec::new();
+    }
     lines
 }
 
@@ -1183,9 +1197,6 @@ pub(super) fn render_service_detail(
         "log         {}",
         sanitize_plain_text(&service.path.display().to_string())
     ));
-    rows.push(String::new());
-    rows.push(style.muted("Esc/Enter back   j/k change service   L open log in pager"));
-
     rows.into_iter()
         .take(height)
         .map(|line| fit_line(&line, width))

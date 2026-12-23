@@ -111,8 +111,17 @@ public enum JobLifecycle: Equatable, Sendable {
 }
 
 /// Scheduler states of a job that holds no running allocation yet
-/// (`is_queued_scheduler_state` in `snapshot.rs`).
-let queuedSchedulerStates: Set<String> = ["PENDING", "CONFIGURING"]
+/// (`is_queued_scheduler_state` in `snapshot.rs`, aligned with core CLI
+/// `JobState::is_queued()`).
+let queuedSchedulerStates: Set<String> = [
+    "PENDING",
+    "CONFIGURING",
+    "REQUEUED",
+    "REQUEUE_HOLD",
+    "REQUEUE_FED",
+    "RESV_DEL_HOLD",
+    "SPECIAL_EXIT",
+]
 
 /// Scheduler states of a finished job that ended well (`ended_in_failure`
 /// in `snapshot.rs` treats every other end as a failure).
@@ -258,12 +267,24 @@ func plainEndState(_ state: String) -> String? {
 /// you is not also degraded, and a degraded one is not also healthy, so the
 /// five counts always add up to the number of jobs.
 public struct JobTally: Equatable, Sendable {
-    public enum Bucket: CaseIterable, Sendable {
-        case needsYou
+    public enum Bucket: String, CaseIterable, Sendable {
+        case needsYou = "needs-you"
         case degraded
         case healthy
-        case queued
+        /// Queued or starting: the `◐` of the tmux and SwiftBar text.
+        case waiting
         case finished
+
+        /// Caption under the count.
+        public var title: String {
+            switch self {
+            case .needsYou: return "Need you"
+            case .degraded: return "Degraded"
+            case .healthy: return "Healthy"
+            case .waiting: return "Waiting"
+            case .finished: return "Finished"
+            }
+        }
 
         public init(_ job: JobCardSnapshot) {
             // As in `fleetCounts`: a finished job marked seen asks for nothing.
@@ -273,24 +294,45 @@ public struct JobTally: Equatable, Sendable {
             case .degraded where !settled: self = .degraded
             default:
                 switch job.lifecycle {
-                case .queued: self = .queued
                 case .finished: self = .finished
-                case .running: self = .healthy
+                case .queued: self = .waiting
+                case .running: self = job.attention == .progressing ? .waiting : .healthy
                 }
             }
         }
     }
 
     private let counts: [Bucket: Int]
+    private let lastKnown: [Bucket: Int]
     /// Finished jobs that completed and were not looked at yet.
     public let unseenCompletions: Int
 
-    public init(_ jobs: [JobCardSnapshot]) {
+    /// `isLive` tells whether a job is observed live now; every job counts
+    /// as live without it.
+    public init(_ jobs: [JobCardSnapshot], isLive: (JobCardSnapshot) -> Bool = { _ in true }) {
         counts = Dictionary(jobs.map { (Bucket($0), 1) }, uniquingKeysWith: +)
+        lastKnown = Dictionary(
+            jobs.filter { !$0.terminal && !isLive($0) }.map { (Bucket($0), 1) },
+            uniquingKeysWith: +
+        )
         unseenCompletions = jobs.filter { $0.terminal && $0.attention == .completed && $0.seen != true }.count
     }
 
     public subscript(bucket: Bucket) -> Int { counts[bucket] ?? 0 }
+    /// How many jobs of `bucket` are only last known; their state may have
+    /// changed since.
+    public func lastKnown(_ bucket: Bucket) -> Int { lastKnown[bucket] ?? 0 }
+
+    /// The tooltip and spoken value of a count: `3 jobs, 1 last known`.
+    public func detail(_ bucket: Bucket) -> String {
+        let count = self[bucket]
+        let old = lastKnown(bucket)
+        return (["\(count) job\(count == 1 ? "" : "s")"]
+            + (old > 0 ? ["\(old) last known"] : [])
+            + (bucket == .finished && unseenCompletions > 0 ? ["\(unseenCompletions) new"] : []))
+            .joined(separator: ", ")
+    }
+
     public var total: Int { counts.values.reduce(0, +) }
 }
 
@@ -315,6 +357,15 @@ public extension JobCardSnapshot {
         }
     }
 
+    /// The one alert line of the card: `failureHeadline`, or why a running job
+    /// needs action, without the exit code, which the drawer gives. `nil`
+    /// for a job that asks for nothing.
+    var cardAlertLine: String? {
+        let line = usesFailureLayout || isAcknowledgedFailure ? failureHeadline : liveActionLine
+        guard firstFailure != nil else { return line }
+        return line?.replacing(#/ \(exit \d+\)/#, with: "")
+    }
+
     /// What to change before the next run: hpc-compose's own recommendation
     /// (or a `fix` that is advice, not a command), else guidance for how the
     /// job ended. `nil` when there is nothing useful to say.
@@ -326,7 +377,7 @@ public extension JobCardSnapshot {
         }
         guard schedulerStateName == "OUT_OF_MEMORY" else { return nil }
         let used = postMortem?.likelyCause.flatMap(memoryPeak)
-        return "Raise slurm.mem above \(used ?? "the current limit"), or reduce batch size / --max-model-len."
+        return "Raise slurm.mem above \(used ?? "the current limit") or shrink the batch."
     }
 }
 
@@ -524,6 +575,36 @@ public func derivePetState(snapshot: BarSnapshot, nowUnix: UInt64) -> PetState {
         return .celebrating
     }
     return .sleeping
+}
+
+/// Good news between two polls, each shown once: a service that became ready,
+/// a job that completed. The first poll after a start is no news.
+public struct GoodNews: Equatable, Sendable {
+    /// `serviceKey` of every service that became ready.
+    public let readyServices: Set<String>
+    /// Whether a job completed while no job needs action.
+    public let jobCompleted: Bool
+
+    public init(from old: BarSnapshot?, to new: BarSnapshot) {
+        let before = Dictionary((old?.jobs ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var ready: Set<String> = []
+        var completed = false
+        for job in new.jobs {
+            guard let was = before[job.id] else { continue }
+            completed = completed || (job.terminal && !was.terminal && job.attention == .completed)
+            guard !job.terminal else { continue }
+            let waiting = Set((was.services ?? []).filter { !$0.ready }.map(\.name))
+            for service in job.services ?? [] where service.ready && waiting.contains(service.name) {
+                ready.insert(Self.serviceKey(job: job, service: service.name))
+            }
+        }
+        readyServices = ready
+        jobCompleted = completed && new.worstAttention != .actionRequired
+    }
+
+    public static func serviceKey(job: JobCardSnapshot, service: String) -> String {
+        "\(job.id)|\(service)"
+    }
 }
 
 /// The colour role of the pet, so that it never borrows a colour that means
@@ -850,6 +931,31 @@ private func taskOrder(_ jobId: String, _ offset: Int) -> (Int, Int) {
     (arrayTaskParts(jobId).flatMap { Int($0.task) } ?? Int.max, offset)
 }
 
+/// The tasks of an array as the list draws them: those that need a look come
+/// first, the others fold behind a disclosure.
+public func splitArrayTasks(
+    _ shown: [JobCardSnapshot]
+) -> (flagged: [JobCardSnapshot], others: [JobCardSnapshot]) {
+    func isFlagged(_ job: JobCardSnapshot) -> Bool { job.hasFailedOutcome || job.isAlert }
+    return (shown.filter(isFlagged), shown.filter { !isFlagged($0) })
+}
+
+/// The jobs of the list from top to bottom as they are drawn: what the arrow
+/// keys walk through and ⌘1–9 count.
+public func navigableJobs(
+    _ entries: [JobListEntry],
+    expandedArrayIds: Set<String>
+) -> [JobCardSnapshot] {
+    entries.flatMap { entry -> [JobCardSnapshot] in
+        switch entry {
+        case .job(let job): return [job]
+        case .array(let group, let shown):
+            let (flagged, others) = splitArrayTasks(shown)
+            return expandedArrayIds.contains(group.id) ? flagged + others : flagged
+        }
+    }
+}
+
 /// One entry of the job list: a job on its own, or the tasks of one array.
 public enum JobListEntry: Identifiable, Sendable, Equatable {
     case job(JobCardSnapshot)
@@ -1007,11 +1113,11 @@ public struct JobActions: Equatable, Sendable {
         }
     }
 
-    /// `Request graceful stop…`, `Withdraw queued job…`, or `Rerun…`.
+    /// `Stop…`, `Withdraw…`, or `Rerun…`; the dialog behind it says the rest.
     public var changeTitle: String? {
         switch change {
-        case .requestStop: return "Request graceful stop…"
-        case .withdraw: return "Withdraw queued job…"
+        case .requestStop: return "Stop…"
+        case .withdraw: return "Withdraw…"
         case .rerun: return "Rerun…"
         case nil: return nil
         }
@@ -1023,6 +1129,89 @@ public struct JobActions: Equatable, Sendable {
 
     /// Shell steps join a running service inside a Slurm allocation.
     public let shellAllowed: Bool
+}
+
+/// How the user can put an alert aside. Both change only what this app shows
+/// and sends; nothing reaches Slurm.
+public enum AlertDismissal: String, CaseIterable, Sendable {
+    /// The outcome of a finished job was looked at (`hpc-compose-bar ack`).
+    case markSeen = "mark-seen"
+    /// Mute a live job's non-urgent alerts for an hour (`snooze`). The
+    /// poller never mutes a failure, so this is not offered for one.
+    case snooze
+
+    public var title: String {
+        switch self {
+        case .markSeen: return "Mark as Seen"
+        case .snooze: return "Snooze 1 Hour"
+        }
+    }
+
+    /// The dismissal that fits an alert of `alertKind` (`job.failed`).
+    public init?(alertKind: String) {
+        switch alertKind {
+        case "job.failed", "job.completed": self = .markSeen
+        case "job.degraded", "job.recovered": self = .snooze
+        default: return nil
+        }
+    }
+
+    /// Arguments of `hpc-compose-bar` that dismiss `job`'s alert.
+    public func arguments(for job: JobCardSnapshot) -> [String] {
+        var args = self == .markSeen ? ["ack"] : ["snooze", "--minutes", "60"]
+        args += ["--job", job.jobId]
+        if let profile = job.profile, !profile.isEmpty { args += ["--profile", profile] }
+        if let remote = job.remote, !remote.isEmpty { args += ["--remote", remote] }
+        return args
+    }
+}
+
+public extension JobCardSnapshot {
+    /// Whether the job's non-urgent alerts are muted now (never true for terminal jobs).
+    func isSnoozed(nowUnix: UInt64) -> Bool { !terminal && (snoozedUntilUnix ?? 0) > nowUnix }
+
+    /// The dismissal offered on the card: a finished job nobody looked at
+    /// yet can be marked as seen, a live one snoozed unless it is muted
+    /// already or needs action, which no snooze would silence.
+    func dismissal(nowUnix: UInt64) -> AlertDismissal? {
+        if terminal { return seen == true || attention == .none ? nil : .markSeen }
+        return attention == .actionRequired || isSnoozed(nowUnix: nowUnix) ? nil : .snooze
+    }
+}
+
+/// Whether dismissing `cardKey` with `dismissal` should also acknowledge
+/// `transition` in the popover's toast list. Snoozing never silences urgent
+/// transitions (failures or live jobs needing action).
+public func shouldAcknowledgeTransition(
+    _ transition: AlertTransition,
+    forCardKey cardKey: String,
+    dismissal: AlertDismissal
+) -> Bool {
+    guard transition.cardKey == cardKey else { return false }
+    switch dismissal {
+    case .markSeen: return true
+    case .snooze: return !transition.urgent
+    }
+}
+
+/// The words of the confirmation before a job is stopped or withdrawn. The
+/// CLI asks again for a remote job, but acts at once on a tracked local one,
+/// so for that one the dialog is the only confirmation and must say so.
+public struct StopPrompt: Equatable, Sendable {
+    public let title: String
+    public let detail: String
+    public let changeTitle: String
+
+    /// `withdraw` asks about a queued job instead of a running one.
+    public init(job: JobCardSnapshot, withdraw: Bool) {
+        title = withdraw ? "Withdraw queued job \(job.jobId)?" : "Stop job \(job.jobId)?"
+        let what = withdraw ? "It leaves the queue without running." : "Its services get time to shut down."
+        let when = (job.remote ?? "").isEmpty
+            ? "Sent as soon as Terminal opens."
+            : "Terminal asks once more first."
+        detail = "\(what) \(when)"
+        changeTitle = withdraw ? "Withdraw" : "Stop Job"
+    }
 }
 
 /// `freshness` is the job's effective freshness (a dead poller makes a card

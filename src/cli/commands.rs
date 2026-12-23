@@ -1445,7 +1445,7 @@ pub enum ObservationCommand {
     #[command(
         display_order = 220,
         about = "Show tracked scheduler state and log locations",
-        long_about = "Read tracked submission metadata and query the scheduler to show current batch state, runtime paths, log locations, and placement details.",
+        long_about = "Read tracked submission metadata and query the scheduler to show the batch state, the services, and the log files of the job.",
         after_help = STATUS_HELP
     )]
     Status {
@@ -1896,7 +1896,7 @@ pub enum ObservationCommand {
     #[command(
         display_order = 200,
         about = "Diagnose the latest tracked run",
-        long_about = "Collect tracked scheduler state, service state, batch and service log tails, and a recommended next command. Add --preflight to rerun cluster prerequisite checks.",
+        long_about = "Say why the latest tracked run failed: the likely cause, a fix, and the next command, then service state and log tails. Add --preflight to rerun cluster prerequisite checks.",
         after_help = DEBUG_HELP
     )]
     Debug {

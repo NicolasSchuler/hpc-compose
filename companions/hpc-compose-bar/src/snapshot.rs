@@ -766,10 +766,22 @@ fn scheduler_state_word(state: &str) -> &str {
     &word[..end]
 }
 
-/// `PENDING` or `CONFIGURING`: the job holds no running allocation yet.
+/// Returns `true` when `state` is a queued or held scheduler state aligned with
+/// core CLI `JobState::is_queued()` (`PENDING`, `CONFIGURING`, `REQUEUED`,
+/// `REQUEUE_HOLD`, `REQUEUE_FED`, `RESV_DEL_HOLD`, `SPECIAL_EXIT`): the job
+/// holds no running allocation yet.
 #[must_use]
 pub fn is_queued_scheduler_state(state: &str) -> bool {
-    matches!(scheduler_state_word(state), "PENDING" | "CONFIGURING")
+    matches!(
+        scheduler_state_word(state),
+        "PENDING"
+            | "CONFIGURING"
+            | "REQUEUED"
+            | "REQUEUE_HOLD"
+            | "REQUEUE_FED"
+            | "RESV_DEL_HOLD"
+            | "SPECIAL_EXIT"
+    )
 }
 
 /// Telemetry- and phase-reactive companion pet state derived deterministically
@@ -4950,9 +4962,32 @@ mod tests {
                 "{state} is a failure"
             );
         }
-        assert!(is_queued_scheduler_state("PENDING (Resources)"));
-        assert!(is_queued_scheduler_state("PENDING+"));
+        for queued_state in [
+            "PENDING",
+            "PENDING (Resources)",
+            "PENDING+",
+            "CONFIGURING",
+            "REQUEUED",
+            "REQUEUE_HOLD",
+            "REQUEUE_FED",
+            "RESV_DEL_HOLD",
+            "SPECIAL_EXIT",
+        ] {
+            assert!(
+                is_queued_scheduler_state(queued_state),
+                "{queued_state} should be queued"
+            );
+            let card = lifecycle_card("502", queued_state, false);
+            assert!(card.is_queued(), "{queued_state} card should be queued");
+            assert_eq!(
+                job_actions(&card),
+                ["watch", "status", "cancel-queued"],
+                "{queued_state} should only offer queued actions (no shell or restart)"
+            );
+        }
         assert!(!is_queued_scheduler_state("RUNNING"));
+        assert!(!is_queued_scheduler_state("SUSPENDED"));
+        assert!(!is_queued_scheduler_state("COMPLETING"));
     }
 
     #[test]

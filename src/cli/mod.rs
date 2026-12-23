@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use clap::builder::styling::{AnsiColor, Styles};
+use clap::error::{ContextKind, ContextValue};
 use clap::parser::ValueSource;
 use clap::{Arg, ColorChoice, CommandFactory, FromArgMatches, ValueEnum};
 
@@ -221,7 +222,11 @@ pub fn parse_cli_from(raw_args: &[OsString]) -> Cli {
     let mut explicit_files = Vec::new();
     let invocation = Invocation::capture(raw_args, &mut explicit_files);
     let policy = init_early_presentation(&invocation.flags);
-    let mut command = ignore_empty_env_defaults(build_cli_command(), |name| {
+    let mut command = build_cli_command();
+    if asks_for_subcommand_help(&invocation.flags) {
+        command = without_global_options_in_help(command);
+    }
+    let mut command = ignore_empty_env_defaults(command, |name| {
         std::env::var_os(name).is_some_and(|value| value.is_empty())
     })
     .color(match policy {
@@ -235,7 +240,8 @@ pub fn parse_cli_from(raw_args: &[OsString]) -> Cli {
     }
     let matches = command
         .try_get_matches_from_mut(raw_args)
-        .unwrap_or_else(|err| {
+        .unwrap_or_else(|mut err| {
+            improve_subcommand_tip(&command, raw_args, &mut err);
             if is_bare_logs_follow_mistake(raw_args, &err) {
                 let _ = err.print();
                 eprintln!(
@@ -741,6 +747,219 @@ fn compact_short_help(mut cmd: clap::Command, is_root: bool) -> clap::Command {
     cmd
 }
 
+/// Commands of earlier releases that became an option of another command.
+const MOVED_COMMANDS: [(&str, &str); 3] = [
+    ("submit", "up"),
+    ("tmux", "logs --tmux"),
+    ("replay", "watch --replay"),
+];
+
+/// Names the replacement of a removed command, and puts the likeliest command
+/// first for a typo. Clap ranks by its own measure and also suggests names
+/// that share little more than a few letters.
+fn improve_subcommand_tip(root: &clap::Command, raw_args: &[OsString], err: &mut clap::Error) {
+    let Some(ContextValue::String(given)) = err.get(ContextKind::InvalidSubcommand).cloned() else {
+        return;
+    };
+    let suggested = err.remove(ContextKind::SuggestedSubcommand);
+    let subcommand_path = matched_subcommand_path(raw_args);
+    if subcommand_path.is_empty()
+        && let Some((_, now)) = MOVED_COMMANDS
+            .iter()
+            .find(|(old, _)| old.eq_ignore_ascii_case(&given))
+    {
+        let tip = format!("'{given}' is now 'hpc-compose {now}'");
+        err.insert(
+            ContextKind::Suggested,
+            ContextValue::StyledStrs(vec![tip.into()]),
+        );
+        return;
+    }
+    let mut candidates = match suggested {
+        Some(ContextValue::String(one)) => vec![one],
+        Some(ContextValue::Strings(many)) => many,
+        _ => Vec::new(),
+    };
+    let mut active = root;
+    for segment in &subcommand_path {
+        if let Some(sub) = active.find_subcommand(segment) {
+            active = sub;
+        }
+    }
+    let given_lower = given.to_ascii_lowercase();
+    for sub in active.get_subcommands() {
+        if sub.is_hide_set() {
+            continue;
+        }
+        let name = sub.get_name();
+        if name == "help" {
+            continue;
+        }
+        if crate::suggest::osa_distance(&given_lower, &name.to_ascii_lowercase()) <= 1
+            && !candidates.iter().any(|existing| existing == name)
+        {
+            candidates.push(name.to_string());
+        }
+    }
+    let names: Vec<&str> = candidates.iter().map(String::as_str).collect();
+    let ranked = crate::suggest::rank_typos(&given, &names);
+    if ranked.is_empty() {
+        // Clap leaves an empty list here, which would print a blank line.
+        if matches!(err.get(ContextKind::Suggested), Some(ContextValue::StyledStrs(tips)) if tips.is_empty())
+        {
+            err.remove(ContextKind::Suggested);
+        }
+    } else {
+        err.insert(
+            ContextKind::SuggestedSubcommand,
+            ContextValue::Strings(ranked.into_iter().map(str::to_string).collect()),
+        );
+    }
+}
+
+/// Walks raw CLI arguments with the Clap-derived flag tree, skipping option
+/// values (such as `--profile status` or `-f up`) so they are never mistaken
+/// for subcommand names, and returns the matched subcommand path.
+fn matched_subcommand_path(args: &[OsString]) -> Vec<String> {
+    let mut current = cached_cli_scan_tree();
+    let mut path = Vec::new();
+    let mut i = 1usize;
+    while i < args.len() {
+        let arg = args[i].as_os_str();
+        if arg == "--" {
+            break;
+        }
+        if let Some(advance) = skip_option_token(current, args, i) {
+            i += advance;
+            continue;
+        }
+        if let Some(arg_str) = arg.to_str()
+            && let Some(sub) = current.find_subcommand(arg_str)
+        {
+            path.push(arg_str.to_string());
+            current = sub;
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    path
+}
+
+/// If `args[i]` is a long or short flag token, returns how many argv entries
+/// it consumes (1, or 2 when it takes a separate value); otherwise `None`.
+fn skip_option_token(current: &CliScanNode, args: &[OsString], i: usize) -> Option<usize> {
+    let arg = args[i].as_os_str();
+    if let Some(long_body) = strip_os_prefix(arg, "--") {
+        let long_str = long_body.to_string_lossy();
+        let (flag_name, has_equals) = match long_str.split_once('=') {
+            Some((name, _)) => (name, true),
+            None => (long_str.as_ref(), false),
+        };
+        if !has_equals && current.takes_separate_value_long(flag_name) {
+            return Some(2);
+        }
+        return Some(1);
+    }
+    if os_starts_with(arg, "-") && arg != "-" {
+        #[cfg(unix)]
+        let raw_bytes = {
+            use std::os::unix::ffi::OsStrExt;
+            &arg.as_bytes()[1..]
+        };
+        #[cfg(not(unix))]
+        let raw_owned = arg.to_string_lossy().into_owned();
+        #[cfg(not(unix))]
+        let raw_bytes = &raw_owned.as_bytes()[1..];
+
+        let mut consumed_next = false;
+        for (pos, &b) in raw_bytes.iter().enumerate() {
+            let ch = b as char;
+            if current.takes_separate_value_short(ch) {
+                if pos + 1 >= raw_bytes.len() {
+                    consumed_next = true;
+                }
+                break;
+            }
+        }
+        return Some(if consumed_next { 2 } else { 1 });
+    }
+    None
+}
+
+/// Whether the arguments ask for the help of a subcommand rather than of
+/// `hpc-compose` itself.
+fn asks_for_subcommand_help(args: &[OsString]) -> bool {
+    let mut current = cached_cli_scan_tree();
+    let mut depth = 0usize;
+    let mut in_help = false;
+    let mut i = 1usize;
+    while i < args.len() {
+        let arg = args[i].as_os_str();
+        if arg == "--" {
+            break;
+        }
+        if arg == "--help" {
+            return depth > 0;
+        }
+        if let Some(advance) = skip_option_token(current, args, i) {
+            i += advance;
+            continue;
+        }
+        if let Some(arg_str) = arg.to_str() {
+            if !in_help && arg_str == "help" {
+                if depth > 0 {
+                    return true;
+                }
+                in_help = true;
+                i += 1;
+                continue;
+            }
+            if in_help {
+                if current.find_subcommand(arg_str).is_some() {
+                    return true;
+                }
+                i += 1;
+                continue;
+            }
+            if let Some(sub) = current.find_subcommand(arg_str) {
+                current = sub;
+                depth += 1;
+                i += 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Replaces the global options, which are the same for every command, by a
+/// pointer to `hpc-compose --help`. Applied to the running CLI only: manpages
+/// and completions are built from [`build_cli_command`] and list every option.
+fn without_global_options_in_help(root: clap::Command) -> clap::Command {
+    let globals: Vec<clap::Id> = root
+        .get_arguments()
+        .filter(|arg| arg.is_global_set())
+        .map(|arg| arg.get_id().clone())
+        .collect();
+    let root = globals.into_iter().fold(root, |root, id| {
+        root.mut_arg(id, |arg| arg.hide_long_help(true))
+    });
+    root.mut_subcommands(point_to_global_options)
+}
+
+fn point_to_global_options(command: clap::Command) -> clap::Command {
+    let note = "Global options (-f, --profile, -v, ...): hpc-compose --help";
+    let text = match command.get_after_long_help().map(ToString::to_string) {
+        Some(text) if !text.trim().is_empty() => format!("{text}\n\n{note}"),
+        _ => note.to_string(),
+    };
+    command
+        .after_long_help(text)
+        .mut_subcommands(point_to_global_options)
+}
+
 /// Detects Docker-reflex `hpc-compose logs -f` (bare `-f` with no value) so
 /// users get a direct pointer to `--follow` instead of only Clap's missing
 /// `--file <FILE>` value error (`CLI-29`).
@@ -1136,7 +1355,7 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
             .spawn(|| {
-                let mut root = build_cli_command();
+                let mut root = build_cli_command().term_width(120);
                 root.build();
                 let short_hint = "run with --help for tool overrides and remote flags";
 
@@ -1178,5 +1397,76 @@ mod tests {
             .expect("spawn help test thread")
             .join()
             .expect("help test thread panicked");
+    }
+
+    #[test]
+    fn subcommand_help_detection_skips_option_values_and_handles_nested_help() {
+        assert!(!asks_for_subcommand_help(&args(&[
+            "hpc-compose",
+            "--profile",
+            "status",
+            "--help",
+        ])));
+        assert!(!asks_for_subcommand_help(&args(&[
+            "hpc-compose",
+            "-f",
+            "up",
+            "--help",
+        ])));
+        assert!(!asks_for_subcommand_help(&args(&["hpc-compose", "help"])));
+        assert!(asks_for_subcommand_help(&args(&[
+            "hpc-compose",
+            "--color=never",
+            "help",
+            "up",
+        ])));
+        assert!(asks_for_subcommand_help(&args(&[
+            "hpc-compose",
+            "jobs",
+            "help",
+            "list",
+        ])));
+        assert!(asks_for_subcommand_help(&args(&[
+            "hpc-compose",
+            "up",
+            "--help",
+        ])));
+    }
+
+    #[test]
+    fn improve_subcommand_tip_scopes_moved_commands_and_finds_short_swaps() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let run_err = |argv: &[&str]| {
+                    let raw = args(argv);
+                    let mut cmd = build_cli_command();
+                    let mut err = cmd
+                        .try_get_matches_from_mut(&raw)
+                        .expect_err("expected clap error");
+                    improve_subcommand_tip(&cmd, &raw, &mut err);
+                    err.to_string()
+                };
+
+                // Case-insensitive root moved command works.
+                let moved = run_err(&["hpc-compose", "SUBMIT"]);
+                assert!(moved.contains("is now 'hpc-compose up'"), "{moved}");
+
+                // Nested invalid subcommand must NOT fire top-level MOVED_COMMANDS.
+                let nested = run_err(&["hpc-compose", "jobs", "submit"]);
+                assert!(
+                    !nested.contains("is now 'hpc-compose up'"),
+                    "nested subcommand triggered root moved tip:\n{nested}"
+                );
+
+                // Short 2-letter transpositions suggest the transposed command first.
+                let pu = run_err(&["hpc-compose", "pu"]);
+                assert!(pu.contains("'up'"), "{pu}");
+                let sp = run_err(&["hpc-compose", "sp"]);
+                assert!(sp.contains("'ps'"), "{sp}");
+            })
+            .expect("spawn tip test thread")
+            .join()
+            .expect("tip test thread panicked");
     }
 }

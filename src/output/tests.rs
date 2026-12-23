@@ -1807,11 +1807,6 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
     );
     assert!(status_plain.contains("\nRuntime:\n"));
     assert!(status_plain.find("\nServices:\n") < status_plain.find("\nRuntime:\n"));
-    assert!(
-        kv_value(&status_plain, "batch log")
-            .is_some_and(|value| value.ends_with("slurm-12345.out  (updated 1m ago)")),
-        "{status_plain}"
-    );
     assert_eq!(kv_value(&status_plain, "resumed").as_deref(), Some("yes"));
     assert_eq!(
         kv_value(&status_plain, "resume dir").as_deref(),
@@ -1821,7 +1816,14 @@ fn writer_helpers_cover_status_stats_artifacts_and_verbose_inspect() {
     assert!(
         status_lines
             .iter()
-            .any(|line| line.starts_with("svc/name ") && line.ends_with("svc.log not created yet")),
+            .any(|line| line.starts_with("svc/name ") && line.ends_with("svc.log not found")),
+        "{status_plain}"
+    );
+    assert!(
+        status_lines
+            .iter()
+            .any(|line| line.starts_with("batch ")
+                && line.ends_with("slurm-12345.out updated 1m ago")),
         "{status_plain}"
     );
 
@@ -2604,7 +2606,7 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
     assert!(
         inventory_lines
             .iter()
-            .any(|line| line.contains("12345 ") && line.ends_with(" 2.0 KiB")),
+            .any(|line| line.contains("12345 ") && line.ends_with(" 2.0 KiB latest")),
         "{inventory_text}"
     );
 
@@ -3531,7 +3533,7 @@ fn inspect_next_commands_omit_status_and_down_and_omit_cancel_when_terminal() {
     );
 
     // Terminal jobs omit --follow, cancel, and down while keeping post-run inspection.
-    let terminal = inspect_next_commands_for_state(Some("777"), true, "", true);
+    let terminal = inspect_next_commands_for_state(Some("777"), true, "", JobStage::Failed);
     assert!(
         terminal.iter().all(|c| {
             !c.contains("--follow")
@@ -3559,9 +3561,11 @@ fn archive_inspect_next_commands_omit_live_and_mutating_hints() {
             &"hpc-compose logs --archive-root '/tmp/my archive' --job-id 777".to_string()
         )
     );
-    assert!(cmds.contains(
-        &"hpc-compose stats --archive-root '/tmp/my archive' --job-id 777 --summary".to_string()
-    ));
+    assert!(
+        cmds.contains(
+            &"hpc-compose stats --archive-root '/tmp/my archive' --job-id 777".to_string()
+        )
+    );
     assert!(
         cmds.contains(&"hpc-compose ps --archive-root '/tmp/my archive' --job-id 777".to_string())
     );
@@ -3952,9 +3956,13 @@ fn plan_inspect_reports_the_configured_runtime_backend() {
         &mut out,
         &StyleContext::plain(),
         &PlanInspection::new(&plan, &BTreeSet::new()),
+        false,
     )
     .expect("inspect");
     let rendered = String::from_utf8(out).expect("utf8");
+    // Defaults and paths wait for `-v`.
+    assert_eq!(kv_value(&rendered, "cache dir"), None, "{rendered}");
+    assert!(!rendered.contains("NTASKS"), "{rendered}");
     assert_eq!(
         kv_value(&rendered, "runtime").as_deref(),
         Some("apptainer"),
@@ -4000,7 +4008,7 @@ fn submit_result_is_one_headline_with_aligned_paths() {
     };
     let render = |style: &StyleContext, result: &SubmitResult<'_>| {
         let mut out = Vec::new();
-        write_submit_result(&mut out, style, result).expect("submit result");
+        write_submit_result(&mut out, style, result, true).expect("submit result");
         String::from_utf8(out).expect("utf8")
     };
 
@@ -4069,8 +4077,28 @@ fn dry_run_result_names_the_skipped_step() {
         ),
     ] {
         let mut out = Vec::new();
-        write_dry_run_result(&mut out, &StyleContext::plain(), &plan, &script, local)
-            .expect("dry run");
+        write_dry_run_result(
+            &mut out,
+            &StyleContext::plain(),
+            &plan,
+            &script,
+            local,
+            false,
+        )
+        .expect("dry run");
+        let brief = String::from_utf8(std::mem::take(&mut out)).expect("utf8");
+        for hidden in ["cache", "backend", "note"] {
+            assert_eq!(kv_value(&brief, hidden), None, "{brief}");
+        }
+        write_dry_run_result(
+            &mut out,
+            &StyleContext::plain(),
+            &plan,
+            &script,
+            local,
+            true,
+        )
+        .expect("dry run");
         let text = String::from_utf8(out).expect("utf8");
         assert_eq!(text.lines().next(), Some(headline));
         assert_eq!(
@@ -4407,9 +4435,9 @@ fn write_job_inventory_scan_with_total_renders_compact_columns_and_truncation_fo
     );
     assert!(
         lines.iter().any(|line| {
-            line.contains("98765 resnet-train COMPLETED")
+            line.contains("98765 resnet-train + COMPLETED")
                 && line.contains("2m 05s / 1h")
-                && line.ends_with(" experiments/train")
+                && line.ends_with(" experiments/train latest")
         }),
         "{text}"
     );
@@ -4628,6 +4656,7 @@ fn stats_text_context_surfaces_cpu_breakdown_sampling_warning_window_and_no_metr
             sampling_adequacy: Some(&adequacy),
             cpu_only_job: false,
             windowed: true,
+            details: true,
         },
     )
     .expect("windowed stats");
@@ -5171,4 +5200,102 @@ fn write_events_report_keeps_delta_columns_aligned_when_ansi_color_is_enabled() 
         stripped, plain,
         "ANSI-styled event rows must align identically to plain rows:\n{stripped}"
     );
+}
+
+#[test]
+fn status_verbose_shows_missing_log_paths_and_ended_jobs_say_none_found() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let plan = RuntimePlan {
+        name: "demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![runtime_service(
+            ImageSource::Remote("docker://redis:7".into()),
+            tmpdir.path().join("prepared.sqsh"),
+            None,
+        )],
+    };
+    let record = submission_record(tmpdir.path(), &plan, "12345");
+    let make_snapshot = |state: &str, terminal: bool| StatusSnapshot {
+        record: record.clone(),
+        scheduler: SchedulerStatus {
+            state: state.into(),
+            source: SchedulerSource::Squeue,
+            terminal,
+            failed: false,
+            detail: None,
+        },
+        queue_diagnostics: None,
+        array: None,
+        verification: None,
+        log_dir: tmpdir.path().join(".hpc-compose/12345/logs"),
+        batch_log: BatchLogStatus {
+            path: tmpdir.path().join("slurm-12345.out"),
+            present: false,
+            updated_at: None,
+            updated_age_seconds: None,
+        },
+        services: vec![ServiceLogStatus {
+            service_name: "app".into(),
+            present: false,
+            updated_at: None,
+            updated_age_seconds: None,
+            ..sample_service_status(tmpdir.path().join(".hpc-compose/12345/logs/app.log"))
+        }],
+        telemetry_coverage: Vec::new(),
+        watchdog: None,
+        attempt: None,
+        is_resume: None,
+        resume_dir: None,
+        attention: Default::default(),
+        freshness: Default::default(),
+        phase_strip: None,
+        job_started_at_unix: None,
+    };
+
+    let render = |snapshot: &StatusSnapshot, details: bool| {
+        let mut buf = Vec::new();
+        super::status::write_status_view(
+            &mut buf,
+            &StyleContext::plain(),
+            snapshot,
+            None,
+            StatusView {
+                archive: false,
+                details,
+                logs: true,
+                cwd: Some(tmpdir.path()),
+            },
+        )
+        .expect("write status");
+        String::from_utf8(buf).expect("utf8")
+    };
+
+    let pending_default = render(&make_snapshot("PENDING", false), false);
+    assert!(
+        pending_default.contains("Logs:  none yet"),
+        "{pending_default}"
+    );
+
+    let pending_verbose = render(&make_snapshot("PENDING", false), true);
+    assert!(
+        pending_verbose.contains("slurm-12345.out"),
+        "{pending_verbose}"
+    );
+    assert!(pending_verbose.contains("app.log"), "{pending_verbose}");
+    assert!(
+        pending_verbose.contains("not created yet"),
+        "{pending_verbose}"
+    );
+
+    let ended_default = render(&make_snapshot("COMPLETED", true), false);
+    assert!(
+        ended_default.contains("Logs:  none found"),
+        "{ended_default}"
+    );
+
+    let ended_verbose = render(&make_snapshot("COMPLETED", true), true);
+    assert!(ended_verbose.contains("slurm-12345.out"), "{ended_verbose}");
+    assert!(ended_verbose.contains("not found"), "{ended_verbose}");
 }

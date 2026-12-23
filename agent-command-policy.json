@@ -1336,7 +1336,7 @@
         "polls",
         "sensitive-output"
       ],
-      "summary": "Continuously display scheduler state and logs for a tracked run or offline archive (interactive TUI gates `r` restart and `c` graceful stop behind `y`-only confirmation; `--readonly` and `--archive-root` disable both).",
+      "summary": "Continuously display scheduler state and logs for a tracked run or offline archive (interactive TUI gates `r` restart and `c` graceful stop, or withdrawal of a queued job, behind `y`-only confirmation; `--readonly` and `--archive-root` disable both).",
       "overrides": [
         {
           "flags": [

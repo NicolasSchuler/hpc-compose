@@ -27,6 +27,9 @@ final class BannerNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// Called with `JobCardSnapshot.id` (empty for banners about a cluster
     /// session) when the user clicks a banner.
     var onInspect: ((String) -> Void)?
+    /// Called with `JobCardSnapshot.id` when the user presses a banner's
+    /// button instead of the banner.
+    var onDismissAlert: ((String, AlertDismissal) async -> Void)?
     /// Called with `BannerRequest.id` once the notification is accepted by
     /// Notification Center / `osascript`, or when authorization is explicitly denied.
     var onDelivered: ((String) -> Void)?
@@ -49,6 +52,13 @@ final class BannerNotifier: NSObject, UNUserNotificationCenterDelegate {
         authState = .requesting
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        center.setNotificationCategories(Set(AlertDismissal.allCases.map { dismissal in
+            UNNotificationCategory(
+                identifier: dismissal.rawValue,
+                actions: [UNNotificationAction(identifier: dismissal.rawValue, title: dismissal.title)],
+                intentIdentifiers: []
+            )
+        }))
         center.getNotificationSettings { [weak self] settings in
             let status = settings.authorizationStatus
             Task { @MainActor in
@@ -89,6 +99,32 @@ final class BannerNotifier: NSObject, UNUserNotificationCenterDelegate {
             }
         } else {
             deliverViaOsascript(banner)
+        }
+    }
+
+    /// Removes delivered (and queued) notifications for a dismissed job card
+    /// key. When `dismissal == .snooze`, only snooze-eligible (non-urgent)
+    /// notifications are removed so urgent alerts stay visible in Notification
+    /// Center.
+    func removeDeliveredNotifications(forCardKey cardKey: String, matching dismissal: AlertDismissal? = nil) {
+        guard !cardKey.isEmpty else { return }
+        pending.removeAll { banner in
+            banner.cardKey == cardKey && (dismissal != .snooze || banner.dismissal == .snooze)
+        }
+        guard native else { return }
+        UNUserNotificationCenter.current().getDeliveredNotifications { notifications in
+            let ids = notifications.compactMap { notification -> String? in
+                let content = notification.request.content
+                guard (content.userInfo["card_key"] as? String) == cardKey else { return nil }
+                if dismissal == .snooze, content.categoryIdentifier != AlertDismissal.snooze.rawValue {
+                    return nil
+                }
+                return notification.request.identifier
+            }
+            guard !ids.isEmpty else { return }
+            Task { @MainActor in
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+            }
         }
     }
 
@@ -187,6 +223,7 @@ final class BannerNotifier: NSObject, UNUserNotificationCenterDelegate {
         content.body = banner.body
         content.threadIdentifier = banner.thread
         content.userInfo = ["card_key": banner.cardKey]
+        if let dismissal = banner.dismissal { content.categoryIdentifier = dismissal.rawValue }
         if banner.sound { content.sound = .default }
         let request = UNNotificationRequest(identifier: banner.id, content: content, trigger: nil)
         let id = banner.id
@@ -246,9 +283,16 @@ final class BannerNotifier: NSObject, UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let key = response.notification.request.content.userInfo["card_key"] as? String
+        let action = response.actionIdentifier
+        nonisolated(unsafe) let finish = completionHandler
         Task { @MainActor in
-            if let key { self.onInspect?(key) }
+            defer { finish() }
+            guard let key else { return }
+            if let dismissal = AlertDismissal(rawValue: action) {
+                await self.onDismissAlert?(key, dismissal)
+            } else if action == UNNotificationDefaultActionIdentifier {
+                self.onInspect?(key)
+            }
         }
-        completionHandler()
     }
 }

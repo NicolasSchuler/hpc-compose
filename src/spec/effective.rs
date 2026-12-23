@@ -674,7 +674,33 @@ fn slurm_mapping_requests_gpu(map: &serde_norway::Mapping) -> bool {
             .is_some_and(super::validation::gres_requests_gpu)
 }
 
+/// The resources a persisted config snapshot asks Slurm for. Fields the spec
+/// leaves to the cluster are `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct SnapshotResources {
+    pub(crate) nodes: Option<u64>,
+    pub(crate) ntasks: Option<u64>,
+    pub(crate) ntasks_per_node: Option<u64>,
+    pub(crate) cpus_per_task: Option<u64>,
+    pub(crate) gpus: Option<u64>,
+    pub(crate) gpus_per_node: Option<u64>,
+    pub(crate) gpus_per_task: Option<u64>,
+    pub(crate) gres: Option<String>,
+    pub(crate) mem: Option<String>,
+    pub(crate) partition: Option<String>,
+}
+
 impl EffectiveComposeConfig {
+    /// The Slurm resources a persisted or publish-redacted config snapshot
+    /// asks for; `None` when it cannot be read.
+    #[must_use]
+    pub(crate) fn snapshot_resources(snapshot_yaml: &str) -> Option<SnapshotResources> {
+        let doc = parse_upgraded_snapshot_yaml(snapshot_yaml).ok()?;
+        let slurm = slurm_section(&doc)?.clone();
+        serde_norway::from_value(serde_norway::Value::Mapping(slurm)).ok()
+    }
+
     /// Parses declared `slurm.phases` directly from a persisted or
     /// publish-redacted config snapshot (upgrading legacy v1 snapshots in
     /// memory) without requiring unrelated fields to remain intact.

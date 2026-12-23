@@ -87,10 +87,18 @@ func viewModelAndTokenChecks(designTokensPath: String?) throws {
     let rankedAll = filteredAndRankedJobs(from: mixed.jobs, filter: .all)
     check(rankedAll.map(\.jobId) == ["40", "50", "30", "20", "10"],
           "ranking orders actionRequired (stable), degraded, active, terminal: \(rankedAll.map(\.jobId))")
-    check(filteredAndRankedJobs(from: mixed.jobs, filter: .active).map(\.jobId) == ["50", "30", "20"],
-          "active filter excludes terminal jobs")
-    check(filteredAndRankedJobs(from: mixed.jobs, filter: .alerts).map(\.jobId) == ["40", "50", "30"],
-          "alerts filter keeps actionRequired and degraded jobs")
+    check(filteredAndRankedJobs(from: mixed.jobs, filter: .bucket(.needsYou)).map(\.jobId) == ["40", "50"],
+          "the Need you count lists failures and running jobs that need action")
+    check(JobFilter.all.toggled(.degraded) == .bucket(.degraded)
+            && JobFilter.bucket(.degraded).toggled(.degraded) == .all
+            && JobFilter.bucket(.degraded).toggled(.healthy) == .bucket(.healthy),
+          "a second click on a count lists every job again")
+    let filteredOut = resolveEmptyListState(
+        snapshot: mixed, snapshotReadError: nil, filter: .bucket(.waiting), searchText: "",
+        nowUnix: 1050, pollIntervalOverride: 30, willRetryAutomatically: false
+    )
+    check(filteredOut.title == "No waiting jobs" && filteredOut.actions == [.showAll],
+          "a filter that hides every job offers the way back: \(filteredOut.title)")
     check(jobMatches(mixed.jobs[1], query: "  LLAMA ") && jobMatches(mixed.jobs[1], query: "20")
             && jobMatches(mixed.jobs[1], query: "gpu-a") && jobMatches(mixed.jobs[1], query: "node1.example")
             && !jobMatches(mixed.jobs[1], query: "nonexistent"),
@@ -147,23 +155,32 @@ func viewModelAndTokenChecks(designTokensPath: String?) throws {
     rememberKey("k4", in: &remembered, maxCount: 3)
     check(remembered == ["k2", "k3", "k4"], "bounded memory evicts oldest keys: \(remembered)")
 
+    // An empty list says one sentence and offers one step; the rest is in
+    // the tooltip.
+    func checkBrief(_ state: EmptyListState) {
+        let sentences = state.detail.components(separatedBy: ". ").count
+        check(sentences == 1 && state.detail.count <= 80 && state.actions.count <= 1,
+              "\(state.title): one sentence and at most one button, not \(state.detail) \(state.actions)")
+    }
+
     // 3. Empty states across first-launch, unreadable, search miss, monitoring states, and tabs.
     let firstLaunch = resolveEmptyListState(
         snapshot: nil, snapshotReadError: nil, filter: .all, searchText: "",
         nowUnix: 1000, pollIntervalOverride: 30, willRetryAutomatically: false
     )
-    check(firstLaunch.title == "Waiting for the first poll" && firstLaunch.actions == [.refresh("Refresh now"), .showExample],
+    check(firstLaunch.title == "Waiting for the first poll" && firstLaunch.actions == [.refresh("Refresh now")],
           "nil snapshot shows first-poll state")
     let corrupt = resolveEmptyListState(
         snapshot: nil, snapshotReadError: "bad json", filter: .all, searchText: "",
         nowUnix: 1000, pollIntervalOverride: 30, willRetryAutomatically: false
     )
-    check(corrupt.title == "Status file unreadable" && corrupt.detail.contains("bad json"),
+    check(corrupt.title == "Status file unreadable" && corrupt.note?.contains("bad json") == true,
           "readError shows unreadable state")
     let searchMiss = resolveEmptyListState(
         snapshot: mixed, snapshotReadError: nil, filter: .all, searchText: "no-such-job",
         nowUnix: 1050, pollIntervalOverride: 30, willRetryAutomatically: false
     )
+    [firstLaunch, corrupt, searchMiss, filteredOut].forEach(checkBrief)
     check(searchMiss.title == "No matching jobs" && searchMiss.actions == [.clearSearch],
           "unmatched search offers clearSearch")
 
@@ -188,6 +205,7 @@ func viewModelAndTokenChecks(designTokensPath: String?) throws {
             nowUnix: 1050, pollIntervalOverride: 30, willRetryAutomatically: true
         )
         check(empty.title == expectedTitle, "monitoringState \(state) -> \(empty.title) (expected \(expectedTitle))")
+        checkBrief(empty)
     }
 
     // The title names a shared cause once; each row keeps only what sets its
@@ -243,11 +261,34 @@ func viewModelAndTokenChecks(designTokensPath: String?) throws {
         check(tally.total == jobs.count && JobTally.Bucket.allCases.map { tally[$0] }.reduce(0, +) == jobs.count,
               "the counts are exclusive and add up to \(jobs.count): \(tally.total)")
         check(tally.unseenCompletions <= tally[.finished], "an unseen completion is a finished job")
+        // A number and the list it opens are the same jobs.
+        for bucket in JobTally.Bucket.allCases {
+            check(filteredAndRankedJobs(from: jobs, filter: .bucket(bucket)).count == tally[bucket],
+                  "\(bucket) lists as many jobs as it counts")
+        }
     }
     let tally = JobTally(mixed.jobs)
-    check(tally[.needsYou] == 2 && tally[.degraded] == 1 && tally[.healthy] == 1 && tally[.queued] == 0
+    check(tally[.needsYou] == 2 && tally[.degraded] == 1 && tally[.healthy] == 1 && tally[.waiting] == 0
             && tally[.finished] == 1 && tally.unseenCompletions == 1,
           "a job that needs you is neither degraded nor healthy: \(tally)")
+
+    // The app and the text bars (tmux, SwiftBar, Waybar) count the same. The
+    // poller calls a queued or starting job `progressing`.
+    let live = try decodeSnap(jobs: [
+        jobJSON(id: "1", state: "PENDING", attention: "progressing"),
+        jobJSON(id: "2", attention: "progressing"),
+        jobJSON(id: "3"), jobJSON(id: "4"),
+        jobJSON(id: "5", attention: "degraded"),
+        jobJSON(id: "6", state: "FAILED", terminal: true, attention: "action_required"),
+        jobJSON(id: "7", state: "FAILED", terminal: true, attention: "action_required", extra: "\"seen\": true"),
+    ]).jobs
+    let ours = JobTally(live) { $0.jobId != "4" }
+    let theirs = fleetCounts(of: live, authRequiredClusters: 0).1
+    check(ours[.waiting] == theirs.progressing && ours[.healthy] == theirs.healthy && ours[.degraded] == theirs.degraded
+            && ours[.needsYou] == theirs.actionRequired && ours[.waiting] == 2,
+          "app and text counts agree: \(ours) \(theirs)")
+    check(ours.lastKnown(.healthy) == 1 && ours.lastKnown(.waiting) == 0 && ours.detail(.healthy) == "2 jobs, 1 last known",
+          "a count says how many of its jobs are only last known: \(ours.detail(.healthy))")
 
     // One line per job from the fourth job on.
     func entries(_ count: Int) throws -> [JobListEntry] {
@@ -279,7 +320,7 @@ func viewModelAndTokenChecks(designTokensPath: String?) throws {
         )]).jobs[0]
     }
     let measured = try outOfMemory(", \"likely_cause\": \"MaxRSS 498/500 GiB\", \"verify_verdict\": \"consistent · 0 errors · 1 warning\"")
-    check(measured.suggestedRemedy == "Raise slurm.mem above 500 GiB, or reduce batch size / --max-model-len.",
+    check(measured.suggestedRemedy == "Raise slurm.mem above 500 GiB or shrink the batch.",
           "the memory remedy names the limit that was hit: \(measured.suggestedRemedy ?? "nil")")
     check(measured.postMortem?.plainOutcome == "OUT_OF_MEMORY" && measured.postMortem?.recordsCheck == "OK (1 warning)",
           "the outcome drops its source and the records check reads as words: \(measured.postMortem?.recordsCheck ?? "nil")")
@@ -304,6 +345,9 @@ func viewModelAndTokenChecks(designTokensPath: String?) throws {
     check(PetTintRole(state: .loading, attention: .progressing, freshness: .live) == .neutral
             && PetTintRole(state: .alert, attention: .degraded, freshness: .live) == .degraded,
           "loading is calm and degraded is amber")
+    check(PetState.celebrating.frames == [.celebrateHop] && PetState.celebrating.frames.count == 1
+            && PetState.alert.frames == [.alertBounce] && PetState.alert.frames.count == 1,
+          "celebrating and alert stay single-frame instead of looping forever")
 
     // The parts of a toast: a verb that is never cut, the name, the rest.
     let arrayToast = pending.first { if case .array = $0 { return true } else { return false } }

@@ -72,8 +72,10 @@ pub(crate) struct WatchPrefs {
     pub(super) metrics_refresh: Duration,
     pub(super) mouse: bool,
     pub(super) sstat_bin: String,
+    /// `scancel` for withdrawing a job that is still queued.
+    pub(super) scancel_bin: String,
     pub(crate) quit_action: QuitAction,
-    /// Disable mutating TUI actions (`r` restart, `c` graceful stop).
+    /// Disable mutating TUI actions (`r` restart, `c` stop or withdraw).
     pub(crate) readonly: bool,
     /// Offline archive replay mode (`watch --archive-root`).
     pub(crate) archive_mode: bool,
@@ -102,6 +104,7 @@ impl Default for WatchPrefs {
             metrics_refresh: METRICS_REFRESH_INTERVAL,
             mouse: false,
             sstat_bin: "sstat".to_string(),
+            scancel_bin: "scancel".to_string(),
             quit_action: QuitAction::Detach,
             readonly: false,
             archive_mode: false,
@@ -138,6 +141,7 @@ impl WatchPrefs {
                 .or(settings.mouse)
                 .unwrap_or(false),
             sstat_bin: "sstat".to_string(),
+            scancel_bin: "scancel".to_string(),
             quit_action: QuitAction::Detach,
             readonly: false,
             archive_mode: false,
@@ -153,10 +157,12 @@ impl WatchPrefs {
     }
 
     /// Resolves prefs from a full [`ResolvedContext`](hpc_compose::context::ResolvedContext),
-    /// threading its configured `sstat` binary override into the background metrics probe.
+    /// threading its configured `sstat` and `scancel` binary overrides into the
+    /// background metrics probe and the withdrawal of a queued job.
     pub(crate) fn from_context(context: &hpc_compose::context::ResolvedContext) -> Self {
         let mut prefs = Self::resolve(&context.watch);
         prefs.sstat_bin = context.binaries.sstat.value.clone();
+        prefs.scancel_bin = context.binaries.scancel.value.clone();
         prefs
     }
 

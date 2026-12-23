@@ -49,6 +49,150 @@ func presentationChecks(
         try JSONDecoder().decode(JobCardSnapshot.self, from: Data(json.utf8))
     }
 
+    // The card's alert is short: the exit code is in the drawer.
+    check(failed.cardAlertLine == "Out of memory: vllm-server was killed on node-01",
+          "the card's alert line: \(failed.cardAlertLine ?? "nil")")
+    check(running.cardAlertLine == nil, "a healthy job has no alert line")
+
+    // Keys of the popover: only plain keys and ⌘ mean something.
+    func key(_ code: UInt16, _ characters: String = "", command: Bool = false, other: Bool = false) -> PopoverKey? {
+        PopoverKey(keyCode: code, characters: characters, command: command, otherModifiers: other)
+    }
+    check(key(125) == .move(1) && key(126) == .move(-1) && key(49) == .toggleDetails && key(36) == .primaryAction
+            && key(53) == .leave && key(37, "l", command: true) == .logs && key(8, "c", command: true) == .copyJobId
+            && key(18, "1", command: true) == .jump(1) && key(25, "9", command: true) == .jump(9),
+          "every documented key is recognized")
+    check(key(29, "0", command: true) == nil && key(0, "a") == nil && key(125, other: true) == nil
+            && key(12, "q", command: true) == nil && key(15, "r", command: true) == nil,
+          "other keys keep their ordinary meaning")
+    // Non-US layouts (e.g. AZERTY) produce punctuation instead of ASCII digits
+    // on the top number row without Shift; physical ANSI keyCodes still jump.
+    let azertyDigits: [(UInt16, String, Int)] = [
+        (18, "&", 1), (19, "é", 2), (20, "\"", 3), (21, "'", 4), (23, "(", 5),
+        (22, "§", 6), (26, "è", 7), (28, "!", 8), (25, "ç", 9),
+    ]
+    for (code, ch, expected) in azertyDigits {
+        check(key(code, ch, command: true) == .jump(expected),
+              "physical keyCode \(code) ('\(ch)') with Command maps to .jump(\(expected))")
+    }
+    check(key(29, "à", command: true) == nil, "physical keyCode 29 (0/à) does not jump")
+    // Reconciling stale selection on Esc (`.leave`): an invisible selection
+    // must be cleared cleanly before falling through to filter clear or close.
+    var sel: String? = "visible"
+    check(resolvePopoverLeave(searchText: "q", selectedJobId: &sel, visibleJobIds: ["visible"], filter: .bucket(.degraded)) == .clearSearch
+            && sel == "visible",
+          "non-empty search clears first")
+    check(resolvePopoverLeave(searchText: "", selectedJobId: &sel, visibleJobIds: ["visible"], filter: .bucket(.degraded)) == .clearSelection
+            && sel == nil,
+          "visible selection clears before filter")
+    sel = "stale-hidden"
+    check(resolvePopoverLeave(searchText: "", selectedJobId: &sel, visibleJobIds: ["visible"], filter: .bucket(.degraded)) == .clearFilter
+            && sel == nil,
+          "stale invisible selection clears and falls through to filter clear")
+    sel = "stale-hidden"
+    check(resolvePopoverLeave(searchText: "", selectedJobId: &sel, visibleJobIds: ["visible"], filter: .all) == .closePopover
+            && sel == nil,
+          "stale invisible selection with no filter clears and falls through to close")
+    check(movedSelection(in: ["a", "b", "c"], from: nil, by: 1) == "a"
+            && movedSelection(in: ["a", "b", "c"], from: nil, by: -1) == "c"
+            && movedSelection(in: ["a", "b", "c"], from: "c", by: 1) == "c"
+            && movedSelection(in: ["a", "b", "c"], from: "gone", by: 1) == "a"
+            && movedSelection(in: [], from: "a", by: 1) == nil,
+          "the selection stops at both ends and starts over when its job is gone")
+    let tasks = try snapshotWith([
+        jobJSON(id: "9_0", state: "COMPLETED", terminal: true, attention: "completed"),
+        jobJSON(id: "9_1", state: "FAILED", terminal: true, attention: "action_required"),
+        jobJSON(id: "8"),
+    ]).jobs
+    let taskEntries = groupedJobList(filteredAndRankedJobs(from: tasks, filter: .all), all: tasks)
+    let arrayIds = Set(tasks.compactMap(arrayGroupId))
+    check(navigableJobs(taskEntries, expandedArrayIds: []).map(\.jobId) == ["9_1", "8"]
+            && navigableJobs(taskEntries, expandedArrayIds: arrayIds).map(\.jobId) == ["9_1", "9_0", "8"],
+          "the arrow keys skip tasks that are folded away: \(navigableJobs(taskEntries, expandedArrayIds: arrayIds).map(\.jobId))")
+
+    // Alerts the user can put aside: a finished job is marked as seen, a live
+    // one snoozed. No snooze mutes a job that needs action, so none is offered.
+    let crashed = try card(jobJSON(id: "71", state: "FAILED", terminal: true, attention: "action_required", remote: "u@login"))
+    let ailing = try card(jobJSON(id: "72", attention: "degraded", profile: nil))
+    check(crashed.dismissal(nowUnix: 1000) == .markSeen
+            && AlertDismissal.markSeen.arguments(for: crashed)
+                == ["ack", "--job", "71", "--profile", "haicore", "--remote", "u@login"],
+          "a failure is marked as seen on its own cluster")
+    check(ailing.dismissal(nowUnix: 1000) == .snooze
+            && AlertDismissal.snooze.arguments(for: ailing) == ["snooze", "--minutes", "60", "--job", "72"],
+          "a degraded job is snoozed")
+    let muted = try card(jobJSON(id: "72", attention: "degraded", extra: "\"snoozed_until_unix\": 2000"))
+    check(muted.isSnoozed(nowUnix: 1999) && muted.dismissal(nowUnix: 1999) == nil
+            && !muted.isSnoozed(nowUnix: 2000) && muted.dismissal(nowUnix: 2000) == .snooze,
+          "a snooze is offered again only once it ran out")
+    let terminalWithSnooze = try card(jobJSON(
+        id: "72b", state: "FAILED", terminal: true, attention: "action_required",
+        extra: "\"snoozed_until_unix\": 9999"
+    ))
+    check(!terminalWithSnooze.isSnoozed(nowUnix: 1000) && terminalWithSnooze.dismissal(nowUnix: 1000) == .markSeen,
+          "a terminal job is never treated as snoozed even if an old snapshot carried snoozed_until_unix")
+    check(try card(jobJSON(id: "73", attention: "action_required")).dismissal(nowUnix: 1000) == nil
+            && card(jobJSON(id: "74", state: "FAILED", terminal: true, attention: "none", seen: true)).dismissal(nowUnix: 1000) == nil,
+          "nothing to put aside: a running job needs action, or the failure was seen")
+    check(AlertDismissal(alertKind: "job.failed") == .markSeen && AlertDismissal(alertKind: "job.degraded") == .snooze
+            && AlertDismissal(alertKind: "job.needs_action") == nil && AlertDismissal(alertKind: "session.sign_in_required") == nil,
+          "a banner's button fits its alert")
+
+    // Snoozing a job never acknowledges urgent transitions; marking as seen acknowledges all for that card.
+    let urgentTransition = try JSONDecoder().decode(
+        AlertTransition.self,
+        from: Data("{\"job_id\":\"72\",\"display_name\":\"j\",\"profile\":\"haicore\",\"kind\":\"degraded\",\"summary\":\"walltime\",\"at_unix\":1000,\"urgent\":true}".utf8)
+    )
+    let nonUrgentTransition = try JSONDecoder().decode(
+        AlertTransition.self,
+        from: Data("{\"job_id\":\"72\",\"display_name\":\"j\",\"profile\":\"haicore\",\"kind\":\"degraded\",\"summary\":\"node\",\"at_unix\":1000,\"urgent\":false}".utf8)
+    )
+    let otherJobTransition = try JSONDecoder().decode(
+        AlertTransition.self,
+        from: Data("{\"job_id\":\"99\",\"display_name\":\"o\",\"profile\":\"haicore\",\"kind\":\"degraded\",\"summary\":\"node\",\"at_unix\":1000,\"urgent\":false}".utf8)
+    )
+    check(!shouldAcknowledgeTransition(urgentTransition, forCardKey: "haicore|/72", dismissal: .snooze)
+            && shouldAcknowledgeTransition(nonUrgentTransition, forCardKey: "haicore|/72", dismissal: .snooze)
+            && !shouldAcknowledgeTransition(otherJobTransition, forCardKey: "haicore|/72", dismissal: .snooze)
+            && shouldAcknowledgeTransition(urgentTransition, forCardKey: "haicore|/72", dismissal: .markSeen),
+          "snooze acknowledges only non-urgent transitions of that card; markSeen acknowledges all of that card")
+
+    // Banner dismissal gating: missing job_card_key, coalesced bursts, and urgent snoozeable alerts get no button.
+    let gatedAlertsJSON = minimal.replacingOccurrences(
+        of: "\"sessions\": []",
+        with: """
+        "sessions": [],
+        "banner_alerts": [
+          {"id": "b1", "kind": "job.failed", "title": "no key", "body": "oom", "urgent": true, "released_at_unix": 999},
+          {"id": "b2", "kind": "job.failed", "title": "empty key", "body": "oom", "urgent": true, "job_card_key": "", "released_at_unix": 998},
+          {"id": "b3", "kind": "job.failed", "title": "burst", "body": "oom (+2 more)", "urgent": true, "job_card_key": "haicore|/71", "released_at_unix": 997},
+          {"id": "b4", "kind": "job.degraded", "title": "urgent deg", "body": "walltime", "urgent": true, "job_card_key": "haicore|/72", "released_at_unix": 996},
+          {"id": "b5", "kind": "job.degraded", "title": "deg", "body": "node", "urgent": false, "job_card_key": "haicore|/72", "released_at_unix": 995},
+          {"id": "b6", "kind": "job.failed", "title": "fail", "body": "oom", "urgent": true, "job_card_key": "haicore|/71", "released_at_unix": 994}
+        ]
+        """
+    )
+    let gatedBanners = try JSONDecoder().decode(BarSnapshot.self, from: Data(gatedAlertsJSON.utf8))
+        .bannersToPost(announced: [], acknowledged: [])
+    let dismissalById = Dictionary(uniqueKeysWithValues: gatedBanners.map { ($0.id, $0.dismissal) })
+    check(dismissalById["b1"] == .some(nil) && dismissalById["b2"] == .some(nil)
+            && dismissalById["b3"] == .some(nil) && dismissalById["b4"] == .some(nil)
+            && dismissalById["b5"] == .some(.snooze) && dismissalById["b6"] == .some(.markSeen),
+          "bannersToPost gates dismissal on non-empty jobCardKey, non-burst body, and non-urgent snooze: \(dismissalById)")
+
+    // The CLI asks again only for a remote job, so only that dialog may
+    // promise it; for a local one the dialog is the last confirmation.
+    for withdraw in [false, true] {
+        let local = StopPrompt(job: try card(jobJSON(id: "70")), withdraw: withdraw)
+        let emptyRemote = StopPrompt(job: try card(jobJSON(id: "70", remote: "")), withdraw: withdraw)
+        let remote = StopPrompt(job: try card(jobJSON(id: "70", remote: "u@login")), withdraw: withdraw)
+        check(local.detail.hasSuffix("Sent as soon as Terminal opens.") && emptyRemote == local,
+              "a local stop says it is sent at once: \(local.detail)")
+        check(remote.detail.hasSuffix("Terminal asks once more first."),
+              "a remote stop says Terminal asks again: \(remote.detail)")
+        check(local.title.contains("70") && local.title == remote.title, "the dialog names the job")
+    }
+
     // One card per job: a job the poller lists several times (its earlier
     // cards carried forward) shows once, as its strongest evidence.
     let running77 = jobJSON(id: "77", observed: 990)
@@ -189,23 +333,31 @@ func presentationChecks(
           "both headline spellings give the queue reason; `None` is no reason")
     let queuedActions = jobActions(for: queued)
     check(queuedActions.change == .withdraw && queuedActions.changeUnavailable == nil
-            && queuedActions.changeTitle == "Withdraw queued job…" && queued.offeredActions == ["watch", "status", "cancel-queued"]
+            && queuedActions.changeTitle == "Withdraw…" && queued.offeredActions == ["watch", "status", "cancel-queued"]
             && queuedActions.logsUnavailable != nil && !queuedActions.shellAllowed,
           "a queued job can be withdrawn (cancel-queued), not stopped gracefully; no logs and no shell")
-    let configuring = try card(jobJSON(id: "503", state: "CONFIGURING", attention: "progressing"))
-    let requeued = try card(jobJSON(id: "504", state: "REQUEUED", attention: "progressing"))
-    check(configuring.lifecycle == .queued && requeued.lifecycle == .running,
-          "PENDING and CONFIGURING are queued, as is_queued_scheduler_state has it")
+    // All 7 queued scheduler states match core CLI JobState::is_queued() and snapshot.rs.
+    for state in ["PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_HOLD", "REQUEUE_FED", "RESV_DEL_HOLD", "SPECIAL_EXIT"] {
+        let q = try card(jobJSON(id: "503", state: state, attention: "progressing"))
+        let qa = jobActions(for: q)
+        check(q.lifecycle == .queued && q.offeredActions == ["watch", "status", "cancel-queued"]
+                && qa.change == .withdraw && qa.logsUnavailable != nil && !qa.shellAllowed,
+              "\(state) must be queued with cancel-queued only (no logs/shell/restart)")
+    }
+    for nonQueued in ["RUNNING", "SUSPENDED", "COMPLETING"] {
+        let r = try card(jobJSON(id: "504", state: nonQueued, attention: "healthy"))
+        check(r.lifecycle == .running, "\(nonQueued) must not be classified as queued")
+    }
     check(jobActions(for: queued, freshness: .stale).changeUnavailable != nil,
           "a queued job seen only on delayed data cannot be withdrawn")
     let runningActions = jobActions(for: running)
     let runningService = try JSONDecoder().decode(
         ServiceBrief.self, from: Data("{\"name\": \"web\", \"status\": \"running\"}".utf8)
     )
-    check(runningActions.change == .requestStop && runningActions.changeTitle == "Request graceful stop…"
+    check(runningActions.change == .requestStop && runningActions.changeTitle == "Stop…"
             && runningActions.changeUnavailable == nil && runningActions.canShell(runningService)
             && runningActions.primaryTitle == "Watch",
-          "a running Slurm job offers Request graceful stop…, Watch, and a shell next to a running service")
+          "a running Slurm job offers Stop…, Watch, and a shell next to a running service")
     let local = try card(jobJSON(id: "local-1797000000-4242", profile: nil))
     check(local.isLocalBackend && !jobActions(for: local).canShell(runningService)
             && local.locationLine == "this machine (local)" && local.clusterName == nil,
@@ -563,6 +715,19 @@ func contractChecks(
             """).utf8))
     check(authOnly.nextFreshnessTickDelay(nowUnix: 1200) == nil,
           "authRequired without live peer items schedules no minute wakeups")
+
+    // Snooze expiry wakes UI even when polling is paused/offline, while ignoring terminal jobs.
+    let offlineSnoozed = try snapshot(
+        [
+            job("722", freshness: "offline", extra: "\"snoozed_until_unix\": 1045"),
+            job("723", state: "FAILED", terminal: true, attention: "action_required", freshness: "offline",
+                extra: "\"snoozed_until_unix\": 1015"),
+        ],
+        fleet: "offline"
+    )
+    check(offlineSnoozed.nextFreshnessTickDelay(nowUnix: 1000) == 45
+            && offlineSnoozed.nextFreshnessTickDelay(nowUnix: 1045) == nil,
+          "nextFreshnessTickDelay wakes at earliest future non-terminal snooze expiry: \(offlineSnoozed.nextFreshnessTickDelay(nowUnix: 1000) ?? 0)")
 
     // Sign-in target & project root resolution never cross-contaminate a profiled session with profile-less jobs.
     let mixedSignIn = try JSONDecoder().decode(BarSnapshot.self, from: Data(minimal

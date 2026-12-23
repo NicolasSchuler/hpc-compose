@@ -2,6 +2,7 @@
 
 use super::charts::{floor_uptime_percent, job_is_cpu_only, sampler_interval_seconds, whole};
 use super::footer::{last_known_state, queued_banner};
+use super::input::BandMode;
 use super::jobs::{ListedJob, same_job};
 use super::liveness::{LivenessBadge, LivenessState};
 use super::model::{WatchFrameModel, job_is_queued};
@@ -11,7 +12,7 @@ use super::services::{service_display_label, waiting_for};
 use super::telemetry::{
     TelemetryTickSample, WatchTelemetry, WatchTerminalSummary, format_bytes_compact,
 };
-use super::text::{fit_line, sanitize_plain_text, visible_width};
+use super::text::{fit_line, pad_line, sanitize_plain_text, visible_width, wrap_words};
 use super::widgets::{
     Glyphs, Tint, compose_left_right, ellipsize, fit_segments, format_compact_duration, gauge_bar,
     memory_usage_text, mib_to_gib,
@@ -21,7 +22,9 @@ use crate::insight::run_telemetry::{
 };
 use crate::insight::service_graph::service_was_launched;
 use crate::job::measurements::{AllocationEvidence, CollectorCoverageScope, UtilizationSummary};
-use crate::job::observations::{JobState, format_walltime_duration, walltime_progress_percent};
+use crate::job::observations::{
+    JobState, PsServiceRow, format_walltime_duration, walltime_progress_percent,
+};
 use crate::term::StyleContext;
 use crate::time_util::{format_duration_human, format_gpu_time};
 use std::path::Path;
@@ -709,6 +712,74 @@ pub(super) fn attention_row_shows_error(m: &WatchFrameModel<'_>) -> bool {
         && !m.snapshot.services.iter().any(service_matches_failure)
 }
 
+/// The service a failed job is explained by: one that ran and failed before
+/// one the failed allocation never started.
+fn failed_service<'m>(m: &'m WatchFrameModel<'_>) -> Option<&'m PsServiceRow> {
+    let mut failing = m
+        .snapshot
+        .services
+        .iter()
+        .filter(|service| service_matches_failure(service));
+    let first = failing.clone().next();
+    failing
+        .find(|service| service_was_launched(service))
+        .or(first)
+}
+
+/// What a failed job's state and exit code say, as labelled sentences: the
+/// likely cause and what to do. An exit code that only the log explains
+/// leads there instead. Empty unless the job failed.
+fn failure_advice(m: &WatchFrameModel<'_>) -> Vec<(&'static str, String)> {
+    let scheduler = &m.snapshot.scheduler;
+    if !(scheduler.terminal && scheduler.failed) {
+        return Vec::new();
+    }
+    let exit_code = failed_service(m)
+        .and_then(|service| service.last_exit_code)
+        .map(i64::from);
+    match crate::terminal_state::diagnose_run(scheduler.attributed_state(), exit_code, None) {
+        Some(diagnosis) => vec![("Cause", diagnosis.likely_cause), ("Fix", diagnosis.fix)],
+        None => vec![(
+            "Next",
+            "read the failing log: e jumps to its last error, L opens all of it".to_string(),
+        )],
+    }
+}
+
+/// `Cause  …` and `Fix  …` under the status of a failed job, each at most
+/// `max_rows` rows. A sentence that does not fit loses its side remark
+/// first; `d` copies the command that explains the failure in full.
+pub(super) fn failure_advice_rows(
+    m: &WatchFrameModel<'_>,
+    g: &Glyphs,
+    width: usize,
+    max_rows: usize,
+) -> Vec<String> {
+    const LABEL: usize = 7;
+    let room = width.saturating_sub(LABEL).max(1);
+    let mut rows = Vec::new();
+    for (label, text) in failure_advice(m) {
+        let text = sanitize_plain_text(&text).replace('`', "");
+        let main = text.split([';', '(']).next().unwrap_or(&text).trim_end();
+        let mut lines = wrap_words(&text, room);
+        if lines.len() > max_rows && main.len() > text.len() / 2 {
+            lines = wrap_words(main, room);
+        }
+        if lines.len() > max_rows {
+            let rest = lines.split_off(max_rows - 1).join(" ");
+            lines.push(ellipsize(&rest, room, g));
+        }
+        for (index, line) in lines.iter().enumerate() {
+            let label = if index == 0 { label } else { "" };
+            rows.push(format!(
+                "{}{line}",
+                m.style.heading(&pad_line(label, LABEL))
+            ));
+        }
+    }
+    rows
+}
+
 pub(super) fn header_attention_row(
     m: &WatchFrameModel<'_>,
     g: &Glyphs,
@@ -781,16 +852,7 @@ pub(super) fn header_attention_row(
             has_major_waste_finding: major_gpu_waste_reason.is_some(),
         });
         if health.tone == RunHealthTone::Failed {
-            // Name the service that ran and failed before one the failed
-            // allocation never started.
-            let failed = services
-                .iter()
-                .find(|service| service_matches_failure(service) && service_was_launched(service))
-                .or_else(|| {
-                    services
-                        .iter()
-                        .find(|service| service_matches_failure(service))
-                });
+            let failed = failed_service(m);
             let mut text = state.into_owned();
             if let Some(service) = failed {
                 text.push_str(&format!(
@@ -809,16 +871,10 @@ pub(super) fn header_attention_row(
             if never > 0 {
                 text.push_str(&format!(" {} {never} not started", g.dot));
             }
-            let exit_code = failed
-                .and_then(|service| service.last_exit_code)
-                .map(i64::from);
-            let remediation =
-                crate::terminal_state::diagnose_run(scheduler.attributed_state(), exit_code, None)
-                    .map(|diagnosis| format!("{}; {}", diagnosis.likely_cause, diagnosis.fix))
-                    .unwrap_or_else(|| {
-                        "press L to read the failing log, d to copy the debug command".to_string()
-                    });
-            text.push_str(&format!(" {} {remediation}", g.dot));
+            // Full chrome gives the cause and the fix rows of their own.
+            if !full_chrome && let Some((_, cause)) = failure_advice(m).first() {
+                text.push_str(&format!(" {} {cause}", g.dot));
+            }
             return toned_lead_row(g.fail, &text, StyleContext::danger, style, width, g);
         }
         // Colour marks the outcome glyph only; the facts stay plain text.
@@ -901,7 +957,7 @@ pub(super) fn header_attention_row(
     if let Some(error) = m.error_banner.as_deref() {
         let error = sanitize_plain_text(error);
         let text = format!(
-            "{error} {} {} {} R retry",
+            "{error} {} {} {} Ctrl-L retry",
             g.dot,
             last_known_state(m),
             g.dot
@@ -963,17 +1019,11 @@ pub(super) fn header_attention_row(
     if job_is_queued(scheduler)
         && JobState::parse(&scheduler.state) != JobState::WaitingForScheduler
     {
-        return style.warning(&ellipsize(&queued_banner(m, g), width, g));
+        let text = queued_banner(m, g);
+        return toned_lead_row(g.busy, &text, StyleContext::warning, style, width, g);
     }
     if let Some(detail) = scheduler.detail.as_deref() {
         let detail = sanitize_plain_text(detail);
-        if m.replay_badge.is_some() {
-            let mut text = format!("RUNNING {} {detail}", g.dot);
-            if let Some(phase) = active_phase_summary(m) {
-                text.push_str(&format!(" {} {phase}", g.dot));
-            }
-            return toned_lead_row(g.busy, &text, StyleContext::warning, style, width, g);
-        }
         return toned_lead_row(g.busy, &detail, StyleContext::warning, style, width, g);
     }
     // A service still waiting on a dependency counts as waiting, never also
@@ -1027,13 +1077,7 @@ pub(super) fn header_attention_row(
         };
         let lead = format!("{} ", style.warning(glyph));
         let room = width.saturating_sub(visible_width(&lead));
-        let mut text = pending.join(&format!(" {} ", g.dot));
-        if m.replay_badge.is_some() {
-            text = format!("RUNNING {} {text}", g.dot);
-            if let Some(phase) = active_phase_summary(m) {
-                text.push_str(&format!(" {} {phase}", g.dot));
-            }
-        }
+        let text = pending.join(&format!(" {} ", g.dot));
         return format!("{lead}{}", ellipsize(&text, room, g));
     }
     if total > 0
@@ -1046,32 +1090,8 @@ pub(super) fn header_attention_row(
     // Colour marks the glyph only; the counts stay plain text.
     let counts = factual_service_counts(m, g);
     let (glyph, text) = counts.split_once(' ').unwrap_or((counts.as_str(), ""));
-    if m.replay_badge.is_some() {
-        let mut replay_text = format!("RUNNING {} {text}", g.dot);
-        if let Some(phase) = active_phase_summary(m) {
-            replay_text.push_str(&format!(" {} {phase}", g.dot));
-        }
-        return toned_lead_row(g.active, &replay_text, StyleContext::info, style, width, g);
-    }
     let room = width.saturating_sub(visible_width(glyph) + 1);
     format!("{} {}", style.success(glyph), ellipsize(text, room, g))
-}
-
-fn active_phase_summary(m: &WatchFrameModel<'_>) -> Option<String> {
-    use crate::job::measurements::LivePhaseStripItemState as State;
-    let strip = m.snapshot.phase_strip.as_ref()?;
-    let active = strip
-        .main_phases
-        .iter()
-        .find(|item| matches!(item.state, State::Active | State::Overrun))?;
-    let mut label = sanitize_plain_text(&active.name).into_owned();
-    if let Some(elapsed) = active.elapsed_seconds {
-        label.push_str(&format!(" {}", format_duration_human(elapsed)));
-        if let Some(limit) = active.expect_seconds {
-            label.push_str(&format!(" / {}", format_duration_human(limit)));
-        }
-    }
-    Some(label)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1200,105 +1220,127 @@ fn styled_phase_chip(
     }
 }
 
+/// Whether the job has declared phases or active phase overlays to show in the
+/// dedicated `PHASE` strip.
+fn has_declared_phases(m: &WatchFrameModel<'_>) -> bool {
+    m.snapshot
+        .phase_strip
+        .as_ref()
+        .is_some_and(|strip| !strip.main_phases.is_empty() || !strip.active_overlays.is_empty())
+}
+
 /// `PHASE ✓ stage_weights 3m 58s ▸ ● train 4h 15m / 5h`: the declared
-/// phases (or the canonical ones), fitted to `width` cells.
-pub(super) fn render_phase_strip(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
+/// phases, fitted to `width` cells; `None` when the job declares none.
+pub(super) fn render_phase_strip(
+    m: &WatchFrameModel<'_>,
+    g: &Glyphs,
+    width: usize,
+) -> Option<String> {
+    if !has_declared_phases(m) {
+        return None;
+    }
     let style = &m.style;
-    if let Some(strip) = &m.snapshot.phase_strip
-        && (!strip.main_phases.is_empty() || !strip.active_overlays.is_empty())
-    {
-        let overlays = strip
-            .active_overlays
-            .iter()
-            .map(|ov| {
-                let tag = format!(
-                    "[{}:{} {}]",
-                    sanitize_plain_text(&ov.track),
-                    sanitize_plain_text(&ov.name),
-                    format_duration_human(ov.elapsed_seconds)
-                );
-                if ov.overrun {
-                    format!("{} {tag}", style.warning(g.warn))
-                } else {
-                    tag
-                }
-            })
-            .collect::<Vec<_>>();
-        let arrow = format!(" {} ", style.muted(g.select));
-        let lead = style.muted("PHASE");
-        let build = |detail: PhaseChipDetail| {
-            let chips = strip
-                .main_phases
-                .iter()
-                .map(|item| styled_phase_chip(style, item.state, &phase_chip_text(item, detail, g)))
-                .collect::<Vec<_>>();
-            let mut line = format!("{lead} {}", chips.join(&arrow));
-            for overlay in &overlays {
-                line.push(' ');
-                line.push_str(overlay);
+    let strip = m.snapshot.phase_strip.as_ref()?;
+    let overlays = strip
+        .active_overlays
+        .iter()
+        .map(|ov| {
+            let tag = format!(
+                "[{}:{} {}]",
+                sanitize_plain_text(&ov.track),
+                sanitize_plain_text(&ov.name),
+                format_duration_human(ov.elapsed_seconds)
+            );
+            if ov.overrun {
+                format!("{} {tag}", style.warning(g.warn))
+            } else {
+                tag
             }
-            line
-        };
-        for detail in [
-            PhaseChipDetail::Full,
-            PhaseChipDetail::CompletedElapsed,
-            PhaseChipDetail::CompletedName,
-        ] {
-            let line = build(detail);
-            if visible_width(&line) <= width {
-                return line;
-            }
-        }
-        // Still too wide: count the completed phases instead of naming them,
-        // then keep whole chips from the active phase on.
+        })
+        .collect::<Vec<_>>();
+    let arrow = format!(" {} ", style.muted(g.select));
+    let lead = style.muted("PHASE");
+    let build = |detail: PhaseChipDetail| {
         let chips = strip
             .main_phases
             .iter()
-            .map(|item| {
-                styled_phase_chip(
-                    style,
-                    item.state,
-                    &phase_chip_text(item, PhaseChipDetail::CompletedName, g),
-                )
-            })
+            .map(|item| styled_phase_chip(style, item.state, &phase_chip_text(item, detail, g)))
             .collect::<Vec<_>>();
-        let done = strip
-            .main_phases
-            .iter()
-            .take_while(|item| {
-                matches!(
-                    item.state,
-                    crate::job::measurements::LivePhaseStripItemState::Completed
-                        | crate::job::measurements::LivePhaseStripItemState::CompletedOverrun
-                )
-            })
-            .count()
-            .min(chips.len().saturating_sub(1));
-        let earlier = if done > 0 {
-            format!("{} {done} done{arrow}", style.success(g.ok))
+        let mut line = if chips.is_empty() {
+            lead.clone()
         } else {
-            String::new()
+            format!("{lead} {}", chips.join(&arrow))
         };
-        let room = width.saturating_sub(visible_width(&lead) + 1 + visible_width(&earlier));
-        let mut line = format!(
-            "{lead} {earlier}{}",
-            fit_segments(&chips[done..], &arrow, room, g, style)
-        );
         for overlay in &overlays {
-            if visible_width(&line) + 1 + visible_width(overlay) <= width {
-                line.push(' ');
-                line.push_str(overlay);
-            }
+            line.push(' ');
+            line.push_str(overlay);
         }
-        return line;
+        line
+    };
+    for detail in [
+        PhaseChipDetail::Full,
+        PhaseChipDetail::CompletedElapsed,
+        PhaseChipDetail::CompletedName,
+    ] {
+        let line = build(detail);
+        if visible_width(&line) <= width {
+            return Some(line);
+        }
     }
+    // Still too wide: count the completed phases instead of naming them,
+    // then keep whole chips from the active phase on.
+    let chips = strip
+        .main_phases
+        .iter()
+        .map(|item| {
+            styled_phase_chip(
+                style,
+                item.state,
+                &phase_chip_text(item, PhaseChipDetail::CompletedName, g),
+            )
+        })
+        .collect::<Vec<_>>();
+    let done = strip
+        .main_phases
+        .iter()
+        .take_while(|item| {
+            matches!(
+                item.state,
+                crate::job::measurements::LivePhaseStripItemState::Completed
+                    | crate::job::measurements::LivePhaseStripItemState::CompletedOverrun
+            )
+        })
+        .count()
+        .min(chips.len().saturating_sub(1));
+    let earlier = if done > 0 {
+        format!("{} {done} done{arrow}", style.success(g.ok))
+    } else {
+        String::new()
+    };
+    let room = width.saturating_sub(visible_width(&lead) + 1 + visible_width(&earlier));
+    let mut line = format!(
+        "{lead} {earlier}{}",
+        fit_segments(&chips[done..], &arrow, room, g, style)
+    );
+    for overlay in &overlays {
+        if visible_width(&line) + 1 + visible_width(overlay) <= width {
+            line.push(' ');
+            line.push_str(overlay);
+        }
+    }
+    Some(line)
+}
 
+/// `✓ queue ▸ ✓ start ▸ ● run ▸ · stop`: where a job without declared
+/// phases stands, or where it failed.
+fn stage_trail(m: &WatchFrameModel<'_>, g: &Glyphs) -> String {
+    let style = &m.style;
     let current = current_canonical_phase(m);
     let stages = [
         (CanonicalPhase::Queue, "queue"),
-        (CanonicalPhase::BootToReady, "boot_to_ready"),
-        (CanonicalPhase::ActiveRun, "active_run"),
-        (CanonicalPhase::Teardown, "teardown"),
+        (CanonicalPhase::BootToReady, "start"),
+        (CanonicalPhase::ActiveRun, "run"),
+        (CanonicalPhase::Teardown, "stop"),
     ];
     let rank = |phase: CanonicalPhase| match phase {
         CanonicalPhase::Queue => 0u8,
@@ -1334,10 +1376,27 @@ pub(super) fn render_phase_strip(m: &WatchFrameModel<'_>, g: &Glyphs, width: usi
         parts.push(item);
     }
     let arrow = format!(" {} ", style.muted(g.select));
-    format!("{} {}", style.muted("PHASE"), parts.join(&arrow))
+    parts.join(&arrow)
 }
 
-/// `JOBS  job 4 of 4 · ‹ 3 earlier  │  ● 94825 train    < > switch · J recent`:
+/// The status row, with the stage trail at its right end where a job
+/// without declared phases leaves room for it.
+pub(super) fn header_status_row(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
+    let status = header_attention_row(m, g, width, true);
+    let declared = has_declared_phases(m);
+    // A run that ended well passed every stage.
+    let done = m.snapshot.scheduler.terminal && !m.snapshot.scheduler.failed;
+    if declared || done || m.band_mode == BandMode::Off {
+        return status;
+    }
+    let trail = stage_trail(m, g);
+    if visible_width(&status) + 3 + visible_width(&trail) > width {
+        return status;
+    }
+    compose_left_right(&status, &trail, width)
+}
+
+/// `JOBS  job 4 of 4 · ‹ 3 earlier  │  ● 94825 train    J list`:
 /// the tracked jobs around the watched one, with its position and how many
 /// jobs did not fit on either side. Job IDs are never cut: a job that does
 /// not fit whole is counted, not shown.
@@ -1369,9 +1428,8 @@ pub(super) fn render_jobs_strip(m: &WatchFrameModel<'_>, g: &Glyphs, width: usiz
         .iter()
         .position(|job| same_job(&job.record, current))
         .unwrap_or(0);
-    // The strip lists the most recent jobs only; `J` opens that same list,
-    // so it is named for what it is.
-    let full_hint = style.muted(&format!("< > switch {} J recent", g.dot));
+    // The footer has the keys that switch jobs.
+    let hint = style.muted("J list");
     let of = if m.jobs_total > total {
         format!(
             "job {} of {total} recent ({} tracked)",
@@ -1418,16 +1476,10 @@ pub(super) fn render_jobs_strip(m: &WatchFrameModel<'_>, g: &Glyphs, width: usiz
         }
         cells + parts.saturating_sub(1) * sep_w
     };
-    // The watched job with its name if that fits, else its ID alone; when
-    // even that needs the room, the key hint shrinks to `J recent`.
+    // The watched job with its name if that fits, else its ID alone.
     let named = segments[current_index].clone();
     let id_only = segment(&m.jobs[current_index], false);
-    let mut hint = full_hint;
-    let mut budget = budget_for(&hint);
-    if used(current_index, current_index + 1, &id_only) > budget {
-        hint = style.muted("J recent");
-        budget = budget_for(&hint);
-    }
+    let budget = budget_for(&hint);
     let current_segment = if used(current_index, current_index + 1, &named) <= budget {
         named
     } else {

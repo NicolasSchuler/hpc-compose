@@ -29,13 +29,14 @@ to find its ID, then add `--job-id 12345` to the Watch command, replacing
 
 **Press `q` to leave Watch.** The job keeps running.
 
-Two keys change the running job. Each asks you to confirm first.
+Two keys change the job. Each asks you to confirm first.
 
 - **`r`** restarts the selected service. The job and other services keep
   running. See [Restart a service](interactive.md#restart-a-service).
 - **`c`** stops the whole job gently, like
   [`cancel --graceful`](runbook.md#cancel-or-down). Logs and records are
-  kept.
+  kept. While the job is still queued, `c` withdraws it from the queue
+  instead.
 
 To turn these keys off, add `--readonly`.
 

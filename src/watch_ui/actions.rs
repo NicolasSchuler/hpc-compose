@@ -1,6 +1,7 @@
 //! Control requests, command hints and clipboard actions.
 
-use super::input::{CopyKey, WatchKey};
+use super::input::CopyKey;
+use crate::job::observations::{JobState, SchedulerStatus};
 use crate::job::repository::{SubmissionBackend, SubmissionRecord, runtime_job_root_for_record};
 use crate::output::HintContext;
 use crate::shell_quote::quote_if_needed_for_display;
@@ -11,10 +12,48 @@ use anyhow::Result;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-/// True when the record's backend runs a file-based control consumer
-/// (both live Slurm batch jobs and local supervisors poll `$CONTROL_DIR`).
-pub(super) fn restart_supported(_record: &SubmissionRecord) -> bool {
-    true
+/// How `c` can end the job in its current state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopMode {
+    /// The job's supervisor runs and reads control requests.
+    Graceful,
+    /// The job is queued: it has no supervisor, and a control request would
+    /// be deleted when it starts. Only Slurm can take it out of the queue.
+    Withdraw,
+    /// Neither applies yet; says why.
+    NotYet(&'static str),
+}
+
+/// The one rule for what `c` and `r` may do, shared by the footer, the help,
+/// the prompt and the check right before sending.
+pub(super) fn stop_mode(record: &SubmissionRecord, scheduler: &SchedulerStatus) -> StopMode {
+    if record.backend == SubmissionBackend::Local {
+        return StopMode::Graceful;
+    }
+    match JobState::parse(&scheduler.state) {
+        JobState::Configuring => StopMode::NotYet("the job is starting; try again once it runs"),
+        JobState::WaitingForScheduler => {
+            StopMode::NotYet("Slurm does not list the job yet; try again in a moment")
+        }
+        JobState::WaitingForAccounting => {
+            StopMode::NotYet("waiting for Slurm accounting; try again in a moment")
+        }
+        JobState::Completing | JobState::StageOut => {
+            StopMode::NotYet("the job is already finishing")
+        }
+        JobState::Suspended | JobState::Stopped => {
+            StopMode::NotYet("the job is paused in Slurm; resume it before signaling services")
+        }
+        state if state.is_queued() => StopMode::Withdraw,
+        JobState::Running | JobState::Resizing | JobState::Signaling => StopMode::Graceful,
+        _ => StopMode::NotYet("job state is not ready for live control; try again in a moment"),
+    }
+}
+
+/// Whether a service can be restarted: only a running supervisor reads the
+/// request.
+pub(super) fn restart_supported(record: &SubmissionRecord, scheduler: &SchedulerStatus) -> bool {
+    stop_mode(record, scheduler) == StopMode::Graceful
 }
 
 /// Writes a file-based restart request for `service` under the job's shared
@@ -28,14 +67,14 @@ pub(super) fn request_service_restart(record: &SubmissionRecord, service: &str) 
     crate::runtime_control::write_restart_request(&control_dir, [service])
 }
 
-/// The command a copy-menu key puts on the clipboard, with a short label
-/// for the notice. Log lines are copied by the session, not here.
 /// Whether a copy-menu command only works against a live job (it reads
 /// from the cluster or opens a shell in the allocation).
 pub(super) fn copy_key_is_live_only(key: CopyKey) -> bool {
     matches!(key, CopyKey::Artifacts | CopyKey::Pull | CopyKey::Shell)
 }
 
+/// The command a copy-menu key puts on the clipboard, with a short label
+/// for the notice. Log lines are copied by the session, not here.
 pub(super) fn copy_menu_command(
     key: CopyKey,
     record: &SubmissionRecord,
@@ -43,109 +82,81 @@ pub(super) fn copy_menu_command(
     hint_context: &HintContext,
     archive_mode: bool,
 ) -> Result<(String, &'static str), &'static str> {
-    let job_id = Some(record.job_id.as_str());
-    let live_only = |text: String, label| {
-        if archive_mode {
-            Err("archive replay: live cluster actions disabled")
-        } else {
-            Ok((text, label))
-        }
+    let label = match key {
+        CopyKey::Logs => "logs command",
+        CopyKey::Stats => "stats command",
+        CopyKey::Debug => "debug command",
+        CopyKey::Export if hint_context.archive_root.is_some() => "verify command",
+        CopyKey::Export => "export command",
+        CopyKey::Artifacts => "artifacts command",
+        CopyKey::Pull => "pull command",
+        CopyKey::Shell if service.is_none() => return Err("shell: no service selected"),
+        CopyKey::Shell => "shell command",
+        CopyKey::LogLine => return Err("log lines are copied from the log pane"),
+        CopyKey::Cancel => return Err("copy menu closed"),
     };
-    let hint = |key| command_hint_for_key_with_context(key, record, service, hint_context);
-    match key {
-        CopyKey::Logs => Ok((hint(WatchKey::LogsHint), "logs command")),
-        CopyKey::Stats => Ok((hint(WatchKey::StatsHint), "stats command")),
-        CopyKey::Debug => Ok((hint(WatchKey::DebugHint), "debug command")),
-        CopyKey::Artifacts => live_only(
-            hint_context.format_command("artifacts", job_id, &["--tarball".to_string()]),
-            "artifacts command",
-        ),
-        CopyKey::Pull => live_only(
-            hint_context.format_command("pull", job_id, &[]),
-            "pull command",
-        ),
-        CopyKey::Shell => match service {
-            None => Err("shell: no service selected"),
-            Some(_) => live_only(hint(WatchKey::ShellHint), "shell command"),
-        },
-        CopyKey::LogLine => Err("log lines are copied from the log pane"),
-        CopyKey::Cancel => Err("copy menu closed"),
+    if archive_mode && copy_key_is_live_only(key) {
+        return Err("archive replay: live cluster actions disabled");
     }
+    Ok((copy_command(key, record, service, hint_context), label))
 }
 
-pub(super) fn command_hint_for_key_with_context(
-    key: WatchKey,
+/// The command itself; empty for the keys that copy no command.
+pub(super) fn copy_command(
+    key: CopyKey,
     record: &SubmissionRecord,
     selected_service: Option<&str>,
     hint_context: &HintContext,
 ) -> String {
+    let job_id = Some(record.job_id.as_str());
+    let service = selected_service
+        .map(|service| {
+            vec![
+                "--service".to_string(),
+                quote_if_needed_for_display(service),
+            ]
+        })
+        .unwrap_or_default();
     match key {
-        WatchKey::DebugHint => hint_context.format_command("debug", Some(&record.job_id), &[]),
-        WatchKey::LogsHint => {
-            let mut extra = Vec::new();
-            if let Some(service) = selected_service {
-                extra.push("--service".to_string());
-                extra.push(quote_if_needed_for_display(service));
-            }
-            extra.push("--lines".to_string());
-            extra.push("200".to_string());
-            hint_context.format_command("logs", Some(&record.job_id), &extra)
+        CopyKey::Debug => hint_context.format_command("debug", job_id, &[]),
+        CopyKey::Stats => hint_context.format_command("stats", job_id, &[]),
+        CopyKey::Pull => hint_context.format_command("pull", job_id, &[]),
+        CopyKey::Artifacts => {
+            hint_context.format_command("artifacts", job_id, &["--tarball".to_string()])
         }
-        WatchKey::StatsHint => hint_context.format_command("stats", Some(&record.job_id), &[]),
-        WatchKey::ExportHint => {
-            if hint_context.archive_root.is_some() {
-                hint_context.format_command(
-                    "status",
-                    Some(&record.job_id),
-                    &["--verify".to_string()],
-                )
-            } else {
-                let mut extra = vec![
-                    "--jobs".to_string(),
-                    quote_if_needed_for_display(&record.job_id),
-                    "--out".to_string(),
-                    quote_if_needed_for_display(&format!("./export-{}", record.job_id)),
-                ];
-                if let Some(remote) = hint_context.remote.as_deref() {
-                    let mut parts = vec![
-                        "hpc-compose".to_string(),
-                        "jobs".to_string(),
-                        "export".to_string(),
-                        format!("--remote={}", quote_if_needed_for_display(remote)),
-                    ];
-                    parts.append(&mut extra);
-                    parts.join(" ")
-                } else {
-                    let mut parts = vec![
-                        "hpc-compose".to_string(),
-                        "jobs".to_string(),
-                        "export".to_string(),
-                    ];
-                    parts.append(&mut extra);
-                    parts.join(" ")
-                }
-            }
+        CopyKey::Shell => hint_context.format_command("shell", job_id, &service),
+        CopyKey::Logs => {
+            let lines = ["--lines".to_string(), "200".to_string()];
+            hint_context.format_command("logs", job_id, &[service, lines.to_vec()].concat())
         }
-        WatchKey::ShellHint => {
-            let mut extra = Vec::new();
-            if let Some(service) = selected_service {
-                extra.push("--service".to_string());
-                extra.push(quote_if_needed_for_display(service));
-            }
-            hint_context.format_command("shell", Some(&record.job_id), &extra)
+        // An archive is already an export: offer to check it instead.
+        CopyKey::Export if hint_context.archive_root.is_some() => {
+            hint_context.format_command("status", job_id, &["--verify".to_string()])
         }
-        _ => String::new(),
+        CopyKey::Export => {
+            let remote = hint_context
+                .remote
+                .as_deref()
+                .map(|remote| format!(" --remote={}", quote_if_needed_for_display(remote)))
+                .unwrap_or_default();
+            format!(
+                "hpc-compose jobs export{remote} --jobs {} --out {}",
+                quote_if_needed_for_display(&record.job_id),
+                quote_if_needed_for_display(&format!("./export-{}", record.job_id)),
+            )
+        }
+        CopyKey::LogLine | CopyKey::Cancel => String::new(),
     }
 }
 
 #[cfg(test)]
 pub(super) fn command_hint_for_key(
-    key: WatchKey,
+    key: CopyKey,
     record: &SubmissionRecord,
     selected_service: Option<&str>,
 ) -> String {
     let ctx = HintContext::from_record(record);
-    command_hint_for_key_with_context(key, record, selected_service, &ctx)
+    copy_command(key, record, selected_service, &ctx)
 }
 
 /// Standard base64 encoding with padding. Inlined to avoid a dependency for the

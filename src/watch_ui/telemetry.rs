@@ -1,5 +1,6 @@
 //! Project measured and sampled telemetry into bounded histories and display evidence.
 
+use super::text::sanitize_plain_text;
 use crate::insight::patterns::{
     DevicePoint, PatternFinding, PatternTick, analyze_telemetry_patterns,
 };
@@ -1148,6 +1149,56 @@ pub(super) fn spec_requests_gpu(record: &SubmissionRecord) -> Option<bool> {
         .config_snapshot_yaml
         .as_deref()
         .and_then(crate::spec::EffectiveComposeConfig::snapshot_requests_gpu)
+}
+
+/// What the job asked Slurm for, in plain words: `2 GPUs`, `8 CPUs`, `32G
+/// memory`. Empty when the spec leaves everything to the cluster.
+pub(super) fn requested_resources(record: &SubmissionRecord) -> Vec<String> {
+    let request = record
+        .config_snapshot_yaml
+        .as_deref()
+        .and_then(crate::spec::EffectiveComposeConfig::snapshot_resources)
+        .unwrap_or_default();
+    let count = |number: u64, noun: &str| {
+        let plural = if number == 1 { "" } else { "s" };
+        format!("{number} {noun}{plural}")
+    };
+    let tasks = request.ntasks.filter(|tasks| *tasks > 1);
+    let tasks_per_node = request.ntasks_per_node.filter(|tasks| *tasks > 1);
+    let multi_task = tasks.is_some() || tasks_per_node.is_some();
+    let cpus = request.cpus_per_task.map(|cpus| {
+        let each = if multi_task { " per task" } else { "" };
+        format!("{}{each}", count(cpus, "CPU"))
+    });
+    let gpus = request
+        .gpus
+        .filter(|gpus| *gpus > 0)
+        .map(|gpus| count(gpus, "GPU"))
+        .or_else(|| {
+            request
+                .gpus_per_node
+                .filter(|gpus| *gpus > 0)
+                .map(|gpus| format!("{} per node", count(gpus, "GPU")))
+        })
+        .or_else(|| {
+            request
+                .gpus_per_task
+                .filter(|gpus| *gpus > 0)
+                .map(|gpus| format!("{} per task", count(gpus, "GPU")))
+        });
+    [
+        request.nodes.map(|nodes| count(nodes, "node")),
+        gpus.or(request.gres),
+        tasks.map(|tasks| count(tasks, "task")),
+        tasks_per_node.map(|tasks| format!("{} per node", count(tasks, "task"))),
+        cpus,
+        request.mem.map(|mem| format!("{mem} memory")),
+        request.partition.map(|name| format!("partition {name}")),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|part| sanitize_plain_text(&part).into_owned())
+    .collect()
 }
 
 pub(super) fn fleet_gpu_util_from_devices(

@@ -14,7 +14,7 @@ Run these commands from the project folder where you submitted the job. Tracked 
 | Per-service readiness, exit codes, and restarts | `hpc-compose ps -f compose.yaml` | `--job-id 12345` targets a specific job. |
 | [Live terminal view](#watch-ui) | `hpc-compose watch -f compose.yaml` | `--hold-on-exit always` keeps the final screen open; `--watch-mode line` prints plain text. |
 | [Service logs](#logs) | `hpc-compose logs -f compose.yaml` | `--follow` streams new lines; `--grep 'error\|oom' --since 30m` filters output. |
-| [Metrics](#metrics) and step statistics | `hpc-compose stats -f compose.yaml` | `--summary` prints rollups; `--by-phase` breaks down phases; `--accounting` adds `sacct` data. |
+| [Metrics](#metrics) and step statistics | `hpc-compose stats -f compose.yaml` | `-v` adds the host, collectors, samples, and Slurm steps; `--by-phase` breaks down phases; `--accounting` adds `sacct` data. |
 | [Compare runs](#diffing-runs) | `hpc-compose diff 12345 12346 -f compose.yaml` | `--jobs a,b,c` builds a matrix; `--html report.html` saves an interactive report. |
 | Structured lifecycle events | `hpc-compose events -f compose.yaml` | `--since`, `--service`, `--kind`, `--attempt`, `--limit`. |
 
@@ -51,9 +51,11 @@ Press `q` to detach from `watch` — your Slurm job keeps running. *(In `dev --t
 
 ### Services table & telemetry panel
 
-While a job is `PENDING`, the log pane shows the queue reason and estimated start time (when Slurm supplies one). Once `RUNNING`, the services table shows state, dependencies (`db ═▶` under **NEEDS**), readiness (`-` if no check is configured), compute node, uptime, restarts, and exit code. After a failure, services that never launched are marked `NOTRUN`.
+While a job is `PENDING`, the header shows how long it has waited, the queue reason and the estimated start time (when Slurm supplies one), and the log pane lists the resources the job asked for. A service that becomes ready lights up for two seconds (not with `NO_COLOR`). Once `RUNNING`, the services table shows state, dependencies (`db ═▶` under **NEEDS**), readiness (`-` if no check is configured), compute node, uptime, restarts, and exit code. After a failure, services that never launched are marked `NOTRUN`.
 
-At `100×30` or larger, `watch` displays the phase strip and live GPU/CPU/VRAM/power charts automatically (smaller terminals show a condensed single-line summary so logs stay readable; narrow panes stack vertically). Press `v` for the **quality overlay** (telemetry uptime, largest gap, collector status, and pattern findings). Stretches with missing samples are hatched (`╱ not observed`, `▒ partial`) so gaps are never mistaken for idle GPUs.
+The header says what state the job is in and which stage it has reached (`queue ▸ start ▸ run ▸ stop`, or the [phases](spec-reference.md#slurmphases) you declared). After a failure it adds the likely **Cause** and the **Fix**.
+
+At `100×30` or larger, `watch` also displays live GPU/CPU/VRAM/power charts (smaller terminals show at most one extra line so logs stay readable; narrow panes stack vertically). Press `v` for the **quality overlay** (telemetry uptime, largest gap, collector status, and pattern findings). Stretches with missing samples are hatched (`╱ not observed`, `▒ partial`) so gaps are never mistaken for idle GPUs.
 
 On a finished or archived job, `watch` reads the exact same summary as `stats --summary` and the HTML report:
 
@@ -78,7 +80,7 @@ Press `?` inside `watch` to list only the shortcuts active in the current mode.
 | `f` | Search within log lines as you type; jumps to the newest match. |
 | `n` / `N` | Jump to the previous (older) or next (newer) search match. |
 | `e` / `E` | Jump to the previous or next error line (`error`, `fatal`, `panic`, `traceback`). |
-| `Space` / `p` | Pause or resume live log following (shows `+N new` while paused). |
+| `Space` | Pause or resume live log following (shows `+N new` while paused). |
 | `PgUp` / `PgDn` | Scroll the log pane by one page. |
 | `Home` / `End` | Jump to the oldest buffered line, or back to live follow. |
 | `a` | Toggle between the selected service log and all service logs merged (arrival order, labeled per service). |
@@ -90,14 +92,13 @@ Press `?` inside `watch` to list only the shortcuts active in the current mode.
 | `v` | Toggle the telemetry quality overlay (uptime, gaps, collector health, pattern findings). |
 | `D` / `F` | Toggle the service dependency graph or the files drawer (logs, artifacts, telemetry, script). |
 | `<` / `>` / `J` | Switch to the previous/next tracked job, or open the recent-jobs picker. |
-| `r` | Prompt (`y` only) to restart the selected service inside the running job (disabled under `--readonly` / `--archive-root`). |
-| `c` | Prompt (`y` only) to stop the job gracefully while keeping logs and records (disabled under `--readonly` / `--archive-root`). |
-| `R` | Refresh scheduler state immediately. |
-| `d` / `l` / `s` / `x` / `X` | Copy the exact `debug`, `logs`, `stats`, `jobs export`, or `shell --service` command for the current job/service. |
-| `y` | Open the copy menu (`l`/`a`/`p`/`s`/`d`/`h` for commands, `y` to copy the current log line). |
+| `r` | Prompt (`y` only) to restart the selected service once the job runs (disabled under `--readonly` / `--archive-root`). |
+| `c` | Prompt (`y` only) to stop a running job gracefully while keeping logs and records, or to withdraw a queued job with `scancel --state=PENDING` (disabled under `--readonly` / `--archive-root`). |
+| `y` | Open the copy menu: one more key copies the exact `logs`, `artifacts`, `pull`, `stats`, `debug`, `shell` or `jobs export` command, or the current log line. |
+| `d` | Copy the `debug` command (after a failure). |
 | `L` | Open the full selected service log in `$PAGER` (default `less -R +G`). |
 | `m` | Toggle mouse-wheel scrolling (off by default so native terminal text selection works). |
-| `Ctrl-L` | Redraw the screen. |
+| `Ctrl-L` | Refresh the job state now and redraw the screen. |
 | `?` / `Esc` | Open help / close overlays, clear active filters, or exit zoom. |
 | `q` / `Ctrl-C` | Detach from `watch` (the Slurm job keeps running). |
 
@@ -130,7 +131,7 @@ Each service writes its own log at `<runtime-root>/<job-id>/logs/<service>.log`,
 
 Every run automatically records a redaction-safe hardware snapshot in `<runtime-root>/<job-id>/host.json` (CPU, memory, GPU model/driver/VRAM, Slurm version). When `slurm.metrics` is enabled, periodic samplers also write [JSONL](glossary.md#jsonl) files under `<runtime-root>/<job-id>/metrics/` (`gpu.jsonl`, `cpu.jsonl`, `coverage.jsonl`, `slurm.jsonl`, `steps.jsonl`).
 
-Run `hpc-compose stats --summary -f compose.yaml` for a whole-run rollup:
+Run `hpc-compose stats -f compose.yaml` for a whole-run rollup. A finished job shows its summary and requested vs used resources; add `-v` for the host, the collectors, the last samples, and the Slurm steps:
 
 ```text
 Summary:
@@ -138,7 +139,6 @@ Summary:
   time to ready:     16m 59s
   wall time:         55m 09s
   telemetry uptime:  97.0% (53m 18s observed, 1m 53s not observed)
-  unobserved tail:   2s (after sampler stop)
   cpu util:          min 0.0%  mean 36.4%  p95 52.3%  max 53.0% (1326 samples)
   gpu util:          min 0.1%  mean 51.8%  p95 91.1%  max 95.2% (645 samples)
   peak gpu mem:      63173 MiB

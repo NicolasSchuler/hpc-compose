@@ -595,12 +595,15 @@ pub(crate) enum SchedulerTone {
 /// token. Kept in lockstep with `JobState::scheduler_tone` across every
 /// documented Slurm state (`TST-09`).
 pub(crate) fn classify_scheduler_state(state: &str) -> SchedulerTone {
-    let token = state
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches('+')
-        .to_ascii_uppercase();
+    // The state may follow its one-character status symbol (e.g. `● RUNNING`, `+ COMPLETED`, `x FAILED`).
+    let mut parts = state.split_whitespace();
+    let first = parts.next().unwrap_or_default();
+    let raw = if is_leading_state_symbol(first) {
+        parts.next().unwrap_or(first)
+    } else {
+        first
+    };
+    let token = raw.trim_end_matches('+').to_ascii_uppercase();
     match token.as_str() {
         "RUNNING" => SchedulerTone::Running,
         "COMPLETED" => SchedulerTone::Completed,
@@ -612,6 +615,13 @@ pub(crate) fn classify_scheduler_state(state: &str) -> SchedulerTone {
         | "LAUNCH_FAILED" | "RECONFIG_FAIL" | "REVOKED" => SchedulerTone::Failed,
         _ => SchedulerTone::Other,
     }
+}
+
+fn is_leading_state_symbol(token: &str) -> bool {
+    matches!(
+        token,
+        "\u{25cf}" | "*" | "\u{2713}" | "+" | "\u{25cb}" | "o" | "!" | "\u{2717}" | "x"
+    )
 }
 
 /// Stream-bound styling and glyph selection.
@@ -795,7 +805,14 @@ impl StyleContext {
     /// Search-match emphasis (reverse video).
     #[must_use]
     pub(crate) fn highlight(&self, text: &str) -> String {
-        self.paint(text, |t| t.reversed().to_string())
+        // Dimmed text ends with a full reset, which would end the reverse
+        // video in the middle: turn it on again after each one.
+        self.paint(text, |t| {
+            t.replace("\u{1b}[0m", "\u{1b}[0m\u{1b}[7m")
+                .replace("\u{1b}[m", "\u{1b}[m\u{1b}[7m")
+                .reversed()
+                .to_string()
+        })
     }
 
     // --- badges (bold) ---------------------------------------------------
@@ -980,12 +997,25 @@ impl StyleContext {
     /// that carry no verdict (unknown or local pseudo states).
     #[must_use]
     pub(crate) fn scheduler_state_glyph(&self, state: &str) -> Option<String> {
+        let symbol = self.scheduler_state_symbol(state)?;
+        Some(match classify_scheduler_state(state) {
+            SchedulerTone::Running => self.success(symbol),
+            SchedulerTone::Completed => self.info(symbol),
+            SchedulerTone::Waiting | SchedulerTone::Interrupted => self.warning(symbol),
+            SchedulerTone::Failed => self.danger(symbol),
+            SchedulerTone::Other => symbol.to_string(),
+        })
+    }
+
+    /// The verdict glyph for a scheduler state without its color.
+    #[must_use]
+    pub(crate) fn scheduler_state_symbol(&self, state: &str) -> Option<&'static str> {
         match classify_scheduler_state(state) {
-            SchedulerTone::Running => Some(self.success(self.glyph_active())),
-            SchedulerTone::Completed => Some(self.info(self.glyph_ok())),
-            SchedulerTone::Waiting => Some(self.warning(self.glyph_waiting())),
-            SchedulerTone::Interrupted => Some(self.warning(self.glyph_warn())),
-            SchedulerTone::Failed => Some(self.danger(self.glyph_fail())),
+            SchedulerTone::Running => Some(self.glyph_active()),
+            SchedulerTone::Completed => Some(self.glyph_ok()),
+            SchedulerTone::Waiting => Some(self.glyph_waiting()),
+            SchedulerTone::Interrupted => Some(self.glyph_warn()),
+            SchedulerTone::Failed => Some(self.glyph_fail()),
             SchedulerTone::Other => None,
         }
     }
@@ -1740,5 +1770,46 @@ mod tests {
         // Long payloads are capped at 256 chars.
         let huge = "a".repeat(400);
         assert_eq!(sanitize_notification_text(&huge).chars().count(), 256);
+    }
+
+    #[test]
+    fn a_highlight_survives_dimmed_text_inside_it() {
+        let style = StyleContext::for_test(true, true);
+        let row = style.highlight(&format!("a {} b", style.muted("dim")));
+        let after = row.split("dim").nth(1).expect("text after the dimmed part");
+        assert!(after.starts_with("\u{1b}[0m\u{1b}[7m b"), "{row:?}");
+        let short_reset = style.highlight("a \u{1b}[m b");
+        assert!(
+            short_reset.contains("\u{1b}[m\u{1b}[7m b"),
+            "{short_reset:?}"
+        );
+    }
+
+    #[test]
+    fn classify_scheduler_state_accepts_status_symbols_and_rejects_arbitrary_prefixes() {
+        let unicode = StyleContext::for_test(false, true);
+        let ascii = StyleContext::for_test(false, false);
+        for (state, tone) in [
+            ("RUNNING", SchedulerTone::Running),
+            ("COMPLETED", SchedulerTone::Completed),
+            ("PENDING", SchedulerTone::Waiting),
+            ("CANCELLED", SchedulerTone::Interrupted),
+            ("FAILED", SchedulerTone::Failed),
+        ] {
+            assert_eq!(classify_scheduler_state(state), tone);
+            let uni_sym = unicode
+                .scheduler_state_symbol(state)
+                .expect("unicode symbol");
+            assert_eq!(
+                classify_scheduler_state(&format!("{uni_sym} {state}")),
+                tone
+            );
+            let asc_sym = ascii.scheduler_state_symbol(state).expect("ascii symbol");
+            assert_eq!(
+                classify_scheduler_state(&format!("{asc_sym} {state}")),
+                tone
+            );
+        }
+        assert_eq!(classify_scheduler_state("a FAILED"), SchedulerTone::Other);
     }
 }

@@ -803,6 +803,19 @@ fn ack_and_snooze_are_cluster_qualified_and_suppress_non_urgent_alerts() {
     assert!(remote_card.get("snoozed_until_unix").is_none());
     assert!(job_root.join("annotations.jsonl").exists());
 
+    // Without a job directory the job is muted just the same, and nothing is
+    // written beside the job: the menu bar app does not know the directory.
+    fs::remove_file(job_root.join("annotations.jsonl")).unwrap();
+    let unannotated = run_bar(&config_dir, &state_dir, &["snooze", "--job", "501"]);
+    assert!(
+        unannotated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unannotated.stderr)
+    );
+    let muted = read_json(&state_dir.join("snapshot.json"));
+    assert!(muted["snoozed_until_unix"].as_u64() > after_snooze["snoozed_until_unix"].as_u64());
+    assert!(!job_root.join("annotations.jsonl").exists());
+
     // Local 501 degrades (non-urgent -> suppressed by snooze), while haicore/501
     // fails (urgent + other cluster -> delivered!).
     write_job(&local_root, "degraded", "RUNNING", false);
@@ -853,6 +866,17 @@ fn ack_and_snooze_are_cluster_qualified_and_suppress_non_urgent_alerts() {
     assert_eq!(remote_card["attention"], json!("none"));
     assert_eq!(local_card["seen"], json!(false));
     assert_eq!(local_card["attention"], json!("degraded"));
+
+    // The next poll reads the same failure again: it stays acknowledged and
+    // is not counted as an alert.
+    assert_eq!(after_ack["counts"]["action_required"], json!(0));
+    let next: Value = serde_json::from_str(&poll(
+        &config_dir,
+        &state_dir,
+        &["--json", "--no-desktop-notify"],
+    ))
+    .unwrap();
+    assert_eq!(next["counts"]["action_required"], json!(0), "{next}");
 }
 
 #[test]
@@ -870,19 +894,30 @@ fn shared_profile_never_transfers_an_ack_or_snooze_to_another_host() {
     }
     let mut snapshot = demo_snapshot(1_000);
     snapshot.demo = false;
-    let mut first = snapshot.jobs[0].clone();
-    first.job_id = "501".into();
-    first.profile = Some("gpu".into());
-    first.remote = Some("u@cluster-a".into());
-    let mut second = first.clone();
-    second.remote = Some("u@cluster-b".into());
-    snapshot.jobs = vec![first, second];
+    let mut first_terminal = snapshot.jobs[0].clone();
+    first_terminal.job_id = "501".into();
+    first_terminal.profile = Some("gpu".into());
+    first_terminal.remote = Some("u@cluster-a".into());
+    let mut second_terminal = first_terminal.clone();
+    second_terminal.remote = Some("u@cluster-b".into());
+    let mut first_running = snapshot.jobs.iter().find(|j| !j.terminal).unwrap().clone();
+    first_running.job_id = "502".into();
+    first_running.profile = Some("gpu".into());
+    first_running.remote = Some("u@cluster-a".into());
+    let mut second_running = first_running.clone();
+    second_running.remote = Some("u@cluster-b".into());
+    snapshot.jobs = vec![
+        first_terminal,
+        second_terminal,
+        first_running,
+        second_running,
+    ];
     write_snapshot_atomic(&state_dir, &snapshot).unwrap();
     fs::write(
         state_dir.join("brain-state.json"),
         json!({
             "seen_terminal_jobs": ["gpu/501"],
-            "snoozed_jobs_until_unix": {"gpu/501": u64::MAX}
+            "snoozed_jobs_until_unix": {"gpu/502": u64::MAX}
         })
         .to_string(),
     )
@@ -898,35 +933,85 @@ fn shared_profile_never_transfers_an_ack_or_snooze_to_another_host() {
     assert!(!incomplete.status.success());
     assert!(String::from_utf8_lossy(&incomplete.stderr).contains("--remote"));
     assert_eq!(read_snapshot(&state_dir).unwrap(), snapshot);
-    for action in ["ack", "snooze"] {
-        let mut args = vec![
-            action,
+
+    // Snoozing a terminal job is rejected cleanly.
+    let bad_snooze = run_bar(
+        &config_dir,
+        &state_dir,
+        &[
+            "snooze",
             "--job",
             "501",
             "--profile",
             "gpu",
             "--remote",
             "u@cluster-a",
-        ];
-        if action == "snooze" {
-            args.extend(["--job-root", job_root.to_str().unwrap(), "--minutes", "30"]);
-        }
-        let output = run_bar(&config_dir, &state_dir, &args);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+            "--minutes",
+            "30",
+        ],
+    );
+    assert!(!bad_snooze.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_snooze.stderr).contains("already finished"),
+        "{}",
+        String::from_utf8_lossy(&bad_snooze.stderr)
+    );
+
+    let ack_out = run_bar(
+        &config_dir,
+        &state_dir,
+        &[
+            "ack",
+            "--job",
+            "501",
+            "--profile",
+            "gpu",
+            "--remote",
+            "u@cluster-a",
+        ],
+    );
+    assert!(
+        ack_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ack_out.stderr)
+    );
+    let snooze_out = run_bar(
+        &config_dir,
+        &state_dir,
+        &[
+            "snooze",
+            "--job",
+            "502",
+            "--profile",
+            "gpu",
+            "--remote",
+            "u@cluster-a",
+            "--job-root",
+            job_root.to_str().unwrap(),
+            "--minutes",
+            "30",
+        ],
+    );
+    assert!(
+        snooze_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&snooze_out.stderr)
+    );
     let saved = read_snapshot(&state_dir).unwrap();
     assert!(saved.jobs[0].seen);
-    assert!(saved.jobs[0].snoozed_until_unix.is_some());
     assert_eq!(saved.jobs[1], snapshot.jobs[1]);
+    assert!(saved.jobs[2].snoozed_until_unix.is_some());
+    assert_eq!(saved.jobs[3], snapshot.jobs[3]);
     let persisted = load_seen_state(&state_dir);
     assert!(persisted.is_job_seen(Some("gpu"), Some("u@cluster-a"), "501"));
     assert!(!persisted.is_job_seen(Some("gpu"), Some("u@cluster-b"), "501"));
+    assert!(
+        persisted
+            .snooze_until(Some("gpu"), Some("u@cluster-a"), "502", 0)
+            .is_some()
+    );
     assert_eq!(
-        persisted.snooze_until(Some("gpu"), Some("u@cluster-b"), "501", 0),
+        persisted.snooze_until(Some("gpu"), Some("u@cluster-b"), "502", 0),
         None
     );
 }
@@ -1506,4 +1591,262 @@ fn add_command_discovers_specs_handles_flags_duplicates_dry_run_and_errors() {
         fs::read_to_string(broken_cfg.join("projects.toml")).unwrap(),
         broken_body
     );
+}
+
+#[test]
+fn ack_prunes_banner_alerts_and_snooze_prunes_only_non_urgent_and_skips_zero_annotation() {
+    use hpc_compose_bar::snapshot::{
+        AlertTransition, BannerAlert, TransitionKind, demo_snapshot, read_snapshot,
+        write_snapshot_atomic,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("config");
+    let state_dir = tmp.path().join("state");
+    let job_root = tmp.path().join("job-root");
+    for dir in [&config_dir, &state_dir, &job_root] {
+        fs::create_dir_all(dir).unwrap();
+    }
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut snap = demo_snapshot(now);
+    snap.demo = false;
+    let mut terminal_job = snap.jobs.iter().find(|j| j.terminal).unwrap().clone();
+    terminal_job.job_id = "601".into();
+    terminal_job.profile = None;
+    terminal_job.remote = None;
+    terminal_job.seen = false;
+    let mut live_job = snap.jobs.iter().find(|j| !j.terminal).unwrap().clone();
+    live_job.job_id = "602".into();
+    live_job.profile = None;
+    live_job.remote = None;
+    live_job.attention = hpc_compose_bar::snapshot::VisualAttention::Degraded;
+    snap.jobs = vec![terminal_job.clone(), live_job.clone()];
+    snap.transitions = vec![
+        AlertTransition {
+            job_id: "601".into(),
+            display_name: terminal_job.display_name.clone(),
+            profile: None,
+            remote: None,
+            kind: TransitionKind::Failed,
+            summary: "oom".into(),
+            at_unix: now,
+            urgent: true,
+        },
+        AlertTransition {
+            job_id: "602".into(),
+            display_name: live_job.display_name.clone(),
+            profile: None,
+            remote: None,
+            kind: TransitionKind::Degraded,
+            summary: "node silent".into(),
+            at_unix: now,
+            urgent: false,
+        },
+        AlertTransition {
+            job_id: "602".into(),
+            display_name: live_job.display_name.clone(),
+            profile: None,
+            remote: None,
+            kind: TransitionKind::Degraded,
+            summary: "walltime critical".into(),
+            at_unix: now,
+            urgent: true,
+        },
+    ];
+    snap.banner_alerts = vec![
+        BannerAlert {
+            id: "a-601".into(),
+            kind: "job.failed".into(),
+            title: "601 failed".into(),
+            body: "oom".into(),
+            urgent: true,
+            job_card_key: Some("|/601".into()),
+            session_key: None,
+            released_at_unix: now,
+            failed_sinks: Vec::new(),
+        },
+        BannerAlert {
+            id: "a-602-non-urgent".into(),
+            kind: "job.degraded".into(),
+            title: "602 degraded".into(),
+            body: "node silent".into(),
+            urgent: false,
+            job_card_key: Some("|/602".into()),
+            session_key: None,
+            released_at_unix: now,
+            failed_sinks: Vec::new(),
+        },
+        BannerAlert {
+            id: "a-602-urgent".into(),
+            kind: "job.needs_action".into(),
+            title: "602 needs action".into(),
+            body: "walltime critical".into(),
+            urgent: true,
+            job_card_key: Some("|/602".into()),
+            session_key: None,
+            released_at_unix: now,
+            failed_sinks: Vec::new(),
+        },
+    ];
+    write_snapshot_atomic(&state_dir, &snap).unwrap();
+
+    // Ack removes 601's banner_alert without touching 602's.
+    let ack = run_bar(&config_dir, &state_dir, &["ack", "--job", "601"]);
+    assert!(
+        ack.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ack.stderr)
+    );
+    let after_ack = read_snapshot(&state_dir).unwrap();
+    assert!(
+        after_ack
+            .banner_alerts
+            .iter()
+            .all(|a| a.job_card_key.as_deref() != Some("|/601")),
+        "ack must prune matching banner_alerts: {:?}",
+        after_ack.banner_alerts
+    );
+    assert_eq!(after_ack.banner_alerts.len(), 2);
+
+    // Snooze on 602 prunes ONLY non-urgent banner_alerts and non-urgent transitions for 602.
+    let snooze = run_bar(
+        &config_dir,
+        &state_dir,
+        &["snooze", "--job", "602", "--minutes", "30"],
+    );
+    assert!(
+        snooze.status.success(),
+        "{}",
+        String::from_utf8_lossy(&snooze.stderr)
+    );
+    let after_snooze = read_snapshot(&state_dir).unwrap();
+    assert_eq!(
+        after_snooze
+            .banner_alerts
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a-602-urgent"],
+        "snooze must prune non-urgent banner_alerts and keep urgent ones"
+    );
+    assert_eq!(
+        after_snooze
+            .transitions
+            .iter()
+            .map(|t| (t.job_id.as_str(), t.urgent))
+            .collect::<Vec<_>>(),
+        vec![("602", true)],
+        "snooze must prune non-urgent transitions and keep urgent ones"
+    );
+
+    // Snooze with --minutes 0 clears the snooze and does NOT write a zero-duration annotation.
+    let unsnooze = run_bar(
+        &config_dir,
+        &state_dir,
+        &[
+            "snooze",
+            "--job",
+            "602",
+            "--minutes",
+            "0",
+            "--job-root",
+            job_root.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        unsnooze.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unsnooze.stderr)
+    );
+    let after_unsnooze = read_snapshot(&state_dir).unwrap();
+    assert!(after_unsnooze.jobs[1].snoozed_until_unix.is_none());
+    assert!(
+        !job_root.join("annotations.jsonl").exists(),
+        "--minutes 0 must not write a zero-duration snooze annotation"
+    );
+}
+
+#[test]
+fn polled_terminal_jobs_never_carry_snoozed_until_unix_and_all_queued_states_emit_cancel_queued() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (config_dir, state_dir, project_root, _hook_log) = local_project_with_hook(tmp.path());
+    let poll_json = || -> Value {
+        serde_json::from_str(&poll(
+            &config_dir,
+            &state_dir,
+            &["--json", "--no-desktop-notify"],
+        ))
+        .unwrap()
+    };
+
+    // Baseline live job 501, snooze it, then transition it to terminal FAILED.
+    write_job_501(&project_root, "running", "RUNNING", false);
+    let _ = poll_json();
+    let snooze = run_bar(
+        &config_dir,
+        &state_dir,
+        &["snooze", "--job", "501", "--minutes", "60"],
+    );
+    assert!(
+        snooze.status.success(),
+        "{}",
+        String::from_utf8_lossy(&snooze.stderr)
+    );
+    write_job_501(&project_root, "failed", "FAILED", true);
+    let after_finish = poll_json();
+    let finished_card = &after_finish["jobs"][0];
+    assert_eq!(finished_card["terminal"], json!(true));
+    assert!(
+        finished_card.get("snoozed_until_unix").is_none(),
+        "terminal job must never carry snoozed_until_unix: {finished_card}"
+    );
+
+    // All 7 queued scheduler states produce cancel-queued and never shell or restart.
+    let queued_states = [
+        "PENDING",
+        "CONFIGURING",
+        "REQUEUED",
+        "REQUEUE_HOLD",
+        "REQUEUE_FED",
+        "RESV_DEL_HOLD",
+        "SPECIAL_EXIT",
+    ];
+    let jobs: Vec<Value> = queued_states
+        .iter()
+        .enumerate()
+        .map(|(idx, state)| {
+            json!({
+                "job_id": format!("{}", 700 + idx),
+                "scheduler_state": state,
+                "scheduler_terminal": false,
+                "attention": { "level": "starting", "headline": format!("{state} (Resources)") },
+                "freshness": { "state": "live" }
+            })
+        })
+        .collect();
+    fs::write(
+        project_root.join("payload.json"),
+        json!({ "schema_version": 1, "jobs": jobs }).to_string(),
+    )
+    .unwrap();
+    let polled = poll_json();
+    let polled_jobs = polled["jobs"].as_array().unwrap();
+    assert_eq!(polled_jobs.len(), queued_states.len());
+    for (card, state) in polled_jobs.iter().zip(queued_states) {
+        let actions: Vec<&str> = card["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            actions,
+            vec!["watch", "status", "cancel-queued"],
+            "queued state {state} must offer cancel-queued and no shell/restart/logs"
+        );
+    }
 }

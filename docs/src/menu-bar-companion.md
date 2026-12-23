@@ -335,9 +335,16 @@ The final rows show poses and a blink.
 
 Batch rests in the menu bar and perks up on hover. A change in the most
 urgent state can trigger one short blink. In the popover, Batch looks
-left and right while working, flattens both ears for an alert, hops on
-completion and sleeps when idle. Reduce Motion and Low Power Mode
-suppress animation.
+left and right while working, flattens both ears for an alert, hops
+once when a job completes and sleeps when idle.
+
+In a long list, healthy and starting running rows draw a ring around the
+job's dot showing how much of its time limit is used. The ring turns amber at
+75 % and orange at 90 %; once a walltime warning triggers, the row switches to
+the warning clock icon instead. A service that has just become ready glows for
+two seconds while the popover is open.
+
+Reduce Motion and Low Power Mode suppress the hop, the glow and the blink.
 
 [![Seven poses from rest through sleep, followed by three 30 millisecond blink frames](brand/batch-poses.svg)](brand/batch-poses.svg)
 
@@ -389,9 +396,12 @@ projects. This can contact remote clusters and send job notifications.
 hpc-compose-bar poll
 ```
 
-The macOS app polls on its own and would replace the example data within
-seconds. To look at the demo there, use a throwaway state directory and start
-the app's executable from the same shell so it inherits the variable:
+In the macOS app, open **Options** (⋯) and choose **Show example data** to
+browse example jobs without touching your real `snapshot.json`, polling, or
+alerts; click **Leave** or press `Esc` to return to your own jobs. To load
+`poll --demo` from the CLI into the app without its background poller replacing
+the snapshot, use a throwaway state directory and start the app's executable
+from the same shell so it inherits the variable:
 
 ```bash
 HPC_COMPOSE_BAR_STATE_DIR="$(mktemp -d)" &&
@@ -402,6 +412,29 @@ HPC_COMPOSE_BAR_STATE_DIR="$(mktemp -d)" &&
 The executable is
 `companions/hpc-compose-bar/macos/.build/bundle/HpcComposeBar.app/Contents/MacOS/hpc-compose-bar-app`.
 Close that shell, or unset the variable, to return to real data.
+
+## Use the macOS Popover
+
+The five counts at the top are also the filters. Click one to list exactly
+those jobs, and click it again to list all jobs. **Waiting** means queued or
+starting. A ring instead of a dot means that the state of at least one of
+these jobs is only last known.
+
+A card says what is wrong, what to try, and offers the one action that helps
+most. The drawer (**Details** on failures, **`N` services** when a job has
+services, or **More** otherwise) holds the evidence, services, and further
+actions. Right-click a job for every action.
+
+| Key | Action |
+| --- | --- |
+| `↑` `↓` | Select a job |
+| `⌘1` to `⌘9` | Select the first to ninth job |
+| `Space` | Open or close the selected job |
+| `Return` | Run the main action of the selected job, such as **Watch** |
+| `⌘L` | Open the logs of the selected job |
+| `⌘C` | Copy the ID of the selected job |
+| `Esc` | Clear the search, the selection, then the filter; then leave example data (if open) or close |
+| `⌘R` | Poll now |
 
 ## What the Actions Do
 
@@ -423,18 +456,17 @@ the job.
 | `shell --service <name>` | Opens an interactive [job step](glossary.md#job-step) next to the service of a running Slurm job | No, but runs inside the allocation |
 | `remote login` | One SSH login so polling can resume, run in the directory of a project on that cluster | No |
 | `restart` | Stops and relaunches services in the running job | Yes |
-| `cancel --graceful` (Request graceful stop) | Stops a running job's services and keeps its records | Yes |
-| `cancel` (Withdraw queued job) | Removes a job that has not started yet and keeps its records | Yes |
+| `cancel --graceful` (**Stop…** in the app) | Stops a running job's services and keeps its records | Yes |
+| `cancel` (**Withdraw…** in the app) | Removes a job that has not started yet and keeps its records | Yes |
 | `up` (rerun) | Submits the current contents of the original Compose files as a new job; the app previews the command first | Yes, submits a new job |
 | `down --graceful` | Stops the job and deletes its tracked state | Yes |
 
 The companion never adds `--yes`, which preserves CLI confirmation whenever
-`hpc-compose` requires it (such as all `--remote` `cancel` and `down` actions).
-Local or on-cluster `cancel` and `down` commands targeting an explicit tracked
-`--job-id` (without `--purge-cache`), `restart`, and CLI
-`hpc-compose-bar open --action rerun` run immediately once handed to the
-terminal; the macOS menu bar app adds its own confirmation dialog before
-handing off stop, withdraw, or rerun actions.
+`hpc-compose` requires it: for every `down`, and for every `--remote` `cancel`.
+A local or on-cluster `cancel` of a tracked `--job-id`, `restart`, and
+`hpc-compose-bar open --action rerun` run as soon as they reach the terminal.
+The macOS app asks first in its own dialog, which says whether the terminal
+will ask again.
 `hpc-compose-bar open --dry-run --json` prints the command with its target
 (job, profile, remote host, project directory, Compose files) and any warning
 about the target, without running it. `hpc-compose-bar copy` exits with
@@ -444,7 +476,10 @@ status 1 and prints the command when no clipboard program accepts it.
 mute it for a while; they send nothing to Slurm. An acknowledgement covers the
 outcome of one finished attempt: it is refused while the job still runs, and
 it lapses when the job runs again (requeued or restarted), so a later failure
-alerts again.
+alerts again. A snooze never mutes a failure.
+
+In the macOS app the same two are **Mark as Seen** and **Snooze 1 Hour**: in an
+open card, in its right-click menu, and on the notification itself.
 
 ## Recover
 

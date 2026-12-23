@@ -1,7 +1,7 @@
 use super::{
     BinaryOverrides, CsvOutputFormat, GlobalCommandOptions, JobsCommands, ReportsCommand, Result,
-    resolve_binary_overrides, resolve_command_binaries, resolve_command_context, resolve_ctx,
-    runtime, usage_error,
+    detail_enabled, resolve_binary_overrides, resolve_command_binaries, resolve_command_context,
+    resolve_ctx, runtime, usage_error,
 };
 
 use hpc_compose::cli::{StatsReceiptBackdrop, StatsReceiptLayout};
@@ -85,6 +85,7 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                         badge_out: badge,
                         include_annotations,
                         offline: options.offline,
+                        details: detail_enabled(options),
                     },
                 )
             }

@@ -22,7 +22,7 @@ mod workspace;
 pub(crate) use cache::{CacheInspectReport, CachePruneReport, CacheSignReport};
 pub(crate) use common::{resolve_output_format, resolve_stats_output_format};
 pub(crate) use hints::{
-    DiagnosisContext, HintContext, archive_inspect_next_commands,
+    DiagnosisContext, HintContext, JobStage, archive_inspect_next_commands,
     archive_inspect_next_commands_for_snapshot, command_context_args, diagnose_tracked_run,
     diagnosis_next_command, diagnosis_next_command_for_context, inspect_next_commands_for_state,
     job_id_hint_for_record, print_next_steps, ready_to_run_next_commands, submit_next_commands,
@@ -49,8 +49,8 @@ pub(crate) use stats::{
     write_stats_snapshot_csv_with_window, write_stats_snapshot_jsonl,
 };
 pub(crate) use status::{
-    print_artifact_export_report, print_events_report, print_ps_snapshot,
-    print_status_snapshot_for_mode,
+    StatusView, print_artifact_export_report, print_events_report, print_ps_snapshot,
+    print_status_view, write_no_logs,
 };
 pub(crate) use submit::{
     CancelOutput, SubmitOutput, SubmitResult, artifact_export_configured, build_submit_endpoints,

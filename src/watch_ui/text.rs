@@ -34,6 +34,36 @@ pub(super) fn sanitize_log_line(raw: &str) -> String {
     blank.unwrap_or_default()
 }
 
+/// Splits plain `text` into lines of at most `width` cells at spaces; a
+/// word longer than a line is split by cells.
+pub(super) fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let word_width = UnicodeWidthStr::width(word);
+        let line_width = UnicodeWidthStr::width(line.as_str());
+        if !line.is_empty() && line_width + 1 + word_width <= width {
+            line.push(' ');
+            line.push_str(word);
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        if word_width <= width {
+            line.push_str(word);
+        } else {
+            let mut parts = wrap_cells(word, width.max(1));
+            line = parts.pop().unwrap_or_default();
+            lines.extend(parts);
+        }
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
 /// Whether an already-sanitized segment shows anything besides color codes
 /// and whitespace.
 pub(super) fn has_visible_text(sanitized: &str) -> bool {

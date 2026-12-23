@@ -97,8 +97,8 @@ pub mod repository {
         write_submission_record, write_submission_record_with_script_bytes,
     };
     pub(crate) use super::record::{
-        find_submission_record_by_id, load_latest_submission_record, protected_image_paths,
-        scan_project_records,
+        find_submission_record_by_id, load_latest_submission_record, no_tracked_job_message,
+        protected_image_paths, scan_project_records,
     };
 }
 
@@ -244,7 +244,9 @@ pub mod lifecycle {
         run_deep_cleanup_report,
     };
     pub(crate) use super::scheduler::pid_is_running;
-    pub(crate) use super::scheduler::{ScancelFailure, cancel_job};
+    pub(crate) use super::scheduler::{
+        ScancelFailure, WithdrawOutcome, cancel_job, withdraw_queued_job,
+    };
 }
 
 /// Export and verify artifacts, annotated runs and portable archives.

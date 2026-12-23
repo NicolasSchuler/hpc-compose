@@ -5,7 +5,7 @@ import SwiftUI
 /// The in-popover companion: a 32x26pt button whose pet loops a two-frame
 /// pose for its mood (1.2 s cycle) only while the popover is open, no job
 /// needs action, and neither Reduce Motion nor Low Power Mode is on. Hovering perks it up with a spring
-/// tilt; clicking makes it hop. It is decoration: the fleet summary has its
+/// tilt; clicking makes it hop, and so does, once, a job that completed. It is decoration: the fleet summary has its
 /// own setting, and the pet's line about the fleet is a tooltip, so nothing
 /// the pet does covers the title or the freshness pill. The pet is drawn for
 /// the fleet's freshness like the menu bar icon: an outline once data is
@@ -17,6 +17,7 @@ struct PetCompanionButton: View {
     @ViewState private var hovering = false
     @ViewState private var celebrating = false
     @ViewState private var hopOffset: CGFloat = 0
+    @ViewState private var hopTask: Task<Void, Never>?
 
     var body: some View {
         let hovered = hovering || vm.previewPetHover
@@ -31,7 +32,7 @@ struct PetCompanionButton: View {
         let tilt = hovered && (vm.motionAllowed || vm.mode == .preview)
         let description = "\(state.statusNote) · \(glance.bubble)"
 
-        Button(action: tapped) {
+        Button(action: hop) {
             TimelineView(.animation(minimumInterval: 0.6, paused: !animate)) { context in
                 let frame = animate ? Int(context.date.timeIntervalSinceReferenceDate / 0.6) : 0
                 let pose: PetPose = hovered
@@ -49,7 +50,7 @@ struct PetCompanionButton: View {
                 .frame(width: 22, height: 22)
                 .foregroundStyle(tint(state: state, attention: attention, freshness: freshness))
             }
-            .frame(width: PopoverLayout.petButtonWidth, height: 26)
+            .frame(width: PopoverLayout.petButtonWidth, height: minimumClickTarget)
             .rotationEffect(.degrees(tilt ? -10 : 0))
             .scaleEffect(tilt ? 1.08 : 1)
             .offset(y: hopOffset)
@@ -61,6 +62,13 @@ struct PetCompanionButton: View {
                 hovering = inside
             }
         }
+        .onChange(of: vm.hopDue && vm.isPopoverShown, initial: true) { _, due in
+            if due, vm.takeHop() { hop() }
+        }
+        .onChange(of: vm.motionAllowed) { _, allowed in
+            if !allowed { cancelHop() }
+        }
+        .onDisappear { cancelHop() }
         .help(description)
         .accessibilityLabel("Batch the lynx")
         .accessibilityValue(description)
@@ -77,15 +85,30 @@ struct PetCompanionButton: View {
         }
     }
 
-    private func tapped() {
+    private func cancelHop() {
+        hopTask?.cancel()
+        hopTask = nil
+        hopOffset = 0
+        celebrating = false
+    }
+
+    private func hop() {
         guard vm.motionAllowed else { return }
+        hopTask?.cancel()
         celebrating = true
         withAnimation(.spring(response: 0.18, dampingFraction: 0.5)) { hopOffset = -4 }
-        Task { @MainActor in
+        hopTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(180))
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) { hopOffset = 0 }
+            guard !Task.isCancelled else { return }
+            if vm.motionAllowed {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) { hopOffset = 0 }
+            } else {
+                hopOffset = 0
+            }
             try? await Task.sleep(for: .milliseconds(420))
+            guard !Task.isCancelled else { return }
             celebrating = false
+            hopTask = nil
         }
     }
 }

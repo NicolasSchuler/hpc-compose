@@ -8,7 +8,7 @@ use super::services::{
     ENDS_JOB_LABEL, READY_COLUMN_MAX_WIDTH, STATE_COLUMN_WIDTH, node_column_width,
     service_display_label, service_ready_label, styled_ready_label, styled_state_label,
 };
-use super::text::{fit_line, pad_line, sanitize_plain_text};
+use super::text::{fit_line, pad_line, sanitize_plain_text, visible_width};
 use super::widgets::{
     Glyphs, ellipsize, ellipsize_middle, ellipsize_start, format_compact_duration, framed_panel,
 };
@@ -232,6 +232,27 @@ pub(super) fn render_dag_view(
         g,
         style,
     )
+}
+
+/// The lifecycle timeline of all services in the order of the table.
+pub(super) fn service_lifecycle_lines(
+    m: &WatchFrameModel<'_>,
+    inner: usize,
+    g: &Glyphs,
+) -> Vec<String> {
+    let names = m
+        .snapshot
+        .services
+        .iter()
+        .map(|service| service.service_name.as_str());
+    let order = names.clone().map(|name| (None, name)).collect::<Vec<_>>();
+    let name_width = names
+        .map(|name| visible_width(&sanitize_plain_text(name)))
+        .chain(std::iter::once("LIFECYCLE".len()))
+        .max()
+        .unwrap_or(0)
+        .min(20);
+    lifecycle_lines(m, &order, name_width, inner, g)
 }
 
 /// The lifecycle timeline: one track per service from start to exit, with

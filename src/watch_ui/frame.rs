@@ -4,8 +4,8 @@ use super::charts::{render_telemetry_digest, render_telemetry_panel};
 use super::footer::footer_rows;
 use super::graph::render_dag_view;
 use super::header::{
-    attention_row_shows_error, header_attention_row, header_gauge_row, header_title_row,
-    render_jobs_strip, render_phase_strip,
+    attention_row_shows_error, failure_advice_rows, header_attention_row, header_gauge_row,
+    header_status_row, header_title_row, render_jobs_strip, render_phase_strip,
 };
 use super::input::{BandMode, InputMode, PaneFocus};
 use super::log_pane::render_logs_pane;
@@ -40,6 +40,9 @@ const THREE_ROW_CHARTS_MIN_HEIGHT: usize = 50;
 const TELEMETRY_PANEL_FORCED_MIN_WIDTH: usize = 60;
 const TELEMETRY_PANEL_FORCED_MIN_HEIGHT: usize = 20;
 const PHASE_STRIP_MIN_HEIGHT: usize = 16;
+/// Header rows at most on a terminal too short for the telemetry panel; the
+/// advice of a failed job may add one.
+const SMALL_HEADER_ROWS: usize = 4;
 /// The jobs strip appears from this height when two or more jobs exist.
 const JOBS_STRIP_MIN_HEIGHT: usize = 14;
 
@@ -89,22 +92,39 @@ pub(super) fn render_watch_frame_model(
     // has to cut a binding to fit beside the telemetry panel.
     if full_chrome && !m.show_help {
         rows.push(fit_line(&header_gauge_row(m, &g, width), width));
-        rows.push(fit_line(&header_attention_row(m, &g, width, true), width));
+        rows.push(fit_line(&header_status_row(m, &g, width), width));
         attention_rendered = true;
+        let small = height < TELEMETRY_PANEL_MIN_HEIGHT;
+        rows.extend(
+            failure_advice_rows(m, &g, width, if small { 1 } else { 2 })
+                .iter()
+                .map(|row| fit_line(row, width)),
+        );
+        // On a small terminal the panes come first: what the header may still
+        // add takes one row in all, and none under the advice of a failure.
+        let mut extra_rows = if small {
+            SMALL_HEADER_ROWS.saturating_sub(rows.len())
+        } else {
+            usize::MAX
+        };
         let show_phase = match m.band_mode {
             BandMode::Off => false,
             BandMode::On => height >= FULL_CHROME_MIN_HEIGHT,
             BandMode::Auto => height >= PHASE_STRIP_MIN_HEIGHT,
         };
-        if m.jobs.len() >= 2 && height >= JOBS_STRIP_MIN_HEIGHT {
-            rows.push(fit_line(&render_jobs_strip(m, &g, width), width));
-        }
         let show_panel = show_telemetry_panel(m, width, height);
         // The phases sit directly above the charts, `PHASE` in line with the
         // chart labels inside the panel's border.
-        if show_phase {
-            let indent = if show_panel { 2 } else { 0 };
-            let strip = render_phase_strip(m, &g, width.saturating_sub(indent));
+        let indent = if show_panel { 2 } else { 0 };
+        let phases = (show_phase && extra_rows > 0)
+            .then(|| render_phase_strip(m, &g, width.saturating_sub(indent)))
+            .flatten();
+        extra_rows = extra_rows.saturating_sub(usize::from(phases.is_some()));
+        if m.jobs.len() >= 2 && height >= JOBS_STRIP_MIN_HEIGHT && extra_rows > 0 {
+            rows.push(fit_line(&render_jobs_strip(m, &g, width), width));
+            extra_rows -= 1;
+        }
+        if let Some(strip) = phases {
             rows.push(fit_line(&format!("{}{strip}", " ".repeat(indent)), width));
         }
         if show_panel {
@@ -112,7 +132,7 @@ pub(super) fn render_watch_frame_model(
                 render_telemetry_panel(m, &g, width, live.is_some(), telemetry_chart_rows(height));
             chart_seconds_per_column = Some(panel.seconds_per_column);
             rows.extend(panel.rows);
-        } else if show_telemetry_digest(m, width, height) {
+        } else if extra_rows > 0 && show_telemetry_digest(m, width, height) {
             rows.push(fit_line(&render_telemetry_digest(m, &g, width), width));
         }
     } else if height >= 9 && !m.show_help {

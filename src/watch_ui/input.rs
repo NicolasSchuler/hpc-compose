@@ -19,9 +19,10 @@ pub(super) enum WatchKey {
     FocusNext,
     TogglePause,
     ToggleAllLogs,
-    DebugHint,
-    LogsHint,
-    StatsHint,
+    /// `d`: copy the debug command of a failed job.
+    CopyDebug,
+    /// A key that no longer acts; the notice says what does.
+    Moved(&'static str),
     Quit,
     /// Ctrl-C: always leaves, even where `q` waits for a larger terminal.
     Interrupt,
@@ -33,11 +34,8 @@ pub(super) enum WatchKey {
     Restart,
     GracefulCancel,
     ToggleEvidence,
-    ExportHint,
-    ShellHint,
     SelectNumber(u8),
     CycleBandMode,
-    Refresh,
     ShowDetail,
     Yank,
     Zoom,
@@ -47,6 +45,7 @@ pub(super) enum WatchKey {
     ErrorOlder,
     ErrorNewer,
     OpenPager,
+    /// Ctrl-L: redraw the screen and read the job state again.
     Redraw,
     Escape,
     ScrollUp,
@@ -124,6 +123,7 @@ pub(super) enum CopyKey {
     Stats,
     Debug,
     Shell,
+    Export,
     /// The log line under the cursor (else the newest line).
     LogLine,
     Cancel,
@@ -142,6 +142,8 @@ pub(super) enum PickerKey {
 pub(super) enum ConfirmAction {
     RestartService,
     GracefulCancel,
+    /// Take a job that is still queued out of the queue.
+    WithdrawQueued,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,6 +179,9 @@ pub(super) enum LogViewMode {
     Selected,
     All,
 }
+
+/// Shown for the keys that copied one command before the copy menu existed.
+pub(super) const COPY_MOVED: &str = "copying moved to y";
 
 /// Which pane receives navigation keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,6 +238,13 @@ pub(super) trait WatchEventSource {
     /// `Ok(None)` means no event arrived within the timeout, which lets the
     /// loop tick its time-based refreshes.
     fn poll_event(&mut self, timeout: Duration, mode: InputMode) -> Result<Option<WatchInput>>;
+
+    /// Polls briefly for an explicit user interrupt (Ctrl-C) while a bounded
+    /// background action is running. Returns `Ok(true)` when Ctrl-C arrived.
+    fn poll_interrupt(&mut self, timeout: Duration) -> Result<bool> {
+        let _ = timeout;
+        Ok(false)
+    }
 }
 
 /// Live terminal event source backed by crossterm.
@@ -241,6 +253,13 @@ pub(super) struct TerminalEventSource;
 impl WatchEventSource for TerminalEventSource {
     fn poll_event(&mut self, timeout: Duration, mode: InputMode) -> Result<Option<WatchInput>> {
         read_watch_event(timeout, mode)
+    }
+
+    fn poll_interrupt(&mut self, timeout: Duration) -> Result<bool> {
+        Ok(matches!(
+            read_watch_event(timeout, InputMode::Normal)?,
+            Some(WatchInput::Normal(WatchKey::Interrupt))
+        ))
     }
 }
 
@@ -273,8 +292,8 @@ pub(super) fn map_key_event(key: KeyEvent, mode: InputMode) -> Option<WatchInput
     if key.kind == KeyEventKind::Release {
         return None;
     }
-    // Control chords never fall through to their plain letters: Ctrl-L
-    // redraws instead of firing `l`, and Ctrl-R does not restart a service.
+    // Control chords never fall through to their plain letters: Ctrl-R does
+    // not restart a service.
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         return match key.code {
             KeyCode::Char('c') => Some(WatchInput::Normal(WatchKey::Interrupt)),
@@ -306,6 +325,7 @@ pub(super) fn map_key_event(key: KeyEvent, mode: InputMode) -> Option<WatchInput
             KeyCode::Char('s') if !alt => CopyKey::Stats,
             KeyCode::Char('d') if !alt => CopyKey::Debug,
             KeyCode::Char('h') if !alt => CopyKey::Shell,
+            KeyCode::Char('x') if !alt => CopyKey::Export,
             KeyCode::Char('y') if !alt => CopyKey::LogLine,
             _ => CopyKey::Cancel,
         };
@@ -350,16 +370,14 @@ pub(super) fn map_key_event(key: KeyEvent, mode: InputMode) -> Option<WatchInput
         KeyCode::Tab | KeyCode::BackTab => WatchKey::FocusNext,
         KeyCode::PageUp => WatchKey::PageUp,
         KeyCode::PageDown => WatchKey::PageDown,
-        KeyCode::Char(' ') | KeyCode::Char('p') => WatchKey::TogglePause,
+        KeyCode::Char(' ') => WatchKey::TogglePause,
+        KeyCode::Char('p') => WatchKey::Moved("pause: press Space"),
         KeyCode::Char('P') => WatchKey::CycleBandMode,
         KeyCode::Char('t') => WatchKey::CycleTelemetryWindow,
         KeyCode::Char('a') => WatchKey::ToggleAllLogs,
-        KeyCode::Char('d') => WatchKey::DebugHint,
-        KeyCode::Char('l') => WatchKey::LogsHint,
+        KeyCode::Char('d') => WatchKey::CopyDebug,
+        KeyCode::Char('l' | 's' | 'x' | 'X') => WatchKey::Moved(COPY_MOVED),
         KeyCode::Char('L') => WatchKey::OpenPager,
-        KeyCode::Char('s') => WatchKey::StatsHint,
-        KeyCode::Char('x') => WatchKey::ExportHint,
-        KeyCode::Char('X') => WatchKey::ShellHint,
         KeyCode::Char('v') => WatchKey::ToggleEvidence,
         KeyCode::Char('c') => WatchKey::GracefulCancel,
         KeyCode::Char('f') => WatchKey::LogSearch,
@@ -371,7 +389,7 @@ pub(super) fn map_key_event(key: KeyEvent, mode: InputMode) -> Option<WatchInput
         KeyCode::Char('w') => WatchKey::ToggleWrap,
         KeyCode::Char('o') => WatchKey::CycleSort,
         KeyCode::Char('r') => WatchKey::Restart,
-        KeyCode::Char('R') => WatchKey::Refresh,
+        KeyCode::Char('R') => WatchKey::Moved("refresh: press Ctrl-L"),
         KeyCode::Char('y') => WatchKey::Yank,
         KeyCode::Char('z') => WatchKey::Zoom,
         KeyCode::Char('m') => WatchKey::ToggleMouse,

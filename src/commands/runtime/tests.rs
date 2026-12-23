@@ -616,11 +616,7 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
         true,
     )
     .expect_err("artifacts should require a tracked submission");
-    assert!(
-        artifacts_err
-            .to_string()
-            .contains("no tracked submission metadata exists")
-    );
+    assert!(artifacts_err.to_string().contains("no tracked job for "));
 
     let logs_err = logs(
         context.clone(),
@@ -634,11 +630,7 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
         None,
     )
     .expect_err("logs should require a tracked submission");
-    assert!(
-        logs_err
-            .to_string()
-            .contains("no tracked submission metadata exists")
-    );
+    assert!(logs_err.to_string().contains("no tracked job for "));
 
     jobs_list(
         false,

@@ -1,12 +1,12 @@
 //! State transitions for a single watched job, independent of terminal control.
 
 use super::actions::{
-    command_hint_for_key_with_context, copy_menu_command, copy_to_clipboard,
-    request_service_restart, restart_supported,
+    StopMode, copy_menu_command, copy_to_clipboard, request_service_restart, restart_supported,
+    stop_mode,
 };
 use super::input::{
-    BandMode, ConfirmAction, ConfirmKey, CopyKey, InputMode, LogViewMode, PaneFocus, PickerKey,
-    SearchKey, TelemetryWindow, WatchHoldState, WatchInput, WatchKey, apply_watch_key,
+    BandMode, COPY_MOVED, ConfirmAction, ConfirmKey, CopyKey, InputMode, LogViewMode, PaneFocus,
+    PickerKey, SearchKey, TelemetryWindow, WatchHoldState, WatchInput, WatchKey, apply_watch_key,
 };
 use super::jobs::{ListedJob, ListedJobState, WatchObservation, same_job};
 use super::liveness::{LivenessBadge, SourceLiveness};
@@ -21,10 +21,11 @@ use super::selection::{
     effective_services, first_failed_service_name, initial_selected_index, preserve_selected_index,
     selected_effective_service,
 };
+use super::services::{newly_ready, service_is_live_ready};
 use super::telemetry::{
     FinishedRun, LiveRunStats, TELEMETRY_RING_CAPACITY, TelemetryTickSample, WatchTelemetry,
     finished_run_history, gpu_is_primary, live_chart_origin, live_pattern_findings,
-    push_recent_sample, push_telemetry_sample, spec_requests_gpu,
+    push_recent_sample, push_telemetry_sample, requested_resources, spec_requests_gpu,
 };
 use super::text::{skip_cells, strip_ansi, visible_width, wrapped_row_count};
 use super::widgets::Glyphs;
@@ -36,6 +37,7 @@ use crate::insight::files::{
 use crate::insight::patterns::PatternFinding;
 use crate::insight::run_telemetry::{PhaseInterval, declared_idle_gpu_intervals};
 use crate::insight::service_graph::ServiceGraph;
+use crate::job::lifecycle::WithdrawOutcome;
 use crate::job::measurements::load_declared_phases_for_record;
 use crate::job::observations::{
     PsServiceRow, PsSnapshot, SchedulerStatus, WalltimeProgress, WatchOutcome,
@@ -60,6 +62,8 @@ const LIVE_FINDINGS_INTERVAL: Duration = Duration::from_secs(5);
 const DECLARED_IDLE_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 const NOTICE_DURATION: Duration = Duration::from_secs(4);
+/// How long the row of a service that just became ready stays lit.
+const NEWLY_READY_DURATION: Duration = Duration::from_secs(2);
 
 /// The outcome to report for `status`: detached while the job runs, else
 /// its terminal result.
@@ -164,6 +168,8 @@ pub(super) enum InputEffect {
     SetMouse(bool),
     /// Watch the job at this index of the jobs list instead.
     SwitchJob(usize),
+    /// Take the queued job out of the queue (calls Slurm, so it can be slow).
+    WithdrawJob,
 }
 
 /// State saved when a search prompt opens, restored on `Esc`.
@@ -251,6 +257,12 @@ pub(super) struct WatchSession<'r> {
     declared_idle_at: Option<Instant>,
     /// Whether the spec asks for GPUs; `None` when it cannot be read.
     gpu_requested: Option<bool>,
+    /// What the job asked Slurm for, shown while it is queued.
+    requested_resources: Vec<String>,
+    /// Services that became ready with a recent snapshot, and per-service
+    /// deadlines until their rows stop lighting up.
+    pub(super) newly_ready: Vec<String>,
+    newly_ready_expiries: Vec<(String, Instant)>,
     archive_time: Option<u64>,
     liveness: SourceLiveness,
     pub(super) status_error: Option<String>,
@@ -495,6 +507,9 @@ impl<'r> WatchSession<'r> {
             declared_idle: Vec::new(),
             declared_idle_at: None,
             gpu_requested,
+            requested_resources: requested_resources(record),
+            newly_ready: Vec::new(),
+            newly_ready_expiries: Vec::new(),
             archive_time,
             liveness,
             status_error: state_error,
@@ -706,14 +721,26 @@ impl<'r> WatchSession<'r> {
         self.notice_until = None;
     }
 
-    /// Expires the transient notice; returns whether the view changed.
-    pub(super) fn expire_notice(&mut self, now: Instant) -> bool {
-        if self.notice_until.is_some_and(|deadline| now >= deadline) {
-            self.notice = None;
-            self.notice_until = None;
-            return true;
+    /// Ends the transient notice and highlight whose time is up; returns
+    /// whether the view changed.
+    pub(super) fn expire_transients(&mut self, now: Instant) -> bool {
+        let is_over = |until: Option<Instant>| until.is_some_and(|deadline| now >= deadline);
+        let notice_over = is_over(self.notice_until);
+        if notice_over {
+            self.clear_notice();
         }
-        false
+        let before_len = self.newly_ready_expiries.len();
+        self.newly_ready_expiries
+            .retain(|(_, deadline)| now < *deadline);
+        let highlight_over = self.newly_ready_expiries.len() != before_len;
+        if highlight_over {
+            self.newly_ready = self
+                .newly_ready_expiries
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect();
+        }
+        notice_over || highlight_over
     }
 
     fn reset_log_view(&mut self) {
@@ -788,6 +815,30 @@ impl<'r> WatchSession<'r> {
             changed = true;
             match result {
                 Ok(snapshot) => {
+                    let ready = newly_ready(&self.snapshot.services, &snapshot.services);
+                    self.newly_ready_expiries.retain(|(name, deadline)| {
+                        now < *deadline
+                            && snapshot.services.iter().any(|service| {
+                                service.service_name == *name && service_is_live_ready(service)
+                            })
+                    });
+                    for name in ready {
+                        let deadline = now + NEWLY_READY_DURATION;
+                        if let Some(entry) = self
+                            .newly_ready_expiries
+                            .iter_mut()
+                            .find(|(existing, _)| *existing == name)
+                        {
+                            entry.1 = deadline;
+                        } else {
+                            self.newly_ready_expiries.push((name, deadline));
+                        }
+                    }
+                    self.newly_ready = self
+                        .newly_ready_expiries
+                        .iter()
+                        .map(|(name, _)| name.clone())
+                        .collect();
                     self.apply_snapshot(*snapshot);
                     self.status_error = None;
                     self.status_ok_at = now;
@@ -1215,6 +1266,8 @@ impl<'r> WatchSession<'r> {
                 .flatten(),
             live_findings: &self.live_findings,
             gpu_requested: self.gpu_requested,
+            requested_resources: &self.requested_resources,
+            newly_ready: &self.newly_ready,
             show_help: self.show_help,
             show_evidence: self.show_evidence,
             band_mode: self.band_mode,
@@ -1321,7 +1374,7 @@ impl<'r> WatchSession<'r> {
             }
             WatchInput::Confirm(key) => {
                 if let InputMode::Confirm(action) = self.input_mode {
-                    self.handle_confirm_key(action, key);
+                    return self.handle_confirm_key(action, key);
                 }
                 InputEffect::None
             }
@@ -1360,6 +1413,7 @@ impl<'r> WatchSession<'r> {
         let what = match action {
             ConfirmAction::RestartService => "Restart",
             ConfirmAction::GracefulCancel => "Stop",
+            ConfirmAction::WithdrawQueued => "Withdrawal",
         };
         self.set_notice(match reason {
             Some(reason) => format!("{what} dismissed ({reason}). No request sent."),
@@ -1376,6 +1430,18 @@ impl<'r> WatchSession<'r> {
         }
         if let Some(error) = &self.status_error {
             return Some(format!("job state could not be checked ({error})"));
+        }
+        // The job can leave or re-enter the queue while the prompt is open.
+        match (action, stop_mode(self.record, &self.snapshot.scheduler)) {
+            // Slurm checks the state again, and an earlier attempt of a
+            // requeued job may have left a finished runtime state behind.
+            (ConfirmAction::WithdrawQueued, StopMode::Withdraw) => return None,
+            (ConfirmAction::WithdrawQueued, StopMode::Graceful) => {
+                return Some("the job has started; press c again to stop it gently".to_string());
+            }
+            (_, StopMode::Graceful) => {}
+            (_, StopMode::Withdraw) => return Some("the job is queued again".to_string()),
+            (_, StopMode::NotYet(reason)) => return Some(reason.to_string()),
         }
         let fresh = match try_load_runtime_state(self.record) {
             Ok(state) => state,
@@ -1410,14 +1476,18 @@ impl<'r> WatchSession<'r> {
         None
     }
 
-    pub(super) fn handle_confirm_key(&mut self, action: ConfirmAction, key: ConfirmKey) {
+    pub(super) fn handle_confirm_key(
+        &mut self,
+        action: ConfirmAction,
+        key: ConfirmKey,
+    ) -> InputEffect {
         if key == ConfirmKey::Cancel {
             self.dismiss_confirm(action, None);
-            return;
+            return InputEffect::None;
         }
         if !self.frame_usable || !self.confirm_visible {
             self.dismiss_confirm(action, Some("its target was not fully on screen"));
-            return;
+            return InputEffect::None;
         }
         let target_service = self.pending_confirm_service.take();
         self.input_mode = InputMode::Normal;
@@ -1425,12 +1495,21 @@ impl<'r> WatchSession<'r> {
         let label = match action {
             ConfirmAction::RestartService => "restart",
             ConfirmAction::GracefulCancel => "graceful stop",
+            ConfirmAction::WithdrawQueued => "withdraw",
         };
         if let Some(reason) = self.confirm_blocker(action, target_service.as_deref()) {
             self.set_notice(format!("{label}: {reason}; no request sent"));
-            return;
+            return InputEffect::None;
         }
         match action {
+            ConfirmAction::WithdrawQueued => {
+                self.set_notice(format!(
+                    "withdrawing job {}{}",
+                    self.record.job_id,
+                    Glyphs::for_style(&self.style).ellipsis
+                ));
+                return InputEffect::WithdrawJob;
+            }
             ConfirmAction::RestartService => {
                 let service = target_service.unwrap_or_default();
                 match request_service_restart(self.record, &service) {
@@ -1464,6 +1543,26 @@ impl<'r> WatchSession<'r> {
                 }
             }
         }
+        InputEffect::None
+    }
+
+    /// Says what a withdrawal did, in the words of the state Slurm reported
+    /// afterwards rather than of the request.
+    pub(super) fn report_withdrawal(&mut self, outcome: Result<WithdrawOutcome>) {
+        let job_id = &self.record.job_id;
+        self.set_notice(match outcome {
+            Ok(WithdrawOutcome::Withdrawn) => format!("job {job_id} withdrawn from the queue"),
+            Ok(WithdrawOutcome::AlreadyStarted { state }) => {
+                format!("job {job_id} had already started ({state}); nothing was withdrawn")
+            }
+            Ok(WithdrawOutcome::AlreadyEnded { state }) => {
+                format!("job {job_id} had already ended ({state}); nothing was withdrawn")
+            }
+            Ok(WithdrawOutcome::Unconfirmed) => {
+                format!("withdrawal of job {job_id} sent; waiting for Slurm to confirm")
+            }
+            Err(err) => format!("withdraw failed: {err:#}"),
+        });
     }
 
     /// Closes every active overlay before switching to a mutually exclusive
@@ -1524,7 +1623,14 @@ impl<'r> WatchSession<'r> {
                     WatchOutcome::Interrupted(self.snapshot.scheduler.clone())
                 }));
             }
-            WatchKey::Redraw => return InputEffect::Redraw,
+            WatchKey::Redraw if self.archive_mode => return InputEffect::Redraw,
+            WatchKey::Redraw => {
+                if self.input_mode == InputMode::Normal {
+                    self.set_notice("refreshing job state");
+                }
+                return InputEffect::Refresh;
+            }
+            WatchKey::Moved(notice) => self.set_notice(notice),
             WatchKey::Help => {
                 self.clear_notice();
                 self.show_help = !self.show_help;
@@ -1613,14 +1719,6 @@ impl<'r> WatchSession<'r> {
                     self.after_selection_change();
                 }
             }
-            WatchKey::Refresh => {
-                if self.archive_mode {
-                    self.set_notice("archive replay: live cluster actions disabled");
-                } else {
-                    self.set_notice("refreshing scheduler state now");
-                    return InputEffect::Refresh;
-                }
-            }
             WatchKey::Yank => {
                 self.show_help = false;
                 self.clear_notice();
@@ -1659,32 +1757,12 @@ impl<'r> WatchSession<'r> {
                     self.files_inventory = Some(self.load_files_inventory());
                 }
             }
-            WatchKey::DebugHint
-            | WatchKey::LogsHint
-            | WatchKey::StatsHint
-            | WatchKey::ExportHint
-            | WatchKey::ShellHint => {
+            // One key away right after a failure; the copy menu has it always.
+            WatchKey::CopyDebug if self.snapshot.scheduler.failed => {
                 self.show_help = false;
-                if key == WatchKey::ShellHint && self.archive_mode {
-                    self.set_notice("archive replay: live cluster actions disabled");
-                } else if key == WatchKey::ShellHint && self.selected_name().is_none() {
-                    self.set_notice("shell hint: no service selected");
-                } else {
-                    let service = self.selected_name();
-                    let command = command_hint_for_key_with_context(
-                        key,
-                        self.record,
-                        service.as_deref(),
-                        &self.hint_context,
-                    );
-                    let notice = match copy_to_clipboard(&command) {
-                        Ok(()) => format!("sent to clipboard (OSC 52): {command}"),
-                        Err(err) => format!("{command}  (copy failed: {err})"),
-                    };
-                    self.set_notice(notice);
-                    self.command_hint = Some(command);
-                }
+                self.handle_copy_key(CopyKey::Debug);
             }
+            WatchKey::CopyDebug => self.set_notice(COPY_MOVED),
             WatchKey::OpenPager => {
                 self.show_help = false;
                 match self.selected_row() {
@@ -1866,8 +1944,8 @@ impl<'r> WatchSession<'r> {
         }
         match self.selected_name() {
             None => self.set_notice("restart: no service selected"),
-            Some(_) if !restart_supported(self.record) => {
-                self.set_notice("restart: not supported for this job");
+            Some(_) if !restart_supported(self.record, &self.snapshot.scheduler) => {
+                self.set_notice("restart: the job is not running yet");
             }
             Some(service) => {
                 self.pending_confirm_service = Some(service);
@@ -1892,8 +1970,20 @@ impl<'r> WatchSession<'r> {
             return;
         }
         if let Some(reason) = self.arming_blocker() {
-            self.set_notice(format!("graceful stop unavailable: {reason}"));
+            self.set_notice(format!("stop unavailable: {reason}"));
             return;
+        }
+        match stop_mode(self.record, &self.snapshot.scheduler) {
+            StopMode::Graceful => {}
+            StopMode::Withdraw => {
+                self.pending_confirm_service = None;
+                self.input_mode = InputMode::Confirm(ConfirmAction::WithdrawQueued);
+                return;
+            }
+            StopMode::NotYet(reason) => {
+                self.set_notice(format!("stop: {reason}"));
+                return;
+            }
         }
         let job_root = runtime_job_root_for_record(self.record);
         let control_dir = crate::runtime_control::control_dir_for_job_root(

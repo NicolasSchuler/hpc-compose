@@ -1,17 +1,18 @@
 //! Render log rows, match indicators and scroll position.
 
-use super::footer::estimated_start_label;
+use super::graph::service_lifecycle_lines;
 use super::input::{LogViewMode, PaneFocus};
 use super::logs::{count_log_matches, line_matches_query, log_line_at};
 use super::model::{LogViewport, WatchFrameModel, job_is_queued};
+use super::preferences::QuitAction;
 use super::services::pane_title;
 use super::text::{
     ANSI_RESET_ALL, fit_line, highlight_matches, pad_line, sanitize_plain_text, skip_cells,
-    strip_ansi, truncate_cell, visible_width, wrap_cells,
+    strip_ansi, truncate_cell, visible_width, wrap_cells, wrap_words,
 };
 use super::widgets::{Glyphs, framed_panel};
 use crate::insight::files::{LogSeverity, log_severity};
-use crate::job::observations::{PsServiceRow, format_walltime_duration, translate_pending_reason};
+use crate::job::observations::PsServiceRow;
 use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
 
@@ -59,7 +60,7 @@ pub(super) fn render_logs_pane(
     };
     if total_lines == 0 {
         if job_is_queued(&m.snapshot.scheduler) {
-            body = queued_panel_lines(m, g)
+            body = queued_panel_lines(m, g, content_width, rows_available)
                 .into_iter()
                 .map(|line| fit_line(&line, content_width))
                 .collect();
@@ -72,6 +73,15 @@ pub(super) fn render_logs_pane(
                 )),
                 content_width,
             ));
+            // A recording without logs still knows when each service ran.
+            if m.archive_mode && content_width >= LIFECYCLE_MIN_WIDTH {
+                body.push(pad_line("", content_width));
+                body.extend(
+                    service_lifecycle_lines(m, content_width, g)
+                        .iter()
+                        .map(|line| fit_line(line, content_width)),
+                );
+            }
         }
     } else {
         let rows = log_display_rows(m, text_width);
@@ -330,47 +340,85 @@ fn log_pane_title(
     parts.join("  ")
 }
 
+/// Below this width the lifecycle tracks are too short to read.
+const LIFECYCLE_MIN_WIDTH: usize = 50;
 const MERGED_ORDER_NOTE: &str = "arrival order, not time-sorted";
 const MERGED_ORDER_NOTE_SHORT: &str = "not time-sorted";
 
-fn queued_panel_lines(m: &WatchFrameModel<'_>, g: &Glyphs) -> Vec<String> {
-    let style = &m.style;
-    let mut lines = vec![
-        String::new(),
-        format!(
-            "  {} {} job has not started",
-            style.warning(&style.heading("QUEUED")),
-            g.dot
-        ),
-    ];
-    let queue = m.snapshot.queue_diagnostics.as_ref();
-    if let Some(reason) = queue.and_then(|queue| queue.pending_reason.as_deref()) {
-        let explanation = translate_pending_reason(reason)
-            .map(|text| format!(" {} {text}", g.dash))
-            .unwrap_or_default();
-        lines.push(format!(
-            "  {}  {}{explanation}",
-            style.muted("reason"),
-            sanitize_plain_text(reason),
-        ));
+/// Batch, the project's lynx, naps while the job waits.
+const NAPPING_LYNX: [&str; 4] = [
+    r"  /'\____/'\   z Z",
+    r"  ( -    - ) z",
+    r"  =\  ''  /=",
+    r"    `----'",
+];
+
+/// Minimum content width required to draw `NAPPING_LYNX` without clipping.
+const NAPPING_LYNX_MIN_WIDTH: usize = 18;
+
+/// What the log pane shows while the job is queued: what it asked for and
+/// what happens next. The header says why it waits, since when, and when
+/// Slurm expects to start it. The lynx shows when there is room for it.
+fn queued_panel_lines(
+    m: &WatchFrameModel<'_>,
+    g: &Glyphs,
+    width: usize,
+    rows: usize,
+) -> Vec<String> {
+    let prose_width = width.saturating_sub(2).max(1);
+    let mut text = vec![String::new()];
+    text.extend(request_lines(m.requested_resources, g, width));
+    for line in wrap_words("Logs appear here when the job starts.", prose_width) {
+        text.push(format!("  {line}"));
     }
-    if let Some(start) = queue.and_then(|queue| queue.start_time.as_deref()) {
-        lines.push(format!(
-            "  {}    {}",
-            style.muted("est."),
-            estimated_start_label(&sanitize_plain_text(start), m.now)
-        ));
+    if m.quit_action == QuitAction::Detach && !m.archive_mode {
+        for line in wrap_words(
+            "You can quit: the job keeps its place in the queue.",
+            prose_width,
+        ) {
+            text.push(m.style.muted(&format!("  {line}")));
+        }
     }
-    let submitted = m.snapshot.record.submitted_at;
-    if submitted > 0 && m.now >= submitted {
-        lines.push(format!(
-            "  {}  {}",
-            style.muted("waited"),
-            format_walltime_duration(m.now - submitted)
-        ));
+    if width >= NAPPING_LYNX_MIN_WIDTH && text.len() + NAPPING_LYNX.len() < rows {
+        let lynx = NAPPING_LYNX.iter().map(|art| m.style.muted(art));
+        text.splice(0..0, std::iter::once(String::new()).chain(lynx));
     }
-    lines.push(String::new());
-    lines.push(style.muted("  logs appear when the job starts"));
+    text
+}
+
+/// `Requested 2 GPUs · 8 CPUs`, continued below when the pane is narrow.
+fn request_lines(request: &[String], g: &Glyphs, width: usize) -> Vec<String> {
+    const LABEL: &str = "  Requested ";
+    let mut lines: Vec<String> = Vec::new();
+    for part in request {
+        match lines.last_mut() {
+            Some(line) if visible_width(line) + visible_width(part) + 3 <= width => {
+                line.push_str(&format!(" {} {part}", g.dot));
+            }
+            Some(_) => {
+                let indent = if width >= LABEL.len() + 6 {
+                    " ".repeat(LABEL.len())
+                } else {
+                    "  ".to_string()
+                };
+                let avail = width.saturating_sub(indent.len()).max(1);
+                for wrapped in wrap_words(part, avail) {
+                    lines.push(format!("{indent}{wrapped}"));
+                }
+            }
+            None => {
+                let lead = format!("{LABEL}{part}");
+                if visible_width(&lead) <= width {
+                    lines.push(lead);
+                } else {
+                    let avail = width.saturating_sub(2).max(1);
+                    for wrapped in wrap_words(&format!("Requested {part}"), avail) {
+                        lines.push(format!("  {wrapped}"));
+                    }
+                }
+            }
+        }
+    }
     lines
 }
 

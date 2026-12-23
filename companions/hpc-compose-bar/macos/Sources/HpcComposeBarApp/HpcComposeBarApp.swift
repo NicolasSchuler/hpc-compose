@@ -45,6 +45,7 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var settingsWindow: NSWindow?
     private var hoverTracker: StatusItemHoverTracker?
     private var defaultsObserver: NSObjectProtocol?
+    private var keyMonitor: Any?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Menu bar agent: no Dock icon even when run unbundled (`swift run`).
@@ -136,10 +137,60 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverDidShow(_ notification: Notification) {
         vm?.isPopoverShown = true
+        keyMonitor = keyMonitor ?? NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .leftMouseDown, .rightMouseDown]
+        ) { [weak self] event in
+            let window = event.windowNumber
+            if event.type == .leftMouseDown || event.type == .rightMouseDown {
+                MainActor.assumeIsolated { self?.handlePointerDown(window: window) }
+                return event
+            }
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            let key = PopoverKey(
+                keyCode: event.keyCode,
+                characters: event.charactersIgnoringModifiers,
+                command: modifiers.contains(.command),
+                otherModifiers: !modifiers.subtracting(.command).isEmpty
+            )
+            let isTab = event.keyCode == 48
+            let consumed = MainActor.assumeIsolated { self?.handle(key, isTab: isTab, window: window) ?? false }
+            return consumed ? nil : event
+        }
     }
 
     func popoverDidClose(_ notification: Notification) {
         vm?.isPopoverShown = false
+        vm?.clearSelection()
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+    }
+
+    private func handlePointerDown(window: Int) {
+        guard let vm, let popoverWindow = popover?.contentViewController?.view.window,
+              popoverWindow.windowNumber == window
+        else { return }
+        vm.clearSelection()
+    }
+
+    /// Runs a key press on the popover; `false` leaves it to AppKit. Text
+    /// being edited or selected keeps every key but Esc; pressing Esc inside a
+    /// text field clears any non-empty search text and resigns first responder
+    /// so focus leaves `SearchField` before closing the popover.
+    private func handle(_ key: PopoverKey?, isTab: Bool, window: Int) -> Bool {
+        guard let vm, let popoverWindow = popover?.contentViewController?.view.window,
+              popoverWindow.windowNumber == window
+        else { return false }
+        if isTab { vm.clearSelection() }
+        let editingText = popoverWindow.firstResponder is NSText
+        if key == .leave, editingText {
+            if !vm.searchText.isEmpty {
+                vm.searchText = ""
+            }
+            popoverWindow.makeFirstResponder(nil)
+            return true
+        }
+        guard let key, !editingText else { return false }
+        return vm.handle(key)
     }
 
     /// The menu bar always shows the user's own jobs, also while the popover

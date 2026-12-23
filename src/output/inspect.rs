@@ -208,7 +208,12 @@ pub(crate) fn print_plan_inspect_verbose_with_profile(
 }
 
 pub(crate) fn print_plan_inspect(inspection: &PlanInspection) -> io::Result<()> {
-    write_plan_inspect(&mut io::stdout(), &StyleContext::stdout(), inspection)
+    write_plan_inspect(
+        &mut io::stdout(),
+        &StyleContext::stdout(),
+        inspection,
+        false,
+    )
 }
 
 pub(crate) fn print_plan_inspect_tree(plan: &Plan, inspection: &PlanInspection) -> Result<()> {
@@ -566,7 +571,7 @@ pub(super) fn write_plan_inspect_verbose(
     inspection: &PlanInspection,
     cluster_profile: Option<&ClusterProfile>,
 ) -> io::Result<()> {
-    write_plan_inspect(writer, style, inspection)?;
+    write_plan_inspect(writer, style, inspection, true)?;
     let runtime_plan = &inspection.display;
     write_section(writer, style, "Project")?;
     write_kv_block(
@@ -1006,10 +1011,13 @@ fn format_optional_u32(value: Option<u32>) -> String {
         .unwrap_or_else(|| "auto".to_string())
 }
 
+/// Writes the plan overview. Without `details` it leaves out the cache
+/// directory and, when every service uses the defaults, the step geometry.
 pub(super) fn write_plan_inspect(
     writer: &mut impl Write,
     style: &StyleContext,
     inspection: &PlanInspection,
+    details: bool,
 ) -> io::Result<()> {
     let plan = &inspection.display;
     writeln!(
@@ -1018,17 +1026,13 @@ pub(super) fn write_plan_inspect(
         style.heading("Plan:"),
         style.heading(&plan.name)
     )?;
-    write_kv_block(
-        writer,
-        style,
-        2,
-        &[
-            ("runtime", plan.runtime.backend.as_str().to_string()),
-            ("cache dir", plan.cache_dir.display().to_string()),
-            ("allocation", format_plan_allocation_summary(plan, style)),
-            ("service order", service_names(plan).join(" -> ")),
-        ],
-    )?;
+    let mut overview = vec![("runtime", plan.runtime.backend.as_str().to_string())];
+    if details {
+        overview.push(("cache dir", plan.cache_dir.display().to_string()));
+    }
+    overview.push(("allocation", format_plan_allocation_summary(plan, style)));
+    overview.push(("service order", service_names(plan).join(" -> ")));
+    write_kv_block(writer, style, 2, &overview)?;
     let warnings = inspect_time_limit_warnings(plan);
     if !warnings.is_empty() {
         write_section(writer, style, "Warnings")?;
@@ -1038,15 +1042,26 @@ pub(super) fn write_plan_inspect(
     }
 
     write_section(writer, style, "Services")?;
-    let mut table = Table::new(vec![
+    let geometry = details
+        || plan.ordered_services.iter().any(|service| {
+            let placement = &service.placement;
+            placement.mode != ServicePlacementMode::PrimaryNode
+                || placement.nodes != 1
+                || placement.ntasks.is_some_and(|ntasks| ntasks != 1)
+        });
+    let mut columns = vec![
         Column::new("service"),
         Column::new("image").shrink(Shrink::Middle),
         Column::new("cache"),
-        Column::new("mode"),
-        Column::new("nodes").right(),
-        Column::new("ntasks").right(),
-    ])
-    .indent(2);
+    ];
+    if geometry {
+        columns.extend([
+            Column::new("mode"),
+            Column::new("nodes").right(),
+            Column::new("ntasks").right(),
+        ]);
+    }
+    let mut table = Table::new(columns).indent(2);
     for service in &plan.ordered_services {
         let expectation = inspection.reuse_for(service);
         let cache = match expectation {
@@ -1058,14 +1073,19 @@ pub(super) fn write_plan_inspect(
             | ReuseExpectation::LocalImageMissing => Cell::warning(expectation.label()),
             ReuseExpectation::HostRuntime => Cell::plain(expectation.label()),
         };
-        table.push_row(vec![
+        let mut row = vec![
             Cell::heading(service.name.as_str()),
             Cell::plain(source_image_display(&service.source)),
             cache,
-            Cell::plain(service.placement.mode.label()),
-            Cell::plain(service.placement.nodes.to_string()),
-            Cell::plain(format_optional_u32(service.placement.ntasks)),
-        ]);
+        ];
+        if geometry {
+            row.extend([
+                Cell::plain(service.placement.mode.label()),
+                Cell::plain(service.placement.nodes.to_string()),
+                Cell::plain(format_optional_u32(service.placement.ntasks)),
+            ]);
+        }
+        table.push_row(row);
     }
     table.write(writer, style)
 }

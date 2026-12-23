@@ -191,12 +191,16 @@ pub(super) fn write_job_inventory_scan_with_total(
         report.scan_root.display()
     )?;
     if report.jobs.is_empty() {
-        return write_empty_state(writer, style, 2, "no tracked jobs found");
+        return write_empty_state(
+            writer,
+            style,
+            2,
+            "no tracked jobs yet; preview one with `hpc-compose plan`",
+        );
     }
     writeln!(writer)?;
 
     let mut columns = vec![
-        Column::new(""),
         Column::new("job"),
         Column::new("name").shrink(Shrink::End),
         Column::new("state"),
@@ -210,15 +214,12 @@ pub(super) fn write_job_inventory_scan_with_total(
     if disk_usage {
         columns.push(Column::new("disk").right());
     }
+    // `latest` marks the job other commands use when no --job-id is given.
+    columns.push(Column::new(""));
     let mut table = Table::new(columns);
     for job in &report.jobs {
-        let marker = if job.is_latest {
-            Cell::success(style.glyph_active())
-        } else {
-            Cell::plain("")
-        };
         let state_cell = match job.scheduler_state.as_deref() {
-            Some(state) if !state.is_empty() => Cell::scheduler_state(state),
+            Some(state) if !state.is_empty() => Cell::marked_scheduler_state(style, state),
             _ => Cell::placeholder(),
         };
         let wall = inventory_wall_display(job);
@@ -229,7 +230,6 @@ pub(super) fn write_job_inventory_scan_with_total(
         };
         let dir = crate::path_util::relative_display_path(&job.submit_dir, &report.scan_root);
         let mut row = vec![
-            marker,
             Cell::heading(job.job_id.as_str()),
             Cell::plain(inventory_display_name(job)),
             state_cell,
@@ -254,6 +254,7 @@ pub(super) fn write_job_inventory_scan_with_total(
                 job.disk_usage_bytes.unwrap_or(0),
             )));
         }
+        row.push(Cell::muted(if job.is_latest { "latest" } else { "" }));
         table.push_row(row);
     }
     table.write(writer, style)?;

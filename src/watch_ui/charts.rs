@@ -451,20 +451,29 @@ fn live_telemetry_node_counts(m: &WatchFrameModel<'_>) -> (usize, usize) {
 /// history so far for a live one.
 pub(super) fn telemetry_nodes_text(m: &WatchFrameModel<'_>, g: &Glyphs) -> String {
     if let Some(run) = m.finished {
-        let unobserved = run.headline.unobserved_seconds.unwrap_or(0.0);
+        let nodes = format!(
+            "{}/{}",
+            run.headline.observed_nodes, run.headline.expected_nodes
+        );
+        // The status row states the uptime of a non-failed finished run;
+        // failed runs lead with failure details instead, so keep uptime here.
+        if !m.snapshot.scheduler.failed {
+            return nodes;
+        }
         let uptime = run.headline.telemetry_uptime_pct.map_or_else(
-            || format!("telemetry uptime {}", g.none),
+            || "no samples".to_string(),
             |pct| {
                 format!(
                     "telemetry uptime {}%",
-                    floor_uptime_percent(pct, unobserved)
+                    floor_uptime_percent(pct, run.headline.unobserved_seconds.unwrap_or(0.0))
                 )
             },
         );
-        return format!(
-            "{}/{} {} {uptime}",
-            run.headline.observed_nodes, run.headline.expected_nodes, g.dot
-        );
+        return if run.headline.expected_nodes > 0 {
+            format!("{nodes} {} {uptime}", g.dot)
+        } else {
+            uptime
+        };
     }
     let (reporting, expected) = live_telemetry_node_counts(m);
     let uptime = live_uptime_for_model(m).map_or_else(
@@ -565,7 +574,12 @@ pub(super) fn render_telemetry_digest(m: &WatchFrameModel<'_>, g: &Glyphs, width
         "CPU {p95_label} {}",
         format_metric_value(value, "%", g)
     ));
-    parts.push(toned_coverage(m, &telemetry_nodes_text(m, g)));
+    let nodes = telemetry_nodes_text(m, g);
+    parts.push(if m.finished.is_some() {
+        format!("nodes {}", toned_coverage(m, &nodes))
+    } else {
+        toned_coverage(m, &nodes)
+    });
     let left = format!(
         "{}  {}",
         style.heading("TELEMETRY"),
@@ -624,24 +638,29 @@ fn pick_live_now_sample(
 
 /// Renders the finished-run NODES track directly from `run.coverage_windows`,
 /// matching the HTML report's coverage timeline, left-aligned across
-/// `plot_cells` with trailing blank padding up to `total_cells`.
+/// `plot_cells * widen` with trailing blank padding up to `total_cells`.
 #[allow(clippy::too_many_arguments)]
 fn render_finished_nodes_track(
     run: &FinishedRun,
     start_unix: u64,
     span: f64,
     plot_cells: usize,
+    widen: usize,
     total_cells: usize,
     g: &Glyphs,
     style: &StyleContext,
 ) -> (String, bool) {
     let best = best_observed_fraction(&run.coverage_windows);
-    let slots = plot_cells * 2;
+    let slots = if widen > 1 {
+        plot_cells
+    } else {
+        plot_cells * 2
+    };
     let slot_width = (span / slots as f64).max(f64::EPSILON);
     let chart_end = start_unix as f64 + span;
     let nominal = run.headline.interval_seconds.max(1) as f64;
     let last_idx = run.coverage_windows.len().saturating_sub(1);
-    let mut coverage_slots = Vec::with_capacity(slots);
+    let mut coverage_slots = Vec::with_capacity(plot_cells * widen * 2);
     for slot in 0..slots {
         let slot_lo = start_unix as f64 + slot as f64 * slot_width;
         let slot_hi = slot_lo + slot_width;
@@ -681,15 +700,19 @@ fn render_finished_nodes_track(
         } else {
             Some(2.0)
         };
-        coverage_slots.push(level);
+        if widen > 1 {
+            coverage_slots.extend(std::iter::repeat_n(level, widen * 2));
+        } else {
+            coverage_slots.push(level);
+        }
     }
     paint_coverage(&coverage_slots, total_cells, g, style)
 }
 
 /// Renders the live NODES track from history samples, ignoring standalone
 /// staggered CPU-only ticks on GPU-primary runs when a GPU tick exists strictly
-/// closer than `nominal_interval`, left-aligned across `plot_cells` with
-/// trailing blank padding up to `total_cells`.
+/// closer than `nominal_interval`, left-aligned across `plot_cells * widen`
+/// with trailing blank padding up to `total_cells`.
 #[allow(clippy::too_many_arguments)]
 fn render_live_nodes_track(
     samples: &[TelemetryTickSample],
@@ -698,6 +721,7 @@ fn render_live_nodes_track(
     nominal_interval: u64,
     resample_interval: u64,
     plot_cells: usize,
+    widen: usize,
     total_cells: usize,
     g: &Glyphs,
     style: &StyleContext,
@@ -739,14 +763,26 @@ fn render_live_nodes_track(
             2.0
         }));
     }
-    let slots = plot_cells * 2;
-    let coverage_slots = resample_span(
-        &filtered_offsets,
-        &coverage,
-        resample_interval.max(1),
-        view.span,
-        slots,
-    );
+    let coverage_slots = if widen > 1 {
+        resample_span(
+            &filtered_offsets,
+            &coverage,
+            resample_interval.max(1),
+            view.span,
+            plot_cells,
+        )
+        .into_iter()
+        .flat_map(|level| std::iter::repeat_n(level, widen * 2))
+        .collect()
+    } else {
+        resample_span(
+            &filtered_offsets,
+            &coverage,
+            resample_interval.max(1),
+            view.span,
+            plot_cells * 2,
+        )
+    };
     paint_coverage(&coverage_slots, total_cells, g, style)
 }
 
@@ -1062,17 +1098,32 @@ pub(super) fn render_telemetry_panel(
         .unwrap_or(view.interval)
         .max(1);
     let plot_cells = ((view.span / plot_interval as f64).ceil() as usize).clamp(1, wave_cells);
+    // A finished run fills the plot by widening every column by the same
+    // whole number of cells, so no reading looks longer than another. A
+    // running one keeps the room for what is still to come.
+    let widen = if settled {
+        (wave_cells / plot_cells).max(1)
+    } else {
+        1
+    };
+    let widened = |slots: Vec<Option<f64>>| -> Vec<Option<f64>> {
+        slots
+            .into_iter()
+            .flat_map(|slot| std::iter::repeat_n(slot, widen))
+            .collect()
+    };
+    let drawn_cells = plot_cells * widen;
     let partial_flags = samples
         .iter()
         .map(|sample| Some(f64::from(u8::from(!sample.is_gap() && sample.is_partial()))))
         .collect::<Vec<_>>();
-    let partial_slots = resample_span(
+    let partial_slots = widened(resample_span(
         &view.offsets,
         &partial_flags,
         plot_interval,
         view.span,
         plot_cells,
-    )
+    ))
     .into_iter()
     .map(|flag| flag.is_some_and(|flag| flag > 0.0))
     .collect::<Vec<_>>();
@@ -1088,13 +1139,13 @@ pub(super) fn render_telemetry_panel(
             style.muted(&g.hatch.repeat(METER))
         };
         let mut wave = render_waveform(
-            &resample_span(
+            &widened(resample_span(
                 &view.offsets,
                 &metric.values,
                 plot_interval,
                 view.span,
                 plot_cells,
-            ),
+            )),
             if metric.fleet_sum {
                 &partial_slots
             } else {
@@ -1128,7 +1179,9 @@ pub(super) fn render_telemetry_panel(
         m.finished.filter(|run| !run.coverage_windows.is_empty())
         && let Some(start_unix) = view.start_unix
     {
-        render_finished_nodes_track(run, start_unix, view.span, plot_cells, wave_cells, g, style)
+        render_finished_nodes_track(
+            run, start_unix, view.span, plot_cells, widen, wave_cells, g, style,
+        )
     } else {
         render_live_nodes_track(
             samples,
@@ -1137,6 +1190,7 @@ pub(super) fn render_telemetry_panel(
             nominal,
             plot_interval,
             plot_cells,
+            widen,
             wave_cells,
             g,
             style,
@@ -1150,9 +1204,9 @@ pub(super) fn render_telemetry_panel(
             &pad_line(&ellipsize(&nodes_text, text_width, g), text_width)
         ),
     ));
-    let ruler_text = if plot_cells >= 5 || plot_cells == wave_cells {
+    let ruler_text = if drawn_cells >= 5 || drawn_cells == wave_cells {
         pad_line(
-            &render_anchored_ruler(view.span, plot_cells, view.anchor),
+            &render_anchored_ruler(view.span, drawn_cells, view.anchor),
             wave_cells,
         )
     } else {
@@ -1169,8 +1223,9 @@ pub(super) fn render_telemetry_panel(
         style.muted(&ruler_text),
     ));
     let per_column = ((view.span / plot_cells as f64).round() as u64).max(1);
+    let unit = if widen > 1 { "reading" } else { "column" };
     let title = format!(
-        "{} {} {} {} {} per column",
+        "{} {} {} {} {} per {unit}",
         style.heading("Telemetry"),
         g.dot,
         m.telemetry_window.label(),

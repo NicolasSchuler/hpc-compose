@@ -120,7 +120,7 @@ fn diagnose_state(key: &str, normalized: &str) -> Option<RunDiagnosis> {
     let diagnosis = match key {
         "OUT_OF_MEMORY" | "OOM" => RunDiagnosis::new(
             "the job exceeded its memory allocation and Slurm killed it",
-            "check peak memory with `hpc-compose stats --accounting`, then raise slurm.mem (memory per node, shared by the service steps on it)",
+            "check peak memory with `hpc-compose stats --accounting` and raise slurm.mem (per node, shared by its services)",
             NextStep::Accounting,
         ),
         "TIMEOUT" => RunDiagnosis::new(
@@ -181,6 +181,43 @@ fn cancelled_diagnosis(normalized: &str) -> RunDiagnosis {
             NextStep::Logs,
         ),
     }
+}
+
+/// Whether a log line reports that a GPU ran out of memory.
+pub(crate) fn reports_gpu_out_of_memory(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    if line.contains("java.lang.outofmemoryerror") {
+        return false;
+    }
+    const DIRECT_NEEDLES: [&str; 6] = [
+        "cuda out of memory",
+        "cuda error: out of memory",
+        "hip out of memory",
+        "torch.outofmemoryerror",
+        "torch.cuda.outofmemoryerror",
+        "cublas_status_alloc_failed",
+    ];
+    if DIRECT_NEEDLES.iter().any(|needle| line.contains(needle)) {
+        return true;
+    }
+    line.contains("outofmemoryerror")
+        && [
+            "cuda", "rocm", "hip", "gpu", "torch", "triton", "vllm", "cublas",
+        ]
+        .iter()
+        .any(|context| line.contains(context))
+}
+
+/// Explains a failure from the log line that caused it, for the causes that
+/// neither the Slurm state nor the exit code shows.
+pub(crate) fn diagnose_log_line(line: &str) -> Option<RunDiagnosis> {
+    reports_gpu_out_of_memory(line).then(|| {
+        RunDiagnosis::new(
+            "the GPU ran out of memory",
+            "lower the batch size or the sequence length, or request a GPU with more memory",
+            NextStep::Logs,
+        )
+    })
 }
 
 fn diagnose_exit_code(code: i64) -> Option<RunDiagnosis> {
@@ -650,5 +687,29 @@ mod tests {
         assert!(diagnose_run("COMPLETED", Some(0), None).is_none());
         assert!(diagnose_run("RUNNING", None, None).is_none());
         assert!(diagnose_run("", None, None).is_none());
+    }
+
+    #[test]
+    fn reports_gpu_out_of_memory_distinguishes_gpu_oom_from_jvm_and_cpu_oom() {
+        for gpu_line in [
+            "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB",
+            "torch.cuda.OutOfMemoryError: Tried to allocate 1.00 GiB",
+            "RuntimeError: CUDA error: out of memory",
+            "HIP out of memory. Tried to allocate 512.00 MiB",
+            "OutOfMemoryError: GPU 0 has 128 MiB free (vLLM)",
+        ] {
+            assert!(reports_gpu_out_of_memory(gpu_line), "{gpu_line}");
+            let diag = diagnose_log_line(gpu_line).expect("GPU OOM diagnosis");
+            assert!(diag.likely_cause.contains("GPU ran out of memory"));
+        }
+
+        for non_gpu_line in [
+            "Exception in thread \"main\" java.lang.OutOfMemoryError: Java heap space",
+            "java.lang.OutOfMemoryError: GC overhead limit exceeded",
+            "OutOfMemoryError: failed to allocate host buffer",
+        ] {
+            assert!(!reports_gpu_out_of_memory(non_gpu_line), "{non_gpu_line}");
+            assert!(diagnose_log_line(non_gpu_line).is_none(), "{non_gpu_line}");
+        }
     }
 }
