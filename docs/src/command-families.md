@@ -1,10 +1,10 @@
-# Command Families
+# Commands by task
 
 Start with the question you need answered. Commands in adjacent families often
 look similar because they examine the same spec, but they produce different
 evidence.
 
-## Which Command Answers My Question?
+## Which command answers my question?
 
 | Your question | Command | Evidence produced | What it does not prove |
 | --- | --- | --- | --- |
@@ -22,7 +22,7 @@ evidence.
 | How do I package a run for publication or offline replay? | `jobs export` / `--archive-root` | Publish-safe pseudonymized bundle + `SHA256SUMS` + offline replay | Live Slurm execution |
 | How do I manage remote SSH sessions or sign cached images? | `remote login`/`status`/`logout` / `cache sign` | ControlMaster session state or detached container image signatures | Submitting jobs or modifying Slurm state |
 
-## Static Authoring
+## Static authoring
 
 `validate`, `lint`, `plan`, ordinary `inspect`, `config`, `schema`, `render`,
 and `explain` can answer authoring questions before submission. Add global
@@ -45,7 +45,7 @@ command answers a different question: which YAML field produced a script line.
 `config` shows effective YAML, while `inspect --verbose` shows the derived
 execution model, including argument boundaries and resolved mounts.
 
-## Environment Readiness
+## Environment readiness
 
 `preflight` checks the selected spec against the current submission host and an
 optional advisory cluster profile. Ordinary strict preflight does not allocate
@@ -55,7 +55,7 @@ doctor forms do not.
 
 `doctor cluster-report` records a best-effort capability snapshot (and `--diff` / `--check` compare live capabilities against a checked-in profile without writing). It does not grant access, provision storage, load modules, or guarantee that a volatile partition remains unchanged.
 
-## Execution and Finite Tests
+## Execution and finite tests
 
 - `up` is the normal prepare, render, submit, track, and watch path.
 - `test --submit` spends a finite Slurm allocation to check behavior.
@@ -64,10 +64,10 @@ doctor forms do not.
 - `alloc`, `run`, `shell` (both standalone `--image` and sibling `--service [--remote]`), and `notebook` are interactive or one-off runtime paths with their own quota lifetime. `notebook promote` statically turns a tracked notebook session into a batch compose spec without submitting anything.
 
 Dry-run and offline behavior do not authorize the corresponding real command.
-Read the [CLI Reference](cli-reference.md) for exact flags and the generated
+Read [CLI commands](cli-reference.md) for exact flags and the generated
 agent command-safety page for authorization tiers.
 
-## Tracked Operations and Recovery
+## Tracked operations and recovery
 
 After submission, use the least expensive evidence first:
 
@@ -81,8 +81,8 @@ After submission, use the least expensive evidence first:
 
 ## Related Docs
 
-- [CLI Reference](cli-reference.md)
-- [Quickstart](quickstart.md)
-- [Execution Model](execution-model.md)
-- [Production Readiness](production-readiness.md)
-- [Runtime Observability](runtime-observability.md)
+- [CLI commands](cli-reference.md)
+- [Your first cluster job](quickstart.md)
+- [How it works](execution-model.md)
+- [Production checklist](production-readiness.md)
+- [Monitoring and reports](runtime-observability.md)

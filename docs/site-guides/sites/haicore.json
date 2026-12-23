@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "slug": "haicore",
-  "title": "HAICORE@KIT",
+  "title": "HAICORE at KIT",
   "output": "docs/src/haicore-guide.md",
   "verification": {
     "verified_on": "2026-07-09",

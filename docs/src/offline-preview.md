@@ -13,9 +13,15 @@ a time limit from your YAML to the Slurm batch script.
 
 ## Save the example
 
-Save [app-redis-worker.yaml](https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/examples/app-redis-worker.yaml)
-as `compose.yaml` in an empty folder. Open a terminal in that folder.
-You can also copy the complete file below.
+Download the example as `compose.yaml` into a new folder:
+
+```bash
+mkdir redis-demo && cd redis-demo
+curl -fsSLo compose.yaml https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/v0.5.3/examples/app-redis-worker.yaml
+```
+
+Stay in that folder for the commands below. You can also copy the complete
+file instead.
 
 <details>
 <summary>View the complete YAML</summary>

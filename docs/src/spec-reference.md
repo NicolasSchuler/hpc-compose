@@ -1,4 +1,4 @@
-# Spec Reference
+# YAML fields
 
 This page lists every field you can write in an `hpc-compose` spec (the
 Compose-like YAML file, usually `compose.yaml`). `hpc-compose` turns that file
@@ -37,7 +37,7 @@ The spec format version defaults to `"2"`, so you do not need to write
 ## How to read this page
 
 This page is a complete reference, not a tutorial. If you are new, start with
-[Quickstart](quickstart.md) and [Examples](examples.md), then come back here to
+[Your first cluster job](quickstart.md) and [Choose an example](examples.md), then come back here to
 look up a single field.
 
 - **Tables** have four columns: the field name, its *shape* (the YAML type it
@@ -60,7 +60,7 @@ look up a single field.
   form expanded and defaults filled in, run `hpc-compose config -f compose.yaml`.
 
 The exact grammar, merge algebra, and processing order are in the maintainer
-appendix [Spec Grammar and Validation Pipeline](spec-grammar.md).
+appendix [Spec grammar and pipeline](spec-grammar.md).
 
 ### Durations
 
@@ -119,13 +119,13 @@ happens. `hpc-compose config` shows the expanded result.
 | Need | Section |
 | --- | --- |
 | Overall YAML shape | [Top-level shape](#top-level-shape) and [Top-level fields](#top-level-fields) |
-| Exact grammar & merge rules | [Spec Grammar and Validation Pipeline](spec-grammar.md) |
+| Exact grammar & merge rules | [Spec grammar and pipeline](spec-grammar.md) |
 | Shared templates and overrides | [`extends`](#extends) |
-| Runtime backend choice | [`runtime`](#runtime) and [Runtime Backends](runtime-backends.md) |
+| Runtime backend choice | [`runtime`](#runtime) and [Choose a runtime](runtime-backends.md) |
 | Slurm allocation settings | [`slurm`](#slurm) |
 | Modules, Spack, and environment | [`modules`, `spack`, and `environment`](#modules-spack-and-environment) |
 | Resource profiles | [Resource profiles](#resource-profiles) |
-| Secrets | [`secrets`](#secrets) and [Secrets](secrets.md) |
+| Secrets | [`secrets`](#secrets) and [Use secrets](secrets.md) |
 | Service command, image, env, and mounts | [Service fields](#service-fields), [Image rules](#image-rules), [`command` and `entrypoint`](#command-and-entrypoint), [`environment`](#environment), [`volumes`](#volumes) |
 | Startup ordering | [`depends_on`](#depends_on) and [`readiness`](#readiness) |
 | Post-run contracts | [`assert`](#assert) |
@@ -152,6 +152,8 @@ services:
     image: python:3.11-slim
     command: python -m main
 ```
+
+<a name="version"></a>
 
 ## Top-level fields
 
@@ -218,7 +220,7 @@ How values combine, in short:
 - Relative host paths resolve against the **first** `-f` compose file (the leaf file in an `extends` chain, or the base file in a multi-file `-f base.yaml -f overlay.yaml` stack).
 - Two YAML tags change a single key: `!reset` deletes an inherited field (`readiness: !reset`), and `!override` replaces a mapping or list instead of merging it (`command: !override ["python", "eval.py"]`).
 
-The same rules apply when you stack files with `-f base.yaml -f overlay.yaml`. Always review the merged spec with `hpc-compose config -f child.yaml` before running it. The exact merge rules are in [Spec Grammar: merge rules](spec-grammar.md#merge-rules).
+The same rules apply when you stack files with `-f base.yaml -f overlay.yaml`. Always review the merged spec with `hpc-compose config -f child.yaml` before running it. The exact merge rules are in [Spec grammar: merge rules](spec-grammar.md#merge-rules).
 
 ## `secrets`
 
@@ -237,7 +239,7 @@ services:
       HF_TOKEN: ${hf_token}
 ```
 
-See [Secrets](secrets.md) for the full redaction model, resolution order, and what is deferred (Vault/KMS, `/run/secrets` file mounts).
+See [Use secrets](secrets.md) for the full redaction model, resolution order, and what is deferred (Vault/KMS, `/run/secrets` file mounts).
 
 ## `modules`, `spack`, and `environment`
 
@@ -296,7 +298,7 @@ Rules:
 
 ## Settings and lint commands
 
-CLI behavior for the settings-aware commands (`--profile`, `--settings-file`, `context`, `validate --strict-env`, `lint`, `schema`), including lint auto-fix, lives in [CLI Reference](cli-reference.md): see [Settings-aware commands](cli-reference.md#settings-aware-commands) and [Lint rules](cli-reference.md#lint-rules). The rule table is in [Lint Rules](lint-rules.md). This page describes only the YAML these commands operate on.
+CLI behavior for the settings-aware commands (`--profile`, `--settings-file`, `context`, `validate --strict-env`, `lint`, `schema`), including lint auto-fix, lives in [CLI commands](cli-reference.md): see [Settings-aware commands](cli-reference.md#settings-aware-commands) and [Lint rules](cli-reference.md#lint-rules). The rule table is in [Lint rules](lint-rules.md). This page describes only the YAML these commands operate on.
 
 ## `slurm`
 
@@ -444,7 +446,7 @@ slurm:
 
 `requeue` and [`services.<name>.slurm.failure_policy`](#servicesnameslurmfailure_policy) operate at different levels and compose cleanly:
 
-| | `slurm.requeue` | `services.<name>.slurm.failure_policy` |
+| Aspect | `slurm.requeue` | `services.<name>.slurm.failure_policy` |
 | --- | --- | --- |
 | Level | Whole job (scheduler) | One service (inside the allocation) |
 | Trigger | Node failure or preemption | A service process exits non-zero |
@@ -482,7 +484,7 @@ slurm:
   - `step` (default) delivers the signal straight to each service's job step. The application receives it directly — the checkpoint convention most trainers (for example, PyTorch Lightning's `SIGUSR1`) expect. No trap is added to the batch script.
   - `batch` (`B:` prefix) delivers only to the batch shell. hpc-compose then installs a **non-exiting** forwarding trap that relays the signal to the running services; the job keeps running so it can checkpoint. `INT`/`TERM` in `batch` mode reuse the existing teardown traps and add no extra forwarding.
 
-Setting `signal` alongside a raw `--signal` entry in `slurm.submit_args` is rejected. See [Artifacts and Resume](artifacts-and-resume.md#requeue-and-the-resume-attempt-counter) for how signal-driven checkpoints pair with requeue.
+Setting `signal` alongside a raw `--signal` entry in `slurm.submit_args` is rejected. See [Save and resume](artifacts-and-resume.md#requeue-and-the-resume-attempt-counter) for how signal-driven checkpoints pair with requeue.
 
 Array jobs currently require `hpc-compose up --detach`; live watch/log fan-out for per-task array elements is future work. `--local` rejects array specs. Slurm provides `SLURM_ARRAY_JOB_ID`, `SLURM_ARRAY_TASK_ID`, `SLURM_ARRAY_TASK_COUNT`, `SLURM_ARRAY_TASK_MAX`, `SLURM_ARRAY_TASK_MIN`, and `SLURM_ARRAY_TASK_STEP`; for Pyxis jobs, `hpc-compose` forwards these names into the container when `slurm.array` is set. Prefer output patterns such as `%A_%a` so task logs do not overwrite each other.
 
@@ -598,7 +600,7 @@ slurm:
 - `never` (default) leaves the files for `hpc-compose down` or `hpc-compose clean` to remove later, which helps when you want to inspect a failed run.
 - `on_success` deletes them only when the job succeeds.
 - `always` deletes them on every exit path the batch script's cleanup step reaches.
-- Prepared images in `cache_dir` are never deleted by this setting; see [Manage the Cache and Clean Up](cache-management.md).
+- Prepared images in `cache_dir` are never deleted by this setting; see [Manage storage](cache-management.md).
 
 ### `slurm.setup`
 
@@ -859,7 +861,7 @@ services:
 
 ### `slurm.metrics`
 
-Record GPU, CPU, and memory usage at a fixed interval while the job runs, for `stats`, `watch`, and reports. See [Monitor a Run](runtime-observability.md#metrics) for how to read the results.
+Record GPU, CPU, and memory usage at a fixed interval while the job runs, for `stats`, `watch`, and reports. See [Monitoring and reports](runtime-observability.md#metrics) for how to read the results.
 
 ```yaml
 slurm:
@@ -966,9 +968,9 @@ Triggers (`enter` and `exit`) come in three kinds:
 
 - **`service`**: a service reaches a state. `{ type: service, service: vllm, on: started }`, where `on` is `started`, `healthy` (requires that service to have `readiness`), or `exited`. Short form: `"vllm:started"`.
 - **`marker`**: your program announces the phase itself by appending a JSON line such as `{"phase":"warmup","event":"enter"}` (or `"exit"`) to the file named in `$HPC_COMPOSE_PHASE_FILE`. Add `"ts_unix"` to record your own timestamp. Short form: `marker`, or `"client:marker"` to name the service.
-- **`log`**: a line in a service's log matches a pattern. `{ type: log, service: client, pattern: "^Running [0-9]+ tasks" }`. Short form: `"client:log:^Running [0-9]+ tasks"`. The pattern must work in both `grep -E` and Rust: write `[0-9]` instead of `\d`, `[[:space:]]` instead of `\s`, and avoid `\b`, `\w`, lazy `*?`, and back-references. Test a pattern against a saved log with `hpc-compose doctor phases --log-file <PATH>`. The exact rules are in [Spec Grammar: phase log patterns](spec-grammar.md#phase-log-patterns).
+- **`log`**: a line in a service's log matches a pattern. `{ type: log, service: client, pattern: "^Running [0-9]+ tasks" }`. Short form: `"client:log:^Running [0-9]+ tasks"`. The pattern must work in both `grep -E` and Rust: write `[0-9]` instead of `\d`, `[[:space:]]` instead of `\s`, and avoid `\b`, `\w`, lazy `*?`, and back-references. Test a pattern against a saved log with `hpc-compose doctor phases --log-file <PATH>`. The exact rules are in [Spec grammar: phase log patterns](spec-grammar.md#phase-log-patterns).
 
-Phase changes are recorded as `phase.entered`, `phase.exited`, `phase.overrun`, and `phase.too_short` events in `events.jsonl`. The raw marker files are not included in `jobs export`; the recorded events are. How expected idle time is counted is described in [Spec Grammar: phase idle accounting](spec-grammar.md#phase-idle-accounting).
+Phase changes are recorded as `phase.entered`, `phase.exited`, `phase.overrun`, and `phase.too_short` events in `events.jsonl`. The raw marker files are not included in `jobs export`; the recorded events are. How expected idle time is counted is described in [Spec grammar: phase idle accounting](spec-grammar.md#phase-idle-accounting).
 
 ### `slurm.extract`
 
@@ -983,7 +985,7 @@ slurm:
       direction: lower_is_better
 ```
 
-With this rule, a log line such as `step 100 loss=1.42` yields the value `1.42`. You can declare up to `32` rules. Programs can also write values directly as JSON lines to `$HPC_COMPOSE_APP_METRICS_FILE`; see [Monitor a Run](runtime-observability.md#application-metrics-slurmextract--hpc_compose_app_metrics_file).
+With this rule, a log line such as `step 100 loss=1.42` yields the value `1.42`. You can declare up to `32` rules. Programs can also write values directly as JSON lines to `$HPC_COMPOSE_APP_METRICS_FILE`; see [Monitoring and reports](runtime-observability.md#application-metrics-slurmextract--hpc_compose_app_metrics_file).
 
 | Field | Required | Purpose |
 | --- | --- | --- |
@@ -1478,7 +1480,7 @@ These fields live under `services.<name>.slurm`.
 | `scratch` | mapping | omitted | Per-service scratch opt-out. Set `enabled: false` to exclude a service from the shared scratch mount when top-level `slurm.scratch` is configured. |
 | `parallelism` | mapping `{ tensor, pipeline }` | omitted | Descriptive per-service tensor/pipeline geometry. Validation-only and cross-checked against this service's `gpus_per_node`. See [`slurm.parallelism`](#slurmparallelism). |
 
-`partition`, `qos`, and `account` are deliberately **absent** from this table. They are job-level attributes fixed at submission: a single hpc-compose allocation runs in exactly one partition/account/qos, so they cannot be routed per service. Setting `services.<name>.slurm.partition`/`qos`/`account` is a validation error that points you at the top-level [`slurm`](#slurm) fields. Routing different components to different partitions/accounts is a heterogeneous-job feature; see [Heterogeneous Jobs](roadmap.md#heterogeneous-jobs) on the roadmap.
+`partition`, `qos`, and `account` are deliberately **absent** from this table. They are job-level attributes fixed at submission: a single hpc-compose allocation runs in exactly one partition/account/qos, so they cannot be routed per service. Setting `services.<name>.slurm.partition`/`qos`/`account` is a validation error that points you at the top-level [`slurm`](#slurm) fields. Routing different components to different partitions/accounts is a heterogeneous-job feature; see [heterogeneous jobs](roadmap.md#heterogeneous-jobs) on the roadmap.
 
 ### Global vs. per-service `slurm` precedence
 
@@ -1787,11 +1789,11 @@ Rules:
 
 ## Formal grammar and processing pipeline
 
-The structural schema of `hpc-compose` spec `version: "2"` is published as Draft-07 JSON Schema (`schema/hpc-compose.schema.json`, also printed by `hpc-compose schema`). For the complete EBNF micro-grammars, interpolation scope, `extends` / `-f` merge rules, and the 8-stage evaluation pipeline, see [Spec Grammar and Validation Pipeline](spec-grammar.md).
+The structural schema of `hpc-compose` spec `version: "2"` is published as Draft-07 JSON Schema (`schema/hpc-compose.schema.json`, also printed by `hpc-compose schema`). For the complete EBNF micro-grammars, interpolation scope, `extends` / `-f` merge rules, and the 8-stage evaluation pipeline, see [Spec grammar and pipeline](spec-grammar.md).
 
 ## Unsupported Compose keys
 
-These common Docker Compose keys are rejected with explicit migration-hint messages (linking to [Migrating from Docker Compose](docker-compose-migration.md)):
+These common Docker Compose keys are rejected with explicit migration-hint messages (linking to [Adapt Docker Compose](docker-compose-migration.md)):
 
 - `build` (use `image:` + `prepare`)
 - `ports`, `expose`, `links`, `hostname`, `container_name`, `extra_hosts`
@@ -1803,12 +1805,12 @@ These common Docker Compose keys are rejected with explicit migration-hint messa
 
 Any other unknown key at the top level or service level is also rejected.
 
-Separately, `services.<name>.slurm.partition`, `.qos`, and `.account` are rejected — not for Compose-compatibility reasons, but because a single hpc-compose allocation runs in one partition/account/qos and these cannot be routed per service. Set them at the top-level [`slurm`](#slurm), or see [Heterogeneous Jobs](roadmap.md#heterogeneous-jobs) for why heterogeneous allocations are currently out of scope.
+Separately, `services.<name>.slurm.partition`, `.qos`, and `.account` are rejected — not for Compose-compatibility reasons, but because a single hpc-compose allocation runs in one partition/account/qos and these cannot be routed per service. Set them at the top-level [`slurm`](#slurm), or see [heterogeneous jobs](roadmap.md#heterogeneous-jobs) for why heterogeneous allocations are currently out of scope.
 
 ## Related Docs
 
-- [CLI Reference](cli-reference.md)
+- [CLI commands](cli-reference.md)
 - [Glossary](glossary.md)
-- [Full Example Specs](example-source.md)
-- [Roadmap and Non-Goals](roadmap.md)
-- [Examples](examples.md)
+- [Full example files](example-source.md)
+- [Roadmap](roadmap.md)
+- [Choose an example](examples.md)

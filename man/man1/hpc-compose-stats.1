@@ -17,11 +17,8 @@ Tracked Slurm job id to inspect instead of the latest recorded submission.
 \fB--archive\-root\fR \fIDIR\fR
 Read\-only unpacked archive directory to inspect offline.
 .TP
-\fB--remote\fR \fIHOST\fR
-Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
-.TP
 \fB--format\fR \fIFORMAT\fR
-Output format. Possible values: text, json, csv, jsonl.
+Output format. Possible values: text, json, csv, jsonl, markdown.
 .TP
 \fB--accounting\fR
 Include on\-demand sacct accounting rollups for completed or visible Slurm jobs.
@@ -65,6 +62,9 @@ Write a Shields\-style offline SVG summary badge for this run to FILE.
 \fB--include\-annotations\fR
 Add a panel of the local, non\-authoritative annotations.jsonl notes (redacted) to the HTML report (omitted by default).
 .TP
+\fB--remote\fR \fIHOST\fR
+Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
+.TP
 \fB--sstat\-bin\fR \fIPATH\fR
 Path to the sstat executable. Default: sstat.
 .TP
@@ -104,6 +104,7 @@ Print help (see a summary with '\-h').
 .nf
 hpc\-compose stats \-f compose.yaml
 hpc\-compose stats \-f compose.yaml \-\-format json
+hpc\-compose stats \-f compose.yaml \-\-receipt \-\-format markdown
 hpc\-compose stats \-f compose.yaml \-\-accounting \-\-format csv
 hpc\-compose stats \-f compose.yaml \-\-format csv
 .fi

@@ -17,9 +17,6 @@ Tracked Slurm job id to inspect instead of the latest recorded submission.
 \fB--archive\-root\fR \fIDIR\fR
 Read\-only unpacked archive directory to inspect offline.
 .TP
-\fB--remote\fR \fIHOST\fR
-Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
-.TP
 \fB--format\fR \fIFORMAT\fR
 Output format. Possible values: text, json.
 .TP
@@ -28,6 +25,9 @@ Include Slurm array task rows from squeue \-\-array and sacct \-\-array.
 .TP
 \fB--verify\fR
 Cross\-check scheduler, tracked runtime files, logs, checkpoints, and artifacts for drift.
+.TP
+\fB--remote\fR \fIHOST\fR
+Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
 .TP
 \fB--squeue\-bin\fR \fIPATH\fR
 Path to the squeue executable. Default: squeue.

@@ -677,7 +677,7 @@
       "effects": [
         "local-read"
       ],
-      "summary": "Render a chronological experiment trend ledger with sparklines, redacted config deltas, and application metrics across recent tracked runs or an offline archive."
+      "summary": "Render a chronological experiment trend ledger with sparklines, period totals, redacted config deltas, and application metrics across recent tracked runs or an offline archive."
     },
     {
       "path": "lint",
@@ -775,7 +775,7 @@
         "polls",
         "sensitive-output"
       ],
-      "summary": "Prepare and launch a tracked Jupyter or VS Code session.",
+      "summary": "Prepare and launch a tracked Jupyter, Marimo, RStudio, or VS Code session.",
       "overrides": [
         {
           "flags": [
@@ -927,7 +927,7 @@
         "scheduler-read",
         "sensitive-output"
       ],
-      "summary": "Print an SSH port-forward command without opening it.",
+      "summary": "Print an SSH port-forward command or ~/.ssh/config Host block without opening it.",
       "overrides": [
         {
           "flags": [

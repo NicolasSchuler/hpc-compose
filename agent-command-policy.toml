@@ -397,7 +397,7 @@ description = "Batch-probes scheduler state, attention level, freshness, and bri
 path = "jobs trends"
 authorization_tier = "automatic-read-only"
 effects = ["local-read"]
-summary = "Render a chronological experiment trend ledger with sparklines, redacted config deltas, and application metrics across recent tracked runs or an offline archive."
+summary = "Render a chronological experiment trend ledger with sparklines, period totals, redacted config deltas, and application metrics across recent tracked runs or an offline archive."
 
 [[commands]]
 path = "lint"
@@ -450,7 +450,7 @@ description = "Creates or attaches a local tmux session tailing tracked service 
 path = "notebook"
 authorization_tier = "explicit-quota"
 effects = ["local-read", "local-write", "executes-user-code", "network-or-ssh", "scheduler-read", "scheduler-submit", "polls", "sensitive-output"]
-summary = "Prepare and launch a tracked Jupyter or VS Code session."
+summary = "Prepare and launch a tracked Jupyter, Marimo, RStudio, or VS Code session."
 
 [[commands.overrides]]
 flags = ["--dry-run"]
@@ -531,7 +531,7 @@ description = "Delegates command resolution over SSH."
 path = "reach"
 authorization_tier = "automatic-read-only"
 effects = ["local-read", "scheduler-read", "sensitive-output"]
-summary = "Print an SSH port-forward command without opening it."
+summary = "Print an SSH port-forward command or ~/.ssh/config Host block without opening it."
 
 [[commands.overrides]]
 flags = ["--open"]

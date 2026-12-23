@@ -23,9 +23,6 @@ Service to focus initially in the watch UI.
 \fB--lines\fR \fILINES\fR
 Number of trailing log lines to seed into the watch view. Default: 100.
 .TP
-\fB--remote\fR \fIHOST\fR
-Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
-.TP
 \fB--watch\-mode\fR \fIMODE\fR
 Watch output mode; use line to avoid alternate\-screen controls for recording, piping, or assistive tools. Default: auto. Possible values: auto, tui, line.
 .TP
@@ -58,6 +55,9 @@ Emit terminal notifications (OSC 777/9 + bell) on job transitions (auto|osc|bell
 .TP
 \fB--no\-receipt\fR
 Do not print the run receipt after the watched job reaches a terminal state.
+.TP
+\fB--remote\fR \fIHOST\fR
+Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
 .TP
 \fB--squeue\-bin\fR \fIPATH\fR
 Path to the squeue executable. Default: squeue.

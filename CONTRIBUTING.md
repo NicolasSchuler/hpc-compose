@@ -25,7 +25,7 @@ just release-check
 just ci
 ```
 
-The `just` recipes mirror the main CI gates (except the container-backed `dev-cluster` suites). They require **Python 3.11+** (needed for `tomllib` in `cargo test` and `just docs-check`), **Node.js** (the browser-parity tests of the HTML reports run in it; `HPC_COMPOSE_SKIP_NODE_TESTS=1` skips them with one line per test), plus the same external QA tools used in CI (`actionlint`, `mdbook`, `lychee`, `pa11y-ci`, `typos`, `markdownlint-cli2`, `shellcheck`, `cargo-deny`, `cargo-llvm-cov`, `cargo-nextest`, and `cargo-sweep`) to be installed locally. `just bootstrap` installs everything cargo/npm-installable — the pinned docs tools (via `just bootstrap-docs-tools`: `mdbook`, `lychee`, `typos`, `pa11y-ci`, `markdownlint-cli2`) plus the pinned Cargo subcommands — and prints package-manager hints for `actionlint` and `shellcheck`, the only tools you install through your platform package manager.
+The `just` recipes mirror the main CI gates (except the container-backed `dev-cluster` suites). They require **Python 3.11+** (needed for `tomllib` in `cargo test` and `just docs-check`), **Node.js** (the browser-parity tests of the HTML reports run in it; `HPC_COMPOSE_SKIP_NODE_TESTS=1` skips them with one line per test), plus the same external QA tools used in CI (`actionlint`, `mdbook`, `lychee`, `pa11y-ci`, `typos`, `markdownlint-cli2`, `shellcheck`, `cargo-deny`, `cargo-llvm-cov`, and `cargo-nextest`) to be installed locally. `just bootstrap` installs everything cargo/npm-installable — the pinned docs tools (via `just bootstrap-docs-tools`: `mdbook`, `lychee`, `typos`, `pa11y-ci`, `markdownlint-cli2`) plus the pinned Cargo subcommands — and prints package-manager hints for `actionlint` and `shellcheck`, the only tools you install through your platform package manager.
 
 For the 1-page module DAG, extension seams, and invariants, see [`ARCHITECTURE.md`](ARCHITECTURE.md); for the full module walkthrough, see [Architecture](docs/src/architecture.md).
 
@@ -95,14 +95,16 @@ du -sh target/debug/build target/debug/incremental
 cargo tree -d
 ```
 
-After CI or another comprehensive local gate, preview and apply the default 3 GB cache budget with:
+After CI or another comprehensive local gate, preview and apply the layout-aware cache sweep (default 3-day staleness window and 3 GB per-target budget across `target/` and `companions/*/target`) with:
 
 ```bash
 just cache-sweep-preview
 just cache-sweep
 ```
 
-`just ci` applies the sweep only after all gates pass, cleaning instrumented workspace coverage outputs while keeping compiled third-party dependencies warm. Before adopting a different budget, preview it explicitly, for example `just cache-sweep-preview 5GB`; then apply it with `just cache-sweep 3 5GB`. Do not sweep after focused builds where the artifacts are likely to be reused.
+The sweep understands Cargo 1.100's `target/<profile>/build/<pkg>/<hash>` layout: it reclaims `target/mutants`, workspace `cargo llvm-cov` outputs, stale own-crate build units, stale `incremental/` sessions, and superseded third-party hashes (plus `target/doc` and older duplicate sessions when over budget) while preserving the newest compiled unit per third-party crate slot. After `rustup update`, run `just cache-sweep-installed` to drop build units orphaned by older toolchains.
+
+`just ci` applies `just cache-sweep` only after all gates pass. Before adopting a different window or budget, preview it explicitly, for example `just cache-sweep-preview 3 5GB`; then apply it with `just cache-sweep 3 5GB`. Do not sweep after focused builds where the artifacts are likely to be reused. For a full clean of build targets (preserving `.tmp/` and `.hpc-compose/`), run `just clean` when no other terminal or agent shares the checkout; run `just clean-scratch` separately to remove `.tmp/`.
 
 Integration-test source files under `tests/` are registered through the three shared harnesses under `tests/harnesses/` (`cli_authoring`, `cli_runtime`, and binary-free `project_contracts`); `release_metadata` enforces one-to-one ownership and the three-binary budget. Run a grouped source with its module filter, for example:
 

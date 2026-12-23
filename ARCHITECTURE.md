@@ -4,21 +4,29 @@ Concise architectural contract for `hpc-compose` (for the full contributor modul
 
 ## System Shape & Allowed Dependency Directions
 
-[`tests/architecture_contracts.rs`](tests/architecture_contracts.rs) mechanically enforces a strict acyclic DAG at the crate top level and inside 11 subsystems (`spec`, `planner`, `cluster`, `preflight`, `render`, `prepare`, `cache`, `job`, `signing`, `commands/runtime/remote`, `watch_ui`), plus sibling-direct submodule imports (no back-edges through parent facades).
+[`tests/architecture_contracts.rs`](tests/architecture_contracts.rs) mechanically enforces a strict acyclic DAG and layer table (`LAYERS` + `ALLOWED_EXCEPTIONS`) across all 50 top-level modules and inside 13 subsystems (`spec`, `planner`, `cluster`, `preflight`, `render`, `prepare`, `cache`, `job`, `job/bundle`, `signing`, `commands/doctor`, `commands/runtime/remote`, `watch_ui`), plus sibling-direct submodule imports (no back-edges through parent facades).
 
 ```text
-Layer 0 (pure leaves, zero crate deps): domain, findings
-Layer 0b (pure shared primitives):      dotenv, memory, path_util, shell_quote,
-                                        time_util, tracked_paths, design_tokens,
-                                        spec_error, redaction, readiness_analysis, trust
-Layer 1 (authoring & static checks):    spec -> planner -> lint; diagnostics (no lint/preflight/cluster/spec/planner)
-Layer 2 (runtime & cluster adapters):   context, cluster, runtime_plan, preflight,
-                                        prepare, render, cache, job, signing, workspace,
-                                        process_probe, readiness_util, runtime_control
-Layer 3 (pure run derivations):         insight (reads job records; NEVER imports watch_ui/report/commands/output)
-Layer 4 (presentation & CLI):           output, report, watch_ui, schema, manpages,
-                                        cli, commands (6 isolated families) -> src/main.rs
-External processes (CLI JSON only):     companions/hpc-compose-bar, companions/hpc-compose-mcp
+Layer 0  (pure leaves, zero crate deps): domain, findings
+Layer 0b (shared primitives & helpers):  design_tokens, dotenv, exit, interrupt, memory,
+                                         path_util, platform, process_probe, redaction*,
+                                         secure_io, shell_quote, spec_error, suggest,
+                                         term, terminal_state, time_util, tracked_paths, trust
+Layer 1  (authoring core & carriers):    spec -> planner; readiness_analysis,
+                                         submission_environment, diagnostics
+Layer 2  (runtime, cluster & checks):    context, cluster, runtime_plan, mpi_util,
+                                         launch_environment, lint, lint_fix, preflight,
+                                         prepare, render, cache, job, signing, workspace,
+                                         readiness_util, runtime_control
+Layer 3  (run derivations & reads):      insight (bounded reads over job records; NEVER
+                                         imports watch_ui/report/commands/output)
+Layer 4  (presentation, UI & CLI):       output, progress, report, watch_ui, schema,
+                                         manpages, cli, commands (6 isolated families)
+                                         -> src/main.rs
+External processes (CLI JSON only):      companions/hpc-compose-bar, companions/hpc-compose-mcp
+
+* `redaction` carries three tracked upward exceptions (`context`, `planner`, `runtime_plan`)
+  in `tests/architecture_contracts.rs` (`ALLOWED_EXCEPTIONS`).
 ```
 
 ## Axes of Change (Intended Extension Points)
@@ -38,7 +46,7 @@ Do not introduce speculative traits, plugin registries, or generic frameworks ar
 
 - **Single-allocation Slurm scope:** One Slurm allocation and one inspectable batch script per app. No dynamic cross-node bin-packing, heterogeneous jobs, persistent login-node daemon, HTTP client, or embedded LLM inside core `hpc-compose`.
 - **Six CLI command families:** `authoring`, `submission`, `lifecycle`, `access`, `observation`, `reports` under `src/commands/` — concrete dispatch, never routing through one another.
-- **Process exit boundary:** [`src/main.rs`](src/main.rs) is the sole `process::exit` site; all library errors return `anyhow::Error` with typed carriers mapped in [`src/exit.rs`](src/exit.rs) (`0`, `1`, `2`, `3`, `4`, `130`, or verbatim child status).
+- **Process exit boundaries:** [`src/main.rs`](src/main.rs) is the primary exit site for command results; all library errors return `anyhow::Error` with typed carriers mapped in [`src/exit.rs`](src/exit.rs) (`0`, `1`, `2`, `3`, `4`, `130`, or verbatim child status). Two narrow boundary exceptions also exit directly: [`src/cli/mod.rs`](src/cli/mod.rs) (zero-argument help exit and Clap parse/help/version `err.exit()`) and [`src/watch_ui/terminal.rs`](src/watch_ui/terminal.rs) (`exit_for_terminal_signal`, which restores `SIG_DFL` and re-raises `SIGINT` or exits `128 + signum`).
 - **Tracked-job layout:** [`src/tracked_paths.rs`](src/tracked_paths.rs) is the single concrete source of truth for `.hpc-compose/` shared by `render` and `job`.
 
 ## Core Invariants

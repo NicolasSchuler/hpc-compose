@@ -1,7 +1,7 @@
-# Spec Grammar and Validation Pipeline
+# Spec grammar and pipeline
 
 This page is for maintainers, tool authors, and anyone who needs the exact
-rules behind the [Spec Reference](spec-reference.md). You do not need it to
+rules behind [YAML fields](spec-reference.md). You do not need it to
 write a working spec. Everything here is also enforced by the code, so when
 this page and `hpc-compose validate` disagree, the command wins and this page
 has a bug.
@@ -75,7 +75,7 @@ compose-adjacent `.env` file, then declared `secrets:`.
 
 ## Short-form grammar (EBNF)
 
-The [Spec Reference](spec-reference.md#short-forms-at-a-glance) shows each
+The [YAML fields](spec-reference.md#short-forms-at-a-glance) page shows each
 short form next to its field. This is the complete grammar.
 
 ```ebnf
@@ -241,6 +241,6 @@ writing a fix, `lint --fix` reads the updated file again to verify it.
 
 ## Related Docs
 
-- [Spec Reference](spec-reference.md)
-- [CLI Reference](cli-reference.md)
-- [Lint Rules](lint-rules.md)
+- [YAML fields](spec-reference.md)
+- [CLI commands](cli-reference.md)
+- [Lint rules](lint-rules.md)

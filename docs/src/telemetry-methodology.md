@@ -11,9 +11,9 @@ For a picture of a gap and the `≥` it produces, see
 
 Every GPU and CPU sampler tick appends a health record to `<runtime-root>/<job-id>/metrics/coverage.jsonl` (`ts`, `collector`, `scope`, `expected_nodes`, `observed_nodes`, `degraded`, `reason`).
 
-- **Sticky vs. live degradation:** `meta.json` keeps a sticky `coverage.degraded` flag and `degraded_ticks` counter across the run so an earlier multi-node fan-out failure is never erased by later healthy ticks. In `status`, `stats`, and `debug`, `currently_degraded` checks whether any of the collector's last three ticks missed part of the allocation:
-  - Ongoing loss prints `TELEMETRY DEGRADED` (and raises attention reason `coverage_degraded` while running).
-  - Recovered earlier loss prints `TELEMETRY GAPS` (informational reason `coverage_interrupted_earlier`, so a finished job still reports `completed`).
+- **Past and current gaps are reported separately.** If the sampler ever missed a node, the run stays marked as degraded (`coverage.degraded` and the `degraded_ticks` counter in `meta.json`), even if later samples are fine. `status`, `stats` and `debug` also show `currently_degraded`, which is true while one of a collector's last three samples missed part of the allocation:
+  - A current gap prints `TELEMETRY DEGRADED` (and raises attention reason `coverage_degraded` while the job runs).
+  - An earlier gap that has recovered prints `TELEMETRY GAPS` (informational reason `coverage_interrupted_earlier`, so a finished job still reports `completed`).
 - **Node-time weighting (`coverage_ratio`):** Telemetry uptime is computed in node-time (`observed_seconds` / (`observed_seconds + uncovered_seconds`)), so a stretch where 1 of 2 nodes reported counts as 50% observed.
 - **Stall / gap clipping:** Each sample counts for at most one sampler interval. If the next reading from the same collector or device arrives more than two intervals later, only the first interval is credited and the rest counts as unobserved — GPU energy and idle GPU time are never interpolated across stalls.
 - **Malformed JSONL tolerance:** Corrupted or truncated final JSONL lines increment `skipped_jsonl_lines` while preserving valid rows on both sides. Under `--window`, `parsed_jsonl_lines` counts valid rows inside the window while retaining edge-crossing neighbor samples for accurate interval integration.
@@ -103,7 +103,7 @@ When `stats --by-phase` evaluates `slurm.phases` (or canonical fallback phases),
 ## Related Docs
 
 - [Monitoring and reports](runtime-observability.md)
-- [JSON output and lifecycle events](json-output-stability.md)
+- [JSON output](json-output-stability.md)
 - [Compare runs](compare-runs.md)
 - [Save and resume](artifacts-and-resume.md)
 - [Glossary](glossary.md)

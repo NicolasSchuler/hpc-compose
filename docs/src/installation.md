@@ -61,6 +61,58 @@ For the walkthroughs in this manual, make sure you have version `0.5.0` or later
 
 On macOS you can write, validate, and [preview jobs offline](offline-preview.md), or [submit remotely](remote-submission.md) to a Linux Slurm login node.
 
+## Upgrade
+
+Use the same method you installed with.
+
+- **One-line installer:** run it again. It replaces the binary and manual pages with the latest release.
+
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/install.sh | sh
+  ```
+
+- **Homebrew:** refresh the tap, then upgrade.
+
+  ```bash
+  brew update
+  brew upgrade NicolasSchuler/tap/hpc-compose
+  ```
+
+- **Linux packages, archives and pinned releases:** repeat the install steps with the new tag.
+
+Check the result on every machine you use, including the login node:
+
+```bash
+hpc-compose --version
+```
+
+Cached images are rebuilt on your next `prepare` or `up`, because cache keys include the version. Once your updated jobs succeed, you can [remove the old cache entries](cache-management.md#after-upgrading-hpc-compose) with `hpc-compose cache prune`.
+
+## Uninstall
+
+Cancel or finish running jobs first, and export any results you want to keep. Then remove the program.
+
+For the one-line installer (adjust the paths if you set `HPC_COMPOSE_INSTALL_DIR` or `HPC_COMPOSE_MAN_DIR`):
+
+```bash
+rm -f ~/.local/bin/hpc-compose ~/.local/share/man/man1/hpc-compose*.1
+```
+
+For Homebrew:
+
+```bash
+brew uninstall hpc-compose
+```
+
+For a native Linux package, use `sudo apt remove hpc-compose` or `sudo dnf remove hpc-compose`.
+
+Uninstalling leaves your data in place:
+
+- **Project folders:** each project keeps a `.hpc-compose/` directory with settings, job records, logs and metrics.
+- **Image cache:** the directory set in `slurm.cache_dir`, or `~/.cache/hpc-compose` by default. It can be large.
+
+Check what these contain before you delete them. A cache directory may be shared with colleagues. See [Files and directories](files-and-directories.md) for the full layout.
+
 ## Match the manual to your version
 
 This manual describes `hpc-compose` `0.5.0` and later.
@@ -77,10 +129,10 @@ The options below are optional. Most individual users can skip straight to [Prev
 
 ### Pin a release for a cluster
 
-Choose an exact tag from [GitHub Releases](https://github.com/NicolasSchuler/hpc-compose/releases) (substitute your chosen tag for `v0.5.1`). This pins both the installer script and the downloaded binary:
+Choose an exact tag from [GitHub Releases](https://github.com/NicolasSchuler/hpc-compose/releases) (substitute your chosen tag for `v0.5.3`). This pins both the installer script and the downloaded binary:
 
 ```bash
-RELEASE_TAG=v0.5.1
+RELEASE_TAG=v0.5.3
 curl -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${RELEASE_TAG}/install.sh" \
   | env HPC_COMPOSE_VERSION="${RELEASE_TAG}" sh
 ```
@@ -90,7 +142,7 @@ curl -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${RELEA
 For a system-wide installation, review `install.sh` from the chosen tag first, then install into a shared directory:
 
 ```bash
-RELEASE_TAG=v0.5.1
+RELEASE_TAG=v0.5.3
 sudo env HPC_COMPOSE_INSTALL_DIR=/usr/local/bin \
   HPC_COMPOSE_VERSION="$RELEASE_TAG" sh ./install.sh
 ```
@@ -108,7 +160,7 @@ Supported installer environment variables:
 Pick the archive for your platform on the release page. For Linux `x86_64`, download the archive and its checksum into an empty directory, verify the checksum, and extract:
 
 ```bash
-RELEASE_TAG=v0.5.1
+RELEASE_TAG=v0.5.3
 ASSET="hpc-compose-${RELEASE_TAG}-x86_64-unknown-linux-musl.tar.gz"
 BASE="https://github.com/NicolasSchuler/hpc-compose/releases/download/${RELEASE_TAG}"
 curl -fLO "${BASE}/${ASSET}" &&
@@ -118,19 +170,19 @@ curl -fLO "${BASE}/${ASSET}" &&
   ./hpc-compose --version
 ```
 
-Linux `x86_64` releases are statically linked (musl) so they run across clusters with older system C libraries (`glibc`). Unix release archives also contain `share/man/man1/` (see [Manual Pages](cli-reference.md#manual-pages)).
+Linux `x86_64` releases are statically linked (musl) so they run across clusters with older system C libraries (`glibc`). Unix release archives also contain `share/man/man1/` (see [Manual pages](cli-reference.md#manual-pages)).
 
 ### Linux packages
 
 Where a release includes native packages, download the matching `.deb` (Debian/Ubuntu) or `.rpm` (RHEL/Fedora/AlmaLinux) file first:
 
 ```bash
-RELEASE_TAG=v0.5.1
+RELEASE_TAG=v0.5.3
 sudo apt install "./hpc-compose-${RELEASE_TAG}-x86_64-unknown-linux-musl.deb"
 ```
 
 ```bash
-RELEASE_TAG=v0.5.1
+RELEASE_TAG=v0.5.3
 sudo dnf install "./hpc-compose-${RELEASE_TAG}-x86_64-unknown-linux-musl.rpm"
 ```
 
@@ -141,7 +193,7 @@ Linux cluster runs still require Slurm client tools, a supported runtime backend
 Use the GitHub CLI (`gh`) for cryptographic build attestation verification:
 
 ```bash
-RELEASE_TAG=v0.5.1
+RELEASE_TAG=v0.5.3
 ASSET="hpc-compose-${RELEASE_TAG}-x86_64-unknown-linux-musl.tar.gz"
 
 gh release verify "$RELEASE_TAG" -R NicolasSchuler/hpc-compose
@@ -159,7 +211,7 @@ Published releases also ship `SHA256SUMS` and per-asset `.sha256` files for chec
 Preserve release filenames exactly on your mirror — platform archives or native packages, `SHA256SUMS`, and each per-asset `.sha256` sidecar — then pass both `HPC_COMPOSE_BASE_URL` and `HPC_COMPOSE_VERSION`:
 
 ```bash
-RELEASE_TAG=v0.5.1
+RELEASE_TAG=v0.5.3
 curl -fsSL "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/${RELEASE_TAG}/install.sh" \
   | env HPC_COMPOSE_BASE_URL="https://mirror.example.org/hpc-compose/${RELEASE_TAG}" \
         HPC_COMPOSE_VERSION="$RELEASE_TAG" sh

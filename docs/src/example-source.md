@@ -1,5 +1,7 @@
 # Full example files
 
+> Reading this page on GitHub? Browse the raw YAML files directly in [`examples/`](https://github.com/NicolasSchuler/hpc-compose/tree/main/examples). GitHub shows include directives here instead of the YAML.
+
 Every YAML file below comes from the [examples directory](https://github.com/NicolasSchuler/hpc-compose/tree/main/examples). Start with [Choose an example](examples.md) if you want help picking one by hardware, runtime, or workload.
 
 - **Shared cache placeholder:** Many examples use `${CACHE_DIR:-/cluster/shared/hpc-compose-cache}`, which uses your `CACHE_DIR` environment variable if set (or falls back to the placeholder path). Set `export CACHE_DIR=/path/to/your/shared-cache` before submitting.

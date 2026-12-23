@@ -32,7 +32,7 @@ Only print log lines matching this Rust regex pattern.
 \fB--since\fR \fIDURATION\fR
 Only print initial log tails for files updated within this coarse duration, e.g. 30s, 15m, 2h, or 1d. Follow mode still streams every new line.
 .TP
-\fB--lines\fR \fILINES\fR
+\fB-n\fR, \fB--lines\fR \fILINES\fR
 Number of trailing log lines to show before follow mode begins. Default: 100.
 .TP
 \fB--tmux\fR
@@ -83,7 +83,7 @@ hpc\-compose logs \-f compose.yaml \-\-service app \-\-follow
 hpc\-compose logs app \-\-follow
 hpc\-compose logs \-\-remote \-f compose.yaml app
 hpc\-compose logs \-f compose.yaml \-\-grep 'error|oom' \-\-since 30m
-hpc\-compose logs \-f compose.yaml \-\-job\-id 12345 \-\-lines 200
+hpc\-compose logs \-f compose.yaml \-\-job\-id 12345 \-n 200
 hpc\-compose logs \-f compose.yaml \-\-tmux
 hpc\-compose logs \-f compose.yaml \-\-tmux \-\-service app \-\-session demo \-\-no\-attach
 .fi

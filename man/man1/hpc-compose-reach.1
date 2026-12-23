@@ -26,11 +26,14 @@ Laptop\-side port to bind with `ssh \-L LOCAL:COMPUTE:REMOTE`. Defaults to the f
 \fB--open\fR
 Run the port\-forward in the foreground (Ctrl\-C to stop) instead of printing the command.
 .TP
-\fB--remote\fR \fIHOST\fR
-Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
+\fB--ssh\-config\fR
+Print an OpenSSH ~/.ssh/config Host block with ProxyJump instead of an ssh \-L command.
 .TP
 \fB--format\fR \fIFORMAT\fR
 Output format. Possible values: text, json.
+.TP
+\fB--remote\fR \fIHOST\fR
+Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
 .TP
 \fB--squeue\-bin\fR \fIPATH\fR
 Path to the squeue executable. Default: squeue.
@@ -67,6 +70,7 @@ Print help (see a summary with '\-h').
 .SH EXAMPLES
 .nf
 hpc\-compose reach api \-f compose.yaml
+hpc\-compose reach api \-f compose.yaml \-\-ssh\-config
 hpc\-compose reach api \-f compose.yaml \-\-format json
 hpc\-compose reach jupyter \-\-port 8888 \-\-open
 hpc\-compose reach api \-\-local\-port 18080

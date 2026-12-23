@@ -218,6 +218,7 @@
 }
 #mdbook-theme-list .theme, .menu-more-list a {
   display: block;
+  min-height: 2.8rem; /* WCAG 2.2 target size, with room to spare */
   padding: 0.9rem 1.6rem;
   line-height: 1.5;
   color: var(--fg);
@@ -318,13 +319,15 @@ html:not(.js) .chapter li > ol { display: block; }
 
 /* Reading area */
 .content {
-  max-width: 108rem;
+  min-width: 0;
+  max-width: min(108rem, 100%);
   margin: 0 auto;
   padding: clamp(2.6rem, 3.2vw, 4.8rem) 0;
   overflow: visible;
   line-height: 1.65;
 }
-.content main { min-width: 0; width: 100%; }
+/* Wide tables scroll in their own box and never widen the page. */
+.content main { min-width: 0; width: 100%; max-width: 100%; }
 .content :is(h1, h2, h3, h4, h5, h6, strong, summary) {
   color: var(--heading);
 }
@@ -347,7 +350,7 @@ html:not(.js) .chapter li > ol { display: block; }
 .content :is(p, ol, ul) { line-height: inherit; margin-block: 0.9em; }
 .content p { text-wrap: pretty; }
 /* Named links keep old bookmarks working after a heading changes. */
-.content main p:has(> a[name]:only-child) { margin: 0; }
+.content main p:has(> a:is([name], [id]):only-child) { margin: 0; }
 .content main li + li { margin-top: 0.55em; }
 .content main :is(ul, ol) { padding-inline-start: 1.55em; }
 .content main li::marker { color: var(--links); }
@@ -362,7 +365,11 @@ html:not(.js) .chapter li > ol { display: block; }
 .content .header:hover { color: var(--links); }
 .content :is(h1,h2,h3,h4,h5,h6):target::before { content: none; }
 .content :is(h1,h2,h3,h4,h5,h6):target .header { color: var(--links); }
-.content :is(p, li, th, td, summary) { overflow-wrap: anywhere; }
+.content :is(p, li, summary) { overflow-wrap: anywhere; }
+/* break-word, unlike anywhere, keeps whole words in the column-width
+   calculation. custom.js marks the long tokens that may still split. */
+.content :is(th, td) { overflow-wrap: break-word; }
+.content :is(th, td) .long-token { overflow-wrap: anywhere; }
 .content main blockquote {
   border: none;
   border-radius: 0.7rem;
@@ -454,13 +461,17 @@ blockquote > :last-child { margin-bottom: 0 !important; }
 .batch-on-dark { background: #102236; }
 .navy .batch-template { filter: invert(1); }
 @media (max-width: 580px) {
-  .batch-gallery:has(a > img) { flex-direction: column; }
+  .batch-gallery:has(.batch-on-light) { flex-direction: column; }
 }
 
 /* Concept diagrams come as a light and a dark SVG inside one <picture>.
    custom.js makes the pair follow the manual's theme. */
 .content picture.diagram { display: block; margin: 2.4rem 0; }
 .content picture.diagram img { display: block; width: 100%; height: auto; }
+/* The labels are too small to read at phone width, so link the full drawing. */
+.content main a.diagram-link { display: block; margin: 2.4rem 0; font-weight: 400; }
+.content a.diagram-link picture.diagram { margin: 0 0 0.6rem; }
+.content a.diagram-link small { font-size: 1.4rem; }
 .content .receipt-pair {
   display: flex;
   flex-wrap: wrap;
@@ -741,15 +752,18 @@ main table code { font-size: 0.94em; }
   font-size: 1.48rem;
   border-bottom: 1px solid var(--rule);
 }
-.content .overview li a {
+/* Only the leading link is the card's title and click target. A link in the
+   description stays inline and sits above the card overlay. */
+.content .overview li > a:first-child {
   color: var(--heading);
   display: block;
   font-size: 1.7rem;
   text-decoration: none;
 }
-.overview li a::after { content: ""; position: absolute; inset: 0; }
+.overview li > a:first-child::after { content: ""; position: absolute; inset: 0; }
+.overview li > a:not(:first-child) { position: relative; z-index: 1; }
 .overview li:has(a:focus-visible), .overview li:hover { background-color: var(--sidebar-bg); }
-.content .overview li:hover a { color: var(--links); }
+.content .overview li:hover > a:first-child { color: var(--links); }
 .overview li::before {
   content: "";
   position: absolute;
@@ -798,7 +812,7 @@ main table code { font-size: 0.94em; }
     column-gap: 4.5rem;
   }
   .overview > * { grid-column: 1 / -1; }
-  .overview > h2:first-of-type, .overview h2 ~ p:has(~ blockquote) { grid-column: 1; }
+  .overview > h2:first-of-type, .overview h2 ~ p:has(~ blockquote), .overview > .overview-col-1 { grid-column: 1; }
   /* The hero and the named link before the preview heading each occupy a
      row above it. */
   .content .overview > blockquote { grid-area: 6 / 2 / 10 / 3; margin-top: 0; }
@@ -867,10 +881,14 @@ body:has(.overview) .chapter-nav { max-width: 108rem; }
   main pre .shell-flag { display: inline-block; max-width: 100%; }
   main table :is(th,td) { padding: 0.7rem 0.8rem; }
 }
+/* Keep the full project name. The version is on the Install page too. */
+@media (max-width: 420px) {
+  #mdbook-menu-bar .book-version { display: none; }
+  #mdbook-menu-bar .menu-title { margin-right: auto; }
+}
 @media (max-width: 369px) {
   #mdbook-menu-bar .menu-title img { display: none; }
-  #mdbook-menu-bar .menu-title { font-size: 1.65rem; margin-right: 0; }
-  #mdbook-menu-bar .book-version { padding-inline: 0.4rem; font-size: 1.15rem; }
+  #mdbook-menu-bar .menu-title { font-size: 1.65rem; }
   #mdbook-menu-bar .icon-button { min-width: 3.4rem; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -889,6 +907,8 @@ body:has(.overview) .chapter-nav { max-width: 108rem; }
 }
 
 .table-cue-host {
+  min-width: 0;
+  max-width: 100%;
   margin: 1.6rem 0;
 }
 

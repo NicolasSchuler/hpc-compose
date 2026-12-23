@@ -16,6 +16,7 @@ Run **`just check`** before finishing any Rust change (`actionlint`, `cargo fmt 
 - **Focused runs:** `cargo build --release --locked`; `cargo test --locked --test cli_runtime cli_runtime::up_command_runs_end_to_end_with_fake_tools -- --exact`; `cargo run --locked -- inspect --verbose -f examples/dev-python-app.yaml`.
 - **Container-backed suites (Docker/Podman):** `just test-linux` (Linux-only tests); `just dev-cluster-e2e`, `just dev-cluster-remote-e2e`, `just dev-cluster-otp-e2e`, `just dev-cluster-cases`, `just dev-cluster-case <name>`, `just dev-cluster-profile`.
 - **Prerequisites:** Python **3.11+** (`tomllib`) and **Node.js** (HTML report browser-parity tests; `HPC_COMPOSE_SKIP_NODE_TESTS=1` skips them with one line per test, as `just test-linux` does).
+- **Build artifact cleanup:** Run `just cache-sweep` when finishing work to reclaim stale workspace/companion build artifacts while keeping compiled third-party dependencies warm (preview with `just cache-sweep-preview`). Run `just clean` (removes `target/`, companion Cargo `target/` dirs, SwiftPM `macos/.build`, and coverage outputs, preserving `.tmp/`) only when no other agent or terminal shares this checkout; use `just clean-scratch` separately to delete `.tmp/`.
 
 ## Interface-First Design Gate
 

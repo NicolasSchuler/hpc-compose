@@ -1,4 +1,4 @@
-# JSON Output Stability
+# JSON output
 
 Every hpc-compose command that supports `--format json` emits a
 **versioned, documented contract** rather than an incidental serialization of an
@@ -44,7 +44,7 @@ tolerate extras.
 > * `v0.4.0` replaced raw private record serialization on public `record`
 >   observations (`status`, `stats`, `debug`, and embedded reports) with the
 >   redacted `PublicSubmission` / `PublicProvenance` / `PublicGit` projections
->   described in [Secrets](secrets.md#secrets-at-rest), omitting
+>   described in [Use secrets](secrets.md#secrets-at-rest), omitting
 >   `command_override`, `config_snapshot_yaml`, `cached_artifacts`,
 >   `artifact_export_dir`, `resume_dir`, `provenance.image_refs`,
 >   `provenance.staged_inputs`, and `provenance.git.branch` from public JSON
@@ -205,7 +205,7 @@ exact current output and are versioned only through their published schema
 `config --format json` prints the effective compose configuration, including a
 `services` mapping and `slurm` settings. Its schema is `spec-config`:
 `hpc-compose schema --output spec-config`. The fields follow the
-[Spec Reference](spec-reference.md), with defaults and overrides resolved.
+[YAML fields](spec-reference.md), with defaults and overrides resolved.
 
 `inspect --format json` prints the normalized runtime plan. Its `ordered_services`
 array follows launch order and includes resolved arguments, mounts, and runtime

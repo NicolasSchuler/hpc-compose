@@ -26,11 +26,11 @@ Wait until the in\-allocation supervisor acknowledges that the service(s) were r
 \fB--timeout\fR \fIDURATION\fR
 Maximum time to wait for supervisor restart acknowledgement (requires \-\-wait). Default: 30s.
 .TP
-\fB--remote\fR \fIHOST\fR
-Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
-.TP
 \fB--format\fR \fIFORMAT\fR
 Output format. Possible values: text, json.
+.TP
+\fB--remote\fR \fIHOST\fR
+Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
 .TP
 \fB--squeue\-bin\fR \fIPATH\fR
 Path to the squeue executable. Default: squeue.

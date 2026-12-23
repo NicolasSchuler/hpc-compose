@@ -21,8 +21,14 @@ command is missing, [check the installation guide](installation.md).
 
 ## 2. Preview the job offline
 
-Save [minimal-batch.yaml](https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/examples/minimal-batch.yaml)
-as `compose.yaml` in a **new folder**, separate from the Redis preview.
+Download the example as `compose.yaml` into a **new folder**, separate from
+the Redis preview:
+
+```bash
+mkdir hello-slurm && cd hello-slurm
+curl -fsSLo compose.yaml https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/v0.5.3/examples/minimal-batch.yaml
+```
+
 The file defines one service named `app` and sets a ten-minute
 [time limit](glossary.md#time-limit).
 
@@ -54,6 +60,16 @@ hpc-compose --offline lint -f compose.yaml --allow-warnings --quiet
 hpc-compose --offline plan -f compose.yaml --quiet
 ```
 
+`lint` should report:
+
+```text
+spec passed lint
+```
+
+With `--verbose`, and in some releases also without it, `lint` adds a
+`Limitations:` line. The `Limitations:` line is normal for a short example: it
+means some resource checks need more fields than this file sets.
+
 Look for `spec is valid` and fix any errors. Check that the plan shows
 `minimal-batch`, one node, the `app` service and the default `pyxis`
 runtime. If your cluster uses Apptainer, Singularity or software installed
@@ -71,6 +87,19 @@ the file omits a resource request. It isn’t an error. Run
 limitation in plain text. Fix errors before continuing. If validation
 reports a missing variable, set it in your shell and repeat the checks.
 The unmodified example needs no variables.
+
+</details>
+
+<details>
+<summary>Prefer to watch it first?</summary>
+
+This short terminal recording shows the plan and the first lines of the batch
+script. Play it with [asciinema](https://asciinema.org/):
+
+```bash
+curl -fsSLO https://nicolasschuler.github.io/hpc-compose/quickstart-demo.cast
+asciinema play quickstart-demo.cast
+```
 
 </details>
 
@@ -155,6 +184,13 @@ hpc-compose up --dry-run -f compose.yaml
 Check the partition, time limit, memory, cache and runtime in the summary.
 The preview also writes the batch script to `hpc-compose.sbatch`. Open it to
 see the `#SBATCH` lines, including your account.
+
+About the first ten lines are the `#SBATCH` header Slurm reads. The rest (more
+than 2,000 lines) is generated runtime code: start order, readiness checks,
+clean-up, logging and telemetry. To find the lines for one setting without
+reading the whole file, run
+`hpc-compose --offline explain -f compose.yaml --field slurm.time`, or
+`hpc-compose render -f compose.yaml --annotate` to see every section labelled.
 
 **The next step can use compute quota.** Submit the job:
 

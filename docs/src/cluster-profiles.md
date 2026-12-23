@@ -1,4 +1,4 @@
-# Cluster guides and site onboarding
+# Cluster guides
 
 A **cluster profile** (`.hpc-compose/cluster.toml`) records what a Slurm cluster supports — partitions, GPU types, container runtimes, MPI stacks, and optional site policies — so `validate` and `preflight` can warn you early when a job does not fit the site. Cluster profiles are advisory snapshots; they never provision storage or modify your `compose.yaml`.
 
@@ -20,7 +20,7 @@ When ready, write or refresh the profile. The default destination is
 hpc-compose doctor cluster-report
 ```
 
-## What Gets Discovered
+## What gets discovered
 
 The profile generator uses available local tools and environment hints:
 
@@ -33,7 +33,7 @@ The profile generator uses available local tools and environment hints:
 
 It does not run `module avail`. Module-only MPI installations can be added manually as `[[mpi_installations]]` entries with `manual = true` so subsequent profile refreshes preserve them and drift checks skip them.
 
-## Site Policy Packs
+## Site policy packs
 
 Support teams can edit optional sections such as:
 
@@ -78,7 +78,7 @@ account = "my-project"
 
 During `preflight`, `[containers].approved_backends`, `[slurm.defaults]`, and `[slurm.required]` emit advisory warnings when a spec disagrees (`validate` checks capability facts only, not policy packs; `[site]`, `[[software.modules]]`, `[[filesystems]]`, `[gpu]`, and `[network]` are recorded advisory facts). Policy sections never silently add modules, bind mounts, environment variables, or `#SBATCH` directives to user specs.
 
-## Drift Checks and Multi-Cluster Profiles
+## Drift checks and multi-cluster profiles
 
 After maintenance or a Slurm upgrade, compare the current login node with
 the saved profile. This checks live capabilities without rewriting the profile.
@@ -125,7 +125,7 @@ cluster_profile = ".hpc-compose/juwels.toml"
 - Run `hpc-compose jobs list --all-profiles` to inspect tracked jobs across every configured cluster (`ok`, `unreachable`, or `version_skew`).
 - Note that `doctor cluster-report --remote` runs directly on the login node (without staging the repository), requires a matching `hpc-compose` binary there, and does not accept `--remote-install`.
 
-## Policy, Provisioning, and In-Allocation Setup
+## Policy, provisioning, and in-allocation setup
 
 Keep these boundaries separate:
 
@@ -142,9 +142,9 @@ the repository; it does not create the cluster resources referenced by that
 repository. Allocate/locate the workspace, create every host path, and verify
 its lifetime before submission. See [Repo staging vs cluster workspace
 provisioning](files-and-directories.md#repo-staging-vs-cluster-workspace-provisioning)
-and [Manage Cluster Workspaces](workspaces.md).
+and [Cluster workspaces](workspaces.md).
 
-## MPI Smoke Probe
+## MPI smoke probe
 
 Replace `trainer` with your MPI service. This writes a script to
 `mpi-smoke.sbatch` without submitting it. Keep the script private as
@@ -162,7 +162,7 @@ hpc-compose doctor mpi-smoke -f compose.yaml --service trainer --submit
 
 The smoke plan keeps allocation and MPI launch settings but strips application workflow blocks such as setup, scratch staging, resume metadata, artifacts, and burst-buffer directives.
 
-## Fabric Smoke Probe
+## Fabric smoke probe
 
 For distributed GPU or fabric-sensitive services, preview a broader
 probe. This writes `fabric-smoke.sbatch` without submitting it. Keep
@@ -174,9 +174,9 @@ hpc-compose doctor fabric-smoke -f compose.yaml --service trainer --checks auto 
 
 `--checks auto` always includes the MPI rank probe, adds NCCL when the selected service requests GPU resources, and collects UCX, OFI, and InfiniBand diagnostics when the corresponding tools are available. Pass an explicit list such as `--checks mpi,nccl` when a missing tool should fail the probe instead of being reported as skipped; the accepted tokens are `mpi`, `nccl`, `ucx`, and `ofi` (InfiniBand link health is collected as part of `auto` diagnostics, not as a separate token).
 
-## Try It Without a Site
+## Try it without a site
 
-The [Local Slurm Dev Cluster](local-slurm-dev-cluster.md) has partitions with
+The [Local Slurm cluster](local-slurm-dev-cluster.md) has partitions with
 different nodes and time limits, an account, and QOS limits. From a source
 checkout, `dev-cluster/cluster-profile.toml` is the profile generated from that
 cluster, and `dev-cluster/specs/_policy/` holds a request that fits it plus

@@ -3,7 +3,7 @@
     <head>
         <!-- Book generated using mdBook -->
         <meta charset="UTF-8">
-        <title>{{ title }}</title>
+        <title>{{#if is_index}}hpc-compose — run multiple services in one Slurm job{{else}}{{ title }}{{/if}}</title>
         {{#if is_print }}
         <meta name="robots" content="noindex">
         {{/if}}
@@ -137,7 +137,7 @@
             <div class="page">
                 {{> header}}
                 <div id="mdbook-menu-bar-hover-placeholder"></div>
-                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                <header id="mdbook-menu-bar" class="menu-bar sticky">
                     <div class="left-buttons">
                         <button id="mdbook-sidebar-toggle" class="icon-button" type="button" title="Table of contents" aria-label="Table of contents" aria-controls="mdbook-sidebar" aria-expanded="false">
                             {{fa "solid" "bars"}}
@@ -160,8 +160,8 @@
                     </button>
                     {{/if}}
 
-                    <a class="book-version" href="{{ path_to_root }}installation.html#match-the-manual-to-your-version" title="Match the manual to your CLI version">
-                        <span>main · </span>0.5.3 dev
+                    <a class="book-version" href="{{ path_to_root }}installation.html#match-the-manual-to-your-version" title="Built from main (0.5.3 dev). Match the manual to your CLI version.">
+                        <span>latest · </span>0.5.3
                     </a>
                     <div class="right-buttons">
                         <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
@@ -185,7 +185,7 @@
                                 {{fa "solid" "ellipsis-vertical"}}
                             </summary>
                             <ul class="menu-more-list">
-                                {{#if chapter_title}}
+                                {{#if (or chapter_title base_url)}}
                                 <li><a href="{{ path_to_root }}raw/{{#if is_index}}README.md{{else}}{{ path }}{{/if}}">View Markdown</a></li>
                                 {{/if}}
                                 <li><a href="{{ path_to_root }}llms.txt">AI documentation index</a></li>
@@ -201,7 +201,7 @@
                             </ul>
                         </details>
                     </div>
-                </div>
+                </header>
 
                 {{#if search_enabled}}
                 <div id="mdbook-search-wrapper" class="hidden">

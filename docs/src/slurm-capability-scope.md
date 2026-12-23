@@ -1,6 +1,8 @@
-# Slurm Capability Scope
+# Supported Slurm features
 
-This page makes the `hpc-compose` Slurm boundary explicit. It is a tool for compiling one Compose-like application into one Slurm allocation with one or more `srun` steps. Those steps can use Pyxis/Enroot, Apptainer, Singularity, or host runtime software. It is not a general frontend for the full Slurm command surface.
+This page lists which Slurm features `hpc-compose` supports directly, which you can still pass through by hand, and which it leaves out on purpose.
+
+`hpc-compose` turns one Compose-like file into one Slurm job. Each service runs as one or more `srun` steps inside that job, using Pyxis/Enroot, Apptainer, Singularity or software installed on the host. It does not try to cover every Slurm command.
 
 ## First-class support
 
@@ -56,6 +58,6 @@ These capabilities are intentionally outside the product seam.
 ## Related Docs
 
 - [Why hpc-compose](why-hpc-compose.md)
-- [Execution Model](execution-model.md)
-- [Runtime Backends](runtime-backends.md)
-- [Spec Reference](spec-reference.md)
+- [How it works](execution-model.md)
+- [Choose a runtime](runtime-backends.md)
+- [YAML fields](spec-reference.md)

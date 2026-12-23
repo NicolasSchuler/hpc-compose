@@ -87,6 +87,60 @@ Review logs for private data before sharing them. To watch several services side
 by side in `tmux`, run `hpc-compose logs -f compose.yaml --tmux` (see
 [Develop locally](development-workflow.md#inspect-logs-in-tmux)).
 
+## Replay a recorded run
+
+You can see how a job moves through Watch without a cluster. This recording
+shows a real GPU job at ten times its original speed. It lasts about 15
+seconds and has no service logs, because the exported run left them out.
+
+Download the recording and play it in your terminal with
+[asciinema](https://asciinema.org/):
+
+```bash
+curl -fsSLO https://nicolasschuler.github.io/hpc-compose/watch-demo.cast
+asciinema play watch-demo.cast
+```
+
+Your terminal needs at least 120 columns and 40 rows. Follow the **STATE**
+column:
+
+| Job time | `vllm` (model server) | `client` (benchmark) |
+| --- | --- | --- |
+| 0s | `START`: loading the model | `WAIT`: needs `vllm` |
+| 58s | `READY`: its HTTP check passed | `RUN`: started right away |
+| 2m 03s | still running | `DONE`: finished successfully |
+| 2m 07s | `STOP`: no longer needed | `DONE` |
+
+The job ends as `COMPLETED`. `STOP` isn't an error: the job names `client` in
+[`complete_on`](spec-reference.md#slurmcomplete_on), so the server is stopped
+once the client is done.
+
+From a source checkout, you can step through the same run yourself. Press
+**Space** to pause and **←** or **→** to step.
+
+```bash
+hpc-compose --offline watch \
+  --archive-root tests/fixtures/run-receipts \
+  --job-id 205 --replay
+```
+
+<details>
+<summary>Create the recording again</summary>
+
+The output is the same every time for the same version and run.
+
+```bash
+hpc-compose --offline watch \
+  --archive-root tests/fixtures/run-receipts --job-id 205 \
+  --export-cast watch-demo.cast \
+  --cast-cols 120 --cast-rows 40 --cast-speed 10
+```
+
+To record one of your own jobs, [export it](export-results.md) first and use
+that folder as `--archive-root`.
+
+</details>
+
 ## Read Next
 
 - [Troubleshoot a run](troubleshooting.md)

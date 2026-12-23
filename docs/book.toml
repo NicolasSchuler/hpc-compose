@@ -19,3 +19,14 @@ additional-css = ["theme/custom.css"]
 additional-js = ["theme/custom.js"]
 fold = { enable = true, level = 0 }
 no-section-label = true
+input-404 = "404.md"
+
+# Pages that were removed or merged. Paths are relative to the old page.
+[output.html.redirect]
+"/run-evidence.html" = "run-receipt.html"
+"/migration-v2.html" = "spec-reference.html#version"
+"/sweeps.html" = "examples.html"
+"/canary-runs.html" = "compare-runs.html"
+"/codex-skill.html" = "ai-agent-setup.html"
+"/cross-job-rendezvous.html" = "slurm-capability-scope.html"
+"/evolve.html" = "roadmap.html"

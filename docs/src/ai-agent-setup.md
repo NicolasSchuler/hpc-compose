@@ -177,16 +177,25 @@ cargo install --locked \
 ```
 
 From a source checkout, `cargo install --locked --path companions/hpc-compose-mcp`
-does the same. Use the same version as your `hpc-compose` CLI; add
-`--tag v0.5.1` (your version) to the `--git` command to pin it.
+does the same. Use the same version as your `hpc-compose` CLI. To pin the
+`--git` command to the version you have installed, add
+`--tag "v$(hpc-compose --version | awk '{print $2}')"`.
 
-It exposes 8 bounded read-only tools (`fleet`, `status`, `stats`, `compare`,
-`drift`, `events`, plus opt-in `log_window` and `extract`), enforces
-`agent-command-policy.json` at compile and run time (zero mutating tools,
-zero `--show-values`/`--show-script` flags), annotates every tool with
-`readOnlyHint: true`, and injects fail-closed `--mux-only` /
-`ProxyCommand=false` for `--remote` queries so polling never triggers 2FA
-lockouts.
+It offers six read-only tools: `fleet`, `status`, `stats`, `compare`, `drift`
+and `events`. Two more, `log_window` and `extract`, read logs. They stay out of
+`tools/list` until you enable them.
+
+- **Read-only:** the server enforces `agent-command-policy.json` at compile and
+  run time. No tool changes a job or passes `--show-values` or `--show-script`,
+  and every tool is annotated with `readOnlyHint: true`.
+- **Bounded:** without `remote`, `fleet` lists only jobs under `--project-root`.
+  It returns 20 jobs by default and at most 50 (`limit`), with `total` and
+  `truncated`. To get the next page, pass the returned `next_cursor` as `cursor`.
+- **Structured:** the server speaks MCP protocol `2025-06-18` and still accepts
+  `2024-11-05`. Every tool declares an `outputSchema`. A failed query returns
+  `isError: true` with the reason, and invalid arguments return a JSON-RPC error.
+- **No surprise logins:** `remote` queries only reuse an open SSH session
+  (`--mux-only`, `ProxyCommand=false`), so they never trigger a 2FA prompt.
 
 Example `stdio` MCP client configuration (telemetry-only default; pass
 `--compose-file` if your spec is not named `compose.yaml`, or

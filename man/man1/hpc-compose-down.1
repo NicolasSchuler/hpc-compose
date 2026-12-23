@@ -14,9 +14,6 @@ Stop a tracked Slurm job (if still active) by compose context or job id, auto\-e
 \fB--job\-id\fR \fIJOB_ID\fR
 Tracked Slurm job id to tear down instead of the latest recorded submission.
 .TP
-\fB--remote\fR \fIHOST\fR
-Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
-.TP
 \fB--purge\-cache\fR
 Also purge tracked cached image artifacts for this job.
 .TP
@@ -30,10 +27,13 @@ Request graceful in\-allocation shutdown via the job's shared control file so cl
 Maximum time to wait for graceful supervisor teardown (requires \-\-graceful; defaults to 30s).
 .TP
 \fB-y\fR, \fB--yes\fR
-Confirm this destructive action without prompting. An explicit \-\-job\-id that matches a tracked submission skips the prompt unless \-\-purge\-cache is also set; the prompt appears when targeting the latest tracked job or a job id with no tracked metadata.
+Confirm this destructive action without prompting. Required in non\-interactive shells whenever logs or tracked metadata will be removed (including with an explicit \-\-job\-id).
 .TP
 \fB--format\fR \fIFORMAT\fR
 Output format. Possible values: text, json.
+.TP
+\fB--remote\fR \fIHOST\fR
+Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
 .TP
 \fB--scancel\-bin\fR \fIPATH\fR
 Path to the scancel executable. Default: scancel.

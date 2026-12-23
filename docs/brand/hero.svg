@@ -12,7 +12,7 @@
   <g font-family="SF Mono, Menlo, monospace" font-size="20" fill="#eef5f8" xml:space="preserve">
     <text x="88" y="260"><tspan fill="#12d7bb">services:</tspan></text>
     <text x="88" y="292">  <tspan fill="#ffb332" font-weight="700">vllm:</tspan></text>
-    <text x="88" y="324">    <tspan fill="#12d7bb">image:</tspan> vllm/vllm-openai</text>
+    <text x="88" y="324">    <tspan fill="#12d7bb">image:</tspan> vllm/vllm-openai:v0.6.3</text>
     <text x="88" y="356">    <tspan fill="#12d7bb">readiness:</tspan></text>
     <text x="88" y="388">      <tspan fill="#12d7bb">type:</tspan> http</text>
     <text x="88" y="420">      <tspan fill="#12d7bb">url:</tspan> http://127.0.0.1:8000/health</text>

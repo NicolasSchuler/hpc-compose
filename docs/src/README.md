@@ -1,11 +1,7 @@
 # Run multiple services in one Slurm job
 
-hpc-compose turns one Compose-style YAML file into one inspectable
-[Slurm](glossary.md#slurm) [batch job](glossary.md#job) for
-[Pyxis/Enroot](glossary.md#pyxis), [Apptainer](glossary.md#apptainer), or
-cluster-installed software — or preview any plan offline with just the CLI.
-New to Slurm? Read [Slurm and container basics](slurm-container-basics.md)
-(5-minute intro).
+Describe the programs your job needs in one short YAML file. hpc-compose turns it into a single [Slurm](glossary.md#slurm) job: it starts them in the right order, waits until each one answers, stops helpers when the main program ends, and records what ran and what it cost. You can check the plan on your laptop before you spend any compute time.<br><br>
+For researchers and engineers on Slurm clusters whose job is really two or three programs that must cooperate — a model server and the benchmark that queries it, a database and its workers, a training run and its metrics sidecar.
 
 [Install the CLI](installation.md) [Your first cluster job](quickstart.md)
 
@@ -18,7 +14,7 @@ New to Slurm? Read [Slurm and container basics](slurm-container-basics.md)
 ```yaml
 services:
   vllm:
-    image: vllm/vllm-openai
+    image: vllm/vllm-openai:v0.6.3
     readiness:
       type: http
       url: http://127.0.0.1:8000/health
@@ -46,13 +42,35 @@ slurm:
 </div>
 </div>
 
+<div>
+
+GPU idle 45 s, 37 s of it the planned model load. The sampler saw 96.8 % of the run, so the totals are close to exact.
+
+<picture class="diagram">
+  <source media="(prefers-color-scheme: dark)" srcset="images/service-lanes-dark.svg">
+  <img src="images/service-lanes-light.svg" width="960" height="320" alt="Two services inside one Slurm job. The server starts first. The client waits until the server's readiness check passes, then runs. When the client exits, the server is stopped and the job ends.">
+</picture>
+
+One Slurm job runs both programs: the client starts once the server answers, and the server is stopped when the client is done. Used to doing this by hand? See [Why hpc-compose](why-hpc-compose.md#compared-with-a-hand-written-sbatch-script) for the same job written both ways, or [Move from an sbatch script](sbatch-migration.md). New to Slurm? Read [Slurm and container basics](slurm-container-basics.md) (5-minute intro).
+
 <a name="preview-a-job-offline"></a>
+
+</div>
 
 ## Try it without a cluster
 
-Save [the Redis example](https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/examples/app-redis-worker.yaml)
-as `compose.yaml` in a new folder. Run the command there with hpc-compose
-0.5.0 or later. The worker waits for Redis to accept connections on port 6379.
+<div class="overview-col-1">
+
+Download the Redis example into a new folder, then run the plan command there
+with hpc-compose 0.5.0 or later. The worker waits for Redis to accept
+connections on port 6379.
+
+```bash
+mkdir redis-demo && cd redis-demo
+curl -fsSLo compose.yaml https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/v0.5.3/examples/app-redis-worker.yaml
+```
+
+</div>
 
 A [`cache miss`](glossary.md#cache-miss) is normal. This
 [offline preview](glossary.md#offline-preview) won’t download images or
@@ -84,11 +102,12 @@ contact Slurm.
 - [Train across nodes](examples.md#distributed-workloads)
   Adapt a PyTorch launch with torchrun.
 - [Start a notebook](notebook.md)
-  Connect to JupyterLab on a [compute node](glossary.md#compute-node).
+  Connect to JupyterLab on a compute node.
 - [Compare runs](compare-runs.md)
   Check what changed between two jobs.
 
-[CLI reference](cli-reference.md) · [YAML reference](spec-reference.md) ·
+[CLI commands](cli-reference.md) · [YAML fields](spec-reference.md) ·
+[Move from an sbatch script](sbatch-migration.md) ·
 [Troubleshooting](troubleshooting.md) · [Glossary](glossary.md) ·
 [FAQ](faq.md) · [For AI agents](ai-agent-setup.md) ·
 [llms.txt](https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/llms.txt)

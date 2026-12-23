@@ -1,16 +1,28 @@
 <link rel="icon" type="image/png" href="{{ path_to_root }}favicon.png">
 <link rel="icon" type="image/svg+xml" href="{{ path_to_root }}favicon.svg">
 <link rel="describedby" type="text/plain" href="{{ path_to_root }}llms.txt" title="Documentation for AI assistants">
-{{#if chapter_title}}
+{{#if (or chapter_title base_url)}}
 <link rel="alternate" type="text/markdown" href="{{ path_to_root }}raw/{{#if is_index}}README.md{{else}}{{ path }}{{/if}}" title="Markdown source">
 {{/if}}
-<meta property="og:title" content="{{ title }}">
+{{#if is_index}}
+<link rel="canonical" href="https://nicolasschuler.github.io/hpc-compose/">
+<meta property="og:url" content="https://nicolasschuler.github.io/hpc-compose/">
+{{else}}{{#if chapter_title}}
+<!-- mdBook exposes the source path only, so derive the .html address here. -->
+<script>
+    document.head.append(Object.assign(document.createElement("link"), {
+        rel: "canonical",
+        href: "https://nicolasschuler.github.io/hpc-compose/" + "{{ path }}".replace(/\.md$/, ".html"),
+    }));
+</script>
+{{/if}}{{/if}}
+<meta property="og:title" content="{{#if is_index}}hpc-compose — run multiple services in one Slurm job{{else}}{{ title }}{{/if}}">
 <meta property="og:description" content="{{ description }}">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://nicolasschuler.github.io/hpc-compose/social-preview.png">
 <meta property="og:image:alt" content="Batch the lynx carrying a ticket. Run multiple services in one Slurm job with hpc-compose.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="{{ title }}">
+<meta name="twitter:title" content="{{#if is_index}}hpc-compose — run multiple services in one Slurm job{{else}}{{ title }}{{/if}}">
 <meta name="twitter:description" content="{{ description }}">
 <meta name="twitter:image" content="https://nicolasschuler.github.io/hpc-compose/social-preview.png">
 <meta name="twitter:image:alt" content="Batch the lynx carrying a ticket. Run multiple services in one Slurm job with hpc-compose.">

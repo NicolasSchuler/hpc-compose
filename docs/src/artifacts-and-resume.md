@@ -5,6 +5,7 @@ Long jobs can hit their time limit or be [preempted](glossary.md#preemption) by 
 - Want to copy finished outputs out of a job? Start with [Export results](export-results.md).
 - Want to continue work across restarts or preemptions? Start with [Resume-aware runs](#resume-aware-runs) below.
 - Want to share or replay telemetry offline? Jump to [Provenance and offline run bundles](#provenance-lineage-and-publish-safe-run-bundles).
+- Do you use Weights & Biases or MLflow? See [Experiment trackers](#experiment-trackers-weights--biases-and-mlflow).
 
 ## Resume-aware runs
 
@@ -104,6 +105,134 @@ Look for `Bundle integrity verified` and the expected job IDs.
 - Always review `redaction-report.json` and any opt-in files before publishing — automatic [redaction](secrets.md#redaction) cannot catch arbitrary secrets printed by user code.
 
 </details>
+
+## Experiment trackers (Weights & Biases and MLflow)
+
+Compute nodes often have no internet access, so a tracker that uploads during
+the job can fail or hang. Let the tracker write to files instead, and upload or
+view them from the login node afterwards. `hpc-compose` itself never contacts a
+tracker.
+
+In both recipes, `train.py` also prints lines such as `step=100 loss=1.42`.
+[`slurm.extract`](spec-reference.md#slurmextract) reads the loss from them, so
+`stats --html`, `diff --html` and `jobs trends` can show it next to the GPU
+measurements.
+
+### Weights & Biases: record offline, sync later
+
+```yaml
+name: wandb-offline
+version: "2"
+
+slurm:
+  time: "04:00:00"
+  gpus: 1
+  cache_dir: /cluster/shared/hpc-compose-cache
+  artifacts:
+    collect: always                          # keep the run even if training fails
+    export_dir: ./results/${SLURM_JOB_ID}
+    paths:
+      - /hpc-compose/job/wandb/offline-run-*
+  extract:
+    - name: train_loss
+      service: trainer
+      pattern: 'step=(?P<step>[0-9]+) loss=(?P<value>[0-9.eE+-]+)'
+      direction: lower_is_better
+
+services:
+  trainer:
+    image: pytorch/pytorch:2.12.1-cuda13.2-cudnn9-runtime
+    prepare:
+      commands:
+        - pip install --no-cache-dir wandb
+    environment:
+      WANDB_MODE: offline
+      WANDB_DIR: /hpc-compose/job            # wandb adds its own wandb/ folder here
+    volumes:
+      - ./:/workspace
+    working_dir: /workspace
+    script: |
+      export WANDB_RUN_ID="job-$SLURM_JOB_ID"
+      python train.py
+```
+
+`WANDB_RUN_ID` names the W&B run after the Slurm job, so you can find one from
+the other. The job needs no W&B API key.
+
+After the job ends, export the collected files on the login node:
+
+```bash
+hpc-compose artifacts -f compose.yaml --job-id 12345
+```
+
+Then upload them from the login node, or from a laptop that has a copy. This
+needs `wandb` installed there and a one-time `wandb login`, and it sends the run
+to the W&B server:
+
+```bash
+wandb sync ./results/12345/wandb/offline-run-*
+```
+
+### MLflow: write to shared storage
+
+Create `/cluster/shared/mlruns` once, using your own shared path. The job mounts
+it at the same path, because MLflow stores absolute paths to its artifacts:
+
+```yaml
+name: mlflow-shared
+version: "2"
+
+slurm:
+  time: "04:00:00"
+  gpus: 1
+  cache_dir: /cluster/shared/hpc-compose-cache
+  extract:
+    - name: train_loss
+      service: trainer
+      pattern: 'step=(?P<step>[0-9]+) loss=(?P<value>[0-9.eE+-]+)'
+      direction: lower_is_better
+
+services:
+  trainer:
+    image: pytorch/pytorch:2.12.1-cuda13.2-cudnn9-runtime
+    prepare:
+      commands:
+        - pip install --no-cache-dir mlflow
+    environment:
+      MLFLOW_TRACKING_URI: file:///cluster/shared/mlruns
+    volumes:
+      - ./:/workspace
+      - /cluster/shared/mlruns:/cluster/shared/mlruns
+    working_dir: /workspace
+    command: python train.py
+```
+
+In `train.py`, name the run after the job:
+
+```python
+with mlflow.start_run(run_name=f"job-{os.environ['SLURM_JOB_ID']}"):
+    ...
+```
+
+Browse the runs on a machine that sees the shared storage:
+
+```bash
+mlflow ui --backend-store-uri file:///cluster/shared/mlruns
+```
+
+The MLflow page has no login by default, and other users of a login node may be
+able to open it. Stop it when you are done.
+
+- **No shared path?** Set `MLFLOW_TRACKING_URI: file:///hpc-compose/job/mlruns`
+  and collect `/hpc-compose/job/mlruns` with `slurm.artifacts.paths`, as in the
+  W&B recipe. Metrics open from the exported copy, but links to MLflow artifacts
+  still point to the path inside the job.
+- **MLflow warns about the file store?** Newer releases favor a database. Check
+  the documentation of your MLflow version before you start a long project.
+
+`slurm.extract` and `$HPC_COMPOSE_APP_METRICS_FILE` accept numbers only, so they
+cannot store a tracker's run ID. Use the job ID in the run name, as above, to
+connect the two.
 
 ## Useful commands
 

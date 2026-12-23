@@ -6,6 +6,16 @@ macOS menu bar app, a Linux tray icon, or a status line in tmux, SwiftBar, or
 Waybar. Every action it offers launches or copies an ordinary `hpc-compose`
 command, so the CLI stays the source of truth.
 
+<div class="batch-gallery">
+  <div><picture class="diagram" style="margin: 0">
+    <source media="(prefers-color-scheme: dark)" srcset="brand/popover-fleet-dark.png">
+    <img src="brand/popover-fleet-light.png" alt="The macOS popover listing nine jobs from three clusters, most urgent first: one out of memory, one that needs action, one with 17 minutes left, one degraded, then healthy ones. Counts sit above the list, and the footer offers to sign in to a disconnected cluster." width="350">
+  </picture></div>
+  <div><a href="brand/popover-oom-dark.png"><img src="brand/popover-oom-dark.png" alt="An expanded card for a job that ran out of memory. It names the service and node, shows the evidence and the order of events, reports that the records check passed with one warning, and suggests raising slurm.mem or reducing the batch size." width="350"></a></div>
+</div>
+
+*What you get: your jobs across clusters, their live state, failure post-mortem with a `Try:` suggestion, and one-click actions in the menu bar.* The pictures show example jobs.
+
 > **Build note:** `hpc-compose-bar` ships in the repository under `companions/hpc-compose-bar/` and is built from a Rust source checkout (plus Swift on macOS); it is not yet bundled in the release installers.
 
 ## Supported platforms
@@ -31,7 +41,14 @@ On macOS, build the menu bar app as well. The script writes
 companions/hpc-compose-bar/macos/scripts/bundle-app.sh
 ```
 
-Register each project in `~/.config/hpc-compose-bar/projects.toml`. Use the
+Register each project with `hpc-compose-bar add [PATH]` (pass `--dry-run` to
+preview the entry first):
+
+```bash
+hpc-compose-bar add . --alias train --profile gpu --remote me@login.example
+```
+
+You can also edit `~/.config/hpc-compose-bar/projects.toml` directly. Use the
 same `profile` and `remote` values as your `hpc-compose` commands, and omit the
 ones the project does not use:
 
@@ -57,20 +74,212 @@ session and never opens a login prompt:
 hpc-compose-bar poll --manual --json
 ```
 
-The macOS app polls automatically (every 30 seconds by default). You can customize polling or enable the Batch lynx icon in `~/.config/hpc-compose-bar/config.toml`:
+The macOS app polls automatically (every 30 seconds by default). On Linux, the
+tray displays the last saved snapshot, so run `hpc-compose-bar poll`
+periodically, for example with a `systemd --user` timer or `cron`.
+
+Next, choose [how you are notified](#notifications-and-quiet-hours) or add a
+[status line](#status-line-integrations-tmux-swiftbar-waybar).
+
+*(If you just want a quick shell prompt segment for Starship, Zsh, Fish, or tmux without building `hpc-compose-bar`, `hpc-compose prompt` is built into the main CLI.)*
+
+## Notifications and quiet hours
+
+Alerts are sent while polling, by the computer that runs `hpc-compose-bar`
+(your laptop or a login node), never by a compute node. If nothing polls,
+nothing is sent. Turn on the channels you want under `[notifications]` in
+`~/.config/hpc-compose-bar/config.toml`:
+
+| Channel | Setting | Good to know |
+| --- | --- | --- |
+| macOS menu bar app | none | The app posts banners to Notification Center itself. |
+| macOS without the app (SwiftBar, tmux) | `macos = true` | Uses `terminal-notifier` if installed, otherwise `osascript`. |
+| Linux desktop | `linux_notify = true` | Off by default. Needs `notify-send`, and `poll` must run inside your desktop session. |
+| tmux message | `terminal = true` | Shows the alert with `tmux display-message`. |
+| Phone push | `ntfy_url = "https://…"` | One `https://` URL that ends in your [ntfy](https://ntfy.sh/) topic. Needs `curl`. |
+| Your own program | `shell_hook = ["/path/to/program", "arg"]` | Receives each alert as JSON on standard input. |
+
+On GNOME, the tray icon needs the AppIndicator extension. `notify-send`
+alerts work without it.
+
+**Quiet hours are on by default, from 22:00 to 07:00 local time.** Failures and
+jobs that need action still alert immediately. Completions, degradations,
+recoveries and sign-in notices wait, and the first poll after quiet hours sends
+those that still apply. Set `enabled = false` under `[quiet_hours]` to get
+everything at once.
+
+**Treat an ntfy topic like a password.** Anyone who knows the URL can read your
+alerts, which contain job names, job IDs and login hosts. Pick a topic that is
+hard to guess, or use your own server. There is no setting for an access token.
+
+**The hook runs directly, without a shell**, so `~`, `$VAR` and pipes in
+`shell_hook` are not expanded. The JSON has `kind` (such as `job.failed`,
+`job.needs_action` or `job.completed`), `title`, `body`, `urgent`, `job_id` and
+`profile`. A hook that takes longer than 15 seconds is stopped.
+
+### Polling and other settings
+
+| Setting | What it controls |
+| --- | --- |
+| `poll_interval_seconds` | How often the macOS app polls, and when a status line starts to call its data old. Timers, SwiftBar and Waybar keep their own interval. |
+| `[keepalive_policy]` | When remote clusters are polled automatically. By default that stops once no job is active; run `hpc-compose-bar poll --manual` to pick up jobs you submitted since. |
+| `glance_mode` | How much a status line shows: all `counts`, only the `worst` state, or a single `icon`. |
+| `terminal` | The terminal program that opens job commands. If unset, `$TERMINAL` is used, then the system default. |
+| `hpc_compose_bin`, `ssh_bin` | Name or full path of each program. Use a full path if the companion cannot find it. |
+
+### Full `config.toml`
+
+Every setting is optional. This is the output of
+`hpc-compose-bar config --print-defaults` for this version:
 
 ```toml
+# hpc-compose-bar configuration (~/.config/hpc-compose-bar/config.toml)
+# Every key shown below matches the built-in defaults unless commented out.
+
+# Seconds between automatic background polls while at least one job is active.
 poll_interval_seconds = 30
+
+# Status-line density for `render tmux|swiftbar|waybar`: "counts", "worst", or "icon".
+glance_mode = "counts"
+
+# Show Batch the lynx instead of the GPU waveform in status lines and Linux tray.
 pet_enabled = false
+
+# Executable name or absolute path of the core `hpc-compose` CLI.
+hpc_compose_bin = "hpc-compose"
+
+# Executable name or absolute path of OpenSSH (`ssh -O check` 0-packet guard).
+ssh_bin = "ssh"
+
+# Optional terminal program for `hpc-compose-bar open` hand-offs.
+# Examples: "Terminal.app", "iTerm2", "ghostty", "kitty", "wezterm", "alacritty".
+# terminal = "Terminal.app"
+
+# Controls automatic polling of remote SSH clusters (never prompts for 2FA):
+#   mode = "while_jobs_active"  - poll remote clusters only while a job is active (default)
+#   mode = "manual"             - never poll remote clusters automatically (`poll --manual` only)
+#   mode = "cap_hours"          - poll for up to `cap_hours` after an SSH session opens
+[keepalive_policy]
+mode = "while_jobs_active"
+# cap_hours = 8
+
+# Local wall-clock quiet hours (24-hour HH:MM). Non-urgent alerts (completions,
+# degradations, recoveries, sign-in notices) wait until quiet hours end; urgent
+# failures always alert immediately.
+[quiet_hours]
+enabled = true
+start = "22:00"
+end = "07:00"
+
+# Outbound notification sinks for alert transitions.
+# Note: the macOS menu bar app posts native banners from snapshot.json directly
+# and runs polls with `--no-desktop-notify` so desktop banners never duplicate.
+[notifications]
+# macOS desktop notifications via `terminal-notifier` / `osascript` for CLI polls.
+macos = false
+# Terminal multiplexer message via `tmux display-message`.
+terminal = false
+# Linux desktop notifications via `notify-send` (off by default).
+linux_notify = false
+# Optional https:// ntfy push endpoint (sent via `curl --config -`, never in argv).
+# ntfy_url = "https://ntfy.sh/your-private-topic"
+# Optional argv-only local command receiving alert JSON on stdin (never `sh -c`).
+# shell_hook = ["/usr/local/bin/my-alert-hook", "--source", "hpc-compose-bar"]
 ```
 
-On Linux, the tray and status lines display the last saved snapshot, so run `hpc-compose-bar poll` periodically (for example with a `systemd --user` timer or `cron`), and display it in `~/.tmux.conf` with:
+An unknown key is an error, not a silent default: `poll_interval` stops with
+`did you mean 'poll_interval_seconds'?`. After an edit, run
+`hpc-compose-bar config` to check the file and see the settings in effect.
+
+## Status-line integrations (tmux, SwiftBar, Waybar)
+
+`render` prints the last saved snapshot and never uses the network; `poll`
+updates that snapshot. SwiftBar and Waybar below do both. An automatic poll only
+reuses an SSH session you already opened, so it cannot trigger a login or 2FA
+prompt.
+
+### tmux
+
+Add this to `~/.tmux.conf`:
 
 ```text
 set -g status-right '#(hpc-compose-bar render tmux)'
 ```
 
-*(If you just want a quick shell prompt segment for Starship, Zsh, Fish, or tmux without building `hpc-compose-bar`, `hpc-compose prompt` is built into the main CLI.)*
+If your font lacks some of the symbols, use letters instead:
+
+```text
+set -g status-right '#(hpc-compose-bar render tmux --ascii)'
+```
+
+This only displays the snapshot. Keep it fresh with the macOS app, or run
+`hpc-compose-bar poll` from a `systemd --user` timer or `cron`.
+
+The line shows a count after each symbol, such as `✗3 ▲1 ◐1 ●3 ✓1 ⚿1`:
+
+| Symbol | `--ascii` | Meaning |
+| --- | --- | --- |
+| `✗` | `x` | Jobs that need attention |
+| `▲` | `!` | Degraded jobs |
+| `◐` | `~` | Jobs that are queued or starting |
+| `●` | `*` | Healthy jobs |
+| `✓` | `+` | Completed jobs you have not acknowledged |
+| `⚿` | `K` | Clusters that need you to sign in |
+| `·` | `-` | Nothing to report |
+
+A word at the end, such as `5m old` or `offline`, means the data is not
+current. `hpc?` means there is no readable snapshot yet; run
+`hpc-compose-bar poll`.
+
+### SwiftBar
+
+Save this as `hpc.30s.sh` in your SwiftBar plugin folder, for example
+`~/Library/Application Support/SwiftBar/Plugins/`. The `30s` in the name makes
+SwiftBar run it every 30 seconds.
+
+```bash
+#!/bin/bash
+# SwiftBar starts plugins with a short PATH, so add the usual install locations.
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+hpc-compose-bar poll >/dev/null
+hpc-compose-bar render swiftbar
+```
+
+Make it executable:
+
+```bash
+chmod +x ~/Library/Application\ Support/SwiftBar/Plugins/hpc.30s.sh
+```
+
+For plain ASCII symbols, change the last line to
+`hpc-compose-bar render swiftbar --ascii`. If you also run the macOS app,
+remove the `poll` line, because the app already polls.
+
+### Waybar
+
+Add the module to `~/.config/waybar/config.jsonc` and list
+`"custom/hpc-compose"` in `modules-left`, `modules-center` or `modules-right`:
+
+```jsonc
+"custom/hpc-compose": {
+  "exec": "hpc-compose-bar poll >/dev/null; hpc-compose-bar render waybar",
+  "return-type": "json",
+  "interval": 30,
+  "tooltip": true,
+  // Click to poll now, even when automatic polling is paused.
+  "on-click": "hpc-compose-bar poll --manual"
+}
+```
+
+For plain ASCII symbols, use `hpc-compose-bar render waybar --ascii` in `exec`.
+If Waybar cannot find the program, write its full path, such as
+`$HOME/.cargo/bin/hpc-compose-bar`.
+
+For matching colors, copy
+[`companions/hpc-compose-bar/contrib/waybar.css`](https://github.com/NicolasSchuler/hpc-compose/blob/main/companions/hpc-compose-bar/contrib/waybar.css)
+to `~/.config/waybar/hpc-compose.css` and add
+`@import "hpc-compose.css";` at the top of `~/.config/waybar/style.css`.
 
 ## Choose Batch the lynx
 
@@ -136,7 +345,7 @@ suppress animation.
 <summary>See Batch in the macOS popover with example jobs</summary>
 
 <div class="batch-gallery">
-  <div><a href="brand/popover-running.png"><img src="brand/popover-running.png" alt="A running example job with Batch looking left" width="350" loading="lazy"></a></div>
+  <div><a href="brand/popover-running.png"><img src="brand/popover-running.png" alt="A healthy example job with its progress, CPU use, two services and action buttons, with Batch beside Refresh" width="350" loading="lazy"></a></div>
   <div><a href="brand/popover-completed.png"><img src="brand/popover-completed.png" alt="A completed example job with Batch carrying the ticket" width="350" loading="lazy"></a></div>
 </div>
 

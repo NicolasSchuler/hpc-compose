@@ -1,15 +1,8 @@
 # Why hpc-compose
 
-This is the canonical explainer for `hpc-compose`.
+Many cluster jobs are really two or three programs that must cooperate. In a plain `sbatch` script you write the start order, the wait-until-ready loop and the clean-up yourself, in every project. Docker Compose describes such setups well, but it needs a Docker daemon and its own network, which clusters don't provide. `hpc-compose` keeps the Compose way of describing services and turns it into one ordinary Slurm job that you can read before you submit it.
 
-`hpc-compose` exists because two common approaches leave a gap:
-
-- plain `sbatch` scripts give you control, but multi-service coordination, startup ordering, and repeatability stay ad hoc
-- Docker Compose is familiar, but its networking and orchestration assumptions do not map cleanly to one Slurm allocation
-
-`hpc-compose` takes the narrow path between them: a Compose-like authoring model that still produces one inspectable Slurm job.
-
-## The Pain in Current Slurm Workflows
+## The pain in current Slurm workflows
 
 Once a job stops being a single process, the friction climbs quickly:
 
@@ -24,38 +17,109 @@ This is especially common in research ML and HPC-adjacent work where one job may
 - a database plus a worker
 - a training step plus checkpoint export and resume handling
 
-## Why Docker Compose Does Not Fit Slurm Directly
+## Compared with a hand-written sbatch script
+
+Here is the same job written twice: Redis starts, and a worker connects once Redis answers.
+
+**By hand**, for a cluster with Pyxis/Enroot:
+
+```bash
+#!/bin/bash
+#SBATCH --job-name=redis-demo
+#SBATCH --time=00:15:00
+#SBATCH --mem=8G
+#SBATCH --cpus-per-task=2
+set -euo pipefail
+
+image=/cluster/shared/containers/redis-7.sqsh
+[[ -f "$image" ]] || enroot import -o "$image" docker://redis:7
+mkdir -p logs
+
+srun --overlap --ntasks=1 --cpus-per-task=1 --container-image="$image" \
+  redis-server --save "" --appendonly no > logs/redis.log 2>&1 &
+redis_pid=$!
+trap 'kill "$redis_pid" 2>/dev/null || true' EXIT
+
+deadline=$((SECONDS + 30))
+until (exec 3<>/dev/tcp/127.0.0.1/6379) 2>/dev/null; do
+  kill -0 "$redis_pid" 2>/dev/null || { echo "redis exited early" >&2; exit 1; }
+  ((SECONDS < deadline)) || { echo "redis not ready after 30s" >&2; exit 1; }
+  sleep 1
+done
+
+srun --overlap --ntasks=1 --cpus-per-task=1 --container-image="$image" bash -c '
+  redis-cli -h 127.0.0.1 ping
+  while true; do redis-cli -h 127.0.0.1 incr jobs; sleep 2; done
+' > logs/worker.log 2>&1
+```
+
+**With hpc-compose**, as [`app-redis-worker.yaml`](example-source.md#app-redis-worker):
+
+```yaml
+name: redis-demo
+services:
+  redis:
+    image: redis:7
+    command: redis-server --save "" --appendonly no
+    readiness:
+      type: tcp
+      host: 127.0.0.1
+      port: 6379
+      timeout: 30s
+    slurm:
+      cpus_per_task: 1
+  worker:
+    image: redis:7
+    depends_on:
+      redis:
+        condition: service_healthy
+    slurm:
+      cpus_per_task: 1
+    script: |
+      redis-cli -h 127.0.0.1 ping
+      while true; do
+        redis-cli -h 127.0.0.1 incr jobs
+        sleep 2
+      done
+slurm:
+  job_name: redis-demo
+  time: 00:15:00
+  mem: 8G
+  cpus_per_task: 2
+  cache_dir: ${CACHE_DIR:-/cluster/shared/hpc-compose-cache}
+```
+
+| In the script | In the YAML |
+| --- | --- |
+| `enroot import` to shared storage | `image:` (imported on the login node, before the job is submitted) |
+| `srun --overlap … &` | one entry under `services:` |
+| `/dev/tcp` loop with a deadline and a liveness check | `readiness:` and `depends_on` with `condition: service_healthy` |
+| `trap 'kill …' EXIT` | nothing to write: services are stopped when the job ends |
+| `> logs/redis.log 2>&1` | nothing to write: every service gets its own log |
+
+*About 25 lines of fragile shell you maintain per project vs. about 30 lines of declarative YAML — plus live `watch`, per-service logs, a run receipt, and `diff` between runs for free.*
+
+If the main program finishes by itself, add [`slurm.complete_on`](spec-reference.md#slurmcomplete_on) so that the job ends with it instead of waiting for the helpers. [Move from an sbatch script](sbatch-migration.md) shows this and maps each `#SBATCH` option to its field.
+
+A script is still the simpler choice for a job with one program and no helpers.
+
+## Why Docker Compose does not fit Slurm directly
 
 Docker Compose is good at expressing a small multi-service application on one machine. Slurm solves a different problem: scheduling one batch allocation onto shared cluster resources.
 
-That mismatch is why `hpc-compose` leaves several Compose features out by design. See [Slurm Capability Scope](slurm-capability-scope.md) for the exact unsupported-features list.
+That mismatch is why `hpc-compose` leaves several Compose features out by design. The point is not to emulate all of Compose on a cluster, but to keep a familiar way of writing the part that maps cleanly to one Slurm job. See [Supported Slurm features](slurm-capability-scope.md) for the exact list.
 
-The omissions are deliberate. The point is not to emulate all of Compose on a cluster. The point is to keep a familiar authoring shape for the subset that maps cleanly to one Slurm job.
+## What happens to your file
 
-## The Narrow Execution Model
+`hpc-compose` reads your YAML on the login node, prepares the images and writes one batch script. Slurm runs that script as one allocation. See [How it works](execution-model.md) for the full path from YAML to `srun`.
 
-`hpc-compose` keeps the execution model explicit: a compose-like spec is planned and rendered on the submission host into one batch script, which Slurm runs as one allocation. See [Execution Model](execution-model.md) for the full spec->sbatch->srun pipeline.
+This gives you:
 
-That explicitness gives you a few important properties:
+- one batch script to read before you submit
+- one place to look when the job fails
+- no hidden service that keeps running on the cluster
 
-- one inspectable unit of submission
-- one obvious place to look when the job fails
-- one explicit product boundary instead of hidden orchestration behavior
-
-## One Real Example
-
-[`app-redis-worker.yaml`](example-source.md#app-redis-worker) is a good example of the intended shape:
-
-- one Redis service
-- one dependent worker service
-- TCP readiness gating before the worker starts
-- both services living inside the same allocation
-
-That is awkward to hand-roll repeatedly with cluster scripts alone, but it does not justify a full orchestrator. This is the exact middle ground `hpc-compose` targets.
-
-If you want the smallest possible first run, start with [`minimal-batch.yaml`](example-source.md#minimal-batch). If you want the smallest concrete inference flow, start with [`llm-curl-workflow-workdir.yaml`](example-source.md#llm-curl-workflow-workdir).
-
-## Why the Inspectable Path Matters
+## Why the inspectable path matters
 
 Check service order and trace a time limit to its Slurm directive before
 you launch. Both commands work offline. The second assumes you've set
@@ -66,12 +130,17 @@ hpc-compose --offline plan -f compose.yaml --tree --quiet
 hpc-compose --offline explain -f compose.yaml --field slurm.time
 ```
 
-Omit `--tree` to see image and cache details. If you need the full script,
-use `plan --show-script` in a private terminal. The
-[script preview](execution-model.md) can contain resolved secrets and
-uses portable paths that are resolved at submission.
+Omit `--tree` to see image and cache details.
 
-## When Not To Use `hpc-compose`
+**The full script is long.** Even a hello-world job renders to more than 2,000 lines. The `#SBATCH` header that Slurm reads is in about the first ten lines. The rest is generated runtime code for start order, readiness checks, clean-up, logging and telemetry. You don't have to read it from top to bottom: `explain --field` above prints only the lines that one setting controls, and `render --annotate` labels them in the full script.
+
+```bash
+hpc-compose render -f compose.yaml --annotate
+```
+
+Run `render` in a private terminal. The [full script](execution-model.md#explain-the-generated-script) can contain resolved secrets and uses portable paths that are resolved at submission.
+
+## When not to use `hpc-compose`
 
 Do not use `hpc-compose` when you need:
 
@@ -80,11 +149,13 @@ Do not use `hpc-compose` when you need:
 - a long-running orchestration control plane
 - dynamic cross-node scheduling instead of explicit `slurm.placement` node selectors
 
-If that list rules out your workload, that is not a failure of the tool. It is the intended product boundary.
+If you want to chain many separate jobs, use a workflow manager. The [FAQ](faq.md#should-i-use-hpc-compose-instead-of-snakemake-nextflow-or-submitit) explains how the two fit together.
 
 ## Read Next
 
-- [Slurm and Container Basics](slurm-container-basics.md)
-- [Runtime Backends](runtime-backends.md)
-- [Execution Model](execution-model.md)
-- [Slurm Capability Scope](slurm-capability-scope.md)
+- [Move from an sbatch script](sbatch-migration.md)
+- [Preview a job offline](offline-preview.md)
+- [Slurm and container basics](slurm-container-basics.md)
+- [Choose a runtime](runtime-backends.md)
+- [How it works](execution-model.md)
+- [Supported Slurm features](slurm-capability-scope.md)

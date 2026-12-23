@@ -38,10 +38,10 @@
     </linearGradient>
   </defs>
   <text x="62.0" y="22" class="title">bench-blackout · Job 194</text>
-  <rect x="273.6" y="9" width="75.2" height="17" rx="8.5" fill="#FCF3E0"/>
-  <text x="311.2" y="21" text-anchor="middle" class="pill" fill="#7A4B00">COMPLETED</text>
-  <text x="62.0" y="40.0" class="meta">Completed in 1m 41s; GPUs averaged 35% (time-weighted p95 100%) and used ≥2.97 Wh; top issue: Slow GPU</text>
-  <text x="62.0" y="53.0" class="meta">start (idle 10s, share of run 10%).</text>
+  <rect x="273.6" y="9" width="260.0" height="17" rx="8.5" fill="#FCF3E0"/>
+  <text x="403.6" y="21" text-anchor="middle" class="pill" fill="#7A4B00">▲ COMPLETED · partly measured (71.2%)</text>
+  <text x="62.0" y="40.0" class="meta">Completed in 1m 41s; GPUs averaged 35% (time-weighted p95 100%) and used ≥2.97 Wh; top issue: GPU idle</text>
+  <text x="62.0" y="53.0" class="meta">at end (idle at end 36s, share of run 36%).</text>
   <rect x="683.4" y="67.0" width="6.3" height="432.0" fill="#1D1D1F" fill-opacity="0.028"/>
   <line x1="683.4" y1="67.0" x2="683.4" y2="499.0" stroke="#1D1D1F" stroke-opacity="0.12" stroke-width="0.8" stroke-dasharray="2,2"/>
   <line x1="689.7" y1="67.0" x2="689.7" y2="499.0" stroke="#1D1D1F" stroke-opacity="0.12" stroke-width="0.8" stroke-dasharray="2,2"/>
@@ -133,12 +133,12 @@
   <rect x="62.0" y="553.5" width="9" height="9" rx="2" fill="#007A59" stroke="#8A8A8F" stroke-width="0.7"/>
   <text x="75.0" y="561.0" class="label">Above idle threshold</text>
   <rect x="218.0" y="553.5" width="9" height="9" rx="2" fill="#A8DCCB" stroke="#8A8A8F" stroke-width="0.7"/>
-  <text x="231.0" y="561.0" class="label">Declared idle</text>
-  <rect x="329.2" y="553.5" width="9" height="9" rx="2" fill="#E69F00" stroke="#7A4B00" stroke-width="0.7"/>
-  <text x="342.2" y="561.0" class="label">Undeclared idle</text>
-  <rect x="453.2" y="553.5" width="9" height="9" rx="2" fill="url(#hpc-hatch-unobserved)" stroke="#8A8A8F" stroke-width="0.7"/>
-  <text x="466.2" y="561.0" class="label">Not observed</text>
+  <text x="231.0" y="561.0" class="label">Planned idle</text>
+  <rect x="322.8" y="553.5" width="9" height="9" rx="2" fill="#E69F00" stroke="#7A4B00" stroke-width="0.7"/>
+  <text x="335.8" y="561.0" class="label">Unplanned idle</text>
+  <rect x="440.4" y="553.5" width="9" height="9" rx="2" fill="url(#hpc-hatch-unobserved)" stroke="#8A8A8F" stroke-width="0.7"/>
+  <text x="453.4" y="561.0" class="label">Not observed</text>
   <text x="62.0" y="583.0" class="meta">2026-12-17 · 14:53:52–14:55:33 UTC · 1m 41s · GPU energy and idle GPU time: lower bounds</text>
-  <text x="62.0" y="596.0" class="meta">Δt 5s (median 5.0s, 16 samples) · periods &lt; 10s unresolvable · clock times UTC</text>
-  <text x="62.0" y="609.0" class="meta">Telemetry uptime 71.2% of node-time · largest gap 28s · 1/1 nodes observed</text>
+  <text x="62.0" y="596.0" class="meta">Sampled every 5s (median 5.0s, 16 samples) · changes shorter than 10s can be missed · clock times UTC</text>
+  <text x="62.0" y="609.0" class="meta">Measured 71.2% of the run · largest gap 28s · 1/1 nodes observed</text>
 </svg>

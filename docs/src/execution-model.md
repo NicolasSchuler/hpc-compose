@@ -4,10 +4,13 @@ This page explains the few runtime rules that matter most when a Compose mental 
 
 ## What runs where
 
+<a class="diagram-link" href="images/where-things-run-light.svg">
 <picture class="diagram">
   <source media="(prefers-color-scheme: dark)" srcset="images/where-things-run-dark.svg">
   <img src="images/where-things-run-light.svg" width="960" height="416" alt="You run hpc-compose on the login node, where it checks the plan, prepares images and submits one Slurm job. The services run later on compute nodes inside that job. Shared storage is visible to the login node and the compute nodes; a laptop is optional and reaches the login node over SSH.">
 </picture>
+<small>Open full-size diagram</small>
+</a>
 
 | Stage | Where it runs | What happens |
 | --- | --- | --- |
@@ -21,10 +24,13 @@ The main consequence is simple: image preparation and validation happen before t
 
 ## Services over time
 
+<a class="diagram-link" href="images/service-lanes-light.svg">
 <picture class="diagram">
   <source media="(prefers-color-scheme: dark)" srcset="images/service-lanes-dark.svg">
   <img src="images/service-lanes-light.svg" width="960" height="320" alt="Two services inside one Slurm job. The server starts first. The client waits until the server's readiness check passes, then runs. When the client exits, the server is stopped and the job ends.">
 </picture>
+<small>Open full-size diagram</small>
+</a>
 
 Two settings shape this timeline. A dependency with `condition: service_healthy` holds the client back until the server's [`readiness`](spec-reference.md#readiness) check passes. Naming the client in [`slurm.complete_on`](#service-teardown-and-complete_on) stops the server once the client exits, so the job ends without waiting for its time limit.
 
@@ -85,7 +91,7 @@ The generated batch script sets three Enroot runtime paths scoped per job under 
 
 These paths are created at batch startup and are available inside the batch script and to tooling that reads Enroot environment variables. They are not injected into service containers.
 
-The cache must live on storage shared between login and compute nodes because `prepare` runs on the login node while services run on compute nodes; node-local `/tmp` fails because each node sees a different filesystem. For the operational list of invalid cache paths and cache configuration, see [Cache Management](cache-management.md).
+The cache must live on storage shared between login and compute nodes because `prepare` runs on the login node while services run on compute nodes; node-local `/tmp` fails because each node sees a different filesystem. For the operational list of invalid cache paths and cache configuration, see [Manage storage](cache-management.md).
 
 ## Networking inside the allocation
 

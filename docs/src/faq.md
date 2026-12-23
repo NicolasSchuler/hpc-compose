@@ -17,6 +17,19 @@ No. `hpc-compose` uses a Compose-like YAML shape for the subset that maps cleanl
 
 Use [Why hpc-compose](why-hpc-compose.md) and [Supported Slurm features](slurm-capability-scope.md) to decide whether the model fits your workload.
 
+## Should I use hpc-compose instead of Snakemake, Nextflow, or submitit?
+
+No — use them alongside each other. Workflow managers like Snakemake and Nextflow orchestrate many separate jobs that pass files between steps; `submitit` submits Python functions to Slurm. `hpc-compose` solves a different problem: running **one** Slurm job in which several long-running programs must cooperate (for example, a model server and its client, or a database and its workers).
+
+You can combine them in two ways:
+
+- **A workflow step that needs several services:** let the Snakemake rule or Nextflow process call `hpc-compose up --watch-mode line -f compose.yaml`. It waits until the job ends and fails if the job fails. Don't add `--detach` here: `up` would return right after submission, and the workflow would treat the step as finished.
+- **A whole workflow inside one job:** run the workflow manager as a service, as in the [Snakemake](example-source.md#snakemake-bridge) and [Nextflow](example-source.md#nextflow-bridge) bridge examples.
+
+## Can I move an existing sbatch script?
+
+Yes. [Move from an sbatch script](sbatch-migration.md) maps `#SBATCH` options, wait loops, and clean-up traps to YAML fields and converts a complete example.
+
 ## Can I use an existing `docker-compose.yaml` directly?
 
 Usually not unchanged. `hpc-compose` reuses the familiar `services` shape, but unsupported Docker Compose keys must be removed or translated: replace `build:` with an `image:` plus `prepare.commands`, remove `ports`/`networks`, and use `readiness` checks plus `127.0.0.1` (single-node) or allocation metadata (multi-node).

@@ -138,7 +138,7 @@ Review every difference before passing `--allow-resume-changes` (see [Save and r
 
 Both commands stop a running job, but they differ in what they keep:
 
-| | `cancel` | `down` |
+| Behavior | `cancel` | `down` |
 | --- | --- | --- |
 | Stops the job | Yes | Yes |
 | Keeps logs and job records | Yes | No, deletes them |

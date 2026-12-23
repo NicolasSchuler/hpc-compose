@@ -17,6 +17,18 @@ Include recursive disk\-usage totals for tracked job paths.
 \fB--lineage\fR
 Show parent\-child lineage edges between resumed, rerun, and derived jobs.
 .TP
+\fB--archive\-root\fR \fIDIR\fR
+Read tracked jobs offline from an unpacked \-\-archive\-root directory.
+.TP
+\fB--limit\fR \fIN\fR
+Maximum number of newest jobs to display (default: 20 in text output).
+.TP
+\fB--all\fR
+Show all discovered jobs without truncating to the default display limit.
+.TP
+\fB--active\fR
+Show only active (non\-terminal) jobs.
+.TP
 \fB--all\-profiles\fR
 Query tracked jobs across the local repo and every settings.toml profile that defines login_host.
 .TP
@@ -26,11 +38,11 @@ Batch\-probe scheduler state, attention level, freshness, and brief telemetry fo
 \fB--mux\-only\fR
 Fail closed with zero network packets when no live SSH ControlMaster socket exists (never triggers 2FA/OTP prompts).
 .TP
-\fB--remote\fR \fIHOST\fR
-Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
-.TP
 \fB--format\fR \fIFORMAT\fR
 Output format. Possible values: text, json.
+.TP
+\fB--remote\fR \fIHOST\fR
+Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
 .TP
 \fB--squeue\-bin\fR \fIPATH\fR
 Path to the squeue executable. Default: squeue.

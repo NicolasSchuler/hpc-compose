@@ -14,9 +14,6 @@ Stop a tracked Slurm job (scancel) or local supervisor by explicit job id or by 
 \fB--job\-id\fR \fIJOB_ID\fR
 Tracked Slurm job id to stop instead of the latest recorded submission.
 .TP
-\fB--remote\fR \fIHOST\fR
-Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
-.TP
 \fB--graceful\fR
 Request graceful in\-allocation shutdown via the job's shared control file so cleanup, artifacts, and stage\-out finish before exit.
 .TP
@@ -28,6 +25,9 @@ Confirm without prompting. An explicit \-\-job\-id that matches a tracked submis
 .TP
 \fB--format\fR \fIFORMAT\fR
 Output format. Possible values: text, json.
+.TP
+\fB--remote\fR \fIHOST\fR
+Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
 .TP
 \fB--scancel\-bin\fR \fIPATH\fR
 Path to the scancel executable. Default: scancel.

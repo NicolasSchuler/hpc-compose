@@ -23,9 +23,6 @@ Tracked Slurm job id to join with \-\-service instead of the latest recorded sub
 \fB--allow\-drift\fR
 Proceed with shell \-\-service even if the local spec drifted from the submitted job's config snapshot.
 .TP
-\fB--remote\fR \fIHOST\fR
-Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
-.TP
 \fICOMMAND\fR
 Optional command to run after \-\-; defaults to bash \-l.
 .TP
@@ -49,6 +46,9 @@ Slurm partition.
 .TP
 \fB--env\fR \fIKEY=VALUE\fR
 Environment variable to pass into the interactive container.
+.TP
+\fB--remote\fR \fIHOST\fR
+Run this command on the login node's staged checkout from a prior `up \-\-remote`, over SSH, streaming output back. With no value, uses the configured login_host; accepts user@host (otherwise HPC_COMPOSE_REMOTE_USER / login_user / ~/.ssh/config).
 .TP
 \fB--srun\-bin\fR \fIPATH\fR
 Path to the srun executable. Default: srun.

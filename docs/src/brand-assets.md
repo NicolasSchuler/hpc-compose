@@ -21,7 +21,7 @@ tabs and other small spaces. All three designs have transparent backgrounds.
     <a href="favicon.svg" aria-label="Compact face SVG">SVG</a> · <a href="favicon.png" aria-label="Compact face PNG">PNG</a>
   </div>
   <div>
-    <img src="brand/batch-pin.png" alt="Batch as a gold and turquoise enamel pin" width="160">
+    <a href="brand/batch-pin.png"><img src="brand/batch-pin-320.png" alt="Batch as a gold and turquoise enamel pin (open full size)" width="160"></a>
     <strong>Enamel pin</strong><br>
     <a href="brand/batch-pin.png" aria-label="Enamel pin PNG">PNG</a>
   </div>
