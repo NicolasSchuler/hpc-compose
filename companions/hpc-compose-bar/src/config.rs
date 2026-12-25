@@ -1041,4 +1041,190 @@ ntfy_url = "https://ntfy.example/private-topic"
             projects_toml
         );
     }
+
+    #[test]
+    fn default_state_and_config_dirs_follow_env_precedence() {
+        let saved: Vec<(&str, Option<String>)> = [
+            "HPC_COMPOSE_BAR_STATE_DIR",
+            "XDG_STATE_HOME",
+            "HPC_COMPOSE_BAR_CONFIG_DIR",
+            "XDG_CONFIG_HOME",
+            "HOME",
+        ]
+        .into_iter()
+        .map(|k| (k, std::env::var(k).ok()))
+        .collect();
+
+        // SAFETY: nextest runs each unit test in its own process; we restore all vars below.
+        unsafe {
+            std::env::set_var("HOME", "/tmp/bar-test-home");
+            std::env::set_var("HPC_COMPOSE_BAR_STATE_DIR", "/tmp/explicit-state");
+            std::env::set_var("HPC_COMPOSE_BAR_CONFIG_DIR", "/tmp/explicit-cfg");
+        }
+        assert_eq!(default_state_dir(), PathBuf::from("/tmp/explicit-state"));
+        assert_eq!(default_config_dir(), PathBuf::from("/tmp/explicit-cfg"));
+
+        unsafe {
+            std::env::remove_var("HPC_COMPOSE_BAR_STATE_DIR");
+            std::env::remove_var("HPC_COMPOSE_BAR_CONFIG_DIR");
+            std::env::set_var("XDG_STATE_HOME", "/tmp/xdg-state");
+            std::env::set_var("XDG_CONFIG_HOME", "/tmp/xdg-cfg");
+        }
+        assert_eq!(
+            default_state_dir(),
+            PathBuf::from("/tmp/xdg-state/hpc-compose-bar")
+        );
+        assert_eq!(
+            default_config_dir(),
+            PathBuf::from("/tmp/xdg-cfg/hpc-compose-bar")
+        );
+
+        unsafe {
+            std::env::remove_var("XDG_STATE_HOME");
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
+        assert_eq!(
+            default_state_dir(),
+            PathBuf::from("/tmp/bar-test-home/.local/state/hpc-compose-bar")
+        );
+        assert_eq!(
+            default_config_dir(),
+            PathBuf::from("/tmp/bar-test-home/.config/hpc-compose-bar")
+        );
+
+        unsafe {
+            for (k, v) in saved {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn config_validation_raw_keys_edit_distance_and_projects_dedup_edges() {
+        // `is_valid_hhmm` rejects malformed strings and `validate_config` checks `quiet_hours.end`.
+        assert!(!is_valid_hhmm("9:00"));
+        assert!(!is_valid_hhmm("ab:cd"));
+        let mut bad_end = BarConfig::default();
+        bad_end.quiet_hours.end = "25:99".to_string();
+        assert!(
+            validate_config(&bad_end)
+                .unwrap_err()
+                .to_string()
+                .contains("quiet_hours.end")
+        );
+
+        // `edit_distance` empty-string base cases.
+        assert_eq!(edit_distance("", "abc"), 3);
+        assert_eq!(edit_distance("abc", ""), 3);
+
+        // `validate_config_raw_keys` allows `cap_hours` for non-manual/non-while_jobs_active mode.
+        assert!(
+            validate_config_raw_keys("[keepalive_policy]\nmode = \"until_cap\"\ncap_hours = 4\n")
+                .is_ok()
+        );
+        // `validate_projects_raw_keys` tolerates non-table items in raw check before serde rejects.
+        assert!(validate_projects_raw_keys("projects = [\"not-a-table\"]\n").is_ok());
+
+        // `load_projects` deduplicates identical project identities and warns on duplicate aliases.
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_a = tmp.path().join("proj-a");
+        let proj_b = tmp.path().join("proj-b");
+        fs::create_dir_all(&proj_a).unwrap();
+        fs::create_dir_all(&proj_b).unwrap();
+        fs::write(
+            tmp.path().join("projects.toml"),
+            format!(
+                concat!(
+                    "[[projects]]\nalias = \"shared\"\nproject_root = {:?}\n\n",
+                    "[[projects]]\nalias = \"shared\"\nproject_root = {:?}\n\n",
+                    "[[projects]]\nalias = \"shared\"\nproject_root = {:?}\n",
+                ),
+                proj_a.display().to_string(),
+                proj_a.display().to_string(),
+                proj_b.display().to_string(),
+            ),
+        )
+        .unwrap();
+        let reg = load_projects(tmp.path()).unwrap();
+        assert_eq!(reg.projects.len(), 2);
+        assert_eq!(reg.duplicate_aliases().len(), 1);
+
+        // `validate_compose_file_arg` rejects empty, control/bidi, and leading `-`.
+        assert!(validate_compose_file_arg("   ").is_err());
+        assert!(validate_compose_file_arg("compose\u{202E}.yaml").is_err());
+        assert!(validate_compose_file_arg("-evil.yaml").is_err());
+
+        // `format_project_entry` emits `compose_file` and `notify_email_configured = true`.
+        let rendered = format_project_toml_entry(&TrackedProject {
+            alias: "demo".into(),
+            project_root: proj_a.clone(),
+            compose_file: Some("train.yaml".into()),
+            profile: Some("gpu".into()),
+            remote: Some("login.example.edu".into()),
+            notify_email_configured: true,
+        });
+        assert!(rendered.contains("compose_file = \"train.yaml\""));
+        assert!(rendered.contains("notify_email_configured = true"));
+    }
+
+    #[test]
+    fn add_project_handles_absolute_compose_file_missing_existing_root_canonical_dedup_and_append()
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_dir = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        let proj2 = tmp.path().join("proj2");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::create_dir_all(&proj).unwrap();
+        fs::create_dir_all(&proj2).unwrap();
+        let abs_spec = proj.join("custom.yaml");
+        fs::write(&abs_spec, "services: {}\n").unwrap();
+        fs::write(proj2.join("compose.yaml"), "services: {}\n").unwrap();
+
+        // Seed projects.toml with: (1) a stale nonexistent root, (2) proj with `./custom.yaml`,
+        // and NO trailing newline to test newline normalization when appending.
+        fs::write(
+            cfg_dir.join("projects.toml"),
+            format!(
+                concat!(
+                    "[[projects]]\nalias = \"gone\"\nproject_root = {:?}\n\n",
+                    "[[projects]]\nalias = \"proj\"\nproject_root = {:?}\ncompose_file = \"./custom.yaml\""
+                ),
+                tmp.path().join("does-not-exist").display().to_string(),
+                proj.display().to_string(),
+            ),
+        )
+        .unwrap();
+
+        // Adding with absolute path pointing to the same canonical `custom.yaml` deduplicates.
+        let dup = add_project(
+            &cfg_dir,
+            &AddProjectOptions {
+                path: proj.clone(),
+                compose_file: Some(abs_spec.display().to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            dup,
+            AddProjectOutcome::AlreadyTracked { existing_alias, .. } if existing_alias == "proj"
+        ));
+
+        // Adding a new project appends cleanly with normalized blank line separation.
+        let added = add_project(
+            &cfg_dir,
+            &AddProjectOptions {
+                path: proj2.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(added, AddProjectOutcome::Added { .. }));
+        let reg = load_projects(&cfg_dir).unwrap();
+        assert_eq!(reg.projects.len(), 3);
+    }
 }

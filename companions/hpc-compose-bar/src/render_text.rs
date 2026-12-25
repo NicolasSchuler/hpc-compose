@@ -1868,4 +1868,303 @@ mod tests {
             "{job_line}"
         );
     }
+
+    #[test]
+    fn glance_tmux_and_waybar_cover_all_fleet_states_modes_themes_and_ascii() {
+        const T: u64 = 1_765_100_000;
+
+        use crate::snapshot::{FleetCounts, empty_offline_snapshot};
+        // Demo snapshot: `glance_suffix` says " example", `monitoring_line` says Example data,
+        // and Waybar includes "demo" in `class`.
+        let demo = demo_snapshot(T);
+        assert_eq!(glance_suffix(&demo, T + 5), " example");
+        assert!(monitoring_line(&demo, T + 5).contains("Example data"));
+        let wb_demo: serde_json::Value = serde_json::from_str(&render_waybar_json(
+            &demo,
+            T + 5,
+            GlanceMode::Counts,
+            false,
+            false,
+        ))
+        .unwrap();
+        assert!(
+            wb_demo["class"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c == "demo")
+        );
+
+        // NoProjects monitoring state and `monitoring_summary` with `None` monitoring_state / Offline.
+        let mut no_proj = empty_offline_snapshot(T);
+        no_proj.monitoring_state = Some(MonitoringState::NoProjects);
+        assert_eq!(glance_suffix(&no_proj, T + 5), " no projects");
+        assert_eq!(
+            render_glance_text(&no_proj, T + 5, GlanceMode::Icon, false, true),
+            "- no projects"
+        );
+
+        let mut active_offline = empty_offline_snapshot(T);
+        active_offline.monitoring_state = Some(MonitoringState::Active);
+        active_offline.fleet_freshness = Freshness::Offline;
+        assert_eq!(
+            monitoring_summary(&active_offline, Freshness::Offline),
+            "offline"
+        );
+        active_offline.monitoring_state = None;
+        active_offline.fleet_freshness = Freshness::Stale;
+        assert_eq!(
+            monitoring_summary(&active_offline, Freshness::Stale),
+            "stale"
+        );
+
+        // `GlanceMode::Worst` across every attention tier, >=10 count ("9+"), and AuthRequired.
+        let mut snap = demo_snapshot(T);
+        snap.demo = false;
+        snap.monitoring_state = Some(MonitoringState::Active);
+        snap.fleet_freshness = Freshness::Live;
+        snap.sessions.clear();
+        snap.jobs.clear();
+
+        let cases = [
+            (
+                FleetCounts {
+                    action_required: 12,
+                    ..Default::default()
+                },
+                VisualAttention::ActionRequired,
+                "9+",
+            ),
+            (
+                FleetCounts {
+                    degraded: 2,
+                    ..Default::default()
+                },
+                VisualAttention::Degraded,
+                "2",
+            ),
+            (
+                FleetCounts {
+                    progressing: 3,
+                    ..Default::default()
+                },
+                VisualAttention::Progressing,
+                "3",
+            ),
+            (
+                FleetCounts {
+                    healthy: 4,
+                    ..Default::default()
+                },
+                VisualAttention::Healthy,
+                "4",
+            ),
+            (
+                FleetCounts {
+                    completed_unseen: 1,
+                    ..Default::default()
+                },
+                VisualAttention::Completed,
+                "1",
+            ),
+        ];
+        for (counts, worst, expected_count) in cases {
+            snap.counts = counts;
+            snap.worst_attention = worst;
+            let worst_text = render_glance_text(&snap, T + 5, GlanceMode::Worst, false, true);
+            assert!(
+                worst_text.contains(expected_count),
+                "expected {expected_count} in {worst_text:?}"
+            );
+            // Pet + Icon promotes to Worst in both plain and styled tmux renderers.
+            let pet_icon = render_glance_text(&snap, T + 5, GlanceMode::Icon, true, true);
+            assert!(pet_icon.contains(expected_count), "{pet_icon:?}");
+            let styled_light = render_tmux(&snap, T + 5, GlanceMode::Worst, true, true, true, true);
+            assert!(styled_light.contains("#[fg="), "{styled_light:?}");
+            let styled_pet_icon =
+                render_tmux(&snap, T + 5, GlanceMode::Icon, true, true, true, true);
+            assert!(styled_pet_icon.contains("#[fg="), "{styled_pet_icon:?}");
+        }
+
+        // `GlanceMode::Icon` with `AuthRequired` + ASCII + hollow (both plain and styled).
+        snap.fleet_freshness = Freshness::AuthRequired;
+        snap.worst_attention = VisualAttention::Degraded;
+        snap.counts = FleetCounts {
+            degraded: 1,
+            ..Default::default()
+        };
+        let icon_auth = render_glance_text(&snap, T + 5, GlanceMode::Icon, false, true);
+        assert!(icon_auth.contains(&auth_glyph(true)), "{icon_auth:?}");
+        let worst_auth = render_glance_text(&snap, T + 5, GlanceMode::Worst, false, true);
+        assert!(worst_auth.contains(&auth_glyph(true)), "{worst_auth:?}");
+        let styled_icon_auth =
+            render_tmux(&snap, T + 5, GlanceMode::Icon, true, false, false, true);
+        assert!(
+            styled_icon_auth.contains(&auth_glyph(true)),
+            "{styled_icon_auth:?}"
+        );
+
+        // Stale hollow job older than 1 day exercises `format_age` days (`d`) and hollow min timestamp.
+        let mut stale_job = running_card("801");
+        stale_job.freshness = Freshness::Stale;
+        stale_job.observed_at_unix = Some(T - 2 * 86_400);
+        snap.fleet_freshness = Freshness::Stale;
+        snap.jobs = vec![stale_job];
+        assert!(glance_suffix(&snap, T).contains("2d"));
+    }
+
+    #[test]
+    fn swiftbar_covers_problem_projects_action_labels_ambiguous_arrays_and_invalid_sessions() {
+        const T: u64 = 1_765_100_000;
+
+        // Action labels and primary_action fallbacks for failed/completed terminal jobs.
+        assert_eq!(action_label("cancel-graceful"), "Request graceful stop");
+        assert_eq!(action_label("cancel-queued"), "Withdraw queued job");
+        assert_eq!(action_label("remote-login"), "Sign in");
+
+        let mut failed_card = running_card("901");
+        failed_card.terminal = true;
+        failed_card.scheduler_state = "FAILED".into();
+        failed_card.actions.clear();
+        failed_card.freshness = Freshness::Offline;
+        failed_card.observed_at_unix = Some(T - 120);
+        assert_eq!(primary_action(&failed_card), "debug");
+
+        let mut done_card = running_card("902");
+        done_card.terminal = true;
+        done_card.scheduler_state = "COMPLETED".into();
+        done_card.actions.clear();
+        done_card.freshness = Freshness::Stale;
+        done_card.observed_at_unix = Some(T - 120);
+        done_card.remote = Some("u@cluster.example".into());
+        done_card.project_root = r#"/tmp/dir|with\"chars"#.into();
+        done_card.array_summary = Some("4 tasks: 3 done, 1 running".into());
+        done_card.target_ambiguous = true;
+        assert_eq!(primary_action(&done_card), "status");
+
+        let mut snap = demo_snapshot(T);
+        snap.demo = false;
+        snap.fleet_freshness = Freshness::Live;
+        snap.jobs = vec![failed_card, done_card];
+        use crate::snapshot::ProjectStatusSnapshot;
+        snap.projects = vec![
+            ProjectStatusSnapshot {
+                alias: "p-paused".into(),
+                project_root: "/work/a".into(),
+                compose_file: None,
+                profile: None,
+                remote: None,
+                state: ProjectPollState::Paused,
+                last_success_unix: None,
+                automatic_polling: false,
+                note: None,
+                duplicate_alias: true,
+            },
+            ProjectStatusSnapshot {
+                alias: "p-unreach".into(),
+                project_root: "/work/b".into(),
+                compose_file: None,
+                profile: None,
+                remote: None,
+                state: ProjectPollState::Unreachable,
+                last_success_unix: Some(T - 60),
+                automatic_polling: false,
+                note: None,
+                duplicate_alias: false,
+            },
+            ProjectStatusSnapshot {
+                alias: "p-unread".into(),
+                project_root: "/work/c".into(),
+                compose_file: None,
+                profile: None,
+                remote: None,
+                state: ProjectPollState::Unreadable,
+                last_success_unix: None,
+                automatic_polling: false,
+                note: None,
+                duplicate_alias: false,
+            },
+            ProjectStatusSnapshot {
+                alias: "p-bad".into(),
+                project_root: "/work/d".into(),
+                compose_file: None,
+                profile: None,
+                remote: None,
+                state: ProjectPollState::Misconfigured,
+                last_success_unix: None,
+                automatic_polling: false,
+                note: None,
+                duplicate_alias: false,
+            },
+            ProjectStatusSnapshot {
+                alias: "p-extra".into(),
+                project_root: "/work/e".into(),
+                compose_file: None,
+                profile: None,
+                remote: None,
+                state: ProjectPollState::AuthRequired,
+                last_success_unix: None,
+                automatic_polling: false,
+                note: None,
+                duplicate_alias: false,
+            },
+        ];
+
+        // Sessions: 1 invalid-host AuthRequired (no handoff -> fallback line), 1 valid remote-only
+        // AuthRequired (no settings_profile), and 5 live sessions (> LISTED_LIVE_SESSIONS).
+        snap.sessions = vec![
+            ClusterSessionSnapshot {
+                profile: "-bad host".into(),
+                settings_profile: None,
+                login_host: "-bad host".into(),
+                freshness: Freshness::AuthRequired,
+                ..Default::default()
+            },
+            ClusterSessionSnapshot {
+                profile: "remote-only".into(),
+                settings_profile: None,
+                login_host: "u@remote.example".into(),
+                freshness: Freshness::AuthRequired,
+                ..Default::default()
+            },
+        ];
+        for i in 1..=5 {
+            snap.sessions.push(ClusterSessionSnapshot {
+                profile: format!("live-{i}"),
+                settings_profile: Some(format!("live-{i}")),
+                login_host: format!("u@live{i}.example"),
+                freshness: Freshness::Live,
+                ..Default::default()
+            });
+        }
+
+        let menu = render_swiftbar(&snap, T + 5, GlanceMode::Counts, false, false, "/bin/bar");
+        assert!(menu.contains("· offline"), "{menu}");
+        assert!(menu.contains("· stale"), "{menu}");
+        assert!(menu.contains("4 tasks: 3 done, 1 running"), "{menu}");
+        assert!(
+            menu.contains("listed by more than one tracked project"),
+            "{menu}"
+        );
+        assert!(menu.contains("paused · refresh manually"), "{menu}");
+        assert!(menu.contains("cannot reach hpc-compose"), "{menu}");
+        assert!(menu.contains("unreadable job records"), "{menu}");
+        assert!(menu.contains("· never polled"), "{menu}");
+        assert!(menu.contains("· alias used twice"), "{menu}");
+        assert!(menu.contains("+2 more project(s) not live"), "{menu}");
+        assert!(menu.contains("-bad host · sign-in needed"), "{menu}");
+        let all_problems = project_problem_lines(&snap, T + 5, 5);
+        assert!(
+            all_problems
+                .iter()
+                .any(|l| l.contains("invalid projects.toml entry")),
+            "{all_problems:?}"
+        );
+        assert!(menu.contains("--remote"), "{menu}");
+        assert!(menu.contains("+2 more cluster(s)"), "{menu}");
+
+        // Exercise `quote_swiftbar_param` escaping of `|`, `\`, and `"`.
+        let quoted = swiftbar_quote_param("a|b\\c\"d");
+        assert!(quoted.contains('¦') && quoted.contains(r"\\") && quoted.contains(r#"\""#));
+    }
 }

@@ -9,9 +9,112 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-fn write_script(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+/// Writes an executable test script at `path`.
+///
+/// On macOS, executing a newly created `0o755` script triggers per-inode
+/// `syspolicyd` scanning. Caching one `0o755` trampoline per shell interpreter
+/// under a user-private temp directory, storing `body` in `<path>.body`
+/// (`0o644`), and hardlinking (or symlinking) the cached trampoline to `path`
+/// avoids that per-script latency across test runs.
+fn write_test_script(path: &Path, body: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        if try_write_macos_trampoline_script(path, body) {
+            return;
+        }
+    }
+    let _ = fs::remove_file(path);
+    fs::write(path, body).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+fn try_write_macos_trampoline_script(path: &Path, body: &str) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let (trampoline_name, trampoline_body) = if body.starts_with("#!/bin/sh\n") {
+        ("tramp-sh", "#!/bin/sh\nexec /bin/sh \"$0.body\" \"$@\"\n")
+    } else if body.starts_with("#!/bin/bash\n") {
+        (
+            "tramp-bin-bash",
+            "#!/bin/sh\nexec /bin/bash \"$0.body\" \"$@\"\n",
+        )
+    } else if body.starts_with("#!/usr/bin/env bash\n") {
+        (
+            "tramp-env-bash",
+            "#!/bin/sh\nexec /usr/bin/env bash \"$0.body\" \"$@\"\n",
+        )
+    } else {
+        return false;
+    };
+
+    let cache_dir = std::env::temp_dir().join("hpc-compose-test-trampolines-v1");
+    if fs::create_dir_all(&cache_dir).is_err() {
+        return false;
+    }
+    if !fs::symlink_metadata(&cache_dir)
+        .map(|meta| meta.is_dir())
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    if fs::set_permissions(&cache_dir, fs::Permissions::from_mode(0o700)).is_err() {
+        return false;
+    }
+
+    let trampoline_path = cache_dir.join(trampoline_name);
+    if fs::symlink_metadata(&trampoline_path).is_err() {
+        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = cache_dir.join(format!(
+            ".{trampoline_name}.tmp.{}.{seq}",
+            std::process::id()
+        ));
+        if fs::write(&tmp_path, trampoline_body).is_err()
+            || fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755)).is_err()
+        {
+            let _ = fs::remove_file(&tmp_path);
+            return false;
+        }
+        match fs::hard_link(&tmp_path, &trampoline_path) {
+            Ok(()) => {
+                let _ = fs::remove_file(&tmp_path);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(&tmp_path);
+            }
+            Err(_) => {
+                if fs::rename(&tmp_path, &trampoline_path).is_err() {
+                    let _ = fs::remove_file(&tmp_path);
+                    return false;
+                }
+            }
+        }
+    }
+
+    let mut body_os = path.as_os_str().to_os_string();
+    body_os.push(".body");
+    let body_path = PathBuf::from(body_os);
+    if fs::write(&body_path, body).is_err()
+        || fs::set_permissions(&body_path, fs::Permissions::from_mode(0o644)).is_err()
+    {
+        let _ = fs::remove_file(&body_path);
+        return false;
+    }
+
+    let _ = fs::remove_file(path);
+    if fs::hard_link(&trampoline_path, path).is_ok()
+        || std::os::unix::fs::symlink(&trampoline_path, path).is_ok()
+    {
+        return true;
+    }
+    let _ = fs::remove_file(&body_path);
+    false
+}
+
+fn write_script(path: &Path, body: &str) {
+    write_test_script(path, &format!("#!/bin/sh\n{body}\n"));
 }
 
 fn read_json(path: &Path) -> Value {
@@ -1847,6 +1950,238 @@ fn polled_terminal_jobs_never_carry_snoozed_until_unix_and_all_queued_states_emi
             actions,
             vec!["watch", "status", "cancel-queued"],
             "queued state {state} must offer cancel-queued and no shell/restart/logs"
+        );
+    }
+}
+
+#[test]
+fn config_render_icon_open_ack_demo_poll_and_tray_cli_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("cfg");
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::create_dir_all(&state_dir).unwrap();
+
+    // Effective `config` (without --print-defaults) prints header and TOML.
+    let cfg_out = run_bar(&config_dir, &state_dir, &["config"]);
+    assert!(
+        cfg_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cfg_out.stderr)
+    );
+    let cfg_text = String::from_utf8(cfg_out.stdout).unwrap();
+    assert!(cfg_text.contains("# Effective config from"), "{cfg_text}");
+    assert!(cfg_text.contains("poll_interval_seconds"), "{cfg_text}");
+
+    // `render` with missing snapshot: tmux prints `hpc?`, swiftbar/waybar render offline fallback.
+    let tmux_missing = run_bar(&config_dir, &state_dir, &["render", "tmux"]);
+    assert!(tmux_missing.status.success());
+    assert_eq!(
+        String::from_utf8(tmux_missing.stdout).unwrap().trim(),
+        "hpc?"
+    );
+
+    let swift_missing = run_bar(
+        &config_dir,
+        &state_dir,
+        &["render", "swiftbar", "--glance", "icon"],
+    );
+    assert!(swift_missing.status.success());
+    assert!(!swift_missing.stdout.is_empty());
+
+    let waybar_missing = run_bar(
+        &config_dir,
+        &state_dir,
+        &["render", "waybar", "--glance", "worst"],
+    );
+    assert!(waybar_missing.status.success());
+    let wb: Value = serde_json::from_slice(&waybar_missing.stdout).unwrap();
+    assert!(wb["text"].is_string());
+
+    // `render` with `--demo`, `--pet`, `--ascii`, `--styled`, `--light`, and all `--glance` modes.
+    for args in [
+        &[
+            "render", "tmux", "--demo", "--pet", "--ascii", "--styled", "--light", "--glance",
+            "counts",
+        ][..],
+        &["render", "swiftbar", "--demo", "--pet", "--glance", "worst"][..],
+        &["render", "waybar", "--demo", "--ascii", "--glance", "icon"][..],
+    ] {
+        let out = run_bar(&config_dir, &state_dir, args);
+        assert!(
+            out.status.success(),
+            "render {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.stdout.is_empty());
+    }
+
+    // `poll --demo --manual` writes demo snapshot and prints human summary.
+    let demo_poll = run_bar(
+        &config_dir,
+        &state_dir,
+        &["poll", "--demo", "--manual", "--no-desktop-notify"],
+    );
+    assert!(
+        demo_poll.status.success(),
+        "{}",
+        String::from_utf8_lossy(&demo_poll.stderr)
+    );
+    let demo_summary = String::from_utf8(demo_poll.stdout).unwrap();
+    assert!(demo_summary.contains("projects"), "{demo_summary}");
+
+    // `render tmux` now reads the persisted snapshot from `state_dir`.
+    let tmux_saved = run_bar(&config_dir, &state_dir, &["render", "tmux"]);
+    assert!(tmux_saved.status.success());
+    assert_ne!(String::from_utf8(tmux_saved.stdout).unwrap().trim(), "hpc?");
+
+    // `open` refuses demo jobs when demo snapshot is active.
+    let demo_snap = read_json(&state_dir.join("snapshot.json"));
+    let demo_job = &demo_snap["jobs"][0];
+    let mut demo_open_args: Vec<String> = vec![
+        "open".into(),
+        "--job".into(),
+        demo_job["job_id"].as_str().unwrap().into(),
+        "--action".into(),
+        "watch".into(),
+        "--dry-run".into(),
+    ];
+    if let Some(p) = demo_job["profile"].as_str() {
+        demo_open_args.extend(["--profile".into(), p.into()]);
+    }
+    if let Some(r) = demo_job["remote"].as_str() {
+        demo_open_args.extend(["--remote".into(), r.into()]);
+    }
+    let demo_open_refs: Vec<&str> = demo_open_args.iter().map(String::as_str).collect();
+    let demo_open = run_bar(&config_dir, &state_dir, &demo_open_refs);
+    assert!(
+        !demo_open.status.success(),
+        "open on demo snapshot must be refused"
+    );
+
+    // `icon` exercises every state, freshness, pose, blink frame 1..3, and `--pet` mode.
+    for state in [
+        "none",
+        "completed",
+        "healthy",
+        "progressing",
+        "degraded",
+        "action-required",
+    ] {
+        let out = run_bar(
+            &config_dir,
+            &state_dir,
+            &["icon", "--state", state, "--pet"],
+        );
+        assert!(out.status.success());
+        assert!(String::from_utf8(out.stdout).unwrap().contains("<svg"));
+    }
+    for fresh in ["live", "stale", "offline", "auth-required"] {
+        let out = run_bar(
+            &config_dir,
+            &state_dir,
+            &["icon", "--freshness", fresh, "--blink-frame", "1"],
+        );
+        assert!(out.status.success());
+        assert!(String::from_utf8(out.stdout).unwrap().contains("<svg"));
+    }
+    for (idx, pose) in [
+        "rest",
+        "working-a",
+        "working-b",
+        "hover-perk",
+        "alert-bounce",
+        "celebrate-hop",
+        "sleeping-z",
+        "loading-a",
+        "loading-b",
+        "sprinting-a",
+        "sprinting-b",
+        "sweating",
+        "dozing",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut args = vec!["icon", "--pose", pose];
+        let blink_str;
+        if idx == 0 {
+            args.extend(["--blink-frame", "2"]);
+        } else if idx == 1 {
+            blink_str = "3".to_string();
+            args.extend(["--blink-frame", &blink_str]);
+        }
+        let out = run_bar(&config_dir, &state_dir, &args);
+        assert!(
+            out.status.success(),
+            "icon --pose {pose} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8(out.stdout).unwrap().contains("<svg"));
+    }
+
+    // `open --json` and `--expect-command` mismatch against a real local project.
+    let (cfg2, state2, project_root, _hook_log) = local_project_with_hook(&tmp.path().join("real"));
+    write_job_501(&project_root, "running", "RUNNING", false);
+    let _ = poll(&cfg2, &state2, &["--no-desktop-notify"]);
+
+    let open_json = run_bar(
+        &cfg2,
+        &state2,
+        &[
+            "open",
+            "--job",
+            "501",
+            "--action",
+            "watch",
+            "--project-root",
+            project_root.to_str().unwrap(),
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert!(
+        open_json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&open_json.stderr)
+    );
+    let preview: Value = serde_json::from_slice(&open_json.stdout).unwrap();
+    assert!(preview["command"].is_string());
+
+    let mismatch = run_bar(
+        &cfg2,
+        &state2,
+        &[
+            "open",
+            "--job",
+            "501",
+            "--action",
+            "watch",
+            "--project-root",
+            project_root.to_str().unwrap(),
+            "--dry-run",
+            "--expect-command",
+            "something-different",
+        ],
+    );
+    assert!(
+        !mismatch.status.success(),
+        "--expect-command mismatch must fail"
+    );
+    assert!(String::from_utf8_lossy(&mismatch.stderr).contains("changed since preview"));
+
+    // `ack` on an active (non-terminal) job bails with an explanatory message.
+    let ack_active = run_bar(&cfg2, &state2, &["ack", "--job", "501"]);
+    assert!(!ack_active.status.success());
+    assert!(String::from_utf8_lossy(&ack_active.stderr).contains("still running"));
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let tray = run_bar(&cfg2, &state2, &["tray"]);
+        assert!(!tray.status.success());
+        assert!(
+            String::from_utf8_lossy(&tray.stderr).contains("Linux D-Bus StatusNotifierItem only")
         );
     }
 }

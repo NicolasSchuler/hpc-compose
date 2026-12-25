@@ -5689,4 +5689,298 @@ mod tests {
             "bad fd"
         )));
     }
+
+    #[test]
+    fn enum_str_and_summary_helpers_cover_all_variants_and_signals() {
+        for (kind, expected) in [
+            (TransitionKind::Failed, "failed"),
+            (TransitionKind::Degraded, "degraded"),
+            (TransitionKind::Completed, "completed"),
+            (TransitionKind::Ready, "ready"),
+            (TransitionKind::Recovered, "recovered"),
+        ] {
+            assert_eq!(kind.as_str(), expected);
+        }
+
+        assert_eq!(cluster_label(None, None), LOCAL_PROFILE);
+
+        for state in [
+            PetState::Sleeping,
+            PetState::Loading,
+            PetState::Working,
+            PetState::Sprinting,
+            PetState::Sweating,
+            PetState::Dozing,
+            PetState::Celebrating,
+            PetState::Alert,
+        ] {
+            assert!(!state.as_str().is_empty());
+            assert!(state.status_note().contains(state.as_str()));
+        }
+
+        for (ps, expected) in [
+            (ProjectPollState::Live, "live"),
+            (ProjectPollState::Paused, "paused"),
+            (ProjectPollState::AuthRequired, "auth_required"),
+            (ProjectPollState::Unreachable, "unreachable"),
+            (ProjectPollState::Unreadable, "unreadable"),
+            (ProjectPollState::Misconfigured, "misconfigured"),
+        ] {
+            assert_eq!(ps.as_str(), expected);
+        }
+
+        for (ms, expected) in [
+            (MonitoringState::FirstSync, "first_sync"),
+            (MonitoringState::NoProjects, "no_projects"),
+            (MonitoringState::Active, "active"),
+            (MonitoringState::ConnectedIdle, "connected_idle"),
+            (MonitoringState::Partial, "partial"),
+            (MonitoringState::Paused, "paused"),
+            (MonitoringState::AuthRequired, "auth_required"),
+            (MonitoringState::Unreachable, "unreachable"),
+            (MonitoringState::Unreadable, "unreadable"),
+            (MonitoringState::Misconfigured, "misconfigured"),
+        ] {
+            assert_eq!(ms.as_str(), expected);
+            assert!(!ms.summary().is_empty());
+        }
+
+        assert_eq!(map_wire_freshness("live"), Freshness::Live);
+        assert_eq!(map_wire_freshness("auth_required"), Freshness::AuthRequired);
+        assert_eq!(map_wire_freshness("offline"), Freshness::Offline);
+        assert_eq!(map_wire_freshness("unknown"), Freshness::Stale);
+
+        for (code, sig) in [
+            (129, "SIGHUP"),
+            (130, "SIGINT"),
+            (131, "SIGQUIT"),
+            (134, "SIGABRT"),
+            (135, "SIGBUS"),
+            (136, "SIGFPE"),
+            (141, "SIGPIPE"),
+        ] {
+            assert!(exit_code_with_signal(code).contains(sig));
+        }
+    }
+
+    #[test]
+    fn pet_predicates_failure_headline_and_session_helpers_cover_all_branches() {
+        const T: u64 = 1_765_100_000;
+
+        // Terminal cards return false for active-only pet predicates.
+        let mut term = card("10", VisualAttention::Completed, true);
+        term.seen = true;
+        assert!(!job_is_idle_watchdog_warning(&term));
+        assert!(!job_is_sweating(&term, T));
+        assert!(!job_is_loading(&term));
+        assert!(!job_is_sprinting(&term, T));
+
+        // Idle watchdog via pattern finding and via reason prose.
+        let mut idle_by_finding = card("11", VisualAttention::Degraded, false);
+        idle_by_finding.telemetry = Some(TelemetryBrief {
+            pattern_findings: vec![PatternFindingBrief {
+                id: "undeclared_idle".into(),
+                severity: "warning".into(),
+                title: "GPU idle".into(),
+                short_summary: "0%".into(),
+                summary: "0%".into(),
+            }],
+            ..Default::default()
+        });
+        assert!(job_is_idle_watchdog_warning(&idle_by_finding));
+
+        let mut idle_by_reason = card("12", VisualAttention::Degraded, false);
+        idle_by_reason.telemetry = None;
+        idle_by_reason.reasons = vec!["idle watchdog fired".into()];
+        assert!(job_is_idle_watchdog_warning(&idle_by_reason));
+
+        // `job_needs_alert_pose`: unseen ActionRequired, unseen terminal failure, active non-idle Degraded.
+        let unseen_ar = card("13", VisualAttention::ActionRequired, false);
+        assert!(job_is_alert(&unseen_ar));
+        let mut unseen_fail = card("14", VisualAttention::None, true);
+        unseen_fail.scheduler_state = "FAILED".into();
+        unseen_fail.seen = false;
+        assert!(job_is_alert(&unseen_fail));
+        let mut active_deg = card("15", VisualAttention::Degraded, false);
+        active_deg.telemetry = None;
+        active_deg.reasons.clear();
+        active_deg.reason_kinds.clear();
+        assert!(job_is_alert(&active_deg));
+
+        // `job_is_sweating` & `job_is_sprinting`: stale GPU reading returns false; high VRAM or
+        // thermal/vram_pressure pattern finding triggers sweating.
+        let mut stale_gpu = card("16", VisualAttention::Healthy, false);
+        stale_gpu.gpu_util_pct = None;
+        stale_gpu.telemetry = Some(TelemetryBrief {
+            gpu_util_pct: Some(98.0),
+            gpu_sampled_at_unix: Some(T - 10_000),
+            vram_used_gib: Some(79.0),
+            vram_total_gib: Some(80.0),
+            ..Default::default()
+        });
+        assert!(!job_is_sweating(&stale_gpu, T));
+        assert!(!job_is_sprinting(&stale_gpu, T));
+
+        let mut vram_hot = card("17", VisualAttention::Healthy, false);
+        vram_hot.telemetry = Some(TelemetryBrief {
+            gpu_sampled_at_unix: Some(T - 5),
+            vram_used_gib: Some(74.0),
+            vram_total_gib: Some(80.0),
+            ..Default::default()
+        });
+        assert!(job_is_sweating(&vram_hot, T));
+
+        let mut finding_hot = card("18", VisualAttention::Healthy, false);
+        finding_hot.telemetry = Some(TelemetryBrief {
+            gpu_sampled_at_unix: Some(T - 5),
+            pattern_findings: vec![PatternFindingBrief {
+                id: "vram_pressure_high".into(),
+                severity: "warning".into(),
+                title: "VRAM".into(),
+                short_summary: "95%".into(),
+                summary: "95%".into(),
+            }],
+            ..Default::default()
+        });
+        assert!(job_is_sweating(&finding_hot, T));
+
+        // `job_is_loading`: queued job, loading active_phase, and `expect_idle` reason_kind.
+        let mut queued = card("19", VisualAttention::Progressing, false);
+        queued.scheduler_state = "PENDING".into();
+        assert!(job_is_loading(&queued));
+
+        let mut phase_load = card("20", VisualAttention::Healthy, false);
+        phase_load.active_phase = Some("loading_checkpoint".into());
+        assert!(job_is_loading(&phase_load));
+
+        let mut reason_load = card("21", VisualAttention::Healthy, false);
+        reason_load.active_phase = None;
+        reason_load.reason_kinds = vec!["expect_idle".into()];
+        assert!(job_is_loading(&reason_load));
+
+        // `failure_headline` with exit_code and first_failure without node.
+        let mut failed_with_pm = card("22", VisualAttention::ActionRequired, true);
+        failed_with_pm.scheduler_state = "FAILED".into();
+        failed_with_pm.post_mortem = Some(PostMortemSnapshot {
+            outcome: "failed".into(),
+            exit_code: Some(137),
+            timeline: vec![PostMortemEventRow {
+                seq: 1,
+                ts_unix: T,
+                service: "trainer".into(),
+                exit_code: Some(137),
+                stop_reason: None,
+                node: None,
+                collateral: false,
+            }],
+            ..Default::default()
+        });
+        let hl = failure_headline(&failed_with_pm);
+        assert!(hl.contains("FAILED") && hl.contains("trainer"), "{hl}");
+
+        // `same_session` for remote-only profileless sessions + `reduce_fleet` matching active job.
+        let s1 = ClusterSessionSnapshot {
+            profile: "u@login.example".into(),
+            settings_profile: None,
+            login_host: "u@login.example".into(),
+            freshness: Freshness::Live,
+            ..Default::default()
+        };
+        let s2 = s1.clone();
+        assert!(same_session(&s1, &s2));
+
+        let mut remote_job = card("23", VisualAttention::Healthy, false);
+        remote_job.remote = Some("u@login.example".into());
+        remote_job.profile = None;
+        let mut paused_s = s1.clone();
+        paused_s.freshness = Freshness::Stale;
+        let (_, fleet_fresh, _) = reduce_fleet(&[remote_job], &[paused_s]);
+        assert_eq!(fleet_fresh, Freshness::Stale);
+    }
+
+    #[test]
+    fn retain_banner_alerts_merges_existing_more_count_and_promotes_simultaneous_urgent() {
+        const NOW: u64 = 2_000;
+        let mk = |id: &str, ts: u64, urgent: bool, body: &str| BannerAlert {
+            id: id.into(),
+            kind: "job.failed".into(),
+            job_card_key: None,
+            session_key: None,
+            title: "Alert".into(),
+            body: body.into(),
+            urgent,
+            released_at_unix: ts,
+            failed_sinks: Vec::new(),
+        };
+
+        // Create MAX_TRANSITIONS non-urgent alerts at NOW + 1 urgent alert at NOW (which sits
+        // in overflow after stable sort? Wait: urgent sorts ahead of non-urgent at same ts,
+        // so put an urgent alert at NOW with earlier timestamp alerts filling slots, OR put
+        // MAX_TRANSITIONS+2 alerts at NOW where slot already ends with ` (+2 more)`).
+        let mut earlier: Vec<BannerAlert> = (0..MAX_TRANSITIONS)
+            .map(|i| {
+                let body = if i + 1 == MAX_TRANSITIONS {
+                    "last alert (+2 more)"
+                } else {
+                    "older alert"
+                };
+                mk(&format!("e{i}"), NOW + 10, false, body)
+            })
+            .collect();
+        // Put 2 simultaneous alerts at NOW (one urgent) into `new`: because earlier alerts have
+        // timestamp NOW+10 they sort first and fill `out`, placing both `NOW` alerts in overflow!
+        let new = vec![
+            mk("n1", NOW, false, "info one"),
+            mk("n2", NOW, true, "urgent boom (+1 more)"),
+        ];
+        // Make sure `earlier` timestamps are within retention window (saturating_sub = 0).
+        let retained = retain_banner_alerts(&new, &earlier, NOW);
+        assert_eq!(retained.len(), MAX_TRANSITIONS);
+        let last = retained.last().unwrap();
+        assert!(
+            last.urgent,
+            "simultaneous urgent overflow must promote slot"
+        );
+        assert!(last.body.contains("(+3 more)"), "{}", last.body);
+
+        // Also exercise the non-urgent slot merging an existing `(+2 more)` body without replacement.
+        earlier.pop();
+        earlier.push(mk("e_last", NOW + 10, false, "summary (+2 more)"));
+        let retained2 = retain_banner_alerts(&[mk("n3", NOW, false, "extra")], &earlier, NOW);
+        assert!(
+            retained2.last().unwrap().body.contains("(+3 more)"),
+            "{}",
+            retained2.last().unwrap().body
+        );
+    }
+
+    #[test]
+    fn summarize_arrays_tallies_attention_queued_cancelled_and_state_io_errors() {
+        let mut deg = card("500_0", VisualAttention::Degraded, false);
+        deg.scheduler_state = "RUNNING".into();
+        let mut queued = card("500_1", VisualAttention::Progressing, false);
+        queued.scheduler_state = "PENDING".into();
+        let mut cancelled = card("500_2", VisualAttention::None, true);
+        cancelled.scheduler_state = "CANCELLED".into();
+        let mut jobs = vec![deg, queued, cancelled];
+        summarize_arrays(&mut jobs);
+        let summary = jobs[0].array_summary.as_deref().unwrap();
+        assert!(summary.contains("1 need attention"), "{summary}");
+        assert!(summary.contains("1 queued"), "{summary}");
+        assert!(summary.contains("1 cancelled"), "{summary}");
+
+        // Error branches in `read_prompt_state`, `ensure_private_dir`, `write_file_atomic`, `StateLock`.
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(read_prompt_digest(tmp.path()).is_err());
+
+        let file_blocking_dir = tmp.path().join("blocker");
+        fs::write(&file_blocking_dir, "not a dir").unwrap();
+        assert!(ensure_private_dir(&file_blocking_dir.join("child")).is_err());
+        assert!(StateLock::acquire(&file_blocking_dir).is_err());
+
+        // Attempting atomic rename over an existing directory fails cleanly and removes temp file.
+        let target_dir = tmp.path().join("snapshot.json");
+        fs::create_dir_all(&target_dir).unwrap();
+        assert!(write_private_atomic(tmp.path(), "snapshot.json", b"{}").is_err());
+    }
 }

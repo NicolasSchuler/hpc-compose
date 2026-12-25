@@ -1027,4 +1027,358 @@ echo '{"schema_version":1,"ok":true,"service":"trainer","declared_log_phases":["
         assert!(res_ok.verified);
         assert!(res_ok.summary.contains("doctor_phases_ok=true"));
     }
+
+    #[cfg(unix)]
+    fn write_test_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        #[cfg(target_os = "macos")]
+        {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+            if body.starts_with("#!/bin/sh\n") {
+                let cache_dir = std::env::temp_dir().join("hpc-compose-test-trampolines-v1");
+                if fs::create_dir_all(&cache_dir).is_ok()
+                    && fs::symlink_metadata(&cache_dir)
+                        .map(|m| m.is_dir())
+                        .unwrap_or(false)
+                    && fs::set_permissions(&cache_dir, fs::Permissions::from_mode(0o700)).is_ok()
+                {
+                    let tramp = cache_dir.join("tramp-sh");
+                    if fs::symlink_metadata(&tramp).is_err() {
+                        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+                        let tmp =
+                            cache_dir.join(format!(".tramp-sh.tmp.{}.{seq}", std::process::id()));
+                        if fs::write(&tmp, "#!/bin/sh\nexec /bin/sh \"$0.body\" \"$@\"\n").is_ok()
+                            && fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).is_ok()
+                        {
+                            let _ =
+                                fs::hard_link(&tmp, &tramp).or_else(|_| fs::rename(&tmp, &tramp));
+                        }
+                        let _ = fs::remove_file(&tmp);
+                    }
+                    let mut body_os = path.as_os_str().to_os_string();
+                    body_os.push(".body");
+                    let body_path = std::path::PathBuf::from(body_os);
+                    if fs::write(&body_path, body).is_ok()
+                        && fs::set_permissions(&body_path, fs::Permissions::from_mode(0o644))
+                            .is_ok()
+                    {
+                        let _ = fs::remove_file(path);
+                        if fs::hard_link(&tramp, path).is_ok()
+                            || std::os::unix::fs::symlink(&tramp, path).is_ok()
+                        {
+                            return;
+                        }
+                        let _ = fs::remove_file(&body_path);
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_file(path);
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn extract_rule_validates_capture_groups_defaults_and_empty_matches() {
+        let rule: ExtractRuleSpec = serde_json::from_value(serde_json::json!({
+            "name": "loss",
+            "service": "trainer",
+            "pattern": "loss=([0-9.]+)"
+        }))
+        .unwrap();
+        assert_eq!(rule.value_group, 1);
+
+        // When x_group is None, x defaults to 1-indexed line numbers.
+        let res = run_extract_rule(&rule, "loss=2.0\nnoise\nloss=1.5\n").unwrap();
+        assert_eq!(res.matched_count, 2);
+        assert_eq!(res.series[0].x, 1.0);
+        assert_eq!(res.series[1].x, 3.0);
+        assert!(res.monotone_x);
+
+        // Zero matches fail verify_extract_draft.
+        let zero_err = verify_extract_draft(&rule, "nothing to see here\n").unwrap_err();
+        assert!(zero_err.to_string().contains("matched 0 lines"));
+
+        // Invalid value_group (0 or out of range) is rejected.
+        for bad_vg in [0, 2] {
+            let mut bad = rule.clone();
+            bad.value_group = bad_vg;
+            let err = run_extract_rule(&bad, "loss=1.0\n").unwrap_err();
+            assert!(err.to_string().contains("value_group"), "{err}");
+        }
+
+        // Invalid x_group (Some(0) or out of range) is rejected.
+        for bad_xg in [0, 2] {
+            let mut bad = rule.clone();
+            bad.x_group = Some(bad_xg);
+            let err = run_extract_rule(&bad, "loss=1.0\n").unwrap_err();
+            assert!(err.to_string().contains("x_group"), "{err}");
+        }
+    }
+
+    #[test]
+    fn portable_phase_ere_rejects_null_trailing_backslash_and_all_escape_classes() {
+        for bad in [
+            "abc\0def",
+            "trailing\\",
+            r"\bword\b",
+            r"\Bmid",
+            r"\Astart",
+            r"end\z",
+            r"end\Z",
+            r"\p{L}",
+            r"\P{N}",
+            r"\x41",
+            r"\u0041",
+            r"\U00000041",
+            r"line\nbreak",
+            r"cr\r",
+            r"tab\t",
+            r"\k",
+            r"\a",
+            "(unclosed",
+        ] {
+            assert!(
+                validate_portable_phase_ere(bad, "pattern").is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+
+        // Escaped metacharacters are allowed in both POSIX ERE and Rust regex.
+        for ok in [r"v1\.0", r"a\+b", r"a\\b", r"foo\*bar"] {
+            assert!(
+                validate_portable_phase_ere(ok, "pattern").is_ok(),
+                "expected {ok:?} to be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn phase_draft_log_scanner_handles_interrupted_errors_and_small_chunks() {
+        struct FlakyReader<'a> {
+            data: &'a [u8],
+            pos: usize,
+            chunk: usize,
+            injected_eintr: bool,
+            fail_at_end: bool,
+        }
+
+        impl std::io::Read for FlakyReader<'_> {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                unreachable!()
+            }
+        }
+
+        impl BufRead for FlakyReader<'_> {
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+                if !self.injected_eintr {
+                    self.injected_eintr = true;
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "retry",
+                    ));
+                }
+                if self.pos >= self.data.len() {
+                    if self.fail_at_end {
+                        return Err(std::io::Error::other("disk error"));
+                    }
+                    return Ok(&[]);
+                }
+                let end = (self.pos + self.chunk).min(self.data.len());
+                Ok(&self.data[self.pos..end])
+            }
+
+            fn consume(&mut self, amt: usize) {
+                self.pos = (self.pos + amt).min(self.data.len());
+            }
+        }
+
+        let re = vec![
+            regex::bytes::RegexBuilder::new("^match_me")
+                .unicode(false)
+                .build()
+                .unwrap(),
+            regex::bytes::RegexBuilder::new("^never_found")
+                .unicode(false)
+                .build()
+                .unwrap(),
+        ];
+
+        // Chunk size 4 splits lines across fill_buf calls, including an overlong line.
+        let payload = b"0123456789abcdef_overlong_line\nmatch_me_now\n";
+        let hits = scan_phase_draft_log(
+            FlakyReader {
+                data: payload,
+                pos: 0,
+                chunk: 4,
+                injected_eintr: false,
+                fail_at_end: false,
+            },
+            &re,
+            1024,
+            10,
+        )
+        .unwrap();
+        assert_eq!(hits[0], Some(1));
+        assert_eq!(hits[1], None);
+
+        // Fatal I/O errors propagate cleanly.
+        let err = scan_phase_draft_log(
+            FlakyReader {
+                data: b"no_match\n",
+                pos: 0,
+                chunk: 4,
+                injected_eintr: false,
+                fail_at_end: true,
+            },
+            &re,
+            1024,
+            32,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("disk error"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_phases_draft_edge_cases_and_doctor_json_failures() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_path = tmp.path().join("trainer.log");
+        let spec_path = tmp.path().join("compose.yaml");
+        fs::write(&log_path, "second phase\nfirst phase\n").unwrap();
+        fs::write(&spec_path, "services: {}\n").unwrap();
+
+        let draft = |name: &str, pattern: &str| PhaseTriggerDraft {
+            name: name.into(),
+            pattern: pattern.into(),
+        };
+
+        // Empty drafts rejected.
+        assert!(verify_phases_draft(&[], "trainer", &log_path, None, None).is_err());
+
+        // Non-regular file (directory) rejected.
+        let dir_err =
+            verify_phases_draft(&[draft("p1", "^first")], "trainer", tmp.path(), None, None)
+                .unwrap_err();
+        assert!(dir_err.to_string().contains("not a regular file"));
+
+        // Out-of-order phase matches yield verified=false.
+        let out_of_order = verify_phases_draft(
+            &[draft("first", "^first"), draft("second", "^second")],
+            "trainer",
+            &log_path,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!out_of_order.verified);
+        assert!(out_of_order.summary.contains("ordered=false"));
+
+        // Partial doctor args (only bin or only spec) are rejected.
+        assert!(
+            verify_phases_draft(
+                &[draft("first", "^first")],
+                "trainer",
+                &log_path,
+                Some("hpc-compose"),
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            verify_phases_draft(
+                &[draft("first", "^first")],
+                "trainer",
+                &log_path,
+                None,
+                Some(&spec_path),
+            )
+            .is_err()
+        );
+
+        // Fake doctor returning invalid JSON fails closed.
+        let bad_json = tmp.path().join("fake-doctor-bad-json.sh");
+        write_test_script(&bad_json, "#!/bin/sh\necho 'not-json'\n");
+        let res = verify_phases_draft(
+            &[draft("second", "^second"), draft("first", "^first")],
+            "trainer",
+            &log_path,
+            Some(bad_json.to_str().unwrap()),
+            Some(&spec_path),
+        )
+        .unwrap();
+        assert!(!res.verified);
+        assert!(res.summary.contains("doctor_phases_ok=false"));
+    }
+
+    #[test]
+    fn write_annotation_record_creates_and_appends_jsonl_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let job_root = tmp.path().join("job-42");
+
+        let citations = vec![EvidenceCitation {
+            token: "e1".into(),
+            call_id: "c1".into(),
+            json_pointer: "/summary/gpu_energy_wh".into(),
+            provenance: ProvenanceClass::Measured,
+            resolved_value: serde_json::json!(12.5),
+            formatted: "12.5 Wh".into(),
+            marked_lower_bound: false,
+        }];
+        let receipts = vec![ToolCallReceipt {
+            call_id: "c1".into(),
+            tool: "stats".into(),
+            args_summary: "stats --job-id 42".into(),
+            payload_bytes: 128,
+            included_log_text: false,
+            result_sha256: "abc123".into(),
+        }];
+
+        write_annotation_record(
+            &job_root,
+            "ann-1",
+            1_700_000_000,
+            "diagnosis",
+            Some("oom"),
+            "Used [ref:e1] GPU energy.",
+            ProvenanceClass::Inferred,
+            Some("test-model"),
+            &citations,
+            &receipts,
+            Some(serde_json::json!({"phases": []})),
+        )
+        .unwrap();
+
+        write_annotation_record(
+            &job_root,
+            "ann-2",
+            1_700_000_060,
+            "note",
+            None,
+            "Follow-up check.",
+            ProvenanceClass::Measured,
+            None,
+            &[],
+            &[],
+            None,
+        )
+        .unwrap();
+
+        let raw = fs::read_to_string(job_root.join("annotations.jsonl")).unwrap();
+        let lines: Vec<serde_json::Value> = raw
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["schema_version"], 1);
+        assert_eq!(lines[0]["id"], "ann-1");
+        assert_eq!(lines[0]["author"], "hpc-compose-mcp");
+        assert_eq!(lines[0]["trigger"], "oom");
+        assert_eq!(lines[0]["citations"][0]["token"], "e1");
+        assert_eq!(lines[0]["tool_calls"][0]["call_id"], "c1");
+        assert_eq!(lines[1]["id"], "ann-2");
+        assert!(lines[1]["trigger"].is_null());
+    }
 }

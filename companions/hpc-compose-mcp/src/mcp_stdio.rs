@@ -4551,4 +4551,719 @@ esac
         );
         assert!(err2.contains("timed out"), "{err2}");
     }
+
+    #[cfg(unix)]
+    fn write_test_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        #[cfg(target_os = "macos")]
+        {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+            if body.starts_with("#!/bin/sh\n") {
+                let cache_dir = std::env::temp_dir().join("hpc-compose-test-trampolines-v1");
+                if fs::create_dir_all(&cache_dir).is_ok()
+                    && fs::symlink_metadata(&cache_dir)
+                        .map(|m| m.is_dir())
+                        .unwrap_or(false)
+                    && fs::set_permissions(&cache_dir, fs::Permissions::from_mode(0o700)).is_ok()
+                {
+                    let tramp = cache_dir.join("tramp-sh");
+                    if fs::symlink_metadata(&tramp).is_err() {
+                        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+                        let tmp =
+                            cache_dir.join(format!(".tramp-sh.tmp.{}.{seq}", std::process::id()));
+                        if fs::write(&tmp, "#!/bin/sh\nexec /bin/sh \"$0.body\" \"$@\"\n").is_ok()
+                            && fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).is_ok()
+                        {
+                            let _ =
+                                fs::hard_link(&tmp, &tramp).or_else(|_| fs::rename(&tmp, &tramp));
+                        }
+                        let _ = fs::remove_file(&tmp);
+                    }
+                    let mut body_os = path.as_os_str().to_os_string();
+                    body_os.push(".body");
+                    let body_path = PathBuf::from(body_os);
+                    if fs::write(&body_path, body).is_ok()
+                        && fs::set_permissions(&body_path, fs::Permissions::from_mode(0o644))
+                            .is_ok()
+                    {
+                        let _ = fs::remove_file(path);
+                        if fs::hard_link(&tramp, path).is_ok()
+                            || std::os::unix::fs::symlink(&tramp, path).is_ok()
+                        {
+                            return;
+                        }
+                        let _ = fs::remove_file(&body_path);
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_file(path);
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn handle_rpc_covers_all_jsonrpc_error_codes_and_tool_execution_is_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut sess = McpSession::new(McpServerConfig {
+            hpc_compose_bin: "/nonexistent/hpc-compose-missing".into(),
+            project_root: tmp.path().to_path_buf(),
+            archive_root: None,
+            compose_files: Vec::new(),
+            allow_log_windows: false,
+        });
+
+        // Missing or empty method -> -32600 Invalid Request.
+        let missing_method = sess
+            .handle_rpc(&json!({"jsonrpc": "2.0", "id": 1}))
+            .unwrap();
+        assert_eq!(missing_method["error"]["code"], -32600);
+        let empty_method = sess
+            .handle_rpc(&json!({"jsonrpc": "2.0", "id": 2, "method": ""}))
+            .unwrap();
+        assert_eq!(empty_method["error"]["code"], -32600);
+
+        // Unknown method -> -32601 Method Not Found.
+        let unknown = sess
+            .handle_rpc(&json!({"jsonrpc": "2.0", "id": 3, "method": "resources/list"}))
+            .unwrap();
+        assert_eq!(unknown["error"]["code"], -32601);
+
+        // tools/call missing name, empty name, or non-object arguments -> -32602.
+        let no_name = sess
+            .handle_rpc(&json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "arguments": {} }
+            }))
+            .unwrap();
+        assert_eq!(no_name["error"]["code"], -32602);
+
+        let bad_args = sess
+            .handle_rpc(&json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "fleet", "arguments": [1, 2] }
+            }))
+            .unwrap();
+        assert_eq!(bad_args["error"]["code"], -32602);
+
+        // tools/call with omitted arguments defaults to `{}` and surfaces CLI spawn failure as isError.
+        let exec_err = sess
+            .handle_rpc(&json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": { "name": "fleet" }
+            }))
+            .unwrap();
+        assert_eq!(exec_err["result"]["isError"], true);
+        assert!(
+            exec_err["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("failed to run")
+        );
+
+        // Direct call_tool rejects non-object arguments.
+        assert!(sess.call_tool("fleet", &json!("not-an-object")).is_err());
+    }
+
+    #[test]
+    fn run_stdio_loop_and_read_bounded_line_handle_utf8_oversized_blank_malformed_and_ping() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut sess = McpSession::new(McpServerConfig {
+            hpc_compose_bin: "hpc-compose".into(),
+            project_root: tmp.path().to_path_buf(),
+            archive_root: None,
+            compose_files: Vec::new(),
+            allow_log_windows: false,
+        });
+
+        let mut input = Vec::new();
+        input.extend_from_slice(b"\n   \r\n"); // blank lines skipped
+        input.extend_from_slice(&[0xff, 0xfe, b'\n']); // invalid UTF-8 -> -32700
+        input.extend_from_slice(b"{not-json}\n"); // malformed JSON -> -32700
+        input.extend_from_slice(&vec![b'x'; MAX_STDIO_LINE_BYTES + 16]); // oversized -> -32600
+        input.push(b'\n');
+        input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\r\n");
+
+        let mut reader = Cursor::new(input);
+        let mut out = Vec::new();
+        run_stdio_loop(&mut reader, &mut out, &mut sess).unwrap();
+
+        let lines: Vec<JsonValue> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0]["error"]["code"], -32700);
+        assert!(
+            lines[0]["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("invalid UTF-8")
+        );
+        assert_eq!(lines[1]["error"]["code"], -32700);
+        assert_eq!(lines[2]["error"]["code"], -32600);
+        assert_eq!(lines[3]["id"], 7);
+        assert!(lines[3]["result"].is_object());
+
+        // Exercise chunked BufRead with Interrupted retry, EOF-without-newline,
+        // oversized across chunks, and fatal I/O error propagation.
+        struct ChunkedReader<'a> {
+            data: &'a [u8],
+            pos: usize,
+            chunk: usize,
+            eintr_once: bool,
+            fail_eof: bool,
+        }
+        impl std::io::Read for ChunkedReader<'_> {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                unreachable!()
+            }
+        }
+        impl BufRead for ChunkedReader<'_> {
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+                if !self.eintr_once {
+                    self.eintr_once = true;
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "retry",
+                    ));
+                }
+                if self.pos >= self.data.len() {
+                    if self.fail_eof {
+                        return Err(std::io::Error::other("broken pipe"));
+                    }
+                    return Ok(&[]);
+                }
+                let end = (self.pos + self.chunk).min(self.data.len());
+                Ok(&self.data[self.pos..end])
+            }
+            fn consume(&mut self, amt: usize) {
+                self.pos = (self.pos + amt).min(self.data.len());
+            }
+        }
+
+        let mut r1 = ChunkedReader {
+            data: b"hello_no_newline",
+            pos: 0,
+            chunk: 5,
+            eintr_once: false,
+            fail_eof: false,
+        };
+        assert!(matches!(
+            read_bounded_stdio_line(&mut r1, 64).unwrap(),
+            Some(StdioLine::Line(ref s)) if s == "hello_no_newline"
+        ));
+        assert!(read_bounded_stdio_line(&mut r1, 64).unwrap().is_none());
+
+        let mut r2 = ChunkedReader {
+            data: b"0123456789abcdef\nshort\n",
+            pos: 0,
+            chunk: 4,
+            eintr_once: false,
+            fail_eof: false,
+        };
+        assert!(matches!(
+            read_bounded_stdio_line(&mut r2, 8).unwrap(),
+            Some(StdioLine::TooLong)
+        ));
+        assert!(matches!(
+            read_bounded_stdio_line(&mut r2, 8).unwrap(),
+            Some(StdioLine::Line(ref s)) if s == "short"
+        ));
+
+        let mut r3 = ChunkedReader {
+            data: b"",
+            pos: 0,
+            chunk: 4,
+            eintr_once: true,
+            fail_eof: true,
+        };
+        let mut sink = Vec::new();
+        assert!(run_stdio_loop(&mut r3, &mut sink, &mut sess).is_err());
+    }
+
+    #[test]
+    fn summarize_tool_call_text_and_cli_failure_formatting_cover_all_branches() {
+        // Fleet with returned fallback, truncated without cursor, and preview entries.
+        let fleet_sum = summarize_tool_call_text(
+            "fleet",
+            &json!({
+                "call_id": "c1",
+                "data": {
+                    "total": 3,
+                    "truncated": true,
+                    "jobs": [
+                        {"job_id": "101", "scheduler_state": "RUNNING", "display_name": "train"}
+                    ]
+                }
+            }),
+        );
+        assert!(fleet_sum.contains("(truncated)"), "{fleet_sum}");
+        assert!(fleet_sum.contains("101"), "{fleet_sum}");
+
+        // Events truncated vs non-truncated.
+        let ev_trunc = summarize_tool_call_text(
+            "events",
+            &json!({
+                "call_id": "c2",
+                "data": {"job_id": "101", "events": [{"seq": 1}], "truncated": true}
+            }),
+        );
+        assert!(ev_trunc.contains("(truncated)"), "{ev_trunc}");
+
+        // Extract with `name` fallback (when `rule_name` absent).
+        let ext_sum = summarize_tool_call_text(
+            "extract",
+            &json!({
+                "call_id": "c3",
+                "data": {"name": "gpu_util", "matched_count": 4}
+            }),
+        );
+        assert!(ext_sum.contains("gpu_util"), "{ext_sum}");
+        assert!(ext_sum.contains("4 matched point(s)"), "{ext_sum}");
+
+        // Unknown tool fallback.
+        let other = summarize_tool_call_text("custom_tool", &json!({"call_id": "c4", "data": {}}));
+        assert!(other.contains("custom_tool (c4): ok"), "{other}");
+
+        // `parse_cli_error_envelope` ignores non-JSON, non-error, invalid code, empty message.
+        let stderr = concat!(
+            "plain text line\n",
+            "{\"level\":\"info\",\"code\":\"E_OK\",\"message\":\"ignore\"}\n",
+            "{\"level\":\"error\",\"code\":\"bad code!\",\"message\":\"ignore\"}\n",
+            "{\"level\":\"error\",\"code\":\"E_EMPTY\",\"message\":\"   \"}\n",
+            "{\"level\":\"error\",\"code\":\"E_NO_MUX\",\"exit_code\":7,\"message\":\"ControlMaster socket missing\",\"remediation\":\"Run login\"}\n"
+        );
+        let env = parse_cli_error_envelope(stderr.as_bytes()).unwrap();
+        assert_eq!(env.code, "E_NO_MUX");
+        assert_eq!(env.exit_code, Some(7));
+        assert_eq!(env.remediation.as_deref(), Some("Run login"));
+
+        // `format_cli_failure` for drift `--against-spec`, ControlMaster hint, and plain failure.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            let status = std::process::ExitStatus::from_raw(2 << 8);
+
+            let drift_msg = format_cli_failure(
+                &["diff".into(), "--against-spec".into()],
+                status,
+                b"{\"level\":\"error\",\"code\":\"E_SPEC\",\"message\":\"compose spec not found\",\"remediation\":\"Pass -f\"}\n",
+            );
+            assert!(drift_msg.contains("E_SPEC"), "{drift_msg}");
+            assert!(drift_msg.contains("--compose-file"), "{drift_msg}");
+
+            let mux_msg = format_cli_failure(
+                &["status".into()],
+                status,
+                b"{\"level\":\"error\",\"code\":\"E_MUX\",\"message\":\"ControlMaster mux-only\\u0007\\trefused\"}\n",
+            );
+            assert!(mux_msg.contains("hpc-compose remote login"), "{mux_msg}");
+
+            let long_json = json!({
+                "level": "error",
+                "code": "E_LONG",
+                "message": format!("{} failure", "a".repeat(300)),
+            })
+            .to_string();
+            let plain_msg = format_cli_failure(&["status".into()], status, long_json.as_bytes());
+            assert!(plain_msg.contains("E_LONG"), "{plain_msg}");
+            assert!(plain_msg.len() < 300, "{plain_msg}");
+        }
+
+        // `is_plain_numeric_value` edge cases.
+        assert!(!is_plain_numeric_value("\"42\""));
+        assert!(!is_plain_numeric_value("'42'"));
+        assert!(!is_plain_numeric_value(","));
+        assert!(is_plain_numeric_value("42,"));
+
+        // `escape_json_pointer` and `validate_cli_response` / `retain_observation_metadata` edges.
+        assert_eq!(escape_json_pointer("a/b~c"), "a~1b~0c");
+        let mut diff_data = json!({
+            "schema_version": 1,
+            "job_id": "42",
+            "config_changes": [],
+            "resource_changes": [
+                {"path": "services.app.image", "old": "a", "new": "b"},
+                {"path": "services.app.command", "old": "x", "new": "y"}
+            ]
+        });
+        assert!(check_cli_response(&["diff".into()], &mut diff_data).is_ok());
+        assert_eq!(
+            diff_data["resource_changes"][0],
+            json!({"path": "services.app.image"})
+        );
+        assert_eq!(
+            diff_data["resource_changes"][1],
+            json!({"path": "services.app.command"})
+        );
+        assert!(
+            check_cli_response(&["unknown_cmd".into()], &mut json!({"schema_version": 1})).is_err()
+        );
+
+        let mut non_obj_rec = json!({"record": "not-an-object"});
+        retain_observation_metadata(&mut non_obj_rec);
+        assert!(non_obj_rec["record"].is_null());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tool_param_validation_events_truncation_and_log_window_budget_and_edges() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("archive");
+        fs::create_dir_all(&archive).unwrap();
+
+        // Fake CLI that echoes valid JSON per subcommand and emits > MAX_EVENTS for events.
+        let fake_cli = tmp.path().join("fake-hpc.sh");
+        write_test_script(
+            &fake_cli,
+            r#"#!/bin/sh
+cmd="$1"
+case "$cmd" in
+  status)
+    echo '{"schema_version":1,"job_id":"42","scheduler":{"state":"RUNNING"},"record":{"job_id":"42","kind":"main"}}'
+    ;;
+  stats)
+    echo '{"schema_version":1,"job_id":"42","scheduler":{"state":"RUNNING"},"summary":{"gpu_energy_wh":1.0}}'
+    ;;
+  diff)
+    echo '{"schema_version":1,"job_id":"42","config_changes":[],"resource_changes":[]}'
+    ;;
+  events)
+    i=0
+    printf '{"schema_version":1,"job_id":"42","events":['
+    while [ "$i" -lt 210 ]; do
+      if [ "$i" -gt 0 ]; then printf ','; fi
+      printf '{"seq":%d,"kind":"tick"}' "$i"
+      i=$((i + 1))
+    done
+    printf ']}\n'
+    ;;
+  *)
+    echo '{"schema_version":1,"jobs":[]}'
+    ;;
+esac
+"#,
+        );
+
+        let mut offline = McpSession::new(McpServerConfig {
+            hpc_compose_bin: fake_cli.to_str().unwrap().to_string(),
+            project_root: tmp.path().to_path_buf(),
+            archive_root: Some(archive.clone()),
+            compose_files: Vec::new(),
+            allow_log_windows: true,
+        });
+
+        // `remote` rejected in offline `--archive-root` mode via push_common_scope.
+        assert!(
+            offline
+                .call_tool("status", &json!({"job_id": "42", "remote": "cluster"}))
+                .is_err()
+        );
+        // `status` with verify=true and archive_root works; non-bool verify rejected.
+        assert!(
+            offline
+                .call_tool("status", &json!({"job_id": "42", "verify": true}))
+                .is_ok()
+        );
+        assert!(
+            offline
+                .call_tool("status", &json!({"job_id": "42", "verify": "yes"}))
+                .is_err()
+        );
+        // `stats` with valid --window and unknown parameter rejection.
+        assert!(
+            offline
+                .call_tool("stats", &json!({"job_id": "42", "window": "100..200"}))
+                .is_ok()
+        );
+        assert!(
+            offline
+                .call_tool("stats", &json!({"job_id": "42", "bogus": 1}))
+                .is_err()
+        );
+        // `drift` with explicit job_id.
+        assert!(offline.call_tool("drift", &json!({"job_id": "42"})).is_ok());
+
+        // `fleet` parameter rejections: limit=0, bad cursor, non-string cursor, non-u64 limit.
+        assert!(offline.call_tool("fleet", &json!({"limit": 0})).is_err());
+        assert!(
+            offline
+                .call_tool("fleet", &json!({"cursor": "not_int"}))
+                .is_err()
+        );
+        assert!(offline.call_tool("fleet", &json!({"cursor": 123})).is_err());
+        assert!(
+            offline
+                .call_tool("fleet", &json!({"limit": "ten"}))
+                .is_err()
+        );
+
+        // `compare` parameter rejections: missing job_ids, <2, >4, non-string item.
+        assert!(offline.call_tool("compare", &json!({})).is_err());
+        assert!(
+            offline
+                .call_tool("compare", &json!({"job_ids": ["1"]}))
+                .is_err()
+        );
+        assert!(
+            offline
+                .call_tool("compare", &json!({"job_ids": ["1", "2", "3", "4", "5"]}))
+                .is_err()
+        );
+        assert!(
+            offline
+                .call_tool("compare", &json!({"job_ids": ["1", 2]}))
+                .is_err()
+        );
+
+        // `events` truncates > MAX_EVENTS both without `since` (drain head) and with `since` (truncate tail).
+        let ev_tail = offline
+            .call_tool("events", &json!({"job_id": "42"}))
+            .unwrap();
+        assert_eq!(ev_tail["data"]["truncated"], true);
+        assert_eq!(
+            ev_tail["data"]["events"].as_array().unwrap().len(),
+            MAX_EVENTS
+        );
+        assert_eq!(ev_tail["data"]["events"][0]["seq"], 10);
+
+        let ev_since = offline
+            .call_tool("events", &json!({"job_id": "42", "since": 5}))
+            .unwrap();
+        assert_eq!(ev_since["data"]["truncated"], true);
+        assert_eq!(
+            ev_since["data"]["events"].as_array().unwrap().len(),
+            MAX_EVENTS
+        );
+        assert_eq!(ev_since["data"]["events"][0]["seq"], 0);
+
+        // `log_window` and `extract` parameter checks + missing log + budget exhaustion.
+        assert!(
+            offline
+                .call_tool("log_window", &json!({"job_id": "42"}))
+                .is_err()
+        );
+        assert!(
+            offline
+                .call_tool(
+                    "log_window",
+                    &json!({"job_id": "42", "service": "svc", "max_lines": 0})
+                )
+                .is_err()
+        );
+        assert!(
+            offline
+                .call_tool(
+                    "extract",
+                    &json!({"job_id": "42", "service": "svc", "pattern": "x=(1)", "value_group": 0})
+                )
+                .is_err()
+        );
+        assert!(
+            offline
+                .call_tool(
+                    "extract",
+                    &json!({"job_id": "42", "service": "svc", "pattern": "x=(1)", "x_group": 0})
+                )
+                .is_err()
+        );
+        assert!(
+            offline
+                .call_tool(
+                    "extract",
+                    &json!({"job_id": "42", "service": "missing", "pattern": "x=([0-9]+)"})
+                )
+                .is_err()
+        );
+
+        // Set up a log with CRLF and a final line without newline, plus test offset >= file_len
+        // and call budget exhaustion.
+        let logs_dir = archive.join("42/logs");
+        fs::create_dir_all(&logs_dir).unwrap();
+        let log_file = logs_dir.join("svc.log");
+        fs::write(&log_file, "line1\r\nlast_no_nl\r").unwrap();
+
+        let w1 = read_bounded_log_window(&log_file, 0, 10).unwrap();
+        assert_eq!(w1.lines, vec!["line1", "last_no_nl"]);
+        let w_eof = read_bounded_log_window(&log_file, 9999, 10).unwrap();
+        assert!(w_eof.lines.is_empty());
+        assert_eq!(w_eof.bytes_read, 0);
+        // Directory is rejected as non-regular file.
+        assert!(read_bounded_log_window(&logs_dir, 0, 10).is_err());
+
+        // Oversized line ending in `\r` at window boundary.
+        let big_log = logs_dir.join("big.log");
+        let mut big = vec![b'a'; MAX_LOG_WINDOW_BYTES - 1];
+        big.push(b'\r');
+        big.extend_from_slice(b"tail\n");
+        fs::write(&big_log, &big).unwrap();
+        let w_big = read_bounded_log_window(&big_log, 0, 5).unwrap();
+        assert_eq!(w_big.lines.len(), 1);
+        assert!(!w_big.lines[0].ends_with('\r'));
+
+        // Exhaust MAX_LOG_WINDOW_CALLS_PER_JOB for job 42.
+        for _ in 0..MAX_LOG_WINDOW_CALLS_PER_JOB {
+            offline
+                .call_tool(
+                    "log_window",
+                    &json!({"job_id": "42", "service": "svc", "max_lines": 1}),
+                )
+                .unwrap();
+        }
+        let budget_err = offline
+            .call_tool(
+                "log_window",
+                &json!({"job_id": "42", "service": "svc", "max_lines": 1}),
+            )
+            .unwrap_err();
+        assert!(budget_err.to_string().contains("budget exhausted"));
+    }
+
+    #[test]
+    fn archive_listing_display_name_and_service_log_resolution_cover_all_layouts() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // Missing archive_root and non-directory archive_root return errors.
+        assert!(list_jobs_from_archive_root(&tmp.path().join("nope"), 10, 0).is_err());
+        let plain_file = tmp.path().join("not_a_dir");
+        fs::write(&plain_file, "x").unwrap();
+        assert!(list_jobs_from_archive_root(&plain_file, 10, 0).is_err());
+
+        // Build an archive with:
+        // - root `record.json` (job 100) with `config_snapshot_yaml` containing `slurm.job_name`
+        // - `<job>/record.json` (job 200) with `state.json` elapsed time & `requested_walltime`
+        // - `.hpc-compose/jobs/` containing invalid JSON, missing job_id, invalid job_id, and valid job 300
+        let archive = tmp.path().join("arch");
+        fs::create_dir_all(archive.join(".hpc-compose/jobs")).unwrap();
+        fs::create_dir_all(archive.join("200/logs")).unwrap();
+        fs::create_dir_all(archive.join("300/logs")).unwrap();
+
+        fs::write(
+            archive.join("record.json"),
+            serde_json::to_string(&json!({
+                "job_id": "100",
+                "submitted_at": 1000,
+                "config_snapshot_yaml": "# comment\n\nname: top-fallback\nslurm:\n  nested:\n    deep: 1\n  job_name: 'slurm-name'\n",
+                "service_logs": { "web": "200/logs/from_rel.log" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            archive.join("200/record.json"),
+            serde_json::to_string(&json!({
+                "job_id": "200",
+                "submitted_at": 2000,
+                "requested_walltime": { "seconds": 3600 },
+                "compose_file": "/work/my-exp/train-v1.yaml",
+                "service_logs": {
+                    "api": archive.join("200/logs/custom_api.log").display().to_string(),
+                    "moved": "/remote/cluster/path/moved_svc.log"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            archive.join("200/state.json"),
+            serde_json::to_string(&json!({
+                "job_status": "completed",
+                "job_started_at": 2010,
+                "job_finished_at": 2070
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(archive.join("200/logs/custom_api.log"), "ok\n").unwrap();
+        fs::write(archive.join("200/logs/moved_svc.log"), "moved\n").unwrap();
+        fs::write(archive.join("200/logs/from_rel.log"), "rel\n").unwrap();
+
+        fs::write(archive.join(".hpc-compose/jobs/bad.json"), "{broken").unwrap();
+        fs::write(
+            archive.join(".hpc-compose/jobs/noid.json"),
+            r#"{"submitted_at": 1}"#,
+        )
+        .unwrap();
+        fs::write(
+            archive.join(".hpc-compose/jobs/badid.json"),
+            r#"{"job_id": "../escape"}"#,
+        )
+        .unwrap();
+        fs::write(
+            archive.join(".hpc-compose/jobs/300.json"),
+            serde_json::to_string(&json!({
+                "job_id": "300",
+                "submitted_at": 3000,
+                "compose_file": "/work/demo-proj/compose.yaml"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let listed = list_jobs_from_archive_root(&archive, 10, 0).unwrap();
+        let jobs = listed["jobs"].as_array().unwrap();
+        assert_eq!(jobs.len(), 3);
+        assert_eq!(jobs[0]["job_id"], "300");
+        assert_eq!(jobs[0]["is_latest"], true);
+        assert_eq!(jobs[0]["display_name"], "demo-proj");
+        assert_eq!(jobs[1]["job_id"], "200");
+        assert_eq!(jobs[1]["display_name"], "train-v1");
+        assert_eq!(jobs[1]["wall_elapsed_seconds"], 60);
+        assert_eq!(jobs[1]["wall_limit_seconds"], 3600);
+        assert_eq!(jobs[2]["job_id"], "100");
+        assert_eq!(jobs[2]["display_name"], "slurm-name");
+
+        // `extract_archive_display_name` fallback to top-level `name:` when `slurm` block has no `job_name`.
+        let top_only = json!({
+            "config_snapshot_yaml": "name: \"fallback-top\"\nslurm:\n  partition: gpu\nother:\n  x: 1\n"
+        });
+        assert_eq!(
+            extract_archive_display_name(&top_only).as_deref(),
+            Some("fallback-top")
+        );
+
+        // `resolve_service_log_path` resolves recorded absolute path, recorded remote basename
+        // in archive_root, and recorded relative path.
+        let sess = McpSession::new(McpServerConfig {
+            hpc_compose_bin: "hpc-compose".into(),
+            project_root: tmp.path().to_path_buf(),
+            archive_root: Some(archive.clone()),
+            compose_files: Vec::new(),
+            allow_log_windows: true,
+        });
+        assert!(sess.resolve_service_log_path("200", "api").is_ok());
+        assert!(sess.resolve_service_log_path("200", "moved").is_ok());
+
+        // Relative recorded path via `.hpc-compose/jobs/100.json`.
+        fs::write(
+            archive.join(".hpc-compose/jobs/100.json"),
+            serde_json::to_string(&json!({
+                "job_id": "100",
+                "service_logs": { "web": "200/logs/from_rel.log" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(sess.resolve_service_log_path("100", "web").is_ok());
+        assert!(sess.resolve_service_log_path("100", "nonexistent").is_err());
+
+        // `path_starts_with_root` with relative candidate and CurDir `.` component.
+        let canon_arch = archive.canonicalize().unwrap();
+        assert!(path_starts_with_root(
+            Path::new("./200/logs/custom_api.log"),
+            &archive,
+            &canon_arch
+        ));
+        assert!(resolve_confined_candidate(Path::new("/..")).is_none());
+    }
 }

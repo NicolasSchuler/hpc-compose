@@ -1538,4 +1538,227 @@ mod tests {
         assert!(check(&ratios, "/summary/r100_ratio", "1.0", false));
         assert!(!check(&ratios, "/summary/r100_ratio", "99%", false));
     }
+
+    #[test]
+    fn extract_formatted_numbers_handles_unicode_minus_commas_leading_dot_and_overflows() {
+        let parsed = extract_formatted_numbers("−1,234,567.5e−2 and .25 and 42%").unwrap();
+        assert_eq!(parsed.len(), 3);
+        assert!((parsed[0].value - (-12_345.675)).abs() < 1e-9);
+        assert_eq!(parsed[0].exponent, Some(-2));
+        assert!((parsed[1].value - 0.25).abs() < 1e-12);
+        assert!(parsed[2].has_percent);
+        assert_eq!(parsed[2].value, 42.0);
+
+        // Overflowing mantissa, exponent, and final value all return errors.
+        let huge_mantissa = format!("{}e1", "9".repeat(400));
+        assert!(extract_formatted_numbers(&huge_mantissa).is_err());
+        assert!(extract_formatted_numbers("1e999999999999").is_err());
+        assert!(extract_formatted_numbers("1e400").is_err());
+    }
+
+    #[test]
+    fn validate_formatted_value_enforces_numeric_boolean_string_and_scientific_rules() {
+        // Empty text and composite values rejected directly.
+        assert!(validate_formatted_value(&serde_json::json!(1), "/x", "   ").is_err());
+        assert!(validate_formatted_value(&serde_json::json!({"a": 1}), "/x", "1").is_err());
+        assert!(validate_formatted_value(&serde_json::json!([1]), "/x", "1").is_err());
+
+        // Non-ASCII digits, missing digits, and multiple numeric tokens rejected.
+        assert!(validate_formatted_value(&serde_json::json!(5), "/x", "٥").is_err());
+        assert!(validate_formatted_value(&serde_json::json!(5), "/x", "five").is_err());
+        assert!(validate_formatted_value(&serde_json::json!(5), "/x", "5 and 6").is_err());
+
+        // Integer targets match decimal `.0` and normalized scientific notation, rejecting
+        // unnormalized mantissas (`12e1`, `0.5e2`) and zero-mantissa mismatch (`0.0e0`).
+        assert!(validate_formatted_value(&serde_json::json!(42), "/n", "42.0").is_ok());
+        assert!(validate_formatted_value(&serde_json::json!(120), "/n", "1.2e2").is_ok());
+        assert!(validate_formatted_value(&serde_json::json!(120), "/n", "12e1").is_err());
+        assert!(validate_formatted_value(&serde_json::json!(50.0), "/n", "0.5e2").is_err());
+        assert!(validate_formatted_value(&serde_json::json!(1.0), "/n", "0.0e0").is_err());
+
+        // Ratio pointers accept worded percent / pct suffixes.
+        assert!(
+            validate_formatted_value(&serde_json::json!(0.75), "/coverage_ratio", "75 percent")
+                .is_ok()
+        );
+        assert!(
+            validate_formatted_value(&serde_json::json!(0.75), "/coverage_ratio", "75 pct").is_ok()
+        );
+
+        // Boolean citations forbid numbers and contradicting words, accepting truthful labels.
+        assert!(validate_formatted_value(&serde_json::json!(true), "/ok", "yes").is_ok());
+        assert!(validate_formatted_value(&serde_json::json!(false), "/ok", "no").is_ok());
+        assert!(validate_formatted_value(&serde_json::json!(true), "/ok", "1").is_err());
+        assert!(validate_formatted_value(&serde_json::json!(true), "/ok", "false").is_err());
+        assert!(validate_formatted_value(&serde_json::json!(false), "/ok", "yes").is_err());
+
+        // String citations allow numbers present in the string and reject fabricated ones.
+        assert!(
+            validate_formatted_value(&serde_json::json!("exit code 137"), "/msg", "code 137")
+                .is_ok()
+        );
+        assert!(
+            validate_formatted_value(&serde_json::json!("exit code 137"), "/msg", "code 138")
+                .is_err()
+        );
+
+        // `collect_allowed_numbers_from_json` covers Number and non-numeric variants.
+        let mut nums = Vec::new();
+        collect_allowed_numbers_from_json(&serde_json::json!(42.5), &mut nums).unwrap();
+        collect_allowed_numbers_from_json(&serde_json::json!(null), &mut nums).unwrap();
+        collect_allowed_numbers_from_json(&serde_json::json!(true), &mut nums).unwrap();
+        collect_allowed_numbers_from_json(&serde_json::json!([1]), &mut nums).unwrap();
+        assert_eq!(nums, vec![42.5]);
+    }
+
+    #[test]
+    fn json_values_match_phase_total_target_and_verifier_dangling_and_trailing_digit_edges() {
+        // Cross-representation int/float matching and u64::MAX handling.
+        assert!(json_values_match(
+            &serde_json::json!(42),
+            &serde_json::json!(42.0)
+        ));
+        assert!(json_values_match(
+            &serde_json::json!(42.0),
+            &serde_json::json!(42)
+        ));
+        assert!(!json_values_match(
+            &serde_json::json!(42),
+            &serde_json::json!(42.5)
+        ));
+        assert!(json_values_match(
+            &serde_json::json!(u64::MAX),
+            &serde_json::json!(u64::MAX)
+        ));
+        assert!(json_values_match(
+            &serde_json::json!("ok"),
+            &serde_json::json!("ok")
+        ));
+        assert!(!json_values_match(
+            &serde_json::json!("ok"),
+            &serde_json::json!("no")
+        ));
+
+        // `phase_total_target` rejects non-numeric indices and accepts valid rows/conservation.
+        assert_eq!(
+            phase_total_target("/phase_summaries/abc/phases/phases/0/gpu_energy_wh"),
+            None
+        );
+        assert_eq!(phase_total_target("/phases/phases/abc/gpu_energy_wh"), None);
+        assert_eq!(
+            phase_total_target("/phases/phases/0/gpu_energy_wh"),
+            Some(PhaseTotalTarget::PhaseRow("/phases/phases/0"))
+        );
+        assert_eq!(
+            phase_total_target("/phases/conservation/gpu_energy_wh_total"),
+            Some(PhaseTotalTarget::Conservation("/phases"))
+        );
+
+        // Exercise empty token, unknown call_id, invalid pointer, missing pointer,
+        // unresolved placeholder, invalid-citation placeholder, trailing bare number,
+        // and partial-coverage residual conservation check.
+        let results = BTreeMap::from([(
+            "c1".to_string(),
+            serde_json::json!({
+                "summary": { "allocation_evidence": "complete" },
+                "phases": {
+                    "phases": [{ "coverage_ratio": 1.0, "uncovered_seconds": 0.0 }],
+                    "conservation": {
+                        "gpu_energy_wh_total": 10.0,
+                        "partial_coverage_residual_gpu_energy_wh": 0.5
+                    }
+                }
+            }),
+        )]);
+
+        let bad = CandidateExplanation {
+            summary: "See [ref:unknown_tok] [ref:bad_ptr] [ref:cons] and trailing 99".into(),
+            provenance: ProvenanceClass::Inferred,
+            citations: vec![
+                EvidenceCitation {
+                    token: "   ".into(),
+                    call_id: "c1".into(),
+                    json_pointer: "/summary/allocation_evidence".into(),
+                    provenance: ProvenanceClass::Measured,
+                    resolved_value: serde_json::json!("complete"),
+                    formatted: "complete".into(),
+                    marked_lower_bound: false,
+                },
+                EvidenceCitation {
+                    token: "missing_call".into(),
+                    call_id: "c999".into(),
+                    json_pointer: "/x".into(),
+                    provenance: ProvenanceClass::Measured,
+                    resolved_value: serde_json::json!(1),
+                    formatted: "1".into(),
+                    marked_lower_bound: false,
+                },
+                EvidenceCitation {
+                    token: "bad_ptr".into(),
+                    call_id: "c1".into(),
+                    json_pointer: "no_leading_slash".into(),
+                    provenance: ProvenanceClass::Measured,
+                    resolved_value: serde_json::json!(1),
+                    formatted: "1".into(),
+                    marked_lower_bound: false,
+                },
+                EvidenceCitation {
+                    token: "missing_ptr".into(),
+                    call_id: "c1".into(),
+                    json_pointer: "/does/not/exist".into(),
+                    provenance: ProvenanceClass::Measured,
+                    resolved_value: serde_json::json!(1),
+                    formatted: "1".into(),
+                    marked_lower_bound: false,
+                },
+                EvidenceCitation {
+                    token: "cons".into(),
+                    call_id: "c1".into(),
+                    json_pointer: "/phases/conservation/gpu_energy_wh_total".into(),
+                    provenance: ProvenanceClass::Measured,
+                    resolved_value: serde_json::json!(10.0),
+                    formatted: "10.0 Wh".into(),
+                    marked_lower_bound: false,
+                },
+            ],
+        };
+        let out = verify_numbers_by_reference(&bad, &results);
+        assert!(!out.valid);
+        assert_eq!(out.unbound_numbers, vec!["99"]);
+        assert!(
+            out.dangling_refs
+                .iter()
+                .any(|e| e.contains("must not be empty"))
+        );
+        assert!(
+            out.dangling_refs
+                .iter()
+                .any(|e| e.contains("unknown call_id"))
+        );
+        assert!(
+            out.dangling_refs
+                .iter()
+                .any(|e| e.contains("invalid JSON pointer"))
+        );
+        assert!(
+            out.dangling_refs
+                .iter()
+                .any(|e| e.contains("missing pointer"))
+        );
+        assert!(
+            out.dangling_refs
+                .iter()
+                .any(|e| e.contains("unresolved placeholder"))
+        );
+        assert!(
+            out.dangling_refs
+                .iter()
+                .any(|e| e.contains("invalid citation"))
+        );
+        assert!(
+            out.coverage_violations
+                .iter()
+                .any(|e| e.contains("phase conservation total"))
+        );
+    }
 }

@@ -1775,6 +1775,110 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Instant;
 
+    /// Writes an executable test script at `path`.
+    ///
+    /// On macOS, executing a newly created `0o755` script triggers per-inode
+    /// `syspolicyd` scanning. Caching one `0o755` trampoline per shell
+    /// interpreter under a user-private temp directory, storing `body` in
+    /// `<path>.body` (`0o644`), and hardlinking (or symlinking) the cached
+    /// trampoline to `path` avoids that per-script latency across test runs.
+    fn write_test_script(path: &Path, body: &str) {
+        #[cfg(target_os = "macos")]
+        {
+            if try_write_macos_trampoline_script(path, body) {
+                return;
+            }
+        }
+        let _ = fs::remove_file(path);
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn try_write_macos_trampoline_script(path: &Path, body: &str) -> bool {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+        let (trampoline_name, trampoline_body) = if body.starts_with("#!/bin/sh\n") {
+            ("tramp-sh", "#!/bin/sh\nexec /bin/sh \"$0.body\" \"$@\"\n")
+        } else if body.starts_with("#!/bin/bash\n") {
+            (
+                "tramp-bin-bash",
+                "#!/bin/sh\nexec /bin/bash \"$0.body\" \"$@\"\n",
+            )
+        } else if body.starts_with("#!/usr/bin/env bash\n") {
+            (
+                "tramp-env-bash",
+                "#!/bin/sh\nexec /usr/bin/env bash \"$0.body\" \"$@\"\n",
+            )
+        } else {
+            return false;
+        };
+
+        let cache_dir = std::env::temp_dir().join("hpc-compose-test-trampolines-v1");
+        if fs::create_dir_all(&cache_dir).is_err() {
+            return false;
+        }
+        if !fs::symlink_metadata(&cache_dir)
+            .map(|meta| meta.is_dir())
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        if fs::set_permissions(&cache_dir, fs::Permissions::from_mode(0o700)).is_err() {
+            return false;
+        }
+
+        let trampoline_path = cache_dir.join(trampoline_name);
+        if fs::symlink_metadata(&trampoline_path).is_err() {
+            let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let tmp_path = cache_dir.join(format!(
+                ".{trampoline_name}.tmp.{}.{seq}",
+                std::process::id()
+            ));
+            if fs::write(&tmp_path, trampoline_body).is_err()
+                || fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755)).is_err()
+            {
+                let _ = fs::remove_file(&tmp_path);
+                return false;
+            }
+            match fs::hard_link(&tmp_path, &trampoline_path) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&tmp_path);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let _ = fs::remove_file(&tmp_path);
+                }
+                Err(_) => {
+                    if fs::rename(&tmp_path, &trampoline_path).is_err() {
+                        let _ = fs::remove_file(&tmp_path);
+                        return false;
+                    }
+                }
+            }
+        }
+
+        let mut body_os = path.as_os_str().to_os_string();
+        body_os.push(".body");
+        let body_path = PathBuf::from(body_os);
+        if fs::write(&body_path, body).is_err()
+            || fs::set_permissions(&body_path, fs::Permissions::from_mode(0o644)).is_err()
+        {
+            let _ = fs::remove_file(&body_path);
+            return false;
+        }
+
+        let _ = fs::remove_file(path);
+        if fs::hard_link(&trampoline_path, path).is_ok()
+            || std::os::unix::fs::symlink(&trampoline_path, path).is_ok()
+        {
+            return true;
+        }
+        let _ = fs::remove_file(&body_path);
+        false
+    }
+
     /// Fake sink binary that logs `name:arguments` on one line per call.
     fn write_recorder(dir: &Path, name: &str, log_path: &Path) -> String {
         let bin = dir.join(name);
@@ -1783,8 +1887,7 @@ mod tests {
             name,
             log_path.display()
         );
-        fs::write(&bin, script).unwrap();
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        write_test_script(&bin, &script);
         bin.display().to_string()
     }
 
@@ -1797,8 +1900,7 @@ mod tests {
             "#!/bin/sh\nfor arg in \"$@\"; do printf '%s\\n' \"$arg\"; done >> '{}'\n",
             log.display()
         );
-        fs::write(&bin, script).unwrap();
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        write_test_script(&bin, &script);
         (bin.display().to_string(), log)
     }
 
@@ -1813,8 +1915,7 @@ mod tests {
             args_log.display(),
             stdin_log.display()
         );
-        fs::write(&bin, script).unwrap();
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        write_test_script(&bin, &script);
         (bin.display().to_string(), args_log, stdin_log)
     }
 
@@ -1823,8 +1924,7 @@ mod tests {
         let bin = dir.join(name);
         let log = dir.join(format!("{name}.stdin"));
         let script = format!("#!/bin/sh\n{{ cat; echo; }} >> '{}'\n", log.display());
-        fs::write(&bin, script).unwrap();
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        write_test_script(&bin, &script);
         (bin.display().to_string(), log)
     }
 
@@ -2049,14 +2149,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let state = tmp.path().join("state");
         let failing_tmux = tmp.path().join("tmux");
-        fs::write(
-            &failing_tmux,
-            "#!/bin/sh
-exit 1
-",
-        )
-        .unwrap();
-        fs::set_permissions(&failing_tmux, fs::Permissions::from_mode(0o755)).unwrap();
+        write_test_script(&failing_tmux, "#!/bin/sh\nexit 1\n");
         let bins = SinkBinaries {
             tmux: failing_tmux.display().to_string(),
             notify_send: tmp.path().join("missing-notify-send").display().to_string(),
@@ -2089,16 +2182,14 @@ exit 1
         let log = tmp.path().join("sinks.log");
         let curl_stdin = tmp.path().join("curl.stdin");
         let curl_bin = tmp.path().join("curl");
-        fs::write(
+        write_test_script(
             &curl_bin,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf 'curl:%s\\n' \"$*\" >> '{}'\ncat >> '{}'\n",
                 log.display(),
                 curl_stdin.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&curl_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let bins = SinkBinaries {
             terminal_notifier: write_recorder(tmp.path(), "terminal-notifier", &log),
             osascript: write_recorder(tmp.path(), "osascript", &log),
@@ -4274,6 +4365,18 @@ exit 1
             assert!(!raw.contains('\x1b'), "terminal escape reached a sink");
             raw.lines().map(str::to_string).collect()
         }
+
+        fn clear_logs(&self) {
+            for log in [
+                &self.macos,
+                &self.tmux,
+                &self.notify_send,
+                &self.curl,
+                &self.curl_stdin,
+            ] {
+                let _ = fs::remove_file(log);
+            }
+        }
     }
 
     /// No raw `<` or `>`, and every `&` starts an entity.
@@ -4369,9 +4472,10 @@ exit 1
             ("[draft] eval", "{exit = 1;}"),
             ("(retry)", "\"quoted\""),
         ];
+        let tmp = tempfile::tempdir().unwrap();
+        let recorders = ArgSinks::new(tmp.path());
         for (index, (name, summary)) in cases.into_iter().enumerate() {
-            let tmp = tempfile::tempdir().unwrap();
-            let recorders = ArgSinks::new(tmp.path());
+            recorders.clear_logs();
             let ev = alert_event_from_transition(&AlertTransition {
                 job_id: format!("70{index}"),
                 display_name: name.to_string(),
@@ -4389,7 +4493,7 @@ exit 1
             let (escaped_title, escaped_body) = (format!("\\{title}"), format!("\\{body}"));
             let key = compute_dedup_key(&ev);
             let report = dispatch_at(
-                &tmp.path().join("state"),
+                &tmp.path().join(format!("state-{index}")),
                 &recorders.sinks,
                 DAYTIME,
                 1_000,
@@ -4792,16 +4896,14 @@ exit 1
         let env_log = tmp.path().join("hook.env");
         let stdin_log = tmp.path().join("hook.stdin");
         let hook = tmp.path().join("hook");
-        fs::write(
+        write_test_script(
             &hook,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf 'JOB=%s\\nPROF=%s\\nKIND=%s\\nKEY=%s\\n' \"$HPC_COMPOSE_ALERT_JOB_ID\" \"$HPC_COMPOSE_ALERT_PROFILE\" \"$HPC_COMPOSE_ALERT_KIND\" \"$HPC_COMPOSE_ALERT_DEDUP_KEY\" > '{}'\ncat > '{}'\n",
                 env_log.display(),
                 stdin_log.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let sinks = NotificationSinksConfig {
             shell_hook: Some(vec![hook.display().to_string()]),
@@ -4856,8 +4958,7 @@ exit 1
 
         // Hung shell_hook is killed and reaped within timeout.
         let hung = tmp.path().join("hung-hook");
-        fs::write(&hung, "#!/bin/sh\nsleep 30\n").unwrap();
-        fs::set_permissions(&hung, fs::Permissions::from_mode(0o755)).unwrap();
+        write_test_script(&hung, "#!/bin/sh\nsleep 30\n");
         let hung_sinks = NotificationSinksConfig {
             shell_hook: Some(vec![hung.display().to_string()]),
             ..NotificationSinksConfig::default()
@@ -4884,24 +4985,20 @@ exit 1
     #[cfg(unix)]
     #[test]
     fn dispatch_and_record_persists_banner_alerts_before_external_sinks_run() {
-        use std::os::unix::fs::PermissionsExt;
-
         let tmp = tempfile::tempdir().unwrap();
         let state = tmp.path().join("state");
         let snapshot_copy = tmp.path().join("snapshot-mid-hook.json");
         let hook = tmp.path().join("failing-hook");
         // Copy snapshot.json while the external hook is executing, then fail
         // so we also verify failed_sinks is written back afterward.
-        fs::write(
+        write_test_script(
             &hook,
-            format!(
+            &format!(
                 "#!/bin/sh\ncp '{}' '{}'\nexit 1\n",
                 state.join("snapshot.json").display(),
                 snapshot_copy.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let failed = AlertTransition {
             job_id: "4242137".to_string(),
