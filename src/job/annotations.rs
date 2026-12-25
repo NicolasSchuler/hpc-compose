@@ -1370,4 +1370,337 @@ mod tests {
             "10 Wh"
         ));
     }
+
+    #[test]
+    fn load_and_append_annotations_jsonl_handle_blank_lines_and_io_errors() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let path = tmp.path().join("annotations.jsonl");
+        let rec = sample_triage_record("GPU energy was [ref:energy].");
+        append_annotation_jsonl(&path, &rec).expect("append");
+        // Append blank lines alongside valid content to verify empty-line skipping.
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"\n   \n\t\n")
+            .unwrap();
+        let (loaded, skipped) = load_annotations_jsonl(&path).expect("load with blanks");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(skipped, 0);
+
+        // Parent path is a regular file -> create_dir_all fails.
+        let file_as_parent = tmp.path().join("not_a_dir");
+        fs::write(&file_as_parent, b"blocker").unwrap();
+        let bad_child = file_as_parent.join("annotations.jsonl");
+        assert!(append_annotation_jsonl(&bad_child, &rec).is_err());
+
+        // Target path is an existing directory -> OpenOptions::open fails.
+        let dir_as_file = tmp.path().join("dir_target");
+        fs::create_dir(&dir_as_file).unwrap();
+        assert!(append_annotation_jsonl(&dir_as_file, &rec).is_err());
+    }
+
+    #[test]
+    fn verify_numbers_by_reference_covers_citation_errors_trailing_digits_and_non_numeric() {
+        let facts = serde_json::json!({
+            "summary": {
+                "gpu_energy_wh": 41.25,
+                "state": "COMPLETED",
+                "label": "node 7",
+                "active": true
+            }
+        });
+
+        // Unknown call_id, invalid JSON pointer (missing leading '/'), and missing pointer.
+        let mut bad_rec = sample_triage_record(
+            "Check [ref:bad_call] [ref:bad_ptr] [ref:missing_ptr] and trailing 42",
+        );
+        bad_rec.citations = vec![
+            AnnotationCitation {
+                token: "bad_call".to_string(),
+                call_id: "unknown_call".to_string(),
+                json_pointer: "/summary/gpu_energy_wh".to_string(),
+                provenance: ProvenanceClass::Measured,
+                resolved_value: serde_json::json!(41.25),
+                formatted: "41.25 Wh".to_string(),
+            },
+            AnnotationCitation {
+                token: "bad_ptr".to_string(),
+                call_id: "stats".to_string(),
+                json_pointer: "summary/gpu_energy_wh".to_string(),
+                provenance: ProvenanceClass::Measured,
+                resolved_value: serde_json::json!(41.25),
+                formatted: "41.25 Wh".to_string(),
+            },
+            AnnotationCitation {
+                token: "missing_ptr".to_string(),
+                call_id: "facts".to_string(),
+                json_pointer: "/summary/does_not_exist".to_string(),
+                provenance: ProvenanceClass::Measured,
+                resolved_value: serde_json::json!(1.0),
+                formatted: "1".to_string(),
+            },
+        ];
+        let res = verify_annotation_numbers_by_reference(&bad_rec, Some(&facts));
+        assert!(!res.valid);
+        assert!(
+            res.dangling_refs
+                .iter()
+                .any(|r| r.contains("unknown call_id"))
+        );
+        assert!(
+            res.dangling_refs
+                .iter()
+                .any(|r| r.contains("invalid JSON pointer"))
+        );
+        assert!(
+            res.dangling_refs
+                .iter()
+                .any(|r| r.contains("missing pointer"))
+        );
+        assert_eq!(res.unbound_numbers, vec!["42"]);
+
+        // Non-numeric string & bool citations: exact match allowed, smuggled numbers rejected.
+        let mut non_num = sample_triage_record("State [ref:st], label [ref:lbl], flag [ref:ok].");
+        non_num.citations = vec![
+            AnnotationCitation {
+                token: "st".to_string(),
+                call_id: "stats".to_string(),
+                json_pointer: "/summary/state".to_string(),
+                provenance: ProvenanceClass::Measured,
+                resolved_value: serde_json::json!("COMPLETED"),
+                formatted: "COMPLETED".to_string(),
+            },
+            AnnotationCitation {
+                token: "lbl".to_string(),
+                call_id: "stats".to_string(),
+                json_pointer: "/summary/label".to_string(),
+                provenance: ProvenanceClass::Measured,
+                resolved_value: serde_json::json!("node 7"),
+                formatted: "node 7".to_string(),
+            },
+            AnnotationCitation {
+                token: "ok".to_string(),
+                call_id: "stats".to_string(),
+                json_pointer: "/summary/active".to_string(),
+                provenance: ProvenanceClass::Measured,
+                resolved_value: serde_json::json!(true),
+                formatted: "true".to_string(),
+            },
+        ];
+        let ok_res = verify_annotation_numbers_by_reference(&non_num, Some(&facts));
+        assert!(ok_res.valid, "expected valid non-numeric refs: {ok_res:?}");
+
+        // Injecting an unverified number into a non-numeric citation fails.
+        non_num.citations[0].formatted = "COMPLETED in 99 s".to_string();
+        non_num.citations[2].formatted = "true (5)".to_string();
+        let bad_non_num = verify_annotation_numbers_by_reference(&non_num, Some(&facts));
+        assert!(!bad_non_num.valid);
+        assert!(
+            bad_non_num
+                .dangling_refs
+                .iter()
+                .any(|r| r.contains("injects unverified number"))
+        );
+    }
+
+    #[test]
+    fn extract_and_validate_formatted_numbers_cover_signs_thousands_scientific_and_bounds() {
+        // Thousands separators, explicit plus sign, unicode minus, leading dot, scientific notation.
+        let parsed =
+            extract_formatted_numbers("+1,234.50 and \u{2212}.5 and 2.5e+2 and 3.0e\u{2212}1")
+                .expect("parse valid formats");
+        assert_eq!(parsed.len(), 4);
+        assert!((parsed[0].value - 1234.5).abs() < 1e-9);
+        assert!((parsed[1].value - (-0.5)).abs() < 1e-9);
+        assert!((parsed[2].value - 250.0).abs() < 1e-9);
+        assert_eq!(parsed[2].exponent, Some(2));
+        assert!((parsed[3].value - 0.3).abs() < 1e-9);
+        assert_eq!(parsed[3].exponent, Some(-1));
+
+        // Out-of-range exponent and non-finite overflow.
+        assert!(
+            extract_formatted_numbers("1.0e9999999999999")
+                .unwrap_err()
+                .contains("out-of-range exponent")
+        );
+        assert!(
+            extract_formatted_numbers("1.0e400")
+                .unwrap_err()
+                .contains("not finite")
+        );
+
+        let facts = serde_json::json!({
+            "summary": {
+                "gpu_energy_wh": 41.25,
+                "zero_val": 0.0,
+                "allocation_evidence": "complete"
+            }
+        });
+        let make_cit = |ptr: &str, val: f64, formatted: &str| AnnotationCitation {
+            token: "t".to_string(),
+            call_id: "stats".to_string(),
+            json_pointer: ptr.to_string(),
+            provenance: ProvenanceClass::Measured,
+            resolved_value: serde_json::json!(val),
+            formatted: formatted.to_string(),
+        };
+
+        // Empty formatted string, missing numeric value, extra unverified numbers.
+        assert!(
+            validate_citation_formatted(&make_cit("/summary/gpu_energy_wh", 41.25, "   "), &facts)
+                .unwrap_err()
+                .contains("empty")
+        );
+        assert!(
+            validate_citation_formatted(
+                &make_cit("/summary/gpu_energy_wh", 41.25, "high energy"),
+                &facts
+            )
+            .unwrap_err()
+            .contains("missing numeric value")
+        );
+        assert!(
+            validate_citation_formatted(
+                &make_cit("/summary/gpu_energy_wh", 41.25, "41.25 Wh (99%)"),
+                &facts
+            )
+            .unwrap_err()
+            .contains("extra unverified numbers")
+        );
+
+        // Scientific notation edge cases: valid normalized, zero mantissa matching/mismatching,
+        // non-normalized mantissa, and out-of-range ULP exponent (0.0e309).
+        assert!(
+            validate_citation_formatted(
+                &make_cit("/summary/gpu_energy_wh", 41.25, "4.125e+1 Wh"),
+                &facts
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_citation_formatted(&make_cit("/summary/zero_val", 0.0, "0.0e0 Wh"), &facts)
+                .is_ok()
+        );
+        assert!(
+            validate_citation_formatted(
+                &make_cit("/summary/gpu_energy_wh", 41.25, "0.0e0 Wh"),
+                &facts
+            )
+            .unwrap_err()
+            .contains("zero mantissa")
+        );
+        assert!(
+            validate_citation_formatted(
+                &make_cit("/summary/gpu_energy_wh", 41.25, "41.25e0 Wh"),
+                &facts
+            )
+            .unwrap_err()
+            .contains("normalized scientific notation")
+        );
+        assert!(
+            validate_citation_formatted(&make_cit("/summary/zero_val", 0.0, "0.0e310 Wh"), &facts)
+                .unwrap_err()
+                .contains("out-of-range scientific exponent")
+        );
+
+        // Complete allocation evidence rejects lower-bound qualifier.
+        assert!(
+            validate_citation_formatted(
+                &make_cit("/summary/gpu_energy_wh", 41.25, "≥ 41.25 Wh"),
+                &facts
+            )
+            .unwrap_err()
+            .contains("lower-bound qualifier on complete total")
+        );
+
+        // Missing allocation_evidence: gapped summary requires lower-bound, clean summary rejects it.
+        let gapped_no_evidence = serde_json::json!({
+            "summary": { "gpu_energy_wh": 41.25, "uncovered_seconds": 12.0 }
+        });
+        assert!(
+            validate_citation_formatted(
+                &make_cit("/summary/gpu_energy_wh", 41.25, "41.25 Wh"),
+                &gapped_no_evidence
+            )
+            .unwrap_err()
+            .contains("gapped total")
+        );
+        assert!(
+            validate_citation_formatted(
+                &make_cit("/summary/gpu_energy_wh", 41.25, ">= 41.25 Wh"),
+                &gapped_no_evidence
+            )
+            .is_ok()
+        );
+
+        let clean_no_evidence = serde_json::json!({
+            "summary": { "gpu_energy_wh": 41.25, "coverage_ratio": 1.0 }
+        });
+        assert!(
+            validate_citation_formatted(
+                &make_cit("/summary/gpu_energy_wh", 41.25, "at least 41.25 Wh"),
+                &clean_no_evidence
+            )
+            .unwrap_err()
+            .contains("unexpected lower-bound qualifier")
+        );
+    }
+
+    #[test]
+    fn phase_total_requires_lower_bound_handles_matrix_conservation_and_missing_parents() {
+        let matrix_facts = serde_json::json!({
+            "summary": { "coverage_ratio": 1.0 },
+            "phase_summaries": {
+                "run_a": {
+                    "phases": {
+                        "phases": [
+                            { "coverage_ratio": 0.75, "gpu_energy_wh": 8.0 }
+                        ],
+                        "conservation": {
+                            "gpu_energy_wh_total": 8.0,
+                            "partial_coverage_residual_gpu_energy_wh": 1.5
+                        }
+                    }
+                },
+                "run_clean": {
+                    "phases": {
+                        "phases": [
+                            { "coverage_ratio": 1.0, "gpu_energy_wh": 10.0 }
+                        ],
+                        "conservation": {
+                            "gpu_energy_wh_total": 10.0,
+                            "partial_coverage_residual_gpu_energy_wh": 0.0
+                        }
+                    }
+                }
+            }
+        });
+
+        assert!(phase_total_requires_lower_bound(
+            "/phase_summaries/run_a/phases/conservation/gpu_energy_wh_total",
+            &matrix_facts
+        ));
+        assert!(!phase_total_requires_lower_bound(
+            "/phase_summaries/run_clean/phases/conservation/gpu_energy_wh_total",
+            &matrix_facts
+        ));
+        // Missing parent paths return false cleanly.
+        assert!(!phase_total_requires_lower_bound(
+            "/phases/phases/99/gpu_energy_wh",
+            &matrix_facts
+        ));
+        assert!(!phase_total_requires_lower_bound(
+            "/phase_summaries/missing/phases/phases/0/gpu_energy_wh",
+            &matrix_facts
+        ));
+        assert!(!phase_total_requires_lower_bound(
+            "/phases/conservation/gpu_energy_wh_total",
+            &matrix_facts
+        ));
+        assert!(!phase_total_requires_lower_bound(
+            "/phase_summaries/missing/phases/conservation/gpu_energy_wh_total",
+            &matrix_facts
+        ));
+    }
 }

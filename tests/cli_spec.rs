@@ -7092,3 +7092,404 @@ fn lint_emits_hpc022_for_sibling_service_hostname_references() {
         "{hpc022}"
     );
 }
+
+#[test]
+fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_branches() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+
+    // Base + overlay multi-file stack
+    let base = write_compose(
+        tmpdir.path(),
+        "base.yaml",
+        &format!(
+            concat!(
+                "version: \"2\"\n",
+                "name: multi-demo\n",
+                "runtime:\n",
+                "  backend: host\n",
+                "slurm:\n",
+                "  cache_dir: {}\n",
+                "  time: \"00:10:00\"\n",
+                "services:\n",
+                "  db:\n",
+                "    command: /bin/true\n",
+                "    readiness:\n",
+                "      type: sleep\n",
+                "      duration: 1s\n",
+                "  app:\n",
+                "    command: /bin/true\n",
+                "    environment:\n",
+                "      TAG: ${{TAG:-fallback}}\n",
+                "    depends_on:\n",
+                "      - db\n",
+            ),
+            cache.path().display()
+        ),
+    );
+    let overlay = write_compose(
+        tmpdir.path(),
+        "overlay.yaml",
+        concat!(
+            "version: \"2\"\n",
+            "slurm:\n",
+            "  partition: gpu\n",
+            "  complete_on: [app]\n",
+        ),
+    );
+
+    // 1. lint --dry-run without --fix or --migrate fails with usage error.
+    let bad_dry = run_cli(
+        tmpdir.path(),
+        &["lint", "-f", base.to_str().expect("base"), "--dry-run"],
+    );
+    assert_failure(&bad_dry);
+    assert!(
+        stderr_text(&bad_dry).contains("--dry-run requires --fix or --migrate"),
+        "{}",
+        stderr_text(&bad_dry)
+    );
+
+    // 2. lint --fix on multi-file -f stack fails cleanly.
+    let multi_fix = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            overlay.to_str().expect("overlay"),
+            "--fix",
+        ],
+    );
+    assert_failure(&multi_fix);
+    assert!(
+        stderr_text(&multi_fix).contains("cannot rewrite specs when multiple compose files"),
+        "{}",
+        stderr_text(&multi_fix)
+    );
+
+    // 3. lint multi-file --format json emits compose_files and clears fix metadata.
+    let multi_lint = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            overlay.to_str().expect("overlay"),
+            "--allow-warnings",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&multi_lint);
+    let multi_lint_json: Value =
+        serde_json::from_str(&stdout_text(&multi_lint)).expect("multi lint json");
+    assert_eq!(
+        multi_lint_json["compose_files"]
+            .as_array()
+            .expect("compose_files")
+            .len(),
+        2
+    );
+
+    // 4. lint --strict-env fails when a missing variable falls back to default.
+    let strict_env = run_cli(
+        tmpdir.path(),
+        &["lint", "-f", base.to_str().expect("base"), "--strict-env"],
+    );
+    assert_failure(&strict_env);
+    assert!(
+        stderr_text(&strict_env).contains("strict env validation failed"),
+        "{}",
+        stderr_text(&strict_env)
+    );
+
+    // 5. lint --migrate on already-v2 spec reports no changes needed (text and JSON).
+    let already_v2 = run_cli(
+        tmpdir.path(),
+        &["lint", "-f", base.to_str().expect("base"), "--migrate"],
+    );
+    assert_success(&already_v2);
+    assert!(
+        stdout_text(&already_v2).contains("spec is already v2"),
+        "{}",
+        stdout_text(&already_v2)
+    );
+    let migrate_json = run_cli(
+        tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            overlay.to_str().expect("overlay"),
+            "--migrate",
+            "--dry-run",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&migrate_json);
+    let mig_payload: Value =
+        serde_json::from_str(&stdout_text(&migrate_json)).expect("migrate json");
+    assert_eq!(mig_payload["passed"], Value::Bool(true));
+    assert_eq!(
+        mig_payload["compose_files"]
+            .as_array()
+            .expect("compose_files")
+            .len(),
+        2
+    );
+
+    // 6. explain: multi-file table + --field prefix + unknown field + --line out of range + JSON
+    let explain_multi = run_cli(
+        tmpdir.path(),
+        &[
+            "explain",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            overlay.to_str().expect("overlay"),
+        ],
+    );
+    assert_success(&explain_multi);
+    let explain_text = stdout_text(&explain_multi);
+    assert!(explain_text.contains("overlay.yaml"), "{explain_text}");
+    assert!(explain_text.contains("base.yaml"), "{explain_text}");
+
+    let explain_field = run_cli(
+        tmpdir.path(),
+        &[
+            "explain",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            overlay.to_str().expect("overlay"),
+            "--field",
+            "slurm.partition",
+        ],
+    );
+    assert_success(&explain_field);
+    assert!(
+        stdout_text(&explain_field).contains("[from overlay.yaml]"),
+        "{}",
+        stdout_text(&explain_field)
+    );
+
+    let explain_multi_json = run_cli(
+        tmpdir.path(),
+        &[
+            "explain",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            overlay.to_str().expect("overlay"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&explain_multi_json);
+    let exp_json: Value =
+        serde_json::from_str(&stdout_text(&explain_multi_json)).expect("explain json");
+    assert_eq!(
+        exp_json["compose_files"]
+            .as_array()
+            .expect("compose_files")
+            .len(),
+        2
+    );
+
+    let explain_bad_field = run_cli(
+        tmpdir.path(),
+        &[
+            "explain",
+            "-f",
+            base.to_str().expect("base"),
+            "--field",
+            "slurm.nonexistent_xyz",
+        ],
+    );
+    assert_failure(&explain_bad_field);
+    assert!(
+        stderr_text(&explain_bad_field).contains("no rendered lines map to spec field"),
+        "{}",
+        stderr_text(&explain_bad_field)
+    );
+
+    let explain_bad_line = run_cli(
+        tmpdir.path(),
+        &[
+            "explain",
+            "-f",
+            base.to_str().expect("base"),
+            "--line",
+            "999999",
+        ],
+    );
+    assert_failure(&explain_bad_line);
+    assert!(
+        stderr_text(&explain_bad_line).contains("out of range"),
+        "{}",
+        stderr_text(&explain_bad_line)
+    );
+
+    // 7. config --format json on multi-file stack
+    let cfg_json = run_cli(
+        tmpdir.path(),
+        &[
+            "config",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            overlay.to_str().expect("overlay"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&cfg_json);
+    let cfg_payload: Value = serde_json::from_str(&stdout_text(&cfg_json)).expect("config json");
+    assert_eq!(cfg_payload["slurm"]["partition"], Value::from("gpu"));
+
+    // 8. schema --kind settings & --output doctor-cluster-report
+    let schema_settings = run_cli(tmpdir.path(), &["schema", "--kind", "settings"]);
+    assert_success(&schema_settings);
+    let settings_schema: Value =
+        serde_json::from_str(&stdout_text(&schema_settings)).expect("settings schema");
+    assert!(settings_schema.is_object());
+
+    let schema_cluster = run_cli(
+        tmpdir.path(),
+        &["schema", "--output", "doctor-cluster-report"],
+    );
+    assert_success(&schema_cluster);
+    let cluster_schema: Value =
+        serde_json::from_str(&stdout_text(&schema_cluster)).expect("cluster report schema");
+    assert!(cluster_schema.is_object());
+
+    // 9. prepare on host runtime (text prints no-images message; JSON emits PrepareOutput)
+    let prep_text = run_cli(
+        tmpdir.path(),
+        &[
+            "prepare",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            overlay.to_str().expect("overlay"),
+        ],
+    );
+    assert_success(&prep_text);
+    assert!(
+        stdout_text(&prep_text).contains("No container images to prepare"),
+        "{}",
+        stdout_text(&prep_text)
+    );
+    let prep_json = run_cli(
+        tmpdir.path(),
+        &[
+            "prepare",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            overlay.to_str().expect("overlay"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&prep_json);
+    let prep_payload: Value = serde_json::from_str(&stdout_text(&prep_json)).expect("prepare json");
+    assert_eq!(prep_payload["schema_version"], Value::from(1));
+
+    // 10. preflight --format json, --quiet, --strict, and --fs-probes with fake Slurm binaries
+    let fake_sbatch = tmpdir.path().join("fake-sbatch");
+    let fake_srun = tmpdir.path().join("fake-srun");
+    let fake_squeue = tmpdir.path().join("fake-squeue");
+    let fake_sacct = tmpdir.path().join("fake-sacct");
+    let fake_scancel = tmpdir.path().join("fake-scancel");
+    write_script(
+        &fake_sbatch,
+        "#!/bin/sh\necho 'Submitted batch job 77777'\n",
+    );
+    write_script(&fake_srun, "#!/bin/sh\necho 'srun 23.11.0'\n");
+    write_script(&fake_squeue, "#!/bin/sh\nexit 0\n");
+    write_script(&fake_sacct, "#!/bin/sh\necho 'COMPLETED|0:0'\n");
+    write_script(&fake_scancel, "#!/bin/sh\nexit 0\n");
+
+    let preflight_json = run_cli(
+        tmpdir.path(),
+        &[
+            "preflight",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            overlay.to_str().expect("overlay"),
+            "--sbatch-bin",
+            fake_sbatch.to_str().expect("sbatch"),
+            "--srun-bin",
+            fake_srun.to_str().expect("srun"),
+            "--format",
+            "json",
+        ],
+    );
+    let pf_payload: Value =
+        serde_json::from_str(&stdout_text(&preflight_json)).expect("preflight json");
+    assert_eq!(pf_payload["schema_version"], Value::from(1));
+
+    let preflight_quiet = run_cli(
+        tmpdir.path(),
+        &[
+            "-q",
+            "preflight",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            overlay.to_str().expect("overlay"),
+            "--sbatch-bin",
+            fake_sbatch.to_str().expect("sbatch"),
+            "--srun-bin",
+            fake_srun.to_str().expect("srun"),
+        ],
+    );
+    // Clean host preflight with -q exits 0 with empty stdout
+    if preflight_quiet.status.success() {
+        assert!(stdout_text(&preflight_quiet).trim().is_empty());
+    }
+
+    // --fs-probes exercises the active probe path cleanly with fake sbatch/squeue/sacct/scancel
+    let settings_for_probe = tmpdir.path().join("probe-settings.toml");
+    fs::write(
+        &settings_for_probe,
+        format!(
+            concat!(
+                "version = 1\n",
+                "[defaults.binaries]\n",
+                "sbatch = {:?}\n",
+                "srun = {:?}\n",
+                "squeue = {:?}\n",
+                "sacct = {:?}\n",
+                "scancel = {:?}\n",
+            ),
+            fake_sbatch, fake_srun, fake_squeue, fake_sacct, fake_scancel
+        ),
+    )
+    .expect("write probe settings");
+    let preflight_fs = run_cli(
+        tmpdir.path(),
+        &[
+            "--settings-file",
+            settings_for_probe.to_str().expect("settings"),
+            "preflight",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            overlay.to_str().expect("overlay"),
+            "--fs-probes",
+            "--format",
+            "json",
+        ],
+    );
+    let pf_fs_payload: Value =
+        serde_json::from_str(&stdout_text(&preflight_fs)).expect("preflight fs-probes json");
+    assert_eq!(pf_fs_payload["schema_version"], Value::from(1));
+}

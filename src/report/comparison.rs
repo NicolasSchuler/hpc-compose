@@ -6214,15 +6214,18 @@ mod tests {
         )
         .unwrap();
         run.phase_bands.clear();
+        let template: GpuDeviceSampleRow = serde_json::from_value(serde_json::json!({
+            "sampled_at": "",
+            "node": "host", "index": "0", "utilization_gpu": "80",
+            "power_draw_w": "200", "memory_used_mib": "4096"
+        }))
+        .unwrap();
         let mut samples: Vec<GpuDeviceSampleRow> = (0..60_000)
             .map(|i| {
                 let (date, clock) = utc_date_and_clock(FIXTURE_T0 + 5 * i);
-                serde_json::from_value(serde_json::json!({
-                    "sampled_at": format!("{date}T{clock}Z"),
-                    "node": "host", "index": "0", "utilization_gpu": "80",
-                    "power_draw_w": "200", "memory_used_mib": "4096"
-                }))
-                .unwrap()
+                let mut row = template.clone();
+                row.sampled_at = format!("{date}T{clock}Z");
+                row
             })
             .collect();
         let mut render = |rows: &[GpuDeviceSampleRow], last_s| {
@@ -7596,5 +7599,720 @@ mod tests {
                 .iter()
                 .any(|c| c.metric == "gpu_energy_wh")
         );
+    }
+
+    #[test]
+    fn plain_field_label_and_factor_consequence_note_and_experiment_slug_cover_all_branches() {
+        // Table test for plain_field_label across host, evidence, metrics, phases, config, provenance.
+        let cases = [
+            ("host", "host.gpu_model", "GPU model"),
+            ("host", "host.gpu_count", "GPU count"),
+            ("host", "host.gpu_vendor", "GPU vendor"),
+            ("host", "host.gpu_driver", "GPU driver"),
+            ("host", "host.gpu_memory_mib", "GPU memory"),
+            ("host", "host.gpu_mig_mode", "MIG mode"),
+            ("host", "host.gpu_mig_profile", "MIG profile"),
+            ("host", "host.node_count", "node count"),
+            ("host", "host.nodelist", "node list"),
+            ("host", "host.arch", "CPU architecture"),
+            ("host", "host.kernel", "kernel"),
+            ("host", "host.slurm_version", "Slurm version"),
+            ("host", "host.runtime_backend", "container runtime"),
+            ("host", "host.runtime_version", "container runtime version"),
+            ("outcome", "scheduler.state", "scheduler state"),
+            ("outcome", "scheduler.failed", "job failure"),
+            ("outcome", "first_failure.service", "first failing service"),
+            (
+                "outcome",
+                "first_failure.exit_code",
+                "first failure exit code",
+            ),
+            ("evidence", "coverage_ratio", "telemetry uptime"),
+            ("evidence", "attempt_scope", "requeue attempt scope"),
+            ("evidence", "unobserved_tail_s", "unobserved tail"),
+            ("evidence", "skipped_jsonl_lines", "skipped telemetry lines"),
+            ("evidence", "gpu.nodes", "GPU collector nodes observed"),
+            (
+                "evidence",
+                "gpu.degraded_ticks",
+                "GPU collector degraded samples",
+            ),
+            (
+                "evidence",
+                "gpu.supports_allocation_conclusions",
+                "GPU collector allocation-wide evidence",
+            ),
+            ("evidence", "cpu.custom", "CPU collector custom"),
+            ("metrics", "queue_wait_s", "queue wait (s)"),
+            ("metrics", "time_to_ready_s", "time to ready (s)"),
+            ("metrics", "wall_s", "wall time (s)"),
+            ("metrics", "duration_seconds", "duration (s)"),
+            ("metrics", "cpu_util_mean_pct", "CPU utilization (mean %)"),
+            ("metrics", "gpu_util_mean_pct", "GPU utilization (mean %)"),
+            ("metrics", "gpu_mem_peak_mib", "peak GPU memory (MiB)"),
+            ("metrics", "idle_gpu_s", "idle GPU time (GPU-s)"),
+            (
+                "metrics",
+                "declared_idle_gpu_seconds",
+                "declared idle GPU time (GPU-s)",
+            ),
+            (
+                "metrics",
+                "undeclared_idle_gpu_seconds",
+                "undeclared idle GPU time (GPU-s)",
+            ),
+            ("metrics", "observed_s", "observed time (s)"),
+            ("metrics", "uncovered_s", "unobserved time (s)"),
+            ("metrics", "coverage_ratio", "telemetry uptime (ratio)"),
+            ("metrics", "gpu_energy_j", "GPU energy (J)"),
+            ("metrics", "gpu_energy_wh", "GPU energy (Wh)"),
+            ("metrics", "gpu_power_mean_w", "mean GPU power (W)"),
+            (
+                "phases",
+                "phases.train.step.duration_seconds",
+                "train.step · duration (s)",
+            ),
+            (
+                "config",
+                "redacted_fingerprints.services.app.env",
+                "app.env (redacted fingerprint)",
+            ),
+            (
+                "config",
+                "services.app.environment.BATCH_SIZE",
+                "BATCH_SIZE",
+            ),
+            ("config", "services.app.wrap", "app profiler wrapper"),
+            ("provenance", "script_sha256", "rendered script SHA-256"),
+            (
+                "provenance",
+                "submitted_script_sha256",
+                "rendered script SHA-256",
+            ),
+            (
+                "provenance",
+                "effective_config_sha256",
+                "effective config SHA-256",
+            ),
+            (
+                "provenance",
+                "provenance.tool_version",
+                "hpc-compose version",
+            ),
+            ("provenance", "provenance.git.sha", "Git commit"),
+            (
+                "provenance",
+                "provenance.git.dirty",
+                "Git working tree dirty",
+            ),
+            ("provenance", "provenance.git.branch", "Git branch"),
+            (
+                "provenance",
+                "provenance.source_content_hash",
+                "source content SHA-256",
+            ),
+            (
+                "provenance",
+                "provenance.image_digests.app.artifact_sha256",
+                "app container image SHA-256",
+            ),
+            (
+                "provenance",
+                "provenance.image_digests.app.registry_digest",
+                "app registry digest",
+            ),
+            (
+                "provenance",
+                "provenance.image_digests.app.base_artifact_sha256",
+                "app base image SHA-256",
+            ),
+            (
+                "provenance",
+                "provenance.image_digests.app.prepare_recipe_sha256",
+                "app prepare recipe SHA-256",
+            ),
+            (
+                "provenance",
+                "provenance.service_wraps.app.label",
+                "app profiler wrapper",
+            ),
+            (
+                "provenance",
+                "provenance.service_wraps.app.argv_sha256",
+                "app profiler wrapper argv SHA-256",
+            ),
+            (
+                "provenance",
+                "provenance.image_refs.app",
+                "app image reference",
+            ),
+            (
+                "provenance",
+                "provenance.unknown_field",
+                "provenance.unknown_field",
+            ),
+        ];
+        for (section, path, expected) in cases {
+            assert_eq!(
+                plain_field_label(section, path),
+                expected,
+                "section={section} path={path}"
+            );
+        }
+
+        // factor_consequence_note branches.
+        let r = |section: &str, path: &str| matrix_row(section, path, &[Some("a"), Some("b")]);
+        assert_eq!(
+            factor_consequence_note(&r("provenance", "script_sha256"), None),
+            None
+        );
+        assert_eq!(
+            factor_consequence_note(
+                &r("provenance", "effective_config_sha256"),
+                Some("slurm.gpus")
+            ),
+            Some("follows from the chosen factor")
+        );
+        assert_eq!(
+            factor_consequence_note(
+                &r("provenance", "provenance.image_digests.app.artifact_sha256"),
+                Some("runtime.backend")
+            ),
+            Some("follows from runtime.backend (image artifact format)")
+        );
+        assert_eq!(
+            factor_consequence_note(
+                &r(
+                    "provenance",
+                    "provenance.image_digests.app.base_artifact_sha256"
+                ),
+                Some("slurm.runtime.backend")
+            ),
+            Some("follows from runtime.backend (image artifact format)")
+        );
+        assert_eq!(
+            factor_consequence_note(
+                &r("provenance", "provenance.service_wraps.app.label"),
+                Some("services.app.wrap")
+            ),
+            Some("follows from the chosen profiler wrapper")
+        );
+        assert_eq!(
+            factor_consequence_note(
+                &r("provenance", "provenance.git.sha"),
+                Some("runtime.backend")
+            ),
+            None
+        );
+        assert_eq!(
+            factor_consequence_note(&r("host", "host.runtime_backend"), Some("runtime.backend")),
+            Some("follows from runtime.backend")
+        );
+        assert_eq!(
+            factor_consequence_note(&r("host", "host.runtime_version"), Some("runtime.backend")),
+            Some("follows from runtime.backend")
+        );
+        assert_eq!(
+            factor_consequence_note(&r("host", "host.kernel"), Some("runtime.backend")),
+            None
+        );
+        assert_eq!(
+            factor_consequence_note(&r("config", "slurm.job_name"), Some("slurm.gpus")),
+            Some("cosmetic job label")
+        );
+        assert_eq!(
+            factor_consequence_note(&r("config", "services.app.image"), Some("slurm.gpus")),
+            None
+        );
+        assert_eq!(
+            factor_consequence_note(&r("metrics", "wall_s"), Some("slurm.gpus")),
+            None
+        );
+
+        // experiment_slug: empty/punctuation, reserved "all", collisions.
+        let mut taken: Vec<ExperimentGroup> = Vec::new();
+        assert_eq!(experiment_slug("!!!", &taken), "experiment");
+        assert_eq!(experiment_slug("All", &taken), "all-runs");
+        assert_eq!(
+            experiment_slug("Train / Batch-64", &taken),
+            "train-batch-64"
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let r1 = FixtureRun::new("88101");
+        let r2 = FixtureRun::new("88102");
+        write_tracked_job(tmp.path(), &r1);
+        write_tracked_job(tmp.path(), &r2);
+        let recs = vec![
+            crate::job::load_submission_record_from_archive_root(tmp.path(), Some("88101"))
+                .unwrap(),
+            crate::job::load_submission_record_from_archive_root(tmp.path(), Some("88102"))
+                .unwrap(),
+        ];
+        let dummy_model_1 =
+            comparison_from_records(tmp.path(), &recs, None, ReportSource::Archive("a")).unwrap();
+        let dummy_model_2 =
+            comparison_from_records(tmp.path(), &recs, None, ReportSource::Archive("a")).unwrap();
+        taken.push(ExperimentGroup {
+            slug: "train".to_string(),
+            name: "Train".to_string(),
+            run_indices: vec![0],
+            model: dummy_model_1,
+        });
+        assert_eq!(experiment_slug("Train", &taken), "train-2");
+        taken.push(ExperimentGroup {
+            slug: "train-2".to_string(),
+            name: "Train 2".to_string(),
+            run_indices: vec![1],
+            model: dummy_model_2,
+        });
+        assert_eq!(experiment_slug("Train", &taken), "train-3");
+    }
+
+    #[test]
+    fn verdict_and_no_factor_verdict_cover_singular_plural_underpowered_confounded_and_sampling() {
+        // 1. no_factor_verdict variants.
+        let v_redacted_script = no_factor_verdict(FactorHint {
+            candidates: &[],
+            rejected: None,
+            has_redacted_snapshots: true,
+            script_sha256_differs: true,
+        });
+        assert!(v_redacted_script.detail.contains("redacted export fields"));
+        assert!(v_redacted_script.detail.contains("--factor script_sha256"));
+
+        let v_redacted_only = no_factor_verdict(FactorHint {
+            candidates: &[],
+            rejected: None,
+            has_redacted_snapshots: true,
+            script_sha256_differs: false,
+        });
+        assert!(v_redacted_only.detail.contains("omitted during export"));
+
+        let v_script_only = no_factor_verdict(FactorHint {
+            candidates: &[],
+            rejected: None,
+            has_redacted_snapshots: false,
+            script_sha256_differs: true,
+        });
+        assert!(
+            v_script_only
+                .detail
+                .contains("rendered script SHA-256 differs")
+        );
+
+        let v_identical = no_factor_verdict(FactorHint {
+            candidates: &[],
+            rejected: None,
+            has_redacted_snapshots: false,
+            script_sha256_differs: false,
+        });
+        assert!(
+            v_identical
+                .detail
+                .contains("No config or resource setting differs")
+        );
+
+        let rejected = RejectedFactor {
+            path: "slurm.foo".to_string(),
+            reason: "is not set in any of the runs".to_string(),
+        };
+        let two = ["a".to_string(), "b".to_string()];
+        let v_n_rejected = no_factor_verdict(FactorHint {
+            candidates: &two,
+            rejected: Some(&rejected),
+            has_redacted_snapshots: false,
+            script_sha256_differs: false,
+        });
+        assert!(v_n_rejected.detail.contains("The 2 settings that differ"));
+        let v_n_unrejected = no_factor_verdict(FactorHint {
+            candidates: &two,
+            rejected: None,
+            has_redacted_snapshots: false,
+            script_sha256_differs: false,
+        });
+        assert!(
+            v_n_unrejected
+                .detail
+                .contains("2 config/resource settings differ")
+        );
+
+        // 2. build_verdict: singular & plural underpowered + confounded_others (both significant and no_difference).
+        let mk_contrast =
+            |metric: &str, prose: &str, kind: &str, sig: bool, conf: bool| MetricContrast {
+                metric: metric.to_string(),
+                label: prose.to_string(),
+                prose_label: prose.to_string(),
+                unit: "s".to_string(),
+                baseline_level: "1".to_string(),
+                treatment_level: "2".to_string(),
+                n_base: if kind == "welch_ci95" { 3 } else { 2 },
+                n_treat: if kind == "welch_ci95" { 3 } else { 2 },
+                mean_base: 100.0,
+                mean_treat: if sig { 50.0 } else { 99.0 },
+                delta_pct: Some(if sig { -50.0 } else { -1.0 }),
+                speedup_x: Some(if sig { 2.0 } else { 1.01 }),
+                interval_kind: kind.to_string(),
+                interval_low: Some(if sig { -60.0 } else { -10.0 }),
+                interval_high: Some(if sig { -40.0 } else { 8.0 }),
+                interval_low_pct: Some(if sig { -60.0 } else { -10.0 }),
+                interval_high_pct: Some(if sig { -40.0 } else { 8.0 }),
+                pct_interval_method: None,
+                runs_to_add_base: if kind == "welch_ci95" { 0 } else { 1 },
+                runs_to_add_treat: if kind == "welch_ci95" { 0 } else { 1 },
+                hedges_g: None,
+                lower_bound: false,
+                base_lower_bound: false,
+                treat_lower_bound: false,
+                confounded: conf,
+            };
+        let runs = separated();
+        let sel = vec![true; runs.len()];
+        let groups = FactorGroups::new(&runs, &sel);
+
+        let sig_singular = build_verdict(&VerdictInputs {
+            selected_factor: TP,
+            factor_hint: two_candidates(),
+            inclusions: &runs,
+            selection: &sel,
+            groups: &groups,
+            contrasts: &[
+                mk_contrast("wall_seconds", "wall time", "welch_ci95", true, false),
+                mk_contrast("gpu_energy_wh", "GPU energy", "range", false, false),
+                mk_contrast(
+                    "gpu_util_mean_pct",
+                    "GPU utilization",
+                    "welch_ci95",
+                    false,
+                    true,
+                ),
+            ],
+            confounders: &[],
+            confounder_rows: &[],
+            factor_consequence_labels: &[],
+        });
+        assert_eq!(sig_singular.id, "significant");
+        assert!(sig_singular.detail.contains("has too few runs"));
+        assert!(sig_singular.detail.contains("is confounded"));
+
+        let sig_plural = build_verdict(&VerdictInputs {
+            selected_factor: TP,
+            factor_hint: two_candidates(),
+            inclusions: &runs,
+            selection: &sel,
+            groups: &groups,
+            contrasts: &[
+                mk_contrast("wall_seconds", "wall time", "welch_ci95", true, false),
+                mk_contrast("gpu_energy_wh", "GPU energy", "range", false, false),
+                mk_contrast(
+                    "gpu_util_mean_pct",
+                    "GPU utilization",
+                    "range",
+                    false,
+                    false,
+                ),
+            ],
+            confounders: &[],
+            confounder_rows: &[],
+            factor_consequence_labels: &[],
+        });
+        assert!(sig_plural.detail.contains("have too few runs"));
+
+        let sig_plural_conf = build_verdict(&VerdictInputs {
+            selected_factor: TP,
+            factor_hint: two_candidates(),
+            inclusions: &runs,
+            selection: &sel,
+            groups: &groups,
+            contrasts: &[
+                mk_contrast("wall_seconds", "wall time", "welch_ci95", true, false),
+                mk_contrast("gpu_energy_wh", "GPU energy", "welch_ci95", false, true),
+                mk_contrast(
+                    "gpu_util_mean_pct",
+                    "GPU utilization",
+                    "welch_ci95",
+                    false,
+                    true,
+                ),
+            ],
+            confounders: &[],
+            confounder_rows: &[],
+            factor_consequence_labels: &[],
+        });
+        assert!(sig_plural_conf.detail.contains("are confounded"));
+
+        let nodiff_singular = build_verdict(&VerdictInputs {
+            selected_factor: TP,
+            factor_hint: two_candidates(),
+            inclusions: &runs,
+            selection: &sel,
+            groups: &groups,
+            contrasts: &[
+                mk_contrast("wall_seconds", "wall time", "welch_ci95", false, false),
+                mk_contrast("gpu_energy_wh", "GPU energy", "range", false, false),
+                mk_contrast(
+                    "gpu_util_mean_pct",
+                    "GPU utilization",
+                    "welch_ci95",
+                    false,
+                    true,
+                ),
+            ],
+            confounders: &[],
+            confounder_rows: &[],
+            factor_consequence_labels: &[],
+        });
+        assert_eq!(nodiff_singular.id, "no_difference");
+        assert!(nodiff_singular.detail.contains("has too few runs"));
+        assert!(nodiff_singular.detail.contains("is confounded"));
+
+        let nodiff_plural = build_verdict(&VerdictInputs {
+            selected_factor: TP,
+            factor_hint: two_candidates(),
+            inclusions: &runs,
+            selection: &sel,
+            groups: &groups,
+            contrasts: &[
+                mk_contrast("wall_seconds", "wall time", "welch_ci95", false, false),
+                mk_contrast("gpu_energy_wh", "GPU energy", "welch_ci95", false, true),
+                mk_contrast(
+                    "gpu_util_mean_pct",
+                    "GPU utilization",
+                    "welch_ci95",
+                    false,
+                    true,
+                ),
+            ],
+            confounders: &[],
+            confounder_rows: &[],
+            factor_consequence_labels: &[],
+        });
+        assert_eq!(nodiff_plural.id, "no_difference");
+        assert!(nodiff_plural.detail.contains("are confounded"));
+
+        // 3. analyze_selection & pair_sampling_warning when selected_factor is a sampling interval
+        //    and >= 2 GPU levels are active (intervals omitted from evidence so fallback branch runs).
+        let mut s_runs = vec![
+            level_run("s1", "5", 100.0, true),
+            level_run("s2", "30", 100.0, true),
+        ];
+        for r in &mut s_runs {
+            r.evidence.sampler_interval_seconds = None;
+            r.evidence.sample_count = None;
+        }
+        let s_rows = [matrix_row(
+            "config",
+            "slurm.metrics.interval",
+            &[Some("5"), Some("30")],
+        )];
+        let s_analysis = analyze(Some("slurm.metrics.interval"), &s_runs, &s_rows);
+        assert_eq!(
+            s_analysis.sampling_interval_warning.as_deref(),
+            Some(
+                "measured with different sampling (5 vs 30): energy and idle time are not comparable"
+            )
+        );
+        let pair_warn = pair_sampling_warning(
+            &[&s_runs[0]],
+            &[&s_runs[1]],
+            "5",
+            "30",
+            Some("slurm.metrics.interval"),
+        );
+        assert_eq!(
+            pair_warn.as_deref(),
+            Some(
+                "measured with different sampling (5 vs 30): energy and idle time are not comparable"
+            )
+        );
+    }
+
+    #[test]
+    fn comparison_from_records_factor_rejection_reason_and_build_run_grouping() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f1 = FixtureRun::new("88201");
+        let f2 = FixtureRun::new("88202");
+        write_tracked_job(tmp.path(), &f1);
+        write_tracked_job(tmp.path(), &f2);
+        let mut recs = vec![
+            crate::job::load_submission_record_from_archive_root(tmp.path(), Some("88201"))
+                .unwrap(),
+            crate::job::load_submission_record_from_archive_root(tmp.path(), Some("88202"))
+                .unwrap(),
+        ];
+
+        // 1. --factor script_sha256 when absent in all runs.
+        for r in &mut recs {
+            r.script_sha256 = None;
+        }
+        let absent = comparison_from_records(
+            tmp.path(),
+            &recs,
+            Some("script_sha256"),
+            ReportSource::Archive("a"),
+        )
+        .unwrap();
+        assert_eq!(
+            absent.rejected_factor.as_ref().map(|r| r.reason.as_str()),
+            Some("is not set in any of the runs")
+        );
+
+        // 2. --factor script_sha256 when identical across all runs.
+        for r in &mut recs {
+            r.script_sha256 = Some("deadbeef".to_string());
+        }
+        let identical = comparison_from_records(
+            tmp.path(),
+            &recs,
+            Some("script_sha256"),
+            ReportSource::Archive("a"),
+        )
+        .unwrap();
+        assert_eq!(
+            identical
+                .rejected_factor
+                .as_ref()
+                .map(|r| r.reason.as_str()),
+            Some("has the same value in every run")
+        );
+
+        // 3. --factor on an outcome metric bails with clear message.
+        let err = comparison_from_records(
+            tmp.path(),
+            &recs,
+            Some("wall_seconds"),
+            ReportSource::Archive("a"),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("measured outcome metric"),
+            "{err:#}"
+        );
+
+        // 4. factor_rejection_reason: >3 unset jobs, 1 unset job, group of settings, all same, none set.
+        let mk_rec = |id: &str, yaml: Option<&str>| {
+            let mut r = recs[0].clone();
+            r.job_id = id.to_string();
+            r.config_snapshot_yaml = yaml.map(str::to_string);
+            r
+        };
+        let with_val = Some(
+            "version: \"2\"\nslurm:\n  partition: gpu\nservices:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n",
+        );
+        let five_recs = vec![
+            mk_rec("j1", None),
+            mk_rec("j2", None),
+            mk_rec("j3", None),
+            mk_rec("j4", None),
+            mk_rec("j5", with_val),
+        ];
+        assert_eq!(
+            factor_rejection_reason(&five_recs, "slurm.partition", &[]),
+            "is not set in jobs j1, j2, j3 and 1 more and has one value in the other runs"
+        );
+        assert_eq!(
+            factor_rejection_reason(
+                &[mk_rec("j1", None), mk_rec("j2", with_val)],
+                "slurm.partition",
+                &[]
+            ),
+            "is not set in job j1 and has one value in the other runs"
+        );
+        assert_eq!(
+            factor_rejection_reason(
+                &[mk_rec("j1", with_val), mk_rec("j2", with_val)],
+                "slurm",
+                &["slurm.gpus".to_string()]
+            ),
+            "is a group of settings; compare by one of its fields, such as slurm.gpus"
+        );
+        assert_eq!(
+            factor_rejection_reason(&[mk_rec("j1", with_val)], "slurm.partition", &[]),
+            "has the same value in every run"
+        );
+        assert_eq!(
+            factor_rejection_reason(&[mk_rec("j1", None)], "slurm.missing", &[]),
+            "is not set in any of the runs"
+        );
+
+        // 5. build_run_grouping: multiple experiments, alphabetic setting, numeric setting, fallback "all runs".
+        let mut model = identical;
+        let overlay = PhaseAlignedOverlay {
+            anchor_label: "job_start".to_string(),
+            available_anchors: Vec::new(),
+            sampler_interval_seconds: 5,
+            resample_interval_seconds: 5,
+            grid_rel_s: Vec::new(),
+            factor_levels: Vec::new(),
+            runs: Vec::new(),
+            group_means: Vec::new(),
+            overlap_notes: Vec::new(),
+            missing_anchor_job_ids: Vec::new(),
+        };
+        let sel = vec![true; model.runs.len()];
+        // Single experiment, no differing setting -> "runs" / "all runs".
+        let grp_all = build_run_grouping(&[], &model.runs, &model.run_inclusions, &sel, &overlay);
+        assert_eq!(grp_all.label, "runs");
+        assert_eq!(grp_all.levels, vec!["all runs"]);
+
+        // Numeric setting -> "gpus=2", "gpus=4".
+        // grouping_setting requires >=2 runs per level; build a 4-run archive model.
+        let f3 = FixtureRun::new("88203");
+        let f4 = FixtureRun::new("88204");
+        write_tracked_job(tmp.path(), &f3);
+        write_tracked_job(tmp.path(), &f4);
+        let four_recs = vec![
+            recs[0].clone(),
+            recs[1].clone(),
+            crate::job::load_submission_record_from_archive_root(tmp.path(), Some("88203"))
+                .unwrap(),
+            crate::job::load_submission_record_from_archive_root(tmp.path(), Some("88204"))
+                .unwrap(),
+        ];
+        let four_model =
+            comparison_from_records(tmp.path(), &four_recs, None, ReportSource::Archive("a"))
+                .unwrap();
+        let four_sel = vec![true; four_model.runs.len()];
+        let num_rows = [matrix_row(
+            "resources",
+            "slurm.gpus",
+            &[Some("4"), Some("4"), Some("2"), Some("2")],
+        )];
+        let grp_num = build_run_grouping(
+            &num_rows,
+            &four_model.runs,
+            &four_model.run_inclusions,
+            &four_sel,
+            &overlay,
+        );
+        assert_eq!(grp_num.label, "gpus");
+        assert_eq!(grp_num.levels, vec!["gpus=2", "gpus=4"]);
+
+        // Alphabetic setting -> bare level names.
+        let alpha_rows = [matrix_row(
+            "resources",
+            "runtime.backend",
+            &[
+                Some("pyxis"),
+                Some("pyxis"),
+                Some("apptainer"),
+                Some("apptainer"),
+            ],
+        )];
+        let grp_alpha = build_run_grouping(
+            &alpha_rows,
+            &four_model.runs,
+            &four_model.run_inclusions,
+            &four_sel,
+            &overlay,
+        );
+        assert_eq!(grp_alpha.levels, vec!["apptainer", "pyxis"]);
+
+        // Multiple experiments -> "experiment".
+        model.runs[0].display_name = "exp-alpha".to_string();
+        model.runs[1].display_name = "exp-beta".to_string();
+        let grp_exp = build_run_grouping(&[], &model.runs, &model.run_inclusions, &sel, &overlay);
+        assert_eq!(grp_exp.label, "experiment");
+        assert_eq!(grp_exp.levels, vec!["exp-alpha", "exp-beta"]);
     }
 }

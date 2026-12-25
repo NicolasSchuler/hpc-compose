@@ -4017,4 +4017,256 @@ mod tests {
             "offline/archive stats must not spawn live scontrol/sacct SLUID probes"
         );
     }
+
+    #[test]
+    fn probe_job_sluid_live_falls_back_to_sacct_and_resolves_default_scontrol_and_live_processes() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        assert_eq!(
+            resolve_scontrol_bin(&SchedulerOptions::default()),
+            "scontrol"
+        );
+
+        let bin_dir = tmpdir.path().join("bin");
+        fs::create_dir_all(&bin_dir).expect("bin dir");
+        let scontrol = bin_dir.join("scontrol");
+        crate::platform::write_test_script(&scontrol, "#!/bin/sh\nexit 1\n");
+        let sacct = bin_dir.join("sacct");
+        crate::platform::write_test_script(
+            &sacct,
+            "#!/bin/sh\nprintf '999|other\\n555|s8FXKTA79XAR00\\n'\n",
+        );
+        let squeue = bin_dir.join("squeue");
+        crate::platform::write_test_script(&squeue, "#!/bin/sh\nexit 0\n");
+
+        let scheduler = SchedulerOptions {
+            squeue_bin: squeue.display().to_string(),
+            sacct_bin: sacct.display().to_string(),
+        };
+        // scontrol fails -> falls back to sacct and finds SLUID.
+        assert_eq!(
+            probe_job_sluid_live("555", &scheduler).as_deref(),
+            Some("s8FXKTA79XAR00")
+        );
+        // Unknown job returns None after both probes.
+        assert_eq!(probe_job_sluid_live("404", &scheduler), None);
+
+        // Live load_gpu_processes_for_timestamp triggers probe_job_sluid_live and caches SLUID.
+        let procs_path = tmpdir.path().join("gpu_processes.jsonl");
+        fs::write(
+            &procs_path,
+            r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n0","gpu_uuid":"GPU-0","pid":"10","process_name":"python","used_memory_mib":"128","cgroup":"0::/system.slice/slurmstepd.scope/s8FXKTA79XAR00/step_0/user/task_0"}"#,
+        )
+        .expect("procs");
+        let mut step_map = CapturedStepMap::default();
+        step_map.step_names.insert("555.0".into(), "trainer".into());
+        let ctx = GpuAttributionContext {
+            job_id: "555".into(),
+            services_by_step_name: BTreeMap::from([("trainer".into(), ("trainer".into(), false))]),
+            sluid_to_job_id: BTreeMap::new(),
+        };
+        let mut skipped = 0usize;
+        let procs = load_gpu_processes_for_timestamp(
+            &procs_path,
+            "2026-04-10T10:00:00Z",
+            Some(&ctx),
+            &mut step_map,
+            TailReadBudget::WholeFile,
+            Some(&scheduler),
+            &mut skipped,
+        )
+        .expect("live gpu processes");
+        assert_eq!(procs.len(), 1);
+        assert_eq!(
+            step_map
+                .sluid_to_job_id
+                .get("s8FXKTA79XAR00")
+                .map(String::as_str),
+            Some("555")
+        );
+
+        // Newer sampled_at than newest process row hits monotonic short-circuit and returns empty.
+        let older_res = ordered_jsonl_group_for_timestamp(
+            &procs_path,
+            "2026-04-10T10:05:00Z",
+            TailReadBudget::WholeFile,
+        )
+        .expect("monotonic short-circuit");
+        assert!(older_res.0.is_empty());
+
+        // Malformed typed field on matching sampled_at row reports error_line_number.
+        let bad_procs = tmpdir.path().join("bad_procs.jsonl");
+        fs::write(
+            &bad_procs,
+            r#"{"sampled_at":"2026-04-10T10:00:00Z","pid":true}"#,
+        )
+        .unwrap();
+        assert!(
+            load_gpu_processes_for_timestamp(
+                &bad_procs,
+                "2026-04-10T10:00:00Z",
+                None,
+                &mut step_map,
+                TailReadBudget::WholeFile,
+                None,
+                &mut skipped,
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("failed to parse")
+        );
+    }
+
+    #[test]
+    fn stats_snapshot_with_status_unavailable_detail_jsonl_errors_and_sstat_failures() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let compose = tmpdir.path().join("compose.yaml");
+        fs::write(&compose, "").expect("compose");
+        let record = super::super::record::tracked_record(&compose, "777", 1_700_000_000, "main");
+        super::super::record::write_submission_record(&record).expect("write record");
+
+        let empty_bin = tmpdir.path().join("empty-bin");
+        crate::platform::write_test_script(&empty_bin, "#!/bin/sh\nexit 0\n");
+        let opts = StatsOptions {
+            scheduler: SchedulerOptions {
+                squeue_bin: empty_bin.display().to_string(),
+                sacct_bin: empty_bin.display().to_string(),
+            },
+            sstat_bin: empty_bin.display().to_string(),
+            ..StatsOptions::default()
+        };
+        let prefetched = SchedulerStatus {
+            state: "RUNNING".into(),
+            source: super::super::model::SchedulerSource::Squeue,
+            terminal: false,
+            failed: false,
+            detail: None,
+        };
+        let snap = build_stats_snapshot_with_status(&compose, Some("777"), &opts, Some(prefetched))
+            .expect("build_stats_snapshot_with_status");
+        assert_eq!(snap.scheduler.state, "RUNNING");
+
+        // command_unavailable_anyhow_detail fallback branches: io::Error and plain anyhow error.
+        let io_err = anyhow::Error::new(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no such binary",
+        ));
+        assert!(command_unavailable_anyhow(&io_err));
+        assert!(command_unavailable_anyhow_detail("sstat", "/no/sstat", &io_err).contains("sstat"));
+        let generic_err = anyhow::anyhow!("unexpected boom");
+        assert!(!command_unavailable_anyhow(&generic_err));
+        assert!(
+            command_unavailable_anyhow_detail("sstat", "/no/sstat", &generic_err)
+                .contains("unexpected boom")
+        );
+
+        // Empty JSONL files return empty groups cleanly; suffix with start_offset > 0 and no newline returns empty.
+        let empty_file = tmpdir.path().join("empty.jsonl");
+        fs::write(&empty_file, b"").unwrap();
+        assert!(
+            latest_ordered_jsonl_group(&empty_file, TailReadBudget::WholeFile)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        assert!(
+            ordered_jsonl_group_for_timestamp(
+                &empty_file,
+                "2026-04-10T10:00:00Z",
+                TailReadBudget::WholeFile
+            )
+            .unwrap()
+            .0
+            .is_empty()
+        );
+        let no_nl = decode_ordered_jsonl_suffix(
+            10,
+            &[b"no-newline-here".to_vec()],
+            TailReadBudget::Bounded,
+        );
+        assert!(no_nl.lines.is_empty());
+
+        // CPU, GPU, and Slurm JSONL parse error branches + deduplicate_gpu_devices keyless row.
+        let metrics_dir = tmpdir.path().join("metrics");
+        fs::create_dir_all(&metrics_dir).unwrap();
+        let mut skipped = 0usize;
+
+        fs::write(
+            MetricsFile::Cpu.path_in(&metrics_dir),
+            r#"{"sampled_at":"2026-04-10T10:00:00Z","cpu_util_pct":true}"#,
+        )
+        .unwrap();
+        assert!(load_cpu_snapshot(&metrics_dir, &mut skipped).is_err());
+
+        fs::write(
+            MetricsFile::Gpu.path_in(&metrics_dir),
+            r#"{"sampled_at":"2026-04-10T10:00:00Z","utilization_gpu":true}"#,
+        )
+        .unwrap();
+        assert!(
+            load_gpu_snapshot(
+                &metrics_dir,
+                None,
+                TailReadBudget::WholeFile,
+                None,
+                &mut skipped,
+            )
+            .is_err()
+        );
+
+        fs::write(MetricsFile::Slurm.path_in(&metrics_dir), "{not-json}\n").unwrap();
+        assert!(
+            load_slurm_sampler_snapshot(&metrics_dir, TailReadBudget::WholeFile, &mut skipped)
+                .is_err()
+        );
+        fs::write(
+            MetricsFile::Slurm.path_in(&metrics_dir),
+            r#"{"sampled_at":"2026-04-10T10:00:00Z"}"#,
+        )
+        .unwrap();
+        assert!(
+            load_slurm_sampler_snapshot(&metrics_dir, TailReadBudget::WholeFile, &mut skipped)
+                .is_err()
+        );
+
+        // deduplicate_gpu_devices preserves keyless devices (uuid: None, index: None).
+        let keyless = GpuDeviceSample {
+            node: None,
+            rank: None,
+            local_rank: None,
+            service: None,
+            collector: None,
+            vendor: None,
+            device_kind: None,
+            parent_uuid: None,
+            mig_gi_id: None,
+            mig_ci_id: None,
+            mig_profile: None,
+            index: None,
+            uuid: None,
+            name: None,
+            utilization_gpu: Some("10".into()),
+            utilization_memory: None,
+            memory_used_mib: None,
+            memory_total_mib: None,
+            temperature_c: None,
+            power_draw_w: None,
+            power_limit_w: None,
+        };
+        assert_eq!(
+            deduplicate_gpu_devices(vec![keyless.clone(), keyless]).len(),
+            2
+        );
+
+        // probe_step_stats silent non-zero exit + parse_sstat_output bad fields/TRES.
+        let silent_fail = tmpdir.path().join("sstat-silent-fail");
+        crate::platform::write_test_script(&silent_fail, "#!/bin/sh\nexit 1\n");
+        assert!(
+            probe_step_stats("777", silent_fail.to_str().unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("sstat failed for job 777")
+        );
+        assert!(parse_sstat_output("777", "777.0|1|00:01\n").is_err());
+        assert!(parse_sstat_output("777", "777.0|1|00:01|10K|10K|not_a_kv\n").is_err());
+    }
 }

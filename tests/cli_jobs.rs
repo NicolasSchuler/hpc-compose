@@ -351,15 +351,28 @@ fn jobs_list_handles_large_record_fixture_without_timing_gate() {
     let compose = write_prepare_compose(&project, &cache_dir);
     let submit_dir = tmpdir.path().join("submit");
 
-    for index in 0..120 {
-        write_record(
+    fs::create_dir_all(&submit_dir).expect("submit dir");
+    let plan = runtime_plan(&compose);
+    let jobs_dir = jobs_dir_for(&compose);
+    fs::create_dir_all(&jobs_dir).expect("jobs dir");
+    for index in 0..120u64 {
+        let job_id = format!("large-{index:03}");
+        let mut record = build_submission_record(
             &compose,
             &submit_dir,
-            &format!("large-{index:03}"),
-            1_000 + index,
-        );
+            &submit_dir.join(format!("{job_id}.sbatch")),
+            &plan,
+            &job_id,
+        )
+        .expect("record");
+        record.submitted_at = 1_000 + index;
+        if index + 1 == 120 {
+            write_submission_record(&record).expect("write latest record");
+        } else {
+            let bytes = serde_json::to_vec_pretty(&record).expect("serialize record");
+            fs::write(jobs_dir.join(format!("{job_id}.json")), bytes).expect("write record");
+        }
     }
-
     let json = run_cli(tmpdir.path(), &["jobs", "list", "--format", "json"]);
     assert_success(&json);
     let payload: Value = serde_json::from_str(&stdout_text(&json)).expect("jobs json");
@@ -780,7 +793,7 @@ fn stats_receipt_badge_open_and_jobs_export_badge_work_end_to_end() {
     // 1. stats --receipt --receipt-svg --co2-g-per-kwh --badge
     let receipt_svg = root.join("out/receipt.svg");
     let badge_svg = root.join("out/badge.svg");
-    let stats_out = run_cli(
+    let stats_out = run_cli_with_env(
         root,
         &[
             "stats",
@@ -796,6 +809,7 @@ fn stats_receipt_badge_open_and_jobs_export_badge_work_end_to_end() {
             "--badge",
             badge_svg.to_str().expect("badge_svg"),
         ],
+        &[("LC_ALL", "C.UTF-8"), ("TERM", "xterm-256color")],
     );
     assert_success(&stats_out);
     let receipt_stdout = stdout_text(&stats_out);
@@ -1056,7 +1070,7 @@ fn stats_receipt_badge_open_and_jobs_export_badge_work_end_to_end() {
     );
 
     // Offline stats --receipt works locally without scheduler binaries.
-    let offline_receipt = run_cli(
+    let offline_receipt = run_cli_with_env(
         root,
         &[
             "--offline",
@@ -1067,6 +1081,7 @@ fn stats_receipt_badge_open_and_jobs_export_badge_work_end_to_end() {
             "8801",
             "--receipt",
         ],
+        &[("LC_ALL", "C.UTF-8"), ("TERM", "xterm-256color")],
     );
     assert_success(&offline_receipt);
     assert!(stdout_text(&offline_receipt).contains("HPC-COMPOSE · RUN RECEIPT"));
@@ -2680,5 +2695,1604 @@ fn diff_pairwise_matrix_and_against_spec_render_gfm_markdown_tables() {
     assert!(
         spec_md.contains("| Field | Job 205 | Current spec |"),
         "{spec_md}"
+    );
+}
+
+#[test]
+fn cancel_and_down_graceful_cover_queued_already_stopped_and_timeout() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let cache_root = safe_cache_dir();
+    let cache_dir = cache_root.path().to_path_buf();
+    let compose = write_prepare_compose(root, &cache_dir);
+
+    let bin_dir = root.join("bin");
+    fs::create_dir_all(&bin_dir).expect("bin");
+    let squeue_state = root.join("squeue.state");
+    let sacct_state = root.join("sacct.state");
+    let scancel_log = root.join("scancel.log");
+    let squeue = write_fake_squeue(&bin_dir, &squeue_state);
+    let sacct = write_fake_sacct(&bin_dir, &sacct_state);
+    let scancel = write_fake_scancel(&bin_dir, &scancel_log, true);
+    let settings = root.join("settings.toml");
+    fs::write(
+        &settings,
+        format!(
+            "[defaults.cache]\ndir = \"{}\"\n[defaults.binaries]\nsqueue = \"{}\"\nsacct = \"{}\"\nscancel = \"{}\"\n",
+            cache_dir.display(),
+            squeue.display(),
+            sacct.display(),
+            scancel.display(),
+        ),
+    )
+    .expect("settings");
+
+    // 1. Queued job (PENDING) refuses `cancel --graceful`.
+    write_record(&compose, root, "84101", 100);
+    fs::write(&squeue_state, "STATE=PENDING\nREASON=Resources\n").expect("pending");
+    fs::write(&sacct_state, "PENDING\n").expect("sacct pending");
+    let queued = run_cli(
+        root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "cancel",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "84101",
+            "--graceful",
+            "--yes",
+        ],
+    );
+    assert_failure(&queued);
+    let queued_err = stderr_text(&queued);
+    assert!(
+        queued_err.contains("is still queued (PENDING)")
+            && queued_err.contains("without --graceful"),
+        "{queued_err}"
+    );
+
+    // 2. Already-stopped job (terminal state.json) succeeds with "already finished; nothing to cancel".
+    write_record(&compose, root, "84102", 200);
+    let jdir_done = root.join(".hpc-compose/84102");
+    fs::create_dir_all(jdir_done.join("control")).expect("jdir done");
+    fs::write(
+        jdir_done.join("state.json"),
+        r#"{"job_status":"COMPLETED"}"#,
+    )
+    .expect("state");
+    fs::write(jdir_done.join("control/stopped"), "exit_code=0\n").expect("stopped marker");
+    fs::write(&squeue_state, "NONE\n").expect("squeue none");
+    fs::write(&sacct_state, "COMPLETED\n").expect("sacct completed");
+    let already_done = run_cli(
+        root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "cancel",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "84102",
+            "--graceful",
+            "--yes",
+        ],
+    );
+    assert_success(&already_done);
+    assert!(
+        stdout_text(&already_done).contains("job 84102 already finished; nothing to cancel"),
+        "{}",
+        stdout_text(&already_done)
+    );
+
+    // 3. Running job with no supervisor response hits graceful timeout:
+    //    - `cancel --graceful --timeout 1s` succeeds and notes it is still shutting down.
+    //    - `down --graceful --timeout 1s` bails and preserves metadata.
+    write_record(&compose, root, "84103", 300);
+    write_record(&compose, root, "84104", 301);
+    fs::write(&squeue_state, "RUNNING\n").expect("running");
+    fs::write(&sacct_state, "RUNNING\n").expect("sacct running");
+    let settings_str = settings.to_str().expect("settings");
+    let compose_str = compose.to_str().expect("compose");
+    let (cancel_timeout, down_timeout) = std::thread::scope(|scope| {
+        let cancel_handle = scope.spawn(|| {
+            run_cli(
+                root,
+                &[
+                    "--settings-file",
+                    settings_str,
+                    "cancel",
+                    "-f",
+                    compose_str,
+                    "--job-id",
+                    "84103",
+                    "--graceful",
+                    "--timeout",
+                    "1s",
+                    "--yes",
+                ],
+            )
+        });
+        let down_handle = scope.spawn(|| {
+            run_cli(
+                root,
+                &[
+                    "--settings-file",
+                    settings_str,
+                    "down",
+                    "-f",
+                    compose_str,
+                    "--job-id",
+                    "84104",
+                    "--graceful",
+                    "--timeout",
+                    "1s",
+                    "--yes",
+                ],
+            )
+        });
+        (
+            cancel_handle.join().expect("cancel timeout thread"),
+            down_handle.join().expect("down timeout thread"),
+        )
+    });
+    assert_success(&cancel_timeout);
+    assert!(
+        stdout_text(&cancel_timeout).contains("graceful stop requested for job 84103")
+            && stdout_text(&cancel_timeout).contains("still shutting down"),
+        "{}",
+        stdout_text(&cancel_timeout)
+    );
+    assert_failure(&down_timeout);
+    assert!(
+        stderr_text(&down_timeout).contains("did not finish teardown within 1s"),
+        "{}",
+        stderr_text(&down_timeout)
+    );
+    assert!(
+        jobs_dir_for(&compose).join("84104.json").is_file(),
+        "down graceful timeout must preserve tracked metadata"
+    );
+}
+
+#[test]
+fn down_auto_exports_artifacts_and_respects_no_export() {
+    let tmpdir = safe_cache_dir();
+    let root = tmpdir.path();
+    let cache_dir = root.join("cache");
+    let export_dir = root.join("exported-artifacts");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    let local_img = root.join("app.sqsh");
+    fs::write(&local_img, b"sqsh").expect("img");
+    let compose = write_compose(
+        root,
+        "compose.yaml",
+        &format!(
+            r#"
+version: "2"
+name: down-artifacts
+slurm:
+  cache_dir: {cache}
+  artifacts:
+    collect: always
+    export_dir: {export}
+    paths:
+      - results/out.txt
+services:
+  app:
+    image: {img}
+    command: ["echo", "ok"]
+"#,
+            cache = cache_dir.display(),
+            export = export_dir.display(),
+            img = local_img.display(),
+        ),
+    );
+
+    let bin_dir = root.join("bin");
+    fs::create_dir_all(&bin_dir).expect("bin");
+    let squeue_state = root.join("squeue.state");
+    let sacct_state = root.join("sacct.state");
+    let scancel_log = root.join("scancel.log");
+    fs::write(&squeue_state, "NONE\n").expect("squeue none");
+    fs::write(&sacct_state, "COMPLETED\n").expect("sacct completed");
+    let squeue = write_fake_squeue(&bin_dir, &squeue_state);
+    let sacct = write_fake_sacct(&bin_dir, &sacct_state);
+    let scancel = write_fake_scancel(&bin_dir, &scancel_log, true);
+    let settings = root.join("settings.toml");
+    fs::write(
+        &settings,
+        format!(
+            "[defaults.cache]\ndir = \"{}\"\n[defaults.binaries]\nsqueue = \"{}\"\nsacct = \"{}\"\nscancel = \"{}\"\n",
+            cache_dir.display(),
+            squeue.display(),
+            sacct.display(),
+            scancel.display(),
+        ),
+    )
+    .expect("settings");
+
+    let seed_job_with_artifact = |job_id: &str, payload: &str| {
+        write_record(&compose, root, job_id, 1_700_000_000);
+        let jdir = root.join(".hpc-compose").join(job_id);
+        fs::create_dir_all(jdir.join("artifacts/payload/results")).expect("artifacts dir");
+        fs::write(jdir.join("artifacts/payload/results/out.txt"), payload).expect("write payload");
+        fs::write(
+            jdir.join("artifacts/manifest.json"),
+            serde_json::json!({
+                "schema_version": 2,
+                "job_id": job_id,
+                "collect_policy": "always",
+                "collected_at": "2026-12-16T00:00:00Z",
+                "job_outcome": "completed",
+                "declared_source_patterns": ["results/out.txt"],
+                "matched_source_paths": ["results/out.txt"],
+                "copied_relative_paths": ["results/out.txt"],
+                "warnings": [],
+                "bundles": {
+                    "default": {
+                        "declared_source_patterns": ["results/out.txt"],
+                        "matched_source_paths": ["results/out.txt"],
+                        "copied_relative_paths": ["results/out.txt"],
+                        "warnings": []
+                    }
+                },
+                "file_digests": {}
+            })
+            .to_string(),
+        )
+        .expect("write manifest");
+    };
+
+    // 1. `down --no-export` skips auto-export and removes tracking metadata.
+    seed_job_with_artifact("84201", "skip-me\n");
+    let no_export = run_cli(
+        root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "down",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "84201",
+            "--no-export",
+            "--yes",
+        ],
+    );
+    assert_success(&no_export);
+    assert!(
+        !export_dir.join("results/out.txt").exists(),
+        "--no-export must not create exported artifact dir"
+    );
+    assert!(!jobs_dir_for(&compose).join("84201.json").exists());
+
+    // 2. `down` without `--no-export` auto-exports collected artifacts before reaping.
+    seed_job_with_artifact("84202", "rescued-payload\n");
+    let auto_export = run_cli(
+        root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "down",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "84202",
+            "--yes",
+        ],
+    );
+    assert_success(&auto_export);
+    assert!(
+        stderr_text(&auto_export).contains("exported tracked artifacts to"),
+        "{}",
+        stderr_text(&auto_export)
+    );
+    let rescued = export_dir.join("results/out.txt");
+    assert_eq!(
+        fs::read_to_string(&rescued).expect("read rescued artifact"),
+        "rescued-payload\n"
+    );
+    assert!(!jobs_dir_for(&compose).join("84202.json").exists());
+}
+
+#[test]
+fn jobs_export_redacts_secrets_signs_and_verifies_bundle() {
+    use ssh_key::{LineEnding, PrivateKey, private::Ed25519Keypair};
+
+    let tmpdir = safe_cache_dir();
+    let root = tmpdir.path();
+    let cache_dir = root.join("cache");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    let local_img = root.join("app.sqsh");
+    fs::write(&local_img, b"sqsh").expect("img");
+    let compose = write_compose(
+        root,
+        "compose.yaml",
+        &format!(
+            r#"
+version: "2"
+name: export-redact
+slurm:
+  cache_dir: {cache}
+services:
+  app:
+    image: {img}
+    command: ["echo", "ok"]
+    environment:
+      API_TOKEN: "${{API_TOKEN}}"
+"#,
+            cache = cache_dir.display(),
+            img = local_img.display(),
+        ),
+    );
+    let secret_val = "ghp_superSecretTokenValue1234567890";
+    fs::write(root.join(".env"), format!("API_TOKEN={secret_val}\n")).expect(".env");
+
+    // Seed tracked job + service log containing the secret value.
+    write_record(&compose, root, "84301", 1_700_000_500);
+    let jdir = root.join(".hpc-compose/84301");
+    fs::create_dir_all(jdir.join("logs")).expect("logs dir");
+    fs::write(
+        jdir.join("logs/app.log"),
+        format!("connecting with token={secret_val}\ncompleted cleanly\n"),
+    )
+    .expect("app.log");
+    fs::write(jdir.join("state.json"), r#"{"job_status":"COMPLETED"}"#).expect("state");
+
+    // Generate an ephemeral Ed25519 signing keypair.
+    let kp = Ed25519Keypair::from_seed(&[42u8; 32]);
+    let priv_key = PrivateKey::new(kp.into(), "tester@hpc.example").expect("priv key");
+    let priv_path = root.join("sign_ed25519");
+    let pub_path = root.join("sign_ed25519.pub");
+    fs::write(
+        &priv_path,
+        priv_key.to_openssh(LineEnding::LF).expect("pem"),
+    )
+    .expect("write priv");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&priv_path, fs::Permissions::from_mode(0o600)).expect("chmod 600");
+    }
+    let pub_text = priv_key.public_key().to_openssh().expect("pub");
+    fs::write(&pub_path, format!("{pub_text}\n")).expect("write pub");
+
+    let bundle_dir = root.join("bundle");
+    let exported = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "84301",
+            "--include-logs",
+            "--sign",
+            "--sign-key",
+            priv_path.to_str().expect("priv"),
+            "--out",
+            bundle_dir.to_str().expect("out"),
+        ],
+    );
+    assert_success(&exported);
+    let exp_out = stdout_text(&exported);
+    assert!(
+        exp_out.contains("Exported publish-safe bundle"),
+        "{exp_out}"
+    );
+    assert!(exp_out.contains("signature:"), "{exp_out}");
+
+    // Verify secret was redacted from exported log and recorded in redaction-report.json.
+    let exported_log = fs::read_to_string(bundle_dir.join(".hpc-compose/84301/logs/app.log"))
+        .expect("exported log");
+    assert!(!exported_log.contains(secret_val), "{exported_log}");
+    assert!(exported_log.contains("completed cleanly"), "{exported_log}");
+    let redaction_raw =
+        fs::read_to_string(bundle_dir.join("redaction-report.json")).expect("redaction report");
+    assert!(!redaction_raw.contains(secret_val));
+
+    // Verify signed bundle in text and JSON modes.
+    let verified_text = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "--verify",
+            bundle_dir.to_str().expect("bundle"),
+            "--verify-key",
+            pub_path.to_str().expect("pub"),
+        ],
+    );
+    assert_success(&verified_text);
+
+    let verified_json = run_cli(
+        root,
+        &[
+            "jobs",
+            "export",
+            "--verify",
+            bundle_dir.to_str().expect("bundle"),
+            "--verify-key",
+            pub_path.to_str().expect("pub"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&verified_json);
+    let v_payload: Value = serde_json::from_str(&stdout_text(&verified_json)).expect("verify json");
+    assert_eq!(v_payload["mode"], "verify");
+    assert!(v_payload["verify"].is_object(), "{v_payload}");
+}
+
+#[test]
+fn jobs_trends_handles_empty_and_multi_run_text_and_json() {
+    let tmpdir = safe_cache_dir();
+    let root = tmpdir.path();
+    let cache_dir = root.join("cache");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    let compose = write_prepare_compose(root, &cache_dir);
+
+    // 1. Empty trends (no tracked jobs) in text & JSON.
+    let empty_text = run_cli(
+        root,
+        &["jobs", "trends", "-f", compose.to_str().expect("compose")],
+    );
+    assert_success(&empty_text);
+    let empty_json = run_cli(
+        root,
+        &[
+            "jobs",
+            "trends",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&empty_json);
+    let empty_val: Value = serde_json::from_str(&stdout_text(&empty_json)).expect("empty json");
+    assert_eq!(empty_val["runs"].as_array().map(Vec::len), Some(0));
+
+    // 2. Multi-run trends with app_metrics.jsonl in text & JSON.
+    for (job_id, ts, loss) in [
+        ("84401", 1_700_001_000, 1.25),
+        ("84402", 1_700_002_000, 0.75),
+    ] {
+        write_record(&compose, root, job_id, ts);
+        let jdir = root.join(".hpc-compose").join(job_id);
+        fs::create_dir_all(&jdir).expect("jdir");
+        fs::write(
+            jdir.join("state.json"),
+            serde_json::json!({
+                "job_id": job_id,
+                "job_status": "COMPLETED",
+                "started_at": ts,
+                "finished_at": ts + 120,
+            })
+            .to_string(),
+        )
+        .expect("state");
+        fs::write(
+            jdir.join("app_metrics.jsonl"),
+            format!("{{\"ts\":{ts},\"name\":\"loss\",\"value\":{loss}}}\n"),
+        )
+        .expect("app metrics");
+    }
+
+    let multi_text = run_cli(
+        root,
+        &["jobs", "trends", "-f", compose.to_str().expect("compose")],
+    );
+    assert_success(&multi_text);
+    let mt = stdout_text(&multi_text);
+    assert!(mt.contains("84401") && mt.contains("84402"), "{mt}");
+
+    let multi_json = run_cli(
+        root,
+        &[
+            "jobs",
+            "trends",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&multi_json);
+    let mj: Value = serde_json::from_str(&stdout_text(&multi_json)).expect("multi json");
+    assert_eq!(mj["runs"].as_array().map(Vec::len), Some(2));
+}
+
+#[test]
+fn jobs_list_with_status_caches_and_reuses_terminal_brief() {
+    let tmpdir = safe_cache_dir();
+    let root = tmpdir.path();
+    fs::create_dir_all(root.join(".git")).expect("git root");
+    let cache_dir = root.join("cache");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    let compose = write_prepare_compose(root, &cache_dir);
+
+    write_record(&compose, root, "84501", 1_700_003_000);
+    let jdir = root.join(".hpc-compose/84501");
+    fs::create_dir_all(&jdir).expect("jdir");
+    fs::write(
+        jdir.join("state.json"),
+        serde_json::json!({
+            "job_id": "84501",
+            "job_status": "COMPLETED",
+            "started_at": 1_700_003_000u64,
+            "finished_at": 1_700_003_060u64,
+            "services": []
+        })
+        .to_string(),
+    )
+    .expect("state");
+
+    let bin_dir = root.join("bin");
+    fs::create_dir_all(&bin_dir).expect("bin");
+    let squeue_state = root.join("squeue.state");
+    let sacct_state = root.join("sacct.state");
+    fs::write(&squeue_state, "NONE\n").expect("squeue none");
+    fs::write(&sacct_state, "COMPLETED\n").expect("sacct completed");
+    let squeue = write_fake_squeue(&bin_dir, &squeue_state);
+    let sacct = write_fake_sacct(&bin_dir, &sacct_state);
+
+    // Run 1: probes scheduler and writes cached terminal brief into `.hpc-compose/84501/`.
+    let first = run_cli(
+        root,
+        &[
+            "jobs",
+            "list",
+            "--with-status",
+            "--format",
+            "json",
+            "--squeue-bin",
+            squeue.to_str().expect("squeue"),
+            "--sacct-bin",
+            sacct.to_str().expect("sacct"),
+        ],
+    );
+    assert_success(&first);
+    let first_json: Value = serde_json::from_str(&stdout_text(&first)).expect("first json");
+    let first_job = &first_json["jobs"][0];
+    assert_eq!(first_job["job_id"], "84501");
+    assert_eq!(first_job["scheduler_state"], "COMPLETED");
+    let brief_path = jdir.join("brief.json");
+    assert!(
+        brief_path.is_file(),
+        "first --with-status run should persist terminal status brief at {}",
+        brief_path.display()
+    );
+
+    // Run 2: replace sacct with a failing script — cached brief must satisfy the read without probing.
+    let bad_sacct = bin_dir.join("bad-sacct");
+    write_script(
+        &bad_sacct,
+        "#!/bin/sh\necho 'should not probe' >&2\nexit 1\n",
+    );
+    let second = run_cli(
+        root,
+        &[
+            "jobs",
+            "list",
+            "--with-status",
+            "--format",
+            "json",
+            "--squeue-bin",
+            squeue.to_str().expect("squeue"),
+            "--sacct-bin",
+            bad_sacct.to_str().expect("bad sacct"),
+        ],
+    );
+    assert_success(&second);
+    let second_json: Value = serde_json::from_str(&stdout_text(&second)).expect("second json");
+    assert_eq!(second_json["jobs"][0]["scheduler_state"], "COMPLETED");
+}
+
+#[test]
+fn reach_cli_covers_errors_pending_ssh_config_open_and_loopback_warning() {
+    let tmpdir = safe_cache_dir();
+    let root = tmpdir.path();
+    let cache_dir = root.join("cache");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    let local_img = root.join("app.sqsh");
+    fs::write(&local_img, b"sqsh").expect("img");
+    let compose = write_compose(
+        root,
+        "compose.yaml",
+        &format!(
+            r#"
+version: "2"
+name: reach-demo
+slurm:
+  cache_dir: {cache}
+services:
+  api:
+    image: {img}
+    command: ["sleep", "60"]
+    readiness:
+      type: http
+      url: http://127.0.0.1:8080/health
+  worker:
+    image: {img}
+    command: ["sleep", "60"]
+"#,
+            cache = cache_dir.display(),
+            img = local_img.display(),
+        ),
+    );
+
+    let bin_dir = root.join("bin");
+    fs::create_dir_all(&bin_dir).expect("bin");
+    let squeue_state = root.join("squeue.state");
+    let sacct_state = root.join("sacct.state");
+    let squeue = write_fake_squeue(&bin_dir, &squeue_state);
+    let sacct = write_fake_sacct(&bin_dir, &sacct_state);
+    let ssh_log = root.join("ssh.args");
+    let fake_ssh = bin_dir.join("ssh");
+    write_script(
+        &fake_ssh,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit 0\n",
+            ssh_log.display()
+        ),
+    );
+    let settings = root.join("settings.toml");
+    fs::write(
+        &settings,
+        format!(
+            "[defaults]\nlogin_host = \"alice@login.cluster.test\"\n[defaults.cache]\ndir = \"{}\"\n[defaults.binaries]\nsqueue = \"{}\"\nsacct = \"{}\"\nssh = \"{}\"\n",
+            cache_dir.display(),
+            squeue.display(),
+            sacct.display(),
+            fake_ssh.display(),
+        ),
+    )
+    .expect("settings");
+
+    // Seed pending tracked job 85101 (no compute node yet).
+    write_record(&compose, root, "85101", 1_700_004_000);
+    fs::write(&squeue_state, "STATE=PENDING\nREASON=Priority\n").expect("pending");
+    fs::write(&sacct_state, "PENDING\n").expect("sacct pending");
+
+    // 1. Unknown service gives suggestion.
+    let unknown = run_cli(
+        root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "reach",
+            "-f",
+            compose.to_str().expect("compose"),
+            "workr",
+            "--job-id",
+            "85101",
+        ],
+    );
+    assert_failure(&unknown);
+    assert!(
+        stderr_text(&unknown).contains("is not defined")
+            && stderr_text(&unknown).contains("worker"),
+        "{}",
+        stderr_text(&unknown)
+    );
+
+    // 2. Service without TCP/HTTP readiness port requires `--port`.
+    let no_port = run_cli(
+        root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "reach",
+            "-f",
+            compose.to_str().expect("compose"),
+            "worker",
+            "--job-id",
+            "85101",
+        ],
+    );
+    assert_failure(&no_port);
+    assert!(
+        stderr_text(&no_port).contains("pass --port <PORT>"),
+        "{}",
+        stderr_text(&no_port)
+    );
+
+    // 3. Pending job (no compute node): text mode prints guidance; `--open` errors.
+    let pending_text = run_cli(
+        root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "reach",
+            "-f",
+            compose.to_str().expect("compose"),
+            "api",
+            "--job-id",
+            "85101",
+        ],
+    );
+    assert_success(&pending_text);
+    assert!(
+        stdout_text(&pending_text).contains("is not running yet (state: PENDING)"),
+        "{}",
+        stdout_text(&pending_text)
+    );
+
+    let pending_open = run_cli(
+        root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "reach",
+            "-f",
+            compose.to_str().expect("compose"),
+            "api",
+            "--job-id",
+            "85101",
+            "--open",
+        ],
+    );
+    assert_failure(&pending_open);
+    assert!(
+        stderr_text(&pending_open).contains("is not running yet (state: PENDING)"),
+        "{}",
+        stderr_text(&pending_open)
+    );
+
+    // Transition job 85101 to RUNNING on gpu09.
+    fs::write(&squeue_state, "RUNNING\n").expect("running");
+    fs::write(&sacct_state, "RUNNING\n").expect("sacct running");
+    let jdir = root.join(".hpc-compose/85101");
+    fs::create_dir_all(&jdir).expect("jdir");
+    fs::write(
+        jdir.join("state.json"),
+        serde_json::json!({
+            "job_id": "85101",
+            "job_status": "RUNNING",
+            "services": [{ "service_name": "api", "nodelist": "gpu09" }]
+        })
+        .to_string(),
+    )
+    .expect("state.json");
+
+    // 4. Default text output shows loopback warning and ssh -L command.
+    let text_ok = run_cli(
+        root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "reach",
+            "-f",
+            compose.to_str().expect("compose"),
+            "api",
+            "--job-id",
+            "85101",
+        ],
+    );
+    assert_success(&text_ok);
+    let text_out = stdout_text(&text_ok);
+    assert!(text_out.contains("8080:gpu09:8080"), "{text_out}");
+    assert!(
+        text_out.contains("readiness check targets loopback (127.0.0.1)"),
+        "{text_out}"
+    );
+
+    // 5. `--ssh-config` emits copy-pasteable OpenSSH Host block.
+    let ssh_cfg = run_cli(
+        root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "reach",
+            "-f",
+            compose.to_str().expect("compose"),
+            "api",
+            "--job-id",
+            "85101",
+            "--local-port",
+            "18080",
+            "--ssh-config",
+        ],
+    );
+    assert_success(&ssh_cfg);
+    let cfg_out = stdout_text(&ssh_cfg);
+    assert!(cfg_out.contains("Host hpc-api-85101"), "{cfg_out}");
+    assert!(cfg_out.contains("HostName gpu09"), "{cfg_out}");
+    assert!(cfg_out.contains("User alice"), "{cfg_out}");
+    assert!(
+        cfg_out.contains("ProxyJump alice@login.cluster.test"),
+        "{cfg_out}"
+    );
+    assert!(
+        cfg_out.contains("LocalForward 127.0.0.1:18080 127.0.0.1:8080"),
+        "{cfg_out}"
+    );
+
+    // 6. `--open` invokes fake ssh with `-N` and `-L` and warns about loopback on stderr.
+    let opened = run_cli(
+        root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "reach",
+            "-f",
+            compose.to_str().expect("compose"),
+            "api",
+            "--job-id",
+            "85101",
+            "--open",
+        ],
+    );
+    assert_success(&opened);
+    assert!(
+        stderr_text(&opened).contains("warning: readiness check targets loopback"),
+        "{}",
+        stderr_text(&opened)
+    );
+    let ssh_args = fs::read_to_string(&ssh_log).expect("ssh args");
+    assert!(ssh_args.contains("-N\n"), "{ssh_args}");
+    assert!(ssh_args.contains("-L\n8080:gpu09:8080\n"), "{ssh_args}");
+    assert!(
+        ssh_args.contains("alice@login.cluster.test\n"),
+        "{ssh_args}"
+    );
+}
+
+#[test]
+fn pull_cli_covers_raw_exported_login_host_and_missing_manifest() {
+    let tmpdir = safe_cache_dir();
+    let root = tmpdir.path();
+    let cache_dir = root.join("cache");
+    let export_dir = root.join("exports");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    let local_img = root.join("app.sqsh");
+    fs::write(&local_img, b"sqsh").expect("img");
+    let compose = write_compose(
+        root,
+        "compose.yaml",
+        &format!(
+            r#"
+version: "2"
+name: pull-demo
+slurm:
+  cache_dir: {cache}
+  artifacts:
+    collect: always
+    export_dir: {export}
+    paths:
+      - results/out.txt
+services:
+  app:
+    image: {img}
+    command: ["echo", "ok"]
+"#,
+            cache = cache_dir.display(),
+            export = export_dir.display(),
+            img = local_img.display(),
+        ),
+    );
+
+    let settings_no_host = root.join("settings-no-host.toml");
+    fs::write(
+        &settings_no_host,
+        format!("[defaults.cache]\ndir = \"{}\"\n", cache_dir.display()),
+    )
+    .expect("settings no host");
+    let settings_with_host = root.join("settings-with-host.toml");
+    fs::write(
+        &settings_with_host,
+        format!(
+            "[defaults]\nlogin_host = \"alice@login.hpc.edu\"\n[defaults.cache]\ndir = \"{}\"\n",
+            cache_dir.display()
+        ),
+    )
+    .expect("settings with host");
+
+    // 1. Missing artifact manifest errors clearly.
+    write_record(&compose, root, "85201", 1_700_005_000);
+    let missing = run_cli(
+        root,
+        &[
+            "--settings-file",
+            settings_no_host.to_str().expect("settings"),
+            "pull",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "85201",
+        ],
+    );
+    assert_failure(&missing);
+    assert!(
+        stderr_text(&missing).contains("tracked artifact manifest does not exist"),
+        "{}",
+        stderr_text(&missing)
+    );
+
+    // Seed collected payload + manifest.
+    let jdir = root.join(".hpc-compose/85201");
+    fs::create_dir_all(jdir.join("artifacts/payload/results")).expect("payload dir");
+    fs::write(
+        jdir.join("artifacts/payload/results/out.txt"),
+        "hello-pull\n",
+    )
+    .expect("out.txt");
+    fs::write(
+        jdir.join("artifacts/manifest.json"),
+        serde_json::json!({
+            "schema_version": 2,
+            "job_id": "85201",
+            "collect_policy": "always",
+            "collected_at": "2026-12-16T00:00:00Z",
+            "job_outcome": "completed",
+            "declared_source_patterns": ["results/out.txt"],
+            "matched_source_paths": ["results/out.txt"],
+            "copied_relative_paths": ["results/out.txt"],
+            "warnings": [],
+            "bundles": {
+                "default": {
+                    "declared_source_patterns": ["results/out.txt"],
+                    "matched_source_paths": ["results/out.txt"],
+                    "copied_relative_paths": ["results/out.txt"],
+                    "warnings": []
+                }
+            },
+            "file_digests": {}
+        })
+        .to_string(),
+    )
+    .expect("manifest");
+
+    // 2. Raw pull text output without login_host shows placeholder + settings hint.
+    let raw_no_host = run_cli(
+        root,
+        &[
+            "--settings-file",
+            settings_no_host.to_str().expect("settings"),
+            "pull",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "85201",
+        ],
+    );
+    assert_success(&raw_no_host);
+    let raw_out = stdout_text(&raw_no_host);
+    assert!(raw_out.contains("Pull artifacts"), "{raw_out}");
+    assert!(raw_out.contains("<login-node>:"), "{raw_out}");
+    assert!(
+        raw_out.contains("Set login_host in settings to fill in the cluster host."),
+        "{raw_out}"
+    );
+
+    // 3. Raw pull text output with login_host fills login host and omits missing-host hint.
+    let raw_with_host = run_cli(
+        root,
+        &[
+            "--settings-file",
+            settings_with_host.to_str().expect("settings"),
+            "pull",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "85201",
+        ],
+    );
+    assert_success(&raw_with_host);
+    let host_out = stdout_text(&raw_with_host);
+    assert!(host_out.contains("alice@login.hpc.edu:"), "{host_out}");
+    assert!(
+        !host_out.contains("Set login_host in settings"),
+        "{host_out}"
+    );
+
+    // 4. Export artifacts, then `pull --exported` prints exported header + checksum verify hint.
+    let export_cmd = run_cli(
+        root,
+        &[
+            "--settings-file",
+            settings_with_host.to_str().expect("settings"),
+            "artifacts",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "85201",
+        ],
+    );
+    assert_success(&export_cmd);
+
+    let pulled_exported = run_cli(
+        root,
+        &[
+            "--settings-file",
+            settings_with_host.to_str().expect("settings"),
+            "pull",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--job-id",
+            "85201",
+            "--exported",
+            "--into",
+            "local-results",
+        ],
+    );
+    assert_success(&pulled_exported);
+    let exp_out = stdout_text(&pulled_exported);
+    assert!(exp_out.contains("Pull exported artifacts"), "{exp_out}");
+    assert!(exp_out.contains("sha256sum -c"), "{exp_out}");
+    assert!(exp_out.contains("local-results/"), "{exp_out}");
+}
+
+#[test]
+fn restart_cli_covers_usage_state_guards_dedup_wait_ack_timeout_and_terminal_bail() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path().join("proj");
+    let cache_dir = tmpdir.path().join("cache");
+    let home = tmpdir.path().join("home");
+    fs::create_dir_all(&root).expect("proj");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    fs::create_dir_all(&home).expect("home");
+    let envs = [("HOME", home.to_str().expect("home"))];
+
+    let img = root.join("app.sqsh");
+    fs::write(&img, b"sqsh").expect("img");
+    let compose = root.join("compose.yaml");
+    fs::write(
+        &compose,
+        format!(
+            "version: \"2\"\nname: restart-cov\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: [echo, hi]\n",
+            cache_dir.display(),
+            img.display()
+        ),
+    )
+    .expect("compose");
+    let compose_str = compose.to_str().expect("compose");
+
+    // 1. Usage errors: --all + service, neither --all nor service, and no tracked job
+    let both_err = run_cli_with_env(
+        &root,
+        &["restart", "-f", compose_str, "--all", "app"],
+        &envs,
+    );
+    assert_failure(&both_err);
+    assert!(stderr_text(&both_err).contains("cannot combine --all"));
+
+    let empty_err = run_cli_with_env(&root, &["restart", "-f", compose_str], &envs);
+    assert_failure(&empty_err);
+    assert!(stderr_text(&empty_err).contains("requires one or more SERVICE"));
+
+    let no_job_err = run_cli_with_env(&root, &["restart", "-f", compose_str, "app"], &envs);
+    assert_failure(&no_job_err);
+    assert!(stderr_text(&no_job_err).contains("no tracked"));
+
+    // Seed tracked jobs: 88102 & 88103 for parallel wait-timeout/terminal-flip checks,
+    // and 88101 last so it remains the default latest job.
+    write_record(&compose, &root, "88102", 1_700_000_000);
+    write_record(&compose, &root, "88103", 1_700_000_001);
+    write_record(&compose, &root, "88101", 1_700_000_002);
+
+    let squeue_mode = tmpdir.path().join("sq.mode");
+    let fake_squeue = tmpdir.path().join("fake-squeue");
+    let fake_squeue_running = tmpdir.path().join("fake-squeue-running");
+    let flip_mode = tmpdir.path().join("sq-flip.mode");
+    let fake_squeue_flip = tmpdir.path().join("fake-squeue-flip");
+    let fake_sacct = tmpdir.path().join("fake-sacct");
+    write_script(
+        &fake_squeue,
+        &format!(
+            r#"#!/bin/sh
+mode="$(cat '{mode}' 2>/dev/null || echo running)"
+case "$mode" in
+  pending) echo "PENDING|Resources" ;;
+  completed) ;;
+  running) echo "RUNNING|None" ;;
+esac
+exit 0
+"#,
+            mode = squeue_mode.display()
+        ),
+    );
+    write_script(&fake_squeue_running, "#!/bin/sh\necho 'RUNNING|None'\n");
+    fs::write(&flip_mode, "flip_to_failed").expect("flip mode");
+    write_script(
+        &fake_squeue_flip,
+        &format!(
+            r#"#!/bin/sh
+mode="$(cat '{mode}' 2>/dev/null || echo completed)"
+case "$mode" in
+  flip_to_failed)
+    echo "completed" > '{mode}'
+    echo "RUNNING|None" ;;
+  *) ;;
+esac
+exit 0
+"#,
+            mode = flip_mode.display()
+        ),
+    );
+    write_script(&fake_sacct, "#!/bin/sh\necho 'FAILED|1:0|1|None'\n");
+    let sq_str = fake_squeue.to_str().expect("squeue");
+    let sq_running_str = fake_squeue_running.to_str().expect("squeue running");
+    let sq_flip_str = fake_squeue_flip.to_str().expect("squeue flip");
+    let sa_str = fake_sacct.to_str().expect("sacct");
+
+    let (timeout_err, flipped_err) = std::thread::scope(|scope| {
+        // 4. --wait timeout (no ack written) on dedicated job 88103
+        let timeout_handle = scope.spawn(|| {
+            run_cli_with_env(
+                &root,
+                &[
+                    "restart",
+                    "-f",
+                    compose_str,
+                    "--job-id",
+                    "88103",
+                    "--squeue-bin",
+                    sq_running_str,
+                    "--sacct-bin",
+                    sa_str,
+                    "--wait",
+                    "--timeout",
+                    "1s",
+                    "app",
+                ],
+                &envs,
+            )
+        });
+
+        // 6. --wait when job enters terminal state during scheduler poll interval (~2s) on 88102
+        let flipped_handle = scope.spawn(|| {
+            run_cli_with_env(
+                &root,
+                &[
+                    "restart",
+                    "-f",
+                    compose_str,
+                    "--job-id",
+                    "88102",
+                    "--squeue-bin",
+                    sq_flip_str,
+                    "--sacct-bin",
+                    sa_str,
+                    "--wait",
+                    "--timeout",
+                    "4s",
+                    "app",
+                ],
+                &envs,
+            )
+        });
+
+        // 2. PENDING and terminal job states are rejected
+        fs::write(&squeue_mode, "pending").expect("mode pending");
+        let pending_err = run_cli_with_env(
+            &root,
+            &[
+                "restart",
+                "-f",
+                compose_str,
+                "--squeue-bin",
+                sq_str,
+                "--sacct-bin",
+                sa_str,
+                "app",
+            ],
+            &envs,
+        );
+        assert_failure(&pending_err);
+        assert!(stderr_text(&pending_err).contains("still PENDING"));
+
+        fs::write(&squeue_mode, "completed").expect("mode completed");
+        let term_err = run_cli_with_env(
+            &root,
+            &[
+                "restart",
+                "-f",
+                compose_str,
+                "--squeue-bin",
+                sq_str,
+                "--sacct-bin",
+                sa_str,
+                "app",
+            ],
+            &envs,
+        );
+        assert_failure(&term_err);
+        assert!(stderr_text(&term_err).contains("already in terminal state"));
+
+        // 3. RUNNING job: --all and duplicate service name dedup
+        fs::write(&squeue_mode, "running").expect("mode running");
+        let all_ok = run_cli_with_env(
+            &root,
+            &[
+                "restart",
+                "-f",
+                compose_str,
+                "--squeue-bin",
+                sq_str,
+                "--sacct-bin",
+                sa_str,
+                "--all",
+            ],
+            &envs,
+        );
+        assert_success(&all_ok);
+
+        let dedup_ok = run_cli_with_env(
+            &root,
+            &[
+                "restart",
+                "-f",
+                compose_str,
+                "--squeue-bin",
+                sq_str,
+                "--sacct-bin",
+                sa_str,
+                "app",
+                "app",
+            ],
+            &envs,
+        );
+        assert_success(&dedup_ok);
+
+        // 5. --wait acknowledged in background thread -> Text output
+        let restart_dir = root.join(".hpc-compose/88101/control/restart");
+        // Clean old request files first so watcher only sees the new request
+        if restart_dir.is_dir() {
+            for entry in fs::read_dir(&restart_dir)
+                .expect("read restart dir")
+                .flatten()
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+        let watch_dir = restart_dir.clone();
+        let acker = std::thread::spawn(move || {
+            for _ in 0..200 {
+                if let Ok(entries) = fs::read_dir(&watch_dir) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if let Some(req_id) = name.strip_suffix(".request") {
+                            let ack = watch_dir.join(format!("ack-{req_id}"));
+                            let _ = fs::write(&ack, "restarted_at=1700000100\n");
+                            return;
+                        }
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        });
+        let ack_ok = run_cli_with_env(
+            &root,
+            &[
+                "restart",
+                "-f",
+                compose_str,
+                "--squeue-bin",
+                sq_str,
+                "--sacct-bin",
+                sa_str,
+                "--wait",
+                "--timeout",
+                "3s",
+                "app",
+            ],
+            &envs,
+        );
+        acker.join().expect("acker join");
+        assert_success(&ack_ok);
+        assert!(
+            stdout_text(&ack_ok).contains("acknowledged"),
+            "{}",
+            stdout_text(&ack_ok)
+        );
+
+        (
+            timeout_handle.join().expect("timeout handle"),
+            flipped_handle.join().expect("flipped handle"),
+        )
+    });
+
+    assert_failure(&timeout_err);
+    assert!(stderr_text(&timeout_err).contains("timed out after 1s"));
+    assert_failure(&flipped_err);
+    assert!(
+        stderr_text(&flipped_err).contains("entered terminal state FAILED"),
+        "{}",
+        stderr_text(&flipped_err)
+    );
+}
+
+#[test]
+fn jobs_export_down_up_endpoints_and_list_status_cover_remaining_lifecycle_and_runtime_branches() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path().join("proj");
+    let cache_dir = tmpdir.path().join("cache");
+    let home = tmpdir.path().join("home");
+    fs::create_dir_all(&root).expect("proj");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    fs::create_dir_all(&home).expect("home");
+    let envs = [("HOME", home.to_str().expect("home"))];
+
+    let img = root.join("app.sqsh");
+    fs::write(&img, b"sqsh").expect("img");
+    let compose = root.join("compose.yaml");
+    fs::write(
+        &compose,
+        format!(
+            "version: \"2\"\nname: lc-extra\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    readiness:\n      type: http\n      url: http://127.0.0.1:8080/health\n    command: [echo, hi]\n",
+            cache_dir.display(),
+            img.display()
+        ),
+    )
+    .expect("compose");
+    let compose_str = compose.to_str().expect("compose");
+
+    // 1. jobs export usage errors (missing --out, no tracked job) and jobs trends bad --archive-root
+    let no_out = run_cli_with_env(&root, &["jobs", "export", "-f", compose_str], &envs);
+    assert_failure(&no_out);
+    assert!(stderr_text(&no_out).contains("jobs export requires --out"));
+
+    let no_job_exp = run_cli_with_env(
+        &root,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose_str,
+            "--out",
+            tmpdir.path().join("no-job-exp").to_str().expect("out"),
+        ],
+        &envs,
+    );
+    assert_failure(&no_job_exp);
+    assert!(stderr_text(&no_job_exp).contains("no tracked"));
+
+    let bad_archive_trends = run_cli_with_env(
+        &root,
+        &[
+            "jobs",
+            "trends",
+            "--archive-root",
+            tmpdir
+                .path()
+                .join("missing-archive")
+                .to_str()
+                .expect("arch"),
+        ],
+        &envs,
+    );
+    assert_failure(&bad_archive_trends);
+    assert!(stderr_text(&bad_archive_trends).contains("failed to canonicalize archive root"));
+
+    // 2. up --print-endpoints (hits runtime/mod.rs endpoints builder) + up --local --dry-run
+    let fake_sbatch = tmpdir.path().join("fake-sbatch");
+    let fake_enroot = tmpdir.path().join("fake-enroot");
+    let fake_scancel = tmpdir.path().join("fake-scancel");
+    let fake_squeue = tmpdir.path().join("fake-squeue");
+    let sacct_state = tmpdir.path().join("sacct.state");
+    fs::write(&sacct_state, "FAILED\n").expect("sacct state");
+    let fake_sacct = write_fake_sacct(tmpdir.path(), &sacct_state);
+    write_script(
+        &fake_sbatch,
+        "#!/bin/sh\necho 'Submitted batch job 88201'\n",
+    );
+    write_script(&fake_enroot, "#!/bin/sh\nexit 0\n");
+    write_script(&fake_scancel, "#!/bin/sh\nexit 0\n");
+    write_script(&fake_squeue, "#!/bin/sh\nexit 0\n");
+
+    let up_ep = run_cli_with_env(
+        &root,
+        &[
+            "up",
+            "-f",
+            compose_str,
+            "--detach",
+            "--no-preflight",
+            "--skip-prepare",
+            "--print-endpoints",
+            "--format",
+            "json",
+            "--sbatch-bin",
+            fake_sbatch.to_str().expect("sbatch"),
+            "--enroot-bin",
+            fake_enroot.to_str().expect("enroot"),
+        ],
+        &envs,
+    );
+    assert_success(&up_ep);
+    let ep_json: Value = serde_json::from_str(&stdout_text(&up_ep)).expect("up json");
+    assert!(
+        !ep_json["endpoints"]
+            .as_array()
+            .expect("endpoints")
+            .is_empty()
+    );
+    assert!(
+        !ep_json["next_commands"]
+            .as_array()
+            .expect("next")
+            .is_empty()
+    );
+
+    let local_dry = run_cli_with_env(
+        &root,
+        &[
+            "up",
+            "-f",
+            compose_str,
+            "--local",
+            "--dry-run",
+            "--no-preflight",
+            "--skip-prepare",
+        ],
+        &envs,
+    );
+    // On macOS --local fails host check after hitting the dry_run local branch; on Linux it succeeds.
+    let _ = local_dry;
+
+    // 3. jobs export: missing job in --jobs, Text export with --ro-crate --badge, and --archive-root --jobs
+    let missing_jobs_exp = run_cli_with_env(
+        &root,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose_str,
+            "--jobs",
+            "99999",
+            "--out",
+            tmpdir.path().join("missing-id-exp").to_str().expect("out"),
+        ],
+        &envs,
+    );
+    assert_failure(&missing_jobs_exp);
+    assert!(stderr_text(&missing_jobs_exp).contains("tracked job '99999' was not found"));
+
+    let text_bundle = tmpdir.path().join("text-bundle");
+    let exp_text = run_cli_with_env(
+        &root,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose_str,
+            "--ro-crate",
+            "--badge",
+            "--out",
+            text_bundle.to_str().expect("bundle"),
+        ],
+        &envs,
+    );
+    assert_success(&exp_text);
+    let exp_stdout = stdout_text(&exp_text);
+    assert!(exp_stdout.contains("ro-crate:"), "{exp_stdout}");
+    assert!(exp_stdout.contains("badge:"), "{exp_stdout}");
+
+    let reexport_bundle = tmpdir.path().join("reexport-bundle");
+    let arch_exp = run_cli_with_env(
+        &root,
+        &[
+            "jobs",
+            "export",
+            "--archive-root",
+            text_bundle.to_str().expect("bundle"),
+            "--jobs",
+            "88201",
+            "--out",
+            reexport_bundle.to_str().expect("reexport"),
+        ],
+        &envs,
+    );
+    assert_success(&arch_exp);
+
+    // 4. cancel --graceful on untracked job -> explicit tracked metadata error
+    let graceful_untracked = run_cli_with_env(
+        &root,
+        &[
+            "cancel",
+            "-f",
+            compose_str,
+            "--job-id",
+            "99988",
+            "--graceful",
+            "--yes",
+            "--scancel-bin",
+            fake_scancel.to_str().expect("scancel"),
+        ],
+        &envs,
+    );
+    assert_failure(&graceful_untracked);
+    assert!(stderr_text(&graceful_untracked).contains("--graceful requires tracked job metadata"));
+
+    // 5. Seed a failed runtime state + events + service log + second job, then run `jobs list --with-status --limit 1`
+    let jdir = root.join(".hpc-compose/88201");
+    fs::create_dir_all(&jdir).expect("jdir");
+    fs::write(jdir.join("app.log"), "starting\nERROR: boom crashed\n").expect("app log");
+    fs::write(
+        jdir.join("events.jsonl"),
+        "{\"ts\":1700000010,\"kind\":\"service_failed\",\"service\":\"app\",\"exit_code\":137,\"signal\":\"SIGKILL\"}\n",
+    )
+    .expect("events");
+    fs::write(
+        jdir.join("state.json"),
+        serde_json::json!({
+            "job_status": "failed",
+            "lifecycle": "terminal",
+            "job_started_at": 1_700_000_000u64,
+            "job_finished_at": 1_700_000_030u64,
+            "job_exit_code": 137,
+            "services": [{
+                "name": "app",
+                "status": "failed",
+                "last_exit_code": 137
+            }]
+        })
+        .to_string(),
+    )
+    .expect("state");
+
+    // Second job so --limit 1 truncates
+    write_record(&compose, &root, "88200", 1_699_000_000);
+    let list_status = run_cli_with_env(
+        &root,
+        &[
+            "jobs",
+            "list",
+            "-f",
+            compose_str,
+            "--with-status",
+            "--limit",
+            "1",
+            "--format",
+            "json",
+            "--squeue-bin",
+            fake_squeue.to_str().expect("squeue"),
+            "--sacct-bin",
+            fake_sacct.to_str().expect("sacct"),
+        ],
+        &envs,
+    );
+    assert_success(&list_status);
+    let list_json: Value = serde_json::from_str(&stdout_text(&list_status)).expect("list json");
+    assert_eq!(list_json["jobs"].as_array().expect("jobs").len(), 1);
+    assert!(list_json["jobs"][0]["failure"].is_object());
+
+    // 6. down on already-finished job in Text mode + --purge-cache with unverified artifact skipped notice
+    let mut rec = load_submission_record(&compose, Some("88201")).expect("load 88201");
+    rec.cached_artifacts
+        .push(cache_dir.join("missing-or-unverified.sqsh"));
+    fs::write(
+        jobs_dir_for(&compose).join("88201.json"),
+        serde_json::to_string_pretty(&rec).expect("serialize 88201"),
+    )
+    .expect("rewrite 88201");
+
+    let down_text = run_cli_with_env(
+        &root,
+        &[
+            "down",
+            "-f",
+            compose_str,
+            "--job-id",
+            "88201",
+            "--purge-cache",
+            "--yes",
+            "--scancel-bin",
+            fake_scancel.to_str().expect("scancel"),
+        ],
+        &envs,
+    );
+    assert_success(&down_text);
+    assert!(
+        stdout_text(&down_text).contains("already finished; nothing to cancel")
+            || stderr_text(&down_text).contains("kept or skipped"),
+        "stdout={} stderr={}",
+        stdout_text(&down_text),
+        stderr_text(&down_text)
     );
 }

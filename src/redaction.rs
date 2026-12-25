@@ -2385,4 +2385,104 @@ mod tests {
             Some("my-auth:1.0")
         );
     }
+
+    #[test]
+    fn json_yaml_env_pairs_tagged_yaml_and_show_values_edge_cases() {
+        let secrets = BTreeSet::from(["mysecret123".to_string()]);
+        assert_eq!(
+            redact_freeform_string("mysecret123", &secrets, true),
+            "mysecret123"
+        );
+
+        let mut unchanged_json = serde_json::json!({ "password": "visible" });
+        redact_json_value(&mut unchanged_json, &secrets, true);
+        assert_eq!(unchanged_json["password"], "visible");
+
+        let mut env_json = serde_json::json!({
+            "environment": [
+                "not-a-pair",
+                [123, "non-string-key"],
+                ["API_TOKEN", 987654],
+                ["PLAIN", null]
+            ]
+        });
+        redact_json_value(&mut env_json, &secrets, false);
+        assert_eq!(env_json["environment"][2][1], "<redacted>");
+        assert!(env_json["environment"][3][1].is_null());
+
+        let mut env_yaml: serde_norway::Value = serde_norway::from_str(
+            "environment:\n  - not-a-pair\n  - [123, non-string-key]\n  - [API_TOKEN, 987654]\n  - [PLAIN, null]\ntagged_secret: !custom mysecret123\n",
+        )
+        .expect("parse yaml");
+        redact_yaml_value(&mut env_yaml, &secrets, false);
+        assert_eq!(env_yaml["environment"][2][1].as_str(), Some("<redacted>"));
+        assert!(env_yaml["environment"][3][1].is_null());
+        if let serde_norway::Value::Tagged(tagged) = &env_yaml["tagged_secret"] {
+            assert_eq!(tagged.value.as_str(), Some("<redacted>"));
+        } else {
+            panic!("expected tagged yaml value");
+        }
+
+        // Protected `<redacted-path>` placeholders, unrelated `<tags>`, and empty secret entries.
+        let replaced = replace_secret_substrings_with_sorted(
+            "path=<redacted-path> <tag> secretval",
+            &["", "path", "secretval"],
+        )
+        .expect("substring replacement");
+        assert_eq!(replaced.0, "<redacted>=<redacted-path> <tag> <redacted>");
+    }
+
+    #[test]
+    fn redactor_empty_inputs_hostlist_edge_cases_and_inline_cli_flags() {
+        let mut redactor = PublishRedactor::new();
+        redactor.register_sensitive_path_root(Path::new("relative/dir"));
+        redactor.register_sensitive_path_root(Path::new("/a"));
+        redactor.register_sensitive_path_root(Path::new("/tmp"));
+        redactor.reserve_raw_nodelist("   ");
+        assert_eq!(redactor.pseudonymize_hostname("   "), "");
+        assert_eq!(redactor.pseudonymize_nodelist("   "), "");
+        assert_eq!(redactor.pseudonymize_nodelist(","), "node-01");
+        assert_eq!(redactor.pseudonymize_gpu_uuid("   "), "");
+        assert_eq!(
+            redactor.pseudonymize_identifier(RedactKind::User, "   "),
+            ""
+        );
+
+        // Hostlist expansion edge cases (caps, unclosed/nested brackets, empty segments, suffix overflow).
+        let mut out = Vec::new();
+        assert!(!expand_slurm_hostlist_part("node01", 0, &mut out));
+        assert!(!expand_slurm_hostlist_part("node[01", 0, &mut out));
+        assert!(expand_slurm_hostlist_part("node[01", 4, &mut out));
+        assert_eq!(out, vec!["node[01"]);
+
+        out.clear();
+        assert!(!expand_slurm_hostlist_part("node[[01]]", 0, &mut out));
+        assert!(expand_slurm_hostlist_part("node[[01]]", 4, &mut out));
+        assert_eq!(out, vec!["node[[01]]"]);
+
+        out.clear();
+        assert!(expand_slurm_hostlist_part("node[,01]", 4, &mut out));
+        assert_eq!(out, vec!["node01"]);
+
+        out.clear();
+        assert!(!expand_slurm_hostlist_part("node[01-10]", 3, &mut out));
+        assert!(!expand_slurm_hostlist_part("node[a,b,c]", 2, &mut out));
+
+        out.clear();
+        assert!(!expand_slurm_hostlist_part("node[]", 0, &mut out));
+        assert!(expand_slurm_hostlist_part("node[]", 4, &mut out));
+        assert_eq!(out, vec!["node[]"]);
+
+        out.clear();
+        assert!(!expand_slurm_hostlist_part("node[1][1-5]", 2, &mut out));
+
+        // Inline `--flag=value` extraction with quotes, short-value skip, and redacted placeholder skip.
+        let extracted = extract_command_secret_values(&[
+            "--api-key='my-super-secret'".to_string(),
+            "--token=abc".to_string(),
+            "--password=<redacted>".to_string(),
+            "--plain=ignored-value".to_string(),
+        ]);
+        assert_eq!(extracted, vec!["my-super-secret".to_string()]);
+    }
 }

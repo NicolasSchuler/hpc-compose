@@ -431,8 +431,8 @@ workflow-check: (_require-tools "actionlint")
 [doc('Verify hpc-compose-bar, hpc-compose-mcp, Swift self-test, and CLI contracts')]
 companions-check:
     cargo build --locked
-    (cd companions/hpc-compose-bar && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo build --locked && cargo test --locked)
-    (cd companions/hpc-compose-mcp && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo build --locked && cargo test --locked && cargo run --locked -- benchmark)
+    (cd companions/hpc-compose-bar && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo build --locked && if cargo nextest --version >/dev/null 2>&1; then cargo nextest run --locked && cargo test --doc --locked; else cargo test --locked; fi)
+    (cd companions/hpc-compose-mcp && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo build --locked && if cargo nextest --version >/dev/null 2>&1; then cargo nextest run --locked && cargo test --doc --locked; else cargo test --locked; fi && cargo run --locked -- benchmark)
     if cargo deny --version >/dev/null 2>&1; then cargo deny --manifest-path companions/hpc-compose-bar/Cargo.toml check && cargo deny --manifest-path companions/hpc-compose-mcp/Cargo.toml check; fi
     if [[ "$(uname -s)" == "Darwin" ]] && command -v swift >/dev/null 2>&1; then (cd companions/hpc-compose-bar/macos && swift build && swift run hpc-compose-bar-selftest); fi
     python3 companions/tests/verify_cli_contracts.py
@@ -477,15 +477,15 @@ release-check: _require-cargo-subcommands
     cargo deny check
     cargo deny --manifest-path companions/hpc-compose-bar/Cargo.toml check
     cargo deny --manifest-path companions/hpc-compose-mcp/Cargo.toml check
-    if cargo nextest --version >/dev/null 2>&1; then cargo llvm-cov nextest --workspace --locked --no-report && cargo test --workspace --doc --locked; else cargo llvm-cov --workspace --locked --no-report; fi
+    if cargo nextest --version >/dev/null 2>&1; then PROPTEST_CASES="${PROPTEST_CASES:-32}" cargo llvm-cov nextest --workspace --locked --no-report && cargo test --workspace --doc --locked; else PROPTEST_CASES="${PROPTEST_CASES:-32}" cargo llvm-cov --workspace --locked --no-report; fi
     # Broad core-logic gate (mirrors the CI Coverage job): excludes presentation
     # surfaces so a regression in core planner/runtime/job logic trips here first.
-    cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex 'commands/runtime/|output/mod\.rs|term\.rs|progress\.rs|manpages\.rs|main\.rs|cli/' --fail-under-lines 92 --fail-under-regions 91 --fail-under-functions 88
+    cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex 'commands/runtime/|output/mod\.rs|term\.rs|progress\.rs|manpages\.rs|main\.rs|cli/' --fail-under-lines 95 --fail-under-regions 94 --fail-under-functions 93
     # Strict whole-crate floor (only the two thin declarative shells excluded).
-    cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --fail-under-lines 87 --fail-under-regions 87 --fail-under-functions 85
-    # Production-only coverage report excluding inline #[cfg(test)] modules (TST-01).
+    cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --fail-under-lines 94 --fail-under-regions 93 --fail-under-functions 92
+    # Production-only coverage gate excluding inline #[cfg(test)] modules (TST-01).
     cargo llvm-cov report --lcov --locked --output-path lcov.info
-    python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --by-module
+    python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --fail-under-lines 94 --by-module
     cargo llvm-cov clean --workspace
 
 # `release-check` runs the full workspace test suite under `cargo llvm-cov`, so

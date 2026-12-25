@@ -253,3 +253,74 @@ fn effective_locale_controls_runtime_diagnostic_unicode() {
     );
     assert!(stderr.contains("x compose spec not found"));
 }
+
+#[test]
+fn complete_values_cli_covers_all_kinds_prefix_filter_and_multi_file_reset() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let settings = tmp.path().join(".hpc-compose/settings.toml");
+    std::fs::create_dir_all(settings.parent().expect("settings dir")).expect("mkdir");
+    std::fs::write(
+        &settings,
+        r#"
+version = 1
+[profiles.dev]
+[profiles.prod]
+[resource_profiles.gpu-a100]
+partition = "gpu-fast"
+gpus = 1
+[resource_profiles.cpu-only]
+partition = "cpu-std"
+"#,
+    )
+    .expect("write settings");
+
+    let base = tmp.path().join("base.yaml");
+    let overlay = tmp.path().join("overlay.yaml");
+    std::fs::write(
+        &base,
+        "services:\n  db:\n    image: alpine\n  api:\n    image: alpine\n",
+    )
+    .expect("write base");
+    std::fs::write(
+        &overlay,
+        "services:\n  db: !reset\n  worker:\n    image: alpine\n",
+    )
+    .expect("write overlay");
+
+    // Profile with prefix filter
+    let profiles = run_cli(
+        tmp.path(),
+        &["__complete-values", "--kind", "profile", "--prefix", "p"],
+    );
+    assert_success(&profiles);
+    assert_eq!(stdout_text(&profiles), "prod\n");
+
+    // Resources
+    let resources = run_cli(tmp.path(), &["__complete-values", "--kind=resources"]);
+    assert_success(&resources);
+    assert_eq!(stdout_text(&resources), "cpu-only\ngpu-a100\n");
+
+    // Partition with prefix
+    let partitions = run_cli(
+        tmp.path(),
+        &["__complete-values", "--kind", "partition", "--prefix=gpu"],
+    );
+    assert_success(&partitions);
+    assert_eq!(stdout_text(&partitions), "gpu-fast\n");
+
+    // Service across multi-file -f with !reset
+    let services = run_cli(
+        tmp.path(),
+        &[
+            "__complete-values",
+            "--kind",
+            "service",
+            "-f",
+            base.to_str().expect("base"),
+            "-f",
+            overlay.to_str().expect("overlay"),
+        ],
+    );
+    assert_success(&services);
+    assert_eq!(stdout_text(&services), "api\nworker\n");
+}

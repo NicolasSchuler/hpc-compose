@@ -4285,4 +4285,533 @@ mod tests {
             "CANCELLED local state must not bypass scheduler probe"
         );
     }
+
+    #[test]
+    fn last_error_line_handles_missing_non_error_and_truncation() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        assert!(last_error_line(&tmp.path().join("missing.log")).is_none());
+
+        let info_log = tmp.path().join("info.log");
+        fs::write(&info_log, "INFO startup ok\nINFO steady state\n").expect("write info");
+        assert!(last_error_line(&info_log).is_none());
+
+        let err_log = tmp.path().join("err.log");
+        let long_tail = "x".repeat(STATUS_ERROR_LINE_CHARS + 40);
+        fs::write(
+            &err_log,
+            format!(
+                "ERROR first failure\nINFO middle\n\x1b[31mERROR {long_tail}\x1b[0m\nINFO trailing\n"
+            ),
+        )
+        .expect("write err");
+        let picked = last_error_line(&err_log).expect("picked error line");
+        assert!(picked.starts_with("ERROR xxx"), "{picked}");
+        assert_eq!(picked.chars().count(), STATUS_ERROR_LINE_CHARS);
+        assert!(!picked.contains('\x1b'));
+    }
+
+    #[test]
+    fn likely_failure_cause_covers_scheduler_signals_tracebacks_and_exit_codes() {
+        assert_eq!(
+            likely_failure_cause("NODE_FAIL", None, None, None, None).as_deref(),
+            Some("node failure")
+        );
+        assert_eq!(
+            likely_failure_cause("PREEMPTED", None, None, None, None).as_deref(),
+            Some("preempted by the scheduler")
+        );
+        assert_eq!(
+            likely_failure_cause("FAILED", Some(137), None, None, Some("trainer")).as_deref(),
+            Some("killed by SIGKILL (often out of memory)")
+        );
+        assert_eq!(
+            likely_failure_cause("FAILED", None, Some("SIGSEGV"), None, None).as_deref(),
+            Some("segmentation fault (SIGSEGV)")
+        );
+        assert_eq!(
+            likely_failure_cause("FAILED", Some(143), None, None, None).as_deref(),
+            Some("terminated by SIGTERM")
+        );
+        assert_eq!(
+            likely_failure_cause("CANCELLED", None, None, None, None).as_deref(),
+            Some("cancelled")
+        );
+        assert_eq!(
+            likely_failure_cause(
+                "FAILED",
+                Some(1),
+                None,
+                Some("Traceback (most recent call last):"),
+                Some("trainer")
+            )
+            .as_deref(),
+            Some("Python exception in trainer")
+        );
+        assert_eq!(
+            likely_failure_cause("FAILED", Some(2), None, None, None).as_deref(),
+            Some("a service exited with code 2")
+        );
+        assert_eq!(
+            likely_failure_cause("FAILED", Some(0), None, None, Some("trainer")),
+            None
+        );
+    }
+
+    #[test]
+    fn format_event_link_renders_relative_offset_and_optional_fields() {
+        let full: hpc_compose::job::observations::JobEvent =
+            serde_json::from_value(serde_json::json!({
+                "seq": 1,
+                "ts_unix": 1_700_000_372u64,
+                "kind": "service.exited",
+                "service": "api",
+                "phase": "shutdown",
+                "exit_code": 137,
+                "signal": "SIGKILL",
+                "stop_reason": "oom",
+                "node": "node02"
+            }))
+            .expect("full event");
+        assert_eq!(
+            format_event_link(&full, Some(1_700_000_000)),
+            "+6m 12s service.exited api shutdown exit=137 SIGKILL reason=oom on node02"
+        );
+
+        let minimal: hpc_compose::job::observations::JobEvent =
+            serde_json::from_value(serde_json::json!({
+                "seq": 2,
+                "ts_unix": 1_700_000_000u64,
+                "kind": "job.started"
+            }))
+            .expect("minimal event");
+        assert_eq!(format_event_link(&minimal, None), "job.started");
+    }
+
+    #[test]
+    fn cancel_and_clean_confirmation_details_describe_untracked_stop_teardown_and_deep_clean() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let root = tmp.path();
+        let img = root.join("app.sqsh");
+        fs::write(&img, b"sqsh").expect("img");
+        let compose = root.join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                "name: confirm-demo\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: [sleep, '10']\n",
+                root.join("cache").display(),
+                img.display()
+            ),
+        )
+        .expect("compose");
+        let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+
+        // Untracked cancel target.
+        assert_eq!(
+            cancel_confirmation_action(CancelMode::StopOnly, Some("999"), false, false),
+            "cancel untracked job 999"
+        );
+        assert_eq!(
+            cancel_confirmation_action(CancelMode::Teardown, None, true, true),
+            "tear down the latest tracked job and purge tracked cache artifacts"
+        );
+        let untracked = CancelTarget {
+            record: None,
+            job_id: "999".to_string(),
+            purge: None,
+        };
+        let untracked_details = cancel_confirmation_details(
+            &untracked,
+            CancelMode::StopOnly,
+            TeardownOptions::default(),
+        );
+        assert!(
+            untracked_details
+                .iter()
+                .any(|l| l.contains("tracked metadata: not found")),
+            "{untracked_details:?}"
+        );
+
+        // Tracked Slurm StopOnly + graceful + Teardown (with/without export).
+        let mut slurm_rec = hpc_compose::job::repository::build_submission_record_with_backend(
+            &compose,
+            root,
+            &root.join("job.sbatch"),
+            &plan,
+            "91234",
+            SubmissionBackend::Slurm,
+        )
+        .expect("slurm rec");
+        slurm_rec.artifact_export_dir = Some(root.join("exports").display().to_string());
+        slurm_rec.batch_log_managed = true;
+
+        let target = CancelTarget {
+            record: Some(slurm_rec.clone()),
+            job_id: "91234".to_string(),
+            purge: None,
+        };
+        let stop_details = cancel_confirmation_details(
+            &target,
+            CancelMode::StopOnly,
+            TeardownOptions {
+                graceful: true,
+                ..TeardownOptions::default()
+            },
+        );
+        assert!(
+            stop_details
+                .iter()
+                .any(|l| l.contains("graceful stop via shared control file for job 91234")),
+            "{stop_details:?}"
+        );
+        assert!(
+            stop_details
+                .iter()
+                .any(|l| l.starts_with("kept: tracked metadata")),
+            "{stop_details:?}"
+        );
+
+        let teardown_auto =
+            cancel_confirmation_details(&target, CancelMode::Teardown, TeardownOptions::default());
+        assert!(
+            teardown_auto
+                .iter()
+                .any(|l| l.contains("auto-export collected artifacts")),
+            "{teardown_auto:?}"
+        );
+        assert!(
+            teardown_auto
+                .iter()
+                .any(|l| l.starts_with("will delete: batch log")),
+            "{teardown_auto:?}"
+        );
+
+        let teardown_no_export = cancel_confirmation_details(
+            &target,
+            CancelMode::Teardown,
+            TeardownOptions {
+                no_export: true,
+                ..TeardownOptions::default()
+            },
+        );
+        assert!(
+            teardown_no_export
+                .iter()
+                .any(|l| l.contains("skipped by --no-export")),
+            "{teardown_no_export:?}"
+        );
+
+        // Local record already terminal in Teardown mode reports no scheduler action.
+        let local_rec = hpc_compose::job::repository::build_submission_record_with_backend(
+            &compose,
+            root,
+            &root.join("local.sh"),
+            &plan,
+            "local-91235",
+            SubmissionBackend::Local,
+        )
+        .expect("local rec");
+        let local_state_path = hpc_compose::job::repository::state_path_for_record(&local_rec);
+        fs::create_dir_all(local_state_path.parent().expect("state dir")).expect("mkdir");
+        fs::write(&local_state_path, r#"{"job_status":"COMPLETED"}"#).expect("write state");
+        let local_target = CancelTarget {
+            record: Some(local_rec),
+            job_id: "local-91235".to_string(),
+            purge: None,
+        };
+        let local_details = cancel_confirmation_details(
+            &local_target,
+            CancelMode::Teardown,
+            TeardownOptions::default(),
+        );
+        assert!(
+            local_details
+                .iter()
+                .any(|l| l.contains("none (job local-91235 already finished)")),
+            "{local_details:?}"
+        );
+
+        // clean_confirmation_details with kept/removed jobs, disk_usage, and deep orphan dirs.
+        hpc_compose::job::repository::write_submission_record(&slurm_rec).expect("write slurm rec");
+        let mut newer_rec = hpc_compose::job::repository::build_submission_record_with_backend(
+            &compose,
+            root,
+            &root.join("job2.sbatch"),
+            &plan,
+            "91236",
+            SubmissionBackend::Slurm,
+        )
+        .expect("newer rec");
+        newer_rec.submitted_at = slurm_rec.submitted_at + 100;
+        hpc_compose::job::repository::write_submission_record(&newer_rec).expect("write newer rec");
+        let mut report = build_cleanup_report(&compose, CleanupMode::AllExceptLatest, true, true)
+            .expect("cleanup report");
+        report.total_bytes_reclaimed = Some(4096);
+        report.deep = Some(hpc_compose::job::lifecycle::DeepCleanupDetails {
+            cache_dir: root.join("cache"),
+            orphan_runtime_dirs: vec![hpc_compose::job::lifecycle::OrphanRuntimeDirReport {
+                job_id: "orphan-1".to_string(),
+                path: root.join("cache/runtime/orphan-1"),
+                selected: true,
+                reason: "orphan".to_string(),
+                modified_at: Some(1_700_000_000),
+                bytes_reclaimed: Some(512),
+            }],
+        });
+        let clean_details = clean_confirmation_details(&report, true, true);
+        assert!(
+            clean_details.iter().any(|l| l == "selected job ids: 91234"),
+            "{clean_details:?}"
+        );
+        assert!(
+            clean_details.iter().any(|l| l == "kept job ids: 91236"),
+            "{clean_details:?}"
+        );
+        assert!(
+            clean_details.iter().any(|l| l == "estimated bytes: 4096"),
+            "{clean_details:?}"
+        );
+        assert!(
+            clean_details
+                .iter()
+                .any(|l| l.starts_with("selected tracked paths: ")),
+            "{clean_details:?}"
+        );
+        assert!(
+            clean_details.iter().any(|l| l == "orphan runtime dirs: 1"),
+            "{clean_details:?}"
+        );
+    }
+
+    #[test]
+    fn restart_state_helpers_and_graceful_and_brief_cache_cover_remaining_branches() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let root = tmp.path();
+        let img = root.join("app.sqsh");
+        fs::write(&img, b"sqsh").expect("img");
+        let compose = root.join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                "version: \"2\"\nname: lc-unit\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: [echo, hi]\n",
+                root.join("cache").display(),
+                img.display()
+            ),
+        )
+        .expect("compose");
+        let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+
+        // 1. restart_job_terminal_state / restart_job_non_runnable_state for Local backend
+        let local_rec = hpc_compose::job::repository::build_submission_record_with_backend(
+            &compose,
+            root,
+            &root.join("local.sh"),
+            &plan,
+            "local-77701",
+            SubmissionBackend::Local,
+        )
+        .expect("local rec");
+        let state_path = hpc_compose::job::repository::state_path_for_record(&local_rec);
+        fs::create_dir_all(state_path.parent().expect("state dir")).expect("mkdir");
+        let sched = SchedulerOptions {
+            squeue_bin: root.join("missing-squeue").display().to_string(),
+            sacct_bin: root.join("missing-sacct").display().to_string(),
+        };
+
+        // Missing state file -> None
+        assert_eq!(restart_job_non_runnable_state(&local_rec, &sched), None);
+
+        // Terminal job_status -> Some("COMPLETED")
+        fs::write(&state_path, r#"{"job_status":"COMPLETED"}"#).expect("write terminal");
+        assert_eq!(
+            restart_job_non_runnable_state(&local_rec, &sched).as_deref(),
+            Some("COMPLETED")
+        );
+
+        // Non-terminal status with dead supervisor PID -> Some("STOPPED")
+        fs::write(
+            &state_path,
+            r#"{"job_status":"RUNNING","supervisor_pid":999999}"#,
+        )
+        .expect("write dead pid");
+        assert_eq!(
+            restart_job_terminal_state(&local_rec, &sched).as_deref(),
+            Some("STOPPED")
+        );
+
+        // Non-terminal status with live supervisor PID (current process) -> None
+        fs::write(
+            &state_path,
+            format!(
+                r#"{{"job_status":"RUNNING","supervisor_pid":{}}}"#,
+                std::process::id()
+            ),
+        )
+        .expect("write live pid");
+        assert_eq!(restart_job_terminal_state(&local_rec, &sched), None);
+
+        // 2. restart_job_terminal_state / non_runnable for Slurm backend (PENDING vs FAILED)
+        let slurm_rec = hpc_compose::job::repository::build_submission_record_with_backend(
+            &compose,
+            root,
+            &root.join("job.sbatch"),
+            &plan,
+            "77702",
+            SubmissionBackend::Slurm,
+        )
+        .expect("slurm rec");
+        let fake_squeue = root.join("fake-squeue");
+        let fake_sacct = root.join("fake-sacct");
+        crate::platform::write_test_script(&fake_squeue, "#!/bin/sh\necho 'PENDING|Resources'\n");
+        crate::platform::write_test_script(&fake_sacct, "#!/bin/sh\necho 'FAILED|1:0|1|None'\n");
+        let slurm_sched = SchedulerOptions {
+            squeue_bin: fake_squeue.display().to_string(),
+            sacct_bin: fake_sacct.display().to_string(),
+        };
+        assert_eq!(
+            restart_job_non_runnable_state(&slurm_rec, &slurm_sched).as_deref(),
+            Some("PENDING")
+        );
+        assert_eq!(restart_job_terminal_state(&slurm_rec, &slurm_sched), None);
+
+        crate::platform::write_test_script(&fake_squeue, "#!/bin/sh\nexit 0\n");
+        assert_eq!(
+            restart_job_terminal_state(&slurm_rec, &slurm_sched).as_deref(),
+            Some("FAILED")
+        );
+
+        // 3. maybe_auto_export_artifacts: None record + export failure context
+        assert_eq!(
+            maybe_auto_export_artifacts(None, false, false).expect("none ok"),
+            None
+        );
+        let blocker = root.join("export-blocker");
+        fs::write(&blocker, b"not-a-dir").expect("blocker");
+        let mut export_rec = slurm_rec.clone();
+        export_rec.artifact_export_dir = Some(blocker.join("sub").display().to_string());
+        let manifest_path =
+            hpc_compose::job::archives::artifact_manifest_path_for_record(&export_rec);
+        fs::create_dir_all(manifest_path.parent().expect("manifest dir")).expect("mkdir");
+        fs::write(&manifest_path, "{}").expect("dummy manifest");
+        let err = maybe_auto_export_artifacts(Some(&export_rec), false, false)
+            .expect_err("export under file blocker must fail");
+        assert!(
+            err.to_string().contains("failed to auto-export artifacts"),
+            "{err:#}"
+        );
+
+        // 4. snapshot_enables_requeue invalid YAML + stopped_marker_completed exit_code fallback
+        let mut bad_yaml_rec = slurm_rec.clone();
+        bad_yaml_rec.config_snapshot_yaml = Some(":::not: [valid yaml".into());
+        assert!(!snapshot_enables_requeue(&bad_yaml_rec));
+
+        let ctrl_dir = root.join("ctrl");
+        fs::create_dir_all(&ctrl_dir).expect("ctrl");
+        fs::write(ctrl_dir.join("stopped"), "exit_code=0\n").expect("stopped");
+        assert!(stopped_marker_completed(&ctrl_dir, "req-unmatched", false));
+        assert!(!stopped_marker_completed(&ctrl_dir, "req-unmatched", true));
+
+        // 5. resolve_verify_trust_inputs with context = None + env var, and ctx.trust.verify_key
+        {
+            let _lock = crate::test_support::env_lock().lock().expect("env lock");
+            let prev = std::env::var_os(hpc_compose::context::ALLOWED_SIGNERS_ENV);
+            unsafe {
+                std::env::set_var(hpc_compose::context::ALLOWED_SIGNERS_ENV, "/tmp/signers");
+            }
+            let (k, s) = resolve_verify_trust_inputs(None, None, None);
+            match prev {
+                Some(v) => unsafe {
+                    std::env::set_var(hpc_compose::context::ALLOWED_SIGNERS_ENV, v)
+                },
+                None => unsafe { std::env::remove_var(hpc_compose::context::ALLOWED_SIGNERS_ENV) },
+            }
+            assert_eq!(k, None);
+            assert_eq!(s, Some(PathBuf::from("/tmp/signers")));
+        }
+        let mut ctx = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+            cwd: root.to_path_buf(),
+            compose_file_override: Some(compose.clone()),
+            ..Default::default()
+        })
+        .expect("ctx");
+        ctx.trust.verify_key = Some("cosign.pub".into());
+        assert_eq!(
+            resolve_verify_trust_inputs(None, None, Some(&ctx)),
+            (Some("cosign.pub".into()), None)
+        );
+
+        // 6. active_cleanup_cache_dir falls back to context.cache_dir when builtin compose missing
+        let empty_dir = root.join("empty-no-compose");
+        fs::create_dir_all(&empty_dir).expect("empty");
+        let empty_ctx = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+            cwd: empty_dir,
+            ..Default::default()
+        })
+        .expect("empty ctx");
+        assert_eq!(
+            active_cleanup_cache_dir(&empty_ctx).expect("cleanup cache dir"),
+            empty_ctx.cache_dir.value
+        );
+
+        // 7. read_tail_lines on missing file & directory
+        assert!(read_tail_lines(&root.join("missing.log"), 1024).is_empty());
+        assert!(read_tail_lines(root, 1024).is_empty());
+
+        // 8. Brief cache & skip probe edge cases using a real scanned inventory entry
+        hpc_compose::job::repository::write_submission_record(&slurm_rec).expect("write slurm_rec");
+        let scan = hpc_compose::job::repository::scan_job_inventory(root, false).expect("scan");
+        let mut entry = scan
+            .jobs
+            .into_iter()
+            .find(|j| j.job_id == "77702")
+            .expect("entry 77702");
+        let job_root = entry.runtime_job_root.clone();
+        if job_root.exists() {
+            fs::remove_dir_all(&job_root).expect("rm job_root");
+        }
+        entry.runtime_job_root_present = false;
+        assert!(!entry_is_locally_known_terminal(&entry));
+        // try_write_cached_terminal_brief early exits: LocalOnly on Slurm, missing fields, missing dir
+        try_write_cached_terminal_brief(
+            &entry,
+            &slurm_rec,
+            hpc_compose::job::SchedulerSource::LocalOnly,
+        );
+        try_write_cached_terminal_brief(
+            &entry,
+            &local_rec,
+            hpc_compose::job::SchedulerSource::LocalOnly,
+        );
+        entry.scheduler_state = Some("COMPLETED".into());
+        entry.attention = Some(hpc_compose::job::diagnosis::AttentionSummary {
+            level: hpc_compose::job::diagnosis::AttentionLevel::Ok,
+            headline: "COMPLETED".into(),
+            reasons: Vec::new(),
+            first_failure: None,
+        });
+        entry.freshness = Some(hpc_compose::job::diagnosis::FreshnessSummary {
+            state: hpc_compose::job::diagnosis::FreshnessLevel::Live,
+            observed_at_unix: 1_700_000_000,
+            state_age_seconds: Some(0),
+            cursor: None,
+        });
+        try_write_cached_terminal_brief(
+            &entry,
+            &local_rec,
+            hpc_compose::job::SchedulerSource::LocalOnly,
+        );
+        // Directory at brief cache path is rejected by try_load_cached_terminal_brief
+        fs::create_dir_all(brief_cache_path(&entry)).expect("dir at cache path");
+        assert!(try_load_cached_terminal_brief(&entry).is_none());
+        fs::remove_dir_all(brief_cache_path(&entry)).expect("rm dir");
+
+        // Terminal state.json lets entry_is_locally_known_terminal return true
+        entry.runtime_job_root_present = true;
+        fs::create_dir_all(&job_root).expect("job_root");
+        fs::write(
+            job_root.join("state.json"),
+            r#"{"job_status":"COMPLETED","lifecycle":"terminal"}"#,
+        )
+        .expect("state");
+        assert!(entry_is_locally_known_terminal(&entry));
+    }
 }

@@ -593,4 +593,32 @@ mod tests {
             r#"{"schema_version":1,"level":"notice","code":"cache_ready","message":"cache restored","remediation":"retry the command"}"#
         );
     }
+
+    #[test]
+    fn grouped_report_and_emit_notices_cover_error_findings_fieldless_and_limitations() {
+        let report = Report {
+            items: vec![],
+            static_findings: vec![LintFinding {
+                code: "HPC999".into(),
+                level: LintLevel::Error,
+                service: None,
+                field: None,
+                message: "fatal static issue".into(),
+                recommendation: Some("fix it".into()),
+                fix: None,
+            }],
+            limitations: vec!["external script".into()],
+            limitation_details: vec![],
+        };
+        let grouped = report.grouped();
+        assert_eq!(grouped.summary.blockers, 1);
+        assert_eq!(grouped.blockers[0].level, Level::Error);
+        assert_eq!(grouped.blockers[0].message, "HPC999: fatal static issue");
+        assert_eq!(limitation_categories(1), "1 limitation category");
+        assert_eq!(limitation_categories(3), "3 limitation categories");
+
+        presentation::init_logging(1, false);
+        emit_report_notices(&report, true);
+        presentation::init_logging(0, false);
+    }
 }

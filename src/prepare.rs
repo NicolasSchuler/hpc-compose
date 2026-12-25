@@ -553,3 +553,575 @@ use transaction::{create_cache_dirs, ensure_parent_dir, temporary_artifact_stagi
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod verify_tests {
+    use std::cell::RefCell;
+
+    use super::*;
+    use crate::trust::VerificationBackendKind;
+
+    #[derive(Default)]
+    struct RecordingReporter {
+        notices: RefCell<Vec<(String, String)>>,
+        completed: RefCell<Vec<String>>,
+        reused: RefCell<Vec<String>>,
+    }
+
+    impl PrepareReporter for RecordingReporter {
+        fn step_completed(&self, service: &str) {
+            self.completed.borrow_mut().push(service.to_string());
+        }
+
+        fn step_reused(&self, service: &str) {
+            self.reused.borrow_mut().push(service.to_string());
+        }
+
+        fn step_notice(&self, service: &str, message: &str) {
+            self.notices
+                .borrow_mut()
+                .push((service.to_string(), message.to_string()));
+        }
+    }
+
+    fn sign_local_artifact_with_ephemeral_key(artifact: &Path) -> (String, PathBuf) {
+        use ssh_key::{HashAlg, LineEnding, PrivateKey, private::Ed25519Keypair};
+
+        let key = PrivateKey::new(Ed25519Keypair::from_seed(&[42u8; 32]).into(), "ci@inst.edu")
+            .expect("ed25519 key");
+        let pub_str = key.public_key().to_openssh().expect("openssh pub");
+        let bytes = std::fs::read(artifact).expect("read artifact");
+        let sig = key
+            .sign(
+                SignatureNamespace::ContainerV1.as_str(),
+                HashAlg::Sha512,
+                &bytes,
+            )
+            .expect("sign artifact");
+        let sig_path = container_signature_path(artifact);
+        std::fs::write(&sig_path, sig.to_pem(LineEnding::LF).expect("pem")).expect("write sig");
+        (pub_str, sig_path)
+    }
+
+    fn sample_receipt(backend: VerificationBackendKind) -> ContainerVerificationReceipt {
+        ContainerVerificationReceipt {
+            backend,
+            verified_artifact_sha256: "a".repeat(64),
+            verified_artifact_size_bytes: 16,
+            verified_at_unix: 1_700_000_000,
+            principal: "ci@inst.edu".to_string(),
+            key_fingerprint: "SHA256:test".to_string(),
+            namespace: SignatureNamespace::ContainerV1.as_str().to_string(),
+            trust_root_sha256: None,
+            offline: true,
+        }
+    }
+
+    #[test]
+    fn apply_verify_policy_handles_warn_off_blessed_base_and_blessed_only() {
+        let reporter = RecordingReporter::default();
+
+        // Ok passes through unchanged.
+        let receipt = sample_receipt(VerificationBackendKind::SshSig);
+        let ok = apply_verify_policy(
+            ContainerTrustPolicy::BlessedOnly,
+            "api",
+            &reporter,
+            Ok(Some(receipt.clone())),
+        )
+        .expect("ok passes through");
+        assert_eq!(ok, Some(receipt));
+        assert!(reporter.notices.borrow().is_empty());
+
+        // Warn downgrades error into Ok(None) and emits step_notice.
+        let warned = apply_verify_policy(
+            ContainerTrustPolicy::Warn,
+            "api",
+            &reporter,
+            Err(anyhow::anyhow!("missing signature")),
+        )
+        .expect("warn returns Ok(None)");
+        assert!(warned.is_none());
+        let notices = reporter.notices.borrow();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, "api");
+        assert!(
+            notices[0]
+                .1
+                .contains("runtime.verify warning: missing signature")
+        );
+        drop(notices);
+
+        // Off ignores error without emitting a notice.
+        let off = apply_verify_policy(
+            ContainerTrustPolicy::Off,
+            "api",
+            &reporter,
+            Err(anyhow::anyhow!("ignored")),
+        )
+        .expect("off returns Ok(None)");
+        assert!(off.is_none());
+        assert_eq!(reporter.notices.borrow().len(), 1);
+
+        // BlessedBase and BlessedOnly fail closed.
+        for policy in [
+            ContainerTrustPolicy::BlessedBase,
+            ContainerTrustPolicy::BlessedOnly,
+        ] {
+            let err = apply_verify_policy(
+                policy,
+                "api",
+                &reporter,
+                Err(anyhow::anyhow!("untrusted image")),
+            )
+            .expect_err("enforcing policy must fail closed");
+            assert!(err.to_string().contains("untrusted image"));
+        }
+    }
+
+    #[test]
+    fn verify_local_container_artifact_covers_all_five_methods() {
+        let tmpdir = tempfile::tempdir().expect("tempdir");
+        let sqsh = tmpdir.path().join("app.sqsh");
+        let sif = tmpdir.path().join("app.sif");
+        std::fs::write(&sqsh, b"fake-sqsh-image").expect("write sqsh");
+        std::fs::write(&sif, b"fake-sif-image").expect("write sif");
+
+        let fake_apptainer = tmpdir.path().join("fake-apptainer");
+        let apptainer_log = tmpdir.path().join("apptainer.log");
+        crate::platform::write_test_script(
+            &fake_apptainer,
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexit 0\n",
+                apptainer_log.display()
+            ),
+        );
+        let fake_singularity = tmpdir.path().join("fake-singularity");
+        let singularity_log = tmpdir.path().join("singularity.log");
+        crate::platform::write_test_script(
+            &fake_singularity,
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexit 0\n",
+                singularity_log.display()
+            ),
+        );
+
+        let options = PrepareOptions {
+            apptainer_bin: fake_apptainer.display().to_string(),
+            singularity_bin: fake_singularity.display().to_string(),
+            ..PrepareOptions::default()
+        };
+        let reporter = RecordingReporter::default();
+
+        // 1. Digest -> Ok(None)
+        let digest_cfg = RuntimeVerifyConfig {
+            policy: ContainerTrustPolicy::BlessedBase,
+            method: RuntimeVerifyMethod::Digest,
+            ..RuntimeVerifyConfig::default()
+        };
+        assert!(
+            verify_local_container_artifact(
+                &sqsh,
+                "app",
+                &digest_cfg,
+                &options,
+                RuntimeBackend::Pyxis,
+                &reporter,
+            )
+            .expect("digest ok")
+            .is_none()
+        );
+
+        // 2. Cosign -> rejected for local container under BlessedBase, downgraded under Warn.
+        let cosign_cfg = RuntimeVerifyConfig {
+            policy: ContainerTrustPolicy::BlessedBase,
+            method: RuntimeVerifyMethod::Cosign,
+            ..RuntimeVerifyConfig::default()
+        };
+        let err = verify_local_container_artifact(
+            &sqsh,
+            "app",
+            &cosign_cfg,
+            &options,
+            RuntimeBackend::Pyxis,
+            &reporter,
+        )
+        .expect_err("cosign rejected on local artifact");
+        assert!(
+            err.to_string()
+                .contains("method 'cosign' applies to remote OCI images")
+        );
+
+        // 3. SshSig -> missing key, missing sidecar, then valid sidecar (and allowed_signers file).
+        let ssh_no_key = RuntimeVerifyConfig {
+            policy: ContainerTrustPolicy::BlessedBase,
+            method: RuntimeVerifyMethod::SshSig,
+            ..RuntimeVerifyConfig::default()
+        };
+        assert!(
+            verify_local_container_artifact(
+                &sqsh,
+                "app",
+                &ssh_no_key,
+                &options,
+                RuntimeBackend::Pyxis,
+                &reporter,
+            )
+            .expect_err("missing key")
+            .to_string()
+            .contains("requires `runtime.verify.key`")
+        );
+
+        let (pub_str, sig_path) = sign_local_artifact_with_ephemeral_key(&sqsh);
+        // Remove sidecar temporarily to test missing-sidecar error.
+        let saved_sig = std::fs::read_to_string(&sig_path).expect("read sig");
+        std::fs::remove_file(&sig_path).expect("remove sig");
+        let ssh_with_key = RuntimeVerifyConfig {
+            policy: ContainerTrustPolicy::BlessedBase,
+            method: RuntimeVerifyMethod::SshSig,
+            key: Some(pub_str.clone()),
+            ..RuntimeVerifyConfig::default()
+        };
+        assert!(
+            verify_local_container_artifact(
+                &sqsh,
+                "app",
+                &ssh_with_key,
+                &options,
+                RuntimeBackend::Pyxis,
+                &reporter,
+            )
+            .expect_err("missing sidecar")
+            .to_string()
+            .contains("missing detached container signature")
+        );
+
+        // Restore sidecar and verify via allowed_signers file fallback in load_container_ssh_anchor.
+        std::fs::write(&sig_path, &saved_sig).expect("restore sig");
+        let allowed_signers = tmpdir.path().join("allowed_signers");
+        std::fs::write(
+            &allowed_signers,
+            format!("ci@inst.edu namespaces=\"hpc-compose:container:v1\" {pub_str}\n"),
+        )
+        .expect("write allowed_signers");
+        let ssh_allowed_cfg = RuntimeVerifyConfig {
+            policy: ContainerTrustPolicy::BlessedBase,
+            method: RuntimeVerifyMethod::SshSig,
+            key: Some(allowed_signers.display().to_string()),
+            ..RuntimeVerifyConfig::default()
+        };
+        let ssh_receipt = verify_local_container_artifact(
+            &sqsh,
+            "app",
+            &ssh_allowed_cfg,
+            &options,
+            RuntimeBackend::Pyxis,
+            &reporter,
+        )
+        .expect("sshsig verify")
+        .expect("receipt");
+        assert_eq!(ssh_receipt.backend, VerificationBackendKind::SshSig);
+        assert!(expected_trust_root_for_verify(&ssh_allowed_cfg).is_some());
+        assert!(expected_trust_root_for_verify(&ssh_with_key).is_some());
+
+        // 4. Apptainer -> invokes fake apptainer for Apptainer backend and fake singularity for Singularity.
+        let apptainer_cfg = RuntimeVerifyConfig {
+            policy: ContainerTrustPolicy::BlessedBase,
+            method: RuntimeVerifyMethod::Apptainer,
+            ..RuntimeVerifyConfig::default()
+        };
+        let app_receipt = verify_local_container_artifact(
+            &sif,
+            "app",
+            &apptainer_cfg,
+            &options,
+            RuntimeBackend::Apptainer,
+            &reporter,
+        )
+        .expect("apptainer verify")
+        .expect("apptainer receipt");
+        assert_eq!(app_receipt.backend, VerificationBackendKind::ApptainerSif);
+        assert!(
+            std::fs::read_to_string(&apptainer_log)
+                .expect("apptainer log")
+                .contains("verify --local")
+        );
+        let sing_receipt = verify_local_container_artifact(
+            &sif,
+            "app",
+            &apptainer_cfg,
+            &options,
+            RuntimeBackend::Singularity,
+            &reporter,
+        )
+        .expect("singularity verify")
+        .expect("singularity receipt");
+        assert_eq!(sing_receipt.backend, VerificationBackendKind::ApptainerSif);
+        assert!(
+            std::fs::read_to_string(&singularity_log)
+                .expect("singularity log")
+                .contains("verify --local")
+        );
+
+        // 5. Auto:
+        //    - .sif without sidecar -> uses apptainer/singularity
+        //    - .sqsh without key -> error
+        //    - .sqsh with key & without sidecar -> error
+        //    - .sqsh with key & sidecar -> SshSig receipt
+        let auto_no_key = RuntimeVerifyConfig {
+            policy: ContainerTrustPolicy::BlessedBase,
+            method: RuntimeVerifyMethod::Auto,
+            ..RuntimeVerifyConfig::default()
+        };
+        let auto_sif = verify_local_container_artifact(
+            &sif,
+            "app",
+            &auto_no_key,
+            &options,
+            RuntimeBackend::Apptainer,
+            &reporter,
+        )
+        .expect("auto sif")
+        .expect("auto sif receipt");
+        assert_eq!(auto_sif.backend, VerificationBackendKind::ApptainerSif);
+
+        assert!(
+            verify_local_container_artifact(
+                &sqsh,
+                "app",
+                &auto_no_key,
+                &options,
+                RuntimeBackend::Pyxis,
+                &reporter,
+            )
+            .expect_err("auto sqsh without key must fail")
+            .to_string()
+            .contains("requires `runtime.verify.key`")
+        );
+
+        let auto_with_key = RuntimeVerifyConfig {
+            policy: ContainerTrustPolicy::BlessedBase,
+            method: RuntimeVerifyMethod::Auto,
+            key: Some(pub_str),
+            ..RuntimeVerifyConfig::default()
+        };
+        let auto_sqsh = verify_local_container_artifact(
+            &sqsh,
+            "app",
+            &auto_with_key,
+            &options,
+            RuntimeBackend::Pyxis,
+            &reporter,
+        )
+        .expect("auto sqsh")
+        .expect("auto sqsh receipt");
+        assert_eq!(auto_sqsh.backend, VerificationBackendKind::SshSig);
+
+        std::fs::remove_file(&sig_path).expect("remove sig");
+        assert!(
+            verify_local_container_artifact(
+                &sqsh,
+                "app",
+                &auto_with_key,
+                &options,
+                RuntimeBackend::Pyxis,
+                &reporter,
+            )
+            .expect_err("auto sqsh missing sidecar")
+            .to_string()
+            .contains("missing detached container signature")
+        );
+    }
+
+    #[test]
+    fn verify_remote_oci_before_import_covers_pinning_cosign_auto_and_warn() {
+        let tmpdir = tempfile::tempdir().expect("tempdir");
+        let fake_cosign = tmpdir.path().join("fake-cosign");
+        let cosign_log = tmpdir.path().join("cosign.log");
+        crate::platform::write_test_script(
+            &fake_cosign,
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexit 0\n",
+                cosign_log.display()
+            ),
+        );
+        let failing_cosign = tmpdir.path().join("failing-cosign");
+        crate::platform::write_test_script(
+            &failing_cosign,
+            "#!/bin/sh\necho 'signature invalid' >&2\nexit 1\n",
+        );
+
+        let options = PrepareOptions {
+            cosign_bin: fake_cosign.display().to_string(),
+            ..PrepareOptions::default()
+        };
+        let reporter = RecordingReporter::default();
+        let digest = "b".repeat(64);
+        let pinned = format!("docker://nvcr.io#nvidia/pytorch@sha256:{digest}");
+        let unpinned = "docker://nvcr.io/nvidia/pytorch:24.08";
+
+        // 1. Unpinned refusal under BlessedBase, downgraded to notice under Warn.
+        let digest_enforcing = RuntimeVerifyConfig {
+            policy: ContainerTrustPolicy::BlessedBase,
+            method: RuntimeVerifyMethod::Digest,
+            ..RuntimeVerifyConfig::default()
+        };
+        let unpinned_err = verify_remote_oci_before_import(
+            unpinned,
+            "train",
+            &digest_enforcing,
+            &options,
+            &reporter,
+        )
+        .expect_err("unpinned ref must be refused");
+        assert!(
+            unpinned_err
+                .to_string()
+                .contains("not pinned by `@sha256:`")
+        );
+
+        let warn_unpinned = RuntimeVerifyConfig {
+            policy: ContainerTrustPolicy::Warn,
+            method: RuntimeVerifyMethod::Digest,
+            require_digest: Some(true),
+            ..RuntimeVerifyConfig::default()
+        };
+        assert!(
+            verify_remote_oci_before_import(unpinned, "train", &warn_unpinned, &options, &reporter)
+                .expect("warn allows unpinned")
+                .is_none()
+        );
+        assert_eq!(reporter.notices.borrow().len(), 1);
+
+        // 2. Digest with pinned ref -> Ok(None).
+        assert!(
+            verify_remote_oci_before_import(
+                &pinned,
+                "train",
+                &digest_enforcing,
+                &options,
+                &reporter
+            )
+            .expect("pinned digest ok")
+            .is_none()
+        );
+
+        // 3. Cosign with fake cosign -> Ok(Some(CosignOffline)).
+        let pub_key = tmpdir.path().join("cosign.pub");
+        std::fs::write(&pub_key, "PUBLIC KEY").expect("write pub");
+        let cosign_cfg = RuntimeVerifyConfig {
+            policy: ContainerTrustPolicy::BlessedBase,
+            method: RuntimeVerifyMethod::Cosign,
+            key: Some(pub_key.display().to_string()),
+            ..RuntimeVerifyConfig::default()
+        };
+        let cosign_receipt =
+            verify_remote_oci_before_import(&pinned, "train", &cosign_cfg, &options, &reporter)
+                .expect("cosign verify")
+                .expect("cosign receipt");
+        assert_eq!(
+            cosign_receipt.backend,
+            VerificationBackendKind::CosignOffline
+        );
+        assert!(
+            std::fs::read_to_string(&cosign_log)
+                .expect("cosign log")
+                .contains(&format!("nvcr.io/nvidia/pytorch@sha256:{digest}"))
+        );
+
+        // 4. Auto with key -> invokes cosign; Auto without key -> Ok(None).
+        let auto_with_key = RuntimeVerifyConfig {
+            policy: ContainerTrustPolicy::BlessedBase,
+            method: RuntimeVerifyMethod::Auto,
+            key: Some(pub_key.display().to_string()),
+            ..RuntimeVerifyConfig::default()
+        };
+        let auto_receipt =
+            verify_remote_oci_before_import(&pinned, "train", &auto_with_key, &options, &reporter)
+                .expect("auto with key")
+                .expect("auto cosign receipt");
+        assert_eq!(auto_receipt.backend, VerificationBackendKind::CosignOffline);
+
+        let auto_without_key = RuntimeVerifyConfig {
+            policy: ContainerTrustPolicy::BlessedBase,
+            method: RuntimeVerifyMethod::Auto,
+            ..RuntimeVerifyConfig::default()
+        };
+        assert!(
+            verify_remote_oci_before_import(
+                &pinned,
+                "train",
+                &auto_without_key,
+                &options,
+                &reporter
+            )
+            .expect("auto without key")
+            .is_none()
+        );
+
+        // 5. SshSig and Apptainer on remote OCI defer until local artifact -> Ok(None).
+        for method in [RuntimeVerifyMethod::SshSig, RuntimeVerifyMethod::Apptainer] {
+            let cfg = RuntimeVerifyConfig {
+                policy: ContainerTrustPolicy::BlessedBase,
+                method,
+                ..RuntimeVerifyConfig::default()
+            };
+            assert!(
+                verify_remote_oci_before_import(&pinned, "train", &cfg, &options, &reporter)
+                    .expect("deferred remote method")
+                    .is_none()
+            );
+        }
+
+        // 6. Warn on failing cosign emits notice and returns Ok(None).
+        let failing_opts = PrepareOptions {
+            cosign_bin: failing_cosign.display().to_string(),
+            ..PrepareOptions::default()
+        };
+        let cosign_warn = RuntimeVerifyConfig {
+            policy: ContainerTrustPolicy::Warn,
+            method: RuntimeVerifyMethod::Cosign,
+            key: Some(pub_key.display().to_string()),
+            ..RuntimeVerifyConfig::default()
+        };
+        assert!(
+            verify_remote_oci_before_import(
+                &pinned,
+                "train",
+                &cosign_warn,
+                &failing_opts,
+                &reporter
+            )
+            .expect("warn swallows cosign failure")
+            .is_none()
+        );
+        assert_eq!(reporter.notices.borrow().len(), 2);
+
+        // 7. report_settled_runtime_image dispatches Built/Reused/Present cleanly.
+        for (svc, action) in [
+            ("svc-built", ArtifactAction::Built),
+            ("svc-reused", ArtifactAction::Reused),
+            ("svc-present", ArtifactAction::Present),
+        ] {
+            report_settled_runtime_image(
+                &reporter,
+                &ServicePrepareResult {
+                    service_name: svc.to_string(),
+                    base_image: None,
+                    runtime_image: ArtifactStatus {
+                        path: PathBuf::from("/shared/cache/x.sqsh"),
+                        action,
+                        note: None,
+                        artifact_sha256: None,
+                        registry_digest: None,
+                        base_artifact_sha256: None,
+                        prepare_recipe_sha256: None,
+                        verification: None,
+                    },
+                },
+            );
+        }
+        assert_eq!(*reporter.completed.borrow(), vec!["svc-built"]);
+        assert_eq!(*reporter.reused.borrow(), vec!["svc-reused"]);
+    }
+}

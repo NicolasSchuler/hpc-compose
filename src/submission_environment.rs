@@ -186,4 +186,38 @@ mod tests {
         assert!(!report[0].message.contains('\n'));
         assert!(display_value(&"a".repeat(200)).len() < 110);
     }
+
+    #[test]
+    fn all_remaining_slurm_override_keys_and_unknown_key_are_handled() {
+        let slurm = SlurmConfig {
+            gpus_per_node: Some(2),
+            gpus_per_task: Some(1),
+            cpus_per_gpu: Some(4),
+            mem_per_gpu: Some("16G".into()),
+            distribution: Some("block".into()),
+            hint: Some("nomultithread".into()),
+            gpu_bind: Some("closest".into()),
+            mem_bind: Some("local".into()),
+            constraint: Some("a100".into()),
+            ..SlurmConfig::default()
+        };
+        let report = findings(&slurm, |name| match name {
+            "SBATCH_GPUS_PER_NODE" => Some("4".into()),
+            "SBATCH_GPUS_PER_TASK" => Some("2".into()),
+            "SBATCH_CPUS_PER_GPU" => Some("8".into()),
+            "SBATCH_MEM_PER_GPU" => Some("32G".into()),
+            "SBATCH_DISTRIBUTION" => Some("cyclic".into()),
+            "SBATCH_HINT" => Some("compute_bound".into()),
+            "SBATCH_GPU_BIND" => Some("none".into()),
+            "SBATCH_MEM_BIND" => Some("rank".into()),
+            "SBATCH_CONSTRAINT" => Some("h100".into()),
+            _ => None,
+        });
+        assert_eq!(report.len(), 9);
+        assert!(
+            report
+                .iter()
+                .all(|f| f.message.contains("overrides slurm."))
+        );
+    }
 }

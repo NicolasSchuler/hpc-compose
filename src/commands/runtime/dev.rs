@@ -1175,4 +1175,232 @@ mod tests {
         )
         .expect("a completed job is a success");
     }
+
+    fn terminal_local_dev_record(root: &Path, job_id: &str) -> (SubmissionRecord, RuntimePlan) {
+        let image = root.join("local.sqsh");
+        write(&image, "sqsh");
+        let compose = root.join("compose.yaml");
+        write(
+            &compose,
+            &format!(
+                "name: dev-term\nservices:\n  api:\n    image: {}\n    command: /bin/true\n    volumes:\n      - ./src:/app/src\nslurm:\n  cache_dir: {}\n",
+                image.display(),
+                root.join("cache").display()
+            ),
+        );
+        let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+        let record = hpc_compose::job::repository::build_submission_record_with_backend(
+            &compose,
+            root,
+            &root.join("dev.local.sh"),
+            &plan,
+            job_id,
+            hpc_compose::job::repository::SubmissionBackend::Local,
+        )
+        .expect("record");
+        let state_path = hpc_compose::job::repository::state_path_for_record(&record);
+        write(
+            &state_path,
+            r#"{"job_status":"COMPLETED","job_exit_code":0,"supervisor_pid":999999}"#,
+        );
+        (record, plan)
+    }
+
+    #[test]
+    fn finish_dev_tui_handles_all_outcomes_with_terminal_record_without_spawning_ps() {
+        let test_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp/hpc-compose-tests");
+        fs::create_dir_all(&test_root).expect("test root");
+        let tmpdir = tempfile::Builder::new()
+            .prefix("dev-tui-term-")
+            .tempdir_in(&test_root)
+            .expect("tmpdir");
+        let (record, _plan) = terminal_local_dev_record(tmpdir.path(), "local-dev-term-1");
+
+        // Completed -> Ok(())
+        finish_dev_tui(
+            &record,
+            Ok(WatchOutcome::Completed(scheduler_status(
+                "COMPLETED",
+                false,
+            ))),
+            false,
+            false,
+        )
+        .expect("completed succeeds");
+
+        // Interrupted -> Ok(())
+        finish_dev_tui(
+            &record,
+            Ok(WatchOutcome::Interrupted(scheduler_status(
+                "RUNNING", false,
+            ))),
+            false,
+            true,
+        )
+        .expect("interrupted succeeds");
+
+        // Unknown -> Ok(())
+        finish_dev_tui(
+            &record,
+            Ok(WatchOutcome::Unknown(scheduler_status("UNKNOWN", false))),
+            false,
+            true,
+        )
+        .expect("unknown succeeds");
+
+        // keep_running = true -> skips stop and succeeds
+        finish_dev_tui(
+            &record,
+            Ok(WatchOutcome::Completed(scheduler_status(
+                "COMPLETED",
+                false,
+            ))),
+            true,
+            false,
+        )
+        .expect("keep_running succeeds");
+
+        // Failed -> returns dev_job_failed_error
+        let failed = finish_dev_tui(
+            &record,
+            Ok(WatchOutcome::Failed(scheduler_status("TIMEOUT", true))),
+            false,
+            true,
+        )
+        .expect_err("failed outcome must error");
+        assert_eq!(
+            failed.to_string(),
+            dev_job_failed_error(&record, "TIMEOUT").to_string()
+        );
+        assert_eq!(
+            failed.to_string(),
+            "local dev job local-dev-term-1 reached terminal state TIMEOUT"
+        );
+
+        // UI Err -> propagates error
+        let ui_err = finish_dev_tui(
+            &record,
+            Err(anyhow::anyhow!("terminal unavailable")),
+            false,
+            true,
+        )
+        .expect_err("ui error propagates");
+        assert!(ui_err.to_string().contains("terminal unavailable"));
+    }
+
+    #[test]
+    fn spawn_dev_file_watch_writes_restart_request_on_edit_and_stops_on_shutdown() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let root = canonical_dev_path(tmpdir.path());
+        let watched_file = root.join("src/app.py");
+        write(&watched_file, "print('v1')\n");
+        let control_dir = root.join("dev-control");
+        let filter = DevWatchFilter::default();
+        let targets = vec![DevWatchTarget {
+            root: root.clone(),
+            services: BTreeSet::from(["api".to_string()]),
+            snapshot: snapshot_dev_root(&root, &filter),
+        }];
+
+        DEV_SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
+        let handle = spawn_dev_file_watch(targets, filter, control_dir.clone(), 10);
+
+        // Change file length so the watcher detects the edit even with coarse mtime resolution.
+        write(&watched_file, "print('version two with longer content')\n");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut request_contents = None;
+        while std::time::Instant::now() < deadline {
+            if let Ok(entries) = fs::read_dir(control_dir.join("restart")) {
+                for entry in entries.flatten() {
+                    if entry.path().is_file() {
+                        request_contents = fs::read_to_string(entry.path()).ok();
+                        break;
+                    }
+                }
+            }
+            if request_contents.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+
+        DEV_SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+        handle.join().expect("dev file watch thread joins cleanly");
+
+        let body = request_contents.expect("restart request file must be written");
+        assert!(
+            body.contains("api"),
+            "restart request should name service: {body}"
+        );
+    }
+
+    #[test]
+    fn print_new_service_log_lines_and_watch_target_helpers_work() {
+        let test_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp/hpc-compose-tests");
+        fs::create_dir_all(&test_root).expect("test root");
+        let tmpdir = tempfile::Builder::new()
+            .prefix("dev-logs-")
+            .tempdir_in(&test_root)
+            .expect("tmpdir");
+        let src_dir = tmpdir.path().join("src");
+        fs::create_dir_all(&src_dir).expect("src dir");
+        let (record, plan) = terminal_local_dev_record(tmpdir.path(), "local-dev-logs-1");
+
+        // infer_dev_watch_targets infers ./src volume and validates explicit watch paths.
+        let inferred = infer_dev_watch_targets(&plan, tmpdir.path(), &[]).expect("infer targets");
+        assert_eq!(inferred.len(), 1);
+        assert!(inferred[0].services.contains("api"));
+        let missing_err =
+            infer_dev_watch_targets(&plan, tmpdir.path(), &[PathBuf::from("no-such-dir")])
+                .expect_err("missing explicit watch path must fail");
+        assert!(missing_err.to_string().contains("--watch-paths"));
+
+        let mut filter = DevWatchFilter::for_plan(&plan, tmpdir.path());
+        filter.ignore_record(&record);
+        assert!(filter.ignores(&record.batch_log, false));
+
+        // dev_reload_message falls back to "watched files" when paths is empty.
+        let empty_paths = DevChanges {
+            services: BTreeSet::from(["api".to_string()]),
+            paths: BTreeSet::new(),
+        };
+        assert_eq!(
+            dev_reload_message(&empty_paths, &StyleContext::plain()),
+            "dev reload: changed watched files -> restarting api"
+        );
+        assert_eq!(relative_dev_path(tmpdir.path(), tmpdir.path()), ".");
+        assert_eq!(
+            relative_dev_path(tmpdir.path(), Path::new("/outside/file.py")),
+            "/outside/file.py"
+        );
+
+        // print_new_service_log_lines streams complete lines while running and flushes trailing line when finished.
+        let api_log = tmpdir.path().join("api.log");
+        let missing_log = tmpdir.path().join("missing.log");
+        write(&api_log, "line 1\npartial tail");
+        let mut streams = vec![
+            ServiceLogStream {
+                service: "api".to_string(),
+                index: 0,
+                path: api_log.clone(),
+                tail: LogTail::default(),
+            },
+            ServiceLogStream {
+                service: "worker".to_string(),
+                index: 1,
+                path: missing_log,
+                tail: LogTail::default(),
+            },
+        ];
+        let style = StyleContext::plain();
+        print_new_service_log_lines(&mut streams, &style, false);
+        assert_eq!(streams[0].tail.pending, b"partial tail");
+        print_new_service_log_lines(&mut streams, &style, true);
+        assert!(streams[0].tail.pending.is_empty());
+        assert_eq!(
+            streams[0].tail.offset,
+            fs::metadata(&api_log).expect("log meta").len()
+        );
+    }
 }

@@ -2595,7 +2595,14 @@ services:
 
     #[test]
     fn preflight_strict_rejects_warnings_and_missing_local_image_fails_with_environment_error() {
-        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        // Place the fixture outside `/tmp` so Linux preflight does not flag
+        // `slurm.cache_dir` as node-local `/tmp` storage.
+        let test_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp/hpc-compose-tests");
+        fs::create_dir_all(&test_root).expect("test root");
+        let tmpdir = tempfile::Builder::new()
+            .prefix("spec-preflight-")
+            .tempdir_in(&test_root)
+            .expect("tmpdir");
 
         let compose = write_compose(tmpdir.path());
         let clean_context = context_for(&compose, tmpdir.path());
@@ -3041,5 +3048,356 @@ services:
             None,
         )
         .expect("inspect verbose text");
+    }
+
+    #[test]
+    fn build_plan_hints_covers_every_warning_info_and_next_branch() {
+        use hpc_compose::planner::{ExecutionSpec, PreparedImageSpec, ServicePlacement};
+        use hpc_compose::runtime_plan::RuntimeService;
+        use hpc_compose::spec::{
+            ArtifactsConfig, DependencyCondition, ReadinessSpec, ServiceDependency,
+            ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig, SpecDuration,
+        };
+
+        let make_svc = |name: &str,
+                        source: ImageSource,
+                        runtime_image: PathBuf,
+                        prepare: Option<PreparedImageSpec>| RuntimeService {
+            read_only: false,
+            name: name.into(),
+            runtime_image,
+            execution: ExecutionSpec::Shell("echo hi".into()),
+            environment: Vec::new(),
+            volumes: Vec::new(),
+            working_dir: None,
+            wrap: None,
+            depends_on: Vec::new(),
+            readiness: None,
+            assertions: None,
+            failure_policy: ServiceFailurePolicy::default(),
+            placement: ServicePlacement::default(),
+            slurm: ServiceSlurmConfig::default(),
+            prepare,
+            source,
+        };
+
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let home_cache = home.join(".cache/hpc-compose-test-hints");
+
+        // Case 1: unambiguous complete_on driver + home-local cache + resume + artifacts
+        //         + CacheMiss + force_rebuild + Docker Hub remote image + cluster warning
+        let mut server = make_svc(
+            "api",
+            ImageSource::Remote("docker.io/library/python:3.12".into()),
+            home_cache.join("api.sqsh"),
+            Some(PreparedImageSpec {
+                commands: vec!["pip install flask".into()],
+                env: Vec::new(),
+                mounts: vec!["/data:/data".into()],
+                root: false,
+                force_rebuild: true,
+            }),
+        );
+        server.readiness = Some(ReadinessSpec::Tcp {
+            host: None,
+            port: 8000,
+            timeout: Some(SpecDuration(30)),
+        });
+
+        let mut client = make_svc(
+            "bench",
+            ImageSource::Remote("alpine:3.19".into()),
+            home_cache.join("bench.sqsh"),
+            None,
+        );
+        client.depends_on.push(ServiceDependency {
+            name: "api".into(),
+            condition: DependencyCondition::ServiceHealthy,
+            implicit: false,
+        });
+
+        let mut slurm = SlurmConfig {
+            resume: Some(hpc_compose::spec::ResumeConfig {
+                path: "/scratch/resume".into(),
+            }),
+            artifacts: Some(ArtifactsConfig {
+                paths: vec!["out/**".into()],
+                ..ArtifactsConfig::default()
+            }),
+            ..SlurmConfig::default()
+        };
+        slurm.cache_dir = Some(home_cache.display().to_string());
+
+        let plan = RuntimePlan {
+            name: "hints-demo".into(),
+            cache_dir: home_cache.clone(),
+            runtime: crate::spec::RuntimeConfig::default(),
+            slurm,
+            ordered_services: vec![server.clone(), client.clone()],
+        };
+        let inspection = output::PlanInspection::new(&plan, &std::collections::BTreeSet::new());
+        let hints = build_plan_hints(
+            &inspection,
+            &["partition gpu not found".to_string()],
+            " -f compose.yaml",
+            Some("my-ws"),
+        );
+
+        let messages: Vec<&str> = hints.iter().map(|h| h.message.as_str()).collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("cluster profile warning: partition gpu not found")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("Add `slurm.complete_on: bench`")),
+            "{messages:?}"
+        );
+        assert!(
+            messages.iter().any(|m| m.contains("resume is configured")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("artifact collection is configured")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("missing or uncommitted runtime artifact")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("rebuilds on prepare because prepare.mounts are present")),
+            "{messages:?}"
+        );
+        assert!(
+            messages.iter().any(|m| m.contains("pulls from Docker Hub")),
+            "{messages:?}"
+        );
+        assert!(
+            hints.iter().any(|h| h.level == "next"),
+            "expected a next hint: {hints:?}"
+        );
+        if std::env::var_os("HOME").is_some() {
+            assert!(
+                cache_looks_home_local(&home_cache),
+                "expected home-local cache detection"
+            );
+        }
+
+        // Case 2: ambiguous complete_on (two client sinks depending on server)
+        let mut client2 = client.clone();
+        client2.name = "eval".into();
+        let plan_ambiguous = RuntimePlan {
+            ordered_services: vec![server, client, client2],
+            ..plan
+        };
+        let insp_amb =
+            output::PlanInspection::new(&plan_ambiguous, &std::collections::BTreeSet::new());
+        let amb_hints = build_plan_hints(&insp_amb, &[], "", None);
+        assert!(
+            amb_hints
+                .iter()
+                .any(|h| h.message.contains("listing the driving client service(s)")),
+            "{amb_hints:?}"
+        );
+
+        // Exercise print_plan_hints on empty and populated slices
+        print_plan_hints(&[]);
+        print_plan_hints(&hints);
+    }
+
+    #[test]
+    fn resolve_enroot_temp_display_tracks_all_precedence_layers() {
+        let _env_guard = crate::test_support::env_lock().lock().expect("env lock");
+        let env_key = hpc_compose::prepare::ENROOT_TEMP_DIR_ENV;
+        let saved = std::env::var_os(env_key);
+        let cache_dir = Path::new("/scratch/cache");
+
+        // SAFETY: serialized via env_lock() for test-only env mutation.
+        unsafe {
+            std::env::set_var(env_key, "/env/tmp");
+        }
+        let from_env = resolve_enroot_temp_display(Some("/spec/tmp"), Some("/cfg/tmp"), cache_dir);
+        assert_eq!(from_env.source, ValueSource::ProcessEnv);
+        assert_eq!(from_env.value, PathBuf::from("/env/tmp"));
+
+        unsafe {
+            std::env::set_var(env_key, "   ");
+        }
+        let from_spec = resolve_enroot_temp_display(Some("/spec/tmp"), Some("/cfg/tmp"), cache_dir);
+        assert_eq!(from_spec.source, ValueSource::Compose);
+        assert_eq!(from_spec.value, PathBuf::from("/spec/tmp"));
+
+        let from_settings = resolve_enroot_temp_display(Some("  "), Some("/cfg/tmp"), cache_dir);
+        assert_eq!(from_settings.source, ValueSource::Defaults);
+        assert_eq!(from_settings.value, PathBuf::from("/cfg/tmp"));
+
+        let from_builtin = resolve_enroot_temp_display(None, Some(""), cache_dir);
+        assert_eq!(from_builtin.source, ValueSource::Builtin);
+
+        unsafe {
+            match saved {
+                Some(val) => std::env::set_var(env_key, val),
+                None => std::env::remove_var(env_key),
+            }
+        }
+    }
+
+    #[test]
+    fn apply_migration_writes_skips_unchanged_files_and_handles_lossless_writes() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let unchanged = tmpdir.path().join("v2.yaml");
+        let lossless = tmpdir.path().join("v1.yaml");
+        fs::write(&unchanged, "version: \"2\"\n").expect("write v2");
+        fs::write(&lossless, "version: \"1\"\n").expect("write v1");
+
+        let planned = vec![
+            (
+                unchanged.clone(),
+                "version: \"2\"\n".to_string(),
+                lint_fix::MigrationOutcome {
+                    text: "version: \"2\"\n".to_string(),
+                    changed: false,
+                    lost_comments_or_anchors: false,
+                    notes: Vec::new(),
+                },
+            ),
+            (
+                lossless.clone(),
+                "version: \"1\"\n".to_string(),
+                lint_fix::MigrationOutcome {
+                    text: "version: \"2\"\n".to_string(),
+                    changed: true,
+                    lost_comments_or_anchors: false,
+                    notes: Vec::new(),
+                },
+            ),
+        ];
+
+        let backups = apply_migration_writes(&planned).expect("lossless migration");
+        assert_eq!(backups, vec![None, None]);
+        assert!(!backup_path_for_v1_migration(&lossless).exists());
+        assert_eq!(fs::read_to_string(&lossless).unwrap(), "version: \"2\"\n");
+    }
+
+    #[test]
+    fn spec_command_helpers_cover_explain_field_selection_lint_totals_and_multi_file_fix_clearing()
+    {
+        use crate::findings::SuggestedFix;
+        use hpc_compose::lint::{LintFinding, LintLevel};
+
+        // clear_multi_file_fix_metadata
+        let mut findings = vec![
+            LintFinding {
+                code: "HPC001".into(),
+                level: LintLevel::Warning,
+                service: Some("app".into()),
+                field: Some("services.app.depends_on".into()),
+                message: "implicit condition".into(),
+                recommendation: Some(
+                    "Make it explicit. `lint --fix` writes the current default for you.".into(),
+                ),
+                fix: Some(SuggestedFix::DependsOnCondition {
+                    service: "app".into(),
+                    dependency: "db".into(),
+                    condition: "service_started".into(),
+                }),
+            },
+            LintFinding {
+                code: "HPC020".into(),
+                level: LintLevel::Error,
+                service: None,
+                field: None,
+                message: "missing complete_on".into(),
+                recommendation: Some("Add slurm.complete_on.".into()),
+                fix: Some(SuggestedFix::DependsOnCondition {
+                    service: "client".into(),
+                    dependency: "api".into(),
+                    condition: "service_healthy".into(),
+                }),
+            },
+        ];
+        clear_multi_file_fix_metadata(&mut findings);
+        assert!(findings.iter().all(|f| f.fix.is_none()));
+        assert!(
+            findings[0]
+                .recommendation
+                .as_deref()
+                .unwrap()
+                .contains("owning base or overlay file")
+        );
+        assert!(
+            findings[1]
+                .recommendation
+                .as_deref()
+                .unwrap()
+                .contains("owning base or overlay file")
+        );
+
+        // lint_totals_line
+        assert_eq!(
+            lint_totals_line(&findings, 1, true),
+            "lint: 1 error, 1 warning (1 fixable with --fix)"
+        );
+        assert_eq!(
+            lint_totals_line(&findings, 2, false),
+            "lint: 1 error, 1 warning"
+        );
+
+        // format_line_range & diff_file_label
+        assert_eq!(format_line_range(5, 5), "5");
+        assert_eq!(format_line_range(5, 9), "5-9");
+        assert_eq!(
+            diff_file_label(Path::new("/a/b/compose.yaml"), Path::new("/a/b")),
+            "compose.yaml"
+        );
+        assert_eq!(
+            diff_file_label(Path::new("/other/compose.yaml"), Path::new("/a/b")),
+            "/other/compose.yaml"
+        );
+
+        // select_spans_for_field: exact, prefix, and >8 available sources error
+        let spans: Vec<ProvenanceSpan> = (0..10)
+            .map(|i| ProvenanceSpan {
+                source: format!("slurm.field_{i}"),
+                section: Some("sbatch".into()),
+                start_line: i + 1,
+                end_line: i + 1,
+            })
+            .collect();
+        let exact = select_spans_for_field(&spans, "slurm.field_1").expect("exact");
+        assert_eq!(exact.len(), 1);
+        let prefix = select_spans_for_field(&spans, "slurm.field_").expect("prefix");
+        assert_eq!(prefix.len(), 10);
+        let err = select_spans_for_field(&spans, "slurm.nope").expect_err("unknown field");
+        assert!(err.to_string().contains("available sources:"), "{err:#}");
+
+        // print_fix_summary branches
+        print_fix_summary(false, false, &[], None, "");
+        print_fix_summary(true, true, &[], None, "");
+        print_fix_summary(true, false, &[], None, "");
+        print_fix_summary(
+            true,
+            false,
+            &[AppliedFix {
+                service: "app".into(),
+                field: "services.app.depends_on".into(),
+                code: "HPC001",
+                description: "explicit condition".into(),
+            }],
+            None,
+            " -f compose.yaml",
+        );
     }
 }

@@ -2134,3 +2134,1377 @@ fn copy_dir_all(src: &Path, dst: &Path) {
         }
     }
 }
+
+fn reseal_bundle_checksums(dir: &Path) {
+    let digests = super::allowlist::hash_bundle_files(dir).expect("hash bundle files");
+    super::allowlist::write_sha256sums(&dir.join(super::allowlist::CHECKSUMS_FILE_NAME), &digests)
+        .expect("write SHA256SUMS");
+}
+
+#[test]
+fn verify_run_bundle_rejects_sha256sums_schema_optional_and_unbound_file_errors() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let record = sample_rich_job_fixture(tmp.path(), "9901");
+    fs::write(
+        tmp.path().join(".hpc-compose/9901/events.jsonl"),
+        "{\"seq\":1,\"ts_unix\":1700000000,\"attempt\":0,\"kind\":\"job.started\",\"is_resume\":false}\n",
+    )
+    .expect("events");
+    let base_out = tmp.path().join("base-bundle");
+    export_run_bundle(
+        &[record],
+        &RunBundleExportOptions {
+            out_dir: base_out.clone(),
+            include_logs: false,
+            include_artifacts: true,
+            include_annotations: false,
+            tarball: false,
+            ro_crate: false,
+            known_secrets: BTreeSet::new(),
+            archive_boundary: None,
+            report_generator: None,
+            badge_generator: None,
+        },
+    )
+    .expect("export base");
+
+    // 1. Missing bundle dir & missing SHA256SUMS & SHA256SUMS as directory
+    assert!(verify_run_bundle(&tmp.path().join("nope")).is_err());
+    let missing_sums = tmp.path().join("missing-sums");
+    copy_dir_all(&base_out, &missing_sums);
+    fs::remove_file(missing_sums.join(super::allowlist::CHECKSUMS_FILE_NAME)).expect("rm sums");
+    assert!(
+        verify_run_bundle(&missing_sums)
+            .expect_err("missing sums")
+            .to_string()
+            .contains("is missing SHA256SUMS")
+    );
+    fs::create_dir_all(missing_sums.join(super::allowlist::CHECKSUMS_FILE_NAME)).expect("dir sums");
+    assert!(
+        verify_run_bundle(&missing_sums)
+            .expect_err("dir sums")
+            .to_string()
+            .contains("is not a regular file")
+    );
+
+    // 2. Oversized SHA256SUMS (> 16 MiB)
+    let big_sums = tmp.path().join("big-sums");
+    copy_dir_all(&base_out, &big_sums);
+    let f = fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(big_sums.join(super::allowlist::CHECKSUMS_FILE_NAME))
+        .expect("open sums");
+    f.set_len(16 * 1024 * 1024 + 1).expect("set_len");
+    assert!(
+        verify_run_bundle(&big_sums)
+            .expect_err("oversized sums")
+            .to_string()
+            .contains("exceeds maximum allowed size")
+    );
+
+    // 3. Malformed line, invalid digest, unsafe path, duplicate path in SHA256SUMS
+    let bad_sums = tmp.path().join("bad-sums");
+    copy_dir_all(&base_out, &bad_sums);
+    let sums_path = bad_sums.join(super::allowlist::CHECKSUMS_FILE_NAME);
+    fs::write(&sums_path, "not-a-valid-line\n").expect("malformed");
+    assert!(
+        verify_run_bundle(&bad_sums)
+            .expect_err("malformed")
+            .to_string()
+            .contains("malformed SHA256SUMS entry")
+    );
+    fs::write(&sums_path, "zzzz  bundle-receipt.json\n").expect("bad hex");
+    assert!(
+        verify_run_bundle(&bad_sums)
+            .expect_err("bad digest")
+            .to_string()
+            .contains("invalid SHA-256 digest")
+    );
+    let valid_hex = "a".repeat(64);
+    fs::write(&sums_path, format!("{valid_hex}  ../escape.txt\n")).expect("unsafe");
+    assert!(
+        verify_run_bundle(&bad_sums)
+            .expect_err("unsafe path")
+            .to_string()
+            .contains("path traversal")
+    );
+    fs::write(
+        &sums_path,
+        format!("{valid_hex}  bundle-receipt.json\n{valid_hex}  bundle-receipt.json\n"),
+    )
+    .expect("dup");
+    assert!(
+        verify_run_bundle(&bad_sums)
+            .expect_err("duplicate path")
+            .to_string()
+            .contains("duplicate path")
+    );
+
+    // 4. Bad bundle-receipt.json schema_version & bad redaction-report.json schema_version
+    let bad_receipt_ver = tmp.path().join("bad-receipt-ver");
+    copy_dir_all(&base_out, &bad_receipt_ver);
+    let rp = bad_receipt_ver.join(RECEIPT_FILE_NAME);
+    let mut rj: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&rp).unwrap()).unwrap();
+    rj["schema_version"] = serde_json::json!(999);
+    fs::write(&rp, serde_json::to_string_pretty(&rj).unwrap()).unwrap();
+    reseal_bundle_checksums(&bad_receipt_ver);
+    assert!(
+        verify_run_bundle(&bad_receipt_ver)
+            .expect_err("bad receipt schema")
+            .to_string()
+            .contains("unsupported bundle-receipt.json schema_version")
+    );
+
+    let bad_redaction_ver = tmp.path().join("bad-redaction-ver");
+    copy_dir_all(&base_out, &bad_redaction_ver);
+    let rrp = bad_redaction_ver.join(super::allowlist::REDACTION_REPORT_FILE_NAME);
+    let mut rrj: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&rrp).unwrap()).unwrap();
+    rrj["schema_version"] = serde_json::json!(999);
+    fs::write(&rrp, serde_json::to_string_pretty(&rrj).unwrap()).unwrap();
+    reseal_bundle_checksums(&bad_redaction_ver);
+    assert!(
+        verify_run_bundle(&bad_redaction_ver)
+            .expect_err("bad redaction schema")
+            .to_string()
+            .contains("unsupported redaction-report.json schema_version")
+    );
+
+    // 5. Optional report.html, badge.svg, provenance.intoto.jsonl binding errors
+    // report_html_sha256 present while report_included=false
+    let bad_rep_flag = tmp.path().join("bad-rep-flag");
+    copy_dir_all(&base_out, &bad_rep_flag);
+    let mut rj: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(bad_rep_flag.join(RECEIPT_FILE_NAME)).unwrap())
+            .unwrap();
+    rj["report_included"] = serde_json::json!(false);
+    rj["report_html_sha256"] = serde_json::json!("a".repeat(64));
+    fs::write(
+        bad_rep_flag.join(RECEIPT_FILE_NAME),
+        serde_json::to_string_pretty(&rj).unwrap(),
+    )
+    .unwrap();
+    reseal_bundle_checksums(&bad_rep_flag);
+    assert!(
+        verify_run_bundle(&bad_rep_flag)
+            .expect_err("report_html_sha256 with report_included=false")
+            .to_string()
+            .contains("records report_html_sha256 while report_included=false")
+    );
+
+    // report_included=true with missing report.html
+    let missing_rep = tmp.path().join("missing-rep");
+    copy_dir_all(&base_out, &missing_rep);
+    let mut rj: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(missing_rep.join(RECEIPT_FILE_NAME)).unwrap())
+            .unwrap();
+    rj["report_included"] = serde_json::json!(true);
+    fs::write(
+        missing_rep.join(RECEIPT_FILE_NAME),
+        serde_json::to_string_pretty(&rj).unwrap(),
+    )
+    .unwrap();
+    reseal_bundle_checksums(&missing_rep);
+    assert!(
+        verify_run_bundle(&missing_rep)
+            .expect_err("report_included=true but missing")
+            .to_string()
+            .contains("declares report_included=true, but report.html is missing")
+    );
+
+    // extra report.html without report_included=true
+    let extra_rep = tmp.path().join("extra-rep");
+    copy_dir_all(&base_out, &extra_rep);
+    fs::write(
+        extra_rep.join(super::allowlist::REPORT_FILE_NAME),
+        "<html></html>",
+    )
+    .unwrap();
+    reseal_bundle_checksums(&extra_rep);
+    assert!(
+        verify_run_bundle(&extra_rep)
+            .expect_err("extra report.html")
+            .to_string()
+            .contains("contains report.html without report_included=true")
+    );
+
+    // badge_svg_sha256 while badge_included=false
+    let bad_badge_flag = tmp.path().join("bad-badge-flag");
+    copy_dir_all(&base_out, &bad_badge_flag);
+    let mut rj: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(bad_badge_flag.join(RECEIPT_FILE_NAME)).unwrap())
+            .unwrap();
+    rj["badge_included"] = serde_json::json!(false);
+    rj["badge_svg_sha256"] = serde_json::json!("a".repeat(64));
+    fs::write(
+        bad_badge_flag.join(RECEIPT_FILE_NAME),
+        serde_json::to_string_pretty(&rj).unwrap(),
+    )
+    .unwrap();
+    reseal_bundle_checksums(&bad_badge_flag);
+    assert!(
+        verify_run_bundle(&bad_badge_flag)
+            .expect_err("badge sha with false")
+            .to_string()
+            .contains("records badge_svg_sha256 while badge_included=false")
+    );
+
+    // badge_included=true without badge_svg_sha256
+    let missing_badge = tmp.path().join("missing-badge");
+    copy_dir_all(&base_out, &missing_badge);
+    let mut rj: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(missing_badge.join(RECEIPT_FILE_NAME)).unwrap())
+            .unwrap();
+    rj["badge_included"] = serde_json::json!(true);
+    fs::write(
+        missing_badge.join(RECEIPT_FILE_NAME),
+        serde_json::to_string_pretty(&rj).unwrap(),
+    )
+    .unwrap();
+    reseal_bundle_checksums(&missing_badge);
+    assert!(
+        verify_run_bundle(&missing_badge)
+            .expect_err("badge_included without sha")
+            .to_string()
+            .contains("declares badge_included=true, but badge_svg_sha256 is missing")
+    );
+
+    // extra badge.svg without badge_included=true
+    let extra_badge = tmp.path().join("extra-badge");
+    copy_dir_all(&base_out, &extra_badge);
+    fs::write(
+        extra_badge.join(super::allowlist::BADGE_FILE_NAME),
+        "<svg/>",
+    )
+    .unwrap();
+    reseal_bundle_checksums(&extra_badge);
+    assert!(
+        verify_run_bundle(&extra_badge)
+            .expect_err("extra badge.svg")
+            .to_string()
+            .contains("contains badge.svg without badge_included=true")
+    );
+
+    // provenance_statement_included=true while provenance.intoto.jsonl missing
+    let missing_prov = tmp.path().join("missing-prov");
+    copy_dir_all(&base_out, &missing_prov);
+    fs::remove_file(missing_prov.join(PROVENANCE_STATEMENT_FILE_NAME)).unwrap();
+    reseal_bundle_checksums(&missing_prov);
+    assert!(
+        verify_run_bundle(&missing_prov)
+            .expect_err("missing provenance")
+            .to_string()
+            .contains("declares provenance_statement_included=true")
+    );
+
+    // 6. Unbound events.jsonl, app_metrics.jsonl, annotations.jsonl, artifact-manifest.json
+    // Unbound events.jsonl
+    let unbound_events = tmp.path().join("unbound-events");
+    copy_dir_all(&base_out, &unbound_events);
+    let mut rj: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(unbound_events.join(RECEIPT_FILE_NAME)).unwrap())
+            .unwrap();
+    rj["jobs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("events_sha256");
+    fs::write(
+        unbound_events.join(RECEIPT_FILE_NAME),
+        serde_json::to_string_pretty(&rj).unwrap(),
+    )
+    .unwrap();
+    reseal_bundle_checksums(&unbound_events);
+    assert!(
+        verify_run_bundle(&unbound_events)
+            .expect_err("unbound events")
+            .to_string()
+            .contains("without an events_sha256 binding")
+    );
+
+    // Unbound app_metrics.jsonl
+    let unbound_app = tmp.path().join("unbound-app");
+    copy_dir_all(&base_out, &unbound_app);
+    fs::write(
+        unbound_app.join(".hpc-compose/9901/app_metrics.jsonl"),
+        "{\"ts\":\"2026-04-10T10:00:00Z\",\"name\":\"loss\",\"value\":1.0}\n",
+    )
+    .unwrap();
+    reseal_bundle_checksums(&unbound_app);
+    assert!(
+        verify_run_bundle(&unbound_app)
+            .expect_err("unbound app_metrics")
+            .to_string()
+            .contains("without an app_metrics_sha256 binding")
+    );
+
+    // Unbound annotations.jsonl
+    let unbound_ann = tmp.path().join("unbound-ann");
+    copy_dir_all(&base_out, &unbound_ann);
+    fs::write(
+        unbound_ann.join(".hpc-compose/9901/annotations.jsonl"),
+        "{\"ts\":1,\"text\":\"note\"}\n",
+    )
+    .unwrap();
+    reseal_bundle_checksums(&unbound_ann);
+    assert!(
+        verify_run_bundle(&unbound_ann)
+            .expect_err("unbound annotations")
+            .to_string()
+            .contains("without an annotations_sha256 binding")
+    );
+
+    // Unbound artifact-manifest.json
+    let unbound_art = tmp.path().join("unbound-art");
+    copy_dir_all(&base_out, &unbound_art);
+    let mut rj: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(unbound_art.join(RECEIPT_FILE_NAME)).unwrap())
+            .unwrap();
+    rj["jobs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("artifact_manifest_sha256");
+    fs::write(
+        unbound_art.join(RECEIPT_FILE_NAME),
+        serde_json::to_string_pretty(&rj).unwrap(),
+    )
+    .unwrap();
+    reseal_bundle_checksums(&unbound_art);
+    assert!(
+        verify_run_bundle(&unbound_art)
+            .expect_err("unbound artifact manifest")
+            .to_string()
+            .contains("without an artifact_manifest_sha256 binding")
+    );
+
+    // 7. verify_receipt_binding: absent file vs digest mismatch
+    let bad_binding = tmp.path().join("bad-binding");
+    copy_dir_all(&base_out, &bad_binding);
+    let mut rj: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(bad_binding.join(RECEIPT_FILE_NAME)).unwrap())
+            .unwrap();
+    rj["jobs"][0]["record_sha256"] = serde_json::json!("f".repeat(64));
+    fs::write(
+        bad_binding.join(RECEIPT_FILE_NAME),
+        serde_json::to_string_pretty(&rj).unwrap(),
+    )
+    .unwrap();
+    reseal_bundle_checksums(&bad_binding);
+    assert!(
+        verify_run_bundle(&bad_binding)
+            .expect_err("receipt digest mismatch")
+            .to_string()
+            .contains("digest mismatch")
+    );
+
+    // 8. verify_exported_artifact_payload_digests: manifest references payload missing from SHA256SUMS
+    let missing_payload = tmp.path().join("missing-payload");
+    copy_dir_all(&base_out, &missing_payload);
+    let art_manifest_path = missing_payload.join(".hpc-compose/9901/artifacts/manifest.json");
+    let mut am: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&art_manifest_path).unwrap()).unwrap();
+    am["file_digests"]["ghost.bin"] = serde_json::json!("b".repeat(64));
+    fs::write(
+        &art_manifest_path,
+        serde_json::to_string_pretty(&am).unwrap(),
+    )
+    .unwrap();
+    let new_am_sha = sha256_file(&art_manifest_path).unwrap();
+    let mut rj: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(missing_payload.join(RECEIPT_FILE_NAME)).unwrap())
+            .unwrap();
+    rj["jobs"][0]["artifact_manifest_sha256"] = serde_json::json!(new_am_sha);
+    fs::write(
+        missing_payload.join(RECEIPT_FILE_NAME),
+        serde_json::to_string_pretty(&rj).unwrap(),
+    )
+    .unwrap();
+    reseal_bundle_checksums(&missing_payload);
+    assert!(
+        verify_run_bundle(&missing_payload)
+            .expect_err("missing artifact payload")
+            .to_string()
+            .contains("is missing from SHA256SUMS")
+    );
+}
+
+#[test]
+fn verify_archive_replay_in_dir_rejects_missing_record_missing_events_bad_jsonl_and_non_monotonic_seq()
+ {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let record = sample_rich_job_fixture(tmp.path(), "9902");
+    fs::write(
+        tmp.path().join(".hpc-compose/9902/events.jsonl"),
+        "{\"seq\":1,\"ts_unix\":1700000000,\"attempt\":0,\"kind\":\"job.started\",\"is_resume\":false}\n",
+    )
+    .expect("events");
+    let out_dir = tmp.path().join("replay-bundle");
+    let exported = export_run_bundle(
+        &[record],
+        &RunBundleExportOptions {
+            out_dir: out_dir.clone(),
+            include_logs: false,
+            include_artifacts: false,
+            include_annotations: false,
+            tarball: false,
+            ro_crate: false,
+            known_secrets: BTreeSet::new(),
+            archive_boundary: None,
+            report_generator: None,
+            badge_generator: None,
+        },
+    )
+    .expect("export");
+
+    // 1. Missing record fails
+    let mut ghost_job = exported.receipt.jobs[0].clone();
+    ghost_job.job_id = "does-not-exist".to_string();
+    assert!(
+        super::verify::verify_archive_replay_in_dir(&out_dir, &[ghost_job])
+            .expect_err("missing record")
+            .to_string()
+            .contains("bundle replay check failed loading job")
+    );
+
+    // 2. Receipt records events_sha256 but events.jsonl missing
+    let no_events = tmp.path().join("no-events");
+    copy_dir_all(&out_dir, &no_events);
+    fs::remove_file(no_events.join(".hpc-compose/9902/events.jsonl")).unwrap();
+    assert!(
+        super::verify::verify_archive_replay_in_dir(&no_events, &exported.receipt.jobs)
+            .expect_err("missing events")
+            .to_string()
+            .contains("events.jsonl is missing")
+    );
+
+    // 3. Malformed JSONL line in events.jsonl
+    let bad_jsonl = tmp.path().join("bad-jsonl");
+    copy_dir_all(&out_dir, &bad_jsonl);
+    fs::write(
+        bad_jsonl.join(".hpc-compose/9902/events.jsonl"),
+        "{not-json\n",
+    )
+    .unwrap();
+    assert!(
+        super::verify::verify_archive_replay_in_dir(&bad_jsonl, &exported.receipt.jobs)
+            .expect_err("bad jsonl")
+            .to_string()
+            .contains("malformed line(s)")
+    );
+
+    // 4. Non-monotonic seq in events.jsonl
+    let bad_seq = tmp.path().join("bad-seq");
+    copy_dir_all(&out_dir, &bad_seq);
+    let ev1 = serde_json::json!({
+        "seq": 5,
+        "ts_unix": 1_700_000_000,
+        "attempt": 0,
+        "kind": "job.started",
+        "is_resume": false
+    });
+    let ev2 = serde_json::json!({
+        "seq": 5,
+        "ts_unix": 1_700_000_005,
+        "attempt": 0,
+        "kind": "job.finished",
+        "job_status": "COMPLETED",
+        "exit_code": 0
+    });
+    fs::write(
+        bad_seq.join(".hpc-compose/9902/events.jsonl"),
+        format!("{ev1}\n{ev2}\n"),
+    )
+    .unwrap();
+    assert!(
+        super::verify::verify_archive_replay_in_dir(&bad_seq, &exported.receipt.jobs)
+            .expect_err("non-monotonic seq")
+            .to_string()
+            .contains("non-monotonic seq")
+    );
+}
+
+#[test]
+fn verify_bundle_trust_and_tarball_security_and_no_clobber_packaging() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let record = sample_rich_job_fixture(tmp.path(), "9903");
+    let out_dir = tmp.path().join("trust-bundle");
+    let exported = export_run_bundle(
+        &[record],
+        &RunBundleExportOptions {
+            out_dir: out_dir.clone(),
+            include_logs: false,
+            include_artifacts: false,
+            include_annotations: false,
+            tarball: true,
+            ro_crate: false,
+            known_secrets: BTreeSet::new(),
+            archive_boundary: None,
+            report_generator: None,
+            badge_generator: None,
+        },
+    )
+    .expect("export");
+
+    let keypair = ssh_key::private::Ed25519Keypair::from_seed(&[21u8; 32]);
+    let priv_key = ssh_key::PrivateKey::new(keypair.into(), "author@cluster").expect("priv");
+    let pub_path = tmp.path().join("author.pub");
+    fs::write(
+        &pub_path,
+        format!("{}\n", priv_key.public_key().to_openssh().unwrap()),
+    )
+    .unwrap();
+    let pub_str = pub_path.to_str().unwrap();
+
+    // 1. Unsigned directory rejected when trust anchor supplied
+    assert!(
+        verify_run_bundle_with_trust(&out_dir, Some(pub_str), None)
+            .expect_err("unsigned dir with anchor")
+            .to_string()
+            .contains("is unsigned; trust policy")
+    );
+
+    // 2. Empty SIGNATURES/ dir: unsigned returns trust=None, with anchor fails
+    let sig_dir = out_dir.join(crate::signing::SIGNATURES_DIR_NAME);
+    fs::create_dir_all(&sig_dir).unwrap();
+    let ok_empty_sig = verify_run_bundle(&out_dir).expect("empty sig dir ok unsigned");
+    assert!(ok_empty_sig.trust.is_none());
+    assert!(
+        verify_run_bundle_with_trust(&out_dir, Some(pub_str), None)
+            .expect_err("empty sigs with anchor")
+            .to_string()
+            .contains("contains no .sshsig files")
+    );
+
+    // 3. Invalid .sshsig fails with anchor
+    let bad_pem = ssh_key::SshSig::sign(
+        &priv_key,
+        crate::trust::SignatureNamespace::BundleV1.as_str(),
+        ssh_key::HashAlg::Sha512,
+        b"wrong-bytes",
+    )
+    .unwrap()
+    .to_pem(ssh_key::LineEnding::LF)
+    .unwrap();
+    fs::write(sig_dir.join("author.sshsig"), &bad_pem).unwrap();
+    assert!(
+        verify_run_bundle_with_trust(&out_dir, Some(pub_str), None)
+            .expect_err("bad sig with anchor")
+            .to_string()
+            .contains("bundle signature verification failed")
+    );
+
+    // 4. Valid .sshsig in SIGNATURES/: unsigned -> PresentUnverified; with anchor -> Verified
+    let sums_bytes = fs::read(out_dir.join(super::allowlist::CHECKSUMS_FILE_NAME)).unwrap();
+    let good_pem = ssh_key::SshSig::sign(
+        &priv_key,
+        crate::trust::SignatureNamespace::BundleV1.as_str(),
+        ssh_key::HashAlg::Sha512,
+        &sums_bytes,
+    )
+    .unwrap()
+    .to_pem(ssh_key::LineEnding::LF)
+    .unwrap();
+    fs::write(sig_dir.join("author.sshsig"), &good_pem).unwrap();
+
+    let unverified = verify_run_bundle(&out_dir).expect("unsigned with sig");
+    assert_eq!(
+        unverified.trust.as_ref().unwrap().signature_status,
+        crate::trust::SignatureStatus::PresentUnverified
+    );
+    let verified =
+        verify_run_bundle_with_trust(&out_dir, Some(pub_str), None).expect("verified dir");
+    assert_eq!(
+        verified.trust.as_ref().unwrap().signature_status,
+        crate::trust::SignatureStatus::Verified
+    );
+
+    // 5. Symlinked bundle path rejected
+    #[cfg(unix)]
+    {
+        let sym = tmp.path().join("bundle-link");
+        std::os::unix::fs::symlink(&out_dir, &sym).unwrap();
+        assert!(
+            verify_run_bundle_with_trust(&sym, None, None)
+                .expect_err("symlinked target")
+                .to_string()
+                .contains("refusing to verify symlinked bundle path")
+        );
+    }
+
+    // 6. Tarball no-clobber & deterministic rebuild WITH SIGNATURES/
+    let tarball_path = exported.tarball_path.expect("tarball");
+    let sha_path = PathBuf::from(format!("{}.sha256", tarball_path.display()));
+    // Existing tarball blocks build_bundle_tarball_no_clobber
+    assert!(
+        super::tarball::build_bundle_tarball_no_clobber(&out_dir)
+            .expect_err("existing tarball must not be clobbered")
+            .to_string()
+            .contains("already exists")
+    );
+    fs::remove_file(&tarball_path).unwrap();
+    // Existing .sha256 blocks build_bundle_tarball_no_clobber
+    assert!(
+        super::tarball::build_bundle_tarball_no_clobber(&out_dir)
+            .expect_err("existing .sha256 must not be clobbered")
+            .to_string()
+            .contains("already exists")
+    );
+    fs::remove_file(&sha_path).unwrap();
+
+    // Deterministic tarball including SIGNATURES/
+    let (tar1, sha1) =
+        super::tarball::build_bundle_tarball_no_clobber(&out_dir).expect("tarball with sigs 1");
+    let tar2_tmp = tmp.path().join("second.tar.gz");
+    let sha2 =
+        super::tarball::write_deterministic_bundle_tarball(&out_dir, "trust-bundle", &tar2_tmp)
+            .expect("tarball with sigs 2");
+    assert_eq!(
+        sha1, sha2,
+        "signed bundle tarballs must be byte-deterministic"
+    );
+
+    // write_new_file_no_clobber & publish_file_no_clobber reject AlreadyExists
+    let existing = tmp.path().join("existing.txt");
+    fs::write(&existing, b"keep").unwrap();
+    assert!(super::tarball::write_new_file_no_clobber(&existing, b"new").is_err());
+    assert!(super::tarball::publish_file_no_clobber(&tar2_tmp, &existing).is_err());
+
+    // 7. Tarball sidecar .sha256 and .sha256.sshsig verification errors & success
+    // Valid tarball + valid tarball .sha256.sshsig passes with anchor
+    let tar_sha_bytes = fs::read(&sha_path).unwrap();
+    let tar_sig_path = crate::signing::sidecar_signature_path(&sha_path);
+    let good_tar_sig = ssh_key::SshSig::sign(
+        &priv_key,
+        crate::trust::SignatureNamespace::TarballV1.as_str(),
+        ssh_key::HashAlg::Sha512,
+        &tar_sha_bytes,
+    )
+    .unwrap()
+    .to_pem(ssh_key::LineEnding::LF)
+    .unwrap();
+    fs::write(&tar_sig_path, &good_tar_sig).unwrap();
+    let verified_tar =
+        verify_run_bundle_with_trust(&tar1, Some(pub_str), None).expect("verified signed tarball");
+    assert_eq!(
+        verified_tar.trust.as_ref().unwrap().signature_status,
+        crate::trust::SignatureStatus::Verified
+    );
+
+    // Invalid tarball .sha256.sshsig fails
+    fs::write(&tar_sig_path, &bad_pem).unwrap();
+    assert!(
+        verify_run_bundle_with_trust(&tar1, Some(pub_str), None)
+            .expect_err("bad tarball sig")
+            .to_string()
+            .contains("tarball signature verification failed")
+    );
+    fs::remove_file(&tar_sig_path).unwrap();
+
+    // Empty .sha256, malformed .sha256, mismatched .sha256
+    fs::write(&sha_path, "").unwrap();
+    assert!(
+        verify_run_bundle_with_trust(&tar1, None, None)
+            .expect_err("empty sha256")
+            .to_string()
+            .contains("empty checksum file")
+    );
+    fs::write(&sha_path, "malformed-line\n").unwrap();
+    assert!(
+        verify_run_bundle_with_trust(&tar1, None, None)
+            .expect_err("malformed sha256")
+            .to_string()
+            .contains("malformed checksum line")
+    );
+    fs::write(
+        &sha_path,
+        format!("{}  trust-bundle.tar.gz\n", "0".repeat(64)),
+    )
+    .unwrap();
+    assert!(
+        verify_run_bundle_with_trust(&tar1, None, None)
+            .expect_err("sha mismatch")
+            .to_string()
+            .contains("tarball SHA-256 mismatch")
+    );
+
+    // 8. Craft malicious tarballs: symlink entry, duplicate file path, max_total_bytes exceeded
+    let write_gz_tar =
+        |path: &Path, build_fn: &dyn Fn(&mut tar::Builder<flate2::write::GzEncoder<fs::File>>)| {
+            let f = fs::File::create(path).unwrap();
+            let enc = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+            let mut builder = tar::Builder::new(enc);
+            build_fn(&mut builder);
+            builder.into_inner().unwrap().finish().unwrap();
+        };
+
+    // Symlink entry inside tarball
+    let sym_tar = tmp.path().join("sym.tar.gz");
+    write_gz_tar(&sym_tar, &|builder| {
+        let mut hdr = tar::Header::new_gnu();
+        hdr.set_entry_type(tar::EntryType::Symlink);
+        hdr.set_size(0);
+        hdr.set_mode(0o777);
+        hdr.set_cksum();
+        builder
+            .append_link(&mut hdr, "pkg/link", "/etc/passwd")
+            .unwrap();
+    });
+    assert!(
+        super::verify::verify_run_bundle_tarball_with_limits(&sym_tar, None, 100, 1024 * 1024)
+            .expect_err("symlink entry")
+            .to_string()
+            .contains("disallowed non-regular tar entry type")
+    );
+
+    // Duplicate path inside tarball (fails create_new)
+    let dup_tar = tmp.path().join("dup.tar.gz");
+    write_gz_tar(&dup_tar, &|builder| {
+        for _ in 0..2 {
+            let data = b"hello";
+            let mut hdr = tar::Header::new_gnu();
+            hdr.set_size(data.len() as u64);
+            hdr.set_mode(0o644);
+            hdr.set_cksum();
+            builder
+                .append_data(&mut hdr, "pkg/file.txt", &data[..])
+                .unwrap();
+        }
+    });
+    assert!(
+        super::verify::verify_run_bundle_tarball_with_limits(&dup_tar, None, 100, 1024 * 1024)
+            .is_err()
+    );
+
+    // max_total_bytes exceeded
+    let small_limit_tar = tmp.path().join("limit.tar.gz");
+    write_gz_tar(&small_limit_tar, &|builder| {
+        let data = [b'x'; 128];
+        let mut hdr = tar::Header::new_gnu();
+        hdr.set_size(data.len() as u64);
+        hdr.set_mode(0o644);
+        hdr.set_cksum();
+        builder
+            .append_data(&mut hdr, "pkg/big.bin", &data[..])
+            .unwrap();
+    });
+    assert!(
+        super::verify::verify_run_bundle_tarball_with_limits(&small_limit_tar, None, 100, 32)
+            .expect_err("max_total_bytes exceeded")
+            .to_string()
+            .contains("exceeds maximum allowed decompressed size")
+    );
+}
+
+#[test]
+fn allowlist_scrub_cli_flags_urls_sensitive_yaml_json_offsets_text_lines_and_metric_rows() {
+    // 1. redact_config_snapshot_yaml_with_scope:
+    //    - preserves existing valid redacted_fingerprints
+    //    - scrubs CLI secret flags in Sequence AND String command/entrypoint
+    //    - scrubs IPv6+port URLs, host+port+fragment URLs, and non-URLs
+    //    - redacts sensitive YAML values (Null, Sequence, Mapping, scalar) & sorts nested JSON
+    //    - removes non-sequence phases/extract and redacts sequence patterns
+    let mut redactor = PublishRedactor::new();
+    let known_secrets = BTreeSet::from(["super-secret-value".to_string()]);
+    let raw_yaml = r#"
+name: demo
+redacted_fingerprints:
+  services.legacy.command: "<redacted:deadbeef>"
+  services.legacy.invalid: "not-a-token"
+slurm:
+  nodes: 1
+  phases: not-a-sequence
+  extract: not-a-sequence
+services:
+  seq_svc:
+    image: alpine:3.21
+    command: ["python", "--api-key", "super-secret-value", "--token=inline-tok", 42]
+    entrypoint: "sh -c --password=pw --secret mysec"
+    wrap: "/opt/bin/nsys profile"
+    prepare:
+      api_token:
+        nested_null: null
+        nested_list: ["a", "b"]
+        nested_map: { k: "v" }
+    readiness:
+      type: http
+      url: "https://user:pass@[::1]:8443/health?token=abc"
+      command: "curl https://[::1]/ready#frag"
+  str_svc:
+    image: alpine:3.21
+    wrap: 12345
+    readiness:
+      type: http
+      url: "plain-no-scheme"
+"#;
+    let out = redact_config_snapshot_yaml_with_scope(
+        raw_yaml,
+        &mut redactor,
+        &known_secrets,
+        b"scope-key-1",
+    )
+    .expect("redacted yaml");
+    assert!(!out.contains("super-secret-value"));
+    assert!(!out.contains("inline-tok"));
+    assert!(!out.contains("mysec"));
+    assert!(!out.contains("user:pass"));
+    let parsed: serde_norway::Value = serde_norway::from_str(&out).expect("parse yaml");
+    assert_eq!(
+        parsed["redacted_fingerprints"]["services.legacy.command"].as_str(),
+        Some("<redacted:deadbeef>")
+    );
+    assert!(
+        parsed["redacted_fingerprints"]
+            .get("services.legacy.invalid")
+            .is_none()
+    );
+    assert!(parsed["slurm"].get("phases").is_none());
+    assert!(parsed["slurm"].get("extract").is_none());
+    assert!(is_redacted_fingerprint_token(
+        parsed["redacted_fingerprints"]["services.seq_svc.command"]
+            .as_str()
+            .expect("cmd fp")
+    ));
+    assert!(is_redacted_fingerprint_token(
+        parsed["redacted_fingerprints"]["services.seq_svc.entrypoint"]
+            .as_str()
+            .expect("ep fp")
+    ));
+    assert!(is_redacted_fingerprint_token(
+        parsed["redacted_fingerprints"]["services.seq_svc.readiness.url"]
+            .as_str()
+            .expect("url fp")
+    ));
+
+    // 2. scrub_log_bytes_with_offset_map + LogOffsetMap::translate + scrub_log_line + redact_sensitive_json_value
+    let mut log_redactor = PublishRedactor::new();
+    let secrets = BTreeSet::from(["secret-in-plain".to_string()]);
+    let raw_log = concat!(
+        "plain unchanged line\n",
+        "{\"api_key\":{\"a\":null,\"b\":true,\"c\":42,\"d\":\"<redacted>\",\"e\":[\"val\"]}}\r\n",
+        "[\"ok\",\"secret-in-plain\"]\n",
+        "{\"clean\":\"unchanged\"}\n",
+        "no-trailing-newline"
+    );
+    let (scrubbed_bytes, offset_map) = super::allowlist::scrub_log_bytes_with_offset_map(
+        raw_log.as_bytes(),
+        &mut log_redactor,
+        &secrets,
+    );
+    let scrubbed_str = String::from_utf8(scrubbed_bytes).expect("utf8");
+    assert!(!scrubbed_str.contains("secret-in-plain"));
+    assert!(scrubbed_str.contains("\"<redacted>\""));
+
+    // LogOffsetMap::translate edge cases
+    assert_eq!(offset_map.translate(0), Some(0));
+    // Interior offset inside unchanged line 1
+    assert_eq!(offset_map.translate(5), Some(5));
+    // Start of changed JSON line 2 maps to its new_start; interior offset inside changed line returns None
+    let line2_start = "plain unchanged line\n".len() as u64;
+    assert_eq!(offset_map.translate(line2_start), Some(line2_start));
+    assert_eq!(offset_map.translate(line2_start + 3), None);
+    // Exact EOF translates to new_total_len; past EOF returns None
+    assert_eq!(
+        offset_map.translate(raw_log.len() as u64),
+        Some(scrubbed_str.len() as u64)
+    );
+    assert_eq!(offset_map.translate(raw_log.len() as u64 + 1), None);
+
+    // 3. validate_safe_relative_path
+    assert!(super::allowlist::validate_safe_relative_path("").is_err());
+    assert!(super::allowlist::validate_safe_relative_path("/abs/path").is_err());
+    assert!(super::allowlist::validate_safe_relative_path("../escape").is_err());
+    assert!(super::allowlist::validate_safe_relative_path("./dot").is_err());
+    super::allowlist::validate_safe_relative_path("a/b/c.json").expect("valid rel path");
+
+    // 4. redact_metric_row: non-object value + cpu.jsonl vs gpu.jsonl
+    let mut scalar_row = serde_json::json!("leaked secret-in-plain");
+    redact_metric_row(&mut scalar_row, "gpu.jsonl", &mut log_redactor, &secrets);
+    assert!(!scalar_row.as_str().unwrap().contains("secret-in-plain"));
+
+    let mut cpu_row = serde_json::json!({
+        "node": "compute-node-99",
+        "note": "has secret-in-plain"
+    });
+    redact_metric_row(&mut cpu_row, "cpu.jsonl", &mut log_redactor, &secrets);
+    assert_ne!(cpu_row["node"].as_str(), Some("compute-node-99"));
+    assert!(
+        !cpu_row["note"]
+            .as_str()
+            .unwrap()
+            .contains("secret-in-plain")
+    );
+
+    // 5. RunBundleVerifyReport::text_lines for Failed, Verified, PresentUnverified, Unsigned, and empty jobs
+    let base_receipt = RunBundleReceipt {
+        schema_version: BUNDLE_RECEIPT_SCHEMA_VERSION,
+        export_policy_version: BUNDLE_EXPORT_POLICY_VERSION,
+        tool_version: "0.5.4".into(),
+        exported_at_unix: 1_700_000_000,
+        primary_job_id: "101".into(),
+        jobs: Vec::new(),
+        omissions: Vec::new(),
+        replay_verified: true,
+        ro_crate_included: false,
+        report_included: false,
+        report_html_sha256: None,
+        badge_included: false,
+        badge_svg_sha256: None,
+        provenance_statement_included: false,
+    };
+    let make_report =
+        |jobs: Vec<String>, status: crate::trust::SignatureStatus| RunBundleVerifyReport {
+            bundle_dir: PathBuf::from("/tmp/b"),
+            verified: true,
+            files_verified: 3,
+            jobs_replayed: jobs,
+            receipt: base_receipt.clone(),
+            redaction: crate::redaction::RedactionSummary::default(),
+            trust: Some(crate::trust::BundleTrustReport {
+                bundle_root_sha256: "a".repeat(64),
+                signature_status: status,
+                author_signatures: vec![crate::trust::VerifiedSignatureRecord {
+                    filename: "a.sshsig".into(),
+                    principal: "alice@hpc".into(),
+                    key_fingerprint: "SHA256:xyz".into(),
+                    namespace: "hpc-compose-bundle-v1".into(),
+                    valid: true,
+                    detail: None,
+                }],
+                witness_signatures: Vec::new(),
+                container_chain: Vec::new(),
+                policy_satisfied: status != crate::trust::SignatureStatus::Failed,
+                failures: vec!["tampered".into(), "untrusted".into()],
+            }),
+        };
+
+    let failed_lines = make_report(vec![], crate::trust::SignatureStatus::Failed).text_lines();
+    assert!(failed_lines[0].contains("0 job(s) load offline)"));
+    assert!(
+        failed_lines
+            .iter()
+            .any(|l| l.contains("signature: FAILED (tampered; untrusted)"))
+    );
+
+    let verified_lines =
+        make_report(vec!["101".into()], crate::trust::SignatureStatus::Verified).text_lines();
+    assert!(verified_lines[0].contains("1 job(s) load offline: 101)"));
+    assert!(
+        verified_lines
+            .iter()
+            .any(|l| l
+                .contains("signature: VERIFIED (alice@hpc, SHA256:xyz, hpc-compose-bundle-v1)"))
+    );
+
+    let present_lines = make_report(
+        vec!["101".into()],
+        crate::trust::SignatureStatus::PresentUnverified,
+    )
+    .text_lines();
+    assert!(
+        present_lines
+            .iter()
+            .any(|l| l.contains("signature: PRESENT BUT UNVERIFIED (1 detached .sshsig file(s)"))
+    );
+
+    let unsigned_lines = make_report(vec![], crate::trust::SignatureStatus::Unsigned).text_lines();
+    assert!(!unsigned_lines.iter().any(|l| l.contains("signature:")));
+}
+
+#[test]
+fn export_run_bundle_scrubs_annotations_state_events_metrics_and_artifact_manifests_and_omits_unsafe_entries()
+ {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let root = tmp.path();
+    let mut rec = sample_rich_job_fixture(root, "7001");
+    rec.overlay_files = vec![root.join("overlay.yaml")];
+    rec.resume_dir = Some(root.join("resume-src"));
+    rec.config_snapshot_yaml = Some(format!(
+        "version: \"2\"\nslurm:\n  account: acct-main\n  partition: gpu-a100\n  qos: high\n  reservation: res-1\n  cache_dir: {}\n  runtime_root: {}\n  chdir: {}\nx-slurm:\n  account: acct-legacy\nservices: {{}}\n",
+        root.join("cache").display(),
+        root.join("rt").display(),
+        root.join("work").display(),
+    ));
+    rec.artifact_export_dir = Some(root.join("exports/7001").display().to_string());
+    rec.cluster_profile = Some("prod-cluster-alpha".into());
+    rec.cached_artifacts = vec![root.join("cache/model.sqsh")];
+    rec.lineage = Some(JobLineage {
+        parent_job_id: "7000".into(),
+        root_job_id: "7000".into(),
+        parent_compose_file: Some(root.join("parent/compose.yaml")),
+        relation: LineageRelation::Resume,
+    });
+    let job_root = crate::job::record::runtime_job_root_for_record(&rec);
+    fs::write(
+        job_root.join(tracked_paths::HOST_FACTS_FILE_NAME),
+        serde_json::json!({
+            "schema_version": 1,
+            "nodelist": "gpu-node-[01-02]",
+            "primary_node": "gpu-node-01"
+        })
+        .to_string(),
+    )
+    .expect("write host facts");
+    let cov_dir = job_root.join(tracked_paths::METRICS_DIR_NAME);
+    fs::create_dir_all(&cov_dir).expect("cov dir");
+    fs::write(
+        tracked_paths::MetricsFile::Coverage.path_in(&cov_dir),
+        "{\"ts\":100,\"collector\":\"gpu\",\"node\":\"gpu-node-02\",\"expected_nodes\":2,\"observed_nodes\":2,\"degraded\":false}\n",
+    )
+    .expect("write coverage");
+
+    // 1. Annotations with blank line, malformed JSON line, and valid line carrying a secret.
+    fs::write(
+        job_root.join(tracked_paths::ANNOTATIONS_FILE_NAME),
+        "\n{not-json}\n{\"summary\":\"secret-token-xyz on gpu-node-01\"}\n",
+    )
+    .expect("write annotations");
+
+    // 2. Events with blank line, malformed JSON line, and rich string fields.
+    let events_path = job_root.join(tracked_paths::EVENTS_FILE_NAME);
+    fs::write(
+        &events_path,
+        concat!(
+            "\n",
+            "{torn-event}\n",
+            "{\"ts\":1700000100,\"type\":\"phase.ended\",\"node\":\"gpu-node-01\",\"service\":\"trainer\",\"request_id\":\"req-secret-token-xyz\",\"stop_reason\":\"secret-token-xyz\",\"signal\":\"SIGTERM\",\"phase\":\"train\",\"track\":\"main\",\"log_offset\":0}\n"
+        ),
+    )
+    .expect("write events");
+
+    // 3. Rich state.json exercising resume_dir, supervisor_pid, non-object service entry,
+    //    assertions status, launcher_pid/pid, nodelist, first_failure_node, and log_path.
+    let state_path = job_root.join(tracked_paths::STATE_FILE_NAME);
+    fs::write(
+        &state_path,
+        serde_json::json!({
+            "backend": "pyxis",
+            "job_status": "completed",
+            "lifecycle": "finished",
+            "job_started_at": 1700000000_u64,
+            "job_finished_at": 1700000200_u64,
+            "resume_dir": root.join("resume-src").display().to_string(),
+            "supervisor_pid": 42424,
+            "services": [
+                null,
+                {
+                    "service_name": "trainer",
+                    "name": "trainer",
+                    "failure_policy_mode": "stop_all",
+                    "stop_reason": "completed",
+                    "placement_mode": "shared",
+                    "assertions": { "status": "passed" },
+                    "launcher_pid": 1111,
+                    "pid": 2222,
+                    "nodelist": "gpu-node-[01-02]",
+                    "first_failure_node": "gpu-node-02",
+                    "log_path": root.join("private/trainer.log").display().to_string()
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write state");
+
+    // 4. Metrics dir with sampler_pid, diagnostics dir, gpu_processes.jsonl, and blank/malformed gpu lines.
+    let metrics_dir = job_root.join(tracked_paths::METRICS_DIR_NAME);
+    fs::create_dir_all(metrics_dir.join("diagnostics")).expect("diagnostics dir");
+    fs::write(
+        tracked_paths::MetricsFile::GpuProcesses.path_in(&metrics_dir),
+        "{\"pid\":\"1\"}\n",
+    )
+    .expect("gpu_processes");
+    fs::write(
+        tracked_paths::MetricsFile::Meta.path_in(&metrics_dir),
+        serde_json::json!({
+            "interval_seconds": 5,
+            "sampler_pid": 98765,
+            "collectors": [{"name": "gpu", "enabled": true, "available": true}]
+        })
+        .to_string(),
+    )
+    .expect("meta.json");
+    fs::write(
+        tracked_paths::MetricsFile::Gpu.path_in(&metrics_dir),
+        "\n{bad-gpu-row}\n{\"sampled_at\":\"2026-12-01T10:00:00Z\",\"node\":\"gpu-node-01\",\"utilization_gpu\":\"50\"}\n",
+    )
+    .expect("gpu.jsonl");
+
+    // 5. Artifacts payload with nested regular file, dotenv, symlink, and unsupported filename,
+    //    plus ArtifactManifest with bundles, warnings, resume_dir, and matched_source_paths.
+    let artifacts_dir = job_root.join(tracked_paths::ARTIFACTS_DIR_NAME);
+    let payload_dir = artifacts_dir.join(tracked_paths::ARTIFACT_PAYLOAD_DIR_NAME);
+    fs::create_dir_all(payload_dir.join("nested")).expect("nested payload dir");
+    fs::write(payload_dir.join("nested/report.txt"), b"ok-payload").expect("regular artifact");
+    fs::write(payload_dir.join(".env"), b"SECRET=1").expect("dotenv artifact");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("outside.txt"), payload_dir.join("escape.link"))
+            .expect("symlink artifact");
+        fs::write(payload_dir.join("bad\\name.txt"), b"bad").expect("backslash artifact");
+    }
+    let manifest = ArtifactManifest {
+        schema_version: 4,
+        job_id: "7001".into(),
+        collect_policy: "on_success".into(),
+        collected_at: "2026-12-01T10:03:20Z".into(),
+        job_outcome: "completed".into(),
+        attempt: Some(1),
+        is_resume: Some(false),
+        resume_dir: Some(root.join("resume-src")),
+        bundles: BTreeMap::from([(
+            "eval".to_string(),
+            crate::job::artifacts::ArtifactBundleManifest {
+                declared_source_patterns: vec![format!("{}/out/*.txt", root.display())],
+                matched_source_paths: vec![
+                    format!("{}/out/nested/report.txt", root.display()),
+                    format!("{}/out/.env", root.display()),
+                ],
+                copied_relative_paths: vec![
+                    "nested/report.txt".into(),
+                    ".env".into(),
+                    "escape.link".into(),
+                ],
+                warnings: vec!["warn secret-token-xyz".into()],
+            },
+        )]),
+        declared_source_patterns: vec![format!("{}/out/*.txt", root.display())],
+        matched_source_paths: vec![
+            format!("{}/out/nested/report.txt", root.display()),
+            format!("{}/out/.env", root.display()),
+        ],
+        copied_relative_paths: vec!["nested/report.txt".into(), ".env".into()],
+        file_digests: BTreeMap::from([
+            (
+                "nested/report.txt".into(),
+                Some("0696e6ad347112bed16f9f3b7f9f4d981df9291a5dc0e53b03aa9f6af1f5e7af".into()),
+            ),
+            (".env".into(), Some("skipme".into())),
+        ]),
+        warnings: vec!["top warning secret-token-xyz".into()],
+    };
+    fs::write(
+        artifacts_dir.join(tracked_paths::ARTIFACT_MANIFEST_FILE_NAME),
+        serde_json::to_string_pretty(&manifest).expect("serialize manifest"),
+    )
+    .expect("write manifest");
+
+    let out_dir = root.join("rich-export");
+    let report = export_run_bundle(
+        &[rec],
+        &RunBundleExportOptions {
+            out_dir: out_dir.clone(),
+            include_logs: true,
+            include_artifacts: true,
+            include_annotations: true,
+            tarball: false,
+            ro_crate: false,
+            known_secrets: BTreeSet::from(["secret-token-xyz".to_string()]),
+            archive_boundary: None,
+            report_generator: None,
+            badge_generator: None,
+        },
+    )
+    .expect("export rich bundle");
+
+    // Verify expected omissions were emitted.
+    let categories: BTreeSet<&str> = report
+        .receipt
+        .omissions
+        .iter()
+        .map(|o| o.category.as_str())
+        .collect();
+    assert!(categories.contains("malformed_events"));
+    assert!(categories.contains("diagnostics"));
+    assert!(categories.contains("gpu_processes"));
+    assert!(categories.contains("dotenv"));
+    #[cfg(unix)]
+    {
+        assert!(categories.contains("artifact_symlink"));
+        assert!(categories.contains("unsafe_artifact_filename"));
+    }
+
+    // Verify scrubbed annotations, state, and artifact manifest outputs.
+    let exported_job = out_dir.join(tracked_paths::METADATA_DIR_NAME).join("7001");
+    let ann_text =
+        fs::read_to_string(exported_job.join(tracked_paths::ANNOTATIONS_FILE_NAME)).expect("ann");
+    assert!(!ann_text.contains("secret-token-xyz"));
+    assert!(!ann_text.contains("gpu-node-01"));
+
+    let exported_state: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(exported_job.join(tracked_paths::STATE_FILE_NAME)).expect("state"),
+    )
+    .expect("parse exported state");
+    assert!(exported_state["resume_dir"].is_null());
+    assert!(exported_state["supervisor_pid"].is_null());
+    assert_eq!(
+        exported_state["services"][1]["assertions"]["status"],
+        "passed"
+    );
+    assert!(exported_state["services"][1]["launcher_pid"].is_null());
+    assert!(exported_state["services"][1]["pid"].is_null());
+
+    let exported_manifest: ArtifactManifest = serde_json::from_str(
+        &fs::read_to_string(
+            exported_job
+                .join(tracked_paths::ARTIFACTS_DIR_NAME)
+                .join(tracked_paths::ARTIFACT_MANIFEST_FILE_NAME),
+        )
+        .expect("exported manifest"),
+    )
+    .expect("parse exported manifest");
+    assert!(exported_manifest.resume_dir.is_none());
+    assert_eq!(
+        exported_manifest.copied_relative_paths,
+        vec!["nested/report.txt".to_string()]
+    );
+    assert!(
+        !exported_manifest.warnings[0].contains("secret-token-xyz"),
+        "manifest warning leaked secret"
+    );
+    assert!(
+        !exported_manifest.bundles["eval"].warnings[0].contains("secret-token-xyz"),
+        "bundle warning leaked secret"
+    );
+}
+
+#[test]
+fn export_run_bundle_rejects_symlinks_and_boundary_escapes_and_handles_notebook_and_partial_artifacts()
+ {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let root = tmp.path();
+
+    // 1. Notebook record omits logs even when include_logs = true; artifacts payload without manifest returns None.
+    let mut nb = sample_rich_job_fixture(root, "7002");
+    nb.kind = SubmissionKind::Notebook;
+    let nb_root = crate::job::record::runtime_job_root_for_record(&nb);
+    let nb_payload = nb_root
+        .join(tracked_paths::ARTIFACTS_DIR_NAME)
+        .join(tracked_paths::ARTIFACT_PAYLOAD_DIR_NAME);
+    fs::create_dir_all(&nb_payload).expect("nb payload");
+    fs::write(nb_payload.join("only.bin"), b"abc").expect("only.bin");
+    // Also place a directory at annotations.jsonl so checked_source_regular_file returns Ok(false).
+    fs::create_dir_all(nb_root.join(tracked_paths::ANNOTATIONS_FILE_NAME))
+        .expect("dir at annotations path");
+    // Place a regular file at metrics dir (remove existing dir first) so checked_source_dir returns Ok(false).
+    let nb_metrics = nb_root.join(tracked_paths::METRICS_DIR_NAME);
+    if nb_metrics.is_dir() {
+        fs::remove_dir_all(&nb_metrics).expect("remove metrics dir");
+    }
+    fs::write(&nb_metrics, b"not-a-dir").expect("file at metrics path");
+
+    let nb_out = root.join("nb-bundle");
+    let nb_report = export_run_bundle(
+        &[nb],
+        &RunBundleExportOptions {
+            out_dir: nb_out,
+            include_logs: true,
+            include_artifacts: true,
+            include_annotations: true,
+            tarball: false,
+            ro_crate: false,
+            known_secrets: BTreeSet::new(),
+            archive_boundary: None,
+            report_generator: None,
+            badge_generator: None,
+        },
+    )
+    .expect("export notebook bundle");
+    assert!(
+        nb_report
+            .receipt
+            .omissions
+            .iter()
+            .any(|o| o.category == "logs" && o.reason.contains("notebook logs"))
+    );
+
+    // 2. Boundary escape: archive_boundary set to an unrelated dir -> checked_source_regular_file / dir rejects.
+    let rec_escape = sample_rich_job_fixture(root, "7003");
+    let other_boundary = root.join("isolated-boundary");
+    fs::create_dir_all(&other_boundary).expect("boundary dir");
+    let err = export_run_bundle(
+        &[rec_escape],
+        &RunBundleExportOptions {
+            out_dir: root.join("escape-out"),
+            include_logs: false,
+            include_artifacts: false,
+            include_annotations: false,
+            tarball: false,
+            ro_crate: false,
+            known_secrets: BTreeSet::new(),
+            archive_boundary: Some(other_boundary),
+            report_generator: None,
+            badge_generator: None,
+        },
+    )
+    .expect_err("must reject source outside archive boundary");
+    assert!(
+        err.to_string().contains("outside archive boundary"),
+        "got: {err:#}"
+    );
+
+    // 3. Symlink regular file and symlink directory rejected during publish-safe export.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let rec_sym_file = sample_rich_job_fixture(root, "7004");
+        let sym_root = crate::job::record::runtime_job_root_for_record(&rec_sym_file);
+        let outside = root.join("outside-secret.json");
+        fs::write(&outside, "{}").expect("outside");
+        let state_p = sym_root.join(tracked_paths::STATE_FILE_NAME);
+        let _ = fs::remove_file(&state_p);
+        symlink(&outside, &state_p).expect("symlink state.json");
+        let err_file = export_run_bundle(
+            &[rec_sym_file],
+            &RunBundleExportOptions {
+                out_dir: root.join("sym-file-out"),
+                include_logs: false,
+                include_artifacts: false,
+                include_annotations: false,
+                tarball: false,
+                ro_crate: false,
+                known_secrets: BTreeSet::new(),
+                archive_boundary: None,
+                report_generator: None,
+                badge_generator: None,
+            },
+        )
+        .expect_err("must reject symlinked state.json");
+        assert!(
+            err_file.to_string().contains("refusing to read symlink"),
+            "got: {err_file:#}"
+        );
+
+        let rec_sym_dir = sample_rich_job_fixture(root, "7005");
+        let sym_dir_root = crate::job::record::runtime_job_root_for_record(&rec_sym_dir);
+        let metrics_p = sym_dir_root.join(tracked_paths::METRICS_DIR_NAME);
+        if metrics_p.is_dir() {
+            fs::remove_dir_all(&metrics_p).expect("rm metrics");
+        }
+        let ext_dir = root.join("ext-metrics");
+        fs::create_dir_all(&ext_dir).expect("ext dir");
+        symlink(&ext_dir, &metrics_p).expect("symlink metrics dir");
+        let err_dir = export_run_bundle(
+            &[rec_sym_dir],
+            &RunBundleExportOptions {
+                out_dir: root.join("sym-dir-out"),
+                include_logs: false,
+                include_artifacts: false,
+                include_annotations: false,
+                tarball: false,
+                ro_crate: false,
+                known_secrets: BTreeSet::new(),
+                archive_boundary: None,
+                report_generator: None,
+                badge_generator: None,
+            },
+        )
+        .expect_err("must reject symlinked metrics dir");
+        assert!(
+            err_dir
+                .to_string()
+                .contains("refusing to traverse symlink directory"),
+            "got: {err_dir:#}"
+        );
+    }
+}

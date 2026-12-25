@@ -660,7 +660,8 @@ fn run_reach_forward(ssh_bin: &str, forward: ReachForward<'_>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ReachOutput, ReadinessUrlParts, compute_node_unknown_message, render_ssh_config_block,
+        ReachForward, ReachOutput, ReadinessUrlParts, compute_node_unknown_message,
+        readiness_loopback_host, render_ssh_config_block, run_reach_forward,
         sanitize_ssh_config_alias, split_readiness_url, validate_reach_mode_flags,
         validate_ssh_config_host_token, with_local_port,
     };
@@ -898,5 +899,464 @@ Host hpc-vllm-4815162
         assert!(validate_reach_mode_flags(false, true, false).is_ok());
         assert!(validate_reach_mode_flags(true, false, false).is_ok());
         assert!(validate_reach_mode_flags(false, false, true).is_ok());
+    }
+
+    #[test]
+    fn readiness_loopback_host_detects_loopback_targets_across_tcp_http_sleep_and_log() {
+        use hpc_compose::spec::{ReadinessSpec, SpecDuration};
+
+        let tcp_default = ReadinessSpec::Tcp {
+            port: 8000,
+            host: None,
+            timeout: None,
+        };
+        assert_eq!(
+            readiness_loopback_host(&tcp_default).as_deref(),
+            Some("127.0.0.1")
+        );
+
+        let tcp_localhost = ReadinessSpec::Tcp {
+            port: 8000,
+            host: Some("LOCALHOST.".to_string()),
+            timeout: None,
+        };
+        assert_eq!(
+            readiness_loopback_host(&tcp_localhost).as_deref(),
+            Some("localhost")
+        );
+
+        let tcp_ipv6_loopback = ReadinessSpec::Tcp {
+            port: 8000,
+            host: Some("::1".to_string()),
+            timeout: None,
+        };
+        assert_eq!(
+            readiness_loopback_host(&tcp_ipv6_loopback).as_deref(),
+            Some("::1")
+        );
+
+        let tcp_wildcard = ReadinessSpec::Tcp {
+            port: 8000,
+            host: Some("0.0.0.0".to_string()),
+            timeout: None,
+        };
+        assert_eq!(readiness_loopback_host(&tcp_wildcard), None);
+
+        let http_ipv6 = ReadinessSpec::Http {
+            url: "http://user:pw@[::1]:8080/health?ok=1".to_string(),
+            status_code: 200,
+            timeout: None,
+        };
+        assert_eq!(readiness_loopback_host(&http_ipv6).as_deref(), Some("::1"));
+
+        let http_ipv4 = ReadinessSpec::Http {
+            url: "http://127.0.0.2:8080/health".to_string(),
+            status_code: 200,
+            timeout: None,
+        };
+        assert_eq!(
+            readiness_loopback_host(&http_ipv4).as_deref(),
+            Some("127.0.0.2")
+        );
+
+        let http_remote = ReadinessSpec::Http {
+            url: "http://gpu04.cluster:8080/health".to_string(),
+            status_code: 200,
+            timeout: None,
+        };
+        assert_eq!(readiness_loopback_host(&http_remote), None);
+
+        let http_malformed = ReadinessSpec::Http {
+            url: "not-a-url".to_string(),
+            status_code: 200,
+            timeout: None,
+        };
+        assert_eq!(readiness_loopback_host(&http_malformed), None);
+
+        let sleep = ReadinessSpec::Sleep {
+            duration: SpecDuration(2),
+        };
+        assert_eq!(readiness_loopback_host(&sleep), None);
+
+        let log = ReadinessSpec::Log {
+            pattern: "ready".to_string(),
+            timeout: None,
+        };
+        assert_eq!(readiness_loopback_host(&log), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_reach_forward_invokes_ssh_and_propagates_exit_code() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let args_log = tmp.path().join("ssh.args");
+        let ssh_ok = tmp.path().join("fake-ssh-ok");
+        crate::platform::write_test_script(
+            &ssh_ok,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit 0\n",
+                args_log.display()
+            ),
+        );
+
+        run_reach_forward(
+            &ssh_ok.display().to_string(),
+            ReachForward {
+                local_port: 18080,
+                remote_port: 8080,
+                compute: "gpu07",
+                login: "alice@login.cluster",
+                url: "http://127.0.0.1:18080",
+                extra_ssh_opts: &["-p".to_string(), "2222".to_string()],
+            },
+        )
+        .expect("fake ssh ok");
+        let recorded = std::fs::read_to_string(&args_log).expect("read ssh args");
+        assert!(recorded.contains("-N\n"), "{recorded}");
+        assert!(recorded.contains("-p\n2222\n"), "{recorded}");
+        assert!(recorded.contains("-L\n18080:gpu07:8080\n"), "{recorded}");
+        assert!(recorded.contains("alice@login.cluster\n"), "{recorded}");
+
+        let ssh_fail = tmp.path().join("fake-ssh-fail");
+        crate::platform::write_test_script(&ssh_fail, "#!/bin/sh\nexit 255\n");
+        let err = run_reach_forward(
+            &ssh_fail.display().to_string(),
+            ReachForward {
+                local_port: 18080,
+                remote_port: 8080,
+                compute: "gpu07",
+                login: "alice@login.cluster",
+                url: "http://127.0.0.1:18080",
+                extra_ssh_opts: &[],
+            },
+        )
+        .expect_err("nonzero ssh should fail");
+        assert_eq!(
+            err.downcast_ref::<crate::exit::ExitCodeError>()
+                .map(|e| e.0),
+            Some(255)
+        );
+    }
+
+    #[test]
+    fn ssh_config_sanitization_fallbacks_and_invalid_login_users() {
+        // Blank / stripped tokens fall back to safe placeholders.
+        let block = render_ssh_config_block("api", "   !!!  ", "  ### ", 8000, 8000, Some("   "));
+        assert!(block.contains("    HostName compute-node\n"), "{block}");
+        assert!(block.contains("    ProxyJump login-node\n"), "{block}");
+        assert!(
+            block.contains("    LocalForward 127.0.0.1:8000 127.0.0.1:8000\n"),
+            "{block}"
+        );
+
+        // Malformed user@ prefixes (empty user, empty host, leading dash, unsafe char) emit no User line.
+        for login in ["@login01", "alice@", "a:b@login01"] {
+            let rendered = render_ssh_config_block("api", login, "gpu01", 8080, 8080, None);
+            assert!(
+                !rendered.contains("\n    User "),
+                "invalid login '{login}' must not emit User directive:\n{rendered}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_reach_forward_reports_missing_binary_and_signal_termination() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let missing = tmp.path().join("no-such-ssh");
+        let err_missing = run_reach_forward(
+            &missing.display().to_string(),
+            ReachForward {
+                local_port: 18080,
+                remote_port: 8080,
+                compute: "gpu07",
+                login: "alice@login.cluster",
+                url: "http://127.0.0.1:18080",
+                extra_ssh_opts: &[],
+            },
+        )
+        .expect_err("missing ssh must fail");
+        assert!(
+            err_missing.to_string().contains("failed to execute 'ssh'"),
+            "{err_missing:#}"
+        );
+
+        let ssh_sig = tmp.path().join("fake-ssh-sig");
+        crate::platform::write_test_script(&ssh_sig, "#!/bin/sh\nkill -TERM $$\n");
+        let err_sig = run_reach_forward(
+            &ssh_sig.display().to_string(),
+            ReachForward {
+                local_port: 18080,
+                remote_port: 8080,
+                compute: "gpu07",
+                login: "alice@login.cluster",
+                url: "http://127.0.0.1:18080",
+                extra_ssh_opts: &[],
+            },
+        )
+        .expect_err("signaled ssh must fail");
+        assert!(
+            err_sig.to_string().contains("ssh exited abnormally"),
+            "{err_sig:#}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reach_with_options_covers_service_lookup_pending_and_running_modes() {
+        let test_root =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp/hpc-compose-tests");
+        std::fs::create_dir_all(&test_root).expect("test root");
+        let tmp = tempfile::Builder::new()
+            .prefix("reach-unit-")
+            .tempdir_in(&test_root)
+            .expect("tmpdir");
+
+        let compose = tmp.path().join("compose.yaml");
+        std::fs::write(
+            &compose,
+            format!(
+                concat!(
+                    "name: reach-unit\n",
+                    "runtime:\n  backend: host\n",
+                    "slurm:\n",
+                    "  cache_dir: {}\n",
+                    "services:\n",
+                    "  api:\n",
+                    "    command: [sleep, \"5\"]\n",
+                    "    readiness:\n",
+                    "      type: http\n",
+                    "      url: http://127.0.0.1:8080/health\n",
+                    "  worker:\n",
+                    "    command: [sleep, \"5\"]\n",
+                    "  tcp_svc:\n",
+                    "    command: [sleep, \"5\"]\n",
+                    "    readiness:\n",
+                    "      type: tcp\n",
+                    "      host: 0.0.0.0\n",
+                    "      port: 9000\n",
+                ),
+                tmp.path().join("cache").display()
+            ),
+        )
+        .expect("write compose");
+
+        let plan =
+            crate::commands::load::load_runtime_plan_from_path(&compose).expect("runtime plan");
+        let record = hpc_compose::job::repository::build_submission_record(
+            &compose,
+            tmp.path(),
+            &tmp.path().join("hpc-compose.sbatch"),
+            &plan,
+            "6001",
+        )
+        .expect("record");
+        hpc_compose::job::repository::write_submission_record(&record).expect("write record");
+
+        let fake_squeue = tmp.path().join("fake-squeue");
+        let fake_sacct = tmp.path().join("fake-sacct");
+        let fake_ssh = tmp.path().join("fake-ssh");
+        let squeue_state = tmp.path().join("squeue-state");
+        std::fs::write(&squeue_state, "PENDING\n").expect("write pending");
+        crate::platform::write_test_script(
+            &fake_squeue,
+            &format!("#!/bin/sh\ncat '{}'\n", squeue_state.display()),
+        );
+        crate::platform::write_test_script(&fake_sacct, "#!/bin/sh\nexit 0\n");
+        crate::platform::write_test_script(&fake_ssh, "#!/bin/sh\nexit 0\n");
+
+        let mut context = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+            cwd: tmp.path().to_path_buf(),
+            compose_file_override: Some(compose.clone()),
+            ..Default::default()
+        })
+        .expect("context");
+        context.login_host = Some("alice@login.cluster".to_string());
+        context.binaries.squeue.value = fake_squeue.display().to_string();
+        context.binaries.sacct.value = fake_sacct.display().to_string();
+        context.binaries.ssh.value = fake_ssh.display().to_string();
+
+        // 1. Unknown service suggests nearest match and lists available services.
+        let err_unknown = super::reach_with_options(
+            context.clone(),
+            "apii".to_string(),
+            Some("6001".to_string()),
+            super::ReachPorts::default(),
+            false,
+            false,
+            Some(hpc_compose::cli::OutputFormat::Text),
+        )
+        .expect_err("unknown service must fail");
+        assert!(
+            err_unknown.to_string().contains("did you mean 'api'")
+                && err_unknown
+                    .to_string()
+                    .contains("available: api, tcp_svc, worker"),
+            "{err_unknown:#}"
+        );
+
+        // 2. Service with no readiness port and no --port errors clearly.
+        let err_no_port = super::reach_with_options(
+            context.clone(),
+            "worker".to_string(),
+            Some("6001".to_string()),
+            super::ReachPorts::default(),
+            false,
+            false,
+            Some(hpc_compose::cli::OutputFormat::Text),
+        )
+        .expect_err("service without port must fail");
+        assert!(
+            err_no_port
+                .to_string()
+                .contains("has no TCP or HTTP readiness port"),
+            "{err_no_port:#}"
+        );
+
+        // 3. Pending job (no compute node yet): text succeeds with hint, --open and --ssh-config bail.
+        super::reach_with_options(
+            context.clone(),
+            "api".to_string(),
+            Some("6001".to_string()),
+            super::ReachPorts {
+                remote: Some(8080),
+                local: Some(18080),
+            },
+            false,
+            false,
+            Some(hpc_compose::cli::OutputFormat::Text),
+        )
+        .expect("pending text succeeds");
+        assert!(
+            super::reach_with_options(
+                context.clone(),
+                "api".to_string(),
+                Some("6001".to_string()),
+                super::ReachPorts {
+                    remote: Some(8080),
+                    local: Some(18080),
+                },
+                true,
+                false,
+                Some(hpc_compose::cli::OutputFormat::Text),
+            )
+            .is_err()
+        );
+        assert!(
+            super::reach_with_options(
+                context.clone(),
+                "api".to_string(),
+                Some("6001".to_string()),
+                super::ReachPorts::default(),
+                false,
+                true,
+                Some(hpc_compose::cli::OutputFormat::Text),
+            )
+            .is_err()
+        );
+
+        // 4. Running job with nodelist in state.json -> Text, JSON, --ssh-config, and --open all succeed.
+        std::fs::write(&squeue_state, "RUNNING\n").expect("write running");
+        let job_root = hpc_compose::job::repository::runtime_job_root_for_record(&record);
+        std::fs::create_dir_all(&job_root).expect("mkdir job_root");
+        std::fs::write(
+            job_root.join("state.json"),
+            r#"{"schema_version":1,"job_id":"6001","job_status":"RUNNING","services":[{"service_name":"api","nodelist":"gpu-07,gpu-08"}]}"#,
+        )
+        .expect("write state.json");
+
+        super::reach_with_options(
+            context.clone(),
+            "api".to_string(),
+            Some("6001".to_string()),
+            super::ReachPorts::default(),
+            false,
+            false,
+            Some(hpc_compose::cli::OutputFormat::Text),
+        )
+        .expect("running text");
+        super::reach_with_options(
+            context.clone(),
+            "api".to_string(),
+            Some("6001".to_string()),
+            super::ReachPorts::default(),
+            false,
+            false,
+            Some(hpc_compose::cli::OutputFormat::Json),
+        )
+        .expect("running json");
+        super::reach_with_options(
+            context.clone(),
+            "api".to_string(),
+            Some("6001".to_string()),
+            super::ReachPorts::default(),
+            false,
+            true,
+            Some(hpc_compose::cli::OutputFormat::Text),
+        )
+        .expect("running ssh-config");
+        super::reach_with_options(
+            context,
+            "api".to_string(),
+            Some("6001".to_string()),
+            super::ReachPorts::default(),
+            true,
+            false,
+            Some(hpc_compose::cli::OutputFormat::Text),
+        )
+        .expect("running open");
+
+        // 5. TCP readiness service without loopback warning -> Text + --open cleanly omit loopback warning.
+        std::fs::write(
+            job_root.join("state.json"),
+            r#"{"schema_version":1,"job_id":"6001","job_status":"RUNNING","services":[{"service_name":"tcp_svc","nodelist":"gpu-09"}]}"#,
+        )
+        .expect("write tcp state");
+        let mut ctx_tcp = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+            cwd: tmp.path().to_path_buf(),
+            compose_file_override: Some(compose),
+            ..Default::default()
+        })
+        .expect("tcp context");
+        ctx_tcp.login_host = Some("alice@login.cluster".to_string());
+        ctx_tcp.binaries.squeue.value = fake_squeue.display().to_string();
+        ctx_tcp.binaries.sacct.value = fake_sacct.display().to_string();
+        ctx_tcp.binaries.ssh.value = fake_ssh.display().to_string();
+        super::reach_with_options(
+            ctx_tcp.clone(),
+            "tcp_svc".to_string(),
+            Some("6001".to_string()),
+            super::ReachPorts::default(),
+            false,
+            false,
+            Some(hpc_compose::cli::OutputFormat::Text),
+        )
+        .expect("tcp text");
+        super::reach_with_options(
+            ctx_tcp.clone(),
+            "tcp_svc".to_string(),
+            Some("6001".to_string()),
+            super::ReachPorts::default(),
+            true,
+            false,
+            Some(hpc_compose::cli::OutputFormat::Text),
+        )
+        .expect("tcp open");
+
+        // 6. Non-existent job id surfaces tracked_job_hint error.
+        let err_missing_job = super::reach_with_options(
+            ctx_tcp,
+            "tcp_svc".to_string(),
+            Some("999999".to_string()),
+            super::ReachPorts::default(),
+            false,
+            false,
+            Some(hpc_compose::cli::OutputFormat::Text),
+        )
+        .expect_err("unknown job id must fail");
+        assert!(
+            err_missing_job.to_string().contains("999999"),
+            "{err_missing_job:#}"
+        );
     }
 }

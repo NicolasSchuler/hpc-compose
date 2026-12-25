@@ -1138,4 +1138,216 @@ mod tests {
             "old record json should be removed"
         );
     }
+
+    #[test]
+    fn validate_cleanup_job_rejects_every_tampered_inventory_field() {
+        let tmpdir = tempdir().expect("tmpdir");
+        let cache_dir = tmpdir.path().join("cache");
+        let compose = write_compose(tmpdir.path(), &cache_dir);
+        let mut old = tracked_record(&compose, "1001", 10, "main");
+        old.batch_log_managed = true;
+        old.batch_log = tmpdir.path().join(".hpc-compose/logs/hpc-compose-1001.out");
+        old.archived_script_path = Some(jobs_dir_for(&compose).join("1001.sbatch"));
+        let latest = tracked_record(&compose, "1002", 20, "main");
+        write_submission_record(&old).expect("old record");
+        write_submission_record(&latest).expect("latest record");
+
+        let base = build_cleanup_report(&compose, CleanupMode::AllExceptLatest, true, false)
+            .expect("base report");
+        let base_job = base
+            .jobs
+            .iter()
+            .find(|job| job.selected)
+            .expect("selected job")
+            .clone();
+
+        // 1. Invalid job_id component.
+        let mut bad_id = base_job.clone();
+        bad_id.inventory.job_id = "../escape".into();
+        assert!(validate_cleanup_job(&base, &bad_id).is_err());
+
+        // 2. Mismatched compose_file.
+        let mut bad_compose = base_job.clone();
+        bad_compose.inventory.compose_file = tmpdir.path().join("other.yaml");
+        assert!(
+            validate_cleanup_job(&base, &bad_compose)
+                .unwrap_err()
+                .to_string()
+                .contains("does not match report compose file")
+        );
+
+        // 3. Mismatched metadata_root.
+        let mut bad_meta = base_job.clone();
+        bad_meta.inventory.compose_metadata_root = tmpdir.path().join("other-meta");
+        assert!(
+            validate_cleanup_job(&base, &bad_meta)
+                .unwrap_err()
+                .to_string()
+                .contains("metadata root")
+        );
+
+        // 4. Mismatched record_path.
+        let mut bad_record = base_job.clone();
+        bad_record.inventory.record_path = jobs_dir_for(&compose).join("9999.json");
+        assert!(
+            validate_cleanup_job(&base, &bad_record)
+                .unwrap_err()
+                .to_string()
+                .contains("record path")
+        );
+
+        // 5. Mismatched archived_script_path.
+        let mut bad_archive = base_job.clone();
+        bad_archive.inventory.archived_script_path =
+            Some(jobs_dir_for(&compose).join("other.sbatch"));
+        assert!(
+            validate_cleanup_job(&base, &bad_archive)
+                .unwrap_err()
+                .to_string()
+                .contains("archived script path")
+        );
+
+        // 6. runtime_job_root has no parent ("/").
+        let mut bad_rt_parent = base_job.clone();
+        bad_rt_parent.inventory.runtime_job_root = PathBuf::from("/");
+        assert!(
+            validate_cleanup_job(&base, &bad_rt_parent)
+                .unwrap_err()
+                .to_string()
+                .contains("has no parent")
+        );
+
+        // 7. Mismatched legacy_runtime_job_root.
+        let mut bad_legacy = base_job.clone();
+        bad_legacy.inventory.legacy_runtime_job_root = tmpdir.path().join("wrong-legacy");
+        assert!(
+            validate_cleanup_job(&base, &bad_legacy)
+                .unwrap_err()
+                .to_string()
+                .contains("legacy runtime root")
+        );
+
+        // 8. runtime_cache_dir has no parent ("/").
+        let mut bad_cache_root = base_job.clone();
+        bad_cache_root.inventory.runtime_cache_dir = PathBuf::from("/");
+        assert!(
+            validate_cleanup_job(&base, &bad_cache_root)
+                .unwrap_err()
+                .to_string()
+                .contains("runtime cache directory")
+        );
+
+        // 9. runtime_cache_dir not under managed enroot runtime directory.
+        let mut bad_cache_parent = base_job.clone();
+        bad_cache_parent.inventory.runtime_cache_dir = tmpdir.path().join("other/1001");
+        assert!(
+            validate_cleanup_job(&base, &bad_cache_parent)
+                .unwrap_err()
+                .to_string()
+                .contains("is not under a managed")
+        );
+
+        // 10. runtime_cache_dir under managed dir but wrong child name.
+        let mut bad_cache_child = base_job.clone();
+        bad_cache_child.inventory.runtime_cache_dir = cache_dir
+            .join(tracked_paths::ENROOT_RUNTIME_DIR_NAME)
+            .join("wrong-child");
+        assert!(validate_cleanup_job(&base, &bad_cache_child).is_err());
+
+        // 11. Managed batch_log mismatch.
+        let mut bad_log = base_job.clone();
+        bad_log.inventory.batch_log = tmpdir.path().join("unowned.log");
+        assert!(
+            validate_cleanup_job(&base, &bad_log)
+                .unwrap_err()
+                .to_string()
+                .contains("managed batch log")
+        );
+    }
+
+    #[test]
+    fn deep_cleanup_age_filter_pruned_dirs_non_file_records_and_target_validation() {
+        let tmpdir = tempdir().expect("tmpdir");
+        let cache_dir = tmpdir.path().join("cache");
+        let compose = write_compose(tmpdir.path(), &cache_dir);
+        write_submission_record(&tracked_record(&compose, "1001", 10, "main")).expect("old");
+        write_submission_record(&tracked_record(&compose, "1002", 20, "main")).expect("latest");
+
+        // Create extra non-json file in jobs dir, a regular file and a pruned dir in project root,
+        // and a non-dir entry + fresh orphan dir in runtime root.
+        fs::write(jobs_dir_for(&compose).join("notes.txt"), "ignore").expect("non-json");
+        fs::create_dir_all(tmpdir.path().join("target/nested")).expect("pruned dir");
+        fs::create_dir_all(tmpdir.path().join("subproject")).expect("subdir");
+        let runtime_root = cache_dir.join(tracked_paths::ENROOT_RUNTIME_DIR_NAME);
+        fs::create_dir_all(runtime_root.join("orphan-fresh")).expect("fresh orphan");
+        fs::write(runtime_root.join("orphan-fresh/data.bin"), vec![0_u8; 64]).expect("data");
+        fs::write(runtime_root.join("stray-file.txt"), "skip").expect("stray file");
+
+        // Age cutoff = 7 days -> fresh orphan is kept (selected = false) and total_bytes_reclaimed computed.
+        let age_report = build_deep_cleanup_report(
+            &compose,
+            &cache_dir,
+            CleanupMode::Age { age_days: 7 },
+            true,
+            true,
+        )
+        .expect("age deep report");
+        let deep = age_report.deep.as_ref().expect("deep details");
+        let fresh = deep
+            .orphan_runtime_dirs
+            .iter()
+            .find(|e| e.job_id == "orphan-fresh")
+            .expect("fresh orphan entry");
+        assert!(!fresh.selected);
+        assert!(fresh.reason.contains("newer than age cutoff"));
+        assert_eq!(fresh.bytes_reclaimed, None);
+        // Running deep cleanup with no selected orphans hits selected.is_empty() cleanly.
+        run_deep_cleanup_report(&age_report).expect("run with no selected orphans");
+
+        // Missing runtime root + mismatched orphan path in validate_deep_cleanup_targets.
+        let missing_cache = tmpdir.path().join("no-such-cache");
+        let bad_deep = DeepCleanupDetails {
+            cache_dir: missing_cache.clone(),
+            orphan_runtime_dirs: vec![OrphanRuntimeDirReport {
+                job_id: "9999".into(),
+                path: tmpdir.path().join("escaped/9999"),
+                selected: true,
+                reason: "tampered".into(),
+                modified_at: None,
+                bytes_reclaimed: None,
+            }],
+        };
+        assert!(
+            validate_deep_cleanup_targets(&bad_deep)
+                .unwrap_err()
+                .to_string()
+                .contains("unsafe deep cleanup plan for orphan")
+        );
+
+        // collect_job_record_stems on non-existent root returns Ok(()).
+        let mut protected = BTreeSet::new();
+        collect_job_record_stems(&tmpdir.path().join("does-not-exist"), &mut protected)
+            .expect("missing root ok");
+
+        // Replace record_path with a symlink before run_cleanup_report -> rejected as non-regular file.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            write_submission_record(&tracked_record(&compose, "1001", 10, "main"))
+                .expect("rewrite old record for symlink test");
+            write_submission_record(&tracked_record(&compose, "1002", 20, "main"))
+                .expect("rewrite latest record for symlink test");
+            let report = build_cleanup_report(&compose, CleanupMode::AllExceptLatest, false, false)
+                .expect("report");
+            let rec_path = jobs_dir_for(&compose).join("1001.json");
+            let moved = tmpdir.path().join("moved.json");
+            fs::rename(&rec_path, &moved).expect("move record");
+            symlink(&moved, &rec_path).expect("symlink record");
+            let err = run_cleanup_report(&report).expect_err("symlinked record must be rejected");
+            assert!(
+                err.to_string().contains("not a regular file"),
+                "unexpected error: {err:#}"
+            );
+        }
+    }
 }

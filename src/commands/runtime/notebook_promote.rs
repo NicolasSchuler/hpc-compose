@@ -546,4 +546,261 @@ mod tests {
         assert!(!requirements_mentions_papermill("# papermill\n"));
         assert!(!requirements_mentions_papermill("some-papermill-helper\n"));
     }
+
+    fn sample_notebook_record(kind: SubmissionKind) -> SubmissionRecord {
+        SubmissionRecord {
+            schema_version: 3,
+            backend: hpc_compose::job::repository::SubmissionBackend::Slurm,
+            kind,
+            job_id: "7001".to_string(),
+            submitted_at: 1,
+            compose_file: PathBuf::from("notebook.yaml"),
+            overlay_files: Vec::new(),
+            submit_dir: PathBuf::from("/work"),
+            script_path: PathBuf::from("notebook.sbatch"),
+            cache_dir: PathBuf::from("/work/cache"),
+            runtime_root: None,
+            batch_log: PathBuf::from("slurm-7001.out"),
+            batch_log_managed: false,
+            service_logs: std::collections::BTreeMap::new(),
+            artifact_export_dir: None,
+            resume_dir: None,
+            service_name: Some("notebook".to_string()),
+            command_override: None,
+            requested_walltime: None,
+            slurm_array: None,
+            config_snapshot_yaml: None,
+            cached_artifacts: Vec::new(),
+            provenance: None,
+            script_sha256: None,
+            archived_script_path: None,
+            lineage: None,
+            cluster_profile: None,
+        }
+    }
+
+    fn base_promote_args(notebook: PathBuf) -> PromoteArgs {
+        PromoteArgs {
+            notebook,
+            record: None,
+            output: None,
+            force: false,
+            image: None,
+            volumes: Vec::new(),
+            working_dir: None,
+            requirements: None,
+            prepare_commands: Vec::new(),
+            params: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn read_notebook_record_rejects_missing_corrupt_and_non_notebook_records() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing.json");
+        assert!(
+            read_notebook_record(&missing)
+                .expect_err("missing record")
+                .to_string()
+                .contains("failed to read notebook record")
+        );
+
+        let corrupt = temp.path().join("corrupt.json");
+        fs::write(&corrupt, "{not json").unwrap();
+        assert!(
+            read_notebook_record(&corrupt)
+                .expect_err("corrupt record")
+                .to_string()
+                .contains("failed to parse notebook record")
+        );
+
+        let main_rec = temp.path().join("main.json");
+        let rec = sample_notebook_record(SubmissionKind::Main);
+        fs::write(&main_rec, serde_json::to_string(&rec).unwrap()).unwrap();
+        let err = read_notebook_record(&main_rec).expect_err("wrong kind");
+        assert!(err.to_string().contains("expected notebook"), "{err:#}");
+    }
+
+    #[test]
+    fn select_or_create_service_and_mapping_helpers_cover_fallbacks() {
+        let mut record = sample_notebook_record(SubmissionKind::Notebook);
+        record.service_name = Some("custom".to_string());
+
+        // Fallback to existing "notebook" when recorded service is absent.
+        let mut root = Mapping::new();
+        let mut services = Mapping::new();
+        services.insert(key("notebook"), Value::Mapping(Mapping::new()));
+        root.insert(key("services"), Value::Mapping(services));
+        assert_eq!(
+            select_or_create_service(&mut root, &record).unwrap(),
+            "notebook"
+        );
+
+        // Fallback to first existing service when neither recorded nor "notebook" exists.
+        let mut root_other = Mapping::new();
+        let mut services_other = Mapping::new();
+        services_other.insert(key("trainer"), Value::Mapping(Mapping::new()));
+        root_other.insert(key("services"), Value::Mapping(services_other));
+        assert_eq!(
+            select_or_create_service(&mut root_other, &record).unwrap(),
+            "trainer"
+        );
+
+        // Creates services mapping and entry when empty.
+        let mut empty_root = Mapping::new();
+        assert_eq!(
+            select_or_create_service(&mut empty_root, &record).unwrap(),
+            "custom"
+        );
+
+        // service_mapping_mut replaces non-mapping service entries and creates missing ones.
+        let services_map = empty_root
+            .get_mut(key("services"))
+            .and_then(Value::as_mapping_mut)
+            .unwrap();
+        services_map.insert(key("broken"), Value::String("not-a-map".to_string()));
+        let svc = service_mapping_mut(&mut empty_root, "broken").unwrap();
+        assert!(svc.is_empty());
+        let created = service_mapping_mut(&mut empty_root, "fresh").unwrap();
+        assert!(created.is_empty());
+
+        // append_string_sequence replaces non-sequence field and existing_prepare_commands reads them.
+        created.insert(key("volumes"), Value::String("scalar".to_string()));
+        append_string_sequence(created, "volumes", ["a:b".to_string()]);
+        assert_eq!(
+            created
+                .get(key("volumes"))
+                .and_then(Value::as_sequence)
+                .map(Vec::len),
+            Some(1)
+        );
+        append_prepare(created, vec!["pip install scipy".to_string()], Vec::new()).unwrap();
+        assert_eq!(
+            existing_prepare_commands(created),
+            vec!["pip install scipy".to_string()]
+        );
+    }
+
+    #[test]
+    fn build_promoted_yaml_handles_image_working_dir_provenance_and_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let notebook = temp.path().join("analysis.ipynb");
+        fs::write(&notebook, "{}").unwrap();
+
+        // Snapshot without image and no provenance -> clear error.
+        let mut record = sample_notebook_record(SubmissionKind::Notebook);
+        record.config_snapshot_yaml = Some("services:\n  notebook: {}\n".to_string());
+        let args = base_promote_args(notebook.clone());
+        let err = build_promoted_yaml(&record, &args, &notebook, &[])
+            .err()
+            .expect("missing image");
+        assert!(err.to_string().contains("pass --image"), "{err:#}");
+
+        // Snapshot without image, recovered from single provenance.image_refs entry under another key.
+        let mut image_refs = std::collections::BTreeMap::new();
+        image_refs.insert("other".to_string(), "python:3.12".to_string());
+        record.provenance = Some(hpc_compose::job::repository::JobProvenance {
+            tool_version: "0.5.4".to_string(),
+            git: None,
+            image_refs,
+            image_digests: std::collections::BTreeMap::new(),
+            staged_inputs: std::collections::BTreeMap::new(),
+            source_content_hash: None,
+            service_wraps: std::collections::BTreeMap::new(),
+        });
+        let built = build_promoted_yaml(&record, &args, &notebook, &[]).unwrap();
+        assert!(built.yaml.contains("python:3.12"));
+
+        // Explicit --image and --working-dir override snapshot values.
+        let mut override_args = base_promote_args(notebook.clone());
+        override_args.image = Some("pytorch/pytorch:2.4".to_string());
+        override_args.working_dir = Some("/workspace".to_string());
+        let built = build_promoted_yaml(&record, &override_args, &notebook, &[]).unwrap();
+        assert!(built.yaml.contains("pytorch/pytorch:2.4"));
+        assert!(built.yaml.contains("/workspace"));
+
+        // No snapshot and no image -> minimal_root fails cleanly; with no service_name defaults to "notebook".
+        let mut bare_record = sample_notebook_record(SubmissionKind::Notebook);
+        bare_record.service_name = None;
+        let err = build_promoted_yaml(&bare_record, &args, &notebook, &[])
+            .err()
+            .expect("bare record without image");
+        assert!(err.to_string().contains("no recoverable image"), "{err:#}");
+
+        // With image and no snapshot, minimal_root succeeds and warns.
+        let built = build_promoted_yaml(&bare_record, &override_args, &notebook, &[]).unwrap();
+        assert!(!built.warnings.is_empty());
+        assert!(built.yaml.contains("notebook:"));
+    }
+
+    #[test]
+    fn promoted_prepare_params_promote_and_write_cover_edge_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let notebook = temp.path().join("exp.ipynb");
+        fs::write(&notebook, "{}").unwrap();
+
+        // parse_params validation errors
+        assert!(
+            parse_params(&["NO_EQUALS".to_string()])
+                .expect_err("missing =")
+                .to_string()
+                .contains("NAME=DEFAULT")
+        );
+        assert!(
+            parse_params(&["LR=0.1".to_string(), "LR=0.2".to_string()])
+                .expect_err("duplicate")
+                .to_string()
+                .contains("duplicate --param")
+        );
+
+        // promoted_prepare: missing requirements file
+        let mut args = base_promote_args(notebook.clone());
+        args.requirements = Some(temp.path().join("missing-req.txt"));
+        let mut warnings = Vec::new();
+        assert!(
+            promoted_prepare(&args, &[], &mut warnings)
+                .expect_err("missing requirements")
+                .to_string()
+                .contains("does not exist")
+        );
+
+        // promoted_prepare: papermill installed via --prepare-command warns and skips auto-install
+        args.requirements = None;
+        args.prepare_commands = vec!["pip install papermill==2.6".to_string()];
+        let (cmds, mounts) = promoted_prepare(&args, &[], &mut warnings).unwrap();
+        assert_eq!(cmds, vec!["pip install papermill==2.6".to_string()]);
+        assert!(mounts.is_empty());
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("papermill install is assumed"))
+        );
+
+        // write_promoted_yaml refuses overwrite without force
+        let out_file = temp.path().join("existing.yaml");
+        fs::write(&out_file, "old").unwrap();
+        assert!(
+            write_promoted_yaml(&out_file, "new", false)
+                .expect_err("refuse overwrite")
+                .to_string()
+                .contains("refusing to overwrite")
+        );
+        write_promoted_yaml(&out_file, "new", true).expect("force overwrite");
+        assert_eq!(fs::read_to_string(&out_file).unwrap(), "new");
+
+        // promote rejects missing notebook; scan_notebook_installs rejects missing file
+        let missing_nb = temp.path().join("nope.ipynb");
+        assert!(
+            promote(base_promote_args(missing_nb.clone()), true)
+                .expect_err("missing notebook")
+                .to_string()
+                .contains("does not exist")
+        );
+        assert!(
+            scan_notebook_installs(&missing_nb)
+                .expect_err("missing notebook read")
+                .to_string()
+                .contains("failed to read notebook")
+        );
+    }
 }

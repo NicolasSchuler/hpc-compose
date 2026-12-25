@@ -2336,4 +2336,251 @@ mod tests {
         let (_, alert) = runtime_state_notify_signals(&record, &running_sched);
         assert_eq!(alert.as_deref(), Some("service worker failed"));
     }
+
+    #[test]
+    fn queue_wait_helpers_noop_reporter_and_duration_parser_cover_all_branches() {
+        let diag = QueueDiagnostics {
+            pending_reason: Some("Priority".into()),
+            eligible_time: Some("2026-01-01T00:01:00".into()),
+            start_time: Some("2026-01-01T00:05:00".into()),
+        };
+        let msg = pending_queue_warning_message("99", 120, Some(&diag));
+        assert!(msg.contains("pending reason: Priority"));
+        assert!(msg.contains("eligible time: 2026-01-01T00:01:00"));
+        assert!(msg.contains("start time: 2026-01-01T00:05:00"));
+        assert!(!pending_queue_warning_message("99", 120, None).contains("pending reason"));
+
+        let status = SchedulerStatus {
+            state: "PENDING".into(),
+            source: SchedulerSource::Squeue,
+            terminal: false,
+            failed: false,
+            detail: None,
+        };
+        let update = QueueWaitUpdate {
+            job_id: "99",
+            status: &status,
+            diagnostics: Some(&diag),
+            waited: Duration::from_secs(5),
+        };
+        let noop = NoopQueueWaitReporter;
+        noop.on_waiting("99");
+        noop.on_state_change(&update);
+        noop.on_reason_change(&update);
+        noop.on_tick(&update);
+        noop.on_pending_warning(&msg);
+        noop.on_done(&status);
+
+        assert!(!queue_reason_changed(Some(&diag), Some(&diag)));
+        assert!(queue_reason_changed(None, Some(&diag)));
+
+        // Compact duration parser: valid forms + every rejection branch.
+        assert_eq!(parse_log_since_duration("1d2h3m4s").unwrap(), 93_784);
+        assert_eq!(parse_queue_warn_after_duration("0").unwrap(), None);
+        assert_eq!(parse_queue_warn_after_duration("30").unwrap(), Some(30));
+        assert!(parse_log_since_duration("").is_err());
+        assert!(parse_log_since_duration("0").is_err());
+        assert!(parse_log_since_duration("m").is_err());
+        assert!(parse_log_since_duration("0m").is_err());
+        assert!(parse_log_since_duration("5w").is_err());
+        assert!(parse_log_since_duration("5m10").is_err());
+        assert!(parse_queue_warn_after_duration("5m10").is_err());
+    }
+
+    #[test]
+    fn cursor_flushing_utf8_splitting_and_tail_edge_cases() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let missing = tmpdir.path().join("missing.log");
+        let mut cursor = LogCursor {
+            service_name: "api".into(),
+            path: missing.clone(),
+            offset: 0,
+            pending: b"partial-match\r\r".to_vec(),
+        };
+        assert!(read_new_lines(&mut cursor).unwrap().is_empty());
+
+        let prefixer = LogPrefixer {
+            style: StyleContext::plain(),
+            width: 6,
+            services: vec!["api".into()],
+        };
+        let re_miss = Regex::new("nope").unwrap();
+        let mut out = Vec::new();
+        assert!(
+            !flush_pending_cursors_filtered(
+                std::slice::from_mut(&mut cursor),
+                Some(&re_miss),
+                &prefixer,
+                &mut out,
+            )
+            .unwrap()
+        );
+        assert!(out.is_empty());
+
+        cursor.pending = b"final-line\r".to_vec();
+        let re_hit = Regex::new("final").unwrap();
+        assert!(
+            flush_pending_cursors_filtered(
+                std::slice::from_mut(&mut cursor),
+                Some(&re_hit),
+                &prefixer,
+                &mut out,
+            )
+            .unwrap()
+        );
+        let rendered = String::from_utf8(out).unwrap();
+        assert!(rendered.contains("final-line"));
+
+        // utf8_safe_split_point: zero limit, multi-byte boundary walkback, invalid utf-8 fallback.
+        assert_eq!(utf8_safe_split_point(b"abc", 0), 0);
+        let multibyte = "aé".as_bytes(); // [b'a', 0xc3, 0xa9]
+        assert_eq!(utf8_safe_split_point(multibyte, 2), 1);
+        assert_eq!(utf8_safe_split_point(&[0xff, 0xfe, 0xfd, 0xfc], 4), 4);
+
+        // read_new_lines: standalone '\r' progress update, trailing '\r', and file truncation reset.
+        let log_path = tmpdir.path().join("prog.log");
+        fs::write(&log_path, b"step 1\rstep 2\r\nend\r").unwrap();
+        let mut c2 = LogCursor {
+            service_name: "api".into(),
+            path: log_path.clone(),
+            offset: 0,
+            pending: Vec::new(),
+        };
+        let lines = read_new_lines(&mut c2).unwrap();
+        assert_eq!(lines, vec!["step 1", "step 2"]);
+        assert_eq!(c2.pending, b"end\r");
+        // Truncate file to smaller size -> resets offset and clears pending.
+        fs::write(&log_path, b"fresh\n").unwrap();
+        let lines2 = read_new_lines(&mut c2).unwrap();
+        assert_eq!(lines2, vec!["fresh"]);
+
+        // tail_lines_with_end_offset: missing file, empty file, lines == 0, and directory error.
+        assert_eq!(
+            tail_lines_with_end_offset(&missing, 10).unwrap(),
+            (vec![], 0)
+        );
+        let empty = tmpdir.path().join("empty.log");
+        fs::write(&empty, b"").unwrap();
+        assert_eq!(tail_lines_with_end_offset(&empty, 10).unwrap(), (vec![], 0));
+        assert_eq!(
+            tail_lines_with_end_offset(&log_path, 0).unwrap().0,
+            Vec::<String>::new()
+        );
+        assert!(tail_lines_with_end_offset(tmpdir.path(), 5).is_err());
+    }
+
+    #[test]
+    fn print_logs_archive_mode_and_watch_local_failed_with_walltime_and_notify_signals() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let compose = tmpdir.path().join("compose.yaml");
+        fs::write(&compose, "").unwrap();
+        let mut record =
+            super::super::record::tracked_record(&compose, "local-901", 1_700_000_000, "main");
+        record.backend = SubmissionBackend::Local;
+        record.requested_walltime = Some(super::super::model::RequestedWalltime {
+            original: "01:00:00".into(),
+            seconds: 3_600,
+        });
+        let log_dir = tmpdir.path().join("logs");
+        fs::create_dir_all(&log_dir).unwrap();
+        let api_log = log_dir.join("api.log");
+        let worker_log = log_dir.join("worker.log");
+        record.service_logs.clear();
+        record.service_logs.insert("api".into(), api_log.clone());
+        record
+            .service_logs
+            .insert("worker".into(), worker_log.clone());
+        write_submission_record(&record).unwrap();
+
+        // 1. Archive mode with no log files present prints the archive omission notice cleanly.
+        let base_opts = LogPrintOptions {
+            service: None,
+            lines: 10,
+            follow: false,
+            grep: None,
+            since_seconds: Some(60),
+        };
+        print_logs_with_archive_mode(&record, &base_opts, true).expect("archive missing logs ok");
+
+        // 2. Invalid --grep pattern fails cleanly.
+        let bad_grep = LogPrintOptions {
+            grep: Some("[unclosed".into()),
+            ..base_opts.clone()
+        };
+        assert!(print_logs(&record, &bad_grep).is_err());
+
+        // 3. Archive mode rejects symlinked log file outside/inside archive.
+        #[cfg(unix)]
+        {
+            let outside_dir = tempfile::tempdir().expect("outside_dir");
+            let target = outside_dir.path().join("outside.log");
+            fs::write(&target, "secret\n").unwrap();
+            std::os::unix::fs::symlink(&target, &api_log).unwrap();
+            assert!(
+                print_logs_with_archive_mode(&record, &base_opts, true)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("expected a regular log file within the archive")
+            );
+            fs::remove_file(&api_log).unwrap();
+        }
+
+        // 4. Multi-service logs with regular files hit grouped tail & archive canonicalization.
+        fs::write(&api_log, "api line 1\npartial-no-nl").unwrap();
+        fs::write(&worker_log, "worker line 1\n").unwrap();
+        print_logs_with_archive_mode(&record, &base_opts, true).expect("archive multi-service");
+        print_logs(&record, &base_opts).expect("non-archive multi-service");
+
+        // 5. runtime_state_notify_signals with all_ready and assertion-failed service.
+        let state_path = state_path_for_record(&record);
+        fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+        let now = unix_timestamp_now();
+        fs::write(
+            &state_path,
+            serde_json::json!({
+                "backend": SubmissionBackend::Local,
+                "job_status": "FAILED",
+                "job_exit_code": 1,
+                "job_started_at": now.saturating_sub(120),
+                "supervisor_pid": serde_json::Value::Null,
+                "services": [{
+                    "service_name": "api",
+                    "readiness_configured": true,
+                    "healthy": true,
+                    "completed_successfully": false,
+                    "last_exit_code": 1,
+                    "assertions": {
+                        "configured": true,
+                        "status": "failed",
+                        "failures": ["exit code mismatch"]
+                    }
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let failed_sched = SchedulerStatus {
+            state: "FAILED".into(),
+            source: SchedulerSource::LocalOnly,
+            terminal: true,
+            failed: true,
+            detail: None,
+        };
+        let (all_ready, alert) = runtime_state_notify_signals(&record, &failed_sched);
+        assert!(all_ready);
+        assert_eq!(alert.as_deref(), Some("service api failed"));
+
+        // 6. watch_submission_with_notify on terminal FAILED local job hits walltime progress,
+        //    flush_pending_cursors_filtered, and WatchOutcome::Failed.
+        let outcome = watch_submission_with_notify(
+            &record,
+            Some("api"),
+            &SchedulerOptions::default(),
+            5,
+            crate::term::TerminalNotificationMode::Off,
+            true,
+        )
+        .expect("watch failed local");
+        assert!(matches!(outcome, WatchOutcome::Failed(_)));
+    }
 }

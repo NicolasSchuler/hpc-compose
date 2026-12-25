@@ -2736,4 +2736,416 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn verify_exported_artifacts_with_trust_covers_integrity_errors_and_signature_states() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let export_dir = tmp.path().join("export");
+        fs::create_dir_all(&export_dir).expect("mkdir export");
+
+        // 1. Missing _hpc-compose/bundles directory
+        let err = verify_exported_artifacts_with_trust(&export_dir, &[], None, None)
+            .expect_err("missing metadata dir must fail");
+        assert!(format!("{err:#}").contains("was not found"), "{err:#}");
+
+        let bundles_dir = export_dir.join("_hpc-compose/bundles");
+        fs::create_dir_all(&bundles_dir).expect("mkdir bundles");
+
+        // 2. Empty bundles dir (no *.sha256)
+        let err = verify_exported_artifacts_with_trust(&export_dir, &[], None, None)
+            .expect_err("empty bundles dir must fail");
+        assert!(
+            format!("{err:#}").contains("no exported artifact checksum manifests"),
+            "{err:#}"
+        );
+
+        // Create a valid artifact file and compute its SHA-256
+        let payload = export_dir.join("model.bin");
+        fs::write(&payload, b"weights-v1").expect("write payload");
+        let good_sha = sha256_file(&payload).expect("sha256");
+
+        // 3. Empty manifest (only blank lines)
+        let manifest_path = bundles_dir.join("default.sha256");
+        fs::write(&manifest_path, "\n\n").expect("empty lines manifest");
+        let err = verify_exported_artifacts_with_trust(&export_dir, &[], None, None)
+            .expect_err("zero-entry manifest must fail");
+        assert!(
+            format!("{err:#}").contains("contains no entries"),
+            "{err:#}"
+        );
+
+        // 4. Malformed checksum line (no double space)
+        fs::write(&manifest_path, format!("{good_sha} model.bin\n")).expect("malformed");
+        let err = verify_exported_artifacts_with_trust(&export_dir, &[], None, None)
+            .expect_err("malformed line must fail");
+        assert!(
+            format!("{err:#}").contains("malformed checksum line"),
+            "{err:#}"
+        );
+
+        // 5. Unsafe relative traversal (../) and absolute path
+        fs::write(&manifest_path, format!("{good_sha}  ../escape.bin\n")).expect("traversal");
+        let err = verify_exported_artifacts_with_trust(&export_dir, &[], None, None)
+            .expect_err("parent traversal must fail");
+        assert!(format!("{err:#}").contains("unsafe path"), "{err:#}");
+
+        fs::write(&manifest_path, format!("{good_sha}  /etc/passwd\n")).expect("abs path");
+        let err = verify_exported_artifacts_with_trust(&export_dir, &[], None, None)
+            .expect_err("abs path must fail");
+        assert!(format!("{err:#}").contains("unsafe path"), "{err:#}");
+
+        // 6. SHA-256 mismatch
+        let wrong_sha = "0".repeat(64);
+        fs::write(&manifest_path, format!("{wrong_sha}  model.bin\n")).expect("mismatch");
+        let err = verify_exported_artifacts_with_trust(&export_dir, &[], None, None)
+            .expect_err("sha mismatch must fail");
+        assert!(format!("{err:#}").contains("SHA-256 mismatch"), "{err:#}");
+
+        // 7. Valid manifest without signatures -> verified, trust = None
+        let valid_manifest = format!("{good_sha}  model.bin\n");
+        fs::write(&manifest_path, &valid_manifest).expect("valid manifest");
+        let ok = verify_exported_artifacts_with_trust(
+            &export_dir,
+            &["default".to_string(), "default".to_string()],
+            None,
+            None,
+        )
+        .expect("unsigned verify");
+        assert!(ok.verified);
+        assert_eq!(ok.bundles.len(), 1);
+        assert_eq!(ok.bundles[0].files_verified, 1);
+        assert!(ok.bundles[0].trust.is_none());
+
+        // Generate an Ed25519 keypair + pub key file for trust verification
+        let keypair = ssh_key::private::Ed25519Keypair::from_seed(&[11u8; 32]);
+        let priv_key = ssh_key::PrivateKey::new(keypair.into(), "author@example").expect("priv");
+        let pub_openssh = priv_key.public_key().to_openssh().expect("openssh");
+        let pub_path = tmp.path().join("author.pub");
+        fs::write(&pub_path, format!("{pub_openssh}\n")).expect("write pub");
+        let pub_path_str = pub_path.to_str().expect("utf8 path");
+
+        // 8. Anchor + missing .sigs dir -> rejected
+        let err = verify_exported_artifacts_with_trust(&export_dir, &[], Some(pub_path_str), None)
+            .expect_err("missing .sigs with anchor must fail");
+        assert!(
+            format!("{err:#}").contains("is unsigned; trust policy"),
+            "{err:#}"
+        );
+
+        // 9. Empty .sigs dir: unsigned -> trust None; anchor -> rejected
+        let sigs_dir = bundles_dir.join("default.sigs");
+        fs::create_dir_all(&sigs_dir).expect("mkdir sigs");
+        let empty_unsigned = verify_exported_artifacts_with_trust(&export_dir, &[], None, None)
+            .expect("empty sigs unsigned ok");
+        assert!(empty_unsigned.bundles[0].trust.is_none());
+        let err = verify_exported_artifacts_with_trust(&export_dir, &[], Some(pub_path_str), None)
+            .expect_err("empty .sigs with anchor must fail");
+        assert!(
+            format!("{err:#}").contains("contains no .sshsig files"),
+            "{err:#}"
+        );
+
+        // 10. Invalid .sshsig (signed over wrong bytes) -> anchor fails
+        let bad_sig = ssh_key::SshSig::sign(
+            &priv_key,
+            crate::trust::SignatureNamespace::ArtifactV1.as_str(),
+            ssh_key::HashAlg::Sha512,
+            b"wrong-manifest-bytes",
+        )
+        .expect("sign wrong bytes")
+        .to_pem(ssh_key::LineEnding::LF)
+        .expect("pem");
+        let sig_file = sigs_dir.join("author.sshsig");
+        fs::write(&sig_file, &bad_sig).expect("write bad sig");
+        let err = verify_exported_artifacts_with_trust(&export_dir, &[], Some(pub_path_str), None)
+            .expect_err("invalid sig with anchor must fail");
+        assert!(
+            format!("{err:#}").contains("artifact signature verification failed"),
+            "{err:#}"
+        );
+
+        // 11. Valid .sshsig: unsigned -> PresentUnverified; with anchor -> Verified
+        let good_sig = ssh_key::SshSig::sign(
+            &priv_key,
+            crate::trust::SignatureNamespace::ArtifactV1.as_str(),
+            ssh_key::HashAlg::Sha512,
+            valid_manifest.as_bytes(),
+        )
+        .expect("sign valid manifest")
+        .to_pem(ssh_key::LineEnding::LF)
+        .expect("pem");
+        fs::write(&sig_file, &good_sig).expect("write good sig");
+
+        let unverified = verify_exported_artifacts_with_trust(&export_dir, &[], None, None)
+            .expect("unsigned with sigs");
+        let unverified_trust = unverified.bundles[0]
+            .trust
+            .as_ref()
+            .expect("present unverified trust");
+        assert_eq!(
+            unverified_trust.signature_status,
+            crate::trust::SignatureStatus::PresentUnverified
+        );
+
+        let verified =
+            verify_exported_artifacts_with_trust(&export_dir, &[], Some(pub_path_str), None)
+                .expect("verified with anchor");
+        let verified_trust = verified.bundles[0].trust.as_ref().expect("verified trust");
+        assert_eq!(
+            verified_trust.signature_status,
+            crate::trust::SignatureStatus::Verified
+        );
+        assert!(verified_trust.author_signatures.iter().any(|s| s.valid));
+
+        // 12. Symlinked _hpc-compose/bundles directory rejected
+        #[cfg(unix)]
+        {
+            let sym_export = tmp.path().join("sym-export");
+            fs::create_dir_all(sym_export.join("_hpc-compose")).expect("mkdir");
+            std::os::unix::fs::symlink(&bundles_dir, sym_export.join("_hpc-compose/bundles"))
+                .expect("symlink");
+            let err = verify_exported_artifacts_with_trust(&sym_export, &[], None, None)
+                .expect_err("symlinked bundles dir must fail");
+            assert!(
+                format!("{err:#}").contains("must be a regular directory"),
+                "{err:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn artifact_verify_report_text_lines_renders_verified_present_unverified_failed_and_unsigned() {
+        let make_entry = |name: &str, trust: Option<crate::trust::BundleTrustReport>| {
+            ArtifactBundleVerifyEntry {
+                name: name.to_string(),
+                checksum_path: PathBuf::from(format!("/tmp/{name}.sha256")),
+                files_verified: 2,
+                trust,
+            }
+        };
+        let report = ArtifactVerifyReport {
+            export_dir: PathBuf::from("/tmp/export"),
+            verified: true,
+            bundles: vec![
+                make_entry(
+                    "verified",
+                    Some(crate::trust::BundleTrustReport {
+                        bundle_root_sha256: "a".repeat(64),
+                        signature_status: crate::trust::SignatureStatus::Verified,
+                        author_signatures: vec![crate::trust::VerifiedSignatureRecord {
+                            filename: "a.sshsig".into(),
+                            principal: "alice@hpc".into(),
+                            key_fingerprint: "SHA256:abc".into(),
+                            namespace: "hpc-compose-artifact-v1".into(),
+                            valid: true,
+                            detail: None,
+                        }],
+                        witness_signatures: Vec::new(),
+                        container_chain: Vec::new(),
+                        policy_satisfied: true,
+                        failures: Vec::new(),
+                    }),
+                ),
+                make_entry(
+                    "unverified",
+                    Some(crate::trust::BundleTrustReport {
+                        bundle_root_sha256: "b".repeat(64),
+                        signature_status: crate::trust::SignatureStatus::PresentUnverified,
+                        author_signatures: Vec::new(),
+                        witness_signatures: Vec::new(),
+                        container_chain: Vec::new(),
+                        policy_satisfied: true,
+                        failures: Vec::new(),
+                    }),
+                ),
+                make_entry(
+                    "failed",
+                    Some(crate::trust::BundleTrustReport {
+                        bundle_root_sha256: "c".repeat(64),
+                        signature_status: crate::trust::SignatureStatus::Failed,
+                        author_signatures: Vec::new(),
+                        witness_signatures: Vec::new(),
+                        container_chain: Vec::new(),
+                        policy_satisfied: false,
+                        failures: vec!["bad key".into(), "expired".into()],
+                    }),
+                ),
+                make_entry(
+                    "unsigned",
+                    Some(crate::trust::BundleTrustReport {
+                        bundle_root_sha256: "d".repeat(64),
+                        signature_status: crate::trust::SignatureStatus::Unsigned,
+                        author_signatures: Vec::new(),
+                        witness_signatures: Vec::new(),
+                        container_chain: Vec::new(),
+                        policy_satisfied: true,
+                        failures: Vec::new(),
+                    }),
+                ),
+            ],
+        };
+        let lines = report.text_lines();
+        assert!(lines[0].contains("4 bundle(s), 8 file(s)"));
+        assert!(lines.iter().any(|l| l.contains(
+            "bundle 'verified': signature VERIFIED (alice@hpc, SHA256:abc, hpc-compose-artifact-v1)"
+        )));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("bundle 'unverified': signature PRESENT BUT UNVERIFIED"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("bundle 'failed': signature FAILED (bad key; expired)"))
+        );
+        assert!(!lines.iter().any(|l| l.contains("bundle 'unsigned'")));
+    }
+
+    #[test]
+    fn transaction_register_entry_validate_final_target_checksums_and_path_validators() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let export_dir = tmp.path().join("export");
+        fs::create_dir_all(&export_dir).expect("mkdir export");
+        let mut tx = ArtifactExportTransaction::new(&export_dir).expect("tx");
+
+        // validate_final_target: equal to export_dir, outside export_dir, overlapping tx.root, overlapping lock path
+        assert!(tx.validate_final_target(&export_dir).is_err());
+        assert!(
+            tx.validate_final_target(&tmp.path().join("outside.txt"))
+                .is_err()
+        );
+        assert!(tx.validate_final_target(&tx.root.join("inner")).is_err());
+        let lock_path = artifact_export_lock_path(&export_dir);
+        assert!(tx.validate_final_target(&lock_path).is_err());
+
+        // register_entry: staged path outside tx.root rejected
+        let valid_target = export_dir.join("outputs/model.bin");
+        assert!(
+            tx.register(tmp.path().join("rogue-staged"), valid_target.clone())
+                .is_err()
+        );
+
+        // register_entry: valid payload registered, duplicate non-generated updates staged_path
+        let s1 = tx.root.join("s1");
+        let s2 = tx.root.join("s2");
+        tx.register(s1, valid_target.clone()).expect("register 1");
+        tx.register(s2.clone(), valid_target.clone())
+            .expect("register duplicate non-generated updates staged_path");
+        assert_eq!(tx.entries.len(), 1);
+        assert_eq!(tx.entries[0].staged_path, s2);
+
+        // register_generated collides with exact same path
+        let s3 = tx.root.join("s3");
+        let err = tx
+            .register_generated(s3, valid_target.clone())
+            .expect_err("exact collision with generated path must fail");
+        assert!(
+            format!("{err:#}").contains("collides with generated export path"),
+            "{err:#}"
+        );
+
+        // register_generated collides with ancestor/descendant path
+        let s4 = tx.root.join("s4");
+        let err = tx
+            .register_generated(s4, export_dir.join("outputs"))
+            .expect_err("ancestor collision with generated path must fail");
+        assert!(
+            format!("{err:#}").contains("collides with generated export path"),
+            "{err:#}"
+        );
+        drop(tx);
+
+        // write_bundle_checksums rejects newlines in entry.relative_path, provenance path, and tarball path
+        let cksum_path = tmp.path().join("cksums/test.sha256");
+        let bad_entry = ArtifactEntryMetadata {
+            relative_path: "bad\nname.bin".into(),
+            entry_type: "file".into(),
+            size_bytes: Some(1),
+            sha256: Some("a".repeat(64)),
+            link_target: None,
+        };
+        let err =
+            write_bundle_checksums(&cksum_path, "default", &[bad_entry], None, &"b".repeat(64))
+                .expect_err("newline in relative_path must fail");
+        assert!(format!("{err:#}").contains("contains a newline"), "{err:#}");
+
+        let err = write_bundle_checksums(&cksum_path, "bad\nbundle", &[], None, &"b".repeat(64))
+            .expect_err("newline in bundle_name must fail");
+        assert!(format!("{err:#}").contains("contains a newline"), "{err:#}");
+
+        // Non-default bundle prefixes with bundles/<name>/ and skips non-file/missing-sha entries
+        let entries = vec![
+            ArtifactEntryMetadata {
+                relative_path: "dir".into(),
+                entry_type: "directory".into(),
+                size_bytes: None,
+                sha256: None,
+                link_target: None,
+            },
+            ArtifactEntryMetadata {
+                relative_path: "sub\\file.bin".into(),
+                entry_type: "file".into(),
+                size_bytes: Some(4),
+                sha256: Some("c".repeat(64)),
+                link_target: None,
+            },
+        ];
+        write_bundle_checksums(
+            &cksum_path,
+            "eval",
+            &entries,
+            Some(&"d".repeat(64)),
+            &"e".repeat(64),
+        )
+        .expect("write eval checksums");
+        let written = fs::read_to_string(&cksum_path).expect("read cksum");
+        assert!(written.contains("bundles/eval/sub/file.bin"));
+        assert!(written.contains("_hpc-compose/bundles/eval.json"));
+        assert!(written.contains("eval.tar.gz"));
+
+        // validate_manifest_relative_path
+        assert!(validate_manifest_relative_path("").is_err());
+        assert!(validate_manifest_relative_path("   ").is_err());
+        assert!(validate_manifest_relative_path("a\0b").is_err());
+        assert!(validate_manifest_relative_path("/abs/path").is_err());
+        assert!(validate_manifest_relative_path("./foo").is_err());
+        assert!(validate_manifest_relative_path("a/../b").is_err());
+        assert_eq!(
+            validate_manifest_relative_path("dir/model.bin").unwrap(),
+            PathBuf::from("dir/model.bin")
+        );
+
+        // validate_payload_source
+        let payload_dir = tmp.path().join("payload");
+        let outside_dir = tmp.path().join("outside");
+        fs::create_dir_all(&payload_dir).expect("mkdir payload");
+        fs::create_dir_all(&outside_dir).expect("mkdir outside");
+        let inside_file = payload_dir.join("ok.txt");
+        let outside_file = outside_dir.join("escape.txt");
+        fs::write(&inside_file, b"ok").expect("write inside");
+        fs::write(&outside_file, b"escape").expect("write outside");
+        validate_payload_source(&payload_dir, &inside_file).expect("inside file ok");
+        assert!(validate_payload_source(&payload_dir, &outside_file).is_err());
+        #[cfg(unix)]
+        {
+            let link_in_payload = payload_dir.join("sym.txt");
+            std::os::unix::fs::symlink(&outside_file, &link_in_payload).expect("symlink");
+            validate_payload_source(&payload_dir, &link_in_payload)
+                .expect("symlink whose parent is inside payload_dir is validated via parent");
+        }
+
+        // validate_destination_parent
+        validate_destination_parent(&export_dir, &export_dir.join("nested/a.bin"))
+            .expect("inside export_dir ok");
+        assert!(validate_destination_parent(&export_dir, &outside_file).is_err());
+        #[cfg(unix)]
+        {
+            let escape_dir = export_dir.join("escape_link");
+            std::os::unix::fs::symlink(&outside_dir, &escape_dir).expect("escape symlink");
+            assert!(
+                validate_destination_parent(&export_dir, &escape_dir.join("sub/file.bin")).is_err()
+            );
+        }
+    }
 }

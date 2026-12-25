@@ -1972,4 +1972,301 @@ mod tests {
         // Unwindowed full run returns max cumulative 150s.
         assert_eq!(total_slurm_step_cpu_seconds(&rows, None), Some(150.0));
     }
+
+    #[test]
+    fn metric_reading_device_kind_and_slurm_cpu_helpers_cover_edge_cases() {
+        // MetricReading::parse_json non-number/non-string -> Missing; DeviceKind::is_physical.
+        assert!(MetricReading::parse_json(Some(&serde_json::json!(true))).is_missing());
+        assert!(MetricReading::parse_json(Some(&serde_json::json!([1]))).is_missing());
+        assert!(
+            GpuDeviceSampleRow::parse_metric_json(Some(&serde_json::json!("42.5%"))).value()
+                == Some(42.5)
+        );
+        assert!(DeviceKind::from_raw(None).is_physical());
+        assert!(!DeviceKind::from_raw(Some("mig")).is_physical());
+
+        // parse_slurm_cpu_seconds error branches.
+        assert_eq!(parse_slurm_cpu_seconds("1:2:3:4"), None);
+        assert_eq!(parse_slurm_cpu_seconds("00:-5.0"), None);
+        assert_eq!(parse_slurm_cpu_seconds("1-00:00:10"), Some(86_410.0));
+
+        // GpuDeviceSampleRow::utilization_memory_reading.
+        let gpu_row = GpuDeviceSampleRow::from_json_line(
+            r#"{"sampled_at":"2026-12-01T10:00:00Z","utilization_memory":"64%"}"#,
+        )
+        .expect("parse gpu row");
+        assert_eq!(gpu_row.utilization_memory_reading().value(), Some(64.0));
+    }
+
+    #[test]
+    fn requested_cpus_from_snapshot_covers_all_top_level_and_service_fallbacks() {
+        assert_eq!(
+            requested_cpus_from_snapshot(
+                "version: \"2\"\nslurm:\n  nodes: 2\n  ntasks_per_node: 4\n  cpus_per_task: 3\nservices: {}\n"
+            ),
+            Some(24)
+        );
+        assert_eq!(
+            requested_cpus_from_snapshot(
+                "version: \"2\"\nslurm:\n  nodes: 2\n  cpus_per_task: 8\nservices: {}\n"
+            ),
+            Some(16)
+        );
+        assert_eq!(
+            requested_cpus_from_snapshot(
+                "version: \"2\"\nslurm:\n  nodes: 2\n  gpus_per_node: 4\n  cpus_per_gpu: 6\nservices: {}\n"
+            ),
+            Some(48)
+        );
+        assert_eq!(
+            requested_cpus_from_snapshot(
+                "version: \"2\"\nslurm:\n  gpus: 2\n  cpus_per_gpu: 4\nservices: {}\n"
+            ),
+            Some(8)
+        );
+        // Service-level fallbacks: skips service without slurm, sums ntasks, ntasks_per_node, cpus_per_task, and 0.
+        let svc_yaml = r#"version: "2"
+slurm:
+  partition: gpu
+services:
+  plain:
+    image: alpine
+  a:
+    slurm:
+      ntasks: 2
+      cpus_per_task: 3
+  b:
+    slurm:
+      nodes: 2
+      ntasks_per_node: 2
+      cpus_per_task: 2
+  c:
+    slurm:
+      nodes: 2
+      cpus_per_task: 5
+  d:
+    slurm:
+      partition: gpu
+"#;
+        assert_eq!(requested_cpus_from_snapshot(svc_yaml), Some(6 + 8 + 10));
+    }
+
+    #[test]
+    fn slurm_cpu_series_and_windowed_totals_skip_invalid_rows_and_handle_window_bounds() {
+        let mk_row = |ts: &str, step: Option<&str>, cpu: Option<&str>| SlurmSampleRow {
+            sampled_at: ts.into(),
+            step_id: step.map(str::to_string),
+            ntasks: Some("1".into()),
+            ave_cpu: cpu.map(str::to_string),
+            ave_rss: None,
+            max_rss: None,
+            alloc_tres: None,
+            tres_usage_in_ave: None,
+        };
+        // Empty / zero requested_cpus returns empty series.
+        assert!(slurm_job_cpu_utilization_series(&[], 4).is_empty());
+        let rows = vec![
+            mk_row("2026-12-01T10:00:00Z", None, Some("00:00:10")),
+            mk_row("not-a-timestamp", Some("1.0"), Some("00:00:10")),
+            mk_row("2026-12-01T10:00:00Z", Some("1.0"), Some("bad")),
+            mk_row("2026-12-01T10:00:10Z", Some("1.0"), Some("00:00:20")),
+            mk_row("2026-12-01T10:00:20Z", Some("1.0"), Some("00:00:35")),
+            mk_row("2026-12-01T10:01:00Z", Some("1.0"), Some("00:01:00")),
+            mk_row("2026-12-01T10:00:15Z", Some("1.1"), Some("00:00:08")),
+        ];
+        assert!(slurm_job_cpu_utilization_series(&rows, 0).is_empty());
+        let series = slurm_job_cpu_utilization_series(&rows, 4);
+        assert!(!series.is_empty());
+
+        let t10 = crate::time_util::parse_rfc3339_utc_unix("2026-12-01T10:00:10Z").unwrap();
+        let t20 = crate::time_util::parse_rfc3339_utc_unix("2026-12-01T10:00:20Z").unwrap();
+        // Window [t10, t20]: step 1.0 has no pre-window baseline and 2 samples (35 - 20 = 15),
+        // step 1.1 has 1 sample (8), and t=10:01:00 (> w_end) is skipped -> total 23.0.
+        assert_eq!(
+            total_slurm_step_cpu_seconds(&rows, Some((t10, t20))),
+            Some(23.0)
+        );
+    }
+
+    #[test]
+    fn custom_serde_visitors_accept_null_numbers_strings_and_report_expecting_on_wrong_types() {
+        // StringOrNumberVisitor: null, negative i64, u64, f64, owned String via Value, and bool error.
+        let from_null: GpuDeviceSampleRow =
+            serde_json::from_str(r#"{"sampled_at":"2026-12-01T10:00:00Z","utilization_gpu":null,"temperature_c":-5,"power_draw_w":120.5,"memory_used_mib":1024}"#)
+                .expect("null and numeric fields");
+        assert_eq!(from_null.utilization_gpu, None);
+        assert_eq!(from_null.temperature_c.as_deref(), Some("-5"));
+        assert_eq!(from_null.power_draw_w.as_deref(), Some("120.5"));
+        assert_eq!(from_null.memory_used_mib.as_deref(), Some("1024"));
+
+        let from_value: GpuDeviceSampleRow = serde_json::from_value(serde_json::json!({
+            "sampled_at": "2026-12-01T10:00:00Z",
+            "utilization_gpu": "88%"
+        }))
+        .expect("owned string visit_string");
+        assert_eq!(from_value.utilization_gpu.as_deref(), Some("88%"));
+
+        let err_str_or_num = serde_json::from_str::<GpuDeviceSampleRow>(
+            r#"{"sampled_at":"2026-12-01T10:00:00Z","utilization_gpu":true}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err_str_or_num.contains("a string, number, or null"));
+
+        // MetricF64Visitor: null, negative i64, u64, f64, string, and bool error.
+        let cpu_null: CpuSampleRow =
+            serde_json::from_str(r#"{"cpu_util_pct":null}"#).expect("null metric");
+        assert_eq!(cpu_null.cpu_util_pct, None);
+        let cpu_neg: CpuSampleRow =
+            serde_json::from_str(r#"{"cpu_util_pct":-3}"#).expect("i64 metric");
+        assert_eq!(cpu_neg.cpu_util_pct, Some(-3.0));
+        let cpu_u64: CpuSampleRow =
+            serde_json::from_str(r#"{"cpu_util_pct":42}"#).expect("u64 metric");
+        assert_eq!(cpu_u64.cpu_util_pct, Some(42.0));
+        let cpu_f64: CpuSampleRow =
+            serde_json::from_str(r#"{"cpu_util_pct":42.5}"#).expect("f64 metric");
+        assert_eq!(cpu_f64.cpu_util_pct, Some(42.5));
+        let cpu_str: CpuSampleRow =
+            serde_json::from_str(r#"{"cpu_util_pct":"77.5%"}"#).expect("str metric");
+        assert_eq!(cpu_str.cpu_util_pct, Some(77.5));
+        let err_metric = serde_json::from_str::<CpuSampleRow>(r#"{"cpu_util_pct":true}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(err_metric.contains("a number, metric string, or null"));
+    }
+
+    #[test]
+    fn coverage_summary_is_current_and_load_collector_coverage_summaries_cover_branches() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let meta_path = tmp.path().join("meta.json");
+        let cov_path = tmp.path().join("coverage.jsonl");
+
+        let mut meta = SamplerMetaFile {
+            sampler_protocol: Some(CURRENT_SAMPLER_PROTOCOL),
+            interval_seconds: 5,
+            coverage_summary_complete: false,
+            coverage_bytes: Some(0),
+            collectors: vec![],
+        };
+        // Incomplete summary -> false.
+        assert!(!super::coverage_summary_is_current(
+            &meta, &meta_path, &cov_path
+        ));
+
+        // Missing coverage.jsonl with coverage_bytes Some(0) -> true; Some(10) -> false.
+        meta.coverage_summary_complete = true;
+        assert!(super::coverage_summary_is_current(
+            &meta, &meta_path, &cov_path
+        ));
+        meta.coverage_bytes = Some(10);
+        assert!(!super::coverage_summary_is_current(
+            &meta, &meta_path, &cov_path
+        ));
+
+        // Directory at coverage_path -> !is_file() -> true.
+        let dir_cov = tmp.path().join("cov_dir");
+        std::fs::create_dir(&dir_cov).unwrap();
+        assert!(super::coverage_summary_is_current(
+            &meta, &meta_path, &dir_cov
+        ));
+
+        // Byte mismatch -> false; empty file with coverage_bytes None -> true.
+        std::fs::write(&cov_path, b"").unwrap();
+        assert!(!super::coverage_summary_is_current(
+            &meta, &meta_path, &cov_path
+        ));
+        meta.coverage_bytes = None;
+        assert!(super::coverage_summary_is_current(
+            &meta, &meta_path, &cov_path
+        ));
+
+        // Non-empty coverage.jsonl with missing meta.json -> false.
+        std::fs::write(&cov_path, b"{\"ts\":1}\n").unwrap();
+        assert!(!super::coverage_summary_is_current(
+            &meta, &meta_path, &cov_path
+        ));
+
+        // Public load_collector_coverage_summaries: missing meta, corrupt meta, and reconciled meta.
+        let compose = tmp.path().join("compose.yaml");
+        std::fs::write(&compose, "").unwrap();
+        let record = super::super::record::tracked_record(&compose, "555", 1_700_000_000, "main");
+        let metrics_dir = super::metrics_dir_for_record_bounded(&record, None);
+        std::fs::create_dir_all(&metrics_dir).unwrap();
+        assert!(super::load_collector_coverage_summaries(&record, 2).is_empty());
+
+        std::fs::write(metrics_dir.join("meta.json"), "{invalid json").unwrap();
+        assert!(super::load_collector_coverage_summaries(&record, 2).is_empty());
+
+        std::fs::write(
+            metrics_dir.join("meta.json"),
+            r#"{"interval_seconds":5,"coverage_summary_complete":false,"collectors":[{"name":"gpu","enabled":true,"available":true}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            metrics_dir.join("coverage.jsonl"),
+            "{\"ts\":100,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":2,\"observed_nodes\":1,\"degraded\":true,\"reason\":\"node02 down\"}\n",
+        )
+        .unwrap();
+        let summaries = super::load_collector_coverage_summaries(&record, 2);
+        assert_eq!(summaries.len(), 1);
+        assert!(summaries[0].coverage.degraded);
+    }
+
+    #[test]
+    fn recorded_telemetry_incremental_meta_errors_pruning_and_evicted_fallback_reason() {
+        let mut t = RecordedTelemetry::default();
+        assert!(!t.has_meta());
+        assert_eq!(t.interval_seconds_or_default(), 5);
+
+        // Invalid meta JSON sets meta_error and clears meta.
+        t.update_meta_json(Path::new("meta.json"), "{bad");
+        assert!(!t.has_meta());
+        assert!(
+            t.meta_error
+                .as_deref()
+                .is_some_and(|e| e.contains("failed to parse"))
+        );
+        t.clear_meta();
+        assert!(t.meta_error.is_none());
+
+        // Append GPU, CPU, Slurm, and coverage lines with a degraded event lacking a reason,
+        // then prune older ticks and apply sticky coverage onto a meta whose collector lacks `coverage`.
+        let t1 = "2026-12-01T10:00:00Z";
+        let t2 = "2026-12-01T11:00:00Z";
+        let cutoff = crate::time_util::parse_rfc3339_utc_unix("2026-12-01T10:30:00Z").unwrap();
+        t.append_incremental_lines(
+            &[
+                format!(r#"{{"sampled_at":"{t1}","utilization_gpu":"10"}}"#),
+                format!(r#"{{"sampled_at":"{t2}","utilization_gpu":"90"}}"#),
+            ],
+            &[
+                format!(r#"{{"sampled_at":"{t1}","cpu_util_pct":20}}"#),
+                format!(r#"{{"sampled_at":"{t2}","cpu_util_pct":80}}"#),
+            ],
+            &[
+                r#"{"ts":100,"collector":"gpu","scope":"allocation","expected_nodes":2,"observed_nodes":1,"degraded":true,"reason":"  "}"#.to_string(),
+                r#"{"ts":4000,"collector":"gpu","scope":"allocation","expected_nodes":2,"observed_nodes":1,"degraded":true,"reason":"still degraded"}"#.to_string(),
+            ],
+            &[
+                format!(r#"{{"sampled_at":"{t1}","step_id":"1.0","ave_cpu":"00:00:10"}}"#),
+                format!(r#"{{"sampled_at":"{t2}","step_id":"1.0","ave_cpu":"00:00:30"}}"#),
+            ],
+            Some(cutoff),
+        );
+        assert_eq!(t.gpu_rows.len(), 1);
+        assert_eq!(t.cpu_rows.len(), 1);
+        assert_eq!(t.slurm.as_ref().unwrap().rows.len(), 1);
+
+        // Update meta with a collector having no prior coverage AND another collector not in evicted_sticky.
+        t.update_meta_json(
+            Path::new("meta.json"),
+            r#"{"interval_seconds":10,"collectors":[{"name":"gpu","enabled":true,"available":true},{"name":"cpu","enabled":true,"available":true}]}"#,
+        );
+        assert!(t.has_meta());
+        assert_eq!(t.interval_seconds_or_default(), 10);
+        let collectors = t.reconciled_collectors();
+        let gpu_cov = collectors[0].coverage.as_ref().unwrap();
+        assert!(gpu_cov.degraded);
+        assert!(gpu_cov.degraded_ticks.unwrap_or(0) >= 2);
+    }
 }

@@ -1417,4 +1417,439 @@ mod tests {
         )
         .expect("diff_against_spec should see no change after diagnostic secret redaction");
     }
+
+    #[test]
+    fn parse_stats_window_and_helper_validators_cover_all_error_branches() {
+        assert_eq!(parse_stats_window("100..200").unwrap(), (100, 200));
+        for (raw, expected) in [
+            ("100", "expected '<start_unix>..<end_unix>'"),
+            ("abc..200", "invalid --window start"),
+            ("100..xyz", "invalid --window end"),
+            ("200..200", "must be greater than start"),
+            ("300..100", "must be greater than start"),
+        ] {
+            let err = parse_stats_window(raw).expect_err(raw);
+            assert_eq!(crate::exit::exit_code_for(&err), 2);
+            assert!(err.to_string().contains(expected), "{raw}: {err}");
+        }
+
+        assert_eq!(validate_co2_intensity(Some(12.5)).unwrap(), Some(12.5));
+        assert!(validate_co2_intensity(Some(-1.0)).is_err());
+        assert!(validate_co2_intensity(Some(f64::NAN)).is_err());
+
+        let mp_err = metrics_probe(1, OutputFormat::Text, false).expect_err("text metrics-probe");
+        assert!(mp_err.to_string().contains("--format json"));
+
+        assert!(tracked_job_hint(None).contains("no tracked job for this compose file"));
+        assert!(tracked_job_hint(Some("42")).contains("no tracked job '42'"));
+    }
+
+    #[test]
+    fn open_html_in_browser_exercises_override_and_default_command_paths_without_gui() {
+        let _lock = crate::test_support::env_lock().lock().expect("env lock");
+        let prev_browser = std::env::var_os(BROWSER_BIN_ENV);
+        let prev_path = std::env::var_os("PATH");
+        struct Restore(Option<std::ffi::OsString>, Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                // SAFETY: caller holds `env_lock()`.
+                unsafe {
+                    match &self.0 {
+                        Some(v) => std::env::set_var(BROWSER_BIN_ENV, v),
+                        None => std::env::remove_var(BROWSER_BIN_ENV),
+                    }
+                    match &self.1 {
+                        Some(v) => std::env::set_var("PATH", v),
+                        None => std::env::remove_var("PATH"),
+                    }
+                }
+            }
+        }
+        let _restore = Restore(prev_browser, prev_path);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let html = tmp.path().join("report.html");
+        fs::write(&html, "<html></html>").unwrap();
+
+        // Missing BROWSER_BIN_ENV binary
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            std::env::set_var(BROWSER_BIN_ENV, tmp.path().join("no-such-browser"));
+        }
+        assert!(
+            open_html_in_browser(&html)
+                .expect_err("missing browser")
+                .to_string()
+                .contains("failed to launch")
+        );
+
+        // Failing BROWSER_BIN_ENV binary
+        let bad_browser = tmp.path().join("bad-browser");
+        crate::platform::write_test_script(&bad_browser, "#!/bin/sh\nexit 7\n");
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            std::env::set_var(BROWSER_BIN_ENV, &bad_browser);
+        }
+        assert!(
+            open_html_in_browser(&html)
+                .expect_err("failing browser")
+                .to_string()
+                .contains("exited with status")
+        );
+
+        // Default browser path with fake `open` / `xdg-open` on isolated PATH
+        let fake_bin = tmp.path().join("bin");
+        fs::create_dir_all(&fake_bin).unwrap();
+        let open_name = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        crate::platform::write_test_script(&fake_bin.join(open_name), "#!/bin/sh\nexit 0\n");
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            std::env::remove_var(BROWSER_BIN_ENV);
+            std::env::set_var("PATH", &fake_bin);
+        }
+        open_html_in_browser(&html).expect("fake default browser succeeds");
+
+        // Empty PATH triggers default browser spawn error with remediation message
+        let empty_bin = tmp.path().join("empty-bin");
+        fs::create_dir_all(&empty_bin).unwrap();
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            std::env::set_var("PATH", &empty_bin);
+        }
+        assert!(
+            open_html_in_browser(&html)
+                .expect_err("no browser on PATH")
+                .to_string()
+                .contains("failed to open")
+        );
+    }
+
+    #[test]
+    fn inspect_commands_cover_missing_records_diff_matrix_validation_archive_watch_and_artifacts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let cache_dir = root.join("cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let compose = root.join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                "name: inspect-demo\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: alpine:3.20\n    command: [echo, hi]\n",
+                cache_dir.display()
+            ),
+        )
+        .unwrap();
+
+        let context = resolve(&ResolveRequest {
+            cwd: root.to_path_buf(),
+            compose_file_override: Some(compose.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+
+        // Missing tracked jobs across diff, diff_matrix, diff_against_spec, ps, watch, events
+        assert!(
+            diff(
+                context.clone(),
+                Some("missing1".into()),
+                Some("missing2".into()),
+                None,
+                None,
+                None,
+                None,
+                false,
+                None
+            )
+            .expect_err("missing diff job")
+            .to_string()
+            .contains("was not found")
+        );
+        assert!(
+            diff_matrix(
+                context.clone(),
+                vec![" 123 ".into(), "".into()],
+                None,
+                false,
+                None,
+                None,
+                None,
+                false,
+                None
+            )
+            .expect_err("missing job after trimming trailing empty")
+            .to_string()
+            .contains("was not found")
+        );
+        assert!(
+            diff_matrix(
+                context.clone(),
+                vec!["123".into(), "".into(), "456".into()],
+                None,
+                false,
+                None,
+                None,
+                None,
+                false,
+                None
+            )
+            .expect_err("empty middle job")
+            .to_string()
+            .contains("empty job id")
+        );
+        assert!(
+            diff_against_spec(context.clone(), Some("999".into()), None, false, None)
+                .expect_err("missing job")
+                .to_string()
+                .contains("no tracked job '999'")
+        );
+        assert!(
+            ps(context.clone(), Some("999".into()), None, None, false)
+                .expect_err("missing ps job")
+                .to_string()
+                .contains("no tracked job '999'")
+        );
+        assert!(
+            watch(
+                context.clone(),
+                Some("999".into()),
+                None,
+                20,
+                WatchMode::Line,
+                HoldOnExit::Never,
+                WatchCommandOptions::default()
+            )
+            .expect_err("missing watch job")
+            .to_string()
+            .contains("no tracked job '999'")
+        );
+        assert!(
+            events(
+                context.clone(),
+                Some("999".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false
+            )
+            .expect_err("missing events job")
+            .to_string()
+            .contains("no tracked job '999'")
+        );
+
+        // Non-existent archive_root for watch and events
+        let missing_archive = root.join("no-such-archive");
+        assert!(
+            watch(
+                context.clone(),
+                None,
+                None,
+                20,
+                WatchMode::Line,
+                HoldOnExit::Never,
+                WatchCommandOptions {
+                    archive_root: Some(missing_archive.clone()),
+                    ..Default::default()
+                }
+            )
+            .expect_err("missing archive watch")
+            .to_string()
+            .contains("failed to canonicalize archive root")
+        );
+        assert!(
+            events(
+                context.clone(),
+                None,
+                Some(missing_archive),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false
+            )
+            .expect_err("missing archive events")
+            .to_string()
+            .contains("failed to canonicalize archive root")
+        );
+
+        // Seed a tracked record to test single-job diff_matrix error, archive watch TUI/Auto & ps, and offline status
+        let loaded =
+            load::load_submission_inputs(load::LoadRequest::from_context(&context)).unwrap();
+        let mut record = build_submission_record_with_options(
+            &compose,
+            root,
+            &root.join("job.sbatch"),
+            &loaded.runtime_plan,
+            "8101",
+            &SubmissionRecordBuildOptions::default(),
+        )
+        .unwrap();
+        record.artifact_export_dir = Some(root.join("exports").display().to_string());
+        write_submission_record(&record).unwrap();
+
+        // Offline status with artifact_export_dir configured
+        status_with_offline(
+            context.clone(),
+            Some("8101".into()),
+            None,
+            Some(OutputFormat::Text),
+            false,
+            false,
+            false,
+            true,
+            false,
+        )
+        .expect("offline status");
+
+        // diff_matrix with only 1 resolvable run fails with >= 2 runs error
+        assert!(
+            diff_matrix(
+                context.clone(),
+                vec!["8101".into()],
+                None,
+                false,
+                None,
+                None,
+                None,
+                false,
+                None
+            )
+            .expect_err("single run matrix")
+            .to_string()
+            .contains("at least two resolvable runs")
+        );
+
+        // diff with first job found and second job missing
+        assert!(
+            diff(
+                context.clone(),
+                Some("8101".into()),
+                Some("8999".into()),
+                None,
+                None,
+                None,
+                None,
+                false,
+                None
+            )
+            .expect_err("second job missing")
+            .to_string()
+            .contains("tracked job '8999' was not found")
+        );
+
+        // Create an unpacked archive directory and exercise archive ps + archive watch (Auto + Tui) + archive artifacts guard
+        let archive_dir = root.join("archive");
+        let archive_jobs = archive_dir.join(".hpc-compose/jobs");
+        fs::create_dir_all(&archive_jobs).unwrap();
+        fs::write(archive_dir.join("manifest.json"), "{}").unwrap();
+        let mut archive_record = record.clone();
+        archive_record.runtime_root = Some(PathBuf::from(".hpc-compose/8101"));
+        let archive_rec_json = serde_json::to_string_pretty(&archive_record).unwrap();
+        fs::write(archive_jobs.join("8101.json"), &archive_rec_json).unwrap();
+        fs::write(
+            archive_dir.join(".hpc-compose/latest.json"),
+            &archive_rec_json,
+        )
+        .unwrap();
+
+        ps(
+            context.clone(),
+            Some("8101".into()),
+            Some(archive_dir.clone()),
+            Some(OutputFormat::Text),
+            false,
+        )
+        .expect("archive ps text");
+
+        // Archive watch in Auto mode (non-TTY falls through to line summary)
+        watch(
+            context.clone(),
+            Some("8101".into()),
+            None,
+            10,
+            WatchMode::Auto,
+            HoldOnExit::Never,
+            WatchCommandOptions {
+                archive_root: Some(archive_dir.clone()),
+                ..Default::default()
+            },
+        )
+        .expect("archive watch auto");
+
+        // Archive watch forced to Tui when the watch UI is disabled returns an error cleanly
+        // (under `#[cfg(test)]`, `TerminalGuard::enter` is stubbed, so without disabling the
+        // watch UI the event loop reads EOF and exits the process with SIGHUP / 129).
+        {
+            struct DisableWatchUiGuard(Option<std::ffi::OsString>);
+            impl Drop for DisableWatchUiGuard {
+                fn drop(&mut self) {
+                    // SAFETY: caller holds `env_lock()`.
+                    unsafe {
+                        match self.0.take() {
+                            Some(val) => std::env::set_var("HPC_COMPOSE_DISABLE_WATCH_UI", val),
+                            None => std::env::remove_var("HPC_COMPOSE_DISABLE_WATCH_UI"),
+                        }
+                    }
+                }
+            }
+            let _lock = crate::test_support::env_lock().lock().expect("env lock");
+            let _restore = DisableWatchUiGuard(std::env::var_os("HPC_COMPOSE_DISABLE_WATCH_UI"));
+            // SAFETY: serialized via `env_lock()`.
+            unsafe {
+                std::env::set_var("HPC_COMPOSE_DISABLE_WATCH_UI", "1");
+            }
+            let tui_err = watch(
+                context.clone(),
+                Some("8101".into()),
+                None,
+                10,
+                WatchMode::Tui,
+                HoldOnExit::Never,
+                WatchCommandOptions {
+                    archive_root: Some(archive_dir.clone()),
+                    ..Default::default()
+                },
+            )
+            .expect_err("archive watch Tui when disabled must fail");
+            assert!(
+                tui_err
+                    .to_string()
+                    .contains("watch UI disabled by HPC_COMPOSE_DISABLE_WATCH_UI"),
+                "{tui_err:#}"
+            );
+        }
+
+        // Running `artifacts` inside an unpacked archive directory produces clear archive-specific UsageError
+        let archive_ctx = resolve(&ResolveRequest {
+            cwd: archive_dir.clone(),
+            compose_file_override: Some(archive_dir.join("compose.yaml")),
+            ..Default::default()
+        })
+        .unwrap();
+        let art_err = artifacts(
+            archive_ctx,
+            Some("8101".into()),
+            Some(OutputFormat::Text),
+            Vec::new(),
+            false,
+            false,
+            None,
+            true,
+        )
+        .expect_err("artifacts inside unpacked archive");
+        assert_eq!(crate::exit::exit_code_for(&art_err), 2);
+        assert!(
+            art_err.to_string().contains("unpacked read-only archives"),
+            "{art_err:#}"
+        );
+    }
 }

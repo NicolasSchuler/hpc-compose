@@ -2190,10 +2190,7 @@ mod tests {
     #[cfg(unix)]
     fn write_fake_script(tmpdir: &Path, name: &str, body: &str) -> PathBuf {
         let path = tmpdir.join(name);
-        fs::write(&path, body).expect("fake probe");
-        let mut perms = fs::metadata(&path).expect("metadata").permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
-        fs::set_permissions(&path, perms).expect("chmod");
+        crate::platform::write_test_script(&path, body);
         path
     }
 
@@ -3220,37 +3217,30 @@ done
     #[cfg(unix)]
     #[test]
     fn watch_scheduler_probe_caches_eligible_time_and_skips_sacct_while_live() {
-        use std::os::unix::fs::PermissionsExt;
-
         let tmp = tempfile::tempdir().expect("tmp");
         let squeue_calls = tmp.path().join("squeue.calls");
         let sacct_calls = tmp.path().join("sacct.calls");
         let squeue_state = tmp.path().join("squeue.state");
-        let squeue = tmp.path().join("squeue");
-        let sacct = tmp.path().join("sacct");
 
         fs::write(&squeue_state, "RUNNING|None|2026-12-06T10:01:00\n").expect("state");
-        fs::write(
-            &squeue,
-            format!(
+        let squeue = write_fake_script(
+            tmp.path(),
+            "squeue",
+            &format!(
                 "#!/bin/sh\necho call >> '{}'\ncat '{}'\n",
                 squeue_calls.display(),
                 squeue_state.display()
             ),
-        )
-        .expect("write squeue");
-        fs::write(
-            &sacct,
-            format!(
+        );
+        let sacct = write_fake_script(
+            tmp.path(),
+            "sacct",
+            &format!(
                 "#!/bin/sh\necho call >> '{}'\nif [ -s '{}' ]; then\n  echo 'RUNNING|2026-12-06T10:00:00|2026-12-06T10:01:00|None'\nelse\n  echo 'COMPLETED|2026-12-06T10:00:00|2026-12-06T10:01:00|None'\nfi\n",
                 sacct_calls.display(),
                 squeue_state.display()
             ),
-        )
-        .expect("write sacct");
-        for bin in [&squeue, &sacct] {
-            fs::set_permissions(bin, fs::Permissions::from_mode(0o755)).expect("chmod");
-        }
+        );
 
         let options = SchedulerOptions {
             squeue_bin: squeue.display().to_string(),
@@ -3605,5 +3595,327 @@ printf '126_1|COMPLETED|2026-04-10T10:00:00|2026-04-10T10:01:00|None\n'
             withdraw_queued_job("42", ok_scancel.to_str().unwrap(), &cancelled).expect("cancelled"),
             WithdrawOutcome::Withdrawn
         );
+    }
+
+    #[test]
+    fn ps_service_row_parsers_and_command_failure_detail_cover_all_branches() {
+        let row: PsServiceRow = serde_json::from_value(serde_json::json!({
+            "service_name": "app",
+            "path": "app.log",
+            "present": false,
+            "updated_at": null,
+            "updated_age_seconds": null,
+            "status": "failed",
+            "last_exit_code": 137,
+            "stop_reason": "oom_killed",
+            "failure_policy_mode": "restart",
+            "finished_at": 1_700_000_050_u64
+        }))
+        .expect("row");
+        assert_eq!(row.parsed_status(), Some(ServiceStatus::Failed));
+        assert!(row.parsed_stop_reason().is_some());
+        assert!(row.parsed_failure_policy_mode().is_some());
+
+        assert_eq!(command_failure_detail(b"out", b" err \n"), "err");
+        assert_eq!(
+            command_failure_detail(b" stdout msg \n", b"   "),
+            "stdout msg"
+        );
+        assert_eq!(
+            command_failure_detail(b" ", b""),
+            "command exited with non-zero status"
+        );
+        assert!(!pid_is_running(0));
+        assert!(!pid_is_running(u32::MAX));
+    }
+
+    #[test]
+    fn queue_wait_prober_reuses_cached_eligible_time_when_subsequent_probe_has_no_diagnostics() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let counter = tmpdir.path().join("squeue-count");
+        let squeue = write_fake_script(
+            tmpdir.path(),
+            "squeue-flip",
+            &format!(
+                "#!/bin/sh\nif [ ! -f '{c}' ]; then\n  touch '{c}'\n  printf 'PENDING|Priority|2026-01-01T00:05:00\\n'\nelse\n  printf 'RUNNING|None|N/A\\n'\nfi\n",
+                c = counter.display()
+            ),
+        );
+        let sacct = write_fake_script(
+            tmpdir.path(),
+            "sacct-elig",
+            "#!/bin/sh\nprintf 'PENDING|2026-01-01T00:01:00|Unknown|Priority\\n'\n",
+        );
+        let opts = SchedulerOptions {
+            squeue_bin: squeue.display().to_string(),
+            sacct_bin: sacct.display().to_string(),
+        };
+        let mut prober = WatchSchedulerProbe::new();
+        let (s1, d1) = prober.probe("42", &opts);
+        assert_eq!(s1.state, "PENDING");
+        assert_eq!(
+            d1.as_ref().and_then(|d| d.eligible_time.as_deref()),
+            Some("2026-01-01T00:01:00")
+        );
+        // Second probe sees RUNNING with no diagnostics from squeue; cached eligible_time is injected.
+        let (s2, d2) = prober.probe("42", &opts);
+        assert_eq!(s2.state, "RUNNING");
+        assert_eq!(
+            d2.as_ref().and_then(|d| d.eligible_time.as_deref()),
+            Some("2026-01-01T00:01:00")
+        );
+    }
+
+    #[test]
+    fn build_array_status_snapshot_and_array_probes_cover_reasons_filters_and_errors() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let compose = tmpdir.path().join("compose.yaml");
+        fs::write(&compose, "").expect("compose");
+        let mut record =
+            super::super::record::tracked_record(&compose, "500", 1_700_000_000, "main");
+        record.slurm_array = None;
+
+        // 1. Both binaries missing -> available=false with unavailable reason.
+        let missing_opts = SchedulerOptions {
+            squeue_bin: tmpdir.path().join("no-squeue").display().to_string(),
+            sacct_bin: tmpdir.path().join("no-sacct").display().to_string(),
+        };
+        let unavail = build_array_status_snapshot(&record, None, &missing_opts).expect("unavail");
+        assert!(!unavail.available);
+        assert!(
+            unavail
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("array task status is not available"))
+        );
+
+        // 2. Empty stdout from both -> reason reflects missing slurm.array vs present slurm.array.
+        let empty_bin = write_fake_script(tmpdir.path(), "empty-bin", "#!/bin/sh\nexit 0\n");
+        let empty_opts = SchedulerOptions {
+            squeue_bin: empty_bin.display().to_string(),
+            sacct_bin: empty_bin.display().to_string(),
+        };
+        let empty_no_meta = build_array_status_snapshot(&record, None, &empty_opts).expect("empty");
+        assert!(!empty_no_meta.available);
+        assert!(
+            empty_no_meta
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("does not include original slurm.array"))
+        );
+        record.slurm_array = Some("0-3".into());
+        let empty_with_meta =
+            build_array_status_snapshot(&record, None, &empty_opts).expect("empty meta");
+        assert!(
+            empty_with_meta
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("slurm.array=0-3"))
+        );
+
+        // 3. Rows observed when slurm_array is None + raw non-numeric task key + filtered_task_id.
+        record.slurm_array = None;
+        let sq_rows = write_fake_script(
+            tmpdir.path(),
+            "sq-rows",
+            "#!/bin/sh\nprintf '500_0|RUNNING|00:10|None\\n500_1|PENDING|00:00|Priority\\n500_[2-3]|PENDING|00:00|Priority\\n'\n",
+        );
+        let sa_rows = write_fake_script(
+            tmpdir.path(),
+            "sa-rows",
+            "#!/bin/sh\nprintf '500_0|FAILED|1:0|12\\n500_1|COMPLETED|0:0|8\\n'\n",
+        );
+        let rows_opts = SchedulerOptions {
+            squeue_bin: sq_rows.display().to_string(),
+            sacct_bin: sa_rows.display().to_string(),
+        };
+        let snap_all = build_array_status_snapshot(&record, None, &rows_opts).expect("snap all");
+        assert!(snap_all.available);
+        assert!(
+            snap_all
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("rows are scheduler-observed"))
+        );
+        let snap_filtered =
+            build_array_status_snapshot(&record, Some("500_1"), &rows_opts).expect("filtered");
+        assert_eq!(snap_filtered.tasks.len(), 1);
+        assert_eq!(snap_filtered.tasks[0].task_id, Some(1));
+
+        // 4. Non-zero exit and malformed row errors for both squeue and sacct array probes.
+        let fail_bin = write_fake_script(
+            tmpdir.path(),
+            "fail-bin",
+            "#!/bin/sh\necho boom >&2\nexit 1\n",
+        );
+        let bad_row_bin = write_fake_script(
+            tmpdir.path(),
+            "bad-row",
+            "#!/bin/sh\nprintf 'only|two\\n'\n",
+        );
+        assert!(
+            probe_squeue_array_tasks("500", None, fail_bin.to_str().unwrap())
+                .err()
+                .expect("squeue fail")
+                .to_string()
+                .contains("squeue --array failed")
+        );
+        assert!(
+            probe_squeue_array_tasks("500", None, bad_row_bin.to_str().unwrap())
+                .err()
+                .expect("squeue bad row")
+                .to_string()
+                .contains("failed to parse squeue --array row")
+        );
+        assert!(
+            probe_sacct_array_tasks("500", None, fail_bin.to_str().unwrap(), None)
+                .err()
+                .expect("sacct fail")
+                .to_string()
+                .contains("sacct --array failed")
+        );
+        assert!(
+            probe_sacct_array_tasks("500", None, bad_row_bin.to_str().unwrap(), None)
+                .err()
+                .expect("sacct bad row")
+                .to_string()
+                .contains("failed to parse sacct --array row")
+        );
+    }
+
+    #[test]
+    fn array_probe_merging_batch_errors_and_local_archive_scheduler_status_cover_edge_cases() {
+        // array_probe_state_rank & merge_array_probes across all ranks and fallback directions.
+        let mk_probe = |state: Option<&str>,
+                        elig: Option<&str>,
+                        start: Option<&str>,
+                        reason: Option<&str>,
+                        attr: Option<&str>| {
+            QueueDiagnosticsProbe {
+                state: state.map(str::to_string),
+                attributed_state: attr.map(str::to_string),
+                pending_reason: reason.map(str::to_string),
+                eligible_time: elig.map(str::to_string),
+                start_time: start.map(str::to_string),
+            }
+        };
+        assert_eq!(
+            array_probe_state_rank(&mk_probe(None, None, None, None, None)),
+            0
+        );
+        assert_eq!(
+            array_probe_state_rank(&mk_probe(Some("UNKNOWN"), None, None, None, None)),
+            0
+        );
+        assert_eq!(
+            array_probe_state_rank(&mk_probe(Some("COMPLETED"), None, None, None, None)),
+            1
+        );
+        assert_eq!(
+            array_probe_state_rank(&mk_probe(Some("FAILED"), None, None, None, None)),
+            2
+        );
+        assert_eq!(
+            array_probe_state_rank(&mk_probe(Some("PENDING"), None, None, None, None)),
+            3
+        );
+        assert_eq!(
+            array_probe_state_rank(&mk_probe(Some("COMPLETING"), None, None, None, None)),
+            4
+        );
+        assert_eq!(
+            array_probe_state_rank(&mk_probe(Some("RUNNING"), None, None, None, None)),
+            5
+        );
+
+        // Higher-rank candidate inherits fallback eligible/start/reason from lower-rank current.
+        let upgraded = merge_array_probes(
+            mk_probe(
+                Some("PENDING"),
+                Some("E1"),
+                Some("S1"),
+                Some("Priority"),
+                None,
+            ),
+            &mk_probe(Some("RUNNING"), None, None, None, None),
+        );
+        assert_eq!(upgraded.state.as_deref(), Some("RUNNING"));
+        assert_eq!(upgraded.eligible_time.as_deref(), Some("E1"));
+        assert_eq!(upgraded.start_time.as_deref(), Some("S1"));
+        assert_eq!(upgraded.pending_reason.as_deref(), Some("Priority"));
+
+        // Equal/lower-rank candidate fills missing fields + attributed_state when state matches.
+        let filled = merge_array_probes(
+            mk_probe(Some("CANCELLED"), None, None, None, None),
+            &mk_probe(
+                Some("CANCELLED"),
+                Some("E2"),
+                Some("S2"),
+                Some("Admin"),
+                Some("CANCELLED by 0"),
+            ),
+        );
+        assert_eq!(filled.eligible_time.as_deref(), Some("E2"));
+        assert_eq!(filled.start_time.as_deref(), Some("S2"));
+        assert_eq!(filled.pending_reason.as_deref(), Some("Admin"));
+        assert_eq!(filled.attributed_state.as_deref(), Some("CANCELLED by 0"));
+
+        // build_status_queue_diagnostics falls back to sacct pending_reason only when sacct state is Pending.
+        let pending_status = build_scheduler_status("PENDING".into(), SchedulerSource::Sacct);
+        let sacct_pending = mk_probe(Some("PENDING"), None, None, Some("Resources"), None);
+        let diag_p = build_status_queue_diagnostics(&pending_status, None, Some(&sacct_pending))
+            .expect("pending diag");
+        assert_eq!(diag_p.pending_reason.as_deref(), Some("Resources"));
+        let sacct_running = mk_probe(Some("RUNNING"), None, None, Some("Ignored"), None);
+        assert!(
+            build_status_queue_diagnostics(&pending_status, None, Some(&sacct_running)).is_none()
+        );
+
+        // Batch probes: failing exit codes and blank job_id lines.
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let fail_bin = write_fake_script(tmpdir.path(), "batch-fail", "#!/bin/sh\nexit 1\n");
+        let blank_id_bin = write_fake_script(
+            tmpdir.path(),
+            "batch-blank-id",
+            "#!/bin/sh\nprintf '|RUNNING|None|N/A\\n'\n",
+        );
+        let (m1, u1) = probe_squeue_batch(&["1"], fail_bin.to_str().unwrap());
+        assert!(m1.is_empty() && u1.is_none());
+        let (m2, u2) = probe_squeue_batch(&["1"], blank_id_bin.to_str().unwrap());
+        assert!(m2.is_empty() && u2.is_none());
+        let (m3, u3) = probe_sacct_batch(&["1"], fail_bin.to_str().unwrap());
+        assert!(m3.is_empty() && u3.is_none());
+        let (m4, u4) = probe_sacct_batch(&["1"], blank_id_bin.to_str().unwrap());
+        assert!(m4.is_empty() && u4.is_none());
+
+        // Non-zero exit for single-job queue diagnostic probes.
+        assert!(matches!(
+            probe_squeue_queue_diagnostics_result("1", fail_bin.to_str().unwrap()),
+            QueueProbeResult::Probe(None)
+        ));
+        assert!(matches!(
+            probe_sacct_queue_diagnostics_result("1", fail_bin.to_str().unwrap()),
+            QueueProbeResult::Probe(None)
+        ));
+
+        // build_local_scheduler_status & build_archive_scheduler_status exit_code & waiting branches.
+        let mut rt = ServiceRuntimeStateFile {
+            job_exit_code: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(build_local_scheduler_status(Some(&rt)).state, "COMPLETED");
+        assert_eq!(build_archive_scheduler_status(Some(&rt)).state, "COMPLETED");
+        rt.job_exit_code = Some(2);
+        assert_eq!(build_local_scheduler_status(Some(&rt)).state, "FAILED");
+        assert_eq!(build_archive_scheduler_status(Some(&rt)).state, "FAILED");
+        rt.job_exit_code = None;
+        rt.job_status = Some("running".into());
+        let local_wait = build_local_scheduler_status(Some(&rt));
+        assert_eq!(local_wait.state, JobState::WaitingForLocalRuntime.as_str());
+        let arch_non_term = build_archive_scheduler_status(Some(&rt));
+        assert_eq!(arch_non_term.state, "RUNNING");
+        assert!(!arch_non_term.terminal);
+        let arch_none = build_archive_scheduler_status(None);
+        assert_eq!(arch_none.state, "unknown");
     }
 }

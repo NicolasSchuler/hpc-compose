@@ -1073,4 +1073,403 @@ mod tests {
         let output = run(&mut command, "self-term", ProbeOptions::default()).expect("capture");
         assert_eq!(output.status.signal(), Some(libc::SIGTERM));
     }
+
+    #[test]
+    fn probe_and_executable_error_formatting_and_sources() {
+        use std::error::Error;
+
+        let both = ProbeError::OutputLimitExceeded {
+            command_name: "probe".to_string(),
+            binary: "/bin/probe".to_string(),
+            max_output_bytes: 16,
+            stdout: vec![],
+            stderr: vec![],
+            stdout_truncated: true,
+            stderr_truncated: true,
+        };
+        assert!(both.detail().contains("stdout and stderr"));
+        assert!(both.source().is_none());
+
+        let stderr_only = ProbeError::OutputLimitExceeded {
+            command_name: "probe".to_string(),
+            binary: "/bin/probe".to_string(),
+            max_output_bytes: 16,
+            stdout: vec![],
+            stderr: vec![],
+            stdout_truncated: false,
+            stderr_truncated: true,
+        };
+        assert!(stderr_only.detail().contains("16-byte stderr"));
+
+        let neither = ProbeError::OutputLimitExceeded {
+            command_name: "probe".to_string(),
+            binary: "/bin/probe".to_string(),
+            max_output_bytes: 16,
+            stdout: vec![],
+            stderr: vec![],
+            stdout_truncated: false,
+            stderr_truncated: false,
+        };
+        assert!(neither.detail().contains("16-byte output"));
+
+        let post_spawn = ProbeError::PostSpawnIo {
+            command_name: "probe".to_string(),
+            binary: "/bin/probe".to_string(),
+            operation: "reading status",
+            source: io::Error::other("boom"),
+            stdout: b"out".to_vec(),
+            stderr: b"err".to_vec(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+        };
+        assert!(
+            post_spawn
+                .to_string()
+                .contains("failed while reading status")
+        );
+        assert!(post_spawn.source().is_some());
+
+        let io_err = ProbeError::Io(io::Error::other("raw io"));
+        assert_eq!(io_err.to_string(), "raw io");
+        assert!(io_err.captured_stdout().is_empty());
+        assert!(io_err.captured_stderr().is_empty());
+        assert_eq!(io_err.captured_output_truncated(), (false, false));
+        assert!(io_err.source().is_some());
+
+        let unavail = ProbeError::Unavailable {
+            command_name: "tool".to_string(),
+            binary: "/bin/tool".to_string(),
+            source: io::Error::other("other cause"),
+        };
+        assert!(unavail.detail().contains("tool unavailable at '/bin/tool'"));
+        assert!(unavail.source().is_some());
+
+        let timed_out = ProbeError::TimedOut {
+            command_name: "tool".to_string(),
+            binary: "/bin/tool".to_string(),
+            timeout: Duration::from_secs(1),
+            stdout: vec![],
+            stderr: vec![],
+            stdout_truncated: false,
+            stderr_truncated: false,
+        };
+        assert!(timed_out.source().is_none());
+        assert!(
+            timed_out
+                .detail()
+                .contains("tool timed out after 1.0s at '/bin/tool'"),
+            "{}",
+            timed_out.detail()
+        );
+
+        let stdout_only = ProbeError::OutputLimitExceeded {
+            command_name: "probe".to_string(),
+            binary: "/bin/probe".to_string(),
+            max_output_bytes: 16,
+            stdout: vec![],
+            stderr: vec![],
+            stdout_truncated: true,
+            stderr_truncated: false,
+        };
+        assert!(
+            stdout_only
+                .detail()
+                .contains("16-byte stdout capture limit"),
+            "{}",
+            stdout_only.detail()
+        );
+
+        assert!(
+            command_unavailable_detail(
+                "tool",
+                "/bin/tool",
+                &io::Error::new(io::ErrorKind::PermissionDenied, "denied")
+            )
+            .contains("tool not executable at '/bin/tool'")
+        );
+        assert!(
+            command_unavailable_detail(
+                "tool",
+                "/bin/tool",
+                &io::Error::new(io::ErrorKind::NotFound, "missing")
+            )
+            .contains("tool not available at '/bin/tool'")
+        );
+
+        let nf = ExecutableError::NotFound("sbatch".to_string());
+        assert!(nf.to_string().contains("was not found"));
+        assert!(nf.source().is_none());
+
+        let naf = ExecutableError::NotAFile(PathBuf::from("/tmp"));
+        assert!(naf.to_string().contains("is not a file"));
+        assert!(naf.source().is_none());
+
+        let ne = ExecutableError::NotExecutable(PathBuf::from("/tmp/plain"));
+        assert!(ne.to_string().contains("is not executable"));
+        assert!(ne.source().is_none());
+
+        let meta = ExecutableError::Metadata {
+            path: PathBuf::from("/tmp/x/y"),
+            source: io::Error::other("enotdir"),
+        };
+        assert!(meta.to_string().contains("failed to inspect"));
+        assert!(meta.source().is_some());
+
+        // Path beneath a regular file surfaces ExecutableError::Metadata and ProbeError::Io.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let regular = temp.path().join("regular");
+        fs::write(&regular, "x").expect("write regular");
+        let under_regular = regular.join("bin");
+        assert!(matches!(
+            resolve_executable(under_regular.to_str().expect("utf8")),
+            Err(ExecutableError::Metadata { .. })
+        ));
+        let mut cmd = Command::new(&under_regular);
+        assert!(matches!(
+            run(&mut cmd, "under-regular", ProbeOptions::default()),
+            Err(ProbeError::Io(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn poll_reap_and_late_pipe_edge_cases() {
+        use std::sync::mpsc;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let script = temp.path().join("ok-exit");
+        crate::platform::write_test_script(&script, "#!/bin/sh\nprintf ok\n");
+
+        // Poller returning Exited(Some(status)) hits the pre-reaped branch.
+        let mut cmd = Command::new(&script);
+        let output = run_with_poller(&mut cmd, "ok-exit", ProbeOptions::default(), |child| {
+            Ok(ChildPoll::Exited(Some(child.wait()?)))
+        })
+        .expect("pre-reaped child");
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"ok");
+
+        // Polling or terminating an already-reaped child exercises error/fallback branches.
+        let mut reaped = Command::new(&script)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn");
+        let _ = reaped.wait().expect("wait");
+        assert!(poll_child_exited(&mut reaped).is_err());
+        terminate_process_group(&mut reaped);
+
+        // If the child is externally reaped before `run_with_poller` calls `child.wait()`,
+        // reaping fails and returns `PostSpawnIo { operation: "reaping child status", .. }`.
+        let mut cmd2 = Command::new(&script);
+        let reap_err = run_with_poller(&mut cmd2, "reap-fail", ProbeOptions::default(), |child| {
+            let pid = i32::try_from(child.id()).expect("pid");
+            let mut status: libc::c_int = 0;
+            loop {
+                let rc = unsafe { libc::waitpid(pid, &mut status, 0) };
+                if rc == pid {
+                    break;
+                }
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::Interrupted {
+                    return Err(err);
+                }
+            }
+            Ok(ChildPoll::Exited(None))
+        })
+        .expect_err("reaping already-reaped child should fail");
+        assert!(matches!(
+            reap_err,
+            ProbeError::PostSpawnIo {
+                operation: "reaping child status",
+                ..
+            }
+        ));
+
+        // Late bytes arriving after `take_output` cause the reader loop to break cleanly.
+        struct LateWriter {
+            ready: mpsc::Sender<()>,
+            release: mpsc::Receiver<()>,
+            step: u8,
+        }
+        impl Read for LateWriter {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                match self.step {
+                    0 => {
+                        self.step = 1;
+                        self.ready.send(()).unwrap();
+                        let _ = self.release.recv_timeout(Duration::from_secs(5));
+                        buf[0] = b'z';
+                        Ok(1)
+                    }
+                    _ => Ok(0),
+                }
+            }
+        }
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (rel_tx, rel_rx) = mpsc::channel();
+        let reader = PipeReader::start(
+            Some(LateWriter {
+                ready: ready_tx,
+                release: rel_rx,
+                step: 0,
+            }),
+            16,
+        );
+        ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let taken = reader.take_output();
+        assert!(taken.bytes.is_empty());
+        let _ = rel_tx.send(());
+        if let Some(handle) = reader.handle {
+            handle.join().expect("join").expect("ok");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_pipe_reader_bytes_by_and_resolve_executable_paths() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let echo_script = temp.path().join("echo-arg");
+        crate::platform::write_test_script(&echo_script, "#!/bin/sh\nprintf '%s\\n' \"$1\"\n");
+
+        let out = capture(&echo_script, &["hello"], "echo-arg").expect("capture");
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"hello\n");
+
+        // PipeReader retries on EINTR and bytes_by returns collected bytes.
+        struct InterruptOnce {
+            step: u8,
+        }
+        impl Read for InterruptOnce {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                match self.step {
+                    0 => {
+                        self.step = 1;
+                        Err(io::Error::new(io::ErrorKind::Interrupted, "eintr"))
+                    }
+                    1 => {
+                        self.step = 2;
+                        buf[..2].copy_from_slice(b"ok");
+                        Ok(2)
+                    }
+                    _ => Ok(0),
+                }
+            }
+        }
+        let bytes = PipeReader::start(Some(InterruptOnce { step: 0 }), 32)
+            .bytes_by(Instant::now() + Duration::from_secs(1));
+        assert_eq!(bytes, b"ok");
+
+        // Explicit executable path succeeds; explicit missing path returns NotFound.
+        assert_eq!(
+            resolve_executable(echo_script.to_str().expect("utf8")).expect("resolve explicit"),
+            echo_script
+        );
+        let missing = temp.path().join("does-not-exist");
+        assert!(matches!(
+            resolve_executable(missing.to_str().expect("utf8")),
+            Err(ExecutableError::NotFound(_))
+        ));
+
+        // PATH-based resolution skips NotFound, remembers unsuitable entries, and handles unset PATH.
+        struct PathRestore(Option<std::ffi::OsString>);
+        impl Drop for PathRestore {
+            fn drop(&mut self) {
+                // SAFETY: caller holds `crate::test_support::env_lock()`.
+                unsafe {
+                    match self.0.take() {
+                        Some(val) => std::env::set_var("PATH", val),
+                        None => std::env::remove_var("PATH"),
+                    }
+                }
+            }
+        }
+
+        let dir_empty = temp.path().join("path-empty");
+        let dir_bad = temp.path().join("path-bad");
+        let dir_good = temp.path().join("path-good");
+        fs::create_dir_all(&dir_empty).expect("mkdir empty");
+        fs::create_dir_all(&dir_bad).expect("mkdir bad");
+        fs::create_dir_all(&dir_good).expect("mkdir good");
+        let _bad_tool = write_script(&dir_bad, "myprobe", "#!/bin/sh\n", false);
+        let good_tool = dir_good.join("myprobe");
+        crate::platform::write_test_script(&good_tool, "#!/bin/sh\nexit 0\n");
+
+        let _env_guard = crate::test_support::env_lock().lock().expect("env lock");
+        let _restore = PathRestore(std::env::var_os("PATH"));
+
+        // Non-executable entry in dir_bad is bypassed when dir_good provides an executable.
+        let joined_both =
+            std::env::join_paths([&dir_empty, &dir_bad, &dir_good]).expect("join_paths");
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            std::env::set_var("PATH", &joined_both);
+        }
+        assert_eq!(
+            resolve_executable("myprobe").expect("resolve via PATH"),
+            good_tool
+        );
+        assert!(matches!(
+            resolve_executable("definitely-missing-probe-tool-xyz"),
+            Err(ExecutableError::NotFound(_))
+        ));
+
+        // When only an unsuitable entry exists on PATH, its error is surfaced.
+        let joined_bad = std::env::join_paths([&dir_empty, &dir_bad]).expect("join_paths");
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            std::env::set_var("PATH", &joined_bad);
+        }
+        assert!(matches!(
+            resolve_executable("myprobe"),
+            Err(ExecutableError::NotExecutable(_))
+        ));
+
+        // Unset PATH returns NotFound.
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            std::env::remove_var("PATH");
+        }
+        assert!(matches!(
+            resolve_executable("myprobe"),
+            Err(ExecutableError::NotFound(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_timeout_during_post_exit_pipe_drain_kills_descendant() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let script = temp.path().join("bg-holder");
+        crate::platform::write_test_script(&script, "#!/bin/sh\nsleep 10 &\nexit 0\n");
+
+        // Wait until the direct child exits before timing out so execution deterministically
+        // enters the post-exit pipe-drain timeout loop.
+        let mut command = Command::new(&script);
+        let err = run_with_poller(
+            &mut command,
+            "bg-holder",
+            ProbeOptions {
+                timeout: Duration::from_millis(120),
+                ..ProbeOptions::default()
+            },
+            |child| {
+                let wait_deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    match poll_child_exited(child)? {
+                        ChildPoll::Exited(status) => return Ok(ChildPoll::Exited(status)),
+                        ChildPoll::Running => {
+                            if Instant::now() >= wait_deadline {
+                                return Ok(ChildPoll::Running);
+                            }
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                    }
+                }
+            },
+        )
+        .expect_err("descendant holding pipe open must time out");
+        assert!(matches!(err, ProbeError::TimedOut { .. }), "{err}");
+        assert!(err.detail().contains("timed out"), "{}", err.detail());
+    }
 }

@@ -2682,4 +2682,90 @@ mod tests {
         .expect("resolve finds repo compose");
         assert_eq!(resolved_in_repo.compose_file.value, repo_compose);
     }
+
+    #[test]
+    fn context_container_runtime_and_compose_files_validation_cover_edge_branches() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let resolved = resolve(&ResolveRequest {
+            cwd: tmp.path().to_path_buf(),
+            ..ResolveRequest::default()
+        })
+        .expect("default context");
+        assert_eq!(
+            resolved
+                .binaries
+                .container_runtime(crate::spec::RuntimeBackend::Pyxis),
+            Some(resolved.binaries.enroot.value.as_str())
+        );
+        assert_eq!(
+            resolved
+                .binaries
+                .container_runtime(crate::spec::RuntimeBackend::Apptainer),
+            Some(resolved.binaries.apptainer.value.as_str())
+        );
+        assert_eq!(
+            resolved
+                .binaries
+                .container_runtime(crate::spec::RuntimeBackend::Singularity),
+            Some(resolved.binaries.singularity.value.as_str())
+        );
+        assert_eq!(
+            resolved
+                .binaries
+                .container_runtime(crate::spec::RuntimeBackend::Host),
+            None
+        );
+
+        let empty_resolved = default_resolved_compose_files();
+        assert!(is_empty_resolved_compose_files(&empty_resolved));
+        let mut fallback_ctx = resolved.clone();
+        fallback_ctx.compose_files.value.clear();
+        assert_eq!(
+            fallback_ctx.effective_compose_files(),
+            vec![fallback_ctx.compose_file.value.clone()]
+        );
+
+        // Top-level compose_files triggers actionable hint.
+        let top_level_bad = tmp.path().join("top-level-bad.toml");
+        fs::write(&top_level_bad, "compose_files = [\"a.yaml\"]\n").unwrap();
+        let err = resolve(&ResolveRequest {
+            cwd: tmp.path().to_path_buf(),
+            settings_file: Some(top_level_bad),
+            ..ResolveRequest::default()
+        })
+        .expect_err("top-level compose_files must fail");
+        assert!(format!("{err:#}").contains("compose_files belongs under [defaults]"));
+
+        // Profile setting both compose_file and compose_files is rejected.
+        let both_bad = tmp.path().join("both-bad.toml");
+        fs::write(
+            &both_bad,
+            "[profiles.p]\ncompose_file = \"a.yaml\"\ncompose_files = [\"b.yaml\"]\n",
+        )
+        .unwrap();
+        let err = resolve(&ResolveRequest {
+            cwd: tmp.path().to_path_buf(),
+            settings_file: Some(both_bad),
+            profile: Some("p".into()),
+            ..ResolveRequest::default()
+        })
+        .expect_err("conflicting compose_file and compose_files must fail");
+        assert!(err.to_string().contains("use only one"));
+
+        // [defaults] compose_files resolves relative to settings base dir.
+        let defaults_files = tmp.path().join("defaults-files.toml");
+        fs::write(
+            &defaults_files,
+            "[defaults]\ncompose_files = [\"base.yaml\", \"override.yaml\"]\n",
+        )
+        .unwrap();
+        let ctx_multi = resolve(&ResolveRequest {
+            cwd: tmp.path().to_path_buf(),
+            settings_file: Some(defaults_files),
+            ..ResolveRequest::default()
+        })
+        .expect("defaults compose_files");
+        assert_eq!(ctx_multi.compose_files.source, ValueSource::Defaults);
+        assert_eq!(ctx_multi.compose_files.value.len(), 2);
+    }
 }

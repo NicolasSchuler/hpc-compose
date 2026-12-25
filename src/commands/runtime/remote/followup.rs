@@ -949,3 +949,104 @@ pub(crate) fn remote_followup_to(
         "remote follow-up command was terminated by a signal",
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enrich_spec_diff_remote_error_translates_unknown_flag_errors_and_passes_others_through() {
+        for raw in [
+            "error: unexpected argument '--for-spec-diff' found",
+            "unknown option --for-spec-diff",
+            "unrecognized flag --for-spec-diff",
+            "found argument '--for-spec-diff' which wasn't expected",
+        ] {
+            let enriched = enrich_spec_diff_remote_error(anyhow!("{raw}"), "alice@cluster");
+            assert!(
+                enriched
+                    .to_string()
+                    .contains("does not support `status --for-spec-diff`"),
+                "{enriched:#}"
+            );
+        }
+        let other = enrich_spec_diff_remote_error(anyhow!("network reset"), "alice@cluster");
+        assert_eq!(other.to_string(), "network reset");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_guards_clean_up_on_drop_and_skip_when_disarmed() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+
+        // LocalStagingGuard removes dir when armed, keeps dir when disarmed.
+        let armed_dir = tmp.path().join("armed");
+        fs::create_dir_all(&armed_dir).expect("mkdir armed");
+        {
+            let _guard = LocalStagingGuard::new(armed_dir.clone());
+        }
+        assert!(!armed_dir.exists(), "armed guard must remove dir on drop");
+
+        let disarmed_dir = tmp.path().join("disarmed");
+        fs::create_dir_all(&disarmed_dir).expect("mkdir disarmed");
+        {
+            let mut guard = LocalStagingGuard::new(disarmed_dir.clone());
+            guard.disarm();
+        }
+        assert!(disarmed_dir.exists(), "disarmed guard must preserve dir");
+
+        // RemoteStagingGuard invokes ssh rm -rf once.
+        let ssh_log = tmp.path().join("rm-ssh.log");
+        let fake_ssh = tmp.path().join("fake-ssh");
+        crate::platform::write_test_script(
+            &fake_ssh,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 0\n",
+                ssh_log.display()
+            ),
+        );
+        let ssh_bin = fake_ssh.display().to_string();
+        {
+            let mut guard =
+                RemoteStagingGuard::new(&ssh_bin, &[], "alice@cluster", ".hpc-compose-export-123");
+            guard.cleanup_now();
+            // Second call / Drop must be a no-op.
+            guard.cleanup_now();
+        }
+        let log = fs::read_to_string(&ssh_log).expect("read ssh log");
+        assert_eq!(
+            log.lines().count(),
+            1,
+            "cleanup must run exactly once: {log}"
+        );
+        assert!(log.contains(".hpc-compose-export-123"), "{log}");
+    }
+
+    #[test]
+    fn remote_followup_target_resolve_rejects_settings_outside_staged_project() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let proj = tmp.path().join("proj");
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&proj).expect("proj");
+        fs::create_dir_all(&outside).expect("outside");
+        let compose = proj.join("compose.yaml");
+        fs::write(&compose, "version: \"2\"\nname: fu\nservices: {}\n").expect("compose");
+
+        let mut ctx = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+            cwd: proj.clone(),
+            compose_file_override: Some(compose),
+            ..Default::default()
+        })
+        .expect("ctx");
+        ctx.settings_path = Some(outside.join("settings.toml"));
+        ctx.settings_base_dir = None;
+
+        let err = RemoteFollowupTarget::resolve(&ctx, "alice@cluster")
+            .expect_err("settings outside project must fail");
+        assert!(
+            err.to_string()
+                .contains("--remote cannot forward settings file"),
+            "{err:#}"
+        );
+    }
+}

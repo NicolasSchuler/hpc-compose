@@ -207,7 +207,15 @@ pub(super) fn available_bytes(_path: &Path) -> Option<u64> {
 /// a common HPC failure mode that otherwise surfaces only as a confusing tar or
 /// enroot error mid-run. Stays silent when space is ample so it adds no noise.
 pub(super) fn check_disk_space(report: &mut Report, cache_dir: &Path) {
-    let Some(avail) = available_bytes(cache_dir) else {
+    check_disk_space_with_available(report, cache_dir, available_bytes(cache_dir));
+}
+
+pub(super) fn check_disk_space_with_available(
+    report: &mut Report,
+    cache_dir: &Path,
+    avail: Option<u64>,
+) {
+    let Some(avail) = avail else {
         return;
     };
     if avail < LOW_SPACE_THRESHOLD_BYTES {

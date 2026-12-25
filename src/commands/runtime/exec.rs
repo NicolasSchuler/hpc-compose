@@ -1885,8 +1885,14 @@ mod tests {
 
     use super::{
         NOTEBOOK_FAILURE_LOG_TAIL_BYTES, NOTEBOOK_FAILURE_LOG_TAIL_LINES, NotebookDryRunOutput,
-        NotebookSchedulerWatch, RunWatchOptions, first_nodelist_host, notebook_job_ended_error,
-        notebook_queue_wait_interrupted, resolve_shell_scratch_mount, wait_for_notebook_tcp_ready,
+        NotebookSchedulerWatch, PrepareFlags, ResourceCliOptions, RunWatchOptions,
+        ServiceRuntimeStateFile, SubmissionRecord, SubmissionRecordBuildOptions,
+        build_submission_record_with_backend_and_options, build_submission_record_with_options,
+        check_shell_service_config_drift, default_notebook_script_path, first_nodelist_host,
+        is_structural_shell_drift_path, load, local_notebook_has_ended, local_notebook_is_alive,
+        notebook_failure_log_tail, notebook_job_ended_error, notebook_queue_wait_interrupted,
+        resolve_shell_scratch_mount, run_ephemeral, shell, shell_service, wait_for_notebook_log,
+        wait_for_notebook_tcp_ready,
     };
 
     #[test]
@@ -2220,5 +2226,883 @@ mod tests {
         .expect_err("dead local supervisor must not accept an unrelated TCP listener");
         assert!(local_err.to_string().contains("ended"), "{local_err:#}");
         drop(listener);
+    }
+
+    #[test]
+    fn is_structural_shell_drift_path_classifies_runtime_scratch_and_service_fields() {
+        for path in [
+            "runtime",
+            "x-runtime",
+            "x-runtime.backend",
+            "runtime.apptainer.bin",
+            "x-runtime.flags",
+            "slurm.cache_dir",
+            "slurm.scratch",
+            "slurm.scratch.base",
+            "x-slurm.cache_dir",
+            "x-slurm.scratch",
+            "x-slurm.scratch.mount",
+            "services.trainer",
+            "services.trainer.image",
+            "services.trainer.volumes",
+            "services.trainer.volumes[0]",
+            "services.trainer.volumes.data",
+            "services.trainer.working_dir",
+            "services.trainer.prepare",
+            "services.trainer.prepare.pip",
+            "services.trainer.x-runtime",
+            "services.trainer.x-runtime.backend",
+            "services.trainer.x-enroot",
+            "services.trainer.x-enroot.writable",
+        ] {
+            assert!(
+                is_structural_shell_drift_path(path, "trainer"),
+                "expected structural drift for {path}"
+            );
+        }
+
+        for path in [
+            "slurm.time",
+            "slurm.partition",
+            "services.other",
+            "services.other.image",
+            "services.trainer.command",
+            "services.trainer.environment.FOO",
+            "services.trainer.ports[0]",
+        ] {
+            assert!(
+                !is_structural_shell_drift_path(path, "trainer"),
+                "did not expect structural drift for {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_shell_service_config_drift_handles_missing_snapshot_nonstructural_and_structural_drift()
+     {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let root = tmpdir.path();
+        let img1 = root.join("v1.sqsh");
+        let img2 = root.join("v2.sqsh");
+        fs::write(&img1, b"v1").expect("img1");
+        fs::write(&img2, b"v2").expect("img2");
+        let compose = root.join("compose.yaml");
+        let write_spec = |image: &PathBuf, env_val: &str| {
+            fs::write(
+                &compose,
+                format!(
+                    "name: drift\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: [sleep, '10']\n    environment:\n      MODE: {}\n",
+                    root.join("cache").display(),
+                    image.display(),
+                    env_val
+                ),
+            )
+            .expect("write compose");
+        };
+
+        write_spec(&img1, "a");
+        let load_from_compose = || {
+            let ctx = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+                cwd: root.to_path_buf(),
+                profile: None,
+                settings_file: None,
+                compose_file_override: Some(compose.clone()),
+                binary_overrides: Default::default(),
+                huggingface_cli_bin: None,
+            })
+            .expect("resolve context");
+            crate::commands::load::load_submission_inputs(
+                crate::commands::load::LoadRequest::from_context(&ctx),
+            )
+            .expect("load submission inputs")
+        };
+        let loaded_v1 = load_from_compose();
+        let mut record = hpc_compose::job::repository::build_submission_record_with_backend(
+            &compose,
+            root,
+            &root.join("drift.sbatch"),
+            &loaded_v1.runtime_plan,
+            "8801",
+            SubmissionBackend::Slurm,
+        )
+        .expect("record");
+        let secrets = BTreeSet::new();
+
+        // Missing snapshot gracefully warns and returns Ok.
+        record.config_snapshot_yaml = None;
+        check_shell_service_config_drift(
+            &record,
+            "app",
+            &loaded_v1.effective_config,
+            &secrets,
+            false,
+        )
+        .expect("missing snapshot should succeed");
+
+        // Matching snapshot returns Ok.
+        record.config_snapshot_yaml = Some(
+            crate::job::repository::effective_config_snapshot_yaml(
+                &loaded_v1.effective_config,
+                &secrets,
+            )
+            .expect("snapshot yaml"),
+        );
+        check_shell_service_config_drift(
+            &record,
+            "app",
+            &loaded_v1.effective_config,
+            &secrets,
+            false,
+        )
+        .expect("unchanged spec should succeed");
+
+        // Non-structural drift (env change) warns and still succeeds without --allow-drift.
+        write_spec(&img1, "b");
+        let loaded_env = load_from_compose();
+        check_shell_service_config_drift(
+            &record,
+            "app",
+            &loaded_env.effective_config,
+            &secrets,
+            false,
+        )
+        .expect("non-structural drift should succeed");
+
+        // Structural drift (image change) fails with UsageError unless allow_drift is true.
+        write_spec(&img2, "b");
+        let loaded_img = load_from_compose();
+        let err = check_shell_service_config_drift(
+            &record,
+            "app",
+            &loaded_img.effective_config,
+            &secrets,
+            false,
+        )
+        .expect_err("structural drift should be refused");
+        assert!(
+            err.downcast_ref::<crate::exit::UsageError>().is_some(),
+            "expected UsageError, got: {err:#}"
+        );
+        assert!(err.to_string().contains("services.app.image"), "{err:#}");
+        assert!(err.to_string().contains("--allow-drift"), "{err:#}");
+
+        check_shell_service_config_drift(
+            &record,
+            "app",
+            &loaded_img.effective_config,
+            &secrets,
+            true,
+        )
+        .expect("structural drift should proceed with allow_drift=true");
+    }
+
+    #[test]
+    fn notebook_failure_log_tail_handles_missing_redaction_and_truncation() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let missing = tmp.path().join("does-not-exist.log");
+        assert!(notebook_failure_log_tail(&missing, &BTreeSet::new()).is_empty());
+
+        let log_path = tmp.path().join("nb.log");
+        let secret = "tok-super-secret-999";
+        let mut content = String::new();
+        // Exceed the 8 KiB tail window so the first cut line is dropped.
+        content.push_str(&"X".repeat(NOTEBOOK_FAILURE_LOG_TAIL_BYTES as usize + 128));
+        content.push('\n');
+        content.push_str(&format!(
+            "\x1b[31murl=http://node:8888/?token={secret}\x1b[0m\n"
+        ));
+        content.push_str("plain trailing line\n");
+        fs::write(&log_path, content).expect("write log");
+
+        let redacted = BTreeSet::from([secret.to_string()]);
+        let tail = notebook_failure_log_tail(&log_path, &redacted);
+        assert_eq!(
+            tail,
+            vec![
+                "url=http://node:8888/?token=<redacted>".to_string(),
+                "plain trailing line".to_string(),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_for_notebook_tcp_ready_succeeds_on_loopback_listener_and_times_out_immediately() {
+        use std::net::TcpListener;
+
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let root = tmp.path();
+        let compose = root.join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                "name: nb-tcp-ok\nslurm:\n  cache_dir: {}\nservices:\n  notebook:\n    image: alpine:3.20\n    command: [echo, ok]\n",
+                root.join("cache").display()
+            ),
+        )
+        .expect("compose");
+        let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+
+        // Local success via ephemeral loopback TcpListener while current PID is live supervisor.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let local_record = hpc_compose::job::repository::build_submission_record_with_backend(
+            &compose,
+            root,
+            &root.join("nb-local.sh"),
+            &plan,
+            "local-91100",
+            SubmissionBackend::Local,
+        )
+        .expect("local record");
+        let state_path = hpc_compose::job::repository::state_path_for_record(&local_record);
+        fs::create_dir_all(state_path.parent().expect("state dir")).expect("mkdir");
+        fs::write(
+            &state_path,
+            serde_json::json!({
+                "job_status": "RUNNING",
+                "supervisor_pid": std::process::id(),
+                "services": []
+            })
+            .to_string(),
+        )
+        .expect("write local state");
+        let local_log = root.join("local-nb.log");
+        fs::write(&local_log, "rstudio listening\n").expect("write log");
+        let redacted = BTreeSet::new();
+
+        let body = wait_for_notebook_tcp_ready(
+            &local_record,
+            &local_log,
+            port,
+            Duration::from_secs(2),
+            true,
+            &redacted,
+            None,
+        )
+        .expect("live supervisor + loopback listener should report ready");
+        assert!(body.contains("rstudio listening"), "{body}");
+        drop(listener);
+
+        // Local immediate timeout when port is not listening (port = 0 skips TCP connect).
+        let timeout_err = wait_for_notebook_tcp_ready(
+            &local_record,
+            &local_log,
+            0,
+            Duration::ZERO,
+            true,
+            &redacted,
+            None,
+        )
+        .expect_err("zero timeout should fail immediately");
+        assert!(
+            timeout_err
+                .to_string()
+                .contains("notebook did not become ready within 0s"),
+            "{timeout_err:#}"
+        );
+
+        // Slurm mode: healthy service in runtime state returns Ok; terminal state fails; zero timeout includes cancel hint.
+        let slurm_record = hpc_compose::job::repository::build_submission_record_with_backend(
+            &compose,
+            root,
+            &root.join("nb-slurm.sbatch"),
+            &plan,
+            "91101",
+            SubmissionBackend::Slurm,
+        )
+        .expect("slurm record");
+        let squeue_bin = root.join("fake-squeue");
+        let sacct_bin = root.join("fake-sacct");
+        crate::platform::write_test_script(&squeue_bin, "#!/bin/sh\necho '91101|RUNNING|None'\n");
+        crate::platform::write_test_script(&sacct_bin, "#!/bin/sh\nexit 0\n");
+        let sched_opts = SchedulerOptions {
+            squeue_bin: squeue_bin.display().to_string(),
+            sacct_bin: sacct_bin.display().to_string(),
+        };
+        let slurm_state_path = hpc_compose::job::repository::state_path_for_record(&slurm_record);
+        fs::create_dir_all(slurm_state_path.parent().expect("state dir")).expect("mkdir");
+        fs::write(
+            &slurm_state_path,
+            serde_json::json!({
+                "job_status": "RUNNING",
+                "services": [{ "service_name": "notebook", "healthy": true }]
+            })
+            .to_string(),
+        )
+        .expect("write slurm state");
+        let slurm_ready = wait_for_notebook_tcp_ready(
+            &slurm_record,
+            &local_log,
+            8787,
+            Duration::from_secs(2),
+            false,
+            &redacted,
+            Some(NotebookSchedulerWatch {
+                record: &slurm_record,
+                options: &sched_opts,
+                context_args: " -f nb.yaml",
+                redacted_values: &redacted,
+            }),
+        )
+        .expect("healthy runtime state should report ready");
+        assert!(slurm_ready.contains("rstudio listening"), "{slurm_ready}");
+
+        // Slurm terminal runtime state fails cleanly even if squeue hasn't caught up.
+        fs::write(
+            &slurm_state_path,
+            serde_json::json!({
+                "job_status": "FAILED",
+                "services": []
+            })
+            .to_string(),
+        )
+        .expect("write terminal slurm state");
+        let slurm_term_err = wait_for_notebook_tcp_ready(
+            &slurm_record,
+            &local_log,
+            8787,
+            Duration::from_secs(2),
+            false,
+            &redacted,
+            Some(NotebookSchedulerWatch {
+                record: &slurm_record,
+                options: &sched_opts,
+                context_args: " -f nb.yaml",
+                redacted_values: &redacted,
+            }),
+        )
+        .expect_err("terminal runtime state must fail");
+        assert!(
+            slurm_term_err.to_string().contains("ended (FAILED)"),
+            "{slurm_term_err:#}"
+        );
+
+        // Slurm zero timeout includes cancel hint.
+        let _ = fs::remove_file(&slurm_state_path);
+        let slurm_timeout_err = wait_for_notebook_tcp_ready(
+            &slurm_record,
+            &local_log,
+            8787,
+            Duration::ZERO,
+            false,
+            &redacted,
+            Some(NotebookSchedulerWatch {
+                record: &slurm_record,
+                options: &sched_opts,
+                context_args: " -f nb.yaml",
+                redacted_values: &redacted,
+            }),
+        )
+        .expect_err("zero timeout in slurm mode should fail");
+        assert!(
+            slurm_timeout_err
+                .to_string()
+                .contains("hpc-compose cancel -f nb.yaml --job-id 91101"),
+            "{slurm_timeout_err:#}"
+        );
+    }
+
+    #[test]
+    fn wait_for_notebook_log_and_local_state_helpers_cover_match_timeout_and_liveness() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let log_path = tmp.path().join("jupyter.log");
+
+        // Invalid regex returns context error.
+        let bad_re = wait_for_notebook_log(&log_path, "[unclosed", Duration::ZERO, None)
+            .expect_err("invalid regex");
+        assert!(
+            bad_re.to_string().contains("not a valid regex"),
+            "{bad_re:#}"
+        );
+
+        // Immediate timeout on missing log.
+        let timeout_err = wait_for_notebook_log(&log_path, "http://", Duration::ZERO, None)
+            .expect_err("missing log zero timeout");
+        assert!(
+            timeout_err
+                .to_string()
+                .contains("notebook did not become ready within 0s"),
+            "{timeout_err:#}"
+        );
+
+        // Immediate match returns full log content.
+        fs::write(
+            &log_path,
+            "Jupyter Server is running at http://node01:8888/lab\n",
+        )
+        .expect("write log");
+        let matched = wait_for_notebook_log(&log_path, "http://", Duration::from_secs(1), None)
+            .expect("pattern match");
+        assert!(matched.contains("http://node01:8888/lab"), "{matched}");
+
+        // Default script paths and local liveness helpers.
+        assert_eq!(
+            default_notebook_script_path(tmp.path(), true),
+            tmp.path().join("hpc-compose-notebook.local.sh")
+        );
+        assert_eq!(
+            default_notebook_script_path(tmp.path(), false),
+            tmp.path().join("hpc-compose-notebook.sbatch")
+        );
+        assert!(!local_notebook_is_alive(None));
+        assert!(!local_notebook_has_ended(None));
+
+        let exited_service_state: hpc_compose::job::observations::ServiceRuntimeStateFile =
+            serde_json::from_value(serde_json::json!({
+                "job_status": "RUNNING",
+                "services": [{
+                    "service_name": "notebook",
+                    "launcher_pid": u32::MAX,
+                    "last_exit_code": 1
+                }]
+            }))
+            .expect("state json");
+        assert!(!local_notebook_is_alive(Some(&exited_service_state)));
+        assert!(local_notebook_has_ended(Some(&exited_service_state)));
+    }
+
+    #[test]
+    fn notebook_wait_and_failure_helpers_cover_error_detail_and_healthy_branches() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let root = tmp.path();
+
+        // Directory path fails read_to_string (non-NotFound error).
+        let dir_as_log = root.join("log-dir");
+        fs::create_dir_all(&dir_as_log).unwrap();
+        assert!(
+            wait_for_notebook_log(&dir_as_log, "ready", Duration::ZERO, None)
+                .expect_err("dir log error")
+                .to_string()
+                .contains("failed to read notebook log")
+        );
+
+        // notebook_failure_log_tail: missing file and directory (unreadable bytes) both return empty.
+        let redacted = BTreeSet::new();
+        assert!(notebook_failure_log_tail(&root.join("missing.log"), &redacted).is_empty());
+        assert!(notebook_failure_log_tail(&dir_as_log, &redacted).is_empty());
+
+        // Existing non-matching log + scheduler watch zero timeout includes cancel hint.
+        let non_matching_log = root.join("notebook.log");
+        fs::write(&non_matching_log, "starting server...\n").unwrap();
+        let record: SubmissionRecord = serde_json::from_value(serde_json::json!({
+            "schema_version": 3,
+            "backend": "slurm",
+            "kind": "notebook",
+            "job_id": "92001",
+            "submitted_at": 1,
+            "compose_file": root.join("nb.yaml").display().to_string(),
+            "submit_dir": root.display().to_string(),
+            "script_path": root.join("nb.sbatch").display().to_string(),
+            "cache_dir": root.join("cache").display().to_string(),
+            "batch_log": root.join("slurm-92001.out").display().to_string(),
+            "batch_log_managed": false,
+            "service_logs": {
+                "notebook": non_matching_log.display().to_string()
+            }
+        }))
+        .unwrap();
+        let sched_opts = SchedulerOptions {
+            squeue_bin: "/definitely/missing-squeue".to_string(),
+            sacct_bin: "/definitely/missing-sacct".to_string(),
+        };
+        let timeout_err = wait_for_notebook_log(
+            &non_matching_log,
+            "READY_TOKEN",
+            Duration::ZERO,
+            Some(NotebookSchedulerWatch {
+                record: &record,
+                options: &sched_opts,
+                context_args: " -f nb.yaml",
+                redacted_values: &redacted,
+            }),
+        )
+        .expect_err("non-matching zero timeout");
+        assert!(
+            timeout_err
+                .to_string()
+                .contains("hpc-compose cancel -f nb.yaml --job-id 92001"),
+            "{timeout_err:#}"
+        );
+
+        // notebook_job_ended_error includes optional scheduler detail.
+        let status = SchedulerStatus {
+            state: "OUT_OF_MEMORY".to_string(),
+            source: hpc_compose::job::repository::SchedulerSource::Sacct,
+            terminal: true,
+            failed: true,
+            detail: Some("oom-kill event".to_string()),
+        };
+        let ended_err = notebook_job_ended_error(&record, &status, &non_matching_log, &redacted);
+        assert!(ended_err.to_string().contains("(oom-kill event)"));
+
+        // Terminal runtime state marks local notebook not alive and ended.
+        let terminal_state: ServiceRuntimeStateFile = serde_json::from_value(serde_json::json!({
+            "job_status": "FAILED",
+            "services": []
+        }))
+        .unwrap();
+        assert!(!local_notebook_is_alive(Some(&terminal_state)));
+        assert!(local_notebook_has_ended(Some(&terminal_state)));
+
+        // Local TCP wait succeeds immediately when live supervisor + healthy service in state.json.
+        let state_dir = root.join(".hpc-compose/92001");
+        fs::create_dir_all(&state_dir).unwrap();
+        fs::write(
+            state_dir.join("state.json"),
+            serde_json::json!({
+                "job_status": "RUNNING",
+                "supervisor_pid": std::process::id(),
+                "services": [{
+                    "service_name": "notebook",
+                    "healthy": true
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let local_ready = wait_for_notebook_tcp_ready(
+            &record,
+            &non_matching_log,
+            8787,
+            Duration::from_secs(1),
+            true,
+            &redacted,
+            None,
+        )
+        .expect("local healthy state");
+        assert!(local_ready.contains("starting server"));
+
+        // Slurm TCP wait succeeds when healthy service in state.json.
+        let slurm_ready = wait_for_notebook_tcp_ready(
+            &record,
+            &non_matching_log,
+            8787,
+            Duration::from_secs(1),
+            false,
+            &redacted,
+            None,
+        )
+        .expect("slurm healthy state");
+        assert!(slurm_ready.contains("starting server"));
+    }
+
+    #[test]
+    fn run_ephemeral_and_shell_validation_cover_input_and_state_error_paths() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let root = tmp.path();
+        let cache_dir = root.join("cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let local_img = root.join("img.sqsh");
+        fs::write(&local_img, "sqsh").unwrap();
+        let compose = root.join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                "name: exec-unit\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: [sleep, '60']\n",
+                cache_dir.display(),
+                local_img.display()
+            ),
+        )
+        .unwrap();
+
+        let make_ctx = |srun: String, squeue: String, sacct: String| {
+            hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+                cwd: root.to_path_buf(),
+                compose_file_override: Some(compose.clone()),
+                binary_overrides: hpc_compose::context::BinaryOverrides {
+                    srun: Some(srun),
+                    squeue: Some(squeue),
+                    sacct: Some(sacct),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .unwrap()
+        };
+
+        let ctx = make_ctx(
+            "/definitely/missing-srun".to_string(),
+            "/definitely/missing-squeue".to_string(),
+            "/definitely/missing-sacct".to_string(),
+        );
+        let default_watch = RunWatchOptions::resolve(None, None);
+        let flags = PrepareFlags {
+            keep_failed_prep: false,
+            skip_prepare: true,
+            force_rebuild: false,
+            no_preflight: true,
+        };
+
+        // run_ephemeral input validation errors
+        assert!(
+            run_ephemeral(
+                ctx.clone(),
+                "alpine:3.20".into(),
+                Vec::new(),
+                Vec::new(),
+                ResourceCliOptions::default(),
+                None,
+                None,
+                None,
+                flags,
+                false,
+                default_watch,
+                true,
+            )
+            .expect_err("empty command")
+            .to_string()
+            .contains("requires a command after --")
+        );
+        assert!(
+            run_ephemeral(
+                ctx.clone(),
+                "alpine:3.20".into(),
+                vec!["echo".into()],
+                Vec::new(),
+                ResourceCliOptions::default(),
+                Some(PathBuf::from("   ")),
+                None,
+                None,
+                flags,
+                false,
+                default_watch,
+                true,
+            )
+            .expect_err("blank dataset")
+            .to_string()
+            .contains("non-empty path")
+        );
+        assert!(
+            run_ephemeral(
+                ctx.clone(),
+                "alpine:3.20".into(),
+                vec!["echo".into()],
+                Vec::new(),
+                ResourceCliOptions::default(),
+                Some(PathBuf::from("hf://org/ds")),
+                None,
+                None,
+                flags,
+                false,
+                default_watch,
+                true,
+            )
+            .expect_err("url dataset")
+            .to_string()
+            .contains("not a 'hf://' URL")
+        );
+        assert!(
+            run_ephemeral(
+                ctx.clone(),
+                "alpine:3.20".into(),
+                vec!["echo".into()],
+                Vec::new(),
+                ResourceCliOptions::default(),
+                None,
+                Some(PathBuf::new()),
+                None,
+                flags,
+                false,
+                default_watch,
+                true,
+            )
+            .expect_err("empty output")
+            .to_string()
+            .contains("non-empty directory")
+        );
+        assert!(
+            run_ephemeral(
+                ctx.clone(),
+                "alpine:3.20".into(),
+                vec!["echo".into()],
+                vec!["other=env".into()],
+                ResourceCliOptions::default(),
+                None,
+                None,
+                None,
+                flags,
+                false,
+                default_watch,
+                true,
+            )
+            .expect_err("unknown wrap service")
+            .to_string()
+            .contains("unknown --wrap service 'other'")
+        );
+        if cfg!(not(target_os = "linux")) {
+            assert!(
+                run_ephemeral(
+                    ctx.clone(),
+                    local_img.display().to_string(),
+                    vec!["echo".into()],
+                    vec!["run=env".into()],
+                    ResourceCliOptions::default(),
+                    None,
+                    None,
+                    None,
+                    flags,
+                    true,
+                    default_watch,
+                    true,
+                )
+                .expect_err("local on macOS")
+                .to_string()
+                .contains("only supported on Linux")
+            );
+        }
+
+        // shell: command_override + missing srun_bin + failing srun_bin
+        assert!(
+            shell(
+                ctx.clone(),
+                "alpine:3.20".into(),
+                vec!["echo".into(), "hi".into()],
+                ResourceCliOptions::default(),
+            )
+            .expect_err("missing srun")
+            .to_string()
+            .contains("failed to execute")
+        );
+
+        let fail_srun = root.join("fail-srun");
+        crate::platform::write_test_script(&fail_srun, "#!/bin/sh\nexit 7\n");
+        let squeue_done = root.join("squeue-done");
+        crate::platform::write_test_script(&squeue_done, "#!/bin/sh\nexit 0\n");
+        let sacct_done = root.join("sacct-done");
+        crate::platform::write_test_script(&sacct_done, "#!/bin/sh\necho COMPLETED\n");
+        let ctx_fail = make_ctx(
+            fail_srun.display().to_string(),
+            squeue_done.display().to_string(),
+            sacct_done.display().to_string(),
+        );
+        let shell_code_err = shell(
+            ctx_fail.clone(),
+            "alpine:3.20".into(),
+            vec!["echo".into(), "hi".into()],
+            ResourceCliOptions::default(),
+        )
+        .expect_err("srun exit 7");
+        assert_eq!(crate::exit::exit_code_for(&shell_code_err), 7);
+
+        // shell_service: missing tracked job
+        assert!(
+            shell_service(
+                ctx_fail.clone(),
+                "app".into(),
+                Some("99999".into()),
+                false,
+                Vec::new(),
+                Vec::new(),
+            )
+            .expect_err("missing job")
+            .to_string()
+            .contains("no tracked job '99999'")
+        );
+
+        // Seed a local-backend record -> shell_service rejects local backend
+        let loaded =
+            load::load_submission_inputs(load::LoadRequest::from_context(&ctx_fail)).unwrap();
+        let local_rec = build_submission_record_with_backend_and_options(
+            &compose,
+            root,
+            &root.join("local.sh"),
+            &loaded.runtime_plan,
+            "local-1",
+            SubmissionBackend::Local,
+            &SubmissionRecordBuildOptions::default(),
+        )
+        .unwrap();
+        hpc_compose::job::repository::write_submission_record(&local_rec).unwrap();
+        assert!(
+            shell_service(
+                ctx_fail.clone(),
+                "app".into(),
+                Some("local-1".into()),
+                false,
+                Vec::new(),
+                Vec::new(),
+            )
+            .expect_err("local backend rejected")
+            .to_string()
+            .contains("Slurm")
+        );
+
+        // Seed a Slurm record -> unknown service, terminal job, missing srun, failing srun
+        let slurm_rec = build_submission_record_with_options(
+            &compose,
+            root,
+            &root.join("job.sbatch"),
+            &loaded.runtime_plan,
+            "55600",
+            &SubmissionRecordBuildOptions::default(),
+        )
+        .unwrap();
+        hpc_compose::job::repository::write_submission_record(&slurm_rec).unwrap();
+
+        assert!(
+            shell_service(
+                ctx_fail.clone(),
+                "missing-svc".into(),
+                Some("55600".into()),
+                false,
+                Vec::new(),
+                Vec::new(),
+            )
+            .expect_err("unknown service")
+            .to_string()
+            .contains("missing-svc")
+        );
+        assert!(
+            shell_service(
+                ctx_fail.clone(),
+                "app".into(),
+                Some("55600".into()),
+                false,
+                Vec::new(),
+                Vec::new(),
+            )
+            .expect_err("terminal job")
+            .to_string()
+            .contains("COMPLETED")
+        );
+
+        // Now mark squeue as RUNNING so shell_service proceeds to spawn srun -> test missing & failing srun
+        let squeue_run = root.join("squeue-run");
+        crate::platform::write_test_script(&squeue_run, "#!/bin/sh\necho RUNNING\n");
+        let ctx_missing_srun = make_ctx(
+            "/definitely/missing-srun".to_string(),
+            squeue_run.display().to_string(),
+            sacct_done.display().to_string(),
+        );
+        assert!(
+            shell_service(
+                ctx_missing_srun,
+                "app".into(),
+                Some("55600".into()),
+                false,
+                vec!["id".into()],
+                Vec::new(),
+            )
+            .expect_err("missing srun in shell_service")
+            .to_string()
+            .contains("failed to execute")
+        );
+
+        let ctx_fail_srun = make_ctx(
+            fail_srun.display().to_string(),
+            squeue_run.display().to_string(),
+            sacct_done.display().to_string(),
+        );
+        let svc_code_err = shell_service(
+            ctx_fail_srun,
+            "app".into(),
+            Some("55600".into()),
+            false,
+            vec!["id".into()],
+            Vec::new(),
+        )
+        .expect_err("failing srun in shell_service");
+        assert_eq!(crate::exit::exit_code_for(&svc_code_err), 7);
     }
 }

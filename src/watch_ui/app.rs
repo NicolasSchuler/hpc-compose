@@ -90,50 +90,58 @@ pub(crate) fn run_watch_ui(
     Ok(result.outcome)
 }
 
+/// Builds the offline read-only watch loop configuration for archive replay
+/// without opening a terminal.
+pub(super) fn prepare_archive_watch_config<'a>(
+    record: &SubmissionRecord,
+    initial_service: Option<&'a str>,
+    lines: usize,
+    mut prefs: WatchPrefs,
+    options: &SchedulerOptions,
+) -> Result<WatchLoopConfig<'a>> {
+    prefs.archive_mode = true;
+    prefs.readonly = true;
+    let style = prefs.resolved_style(StyleContext::stdout());
+    let initial = WatchObservation::load(record, &prefs, options)?;
+    let service_graph = Some(watch_service_graph(record, &initial.snapshot));
+    let (jobs, jobs_total) = prefs
+        .archive_root
+        .as_deref()
+        .map(|root| discover_job_list(record, Some(root)))
+        .unwrap_or_default();
+    Ok(WatchLoopConfig {
+        initial,
+        initial_service,
+        lines,
+        hold_on_exit: HoldOnExit::Always,
+        prefs,
+        style,
+        service_graph,
+        jobs,
+        jobs_total,
+    })
+}
+
 /// Opens the watch TUI in offline read-only archive replay mode (`watch --archive-root`).
 /// Spawns zero background scheduler probe threads and holds until `q`.
 pub(crate) fn run_watch_archive_ui(
     record: SubmissionRecord,
     initial_service: Option<&str>,
     lines: usize,
-    mut prefs: WatchPrefs,
+    prefs: WatchPrefs,
 ) -> Result<WatchOutcome> {
     if disable_watch_ui() {
         bail!("watch UI disabled by {DISABLE_WATCH_UI_ENV}");
     }
-    prefs.archive_mode = true;
-    prefs.readonly = true;
-    let style = prefs.resolved_style(StyleContext::stdout());
     let options = SchedulerOptions::default();
     // A damaged state.json in the bundle is shown in the view, never as a
     // raw stderr line printed before or drawn over the alternate screen.
     let muted = ServiceRuntimeStateFile::mute_read_warnings_on_this_thread();
-    let initial = WatchObservation::load(&record, &prefs, &options)?;
-    let service_graph = Some(watch_service_graph(&record, &initial.snapshot));
-    let (jobs, jobs_total) = prefs
-        .archive_root
-        .as_deref()
-        .map(|root| discover_job_list(&record, Some(root)))
-        .unwrap_or_default();
+    let config = prepare_archive_watch_config(&record, initial_service, lines, prefs, &options)?;
     let _stale = muted.take_read_failure();
-    let guard = TerminalGuard::enter(prefs.mouse)?;
+    let guard = TerminalGuard::enter(config.prefs.mouse)?;
     let mut events = TerminalEventSource;
-    let result = run_watch_ui_loop(
-        &record,
-        &options,
-        WatchLoopConfig {
-            initial,
-            initial_service,
-            lines,
-            hold_on_exit: HoldOnExit::Always,
-            prefs,
-            style,
-            service_graph,
-            jobs,
-            jobs_total,
-        },
-        &mut events,
-    );
+    let result = run_watch_ui_loop(&record, &options, config, &mut events);
     drop(muted);
     drop(guard);
     let result = finish_post_entry_result(result)?;

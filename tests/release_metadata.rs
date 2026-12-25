@@ -1282,16 +1282,16 @@ fn coverage_gate_strict_and_broad_run_in_both_justfile_and_ci() {
 
     // Both gates must run in CI AND be mirrored by `just release-check`, so a green
     // `just ci` cannot hide a core-logic coverage regression that only the broad
-    // 92/91/88 gate (CI Coverage job) would catch. CONTRIBUTING promises "the just
+    // 95/94/93 gate (CI Coverage job) would catch. CONTRIBUTING promises "the just
     // recipes mirror the main CI gates"; this keeps that promise honest.
     for (label, content) in [("justfile", &justfile), ("ci.yml", &ci_workflow)] {
         assert!(
             content.contains(strict_floor),
-            "{label} should enforce the strict whole-crate coverage floor (87/87/85)"
+            "{label} should enforce the strict whole-crate coverage floor (94/93/92)"
         );
         assert!(
             content.contains(broad_core_gate),
-            "{label} should enforce the broad core-logic coverage gate (92/91/88)"
+            "{label} should enforce the broad core-logic coverage gate (95/94/93)"
         );
     }
 }
@@ -1351,8 +1351,9 @@ fn coverage_gate_thresholds_are_pinned_against_silent_lowering() {
     // attaching the wrong regex to a set of floors) breaks the build. To
     // deliberately RAISE a floor (ratcheting is future work), update only the
     // pinned numbers below -- that is the sole intended edit to this test.
-    let broad_gate = "--ignore-filename-regex 'commands/runtime/|output/mod\\.rs|term\\.rs|progress\\.rs|manpages\\.rs|main\\.rs|cli/' --fail-under-lines 92 --fail-under-regions 91 --fail-under-functions 88";
-    let strict_gate = "--ignore-filename-regex '(^|/)cli/commands\\.rs$|(^|/)main\\.rs$' --fail-under-lines 87 --fail-under-regions 87 --fail-under-functions 85";
+    let broad_gate = "--ignore-filename-regex 'commands/runtime/|output/mod\\.rs|term\\.rs|progress\\.rs|manpages\\.rs|main\\.rs|cli/' --fail-under-lines 95 --fail-under-regions 94 --fail-under-functions 93";
+    let strict_gate = "--ignore-filename-regex '(^|/)cli/commands\\.rs$|(^|/)main\\.rs$' --fail-under-lines 94 --fail-under-regions 93 --fail-under-functions 92";
+    let prod_only_gate = "python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands\\.rs$|(^|/)main\\.rs$' --fail-under-lines 94 --by-module";
 
     let justfile = normalize_shell_command(
         &fs::read_to_string(repo_root().join("justfile")).expect("read justfile"),
@@ -1364,14 +1365,20 @@ fn coverage_gate_thresholds_are_pinned_against_silent_lowering() {
     for (label, content) in [("justfile", &justfile), ("ci.yml", &ci_workflow)] {
         assert!(
             content.contains(broad_gate),
-            "{label} broad gate must keep floors lines>=92/regions>=91/functions>=88 on \
+            "{label} broad gate must keep floors lines>=95/regions>=94/functions>=93 on \
              its pinned exclusion regex; a threshold was lowered or the regex changed. \
              Raising a floor is fine -- update the pinned numbers here in the same PR."
         );
         assert!(
             content.contains(strict_gate),
-            "{label} strict gate must keep floors lines>=87/regions>=87/functions>=85 on \
+            "{label} strict gate must keep floors lines>=94/regions>=93/functions>=92 on \
              its pinned exclusion regex; a threshold was lowered or the regex changed. \
+             Raising a floor is fine -- update the pinned numbers here in the same PR."
+        );
+        assert!(
+            content.contains(prod_only_gate),
+            "{label} production-only coverage gate must keep lines>=94 on its pinned \
+             exclusion regex; a threshold was lowered or the regex changed. \
              Raising a floor is fine -- update the pinned numbers here in the same PR."
         );
     }

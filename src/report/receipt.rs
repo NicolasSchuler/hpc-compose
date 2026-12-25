@@ -3563,4 +3563,264 @@ mod tests {
             "truncated health_detail should include ellipsis"
         );
     }
+
+    #[test]
+    fn build_receipt_view_running_cpu_hours_memory_mib_caution_notes_and_many_diagnostics() {
+        // 1. Running verdict + alloc_tres_map["cpu"] (<0.1 core-h) + MiB memory/VRAM + >=3 diagnostics + wrapped notes.
+        let mut model = fixture_model("98140", 1);
+        model.stats_output.inner.scheduler.state = "RUNNING".to_string();
+        model.stats_output.inner.scheduler.terminal = false;
+        model.stats_output.inner.scheduler.failed = false;
+        model.wall_seconds = Some(60.0);
+        model.requested_walltime_s = Some(60); // wall_s >= req_s -> caution note "Hit the time limit"
+        model.requested_cpus = None;
+        model.stats_output.inner.steps = vec![crate::job::StepStats {
+            step_id: "98140.0".to_string(),
+            ntasks: "1".to_string(),
+            ave_cpu: String::new(),
+            ave_rss: String::new(),
+            max_rss: String::new(),
+            alloc_tres: String::new(),
+            tres_usage_in_ave: String::new(),
+            alloc_tres_map: std::collections::BTreeMap::from([(
+                "cpu".to_string(),
+                "2".to_string(),
+            )]),
+            usage_tres_in_ave_map: std::collections::BTreeMap::new(),
+            gpu_count: None,
+            gpu_util: None,
+            gpu_mem: None,
+        }];
+        model.peak_rss_mib = Some(512);
+        model.requested_memory_mib = Some(1000);
+        model.percentiles.vram_used_peak_mib = Some(256.0);
+        model.percentiles.vram_total_mib = Some(512.0);
+        model.bundle_sha256sums_digest = Some("abcdef0123456789".repeat(4));
+        model.sampling.nominal_dt_s = 30;
+        model.sampling.sample_count = 2;
+        model.diagnostics = vec![
+            PatternFinding {
+                id: "crit_1".to_string(),
+                severity: PatternSeverity::Critical,
+                title: "GPU memory exhaustion".to_string(),
+                short_summary: String::new(),
+                summary: String::new(),
+                window_rel_s: None,
+                evidence: Vec::new(),
+            },
+            warn_finding("Startup idle stretch"),
+            PatternFinding {
+                id: "info_1".to_string(),
+                severity: PatternSeverity::Info,
+                title: "Short checkpoint pause".to_string(),
+                short_summary: String::new(),
+                summary: String::new(),
+                window_rel_s: None,
+                evidence: Vec::new(),
+            },
+            warn_finding("Second idle warning"),
+        ];
+
+        let view = build_receipt_view(&model, Some(300.0));
+        assert_eq!(view.verdict, ReceiptVerdict::Running);
+        assert!(
+            view.cost_rows.iter().any(|r| r.label == "CPU TIME"
+                && r.value.contains("2 CPUs")
+                && r.value.contains("0.033 core-h")),
+            "{:?}",
+            view.cost_rows
+        );
+        assert!(
+            view.requested_vs_used_rows.iter().any(|r| r.label == "TIME"
+                && r.note_caution
+                && r.note.as_deref() == Some("Hit the time limit")),
+            "{:?}",
+            view.requested_vs_used_rows
+        );
+        assert!(
+            view.requested_vs_used_rows
+                .iter()
+                .any(|r| r.label == "MEMORY" && r.value == "512 of 1000 MiB peak (51%)"),
+            "{:?}",
+            view.requested_vs_used_rows
+        );
+        assert!(
+            view.requested_vs_used_rows
+                .iter()
+                .any(|r| r.label == "GPU MEMORY" && r.value == "256 of 512 MiB (50%)"),
+            "{:?}",
+            view.requested_vs_used_rows
+        );
+        assert_eq!(
+            view.findings_lines,
+            vec![
+                "✗ GPU memory exhaustion".to_string(),
+                "▲ Startup idle stretch (+2 more)".to_string(),
+            ]
+        );
+
+        // Full layout SVG and text (Unicode + ASCII) for Running verdict + wrapped sampling note.
+        let full_opts = ReceiptOptions {
+            co2_g_per_kwh: Some(300.0),
+            layout: ReceiptLayout::Full,
+            backdrop: ReceiptBackdrop::Tinted,
+        };
+        let svg = render_receipt_svg(&model, &full_opts);
+        assert!(svg.contains("◐ RUNNING"), "{svg}");
+        assert!(svg.contains("Hit the time limit"), "{svg}");
+        assert!(svg.contains("every 30s"), "{svg}");
+
+        let text_uni = render_receipt_text_in(&model, &full_opts, ReceiptCharset::Unicode);
+        assert_box_lines_keep_width(&text_uni);
+        assert!(text_uni.contains("◐ RUNNING"), "{text_uni}");
+        assert!(text_uni.contains("BUNDLE SHA-256"), "{text_uni}");
+        assert!(text_uni.contains("Hit the time limit"), "{text_uni}");
+
+        let text_ascii = render_receipt_text_in(&model, &full_opts, ReceiptCharset::Ascii);
+        assert_box_lines_keep_width(&text_ascii);
+        assert!(text_ascii.contains("~ RUNNING"), "{text_ascii}");
+
+        // 2. alloc_tres_map["cpu"] >= 0.1 core-h and accounting.summary.allocated_cpu_hours (<0.1 and >=0.1).
+        model.wall_seconds = Some(1800.0); // 2 CPUs * 0.5h = 1.00 core-h
+        let view_ge = build_receipt_view(&model, None);
+        assert!(
+            view_ge
+                .cost_rows
+                .iter()
+                .any(|r| r.label == "CPU TIME" && r.value.contains("1.00 core-h")),
+            "{:?}",
+            view_ge.cost_rows
+        );
+
+        model.stats_output.inner.steps.clear();
+        model.stats_output.inner.accounting = Some(crate::job::AccountingSnapshot {
+            available: true,
+            reason: None,
+            source: "sacct".to_string(),
+            summary: Some(crate::job::AccountingSummary {
+                allocated_cpu_hours: Some(0.045),
+                total_cpu_hours: None,
+                allocated_gpu_hours: None,
+                allocated_memory_byte_seconds: None,
+                max_rss_bytes: None,
+                memory_basis: "none".to_string(),
+            }),
+            rows: Vec::new(),
+        });
+        let view_acc_small = build_receipt_view(&model, None);
+        assert!(
+            view_acc_small
+                .cost_rows
+                .iter()
+                .any(|r| r.label == "CPU TIME" && r.value == "0.045 core-h"),
+            "{:?}",
+            view_acc_small.cost_rows
+        );
+
+        model.stats_output.inner.accounting = Some(crate::job::AccountingSnapshot {
+            available: true,
+            reason: None,
+            source: "sacct".to_string(),
+            summary: Some(crate::job::AccountingSummary {
+                allocated_cpu_hours: Some(4.25),
+                total_cpu_hours: None,
+                allocated_gpu_hours: None,
+                allocated_memory_byte_seconds: None,
+                max_rss_bytes: None,
+                memory_basis: "none".to_string(),
+            }),
+            rows: Vec::new(),
+        });
+        let view_acc_big = build_receipt_view(&model, None);
+        assert!(
+            view_acc_big
+                .cost_rows
+                .iter()
+                .any(|r| r.label == "CPU TIME" && r.value == "4.25 core-h"),
+            "{:?}",
+            view_acc_big.cost_rows
+        );
+    }
+
+    #[test]
+    fn receipt_helpers_wrap_note_escape_xml_ascii_clean_and_markdown_labels() {
+        // 1. wrap_note_lines: empty, width 0, multi-word, single overlong word.
+        assert!(wrap_note_lines("", 20).is_empty());
+        assert!(wrap_note_lines("   \t\n ", 20).is_empty());
+        assert!(wrap_note_lines("hello world", 0).is_empty());
+        assert_eq!(
+            wrap_note_lines("one two three four", 9),
+            vec!["one two", "three", "four"]
+        );
+        assert_eq!(
+            wrap_note_lines("supercalifragilistic end", 8),
+            vec!["supercalifragilistic", "end"]
+        );
+
+        // 2. escape_xml: XML entities, whitespace normalization, control/bidi/noncharacter stripping.
+        assert_eq!(
+            escape_xml("a & b < c > \"d\" 'e'\t\n\r\u{202E}\u{0007}\u{FFFE}\u{FFFF}"),
+            "a &amp; b &lt; c &gt; &quot;d&quot; &#39;e&#39;   "
+        );
+
+        // 3. TextBox::clean in Unicode vs ASCII (covering ◐, ●, ■, ○, ×, ≥, ·, –, —).
+        let uni = TextBox {
+            charset: ReceiptCharset::Unicode,
+        };
+        let ascii = TextBox {
+            charset: ReceiptCharset::Ascii,
+        };
+        let glyphs = "✓ ✗ ▲ ◐ ● ■ ○ × ≥ 1 · 2 – 3 — 4";
+        assert_eq!(uni.clean(glyphs), glyphs);
+        assert_eq!(ascii.clean(glyphs), "+ x ! ~ * # o x >= 1, 2 - 3 - 4");
+
+        // 4. markdown_row_label & escape_md_cell.
+        for (raw, expected) in [
+            ("WALL TIME", "Wall time"),
+            ("GPU TIME", "GPU time"),
+            ("CPU TIME", "CPU time"),
+            ("GPU ENERGY", "GPU energy"),
+            ("GPU IDLE", "GPU idle"),
+            ("EST. CO2 (GPU only)", "Est. CO2 (GPU only)"),
+            ("TELEMETRY UPTIME", "Telemetry uptime"),
+            ("TIME", "Time"),
+            ("MEMORY", "Memory"),
+            ("GPU MEMORY", "GPU memory"),
+            ("SAMPLING", "Sampling"),
+            ("GPU UTIL", "GPU util"),
+            ("CPU UTIL", "CPU util"),
+            ("PEAK VRAM", "Peak VRAM"),
+            ("PEAK POWER", "Peak power"),
+            ("CUSTOM METRIC", "CUSTOM METRIC"),
+        ] {
+            assert_eq!(markdown_row_label(raw), expected);
+        }
+        assert_eq!(escape_md_cell(r"a\b|c<d"), r"a\\b\|c&lt;d");
+
+        // 5. render_receipt_markdown full layout with window, bundle, script, sampling note, and notes on rows.
+        let mut md_model = fixture_model("98141", 1);
+        md_model.analysis_window_unix = Some((1000, 1060));
+        md_model.run_time_label = format!(
+            "2025-12-07 · 09:33–09:34 UTC{}00:10–00:50",
+            crate::report::series::WINDOW_LABEL_SEPARATOR
+        );
+        md_model.bundle_sha256sums_digest = Some("1234567890abcdef".repeat(4));
+        md_model.requested_walltime_s = Some(600);
+        md_model.job_wall_seconds = Some(60.0);
+        md_model.sampling.nominal_dt_s = 30;
+        md_model.sampling.sample_count = 2;
+        let md = render_receipt_markdown(
+            &md_model,
+            ReceiptOptions {
+                co2_g_per_kwh: Some(250.0),
+                layout: ReceiptLayout::Full,
+                backdrop: ReceiptBackdrop::Tinted,
+            },
+        );
+        assert!(md.contains("window 00:10–00:50"), "{md}");
+        assert!(md.contains("bundle `1234567890abcdef`"), "{md}");
+        assert!(md.contains("| Sampling note |"), "{md}");
+        assert!(md.contains("Ended 9m before the 10m limit"), "{md}");
+        assert!(md.contains("#### Details"), "{md}");
+    }
 }

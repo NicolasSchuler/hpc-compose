@@ -203,3 +203,205 @@ pub(super) fn audit_attempt_history_bounded(
         issues,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use super::super::model::{
+        SUBMISSION_SCHEMA_VERSION, SubmissionBackend, SubmissionKind, SubmissionRecord,
+    };
+    use super::*;
+
+    fn test_record(root: &Path, job_id: &str) -> SubmissionRecord {
+        let compose_file = root.join("compose.yaml");
+        SubmissionRecord {
+            schema_version: SUBMISSION_SCHEMA_VERSION,
+            backend: SubmissionBackend::Slurm,
+            kind: SubmissionKind::Main,
+            job_id: job_id.to_string(),
+            submitted_at: 1_700_000_000,
+            compose_file,
+            overlay_files: Vec::new(),
+            submit_dir: root.to_path_buf(),
+            script_path: root.join("job.sbatch"),
+            cache_dir: root.join("cache"),
+            runtime_root: None,
+            batch_log: root.join(format!(".hpc-compose/logs/hpc-compose-{job_id}.out")),
+            batch_log_managed: true,
+            service_logs: BTreeMap::new(),
+            artifact_export_dir: None,
+            resume_dir: None,
+            service_name: None,
+            command_override: None,
+            requested_walltime: None,
+            slurm_array: None,
+            config_snapshot_yaml: None,
+            cached_artifacts: Vec::new(),
+            provenance: None,
+            script_sha256: None,
+            archived_script_path: None,
+            lineage: None,
+            cluster_profile: None,
+        }
+    }
+
+    fn write_attempt_state(attempt_dir: &Path, attempt: u32) {
+        fs::create_dir_all(attempt_dir).expect("create attempt dir");
+        fs::write(
+            tracked_paths::attempt_state_path(attempt_dir),
+            format!(r#"{{"attempt":{attempt},"job_status":"COMPLETED","services":[]}}"#),
+        )
+        .expect("write state.json");
+    }
+
+    #[test]
+    fn list_attempt_numbers_handles_missing_dir_files_non_numeric_and_symlinks() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let missing = tmp.path().join("does-not-exist");
+        let mut missing_issues = Vec::new();
+        assert!(list_attempt_numbers(&missing, &mut missing_issues).is_empty());
+        assert_eq!(missing_issues.len(), 1);
+        assert!(!missing_issues[0].is_missing_fallback_state());
+        assert!(
+            missing_issues[0]
+                .message()
+                .contains("could not read attempts directory")
+        );
+
+        let attempts_dir = tmp.path().join("attempts");
+        fs::create_dir_all(attempts_dir.join("2")).expect("dir 2");
+        fs::create_dir_all(attempts_dir.join("0")).expect("dir 0");
+        fs::create_dir_all(attempts_dir.join("notes")).expect("non-numeric dir");
+        fs::write(attempts_dir.join("1"), "regular file named like number").expect("regular file");
+        fs::write(attempts_dir.join("readme.txt"), "regular file").expect("readme");
+
+        #[cfg(unix)]
+        {
+            let target = tmp.path().join("external");
+            fs::create_dir_all(&target).expect("external target");
+            std::os::unix::fs::symlink(&target, attempts_dir.join("3")).expect("numeric symlink");
+            std::os::unix::fs::symlink(&target, attempts_dir.join("latest"))
+                .expect("non-numeric symlink");
+        }
+
+        let mut issues = Vec::new();
+        let numbers = list_attempt_numbers(&attempts_dir, &mut issues);
+        assert_eq!(numbers, vec![0, 2]);
+        assert!(
+            issues.iter().any(|i| i
+                .message()
+                .contains("ignoring non-numeric attempt directory")),
+            "expected non-numeric directory warning: {issues:?}"
+        );
+        #[cfg(unix)]
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.message().contains("ignoring symlinked attempt directory")),
+            "expected numeric symlink warning: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn audit_attempt_history_bounded_detects_missing_zero_gap_unreadable_and_disagreement() {
+        // Case 1: missing attempt 0 (only attempt 1 present) + unreadable state in attempt 1
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let record = test_record(tmp.path(), "501");
+        let job_root = runtime_job_root_for_record(&record);
+        let attempts_dir = tracked_paths::attempts_dir(&job_root);
+        fs::create_dir_all(attempts_dir.join("1")).expect("attempt 1 dir");
+        fs::write(attempts_dir.join("1/state.json"), "{corrupt").expect("corrupt state");
+
+        let audit = audit_attempt_history(&record);
+        assert_eq!(audit.entry_count, 0);
+        assert!(
+            audit.issues.iter().any(|i| i
+                .message()
+                .contains("truncated attempt history: found 1 of 2")),
+            "expected missing-0 truncation issue: {:?}",
+            audit.issues
+        );
+        assert!(
+            audit
+                .issues
+                .iter()
+                .any(|i| i.message().contains("could not read attempt state at")),
+            "expected unreadable state issue: {:?}",
+            audit.issues
+        );
+
+        // Case 2: gap (0 and 2 present, 1 missing) + attempt index disagreement (state says 0)
+        let tmp2 = tempfile::tempdir().expect("tmpdir2");
+        let record2 = test_record(tmp2.path(), "502");
+        let job_root2 = runtime_job_root_for_record(&record2);
+        let attempts_dir2 = tracked_paths::attempts_dir(&job_root2);
+        write_attempt_state(&attempts_dir2.join("0"), 0);
+        write_attempt_state(&attempts_dir2.join("2"), 0);
+
+        let audit2 = audit_attempt_history(&record2);
+        assert_eq!(audit2.entry_count, 2);
+        assert!(
+            audit2.issues.iter().any(|i| i
+                .message()
+                .contains("truncated attempt history: found 2 of 3")),
+            "expected gap truncation issue: {:?}",
+            audit2.issues
+        );
+        assert!(
+            audit2.issues.iter().any(|i| i.message().contains(
+                "attempt index disagreement: highest directory index 2 vs latest state attempt 0"
+            )),
+            "expected index disagreement issue: {:?}",
+            audit2.issues
+        );
+
+        // Case 3: single-state fallback missing vs readable
+        let tmp3 = tempfile::tempdir().expect("tmpdir3");
+        let record3 = test_record(tmp3.path(), "503");
+        let missing_audit = audit_attempt_history(&record3);
+        assert_eq!(missing_audit.entry_count, 0);
+        assert_eq!(missing_audit.issues.len(), 1);
+        assert!(missing_audit.issues[0].is_missing_fallback_state());
+        assert!(
+            missing_audit.issues[0]
+                .message()
+                .contains("could not read state at")
+        );
+
+        let job_root3 = runtime_job_root_for_record(&record3);
+        fs::create_dir_all(&job_root3).expect("job root");
+        fs::write(
+            job_root3.join(tracked_paths::STATE_FILE_NAME),
+            r#"{"job_status":"RUNNING","services":[]}"#,
+        )
+        .expect("single state");
+        let ok_audit = audit_attempt_history(&record3);
+        assert_eq!(ok_audit.entry_count, 1);
+        assert!(ok_audit.issues.is_empty(), "{:?}", ok_audit.issues);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn audit_attempt_history_bounded_flags_attempts_symlink_escaping_archive_boundary() {
+        let archive = tempfile::tempdir().expect("archive");
+        let outside = tempfile::tempdir().expect("outside");
+        let record = test_record(archive.path(), "504");
+        let job_root = runtime_job_root_for_record(&record);
+        fs::create_dir_all(&job_root).expect("job root");
+        let attempts_dir = tracked_paths::attempts_dir(&job_root);
+        std::os::unix::fs::symlink(outside.path(), &attempts_dir).expect("escaping symlink");
+
+        let latest = RuntimeStateRead::load(&record, Some(archive.path()));
+        let audit = audit_attempt_history_bounded(&record, &latest, Some(archive.path()));
+        assert_eq!(audit.entry_count, 0);
+        assert!(
+            audit.issues.iter().any(|i| i
+                .message()
+                .contains("attempts directory is unavailable within the archive")),
+            "expected boundary escape issue: {:?}",
+            audit.issues
+        );
+    }
+}

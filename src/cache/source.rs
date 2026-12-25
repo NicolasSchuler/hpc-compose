@@ -1251,4 +1251,142 @@ mod tests {
             &[]
         ));
     }
+
+    #[test]
+    fn hpcignore_handles_double_star_question_mark_empty_and_dir_only_rules() {
+        assert!(IgnoreRule::parse("/").is_none());
+        assert!(IgnoreRule::parse("!/").is_none());
+
+        let anchored_dir = ignore_from("/build/");
+        assert!(!anchored_dir.is_ignored("build"));
+        assert!(!anchored_dir.is_ignored("/"));
+        assert!(anchored_dir.is_ignored("build/out.o"));
+
+        let glob_ignore = ignore_from("**/cache/*.bin\na/**/item?.txt\n");
+        assert!(glob_ignore.is_ignored("cache/a.bin"));
+        assert!(glob_ignore.is_ignored("x/y/cache/a.bin"));
+        assert!(glob_ignore.is_ignored("a/item1.txt"));
+        assert!(glob_ignore.is_ignored("a/deep/nested/item2.txt"));
+        assert!(!glob_ignore.is_ignored("a/item12.txt"));
+        assert_eq!(glob_to_regex("src/**/mod?.rs"), "^src/.*mod[^/]\\.rs$");
+    }
+
+    #[test]
+    fn warn_hpcignore_exclusions_formats_compact_and_overflow_python_samples() {
+        warn_hpcignore_exclusions(&[
+            "src/pkg/data/a.py".to_string(),
+            "src/pkg/data/b.py".to_string(),
+        ]);
+        warn_hpcignore_exclusions(&[
+            "src/pkg/data/a.py".to_string(),
+            "src/pkg/data/b.py".to_string(),
+            "src/pkg/data/c.py".to_string(),
+            "src/pkg/data/d.py".to_string(),
+            "src/pkg/data/e.py".to_string(),
+        ]);
+    }
+
+    #[test]
+    fn stage_source_and_helpers_surface_clear_errors_on_bad_paths_and_unstable_trees() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let missing = tmp.path().join("no-such-root");
+        let cache = tmp.path().join("cache");
+        let err = stage_source(&missing, &cache).expect_err("missing source root");
+        assert!(err.to_string().contains("failed to resolve source root"));
+
+        let src = tmp.path().join("src");
+        write(&src, "file.txt", b"v0");
+        let blocking_file = tmp.path().join("blocking");
+        fs::write(&blocking_file, b"x").expect("write blocking");
+
+        let bad_cache = blocking_file.join("cache");
+        let err = stage_source(&src, &bad_cache).expect_err("cache under file");
+        assert!(err.to_string().contains("failed to create cache directory"));
+
+        let bad_generated = blocking_file.join("generated");
+        let err = stage_source_excluding(&src, &cache, &[bad_generated])
+            .expect_err("generated under file");
+        assert!(
+            err.to_string()
+                .contains("failed to resolve generated output")
+        );
+
+        // Mutating the file on every capture attempt exhausts retries and reports the failure.
+        let err = stage_source_with_hook(&src, &cache, &[], |attempt| {
+            write(&src, "file.txt", format!("mutated-{attempt}").as_bytes());
+        })
+        .expect_err("persistently changing source should fail after retries");
+        assert!(
+            err.to_string()
+                .contains("failed to stage a stable source snapshot")
+        );
+
+        // Launcher header detection edge cases.
+        assert!(!is_generated_launcher(Path::new("/")).expect("root path"));
+        let missing_sbatch = tmp.path().join("hpc-compose-missing.sbatch");
+        let err = is_generated_launcher(&missing_sbatch).expect_err("missing launcher");
+        assert!(err.to_string().contains("failed to check script header"));
+
+        // copy_and_hash_entries and hash_materialized_entries reject missing/unsupported entries.
+        let dest = tmp.path().join("dest");
+        fs::create_dir_all(&dest).expect("mkdir dest");
+        let missing_entry = SourceEntry {
+            rel: "ghost.txt".to_string(),
+            abs: tmp.path().join("ghost.txt"),
+            is_symlink: false,
+            is_exec: false,
+        };
+        let err = copy_and_hash_entries(std::slice::from_ref(&missing_entry), &dest)
+            .expect_err("missing abs");
+        assert!(err.to_string().contains("failed to inspect"));
+
+        let dir_entry = SourceEntry {
+            rel: "subdir".to_string(),
+            abs: src.clone(),
+            is_symlink: false,
+            is_exec: false,
+        };
+        let err = copy_and_hash_entries(&[dir_entry], &dest).expect_err("directory entry");
+        assert!(err.to_string().contains("unsupported type during capture"));
+
+        let err =
+            hash_materialized_entries(&[missing_entry], &dest).expect_err("missing copied entry");
+        assert!(
+            err.to_string()
+                .contains("failed to inspect copied source entry")
+        );
+
+        let copied_dir = dest.join("a-dir");
+        fs::create_dir_all(&copied_dir).expect("mkdir copied dir");
+        let copied_dir_entry = SourceEntry {
+            rel: "a-dir".to_string(),
+            abs: copied_dir,
+            is_symlink: false,
+            is_exec: false,
+        };
+        let err = hash_materialized_entries(&[copied_dir_entry], &dest)
+            .expect_err("directory copied entry");
+        assert!(err.to_string().contains("unsupported type"));
+    }
+
+    #[test]
+    fn enumerate_source_skips_tracked_files_deleted_in_working_tree() {
+        let tmp = tempfile::tempdir().expect("git repo");
+        let root = tmp.path();
+        write(root, "keep.txt", b"keep");
+        write(root, "gone.txt", b"gone");
+        for args in [vec!["init", "-q"], vec!["add", "-f", "."]] {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .expect("git");
+            assert!(status.success());
+        }
+        fs::remove_file(root.join("gone.txt")).expect("delete tracked file");
+        let entries = enumerate_source(root, &[]).expect("enumerate");
+        assert!(entries.iter().any(|e| e.rel == "keep.txt"));
+        assert!(!entries.iter().any(|e| e.rel == "gone.txt"));
+    }
 }

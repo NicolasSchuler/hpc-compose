@@ -5301,3 +5301,1572 @@ fn status_verbose_shows_missing_log_paths_and_ended_jobs_say_none_found() {
     assert!(ended_verbose.contains("slurm-12345.out"), "{ended_verbose}");
     assert!(ended_verbose.contains("not found"), "{ended_verbose}");
 }
+
+#[test]
+fn remote_status_login_and_logout_cover_all_rendering_branches() {
+    // Empty remote status
+    let mut out = Vec::new();
+    write_remote_status_output(
+        &mut out,
+        &contract::RemoteStatusOutput {
+            schema_version: contract::RemoteStatusOutput::SCHEMA_VERSION,
+            sessions: Vec::new(),
+        },
+    )
+    .expect("empty status");
+    assert_eq!(
+        String::from_utf8(out).expect("utf8"),
+        "No remote profiles configured.\n"
+    );
+
+    // Populated status covering bare host, reason != state, auth_required detail suppression,
+    // absent socket, and next command.
+    let status = contract::RemoteStatusOutput {
+        schema_version: contract::RemoteStatusOutput::SCHEMA_VERSION,
+        sessions: vec![
+            contract::RemoteSessionStatusEntry {
+                profile: None,
+                login_host: "bare.hpc.example".to_string(),
+                authenticated: false,
+                session_state: "stale".to_string(),
+                freshness: hpc_compose::job::FreshnessLevel::Offline,
+                reason_kind: Some("socket_dead".to_string()),
+                detail: Some("master exited".to_string()),
+                socket_path: Some("/tmp/cm-absent".to_string()),
+                socket_present: false,
+                control_persist_seconds: None,
+                socket_age_seconds: None,
+                estimated_expires_in_seconds: None,
+                next_command: Some("hpc-compose remote login".to_string()),
+            },
+            contract::RemoteSessionStatusEntry {
+                profile: Some("prod".to_string()),
+                login_host: "alice@prod".to_string(),
+                authenticated: false,
+                session_state: "auth_required".to_string(),
+                freshness: hpc_compose::job::FreshnessLevel::Offline,
+                reason_kind: Some("auth_required".to_string()),
+                detail: Some("suppressed for auth_required".to_string()),
+                socket_path: Some("/tmp/cm-present".to_string()),
+                socket_present: true,
+                control_persist_seconds: None,
+                socket_age_seconds: None,
+                estimated_expires_in_seconds: None,
+                next_command: None,
+            },
+        ],
+    };
+    let mut out = Vec::new();
+    write_remote_status_output(&mut out, &status).expect("status");
+    let text = String::from_utf8(out).expect("utf8");
+    assert!(
+        text.contains("bare.hpc.example: stale (socket_dead)\n"),
+        "{text}"
+    );
+    assert!(text.contains("  detail: master exited\n"), "{text}");
+    assert!(
+        text.contains("  socket: /tmp/cm-absent (absent)\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  next: hpc-compose remote login\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("prod (alice@prod): auth_required\n"),
+        "{text}"
+    );
+    assert!(!text.contains("suppressed for auth_required"), "{text}");
+    assert!(
+        text.contains("  socket: /tmp/cm-present (present)\n"),
+        "{text}"
+    );
+
+    // Remote login: reused + socket + persist, and freshly opened without optional fields
+    let mut login_reused = Vec::new();
+    super::remote::write_remote_login_output(
+        &mut login_reused,
+        &contract::RemoteLoginOutput {
+            schema_version: contract::RemoteLoginOutput::SCHEMA_VERSION,
+            profile: Some("prod".to_string()),
+            login_host: "alice@prod".to_string(),
+            authenticated: true,
+            reused_existing: true,
+            stale_socket_removed: false,
+            socket_path: Some("/tmp/cm-prod".to_string()),
+            control_persist_seconds: Some(900),
+        },
+    )
+    .expect("reused login");
+    assert_eq!(
+        String::from_utf8(login_reused).expect("utf8"),
+        "Reused active ControlMaster session for alice@prod\n  socket: /tmp/cm-prod\n  control_persist: 900s\n"
+    );
+
+    let mut login_new = Vec::new();
+    super::remote::write_remote_login_output(
+        &mut login_new,
+        &contract::RemoteLoginOutput {
+            schema_version: contract::RemoteLoginOutput::SCHEMA_VERSION,
+            profile: None,
+            login_host: "alice@dev".to_string(),
+            authenticated: true,
+            reused_existing: false,
+            stale_socket_removed: true,
+            socket_path: None,
+            control_persist_seconds: None,
+        },
+    )
+    .expect("new login");
+    assert_eq!(
+        String::from_utf8(login_new).expect("utf8"),
+        "Opened ControlMaster session for alice@dev\n"
+    );
+
+    // Remote logout: already_closed, closed, failed with detail, failed without detail
+    let mut logout_out = Vec::new();
+    write_remote_logout_output(
+        &mut logout_out,
+        &contract::RemoteLogoutOutput {
+            schema_version: contract::RemoteLogoutOutput::SCHEMA_VERSION,
+            sessions: vec![
+                contract::RemoteLogoutEntry {
+                    profile: Some("a".to_string()),
+                    login_host: "host-a".to_string(),
+                    closed: false,
+                    already_closed: true,
+                    socket_path: None,
+                    detail: None,
+                },
+                contract::RemoteLogoutEntry {
+                    profile: None,
+                    login_host: "host-b".to_string(),
+                    closed: true,
+                    already_closed: false,
+                    socket_path: Some("/tmp/b".to_string()),
+                    detail: None,
+                },
+                contract::RemoteLogoutEntry {
+                    profile: Some("c".to_string()),
+                    login_host: "host-c".to_string(),
+                    closed: false,
+                    already_closed: false,
+                    socket_path: None,
+                    detail: Some("permission denied".to_string()),
+                },
+                contract::RemoteLogoutEntry {
+                    profile: None,
+                    login_host: "host-d".to_string(),
+                    closed: false,
+                    already_closed: false,
+                    socket_path: None,
+                    detail: None,
+                },
+            ],
+        },
+    )
+    .expect("logout");
+    let logout_text = String::from_utf8(logout_out).expect("utf8");
+    assert_eq!(
+        logout_text,
+        "a (host-a): already closed\nhost-b: closed ControlMaster session\nc (host-c): failed to close (permission denied)\nhost-d: failed to close (unknown error)\n"
+    );
+}
+
+#[test]
+fn inspect_time_limit_warnings_and_allocation_summary_cover_all_branches() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let mut db = runtime_service(ImageSource::Host, PathBuf::from("/usr/bin/env"), None);
+    db.name = "db".into();
+    db.slurm.time_limit = Some("00:10:00".into());
+
+    let mut worker = runtime_service(ImageSource::Host, PathBuf::from("/usr/bin/env"), None);
+    worker.name = "worker".into();
+    worker.slurm.time_limit = Some("01:00:00".into());
+    worker.depends_on = vec![ServiceDependency {
+        name: "db".into(),
+        condition: DependencyCondition::ServiceHealthy,
+        implicit: false,
+    }];
+    worker.placement.mode = ServicePlacementMode::Distributed;
+    worker.placement.nodes = 2;
+
+    let mut helper_long = runtime_service(ImageSource::Host, PathBuf::from("/usr/bin/env"), None);
+    helper_long.name = "helper_long".into();
+    helper_long.slurm.time_limit = Some("02:00:00".into());
+
+    let mut helper_short = runtime_service(ImageSource::Host, PathBuf::from("/usr/bin/env"), None);
+    helper_short.name = "helper_short".into();
+    helper_short.slurm.time_limit = Some("00:05:00".into());
+
+    let mut helper_invalid =
+        runtime_service(ImageSource::Host, PathBuf::from("/usr/bin/env"), None);
+    helper_invalid.name = "helper_invalid".into();
+    helper_invalid.slurm.time_limit = Some("not-a-time".into());
+
+    let plan = RuntimePlan {
+        name: "time-warnings".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig {
+            time: Some("00:30:00".into()),
+            nodes: Some(2),
+            ntasks: Some(4),
+            gpus: Some(2),
+            gpus_per_node: Some(1),
+            gpus_per_task: Some(1),
+            mem_per_gpu: Some("16G".into()),
+            partition: Some("gpu".into()),
+            account: Some("acct1".into()),
+            submit_args: vec!["--cpus-per-task=1".into()],
+            ..SlurmConfig::default()
+        },
+        ordered_services: vec![db, worker, helper_long, helper_short, helper_invalid],
+    };
+    let inspection = PlanInspection::new(&plan, &BTreeSet::new());
+    let mut out = Vec::new();
+    write_plan_inspect(&mut out, &StyleContext::plain(), &inspection, false).expect("inspect");
+    let text = String::from_utf8(out).expect("utf8");
+    assert!(
+        text.contains(
+            "service 'worker' advisory time_limit 01:00:00 exceeds allocation time 00:30:00"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("dependency 'db' advisory time_limit 00:10:00 is shorter than dependent service 'worker' (01:00:00)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("helper service 'helper_long' advisory time_limit 02:00:00 outlives distributed service 'worker' (01:00:00)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("helper service 'helper_short' advisory time_limit 00:05:00 may exit before distributed service 'worker' (01:00:00)"),
+        "{text}"
+    );
+    assert!(text.contains("2 nodes | 1 CPU | 4 tasks | 2 GPUs, 1 GPU/node, 1 GPU/task | 16G/GPU | 00:30:00 | partition: gpu | account: acct1"), "{text}");
+
+    // Exercise unicode separator, gres suppressing total gpus, plural gpus_per_node/task,
+    // ntasks_per_node fallback, submit_args `-c` (two-token) & `--mem-per-cpu` fallback.
+    let mut plan2 = plan.clone();
+    plan2.slurm = SlurmConfig {
+        nodes: Some(1),
+        ntasks: None,
+        ntasks_per_node: Some(2),
+        gpus: Some(1),
+        gpus_per_node: Some(2),
+        gpus_per_task: Some(2),
+        gres: Some("gpu:a100:2".into()),
+        mem: None,
+        mem_per_gpu: None,
+        submit_args: vec!["-c".into(), "4".into(), "--mem-per-cpu".into(), "8G".into()],
+        ..SlurmConfig::default()
+    };
+    let summary_unicode = super::inspect::format_plan_allocation_summary(
+        &plan2,
+        &StyleContext::for_test(false, true),
+    );
+    assert_eq!(
+        summary_unicode,
+        "1 node · 4 CPUs · 2 tasks/node · 2 GPUs/node, 2 GPUs/task, gres gpu:a100:2 · 8G/CPU · partition: cluster default"
+    );
+
+    // Single task & single GPU without gres & inline --mem-per-cpu=4G
+    let mut plan3 = plan;
+    plan3.slurm = SlurmConfig {
+        ntasks: Some(1),
+        gpus: Some(1),
+        submit_args: vec!["--mem-per-cpu=4G".into()],
+        ..SlurmConfig::default()
+    };
+    let summary_plain =
+        super::inspect::format_plan_allocation_summary(&plan3, &StyleContext::plain());
+    assert_eq!(
+        summary_plain,
+        "1 node | 1 task | 1 GPU | 4G/CPU | partition: cluster default"
+    );
+}
+
+#[test]
+fn inspect_context_output_covers_full_and_minimal_fields_and_all_value_sources() {
+    use hpc_compose::context::{ResolvedBinaries, ResolvedValue};
+
+    let rv = |val: &str, source: ValueSource| ResolvedValue {
+        value: val.to_string(),
+        source,
+    };
+    let rvp = |val: &str, source: ValueSource| ResolvedValue {
+        value: PathBuf::from(val),
+        source,
+    };
+    let binaries = ResolvedBinaries {
+        enroot: rv("enroot", ValueSource::Cli),
+        apptainer: rv("apptainer", ValueSource::Profile),
+        singularity: rv("singularity", ValueSource::Defaults),
+        salloc: rv("salloc", ValueSource::Builtin),
+        sbatch: rv("sbatch", ValueSource::Compose),
+        srun: rv("srun", ValueSource::Builtin),
+        scontrol: rv("scontrol", ValueSource::Builtin),
+        sinfo: rv("sinfo", ValueSource::Builtin),
+        squeue: rv("squeue", ValueSource::ProcessEnv),
+        sacct: rv("sacct", ValueSource::Secret),
+        sstat: rv("sstat", ValueSource::Builtin),
+        scancel: rv("scancel", ValueSource::Builtin),
+        ssh: rv("ssh", ValueSource::Builtin),
+        rsync: rv("rsync", ValueSource::Builtin),
+        ssh_keygen: rv("ssh-keygen", ValueSource::Builtin),
+        cosign: rv("cosign", ValueSource::Builtin),
+    };
+
+    let full = super::spec::ContextOutput {
+        schema_version: OUTPUT_SCHEMA_VERSION,
+        cwd: PathBuf::from("/work"),
+        settings_path: Some(PathBuf::from("/work/.hpc-compose/settings.toml")),
+        settings_base_dir: Some(PathBuf::from("/work/.hpc-compose")),
+        selected_profile: Some("gpu".to_string()),
+        login_host: Some("alice@login".to_string()),
+        remote_dir: Some("/scratch/alice".to_string()),
+        ssh_opts: vec!["-J".to_string(), "bastion".to_string()],
+        cluster_profile: Some(PathBuf::from("/work/cluster.toml")),
+        compose_file: rvp("/work/compose.yaml", ValueSource::Cli),
+        compose_files: vec![
+            PathBuf::from("/work/compose.yaml"),
+            PathBuf::from("/work/compose.override.yaml"),
+        ],
+        binaries: binaries.clone(),
+        interpolation_vars: BTreeMap::from([
+            ("A_CLI".into(), "1".into()),
+            ("B_PROF".into(), "2".into()),
+            ("C_DEF".into(), "3".into()),
+            ("D_COMP".into(), "4".into()),
+            ("E_BUILT".into(), "5".into()),
+            ("F_ENV".into(), "6".into()),
+            ("G_SEC".into(), "<redacted>".into()),
+        ]),
+        interpolation_var_sources: BTreeMap::from([
+            ("A_CLI".into(), ValueSource::Cli),
+            ("B_PROF".into(), ValueSource::Profile),
+            ("C_DEF".into(), ValueSource::Defaults),
+            ("D_COMP".into(), ValueSource::Compose),
+            ("E_BUILT".into(), ValueSource::Builtin),
+            ("F_ENV".into(), ValueSource::ProcessEnv),
+            ("G_SEC".into(), ValueSource::Secret),
+        ]),
+        compose_load_error: Some("syntax error on line 2".into()),
+        runtime_paths: super::spec::ContextRuntimePaths {
+            compose_dir: PathBuf::from("/work"),
+            current_submit_dir: PathBuf::from("/work"),
+            default_script_path: PathBuf::from("/work/compose.sbatch"),
+            runtime_job_root_pattern: "/work/.hpc-compose/{job_id}".into(),
+            cache_dir: Some(rvp("/scratch/cache", ValueSource::Compose)),
+            enroot_temp_dir: rvp("/scratch/tmp", ValueSource::ProcessEnv),
+            resume_dir: Some(rvp("/scratch/resume", ValueSource::Compose)),
+            artifact_export_dir: Some(rv("/scratch/artifacts", ValueSource::Compose)),
+            metadata_root: rvp("/work/.hpc-compose", ValueSource::Builtin),
+            jobs_dir: rvp("/work/.hpc-compose/jobs", ValueSource::Builtin),
+        },
+    };
+    let mut out = Vec::new();
+    super::inspect::write_context_output(&mut out, &StyleContext::plain(), &full)
+        .expect("full context");
+    let text = String::from_utf8(out).expect("utf8");
+    for needle in [
+        "settings base dir",
+        "alice@login  (profile gpu)",
+        "remote dir",
+        "cluster profile",
+        "compose files",
+        "load error",
+        "syntax error on line 2",
+        "resume dir",
+        "artifact export",
+        "(cli)",
+        "(profile)",
+        "(defaults)",
+        "(compose)",
+        "(builtin)",
+        "(env)",
+        "(secret)",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+    }
+
+    // Minimal context: no settings, no profile, bare login_host, no cache_dir, empty vars
+    let mut minimal = full;
+    minimal.settings_path = None;
+    minimal.settings_base_dir = None;
+    minimal.selected_profile = None;
+    minimal.login_host = Some("bare-login".into());
+    minimal.remote_dir = None;
+    minimal.cluster_profile = None;
+    minimal.compose_files.clear();
+    minimal.compose_load_error = None;
+    minimal.runtime_paths.cache_dir = None;
+    minimal.runtime_paths.resume_dir = None;
+    minimal.runtime_paths.artifact_export_dir = None;
+    minimal.interpolation_vars.clear();
+    minimal.interpolation_var_sources.clear();
+
+    let mut min_out = Vec::new();
+    super::inspect::write_context_output(&mut min_out, &StyleContext::plain(), &minimal)
+        .expect("minimal context");
+    let min_text = String::from_utf8(min_out).expect("utf8");
+    assert!(min_text.contains("none (builtin defaults)"), "{min_text}");
+    assert!(min_text.contains("bare-login"), "{min_text}");
+    assert!(min_text.contains("unavailable"), "{min_text}");
+    assert!(
+        min_text.contains("Interpolation vars:\n  none\n"),
+        "{min_text}"
+    );
+
+    // Also login_host: None
+    minimal.login_host = None;
+    let mut no_host_out = Vec::new();
+    super::inspect::write_context_output(&mut no_host_out, &StyleContext::plain(), &minimal)
+        .expect("no-host context");
+    let no_host_text = String::from_utf8(no_host_out).expect("utf8");
+    assert!(no_host_text.contains("login host"), "{no_host_text}");
+}
+
+#[test]
+fn inspect_graph_tree_spaced_report_vars_and_verbose_cover_all_branches() {
+    use hpc_compose::planner::{Plan, PlannedService};
+    use hpc_compose::spec::SpecDuration;
+
+    // format_spaced_report & strip_ansi_sequences
+    assert_eq!(super::inspect::format_spaced_report(""), "");
+    let ansi_report = "\u{1b}[1mPreflight\u{1b}[0m\n\u{1b}[31mBlockers:\u{1b}[0m\n- x\n\nWarnings to review:\n- w\nExpected on this node:\n- e\nPassed checks:\n- p\nPassed:\n- p2\nLimitations:\n- l";
+    let spaced = super::inspect::format_spaced_report(ansi_report);
+    assert!(
+        spaced.contains("\n\n\u{1b}[31mBlockers:\u{1b}[0m"),
+        "{spaced}"
+    );
+    assert!(spaced.contains("\n\nExpected on this node:"), "{spaced}");
+    assert!(spaced.contains("\n\nPassed checks:"), "{spaced}");
+    assert!(spaced.contains("\n\nPassed:"), "{spaced}");
+    assert!(spaced.contains("\n\nLimitations:"), "{spaced}");
+
+    // Dependency graph with all 4 ReadinessSpec variants + None + empty graph
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let make_planned =
+        |name: &str, readiness: Option<ReadinessSpec>, deps: Vec<&str>| PlannedService {
+            read_only: false,
+            name: name.into(),
+            image: ImageSource::Host,
+            execution: ExecutionSpec::Shell("echo ok".into()),
+            environment: Vec::new(),
+            volumes: vec!["/a:/b".into()],
+            working_dir: None,
+            wrap: None,
+            depends_on: deps
+                .into_iter()
+                .map(|d| ServiceDependency {
+                    name: d.into(),
+                    condition: DependencyCondition::ServiceHealthy,
+                    implicit: false,
+                })
+                .collect(),
+            readiness,
+            assertions: None,
+            failure_policy: ServiceFailurePolicy::default(),
+            placement: ServicePlacement::default(),
+            slurm: ServiceSlurmConfig::default(),
+            prepare: None,
+        };
+    let plan = Plan {
+        name: "graph-demo".into(),
+        spec_path: tmpdir.path().join("compose.yaml"),
+        project_dir: tmpdir.path().to_path_buf(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![
+            make_planned(
+                "s_sleep",
+                Some(ReadinessSpec::Sleep {
+                    duration: SpecDuration(2),
+                }),
+                vec![],
+            ),
+            make_planned(
+                "s_tcp",
+                Some(ReadinessSpec::Tcp {
+                    host: None,
+                    port: 5432,
+                    timeout: None,
+                }),
+                vec!["s_sleep"],
+            ),
+            make_planned(
+                "s_log",
+                Some(ReadinessSpec::Log {
+                    pattern: "READY".into(),
+                    timeout: Some(SpecDuration(30)),
+                }),
+                vec!["s_sleep"],
+            ),
+            make_planned(
+                "s_http",
+                Some(ReadinessSpec::Http {
+                    url: "http://127.0.0.1:8000/health".into(),
+                    status_code: 200,
+                    timeout: Some(SpecDuration(15)),
+                }),
+                vec!["s_tcp"],
+            ),
+            make_planned("s_root2", None, vec![]),
+        ],
+    };
+    let graph = build_dependency_graph(&plan);
+    let mut text_buf = Vec::new();
+    super::inspect::write_dependency_graph_text(&mut text_buf, &graph).expect("graph text");
+    let graph_text = String::from_utf8(text_buf).expect("utf8");
+    for needle in [
+        "readiness=sleep",
+        "readiness=tcp",
+        "readiness=log",
+        "readiness=http",
+        "readiness=none",
+        "s_sleep -> s_tcp",
+    ] {
+        assert!(
+            graph_text.contains(needle),
+            "missing {needle} in:\n{graph_text}"
+        );
+    }
+    let mut dot_buf = Vec::new();
+    super::inspect::write_dependency_graph_dot(&mut dot_buf, &graph).expect("graph dot");
+    let dot_text = String::from_utf8(dot_buf).expect("utf8");
+    assert!(
+        dot_text.contains("digraph hpc_compose_dependencies"),
+        "{dot_text}"
+    );
+    assert!(dot_text.contains("\"s_sleep\" -> \"s_tcp\""), "{dot_text}");
+
+    // Empty graph branches
+    let empty_graph = DependencyGraphOutput {
+        schema_version: OUTPUT_SCHEMA_VERSION,
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        roots: Vec::new(),
+        leaves: Vec::new(),
+    };
+    let mut empty_buf = Vec::new();
+    super::inspect::write_dependency_graph_text(&mut empty_buf, &empty_graph).expect("empty graph");
+    let empty_text = String::from_utf8(empty_buf).expect("utf8");
+    assert!(
+        empty_text.contains("  roots: none\n  leaves: none\n"),
+        "{empty_text}"
+    );
+    assert!(empty_text.contains("edges:\n  none\n"), "{empty_text}");
+
+    // Tree with multiple roots, nested children, HostRuntime, LocalSqsh present/missing, and unknown
+    let local_sqsh = tmpdir.path().join("present.sqsh");
+    fs::write(&local_sqsh, b"sqsh").expect("write sqsh");
+    let missing_sif = tmpdir.path().join("missing.sif");
+    let mut rt_sleep = runtime_service(
+        ImageSource::LocalSqsh(local_sqsh.clone()),
+        local_sqsh.clone(),
+        None,
+    );
+    rt_sleep.name = "s_sleep".into();
+    let mut rt_tcp = runtime_service(
+        ImageSource::LocalSif(missing_sif.clone()),
+        missing_sif.clone(),
+        None,
+    );
+    rt_tcp.name = "s_tcp".into();
+    let mut rt_log = runtime_service(ImageSource::Host, PathBuf::new(), None);
+    rt_log.name = "s_log".into();
+    let mut rt_http = runtime_service(
+        ImageSource::Remote("docker://python:3.12".into()),
+        tmpdir.path().join("prep.sqsh"),
+        Some(PreparedImageSpec {
+            commands: vec!["pip install x".into()],
+            env: Vec::new(),
+            mounts: vec!["/a:/b".into()],
+            root: false,
+            force_rebuild: true,
+        }),
+    );
+    rt_http.name = "s_http".into();
+    // Omit s_root2 from runtime_plan so write_tree_node hits `None => "unknown"`
+    let rt_plan = RuntimePlan {
+        name: "tree-demo".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![rt_sleep, rt_tcp, rt_log, rt_http],
+    };
+    let inspection = PlanInspection::new(&rt_plan, &BTreeSet::new());
+    let mut tree_buf = Vec::new();
+    write_plan_inspect_tree(&mut tree_buf, &StyleContext::plain(), &plan, &inspection)
+        .expect("tree");
+    let tree_text = String::from_utf8(tree_buf).expect("utf8");
+    assert!(tree_text.contains("s_root2 unknown"), "{tree_text}");
+    assert!(tree_text.contains("mounts: 1"), "{tree_text}");
+    assert!(
+        tree_text.contains("readiness: tcp 127.0.0.1:5432"),
+        "{tree_text}"
+    );
+
+    // Verbose inspect exercising all 6 reuse_policy_label arms & format_command_block & mpi
+    let mut rt_prep_reuse = runtime_service(
+        ImageSource::Remote("docker://alpine:3".into()),
+        tmpdir.path().join("prep-reuse.sqsh"),
+        Some(PreparedImageSpec {
+            commands: vec!["apk add curl".into()],
+            env: Vec::new(),
+            mounts: Vec::new(),
+            root: false,
+            force_rebuild: false,
+        }),
+    );
+    rt_prep_reuse.name = "s_prep_reuse".into();
+    let mut rt_remote = runtime_service(
+        ImageSource::Remote("docker://alpine:3".into()),
+        tmpdir.path().join("base.sqsh"),
+        None,
+    );
+    rt_remote.name = "s_remote".into();
+    rt_remote.slurm.mpi = Some(hpc_compose::spec::MpiConfig {
+        mpi_type: hpc_compose::spec::MpiType::new("pmix").expect("mpi type"),
+        profile: Some(hpc_compose::spec::MpiProfile::Openmpi),
+        implementation: None,
+        expected_ranks: None,
+        host_mpi: None,
+    });
+    let mut verbose_plan = plan;
+    verbose_plan.ordered_services = vec![
+        make_planned("s_sleep", None, vec![]),
+        make_planned("s_tcp", None, vec![]),
+        make_planned("s_log", None, vec![]),
+        make_planned("s_http", None, vec![]),
+        make_planned("s_prep_reuse", None, vec![]),
+        make_planned("s_remote", None, vec!["s_sleep"]),
+    ];
+    let mut verbose_rt = rt_plan;
+    verbose_rt.ordered_services.push(rt_prep_reuse);
+    verbose_rt.ordered_services.push(rt_remote);
+    let verbose_inspection = PlanInspection::new(&verbose_rt, &BTreeSet::new());
+    let mut verbose_buf = Vec::new();
+    write_plan_inspect_verbose(
+        &mut verbose_buf,
+        &StyleContext::plain(),
+        &verbose_plan,
+        &verbose_inspection,
+        None,
+    )
+    .expect("verbose inspect");
+    let verbose_text = String::from_utf8(verbose_buf).expect("utf8");
+    for needle in [
+        "uses local .sqsh directly",
+        "uses local .sif directly",
+        "host runtime",
+        "rebuild on prepare because prepare.mounts are present",
+        "reuse prepared image when the cached artifact is committed",
+        "reuse imported base image when the cached artifact is committed",
+        "mpi profile",
+        "mpi implementation",
+    ] {
+        assert!(
+            verbose_text.contains(needle),
+            "missing {needle:?} in:\n{verbose_text}"
+        );
+    }
+
+    // Interpolation vars: empty + all 7 ValueSource labels + missing
+    let mut empty_vars = Vec::new();
+    write_interpolation_vars(
+        &mut empty_vars,
+        &StyleContext::plain(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    )
+    .expect("empty vars");
+    assert!(
+        String::from_utf8(empty_vars)
+            .expect("utf8")
+            .contains("no interpolation variables")
+    );
+    let all_sources = BTreeMap::from([
+        ("V1".into(), ValueSource::Cli),
+        ("V2".into(), ValueSource::Profile),
+        ("V3".into(), ValueSource::Defaults),
+        ("V4".into(), ValueSource::Compose),
+        ("V5".into(), ValueSource::Builtin),
+        ("V6".into(), ValueSource::ProcessEnv),
+        ("V7".into(), ValueSource::Secret),
+    ]);
+    let all_vars = BTreeMap::from([
+        ("V1".into(), "1".into()),
+        ("V2".into(), "2".into()),
+        ("V3".into(), "3".into()),
+        ("V4".into(), "4".into()),
+        ("V5".into(), "5".into()),
+        ("V6".into(), "6".into()),
+        ("V7".into(), "<redacted>".into()),
+        ("V8".into(), "<missing>".into()),
+    ]);
+    let mut vars_out = Vec::new();
+    write_interpolation_vars(
+        &mut vars_out,
+        &StyleContext::plain(),
+        &all_vars,
+        &all_sources,
+    )
+    .expect("all vars");
+    let vars_text = String::from_utf8(vars_out).expect("utf8");
+    for label in [
+        "cli flag",
+        "settings profile",
+        "settings defaults",
+        "compose .env",
+        "built-in default",
+        "environment",
+        "secret",
+        "unknown",
+    ] {
+        assert!(
+            vars_text.contains(label),
+            "missing {label:?} in:\n{vars_text}"
+        );
+    }
+}
+
+#[test]
+fn status_events_report_covers_every_event_kind_and_flag() {
+    use hpc_compose::job::{JobEvent, JobEventsReport};
+
+    let base_event = |seq: u64, ts_unix: u64, kind: &str| JobEvent {
+        seq,
+        ts_unix,
+        attempt: 1,
+        kind: kind.to_string(),
+        service: None,
+        log_offset: None,
+        exit_code: None,
+        signal: None,
+        stop_reason: None,
+        job_status: None,
+        node: None,
+        phase: None,
+        track: None,
+        phase_iteration: None,
+        not_before_unix: None,
+        trigger_type: None,
+        elapsed_seconds: None,
+        warn_after_seconds: None,
+        min_seconds: None,
+        request_id: None,
+        restart_count: None,
+        failure_restart_count: None,
+        backoff_seconds: None,
+        backoff_until_unix: None,
+        is_resume: None,
+    };
+
+    // Not present branch
+    let mut out = Vec::new();
+    write_events_report(
+        &mut out,
+        &StyleContext::plain(),
+        &JobEventsReport {
+            job_id: "900".into(),
+            events_path: PathBuf::from("/tmp/events.jsonl"),
+            present: false,
+            attempt: None,
+            latest_seq: 0,
+            parsed_jsonl_lines: 0,
+            skipped_jsonl_lines: 0,
+            truncated: false,
+            events: Vec::new(),
+        },
+        false,
+    )
+    .expect("absent");
+    assert!(
+        String::from_utf8(out)
+            .expect("utf8")
+            .contains("events.jsonl not present")
+    );
+
+    // Empty events branch
+    let mut out = Vec::new();
+    write_events_report(
+        &mut out,
+        &StyleContext::plain(),
+        &JobEventsReport {
+            job_id: "900".into(),
+            events_path: PathBuf::from("/tmp/events.jsonl"),
+            present: true,
+            attempt: None,
+            latest_seq: 5,
+            parsed_jsonl_lines: 5,
+            skipped_jsonl_lines: 0,
+            truncated: false,
+            events: Vec::new(),
+        },
+        false,
+    )
+    .expect("empty");
+    assert!(
+        String::from_utf8(out)
+            .expect("utf8")
+            .contains("no matching events; latest_seq=5")
+    );
+
+    // Single event exercises delta_w == 0 path
+    let mut single_out = Vec::new();
+    write_events_report(
+        &mut single_out,
+        &StyleContext::plain(),
+        &JobEventsReport {
+            job_id: "900".into(),
+            events_path: PathBuf::from("/tmp/events.jsonl"),
+            present: true,
+            attempt: Some(0),
+            latest_seq: 1,
+            parsed_jsonl_lines: 1,
+            skipped_jsonl_lines: 0,
+            truncated: false,
+            events: vec![base_event(1, 1_700_000_000, "job.started")],
+        },
+        false,
+    )
+    .expect("single");
+    assert!(
+        String::from_utf8(single_out)
+            .expect("utf8")
+            .contains("job started")
+    );
+
+    // Table covering every single event kind with & without optional fields + node + >=1h elapsed
+    let t0 = 1_700_000_000u64;
+    let cases: Vec<(JobEvent, &str)> = vec![
+        (base_event(1, t0, "job.started"), "job started"),
+        (base_event(2, t0 + 1, "job.requeued"), "job requeued"),
+        (
+            base_event(3, t0 + 2, "job.graceful_stop_requested"),
+            "graceful stop requested",
+        ),
+        (
+            JobEvent {
+                service: Some("client".into()),
+                ..base_event(4, t0 + 3, "job.complete_on_triggered")
+            },
+            "complete_on triggered by client",
+        ),
+        (
+            base_event(5, t0 + 4, "job.complete_on_triggered"),
+            "complete_on triggered",
+        ),
+        (
+            JobEvent {
+                signal: Some("SIGTERM".into()),
+                ..base_event(6, t0 + 5, "job.signal_received")
+            },
+            "signal SIGTERM received",
+        ),
+        (
+            base_event(7, t0 + 6, "job.signal_received"),
+            "signal received",
+        ),
+        (
+            JobEvent {
+                signal: Some("SIGINT".into()),
+                ..base_event(8, t0 + 7, "job.signal_forwarded")
+            },
+            "signal SIGINT forwarded",
+        ),
+        (
+            base_event(9, t0 + 8, "job.signal_forwarded"),
+            "signal forwarded",
+        ),
+        (
+            base_event(10, t0 + 9, "job.stage_out_failed"),
+            "stage-out failed",
+        ),
+        (
+            JobEvent {
+                job_status: Some("FAILED".into()),
+                exit_code: Some(1),
+                ..base_event(11, t0 + 10, "job.finished")
+            },
+            "job finished FAILED (exit 1)",
+        ),
+        (base_event(12, t0 + 11, "job.finished"), "job finished"),
+        (
+            JobEvent {
+                service: Some("api".into()),
+                ..base_event(13, t0 + 12, "service.started")
+            },
+            "api started",
+        ),
+        (
+            base_event(14, t0 + 13, "service.started"),
+            "service started",
+        ),
+        (
+            JobEvent {
+                service: Some("api".into()),
+                ..base_event(15, t0 + 14, "service.ready")
+            },
+            "api ready",
+        ),
+        (base_event(16, t0 + 15, "service.ready"), "service ready"),
+        (
+            JobEvent {
+                service: Some("api".into()),
+                ..base_event(17, t0 + 16, "service.readiness_failed")
+            },
+            "api readiness failed",
+        ),
+        (
+            base_event(18, t0 + 17, "service.readiness_failed"),
+            "service readiness failed",
+        ),
+        (
+            JobEvent {
+                service: Some("api".into()),
+                ..base_event(19, t0 + 18, "service.restart_requested")
+            },
+            "api restart requested",
+        ),
+        (
+            base_event(20, t0 + 19, "service.restart_requested"),
+            "service restart requested",
+        ),
+        (
+            JobEvent {
+                service: Some("api".into()),
+                backoff_seconds: Some(15),
+                ..base_event(21, t0 + 20, "service.backoff")
+            },
+            "api backoff (15s)",
+        ),
+        (
+            base_event(22, t0 + 21, "service.backoff"),
+            "service backoff",
+        ),
+        (
+            JobEvent {
+                service: Some("api".into()),
+                ..base_event(23, t0 + 22, "service.restarted")
+            },
+            "api restarted",
+        ),
+        (
+            base_event(24, t0 + 23, "service.restarted"),
+            "service restarted",
+        ),
+        (
+            JobEvent {
+                service: Some("api".into()),
+                exit_code: Some(143),
+                stop_reason: Some("graceful_stop".into()),
+                ..base_event(25, t0 + 24, "service.exited")
+            },
+            "api exited (exit 143, graceful_stop)",
+        ),
+        (base_event(26, t0 + 25, "service.exited"), "service exited"),
+        (
+            JobEvent {
+                phase: Some("train".into()),
+                track: Some("aux".into()),
+                ..base_event(27, t0 + 26, "phase.entered")
+            },
+            "phase train started [aux]",
+        ),
+        (
+            JobEvent {
+                track: Some("main".into()),
+                ..base_event(28, t0 + 27, "phase.entered")
+            },
+            "phase started",
+        ),
+        (
+            JobEvent {
+                phase: Some("train".into()),
+                elapsed_seconds: Some(42),
+                ..base_event(29, t0 + 28, "phase.exited")
+            },
+            "phase train ended (42s)",
+        ),
+        (base_event(30, t0 + 29, "phase.exited"), "phase ended"),
+        (
+            JobEvent {
+                phase: Some("train".into()),
+                elapsed_seconds: Some(120),
+                ..base_event(31, t0 + 30, "phase.overrun")
+            },
+            "phase train overrun (2m)",
+        ),
+        (base_event(32, t0 + 31, "phase.overrun"), "phase overrun"),
+        (
+            JobEvent {
+                phase: Some("warmup".into()),
+                elapsed_seconds: Some(3),
+                ..base_event(33, t0 + 32, "phase.too_short")
+            },
+            "phase warmup too short (3s)",
+        ),
+        (
+            base_event(34, t0 + 33, "phase.too_short"),
+            "phase too short",
+        ),
+        (
+            JobEvent {
+                service: Some("api".into()),
+                phase: Some("eval".into()),
+                node: Some("gpu-01".into()),
+                log_offset: Some(1024),
+                ..base_event(35, t0 + 3_723, "custom.event")
+            },
+            "custom.event api eval on gpu-01",
+        ),
+    ];
+
+    let report = JobEventsReport {
+        job_id: "900".into(),
+        events_path: PathBuf::from("/tmp/events.jsonl"),
+        present: true,
+        attempt: Some(1),
+        latest_seq: 99,
+        parsed_jsonl_lines: cases.len(),
+        skipped_jsonl_lines: 2,
+        truncated: true,
+        events: cases.iter().map(|(ev, _)| ev.clone()).collect(),
+    };
+    let mut full_out = Vec::new();
+    write_events_report(&mut full_out, &StyleContext::plain(), &report, true).expect("events");
+    let full_text = String::from_utf8(full_out).expect("utf8");
+    for (_, expected) in &cases {
+        assert!(
+            full_text.contains(expected),
+            "missing {expected:?} in:\n{full_text}"
+        );
+    }
+    assert!(
+        full_text.contains("+1:02:03"),
+        "expected >=1h elapsed:\n{full_text}"
+    );
+    assert!(full_text.contains("log_offset=1024"), "{full_text}");
+    assert!(
+        full_text.contains("(output truncated; latest_seq=99)"),
+        "{full_text}"
+    );
+    assert!(
+        full_text.contains("skipped 2 malformed line(s)"),
+        "{full_text}"
+    );
+}
+
+#[test]
+fn status_reports_array_artifacts_watchdog_ps_verification_coverage_and_cells() {
+    use hpc_compose::job::{
+        ArrayStatusSnapshot, ArrayTaskStatus, BundleExportReport, WatchdogClassification,
+        WatchdogObservation, WatchdogResource,
+    };
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let plan = RuntimePlan {
+        name: "status-all".into(),
+        cache_dir: tmpdir.path().join("cache"),
+        runtime: crate::spec::RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![runtime_service(ImageSource::Host, PathBuf::new(), None)],
+    };
+    let record = submission_record(tmpdir.path(), &plan, "4242");
+
+    // write_artifact_export_report with all optional fields & bundles
+    let export_report = ArtifactExportReport {
+        record: record.clone(),
+        manifest_path: tmpdir.path().join("manifest.json"),
+        payload_dir: tmpdir.path().join("payload"),
+        export_dir: tmpdir.path().join("export"),
+        manifest: ArtifactManifest {
+            schema_version: 1,
+            job_id: "4242".into(),
+            collect_policy: "on_success".into(),
+            collected_at: "2026-01-01T00:00:00Z".into(),
+            job_outcome: "completed".into(),
+            attempt: Some(2),
+            is_resume: Some(true),
+            resume_dir: Some(tmpdir.path().join("prev")),
+            declared_source_patterns: vec!["out/**".into()],
+            matched_source_paths: vec!["out/a.txt".into()],
+            copied_relative_paths: vec!["out/a.txt".into()],
+            bundles: BTreeMap::new(),
+            file_digests: BTreeMap::new(),
+            warnings: Vec::new(),
+        },
+        selected_bundles: vec!["model".into(), "logs".into()],
+        bundles: vec![
+            BundleExportReport {
+                name: "model".into(),
+                export_dir: tmpdir.path().join("export/model"),
+                provenance_path: tmpdir.path().join("export/model/prov.json"),
+                checksum_path: tmpdir.path().join("export/model/SHA256SUMS"),
+                tarball_path: Some(tmpdir.path().join("export/model.tar.gz")),
+                tarball_sha256: Some("abc".into()),
+                exported_paths: vec![tmpdir.path().join("export/model/w.bin")],
+                files: Vec::new(),
+                warnings: vec!["large file".into()],
+                signature_path: None,
+                signer_fingerprint: None,
+            },
+            BundleExportReport {
+                name: "logs".into(),
+                export_dir: tmpdir.path().join("export/logs"),
+                provenance_path: tmpdir.path().join("export/logs/prov.json"),
+                checksum_path: tmpdir.path().join("export/logs/SHA256SUMS"),
+                tarball_path: None,
+                tarball_sha256: None,
+                exported_paths: Vec::new(),
+                files: Vec::new(),
+                warnings: Vec::new(),
+                signature_path: None,
+                signer_fingerprint: None,
+            },
+        ],
+        exported_paths: vec![tmpdir.path().join("export/model/w.bin")],
+        tarball_paths: vec![tmpdir.path().join("export/model.tar.gz")],
+        warnings: vec!["top-level note".into()],
+    };
+    let mut art_out = Vec::new();
+    write_artifact_export_report(&mut art_out, &export_report).expect("artifact report");
+    let art_text = String::from_utf8(art_out).expect("utf8");
+    for needle in [
+        "attempt: 2",
+        "is resume: yes",
+        "resume dir:",
+        "selected bundles: model,logs",
+        "warning: top-level note",
+        "tarball=",
+        "bundle warning 'model': large file",
+        "exported:",
+    ] {
+        assert!(
+            art_text.contains(needle),
+            "missing {needle:?} in:\n{art_text}"
+        );
+    }
+
+    // write_array_status: empty tasks & populated tasks with filtered_task_id, reason, rerun_array
+    let empty_array = ArrayStatusSnapshot {
+        available: true,
+        reason: Some("partial query".into()),
+        parent_job_id: "4242".into(),
+        filtered_task_id: Some(3),
+        tasks: Vec::new(),
+        state_counts: BTreeMap::new(),
+        rerun_array: Some("1,3".into()),
+    };
+    let mut arr_empty_out = Vec::new();
+    write_array_status(&mut arr_empty_out, &StyleContext::plain(), &empty_array)
+        .expect("empty array");
+    let arr_empty_text = String::from_utf8(arr_empty_out).expect("utf8");
+    assert!(arr_empty_text.contains("4242 (task 3)"), "{arr_empty_text}");
+    assert!(arr_empty_text.contains("partial query"), "{arr_empty_text}");
+    assert!(
+        arr_empty_text.contains("slurm.array: \"1,3\""),
+        "{arr_empty_text}"
+    );
+    assert!(
+        arr_empty_text.contains("no array tasks reported"),
+        "{arr_empty_text}"
+    );
+
+    let populated_array = ArrayStatusSnapshot {
+        available: true,
+        reason: None,
+        parent_job_id: "4242".into(),
+        filtered_task_id: None,
+        tasks: vec![
+            ArrayTaskStatus {
+                task_id: Some(0),
+                job_id_raw: "4242_0".into(),
+                state: "COMPLETED".into(),
+                exit_code: Some("0:0".into()),
+                elapsed_seconds: Some(12),
+                elapsed: Some("00:00:12".into()),
+                reason: None,
+                source: SchedulerSource::Sacct,
+            },
+            ArrayTaskStatus {
+                task_id: None,
+                job_id_raw: "4242_[1-2]".into(),
+                state: "PENDING".into(),
+                exit_code: None,
+                elapsed_seconds: None,
+                elapsed: None,
+                reason: Some("Resources".into()),
+                source: SchedulerSource::Squeue,
+            },
+        ],
+        state_counts: BTreeMap::from([("COMPLETED".into(), 1), ("PENDING".into(), 1)]),
+        rerun_array: None,
+    };
+    let mut arr_out = Vec::new();
+    write_array_status(&mut arr_out, &StyleContext::plain(), &populated_array).expect("array");
+    let arr_text = String::from_utf8(arr_out).expect("utf8");
+    assert!(arr_text.contains("4242_[1-2]"), "{arr_text}");
+    assert!(arr_text.contains("Resources"), "{arr_text}");
+
+    // write_watchdog_snapshot: empty-warning, empty-ok, populated warning/ok/pending + Cancel
+    let mut wd_warn_empty = Vec::new();
+    write_watchdog_snapshot(
+        &mut wd_warn_empty,
+        &StyleContext::plain(),
+        &WatchdogSnapshot {
+            enabled: true,
+            action: hpc_compose::spec::WatchdogAction::Warn,
+            status: WatchdogStatus::Warning,
+            message: "GPU idle for 10m".into(),
+            grace_period_seconds: 120,
+            observations: Vec::new(),
+            telemetry_coverage: Vec::new(),
+            confidence_notes: Vec::new(),
+        },
+    )
+    .expect("wd warn empty");
+    assert!(
+        String::from_utf8(wd_warn_empty)
+            .expect("utf8")
+            .contains("GPU idle for 10m")
+    );
+
+    for (status, action, expected_status, expected_action) in [
+        (
+            WatchdogStatus::Warning,
+            hpc_compose::spec::WatchdogAction::Cancel,
+            "warning",
+            "action=cancel",
+        ),
+        (
+            WatchdogStatus::Ok,
+            hpc_compose::spec::WatchdogAction::Warn,
+            "ok",
+            "action=warn",
+        ),
+        (
+            WatchdogStatus::Pending,
+            hpc_compose::spec::WatchdogAction::Warn,
+            "pending",
+            "action=warn",
+        ),
+    ] {
+        let mut wd_out = Vec::new();
+        write_watchdog_snapshot(
+            &mut wd_out,
+            &StyleContext::plain(),
+            &WatchdogSnapshot {
+                enabled: true,
+                action,
+                status,
+                message: "obs msg".into(),
+                grace_period_seconds: 60,
+                observations: vec![WatchdogObservation {
+                    resource: WatchdogResource::Gpu,
+                    status,
+                    classification: WatchdogClassification::Idle,
+                    window_seconds: 300,
+                    observed_seconds: 180,
+                    sample_count: 6,
+                    mean_compute_pct: Some(1.5),
+                    max_compute_pct: None,
+                    memory_resident_pct: Some(80.0),
+                    memory_signal: None,
+                    message: "gpu stayed idle".into(),
+                }],
+                telemetry_coverage: Vec::new(),
+                confidence_notes: Vec::new(),
+            },
+        )
+        .expect("wd obs");
+        let wd_text = String::from_utf8(wd_out).expect("utf8");
+        assert!(wd_text.contains(expected_status), "{wd_text}");
+        assert!(wd_text.contains(expected_action), "{wd_text}");
+        assert!(wd_text.contains("mean_compute=1.5%"), "{wd_text}");
+        assert!(wd_text.contains("gpu stayed idle"), "{wd_text}");
+    }
+
+    // write_telemetry_coverage_warnings deduplicates across groups
+    let degraded = CollectorCoverageSummary {
+        collector: "gpu".into(),
+        coverage: CollectorCoverage {
+            scope: CollectorCoverageScope::BatchNode,
+            observed_nodes: 1,
+            expected_nodes: 2,
+            degraded: true,
+            currently_degraded: Some(true),
+            degraded_ticks: Some(1),
+            reason: Some("second node missing".into()),
+        },
+    };
+    let mut cov_out = Vec::new();
+    super::status::write_telemetry_coverage_warnings(
+        &mut cov_out,
+        &StyleContext::plain(),
+        &[
+            std::slice::from_ref(&degraded),
+            std::slice::from_ref(&degraded),
+        ],
+    )
+    .expect("coverage");
+    let cov_text = String::from_utf8(cov_out).expect("utf8");
+    assert_eq!(
+        cov_text.matches("TELEMETRY DEGRADED").count(),
+        1,
+        "{cov_text}"
+    );
+
+    // write_ps_snapshot: empty services with pending_reason & diagnosis_context, plus verbose populated
+    let mut ps_empty = Vec::new();
+    write_ps_snapshot(
+        &mut ps_empty,
+        &StyleContext::plain(),
+        &PsSnapshot {
+            record: record.clone(),
+            scheduler: SchedulerStatus {
+                state: "PENDING".into(),
+                source: SchedulerSource::Squeue,
+                terminal: false,
+                failed: false,
+                detail: None,
+            },
+            queue_diagnostics: Some(QueueDiagnostics {
+                pending_reason: Some("Resources".into()),
+                eligible_time: None,
+                start_time: None,
+            }),
+            log_dir: tmpdir.path().join("logs"),
+            services: Vec::new(),
+            attempt: Some(1),
+            is_resume: None,
+            resume_dir: None,
+            phase_strip: None,
+            job_started_at_unix: None,
+        },
+        false,
+        Some(DiagnosisContext::Live("")),
+    )
+    .expect("ps empty");
+    let ps_empty_text = String::from_utf8(ps_empty).expect("utf8");
+    assert!(ps_empty_text.contains("attempt 1"), "{ps_empty_text}");
+    assert!(ps_empty_text.contains("pending reason"), "{ps_empty_text}");
+    assert!(
+        ps_empty_text.contains("no service state recorded yet"),
+        "{ps_empty_text}"
+    );
+
+    let mut svc_row = sample_service_status(tmpdir.path().join("logs/app.log"));
+    svc_row.service_name = "app".into();
+    svc_row.stop_reason = Some("completed_trigger".into());
+    svc_row.restart_count = Some(4);
+    svc_row.max_restarts = Some(3);
+    svc_row.last_exit_code = Some(137);
+    svc_row.readiness_configured = Some(true);
+    svc_row.healthy = None;
+
+    let mut svc_graceful = sample_service_status(tmpdir.path().join("logs/b.log"));
+    svc_graceful.service_name = "helper".into();
+    svc_graceful.stop_reason = Some("graceful_stop".into());
+    svc_graceful.restart_count = Some(1);
+    svc_graceful.max_restarts = Some(3);
+    svc_graceful.last_exit_code = None;
+    svc_graceful.readiness_configured = Some(false);
+
+    let mut svc_cleanup = sample_service_status(tmpdir.path().join("logs/c.log"));
+    svc_cleanup.service_name = "sidecar".into();
+    svc_cleanup.stop_reason = Some("cleanup".into());
+    svc_cleanup.restart_count = Some(2);
+    svc_cleanup.max_restarts = None;
+    svc_cleanup.last_exit_code = Some(0);
+    svc_cleanup.readiness_configured = None;
+    svc_cleanup.healthy = None;
+    svc_cleanup.assertions = Some(ServiceAssertionStatus {
+        configured: true,
+        status: Some("failed".into()),
+        expected_exit_code: Some(0),
+        artifacts_contain: Some("out.txt".into()),
+        duration_seconds: Some(12),
+        max_duration_seconds: Some(10),
+        failures: vec!["duration exceeded".into()],
+    });
+    svc_cleanup.placement_mode = Some("distributed".into());
+    svc_cleanup.nodes = Some(2);
+
+    let mut ps_verbose = Vec::new();
+    write_ps_snapshot(
+        &mut ps_verbose,
+        &StyleContext::plain(),
+        &PsSnapshot {
+            record: record.clone(),
+            scheduler: SchedulerStatus {
+                state: "COMPLETED".into(),
+                source: SchedulerSource::Sacct,
+                terminal: true,
+                failed: false,
+                detail: None,
+            },
+            queue_diagnostics: None,
+            log_dir: tmpdir.path().join("logs"),
+            services: vec![svc_row.clone(), svc_graceful.clone(), svc_cleanup.clone()],
+            attempt: None,
+            is_resume: None,
+            resume_dir: None,
+            phase_strip: None,
+            job_started_at_unix: None,
+        },
+        true,
+        None,
+    )
+    .expect("ps verbose");
+    let ps_v_text = String::from_utf8(ps_verbose).expect("utf8");
+    assert!(ps_v_text.contains("stopped by complete_on"), "{ps_v_text}");
+    assert!(ps_v_text.contains("stopped (graceful)"), "{ps_v_text}");
+    assert!(ps_v_text.contains("stopped (cleanup)"), "{ps_v_text}");
+    assert!(ps_v_text.contains("4 (max auto 3)"), "{ps_v_text}");
+    assert!(ps_v_text.contains("1/3"), "{ps_v_text}");
+    assert!(ps_v_text.contains("unchecked"), "{ps_v_text}");
+    assert!(ps_v_text.contains("app.log"), "{ps_v_text}");
+
+    // write_status_view covering verification (errors, warnings, ok, empty checks),
+    // archive logs, present log with no age, assertions, placement, LocalOnly terminal text
+    assert_eq!(
+        super::status::scheduler_source_text(SchedulerSource::LocalOnly, true),
+        "from saved files; Slurm not asked"
+    );
+    assert_eq!(
+        super::status::scheduler_source_text(SchedulerSource::LocalOnly, false),
+        "local-only"
+    );
+
+    for (verification, expected) in [
+        (
+            StatusVerificationReport {
+                schema_version: 1,
+                ok: false,
+                errors: 1,
+                warnings: 0,
+                checks: vec![
+                    StatusVerificationCheck {
+                        id: "E1".into(),
+                        severity: "error".into(),
+                        status: "failed".into(),
+                        summary: "script drifted".into(),
+                        detail: Some("sha mismatch".into()),
+                        suggestion: Some("re-render".into()),
+                    },
+                    StatusVerificationCheck {
+                        id: "W1".into(),
+                        severity: "warning".into(),
+                        status: "warn".into(),
+                        summary: "stale cache".into(),
+                        detail: None,
+                        suggestion: None,
+                    },
+                    StatusVerificationCheck {
+                        id: "I1".into(),
+                        severity: "info".into(),
+                        status: "ok".into(),
+                        summary: "meta ok".into(),
+                        detail: None,
+                        suggestion: None,
+                    },
+                ],
+            },
+            "drift detected (errors: 1, warnings: 0)",
+        ),
+        (
+            StatusVerificationReport {
+                schema_version: 1,
+                ok: true,
+                errors: 0,
+                warnings: 1,
+                checks: Vec::new(),
+            },
+            "warnings (errors: 0, warnings: 1)",
+        ),
+        (
+            StatusVerificationReport {
+                schema_version: 1,
+                ok: true,
+                errors: 0,
+                warnings: 0,
+                checks: Vec::new(),
+            },
+            "ok (errors: 0, warnings: 0)",
+        ),
+    ] {
+        let mut present_no_age = svc_cleanup.clone();
+        present_no_age.present = true;
+        present_no_age.updated_age_seconds = None;
+        let status_snap = StatusSnapshot {
+            record: record.clone(),
+            scheduler: SchedulerStatus {
+                state: "COMPLETED".into(),
+                source: SchedulerSource::LocalOnly,
+                terminal: true,
+                failed: false,
+                detail: Some("local note".into()),
+            },
+            queue_diagnostics: Some(QueueDiagnostics {
+                pending_reason: None,
+                eligible_time: Some("2026-01-01T00:00:00Z".into()),
+                start_time: Some("2026-01-01T00:01:00Z".into()),
+            }),
+            array: None,
+            verification: Some(verification),
+            log_dir: tmpdir.path().join("logs"),
+            batch_log: BatchLogStatus {
+                path: tmpdir.path().join("slurm-4242.out"),
+                present: false,
+                updated_at: None,
+                updated_age_seconds: None,
+            },
+            services: vec![present_no_age],
+            telemetry_coverage: Vec::new(),
+            watchdog: None,
+            attempt: None,
+            is_resume: Some(false),
+            resume_dir: Some(tmpdir.path().join("prev")),
+            attention: Default::default(),
+            freshness: Default::default(),
+            phase_strip: None,
+            job_started_at_unix: None,
+        };
+        let mut buf = Vec::new();
+        super::status::write_status_view(
+            &mut buf,
+            &StyleContext::plain(),
+            &status_snap,
+            None,
+            StatusView {
+                archive: true,
+                details: true,
+                logs: true,
+                cwd: None,
+            },
+        )
+        .expect("status view");
+        let text = String::from_utf8(buf).expect("utf8");
+        assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        assert!(text.contains("not exported"), "{text}");
+        assert!(text.contains("present"), "{text}");
+        assert!(text.contains("duration exceeded"), "{text}");
+        assert!(text.contains("distributed nodes=2"), "{text}");
+    }
+
+    // write_no_logs archive branch
+    let mut no_logs = Vec::new();
+    write_no_logs(&mut no_logs, &StyleContext::plain(), true, true).expect("no logs archive");
+    assert!(
+        String::from_utf8(no_logs)
+            .expect("utf8")
+            .contains("not part of this export")
+    );
+}

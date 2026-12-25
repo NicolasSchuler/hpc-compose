@@ -73,10 +73,7 @@ fn write_test_cluster_profile(root: &Path, name: &str) -> PathBuf {
 }
 
 fn write_executable(path: &Path, body: &str) {
-    fs::write(path, body).expect("write executable");
-    let mut perms = fs::metadata(path).expect("metadata").permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(path, perms).expect("chmod executable");
+    crate::platform::write_test_script(path, body);
 }
 
 fn basic_runtime_plan(cache_dir: PathBuf) -> RuntimePlan {
@@ -1024,4 +1021,391 @@ fn generated_cluster_profile_omits_empty_table_arrays_so_hand_appends_parse() {
     assert_eq!(parsed.filesystems.len(), 1);
     assert_eq!(parsed.mpi_installations.len(), 1);
     assert_eq!(parsed.software.modules.len(), 1);
+}
+
+struct ClusterEnvGuard {
+    saved: Vec<(String, Option<std::ffi::OsString>)>,
+}
+
+impl ClusterEnvGuard {
+    fn new() -> Self {
+        Self { saved: Vec::new() }
+    }
+
+    fn set(&mut self, key: &str, value: Option<&std::ffi::OsStr>) {
+        if !self.saved.iter().any(|(k, _)| k == key) {
+            self.saved.push((key.to_string(), env::var_os(key)));
+        }
+        match value {
+            Some(val) => unsafe { env::set_var(key, val) },
+            None => unsafe { env::remove_var(key) },
+        }
+    }
+}
+
+impl Drop for ClusterEnvGuard {
+    fn drop(&mut self) {
+        for (key, value) in self.saved.iter().rev() {
+            match value {
+                Some(val) => unsafe { env::set_var(key, val) },
+                None => unsafe { env::remove_var(key) },
+            }
+        }
+    }
+}
+
+#[test]
+fn validate_runtime_plan_covers_apptainer_singularity_empty_partitions_and_down_state() {
+    let mut profile = ClusterProfile {
+        runtimes: RuntimeAvailability {
+            pyxis: false,
+            enroot: false,
+            apptainer: false,
+            singularity: false,
+            host: true,
+        },
+        partitions: Vec::new(),
+        ..ClusterProfile::default()
+    };
+
+    let mut plan = basic_runtime_plan(PathBuf::from("/shared/cache"));
+    plan.runtime.backend = RuntimeBackend::Apptainer;
+    plan.slurm.partition = Some("gpu".into());
+    let warnings = profile.validate_runtime_plan(&plan);
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.message.contains("runtime.backend=apptainer")),
+        "expected apptainer warning: {warnings:?}"
+    );
+    assert!(
+        !warnings.iter().any(|w| w.message.contains("partition")),
+        "empty partitions list should skip partition checks: {warnings:?}"
+    );
+
+    plan.runtime.backend = RuntimeBackend::Singularity;
+    profile.partitions.push(PartitionProfile {
+        name: "gpu".into(),
+        state: Some("down".into()),
+        ..PartitionProfile::default()
+    });
+    let warnings = profile.validate_runtime_plan(&plan);
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.message.contains("runtime.backend=singularity")),
+        "expected singularity warning: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.message.contains("reported as state 'down'")),
+        "expected unavailable partition state warning: {warnings:?}"
+    );
+}
+
+#[test]
+fn cluster_io_rejects_missing_file_unwritable_parent_and_invalid_distributed_or_multiline_fields() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let missing = tmpdir.path().join("does-not-exist.toml");
+    let err = load_cluster_profile(&missing).expect_err("missing profile must fail");
+    assert!(err.to_string().contains("failed to read cluster profile"));
+
+    // Parent path blocked by a regular file fails create_dir_all
+    let blocker = tmpdir.path().join("blocker");
+    fs::write(&blocker, b"file").expect("blocker");
+    let nested_bad = blocker.join("sub/cluster.toml");
+    let err = write_cluster_profile(&nested_bad, &ClusterProfile::default())
+        .expect_err("saving under a file parent must fail");
+    assert!(err.to_string().contains("failed to create"));
+
+    // Target path is an existing directory -> atomic write fails
+    let dir_target = tmpdir.path().join("dir-target");
+    fs::create_dir_all(&dir_target).expect("dir target");
+    let err = write_cluster_profile(&dir_target, &ClusterProfile::default())
+        .expect_err("saving over a directory must fail");
+    assert!(err.to_string().contains("failed to write"));
+
+    for (label, dist) in [
+        (
+            "rdzv_port",
+            DistributedProfile {
+                rdzv_port: Some(0),
+                ..DistributedProfile::default()
+            },
+        ),
+        (
+            "rdzv_port_base",
+            DistributedProfile {
+                rdzv_port_base: Some(0),
+                ..DistributedProfile::default()
+            },
+        ),
+        (
+            "rdzv_port_span",
+            DistributedProfile {
+                rdzv_port_span: Some(0),
+                ..DistributedProfile::default()
+            },
+        ),
+    ] {
+        let err = validate_distributed_profile(&dist).expect_err(label);
+        assert!(
+            err.to_string().contains("greater than zero"),
+            "{label}: {err}"
+        );
+    }
+
+    let mut bad_env_dist = DistributedProfile::default();
+    bad_env_dist
+        .env
+        .insert("NCCL_DEBUG".into(), "INFO\nINJECTED=1".into());
+    let err = validate_distributed_profile(&bad_env_dist).expect_err("newline in env value");
+    assert!(err.to_string().contains("line breaks or null bytes"));
+
+    let mut multiline_profile = ClusterProfile::default();
+    multiline_profile.site.name = Some("cluster\nsecond".into());
+    let err = validate_cluster_profile(&multiline_profile).expect_err("newline in site.name");
+    assert!(err.to_string().contains("line breaks or null bytes"));
+}
+
+#[test]
+fn cluster_diff_describes_mpi_version_and_bind_paths_discriminator() {
+    let before = ClusterProfile {
+        mpi_installations: vec![
+            MpiInstallationProfile {
+                name: "openmpi".into(),
+                implementation: MpiImplementation::Openmpi,
+                bin_dir: Some("/opt/ompi-a/bin".into()),
+                ..MpiInstallationProfile::default()
+            },
+            MpiInstallationProfile {
+                name: "openmpi".into(),
+                implementation: MpiImplementation::Openmpi,
+                version: Some("4.1.6".into()),
+                mpi_types: vec!["pmix".into()],
+                bin_dir: None,
+                lib_dir: None,
+                bind_paths: vec!["/opt/ompi:/opt/ompi:ro".into()],
+                ..MpiInstallationProfile::default()
+            },
+        ],
+        ..ClusterProfile::default()
+    };
+    let after = ClusterProfile {
+        mpi_installations: vec![
+            MpiInstallationProfile {
+                name: "openmpi".into(),
+                implementation: MpiImplementation::Openmpi,
+                bin_dir: Some("/opt/ompi-a/bin".into()),
+                ..MpiInstallationProfile::default()
+            },
+            MpiInstallationProfile {
+                name: "openmpi".into(),
+                implementation: MpiImplementation::Openmpi,
+                version: Some("5.0.1".into()),
+                mpi_types: vec!["pmix".into()],
+                bin_dir: None,
+                lib_dir: None,
+                bind_paths: vec!["/opt/ompi:/opt/ompi:ro".into()],
+                ..MpiInstallationProfile::default()
+            },
+        ],
+        ..ClusterProfile::default()
+    };
+    let drift = diff_cluster_profiles(&before, &after, false);
+    let change = drift
+        .changes
+        .iter()
+        .find(|c| c.field.contains("openmpi@/opt/ompi:/opt/ompi:ro"))
+        .expect("expected bind_paths discriminator");
+    assert!(
+        change.baseline.as_deref().unwrap_or("").contains("4.1.6")
+            && change.probed.as_deref().unwrap_or("").contains("5.0.1"),
+        "expected versions in diff description: {change:?}"
+    );
+}
+
+#[test]
+fn probe_parsing_handles_sparse_sinfo_scontrol_gres_and_tres_variants() {
+    // Multiple rows for same partition where first has non-numeric nodes/cpus and duplicate GRES
+    let sinfo = "\
+gpu|up|02:00:00|N/A|N/A|gpu:a100:4|a100
+gpu|up|02:00:00|2|64|gpu:a100:4,gpu:h100:2|h100
+";
+    let mut parts = parse_sinfo_partitions(sinfo);
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].nodes, Some(2));
+    assert_eq!(parts[0].cpus_per_node, Some(64));
+    assert_eq!(parts[0].gres.as_deref(), Some("gpu:a100:4,gpu:h100:2"));
+
+    // scontrol merging: AllowQos=NONE, DefaultQOS, direct Gres=, and TRES variants
+    let scontrol = "\
+PartitionName=directgres AllowQos=NONE DefaultQOS=normal Gres=gpu:l40s:2
+PartitionName=tresonly AllowQos=high TRES=cpu=64,,gres/gpu,gpu:a100=4,gpu:h100
+";
+    merge_scontrol_partitions(&mut parts, scontrol);
+    let direct = parts
+        .iter()
+        .find(|p| p.name == "directgres")
+        .expect("directgres");
+    assert!(direct.qos.is_empty());
+    assert_eq!(direct.default_qos.as_deref(), Some("normal"));
+    assert_eq!(direct.gres.as_deref(), Some("gpu:l40s:2"));
+
+    let tres = parts
+        .iter()
+        .find(|p| p.name == "tresonly")
+        .expect("tresonly");
+    assert_eq!(tres.qos, vec!["high".to_string()]);
+    assert_eq!(tres.gres.as_deref(), Some("gpu,gpu:a100:4,gpu:h100"));
+}
+
+#[test]
+fn probe_cluster_profile_discovers_intel_mpi_pmi2_env_roots_and_storage_hints() {
+    let _lock = env_lock().lock().expect("env lock");
+    let mut env_guard = ClusterEnvGuard::new();
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let bin_dir = tmpdir.path().join("bin");
+    fs::create_dir_all(&bin_dir).expect("bin dir");
+
+    write_executable(
+        &bin_dir.join("sinfo"),
+        "#!/bin/sh\necho 'gpu|up|1:00:00|1|32|64000|gpu:1|gpu'\n",
+    );
+    write_executable(
+        &bin_dir.join("scontrol"),
+        "#!/bin/sh\necho 'PartitionName=gpu DefaultQOS=normal'\n",
+    );
+    write_executable(
+        &bin_dir.join("srun"),
+        "#!/bin/sh\nif [ \"$1\" = \"--mpi=list\" ]; then echo 'srun: MPI types are...'; echo 'pmi2'; echo 'pmix'; else echo 'slurm 24.05.1'; fi\n",
+    );
+    write_executable(&bin_dir.join("sbatch"), "#!/bin/sh\necho 'slurm 24.05.1'\n");
+    write_executable(&bin_dir.join("enroot"), "#!/bin/sh\necho 'enroot 3.4.1'\n");
+
+    // Intel MPI root with bin/impi_info and lib/libpmi2.so
+    let impi_root = tmpdir.path().join("opt/intel-mpi");
+    fs::create_dir_all(impi_root.join("bin")).expect("impi bin");
+    fs::create_dir_all(impi_root.join("lib")).expect("impi lib");
+    write_executable(
+        &impi_root.join("bin/impi_info"),
+        "#!/bin/sh\necho 'Intel(R) MPI Library 2021.12.0'\n",
+    );
+    let pmi2_file = impi_root.join("lib/libpmi2.so");
+    fs::write(&pmi2_file, b"elf").expect("libpmi2.so");
+
+    // Unknown MPI root shared between MPI_HOME and MPI_DIR to test env discovery + dedup
+    let custom_mpi = tmpdir.path().join("opt/custom-mpi");
+    fs::create_dir_all(custom_mpi.join("bin")).expect("custom bin");
+
+    // Extra bin dir on PATH with a second impi_info that exits non-zero (covers binary discovery + version failure)
+    let path_impi_root = tmpdir.path().join("opt/path-impi");
+    fs::create_dir_all(path_impi_root.join("bin")).expect("path impi bin");
+    write_executable(&path_impi_root.join("bin/impi_info"), "#!/bin/sh\nexit 1\n");
+
+    // Storage hint dir
+    let scratch_dir = tmpdir.path().join("scratch-area");
+    fs::create_dir_all(&scratch_dir).expect("scratch");
+
+    let mut binaries = resolved_binaries(&bin_dir);
+    binaries.srun = resolved_binary(bin_dir.join("srun"));
+
+    // Case 1: explicit I_MPI_PMI_LIBRARY + I_MPI_ROOT + MPI_HOME/MPI_DIR + PATH impi_info + SCRATCH
+    env_guard.set("I_MPI_ROOT", Some(impi_root.as_os_str()));
+    env_guard.set("I_MPI_PMI_LIBRARY", Some(pmi2_file.as_os_str()));
+    env_guard.set("MPI_HOME", Some(custom_mpi.as_os_str()));
+    env_guard.set("MPI_DIR", Some(custom_mpi.as_os_str()));
+    env_guard.set("EBROOTOPENMPI", None);
+    env_guard.set("EBROOTMPICH", None);
+    env_guard.set("SCRATCH", Some(scratch_dir.as_os_str()));
+    let existing_path = env::var_os("PATH").unwrap_or_default();
+    let new_path = env::join_paths(
+        std::iter::once(path_impi_root.join("bin")).chain(env::split_paths(&existing_path)),
+    )
+    .expect("join PATH");
+    env_guard.set("PATH", Some(&new_path));
+
+    let profile = generate_cluster_profile(&binaries).profile;
+    assert!(
+        profile
+            .shared_cache_paths
+            .iter()
+            .any(|p| p == &scratch_dir.display().to_string()),
+        "expected SCRATCH in shared_cache_paths: {:?}",
+        profile.shared_cache_paths
+    );
+    let impi = profile
+        .mpi_installations
+        .iter()
+        .find(|i| {
+            i.implementation == MpiImplementation::IntelMpi
+                && i.bin_dir.as_deref() == Some(&impi_root.join("bin").display().to_string())
+        })
+        .expect("expected I_MPI_ROOT installation");
+    assert_eq!(
+        impi.pmi_library.as_deref(),
+        Some(pmi2_file.display().to_string().as_str())
+    );
+    assert_eq!(
+        impi.env.get("I_MPI_PMI_LIBRARY").map(String::as_str),
+        Some(pmi2_file.display().to_string().as_str())
+    );
+    assert!(impi.version.is_some(), "expected parsed impi version");
+    assert!(
+        profile
+            .mpi_installations
+            .iter()
+            .any(|i| i.implementation == MpiImplementation::IntelMpi
+                && i.bin_dir.as_deref() == Some(&path_impi_root.join("bin").display().to_string())),
+        "expected PATH impi_info installation"
+    );
+    let custom_count = profile
+        .mpi_installations
+        .iter()
+        .filter(|i| i.implementation == MpiImplementation::Unknown)
+        .count();
+    assert_eq!(custom_count, 1, "MPI_HOME + MPI_DIR duplicate must dedup");
+
+    // Case 2: discover libpmi2.so via LD_LIBRARY_PATH (without I_MPI_PMI_LIBRARY)
+    env_guard.set("I_MPI_PMI_LIBRARY", None);
+    env_guard.set("LD_LIBRARY_PATH", Some(impi_root.join("lib").as_os_str()));
+    let profile2 = generate_cluster_profile(&binaries).profile;
+    let impi2 = profile2
+        .mpi_installations
+        .iter()
+        .find(|i| {
+            i.implementation == MpiImplementation::IntelMpi
+                && i.bin_dir.as_deref() == Some(&impi_root.join("bin").display().to_string())
+        })
+        .expect("expected I_MPI_ROOT installation in probe 2");
+    assert_eq!(
+        impi2.pmi_library.as_deref(),
+        Some(pmi2_file.display().to_string().as_str())
+    );
+
+    // Case 3: missing libpmi2.so and missing impi_info binary in I_MPI_ROOT
+    let empty_impi = tmpdir.path().join("opt/empty-impi");
+    fs::create_dir_all(empty_impi.join("bin")).expect("empty impi bin");
+    env_guard.set("I_MPI_ROOT", Some(empty_impi.as_os_str()));
+    env_guard.set("LD_LIBRARY_PATH", Some(tmpdir.path().as_os_str()));
+    let profile3 = generate_cluster_profile(&binaries).profile;
+    let impi3 = profile3
+        .mpi_installations
+        .iter()
+        .find(|i| {
+            i.implementation == MpiImplementation::IntelMpi
+                && i.bin_dir.as_deref() == Some(&empty_impi.join("bin").display().to_string())
+        })
+        .expect("expected empty impi installation");
+    assert_eq!(impi3.version, None);
+
+    assert_eq!(
+        compatible_mpi_types_for_implementation(
+            MpiImplementation::IntelMpi,
+            &["pmi2".into(), "pmix".into()]
+        ),
+        vec!["pmi2".to_string()]
+    );
 }

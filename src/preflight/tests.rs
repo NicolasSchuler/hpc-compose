@@ -1,10 +1,10 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-use super::mpi::profile_mpi_type_remediation;
+use super::mpi::{check_mpi_support, profile_mpi_type_remediation};
 use super::policy::{
-    check_cluster_profile, check_distributed_profile_context, check_site_policy, execution_text,
-    service_env_value, service_has_any_env_prefix,
+    check_cluster_profile, check_distributed_launch_hints, check_distributed_profile_context,
+    check_site_policy, execution_text, service_env_value, service_has_any_env_prefix,
 };
 use super::registry::{
     check_registry_credentials, credential_entries, credential_path_display,
@@ -12,8 +12,9 @@ use super::registry::{
 };
 use super::storage::{
     available_bytes, check_cache_dir_access, check_cache_path_policy, check_disk_space,
-    check_local_and_mount_paths, check_resume_path, check_shared_fs_probes,
-    check_skip_prepare_readiness, host_path_from_mount,
+    check_disk_space_with_available, check_local_and_mount_paths, check_resume_path,
+    check_runtime_root_policy, check_shared_fs_probes, check_skip_prepare_readiness,
+    host_path_from_mount,
 };
 use super::tools::{
     check_binary, check_haicore_mount_helpers_with_paths, check_metrics_collectors,
@@ -1544,4 +1545,584 @@ fn preflight_probes_pyxis_isolation_flags_and_container_verify_prereqs() {
     let mut ok_report = Report::default();
     super::tools::check_container_verification_prerequisites(&mut ok_report, &plan);
     assert!(!ok_report.has_errors(), "{}", ok_report.render_verbose());
+}
+
+#[test]
+fn distributed_launch_hints_cover_rendezvous_fabrics_nproc_and_execution_shapes() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let mut plan = runtime_plan(tmpdir.path());
+    // Single-node service is skipped completely.
+    plan.ordered_services[0].placement.nodes = 1;
+    let mut report = Report::default();
+    check_distributed_launch_hints(&mut report, &plan, None);
+    assert!(report.items.is_empty());
+
+    // Multi-node with ImageDefault (no rendezvous ref), no fabric env, and nproc mismatch via plan.slurm.gpus_per_node.
+    plan.slurm.gpus_per_node = Some(4);
+    plan.ordered_services[0].placement.nodes = 2;
+    plan.ordered_services[0].execution = ExecutionSpec::ImageDefault;
+    plan.ordered_services[0].environment = vec![("NPROC_PER_NODE".into(), "2".into())];
+    let mut profile = ClusterProfile::default();
+    profile
+        .network
+        .nccl_env
+        .insert("NCCL_IB_DISABLE".into(), "0".into());
+
+    let mut report = Report::default();
+    check_distributed_launch_hints(&mut report, &plan, Some(&profile));
+    assert!(report.items.iter().any(|i| {
+        i.level == Level::Warn
+            && i.message
+                .contains("does not reference generated distributed rendezvous env")
+    }));
+    assert!(report.items.iter().any(|i| {
+        i.level == Level::Warn
+            && i.message
+                .contains("has no NCCL/UCX/OFI env and cluster profile has distributed env hints")
+    }));
+    assert!(report.items.iter().any(|i| {
+        i.level == Level::Warn
+            && i.message
+                .contains("sets nproc_per_node=2, but GPU request implies 4 process(es) per node")
+    }));
+
+    // UCX / OFI recommendations also trigger fabric hint; Exec referencing rendezvous + matching nproc clears warnings.
+    for fabric in ["ucx", "ofi"] {
+        let mut fabric_profile = ClusterProfile::default();
+        match fabric {
+            "ucx" => {
+                fabric_profile
+                    .network
+                    .ucx_env
+                    .insert("UCX_TLS".into(), "rc".into());
+            }
+            "ofi" => {
+                fabric_profile
+                    .network
+                    .ofi_env
+                    .insert("FI_PROVIDER".into(), "efa".into());
+            }
+            _ => unreachable!(),
+        }
+        let mut fab_report = Report::default();
+        check_distributed_launch_hints(&mut fab_report, &plan, Some(&fabric_profile));
+        assert!(
+            fab_report.items.iter().any(|i| {
+                i.level == Level::Warn && i.message.contains("has no NCCL/UCX/OFI env")
+            }),
+            "expected fabric warning for {fabric}"
+        );
+    }
+
+    // Exec referencing HPC_COMPOSE_DIST_RDZV_ENDPOINT + service NCCL_ env + matching HPC_COMPOSE_DIST_NPROC_PER_NODE -> 0 warnings.
+    plan.ordered_services[0].execution = ExecutionSpec::Exec(vec![
+        "torchrun".into(),
+        "--rdzv_endpoint=$HPC_COMPOSE_DIST_RDZV_ENDPOINT".into(),
+    ]);
+    plan.ordered_services[0].slurm.gpus_per_node = Some(8);
+    plan.ordered_services[0].environment = vec![
+        ("NCCL_DEBUG".into(), "INFO".into()),
+        ("HPC_COMPOSE_DIST_NPROC_PER_NODE".into(), "8".into()),
+    ];
+    let mut clean_report = Report::default();
+    check_distributed_launch_hints(&mut clean_report, &plan, Some(&profile));
+    assert!(
+        clean_report.items.is_empty(),
+        "expected no warnings when rendezvous, fabric env, and nproc match: {:?}",
+        clean_report.items
+    );
+
+    // When profile.distributed.env already provides UCX_ env, fabric warning is suppressed even without service env.
+    plan.ordered_services[0].environment =
+        vec![("HPC_COMPOSE_DIST_NPROC_PER_NODE".into(), "8".into())];
+    profile
+        .distributed
+        .env
+        .insert("UCX_NET_DEVICES".into(), "mlx5_0:1".into());
+    let mut dist_env_report = Report::default();
+    check_distributed_launch_hints(&mut dist_env_report, &plan, Some(&profile));
+    assert!(
+        dist_env_report.items.is_empty(),
+        "{:?}",
+        dist_env_report.items
+    );
+}
+
+#[test]
+fn site_policy_checks_backends_defaults_required_and_all_26_slurm_policy_keys() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let mut plan = runtime_plan(tmpdir.path());
+    plan.slurm = SlurmConfig {
+        partition: Some("gpu".into()),
+        account: Some("acct1".into()),
+        qos: Some("normal".into()),
+        reservation: Some("res1".into()),
+        licenses: Some("fs:1".into()),
+        time: Some("01:00:00".into()),
+        constraint: Some("a100".into()),
+        gres: Some("gpu:2".into()),
+        mem: Some("64G".into()),
+        mem_per_gpu: Some("32G".into()),
+        nodes: Some(2),
+        ntasks: Some(8),
+        ntasks_per_node: Some(4),
+        cpus_per_task: Some(6),
+        cpus_per_gpu: Some(12),
+        gpus: Some(4),
+        gpus_per_node: Some(2),
+        gpus_per_task: Some(1),
+        gpu_bind: Some("closest".into()),
+        cpu_bind: Some("cores".into()),
+        mem_bind: Some("local".into()),
+        distribution: Some("block:cyclic".into()),
+        hint: Some("nomultithread".into()),
+        cache_dir: Some("/shared/cache".into()),
+        output: Some("logs/out.log".into()),
+        error: Some("logs/err.log".into()),
+        ..SlurmConfig::default()
+    };
+
+    let all_26_keys: [(&str, &str); 26] = [
+        ("partition", "gpu"),
+        ("account", "acct1"),
+        ("qos", "normal"),
+        ("reservation", "res1"),
+        ("licenses", "fs:1"),
+        ("time", "01:00:00"),
+        ("constraint", "a100"),
+        ("gres", "gpu:2"),
+        ("mem", "64G"),
+        ("mem_per_gpu", "32G"),
+        ("nodes", "2"),
+        ("ntasks", "8"),
+        ("ntasks_per_node", "4"),
+        ("cpus_per_task", "6"),
+        ("cpus_per_gpu", "12"),
+        ("gpus", "4"),
+        ("gpus_per_node", "2"),
+        ("gpus_per_task", "1"),
+        ("gpu_bind", "closest"),
+        ("cpu_bind", "cores"),
+        ("mem_bind", "local"),
+        ("distribution", "block:cyclic"),
+        ("hint", "nomultithread"),
+        ("cache_dir", "/shared/cache"),
+        ("output", "logs/out.log"),
+        ("error", "logs/err.log"),
+    ];
+
+    let mut profile = ClusterProfile::default();
+    profile.containers.approved_backends = vec!["pyxis".into(), "apptainer".into()];
+    for (k, v) in all_26_keys {
+        profile.slurm.required.insert(k.into(), v.into());
+        // Defaults already satisfied must stay silent.
+        profile.slurm.defaults.insert(k.into(), v.into());
+    }
+    // Unknown key falls through `_ => None` and warns as missing.
+    profile
+        .slurm
+        .required
+        .insert("unknown_slurm_key".into(), "val".into());
+
+    let mut report = Report::default();
+    check_site_policy(&mut report, &plan, &profile);
+    assert!(report.items.iter().any(|i| {
+        i.level == Level::Ok && i.message == "cluster profile approves runtime.backend=pyxis"
+    }));
+    for (k, v) in all_26_keys {
+        assert!(
+            report.items.iter().any(|i| {
+                i.level == Level::Ok
+                    && i.message == format!("cluster profile required slurm.{k} is set to {v}")
+            }),
+            "missing Ok for required key {k}"
+        );
+    }
+    assert!(report.items.iter().any(|i| {
+        i.level == Level::Warn
+            && i.message
+                .contains("requires slurm.unknown_slurm_key=val, but the spec does not set it")
+    }));
+
+    // Mismatched backend, missing default, required mismatch, and required missing.
+    let mut strict_profile = ClusterProfile::default();
+    strict_profile.containers.approved_backends = vec!["apptainer".into()];
+    strict_profile
+        .slurm
+        .defaults
+        .insert("partition".into(), "cpu".into());
+    strict_profile
+        .slurm
+        .required
+        .insert("account".into(), "other-acct".into());
+    strict_profile
+        .slurm
+        .required
+        .insert("qos".into(), "urgent".into());
+    plan.slurm.partition = None;
+    plan.slurm.qos = None;
+
+    let mut mismatch_report = Report::default();
+    check_site_policy(&mut mismatch_report, &plan, &strict_profile);
+    assert!(mismatch_report.items.iter().any(|i| {
+        i.level == Level::Warn
+            && i.message
+                .contains("runtime.backend=pyxis is not listed in cluster profile containers.approved_backends")
+    }));
+    assert!(mismatch_report.items.iter().any(|i| {
+        i.level == Level::Warn
+            && i.message
+                .contains("recommends slurm.partition=cpu, but the spec does not set it")
+    }));
+    assert!(mismatch_report.items.iter().any(|i| {
+        i.level == Level::Warn
+            && i.message
+                .contains("requires slurm.account=other-acct, but the spec sets acct1")
+    }));
+    assert!(mismatch_report.items.iter().any(|i| {
+        i.level == Level::Warn
+            && i.message
+                .contains("requires slurm.qos=urgent, but the spec does not set it")
+    }));
+}
+
+#[test]
+fn mpi_support_covers_missing_bin_empty_exit_profile_mismatches_intel_pmi_and_host_mpi() {
+    let _guard = env_lock();
+    let prev_pmi = env::var_os("I_MPI_PMI_LIBRARY");
+    unsafe { env::remove_var("I_MPI_PMI_LIBRARY") };
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let mut plan = runtime_plan(tmpdir.path());
+    plan.ordered_services[0].slurm.mpi = Some(MpiConfig {
+        mpi_type: MpiType::new("none").expect("mpi type"),
+        profile: Some(MpiProfile::Openmpi),
+        implementation: None,
+        expected_ranks: None,
+        host_mpi: None,
+    });
+
+    // 1. Missing srun binary -> warn.
+    let missing_srun = tmpdir.path().join("missing-srun");
+    let mut report_missing = Report::default();
+    check_mpi_support(
+        &mut report_missing,
+        missing_srun.to_str().unwrap(),
+        &plan,
+        None,
+    );
+    assert!(
+        report_missing
+            .items
+            .iter()
+            .any(|i| { i.level == Level::Warn && i.message.contains("failed to query") })
+    );
+
+    // 2. Non-zero exit with empty output -> warn.
+    let failing_srun = tmpdir.path().join("failing-srun");
+    crate::platform::write_test_script(&failing_srun, "#!/bin/sh\nexit 1\n");
+    let mut report_empty = Report::default();
+    check_mpi_support(
+        &mut report_empty,
+        failing_srun.to_str().unwrap(),
+        &plan,
+        None,
+    );
+    assert!(report_empty.items.iter().any(|i| {
+        i.level == Level::Warn
+            && i.message
+                .contains("exited without listing MPI plugin types")
+    }));
+
+    // 3. Fake srun listing only pmix & pmi2; test mismatches across Openmpi, Mpich, IntelMpi.
+    let fake_srun = tmpdir.path().join("fake-srun");
+    crate::platform::write_test_script(
+        &fake_srun,
+        "#!/bin/sh\necho 'MPI plugin types are...'\necho '  pmix'\necho '  pmi2'\n",
+    );
+
+    let mut cluster_profile = ClusterProfile::default();
+    let mut mpi_env = BTreeMap::new();
+    mpi_env.insert("OMPI_MCA_btl".into(), "self,vader".into());
+    cluster_profile
+        .mpi_installations
+        .push(MpiInstallationProfile {
+            name: "openmpi-5".into(),
+            implementation: crate::spec::MpiImplementation::Openmpi,
+            bind_paths: vec!["/opt/openmpi:/opt/openmpi:ro".into()],
+            env: mpi_env,
+            ..MpiInstallationProfile::default()
+        });
+
+    // Openmpi with MpiType::None -> unadvertised + profile mismatch + missing host_mpi snippet.
+    let mut report_ompi = Report::default();
+    check_mpi_support(
+        &mut report_ompi,
+        fake_srun.to_str().unwrap(),
+        &plan,
+        Some(&cluster_profile),
+    );
+    assert!(
+        report_ompi
+            .items
+            .iter()
+            .any(|i| { i.level == Level::Warn && i.message.contains("did not advertise it") })
+    );
+    assert!(report_ompi.items.iter().any(|i| {
+        i.level == Level::Warn && i.message.contains("MPI profile 'openmpi' usually expects")
+    }));
+    assert!(report_ompi.items.iter().any(|i| {
+        i.level == Level::Warn
+            && i.message.contains("host_mpi is not configured")
+            && i.remediation
+                .as_deref()
+                .is_some_and(|r| r.contains("bind_paths:") && r.contains("OMPI_MCA_btl"))
+    }));
+
+    // Mpich with MpiType::None -> profile mismatch.
+    plan.ordered_services[0].slurm.mpi = Some(MpiConfig {
+        mpi_type: MpiType::new("none").expect("mpi type"),
+        profile: Some(MpiProfile::Mpich),
+        implementation: None,
+        expected_ranks: None,
+        host_mpi: None,
+    });
+    let mut report_mpich = Report::default();
+    check_mpi_support(&mut report_mpich, fake_srun.to_str().unwrap(), &plan, None);
+    assert!(report_mpich.items.iter().any(|i| {
+        i.level == Level::Warn && i.message.contains("MPI profile 'mpich' usually expects")
+    }));
+
+    // IntelMpi with MpiType::Pmix -> profile mismatch + missing I_MPI_PMI_LIBRARY.
+    plan.ordered_services[0].slurm.mpi = Some(MpiConfig {
+        mpi_type: MpiType::new("pmix").expect("mpi type"),
+        profile: Some(MpiProfile::IntelMpi),
+        implementation: None,
+        expected_ranks: None,
+        host_mpi: None,
+    });
+    let mut report_intel = Report::default();
+    check_mpi_support(&mut report_intel, fake_srun.to_str().unwrap(), &plan, None);
+    assert!(report_intel.items.iter().any(|i| {
+        i.level == Level::Warn
+            && i.message
+                .contains("MPI profile 'intel_mpi' usually expects")
+    }));
+    assert!(report_intel.items.iter().any(|i| {
+        i.level == Level::Warn
+            && i.message
+                .contains("uses MPI profile 'intel_mpi' without I_MPI_PMI_LIBRARY")
+    }));
+
+    // Providing pmi_library in cluster profile suppresses missing I_MPI_PMI_LIBRARY warning.
+    let mut intel_profile = ClusterProfile::default();
+    intel_profile
+        .mpi_installations
+        .push(MpiInstallationProfile {
+            name: "intel-mpi".into(),
+            implementation: crate::spec::MpiImplementation::IntelMpi,
+            pmi_library: Some("/usr/lib64/libpmi2.so".into()),
+            ..MpiInstallationProfile::default()
+        });
+    plan.ordered_services[0].slurm.mpi = Some(MpiConfig {
+        mpi_type: MpiType::new("pmi2").expect("mpi type"),
+        profile: Some(MpiProfile::IntelMpi),
+        implementation: None,
+        expected_ranks: None,
+        host_mpi: None,
+    });
+    let mut report_intel_ok = Report::default();
+    check_mpi_support(
+        &mut report_intel_ok,
+        fake_srun.to_str().unwrap(),
+        &plan,
+        Some(&intel_profile),
+    );
+    assert!(report_intel_ok.items.iter().any(|i| {
+        i.level == Level::Ok
+            && i.message
+                .contains("is compatible with slurm.mpi.type='pmi2'")
+    }));
+    assert!(
+        !report_intel_ok
+            .items
+            .iter()
+            .any(|i| { i.message.contains("without I_MPI_PMI_LIBRARY") })
+    );
+
+    if let Some(val) = prev_pmi {
+        unsafe { env::set_var("I_MPI_PMI_LIBRARY", val) };
+    }
+}
+
+#[test]
+fn storage_checks_cover_runtime_root_sif_mounts_disk_space_probes_and_skip_prepare() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let mut plan = runtime_plan(tmpdir.path());
+
+    // 1. check_runtime_root_policy: None -> silent; /tmp/bad -> Error; /shared -> Ok.
+    let mut rr_none = Report::default();
+    check_runtime_root_policy(&mut rr_none, &plan);
+    assert!(rr_none.items.is_empty());
+
+    plan.slurm.runtime_root = Some("/tmp/bad-runtime-root".into());
+    let mut rr_bad = Report::default();
+    check_runtime_root_policy(&mut rr_bad, &plan);
+    assert!(rr_bad.items.iter().any(|i| i.level == Level::Error));
+
+    plan.slurm.runtime_root = Some("/shared/project/runtime".into());
+    let mut rr_ok = Report::default();
+    check_runtime_root_policy(&mut rr_ok, &plan);
+    assert!(rr_ok.items.iter().any(|i| {
+        i.level == Level::Ok && i.message.contains("runtime root passes shared-path policy")
+    }));
+
+    // 2. check_cache_dir_access: writable Ok + non-writable Error (when non-root on unix).
+    let good_cache = tmpdir.path().join("good-cache");
+    let mut acc_ok = Report::default();
+    check_cache_dir_access(&mut acc_ok, &good_cache);
+    assert!(
+        acc_ok
+            .items
+            .iter()
+            .any(|i| { i.level == Level::Ok && i.message.contains("cache directory is writable") })
+    );
+
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } != 0 {
+        let ro_cache = tmpdir.path().join("ro-cache");
+        fs::create_dir_all(&ro_cache).expect("mkdir ro");
+        fs::set_permissions(&ro_cache, fs::Permissions::from_mode(0o555)).expect("chmod 555");
+        let mut acc_ro = Report::default();
+        check_cache_dir_access(&mut acc_ro, &ro_cache);
+        fs::set_permissions(&ro_cache, fs::Permissions::from_mode(0o755)).expect("restore 755");
+        assert!(
+            acc_ro
+                .items
+                .iter()
+                .any(|i| { i.level == Level::Error && i.message.contains("is not writable") })
+        );
+    }
+
+    // 3. LocalSif present & missing, plus absolute vs relative missing mounts.
+    let existing_sif = tmpdir.path().join("model.sif");
+    fs::write(&existing_sif, b"SIF").expect("write sif");
+    plan.ordered_services[0].source = ImageSource::LocalSif(existing_sif.clone());
+    plan.ordered_services[0].volumes = vec![
+        "/nonexistent/abs/mount:/abs".into(),
+        "nonexistent-rel-mount:/rel".into(),
+    ];
+    plan.ordered_services[0].prepare = None;
+    let mut sif_present = Report::default();
+    check_local_and_mount_paths(&mut sif_present, &plan);
+    assert!(sif_present.items.iter().any(|i| {
+        i.level == Level::Ok
+            && i.message
+                .contains("local SIF image for service 'app' is present")
+    }));
+    assert!(sif_present.items.iter().any(|i| {
+        i.level == Level::Error
+            && i.message.contains("/nonexistent/abs/mount")
+            && i.remediation
+                .as_deref()
+                .is_some_and(|r| r.contains("ws_allocate"))
+    }));
+    assert!(sif_present.items.iter().any(|i| {
+        i.level == Level::Error
+            && i.message.contains("nonexistent-rel-mount")
+            && i.remediation
+                .as_deref()
+                .is_some_and(|r| r.contains("For remote runs"))
+    }));
+
+    plan.ordered_services[0].source = ImageSource::LocalSif(tmpdir.path().join("missing.sif"));
+    plan.ordered_services[0].volumes.clear();
+    let mut sif_missing = Report::default();
+    check_local_and_mount_paths(&mut sif_missing, &plan);
+    assert!(sif_missing.items.iter().any(|i| {
+        i.level == Level::Error
+            && i.message
+                .contains("local SIF image for service 'app' does not exist")
+            && i.remediation.as_deref().is_some_and(|r| r.contains(".sif"))
+    }));
+
+    // 4. check_disk_space_with_available: None, ample (>=2 GiB), low (<2 GiB).
+    let mut ds_none = Report::default();
+    check_disk_space_with_available(&mut ds_none, &good_cache, None);
+    assert!(ds_none.items.is_empty());
+
+    let mut ds_ample = Report::default();
+    check_disk_space_with_available(&mut ds_ample, &good_cache, Some(3 * 1024 * 1024 * 1024));
+    assert!(ds_ample.items.is_empty());
+
+    let mut ds_low = Report::default();
+    check_disk_space_with_available(&mut ds_low, &good_cache, Some(512 * 1024 * 1024));
+    assert_eq!(ds_low.items.len(), 1);
+    assert_eq!(ds_low.items[0].level, Level::Warn);
+    assert!(ds_low.items[0].message.contains("0.5 GiB available"));
+
+    // 5. check_skip_prepare_readiness skips ImageSource::Host.
+    plan.ordered_services[0].source = ImageSource::Host;
+    let mut skip_host = Report::default();
+    check_skip_prepare_readiness(&mut skip_host, &plan);
+    assert!(skip_host.items.is_empty());
+
+    // 6. check_shared_fs_probes: missing scancel binary -> early Error.
+    plan.slurm.runtime_root = None;
+    plan.cache_dir = tmpdir.path().join("probe-cache");
+    let mut probe_no_scancel = Report::default();
+    check_shared_fs_probes(
+        &mut probe_no_scancel,
+        &plan,
+        &Options {
+            sbatch_bin: tmpdir.path().join("unused-sbatch").display().to_string(),
+            scancel_bin: tmpdir.path().join("missing-scancel").display().to_string(),
+            fs_probes: true,
+            ..Options::default()
+        },
+        &super::NoopFsProbeReporter,
+    );
+    assert!(
+        probe_no_scancel
+            .items
+            .iter()
+            .any(|i| { i.level == Level::Error && i.message.contains("scancel") })
+    );
+
+    // 7. check_shared_fs_probes: fake sbatch reporting <2 GiB headroom emits Ok + low-headroom Warn.
+    let fake_sbatch = tmpdir.path().join("fake-sbatch-low-headroom");
+    let fake_scancel = tmpdir.path().join("fake-scancel-ok");
+    crate::platform::write_test_script(
+        &fake_sbatch,
+        "#!/bin/sh\nfor arg in \"$@\"; do script=\"$arg\"; done\ndir=\"$(dirname \"$script\")\"\nprintf 'compute:ok\\n' > \"$dir/compute-sentinel\"\nprintf 'status=ok\\navailable_kb=524288\\n' > \"$dir/result.env\"\necho 424242\n",
+    );
+    crate::platform::write_test_script(&fake_scancel, "#!/bin/sh\nexit 0\n");
+    let mut probe_low = Report::default();
+    check_shared_fs_probes(
+        &mut probe_low,
+        &plan,
+        &Options {
+            sbatch_bin: fake_sbatch.display().to_string(),
+            scancel_bin: fake_scancel.display().to_string(),
+            fs_probes: true,
+            ..Options::default()
+        },
+        &super::NoopFsProbeReporter,
+    );
+    assert!(
+        probe_low.items.iter().any(|i| {
+            i.level == Level::Ok
+                && i.message.contains("shared filesystem probe passed")
+                && i.message.contains("compute headroom 0.5 GiB")
+        }),
+        "expected Ok with headroom: {:?}",
+        probe_low.items
+    );
+    assert!(
+        probe_low.items.iter().any(|i| {
+            i.level == Level::Warn && i.message.contains("saw only 0.5 GiB available on compute")
+        }),
+        "expected low headroom Warn: {:?}",
+        probe_low.items
+    );
 }

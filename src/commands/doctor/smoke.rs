@@ -1258,6 +1258,8 @@ fn run_sbatch_wait_until_with_drain(
     let start = Instant::now();
     let mut reported_job = false;
     progress.set_phase("submitting");
+    let mut poll_sleep = Duration::from_millis(2);
+    const MAX_POLL_SLEEP: Duration = Duration::from_millis(100);
     let end = loop {
         if let Some(status) = child.try_wait()? {
             // sbatch shares the terminal's process group, so the same Ctrl-C
@@ -1282,7 +1284,8 @@ fn run_sbatch_wait_until_with_drain(
             break SbatchWaitEnd::TimedOut(child.wait()?);
         }
         progress.tick();
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(poll_sleep);
+        poll_sleep = (poll_sleep * 2).min(MAX_POLL_SLEEP);
     };
     let (status, timed_out) = match end {
         SbatchWaitEnd::Exited(status) => (status, false),
@@ -1454,10 +1457,7 @@ mod tests {
     }
 
     fn write_executable(path: &Path, body: &str) {
-        fs::write(path, body).expect("write executable");
-        let mut perms = fs::metadata(path).expect("metadata").permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(path, perms).expect("chmod");
+        crate::platform::write_test_script(path, body);
     }
 
     fn mpi_config(expected_ranks: Option<u32>) -> MpiConfig {
@@ -1596,7 +1596,7 @@ mod tests {
         assert!(result.stderr.contains("boom"));
 
         let slow = tmpdir.path().join("sbatch-slow");
-        write_executable(&slow, "#!/bin/sh\nsleep 2\n");
+        write_executable(&slow, "#!/bin/sh\nexec sleep 2\n");
         let result = run_sbatch_wait(
             slow.to_str().expect("slow path"),
             "/definitely/missing-scancel",
@@ -1677,11 +1677,12 @@ mod tests {
                 ),
             );
             let started = Instant::now();
-            let err = run_sbatch_wait_until(
+            let err = run_sbatch_wait_until_with_drain(
                 sbatch.to_str().expect("sbatch path"),
                 scancel.to_str().expect("scancel path"),
                 &script,
                 Duration::from_secs(20),
+                Duration::from_millis(150),
                 &WaitProgress::new(false, "probe", None),
                 || marker.exists(),
             )
@@ -1722,11 +1723,12 @@ mod tests {
             &scancel,
             &format!("#!/bin/sh\n: > '{}'\n", scancel_log.display()),
         );
-        let err = run_sbatch_wait_until(
+        let err = run_sbatch_wait_until_with_drain(
             sbatch.to_str().expect("sbatch path"),
             scancel.to_str().expect("scancel path"),
             &script,
             Duration::from_secs(20),
+            Duration::from_millis(150),
             &WaitProgress::new(false, "probe", None),
             || true,
         )
@@ -1786,14 +1788,26 @@ mod tests {
             ),
         );
         let started = Instant::now();
+        let ready_waited = std::cell::Cell::new(false);
         let result = run_sbatch_wait_until_with_drain(
             sbatch.to_str().expect("sbatch path"),
             scancel.to_str().expect("scancel path"),
             &script,
-            Duration::from_millis(1200),
-            Duration::from_millis(200),
+            Duration::from_millis(100),
+            Duration::from_millis(100),
             &WaitProgress::new(false, "probe", None),
-            || false,
+            || {
+                // Wait for the child to publish its job id and spawn the grandchild
+                // before allowing the timeout check to fire so heavy load cannot race startup.
+                if !ready_waited.get() {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while !ready_file.exists() && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    ready_waited.set(true);
+                }
+                false
+            },
         )
         .expect("timed out sbatch");
         assert!(
@@ -2192,5 +2206,296 @@ slurm:
             !created_path.exists(),
             "temporary script guard must clean up during error unwinding"
         );
+    }
+
+    #[test]
+    fn mpi_profile_warnings_reports_incompatible_type_unadvertised_and_missing_install() {
+        let installs = vec![MpiInstallationProfile {
+            name: "mpich-4".to_string(),
+            implementation: hpc_compose::spec::MpiImplementation::Mpich,
+            version: Some("4.1".to_string()),
+            ..Default::default()
+        }];
+        let warnings = mpi_profile_warnings(
+            Some(MpiProfile::IntelMpi),
+            "pmix",
+            &["pmi2".to_string()],
+            &installs,
+        );
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert!(warnings[0].contains("usually expects"));
+        assert!(warnings[1].contains("not advertised by srun --mpi=list"));
+        assert!(warnings[2].contains("no discovered MPI installation matches profile"));
+    }
+
+    #[test]
+    fn smoke_helpers_cover_status_parsing_gres_gpu_detection_and_error_paths() {
+        assert_eq!(parse_smoke_check_status("unknown"), None);
+        assert!(
+            FabricCheckSelection::parse(Some("mpi, ,ucx"))
+                .expect_err("empty entry")
+                .to_string()
+                .contains("empty entries")
+        );
+
+        let mut service = runtime_service("mpi-app", Some(mpi_config(Some(2))));
+        let mut plan = RuntimePlan {
+            name: "demo".into(),
+            cache_dir: PathBuf::from("/cache"),
+            runtime: RuntimeConfig::default(),
+            slurm: SlurmConfig::default(),
+            ordered_services: vec![service.clone()],
+        };
+        assert!(!gpu_resources_requested(&service, &plan));
+        service.slurm.gres = Some("tmp:10G, gpu:2".to_string());
+        assert!(gpu_resources_requested(&service, &plan));
+        service.slurm.gres = None;
+        plan.slurm.gres = Some("gpu:a100:1".to_string());
+        assert!(gpu_resources_requested(&service, &plan));
+
+        let err = build_mpi_smoke_plan(&plan, "missing-svc", 2)
+            .expect_err("missing service")
+            .to_string();
+        assert!(err.contains("missing-svc"), "{err}");
+
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let missing_sbatch = tmpdir.path().join("no-such-sbatch");
+        assert!(
+            spawn_sbatch_wait(
+                missing_sbatch.to_str().unwrap(),
+                &tmpdir.path().join("probe.sbatch")
+            )
+            .expect_err("missing sbatch")
+            .to_string()
+            .contains("failed to run")
+        );
+
+        let fail_scancel = tmpdir.path().join("fail-scancel");
+        write_executable(
+            &fail_scancel,
+            "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n",
+        );
+        let note = cancel_timed_out_probe(
+            fail_scancel.to_str().unwrap(),
+            "Submitted batch job 555\n",
+            true,
+            "timed out",
+        );
+        assert!(note.contains("failed to cancel probe job 555"), "{note}");
+        assert!(note.contains("permission denied"), "{note}");
+
+        let missing_scancel = tmpdir.path().join("missing-scancel");
+        let err_note = cancel_timed_out_probe(
+            missing_scancel.to_str().unwrap(),
+            "Submitted batch job 556\n",
+            true,
+            "timed out",
+        );
+        assert!(err_note.contains("failed to run"), "{err_note}");
+
+        // read_smoke_service_log: missing file -> Ok(None), directory -> Err
+        assert_eq!(
+            read_smoke_service_log(tmpdir.path(), "Submitted batch job 777\n", "app").unwrap(),
+            None
+        );
+        let log_path = crate::tracked_paths::latest_logs_dir(
+            &crate::tracked_paths::runtime_job_root(tmpdir.path(), "777"),
+        )
+        .join(log_file_name_for_service("app"));
+        fs::create_dir_all(&log_path).unwrap();
+        assert!(read_smoke_service_log(tmpdir.path(), "Submitted batch job 777\n", "app").is_err());
+
+        // Timeout with stderr lacking trailing newline inserts newline before cancel note.
+        let slow_sbatch = tmpdir.path().join("slow-sbatch");
+        write_executable(
+            &slow_sbatch,
+            "#!/bin/sh\nprintf 'Submitted batch job 888\\n'\nprintf 'partial stderr' >&2\nsleep 10\n",
+        );
+        let ok_scancel = tmpdir.path().join("ok-scancel");
+        write_executable(&ok_scancel, "#!/bin/sh\nexit 0\n");
+        let wait = WaitProgress::new(false, "timeout", Some(Duration::from_millis(50)));
+        let res = run_sbatch_wait_until_with_drain(
+            slow_sbatch.to_str().unwrap(),
+            ok_scancel.to_str().unwrap(),
+            &tmpdir.path().join("probe.sbatch"),
+            Duration::from_millis(80),
+            Duration::from_millis(200),
+            &wait,
+            || false,
+        )
+        .expect("timed out run");
+        assert!(res.timed_out);
+        assert!(
+            res.stderr.contains("partial stderr\ntimed out"),
+            "{}",
+            res.stderr
+        );
+    }
+
+    #[test]
+    fn doctor_mpi_and_fabric_smoke_text_and_submit_paths_render_all_sections() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let root = tmpdir.path();
+        let cache_dir = root.join("cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let local_img = root.join("mpi.sqsh");
+        fs::write(&local_img, "sqsh").unwrap();
+        let compose = root.join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                r#"name: demo-smoke
+slurm:
+  cache_dir: {cache}
+services:
+  mpi-app:
+    image: {img}
+    command: /bin/true
+    slurm:
+      ntasks: 2
+      mpi:
+        type: pmi2
+        profile: openmpi
+        expected_ranks: 2
+        host_mpi:
+          bind_paths:
+            - /opt/mpi:/opt/mpi
+          env:
+            LD_LIBRARY_PATH: /opt/mpi/lib
+"#,
+                cache = cache_dir.display(),
+                img = local_img.display(),
+            ),
+        )
+        .unwrap();
+
+        let cluster_profile_path = root.join("cluster.toml");
+        fs::write(
+            &cluster_profile_path,
+            r#"schema_version = 1
+
+[[mpi_installations]]
+name = "mpich-4"
+implementation = "mpich"
+version = "4.1"
+"#,
+        )
+        .unwrap();
+
+        let srun_ok = root.join("srun-ok");
+        write_executable(
+            &srun_ok,
+            "#!/bin/sh\nif [ \"$1\" = \"--mpi=list\" ]; then printf 'MPI types are: pmix\\n'; exit 0; fi\nexit 0\n",
+        );
+        let srun_fail = root.join("srun-fail");
+        write_executable(&srun_fail, "#!/bin/sh\nexit 1\n");
+        let sbatch_ok = root.join("sbatch-ok");
+        write_executable(
+            &sbatch_ok,
+            "#!/bin/sh\nprintf 'Submitted batch job 4242\\n'\nexit 0\n",
+        );
+        let sbatch_fail = root.join("sbatch-fail");
+        write_executable(
+            &sbatch_fail,
+            "#!/bin/sh\nprintf 'Submitted batch job 4243\\n'\nexit 1\n",
+        );
+        let scancel = root.join("scancel");
+        write_executable(&scancel, "#!/bin/sh\nexit 0\n");
+        let enroot = root.join("enroot");
+        write_executable(&enroot, "#!/bin/sh\nexit 0\n");
+
+        let make_ctx = |srun: &Path, sbatch: &Path| {
+            let mut binaries = binaries_with_srun(srun);
+            binaries.enroot = resolved_string(&enroot.display().to_string());
+            binaries.sbatch = resolved_string(&sbatch.display().to_string());
+            binaries.scancel = resolved_string(&scancel.display().to_string());
+            ResolvedContext {
+                cwd: root.to_path_buf(),
+                settings_path: None,
+                settings_base_dir: None,
+                selected_profile: None,
+                compose_file: resolved_path(&compose),
+                compose_input: None,
+                compose_files: ResolvedValue {
+                    value: vec![compose.clone()],
+                    source: ValueSource::Cli,
+                },
+                cache_dir: ResolvedValue {
+                    value: cache_dir.clone(),
+                    source: ValueSource::Cli,
+                },
+                login_host: None,
+                login_user: None,
+                remote_dir: None,
+                ssh_opts: Vec::new(),
+                cluster_profile: Some(cluster_profile_path.clone()),
+                enroot_temp_dir: None,
+                workspace: None,
+                resource_profiles: BTreeMap::new(),
+                binaries,
+                huggingface_cli_bin: "huggingface-cli".to_string(),
+                interpolation_vars: BTreeMap::new(),
+                interpolation_var_sources: BTreeMap::new(),
+                watch: Default::default(),
+                trust: Default::default(),
+            }
+        };
+
+        // Text render-only MPI smoke without script_out and failing srun (advertised unavailable, discovered installs, warnings)
+        doctor_mpi_smoke(
+            make_ctx(&srun_fail, &sbatch_ok),
+            Some(OutputFormat::Text),
+            None,
+            false,
+            None,
+            5,
+            false,
+        )
+        .expect("mpi smoke text render-only");
+
+        // Text render-only Fabric smoke without script_out and failing srun
+        doctor_fabric_smoke(
+            make_ctx(&srun_fail, &sbatch_ok),
+            FabricSmokeOptions {
+                format: Some(OutputFormat::Text),
+                service_name: None,
+                checks: None,
+                submit: false,
+                script_out: None,
+                timeout_seconds: 5,
+                quiet: false,
+            },
+        )
+        .expect("fabric smoke text render-only");
+
+        // Submitted Fabric smoke with explicit script_out and working srun/sbatch
+        let fabric_script = root.join("fabric.sbatch");
+        doctor_fabric_smoke(
+            make_ctx(&srun_ok, &sbatch_ok),
+            FabricSmokeOptions {
+                format: Some(OutputFormat::Text),
+                service_name: None,
+                checks: Some("mpi,ucx".to_string()),
+                submit: true,
+                script_out: Some(fabric_script),
+                timeout_seconds: 5,
+                quiet: false,
+            },
+        )
+        .expect("fabric smoke submit success");
+
+        // Submitted MPI smoke with explicit script_out and failing sbatch returns EnvironmentError (exit 3)
+        let mpi_script = root.join("mpi.sbatch");
+        let err = doctor_mpi_smoke(
+            make_ctx(&srun_ok, &sbatch_fail),
+            Some(OutputFormat::Text),
+            None,
+            true,
+            Some(mpi_script),
+            5,
+            false,
+        )
+        .expect_err("mpi smoke submit failure");
+        assert_eq!(crate::exit::exit_code_for(&err), 3);
     }
 }

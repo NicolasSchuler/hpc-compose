@@ -433,4 +433,166 @@ mod tests {
         );
         assert!(run_readiness_probe(&description).expect("probe").passed);
     }
+
+    #[test]
+    fn host_probe_covers_sleep_tcp_timeout_http_and_log_edge_cases() {
+        // Sleep probe with 0s runs instantaneously.
+        let sleep_desc = describe_readiness_probe(
+            &ReadinessSpec::Sleep {
+                duration: crate::spec::SpecDuration(0),
+            },
+            None,
+            None,
+        );
+        let sleep_result = run_readiness_probe(&sleep_desc).expect("sleep probe");
+        assert!(sleep_result.passed);
+        assert!(
+            sleep_result
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("slept for 0s"))
+        );
+
+        // TCP probe against a closed ephemeral port exercises retry sleep and timeout.
+        let unused_port = {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
+            listener.local_addr().expect("addr").port()
+        };
+        let mut diag = Vec::new();
+        assert!(!wait_for_tcp(
+            "127.0.0.1",
+            unused_port,
+            Duration::from_millis(300),
+            &mut diag,
+        ));
+        assert!(diag.iter().any(|d| d.contains("timed out waiting")));
+
+        // TCP probe with an unresolvable host records the resolution error.
+        let mut resolve_diag = Vec::new();
+        assert!(!wait_for_tcp(
+            "definitely-invalid-host-name.invalid",
+            80,
+            Duration::ZERO,
+            &mut resolve_diag,
+        ));
+        assert!(
+            resolve_diag
+                .iter()
+                .any(|d| d.contains("failed to resolve") || d.contains("timed out"))
+        );
+
+        // HTTP probe against local ephemeral HTTP servers covers both matching and mismatched status codes.
+        let ok_listener = TcpListener::bind("127.0.0.1:0").expect("http 200 listener");
+        let ok_port = ok_listener.local_addr().expect("ok addr").port();
+        let ok_server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = ok_listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = std::io::Read::read(&mut stream, &mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        let http_ok_desc = describe_readiness_probe(
+            &ReadinessSpec::Http {
+                url: format!("http://127.0.0.1:{ok_port}/ready"),
+                status_code: 200,
+                timeout: Some(crate::spec::SpecDuration(2)),
+            },
+            None,
+            None,
+        );
+        let http_ok = run_readiness_probe(&http_ok_desc).expect("http 200 probe");
+        assert!(http_ok.passed);
+        assert!(
+            http_ok
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("received HTTP 200"))
+        );
+        ok_server.join().expect("join ok server");
+
+        let err_listener = TcpListener::bind("127.0.0.1:0").expect("http 503 listener");
+        let err_port = err_listener.local_addr().expect("err addr").port();
+        let err_server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = err_listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = std::io::Read::read(&mut stream, &mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 3\r\nConnection: close\r\n\r\nerr");
+            }
+        });
+        let mut http_diag = Vec::new();
+        assert!(!wait_for_http(
+            &format!("http://127.0.0.1:{err_port}/ready"),
+            200,
+            Duration::ZERO,
+            &mut http_diag,
+        ));
+        assert!(
+            http_diag
+                .iter()
+                .any(|d| d.contains("received HTTP 503; expected 200"))
+        );
+        err_server.join().expect("join err server");
+
+        // Log probe: invalid regex returns an error.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing_log = dir.path().join("missing.log");
+        let mut log_diag = Vec::new();
+        let regex_err = wait_for_log("[unclosed", &missing_log, Duration::ZERO, &mut log_diag)
+            .expect_err("invalid regex should error");
+        assert!(regex_err.to_string().contains("not a valid regex"));
+
+        // Log probe: missing file polls once and times out cleanly.
+        assert!(
+            !wait_for_log(
+                "READY",
+                &missing_log,
+                Duration::from_millis(300),
+                &mut log_diag,
+            )
+            .expect("missing log should time out cleanly")
+        );
+        assert!(
+            log_diag
+                .iter()
+                .any(|d| d.contains("timed out waiting for pattern"))
+        );
+
+        // Log probe: non-NotFound open error (path beneath a regular file) bails.
+        let regular_file = dir.path().join("regular");
+        fs::write(&regular_file, "x").expect("write regular file");
+        let invalid_log_path = regular_file.join("child.log");
+        let open_err = wait_for_log("READY", &invalid_log_path, Duration::ZERO, &mut log_diag)
+            .expect_err("open under regular file should fail");
+        assert!(
+            open_err
+                .to_string()
+                .contains("failed to read readiness log file")
+        );
+
+        // Log probe: truncated/rotated log file resets read offset and matches shorter new content.
+        let rotating_log = dir.path().join("rotating.log");
+        fs::write(
+            &rotating_log,
+            "initial verbose boot log line without match\n",
+        )
+        .expect("write initial log");
+        let rotating_path_bg = rotating_log.clone();
+        let writer = std::thread::spawn(move || {
+            thread::sleep(Duration::from_millis(120));
+            fs::write(&rotating_path_bg, "ok\n").expect("truncate log");
+        });
+        let mut rotate_diag = Vec::new();
+        assert!(
+            wait_for_log(
+                "(?m)^ok$",
+                &rotating_log,
+                Duration::from_secs(2),
+                &mut rotate_diag
+            )
+            .expect("rotated log should match")
+        );
+        writer.join().expect("join rotator");
+    }
 }

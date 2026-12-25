@@ -2219,4 +2219,577 @@ mod tests {
             ("COMPLETED".to_string(), false)
         );
     }
+
+    #[test]
+    fn requested_gpus_from_snapshot_and_parse_gres_gpu_count_cover_all_spec_forms() {
+        // parse_gres_gpu_count: bare gpu, model only, count, model+count, socket suffix, multi-entry, non-gpu, invalid
+        assert_eq!(parse_gres_gpu_count("gpu"), Some(1));
+        assert_eq!(parse_gres_gpu_count("gpu:a100"), Some(1));
+        assert_eq!(parse_gres_gpu_count("gpu:4"), Some(4));
+        assert_eq!(
+            parse_gres_gpu_count("gpu:h100:2(S:0-1),gpu:a100:3"),
+            Some(5)
+        );
+        assert_eq!(parse_gres_gpu_count("cpu:8,tmp:100G"), None);
+        assert_eq!(parse_gres_gpu_count("gpu:a100:notanumber"), None);
+        assert_eq!(parse_gres_gpu_count("GPU:2"), Some(2));
+
+        // 1. slurm.gpus takes precedence directly
+        let snap_gpus = TypedConfigSnapshot::from_yaml_str(
+            "slurm:\n  nodes: 2\n  gpus: 6\nservices:\n  app:\n    image: alpine:3.21\n",
+        )
+        .unwrap();
+        assert_eq!(requested_gpus_from_snapshot(&snap_gpus, 1), Some(6));
+
+        // 2. slurm.gpus_per_node * nodes
+        let snap_per_node = TypedConfigSnapshot::from_yaml_str(
+            "slurm:\n  nodes: 3\n  gpus_per_node: 4\nservices:\n  app:\n    image: alpine:3.21\n",
+        )
+        .unwrap();
+        assert_eq!(requested_gpus_from_snapshot(&snap_per_node, 1), Some(12));
+
+        // 3. slurm.gres * expected_nodes when slurm.nodes omitted
+        let snap_gres = TypedConfigSnapshot::from_yaml_str(
+            "slurm:\n  gres: gpu:a100:2\nservices:\n  app:\n    image: alpine:3.21\n",
+        )
+        .unwrap();
+        assert_eq!(requested_gpus_from_snapshot(&snap_gres, 2), Some(4));
+
+        // 4. slurm.gpus_per_task with ntasks vs ntasks_per_node * nodes vs default 1
+        let snap_per_task_ntasks = TypedConfigSnapshot::from_yaml_str(
+            "slurm:\n  ntasks: 4\n  gpus_per_task: 2\nservices:\n  app:\n    image: alpine:3.21\n",
+        )
+        .unwrap();
+        assert_eq!(
+            requested_gpus_from_snapshot(&snap_per_task_ntasks, 1),
+            Some(8)
+        );
+
+        let snap_per_task_per_node = TypedConfigSnapshot::from_yaml_str(
+            "slurm:\n  nodes: 2\n  ntasks_per_node: 3\n  gpus_per_task: 1\nservices:\n  app:\n    image: alpine:3.21\n",
+        )
+        .unwrap();
+        assert_eq!(
+            requested_gpus_from_snapshot(&snap_per_task_per_node, 1),
+            Some(6)
+        );
+
+        let snap_per_task_default = TypedConfigSnapshot::from_yaml_str(
+            "slurm:\n  gpus_per_task: 2\nservices:\n  app:\n    image: alpine:3.21\n",
+        )
+        .unwrap();
+        assert_eq!(
+            requested_gpus_from_snapshot(&snap_per_task_default, 1),
+            Some(2)
+        );
+
+        // 5. Service-level gpus, gpus_per_node, and gres summed across services
+        let snap_services = TypedConfigSnapshot::from_yaml_str(
+            "services:\n  a:\n    image: alpine:3.21\n    slurm:\n      gpus: 1\n  b:\n    image: alpine:3.21\n    slurm:\n      nodes: 2\n      gpus_per_node: 2\n  c:\n    image: alpine:3.21\n    slurm:\n      nodes: 2\n      gres: gpu:h100:1\n  d:\n    image: alpine:3.21\n",
+        )
+        .unwrap();
+        assert_eq!(requested_gpus_from_snapshot(&snap_services, 1), Some(7));
+
+        // 6. No GPUs anywhere -> None
+        let snap_none =
+            TypedConfigSnapshot::from_yaml_str("services:\n  app:\n    image: alpine:3.21\n")
+                .unwrap();
+        assert_eq!(requested_gpus_from_snapshot(&snap_none, 1), None);
+    }
+
+    #[test]
+    fn derive_local_run_state_covers_missing_explicit_terminal_running_and_service_failures() {
+        assert_eq!(derive_local_run_state(None), ("UNKNOWN".to_string(), false));
+
+        // Explicit terminal failure status
+        let timeout: super::super::runtime_state::ServiceRuntimeStateFile =
+            serde_json::from_value(serde_json::json!({
+                "job_status": "timeout",
+                "services": []
+            }))
+            .unwrap();
+        assert_eq!(
+            derive_local_run_state(Some(&timeout)),
+            ("TIMEOUT".to_string(), true)
+        );
+
+        // No job_status, job_finished_at + non-zero job_exit_code -> FAILED
+        let failed_exit: super::super::runtime_state::ServiceRuntimeStateFile =
+            serde_json::from_value(serde_json::json!({
+                "job_finished_at": 200,
+                "job_exit_code": 137,
+                "services": []
+            }))
+            .unwrap();
+        assert_eq!(
+            derive_local_run_state(Some(&failed_exit)),
+            ("FAILED".to_string(), true)
+        );
+
+        // No job_status, job_finished_at + exit 0 -> COMPLETED
+        let completed_exit: super::super::runtime_state::ServiceRuntimeStateFile =
+            serde_json::from_value(serde_json::json!({
+                "job_finished_at": 200,
+                "job_exit_code": 0,
+                "services": []
+            }))
+            .unwrap();
+        assert_eq!(
+            derive_local_run_state(Some(&completed_exit)),
+            ("COMPLETED".to_string(), false)
+        );
+
+        // Non-terminal with backoff service -> RUNNING, not failed
+        let running_backoff: super::super::runtime_state::ServiceRuntimeStateFile =
+            serde_json::from_value(serde_json::json!({
+                "services": [{
+                    "service_name": "worker",
+                    "last_exit_code": 1,
+                    "backoff_until_unix": 999
+                }]
+            }))
+            .unwrap();
+        assert_eq!(
+            derive_local_run_state(Some(&running_backoff)),
+            ("RUNNING".to_string(), false)
+        );
+
+        // Failed assertion forces failed = true even when job_exit_code is 0
+        let failed_assertion: super::super::runtime_state::ServiceRuntimeStateFile =
+            serde_json::from_value(serde_json::json!({
+                "job_finished_at": 200,
+                "job_exit_code": 0,
+                "services": [{
+                    "service_name": "worker",
+                    "assertions": { "status": "failed" }
+                }]
+            }))
+            .unwrap();
+        assert_eq!(
+            derive_local_run_state(Some(&failed_assertion)),
+            ("FAILED".to_string(), true)
+        );
+
+        // Service with first_failure_at and no exit code 0 -> failed
+        let first_fail: super::super::runtime_state::ServiceRuntimeStateFile =
+            serde_json::from_value(serde_json::json!({
+                "job_finished_at": 200,
+                "services": [{
+                    "service_name": "worker",
+                    "first_failure_at": 150
+                }]
+            }))
+            .unwrap();
+        assert_eq!(
+            derive_local_run_state(Some(&first_fail)),
+            ("FAILED".to_string(), true)
+        );
+
+        // Service stopped intentionally (stop_reason) is not a failure
+        let stopped: super::super::runtime_state::ServiceRuntimeStateFile =
+            serde_json::from_value(serde_json::json!({
+                "job_finished_at": 200,
+                "services": [{
+                    "service_name": "sidecar",
+                    "stop_reason": "completed_trigger",
+                    "last_exit_code": 143
+                }]
+            }))
+            .unwrap();
+        assert_eq!(
+            derive_local_run_state(Some(&stopped)),
+            ("COMPLETED".to_string(), false)
+        );
+    }
+
+    #[test]
+    fn count_observed_gpus_index_fallback_and_derive_run_gpu_count_host_facts_fallback() {
+        assert_eq!(count_observed_gpus(&[]), None);
+
+        // Rows without UUID fall back to device index; MIG with utilization replaces physical parent
+        let rows: Vec<GpuDeviceSampleRow> = vec![
+            serde_json::from_str(
+                r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n0","index":"0","utilization_gpu":"20"}"#,
+            )
+            .unwrap(),
+            serde_json::from_str(
+                r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n0","uuid":"  ","index":"1","utilization_gpu":"30"}"#,
+            )
+            .unwrap(),
+            serde_json::from_str(
+                r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n1","uuid":"GPU-P","device_kind":"physical","utilization_gpu":"50"}"#,
+            )
+            .unwrap(),
+            serde_json::from_str(
+                r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n1","uuid":"MIG-A","parent_uuid":"GPU-P","device_kind":"mig","utilization_gpu":"40"}"#,
+            )
+            .unwrap(),
+            serde_json::from_str(
+                r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n1","uuid":"MIG-B","parent_uuid":"GPU-P","device_kind":"mig","utilization_gpu":"60"}"#,
+            )
+            .unwrap(),
+        ];
+        // n0: index 0 + index 1 (2), n1: MIG-A + MIG-B replacing GPU-P (2) => 4
+        assert_eq!(count_observed_gpus(&rows), Some(4));
+
+        // derive_run_gpu_count falls back to host_facts when no observed GPUs and no snapshot GPUs
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let job_id = "6101";
+        let job_dir = tmp.path().join(".hpc-compose").join(job_id);
+        fs::create_dir_all(&job_dir).expect("job dir");
+        fs::write(
+            job_dir.join(crate::tracked_paths::HOST_FACTS_FILE_NAME),
+            serde_json::json!({
+                "node_count": 2,
+                "gpus": [
+                    {"name": "NVIDIA A100"},
+                    {"name": "NVIDIA A100"}
+                ]
+            })
+            .to_string(),
+        )
+        .expect("write host_facts");
+        let record = SubmissionRecord {
+            schema_version: super::super::model::SUBMISSION_SCHEMA_VERSION,
+            backend: SubmissionBackend::Slurm,
+            kind: SubmissionKind::Main,
+            job_id: job_id.to_string(),
+            submitted_at: 1_700_000_000,
+            compose_file: tmp.path().join("compose.yaml"),
+            overlay_files: Vec::new(),
+            submit_dir: tmp.path().to_path_buf(),
+            script_path: tmp.path().join("job.sbatch"),
+            cache_dir: tmp.path().join("cache"),
+            runtime_root: None,
+            batch_log: tmp.path().join("batch.out"),
+            batch_log_managed: false,
+            service_logs: BTreeMap::new(),
+            artifact_export_dir: None,
+            resume_dir: None,
+            service_name: None,
+            command_override: None,
+            requested_walltime: None,
+            slurm_array: None,
+            config_snapshot_yaml: None,
+            cached_artifacts: Vec::new(),
+            provenance: None,
+            script_sha256: None,
+            archived_script_path: None,
+            lineage: None,
+            cluster_profile: None,
+        };
+        let measured = MeasuredRun::load(&record, false, None, false, None);
+        assert_eq!(derive_run_gpu_count(&record, &measured, true), Some(4));
+    }
+
+    #[test]
+    fn config_deltas_truncate_format_pair_flatten_yaml_sparkline_and_app_metric_columns() {
+        // truncate_inline
+        assert_eq!(truncate_inline("short", 10), "short");
+        assert_eq!(truncate_inline("abcdefghij", 5), "abcd…");
+
+        // format_changed_pair: short, long with >=6 common prefix, long without common prefix
+        assert_eq!(format_changed_pair("2", "4", 10), "2→4");
+        assert_eq!(
+            format_changed_pair("ghcr.io/org/image:v1.0.0", "ghcr.io/org/image:v2.0.0", 14),
+            "…1.0.0→…2.0.0"
+        );
+        assert_eq!(
+            format_changed_pair("aaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbb", 6),
+            "aaaaa…→bbbbb…"
+        );
+
+        // summarize_config_deltas: redacted fingerprints (+, -, changed) and non-redacted (+, -, changed, truncation)
+        let prev = BTreeMap::from([
+            ("slurm.nodes".to_string(), "1".to_string()),
+            ("slurm.time".to_string(), "01:00:00".to_string()),
+            ("slurm.same".to_string(), "keep".to_string()),
+            (
+                "redacted_fingerprints.services.app.command".to_string(),
+                "<redacted:11111111>".to_string(),
+            ),
+            (
+                "redacted_fingerprints.services.app.volumes".to_string(),
+                "<redacted:22222222>".to_string(),
+            ),
+            ("a.k1".to_string(), "1".to_string()),
+            ("a.k2".to_string(), "1".to_string()),
+            ("a.k3".to_string(), "1".to_string()),
+            ("a.k4".to_string(), "1".to_string()),
+        ]);
+        let curr = BTreeMap::from([
+            ("slurm.nodes".to_string(), "2".to_string()),
+            ("slurm.same".to_string(), "keep".to_string()),
+            ("slurm.qos".to_string(), "high".to_string()),
+            (
+                "redacted_fingerprints.services.app.command".to_string(),
+                "<redacted:33333333>".to_string(),
+            ),
+            (
+                "redacted_fingerprints.custom_key".to_string(),
+                "<redacted:44444444>".to_string(),
+            ),
+            ("a.k1".to_string(), "2".to_string()),
+            ("a.k2".to_string(), "2".to_string()),
+            ("a.k3".to_string(), "2".to_string()),
+            ("a.k4".to_string(), "2".to_string()),
+        ]);
+        let (diffs, total) = summarize_config_deltas(&prev, &curr);
+        assert_eq!(total, 10);
+        assert_eq!(diffs.len(), MAX_CONFIG_DELTAS_PER_RUN);
+
+        // Check individual redacted delta formats without truncation
+        let (redacted_diffs, r_total) = summarize_config_deltas(
+            &BTreeMap::from([
+                (
+                    "redacted_fingerprints.services.app.command".to_string(),
+                    "<redacted:11111111>".to_string(),
+                ),
+                (
+                    "redacted_fingerprints.services.app.volumes".to_string(),
+                    "<redacted:22222222>".to_string(),
+                ),
+            ]),
+            &BTreeMap::from([
+                (
+                    "redacted_fingerprints.services.app.command".to_string(),
+                    "<redacted:33333333>".to_string(),
+                ),
+                (
+                    "redacted_fingerprints.top".to_string(),
+                    "<redacted:44444444>".to_string(),
+                ),
+            ]),
+        );
+        assert_eq!(r_total, 3);
+        assert!(redacted_diffs.contains(&"app.command (redacted changed)".to_string()));
+        assert!(redacted_diffs.contains(&"-app.volumes (redacted)".to_string()));
+        assert!(redacted_diffs.contains(&"+top (redacted)".to_string()));
+
+        // select_app_metric_columns: explicit (trim/dedup/skip empty) and auto-ranked
+        let counts = BTreeMap::from([
+            ("z_metric".to_string(), 5),
+            ("a_metric".to_string(), 5),
+            ("b_metric".to_string(), 3),
+            ("c_metric".to_string(), 2),
+            ("d_metric".to_string(), 1),
+        ]);
+        assert_eq!(
+            select_app_metric_columns(
+                &["  loss ".into(), "".into(), "loss".into(), "acc".into()],
+                &counts
+            ),
+            vec!["loss".to_string(), "acc".to_string()]
+        );
+        assert_eq!(
+            select_app_metric_columns(&[], &counts),
+            vec![
+                "a_metric".to_string(),
+                "z_metric".to_string(),
+                "b_metric".to_string(),
+                "c_metric".to_string(),
+            ]
+        );
+
+        // render_sparkline_glyphs: all-None, constant span, mixed None/NaN
+        assert_eq!(
+            render_sparkline_glyphs(&[None, None, None], None, None),
+            ("···".to_string(), "???".to_string())
+        );
+        let (const_u, const_a) = render_sparkline_glyphs(
+            &[Some(5.0), None, Some(f64::NAN), Some(5.0)],
+            Some(5.0),
+            Some(5.0),
+        );
+        assert_eq!(const_u, "▄··▄");
+        assert_eq!(const_a, "=??=");
+
+        // flatten_yaml_value: top-level sequence/scalar ignored, sequence joined, redacted_fingerprints token kept, invalid token skipped
+        let mut out = BTreeMap::new();
+        let mut path = Vec::new();
+        let top_seq: serde_norway::Value = serde_norway::from_str("- a\n- b\n").unwrap();
+        flatten_yaml_value(&top_seq, &mut path, &mut out);
+        assert!(out.is_empty());
+
+        let top_scalar = serde_norway::Value::String("hello".into());
+        flatten_yaml_value(&top_scalar, &mut path, &mut out);
+        assert!(out.is_empty());
+
+        let doc: serde_norway::Value = serde_norway::from_str(
+            "slurm:\n  nodes: 2\n  requeue: true\n  note: null\n  metrics:\n    collectors: [gpu, cpu]\nredacted_fingerprints:\n  services:\n    app:\n      command: '<redacted:deadbeef>'\n      bad: '<redacted:ZZZZ>'\n",
+        )
+        .unwrap();
+        flatten_yaml_value(&doc, &mut path, &mut out);
+        assert_eq!(out.get("slurm.nodes").map(String::as_str), Some("2"));
+        assert_eq!(out.get("slurm.requeue").map(String::as_str), Some("true"));
+        assert_eq!(
+            out.get("slurm.metrics.collectors").map(String::as_str),
+            Some("[gpu, cpu]")
+        );
+        assert_eq!(
+            out.get("redacted_fingerprints.services.app.command")
+                .map(String::as_str),
+            Some("<redacted:deadbeef>")
+        );
+        assert!(!out.contains_key("redacted_fingerprints.services.app.bad"));
+    }
+
+    #[test]
+    fn compute_job_trends_totals_and_report_publish_redacted_and_explicit_metrics() {
+        // Direct unit coverage of compute_job_trends_totals across Complete, LowerBound, PartialNodeScope
+        let make_entry = |id: &str,
+                          state: &str,
+                          failed: bool,
+                          wall: Option<u64>,
+                          idle: Option<f64>,
+                          wh: Option<f64>,
+                          e_ev: Option<AllocationEvidence>| {
+            JobTrendEntry {
+                job_id: id.to_string(),
+                submitted_at: 100,
+                kind: SubmissionKind::Main,
+                spec_group: Some("g".into()),
+                compared_against_job_id: None,
+                state: state.to_string(),
+                failed,
+                git_sha: None,
+                git_dirty: None,
+                wall_seconds: wall,
+                gpu_util_mean_pct: None,
+                peak_gpu_memory_mib: None,
+                cpu_util_mean_pct: None,
+                idle_gpu_seconds: idle,
+                gpu_energy_wh: wh,
+                gpu_energy_evidence: e_ev,
+                telemetry_uptime_pct: None,
+                gpu_util_p95_pct: None,
+                config_changes_vs_prev: Vec::new(),
+                config_change_count: 0,
+                script_changed_vs_prev: false,
+                app_metrics: BTreeMap::new(),
+            }
+        };
+        let entries = vec![
+            make_entry(
+                "1",
+                "COMPLETED",
+                false,
+                Some(3600),
+                Some(600.0),
+                Some(100.0),
+                Some(AllocationEvidence::Complete),
+            ),
+            make_entry(
+                "2",
+                "FAILED",
+                true,
+                Some(3600),
+                Some(100.0),
+                Some(50.0),
+                Some(AllocationEvidence::LowerBound),
+            ),
+            make_entry(
+                "3",
+                "RUNNING",
+                false,
+                Some(1800),
+                Some(50.0),
+                Some(999.0),
+                Some(AllocationEvidence::PartialNodeScope),
+            ),
+        ];
+        let inputs = vec![
+            RunTotalsInput {
+                gpu_count: Some(2),
+                idle_gpu_evidence: AllocationEvidence::Complete,
+                observed_gpu_device_seconds: None,
+            },
+            RunTotalsInput {
+                gpu_count: Some(1),
+                idle_gpu_evidence: AllocationEvidence::LowerBound,
+                observed_gpu_device_seconds: Some(1800.0),
+            },
+            RunTotalsInput {
+                gpu_count: Some(2),
+                idle_gpu_evidence: AllocationEvidence::PartialNodeScope,
+                observed_gpu_device_seconds: None,
+            },
+        ];
+        let totals = compute_job_trends_totals(&entries, &inputs, Some("7d".into()));
+        assert_eq!(totals.runs, 3);
+        assert_eq!(totals.completed_runs, 1);
+        assert_eq!(totals.failed_runs, 1);
+        assert_eq!(totals.wall_seconds_total, 9000);
+        assert_eq!(totals.allocated_gpu_hours, Some(4.0));
+        assert_eq!(totals.gpu_usage_measured_runs, 2);
+        assert!(totals.used_gpu_hours_is_lower_bound);
+        assert_eq!(totals.energy_measured_runs, 2);
+        assert_eq!(totals.gpu_energy_wh, Some(150.0));
+        assert!(totals.gpu_energy_is_lower_bound);
+
+        // build_job_trends_report_with_period with publish_redacted script change & explicit app_metrics
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let mut r1 = write_trend_run(tmp.path(), "701", 1_700_000_000, 80.0, 2, 100.0, "aaaa111");
+        let mut r2 = write_trend_run(tmp.path(), "702", 1_700_000_100, 82.0, 2, 120.0, "aaaa111");
+        let redacted_yaml = "name: red-exp\nslurm:\n  cache_dir: <redacted-cache-dir>\nservices:\n  app:\n    image: pytorch:2.5\n";
+        r1.config_snapshot_yaml = Some(redacted_yaml.to_string());
+        r2.config_snapshot_yaml = Some(redacted_yaml.to_string());
+        r1.script_sha256 = Some("1111".into());
+        r2.script_sha256 = Some("2222".into());
+
+        // Write a second app metric so explicit `metrics` selection is exercised
+        let app_metrics_path = tmp
+            .path()
+            .join(".hpc-compose/702")
+            .join(crate::tracked_paths::APP_METRICS_FILE_NAME);
+        fs::write(
+            &app_metrics_path,
+            "{\"ts\":1700000130,\"metric\":\"tok_s\",\"value\":120.0,\"unit\":\"tok/s\",\"direction\":\"higher_is_better\"}\n{\"ts\":1700000130,\"metric\":\"loss\",\"value\":0.42,\"direction\":\"lower_is_better\"}\n",
+        )
+        .expect("app_metrics");
+
+        let report = build_job_trends_report_with_period(
+            &[r1, r2],
+            &JobTrendsOptions {
+                limit: 10,
+                metrics: vec!["loss".into()],
+                include_all_kinds: false,
+                archive_boundary: None,
+            },
+            &JobTrendsPeriodOptions {
+                since_unix: Some(1_699_999_000),
+                since_label: Some("1d".into()),
+                include_totals: true,
+            },
+        );
+        assert_eq!(report.runs.len(), 2);
+        assert_eq!(report.selected_app_metrics, vec!["loss".to_string()]);
+        assert_eq!(
+            report.runs[1].config_changes_vs_prev,
+            vec!["script changed (redacted inputs)".to_string()]
+        );
+        assert!(report.runs[1].app_metrics.contains_key("loss"));
+        assert!(!report.runs[1].app_metrics.contains_key("tok_s"));
+    }
+
+    #[test]
+    fn parse_since_cutoff_covers_extra_edge_cases() {
+        let now = 1_700_000_000;
+        assert!(parse_since_cutoff("   ", now).is_err());
+        assert!(parse_since_cutoff("2026-99-99", now).is_err());
+        assert!(parse_since_cutoff("2026-04-10T10:00:00", now).is_err());
+        assert!(parse_since_cutoff("2026-99-99T00:00:00Z", now).is_err());
+        assert_eq!(
+            parse_since_cutoff("2026-04-10t10:00:00z", now).unwrap(),
+            parse_since_cutoff("2026-04-10T10:00:00Z", now).unwrap()
+        );
+        assert_eq!(parse_since_cutoff("10s", now).unwrap(), now - 10);
+        assert_eq!(parse_since_cutoff("2m", now).unwrap(), now - 120);
+        assert_eq!(parse_since_cutoff("3h", now).unwrap(), now - 10_800);
+        assert_eq!(parse_since_cutoff("1w", now).unwrap(), now - 604_800);
+        assert!(parse_since_cutoff("0d", now).is_err());
+        assert!(parse_since_cutoff("5x", now).is_err());
+        assert!(parse_since_cutoff("abch", now).is_err());
+        assert!(parse_since_cutoff("99999999999999999999w", now).is_err());
+    }
 }

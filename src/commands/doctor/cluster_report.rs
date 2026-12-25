@@ -381,4 +381,98 @@ mod tests {
 }"#;
         assert_eq!(actual, expected);
     }
+
+    #[test]
+    fn remote_grouped_report_into_report_maps_all_buckets_and_levels() {
+        let grouped = RemoteGroupedReport {
+            blockers: vec![RemoteDiagnosticItem {
+                message: "sbatch missing".to_string(),
+                remediation: Some("load slurm module".to_string()),
+            }],
+            actionable_warnings: vec![RemoteDiagnosticItem {
+                message: "sinfo failed to run".to_string(),
+                remediation: None,
+            }],
+            contextual_warnings: vec![RemoteDiagnosticItem {
+                message: "enroot not configured on login node".to_string(),
+                remediation: Some("expected on compute nodes".to_string()),
+            }],
+            passed_checks: vec![RemoteDiagnosticItem {
+                message: "scontrol ok".to_string(),
+                remediation: None,
+            }],
+        };
+
+        let report = grouped.into_report();
+        assert_eq!(report.items.len(), 4);
+        assert_eq!(report.items[0].level, Level::Error);
+        assert!(!report.items[0].contextual);
+        assert_eq!(report.items[0].message, "sbatch missing");
+        assert_eq!(
+            report.items[0].remediation.as_deref(),
+            Some("load slurm module")
+        );
+
+        assert_eq!(report.items[1].level, Level::Warn);
+        assert!(!report.items[1].contextual);
+        assert_eq!(report.items[1].message, "sinfo failed to run");
+
+        assert_eq!(report.items[2].level, Level::Warn);
+        assert!(report.items[2].contextual);
+        assert_eq!(
+            report.items[2].message,
+            "enroot not configured on login node"
+        );
+
+        assert_eq!(report.items[3].level, Level::Ok);
+        assert!(!report.items[3].contextual);
+        assert_eq!(report.items[3].message, "scontrol ok");
+    }
+
+    #[test]
+    fn probe_failed_for_command_matches_only_non_contextual_warn_or_error_failures() {
+        let report_with = |level: Level, contextual: bool, message: &str| Report {
+            items: vec![Item {
+                level,
+                contextual,
+                message: message.to_string(),
+                remediation: None,
+            }],
+            ..Report::default()
+        };
+
+        for phrase in [
+            "sinfo exited with status 1",
+            "sinfo failed to run: EACCES",
+            "sinfo not found on PATH",
+            "sinfo timed out after 5s",
+        ] {
+            assert!(
+                probe_failed_for_command(&report_with(Level::Warn, false, phrase), "sinfo"),
+                "expected Warn match for {phrase}"
+            );
+            assert!(
+                probe_failed_for_command(&report_with(Level::Error, false, phrase), "sinfo"),
+                "expected Error match for {phrase}"
+            );
+        }
+
+        // Contextual warnings, Ok checks, wrong command, or non-failure warnings must not match
+        assert!(!probe_failed_for_command(
+            &report_with(Level::Warn, true, "sinfo timed out"),
+            "sinfo"
+        ));
+        assert!(!probe_failed_for_command(
+            &report_with(Level::Ok, false, "sinfo not found"),
+            "sinfo"
+        ));
+        assert!(!probe_failed_for_command(
+            &report_with(Level::Warn, false, "scontrol timed out"),
+            "sinfo"
+        ));
+        assert!(!probe_failed_for_command(
+            &report_with(Level::Warn, false, "sinfo returned zero partitions"),
+            "sinfo"
+        ));
+    }
 }

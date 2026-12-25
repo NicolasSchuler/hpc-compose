@@ -282,3 +282,224 @@ pub(super) enum ProbePreference {
     PathFirst,
     InstallDirFirst,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn probe_cache_dir_from_prefers_xdg_then_home_then_none() {
+        assert_eq!(
+            probe_cache_dir_from(Some(OsStr::new("/xdg")), Some(OsStr::new("/home/u"))),
+            Some(PathBuf::from("/xdg/hpc-compose/probe-cache"))
+        );
+        assert_eq!(
+            probe_cache_dir_from(Some(OsStr::new("")), Some(OsStr::new("/home/u"))),
+            Some(PathBuf::from("/home/u/.cache/hpc-compose/probe-cache"))
+        );
+        assert_eq!(probe_cache_dir_from(None, None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_cache_roundtrip_auto_chmod_rejections_ttl_skew_version_and_invalidate() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let cache_dir = tmp.path().join("probe-cache");
+        fs::create_dir_all(&cache_dir).expect("mkdir");
+        // Start with overly permissive 0o755: write_probe_cache_in must auto-chmod to 0o700.
+        fs::set_permissions(&cache_dir, fs::Permissions::from_mode(0o755)).expect("chmod 755");
+        assert!(
+            read_probe_cache_in(
+                &cache_dir,
+                "/usr/bin/ssh",
+                "alice@cluster",
+                (1, 2),
+                ProbePreference::PathFirst,
+                (0, 5, 0)
+            )
+            .is_none(),
+            "0o755 dir must not be trusted by read"
+        );
+
+        let bin = RemoteBinary {
+            path: "/home/alice/.local/bin/hpc-compose".to_string(),
+            version: Some((0, 5, 4)),
+        };
+        write_probe_cache_in(
+            &cache_dir,
+            "/usr/bin/ssh",
+            "alice@cluster",
+            (1, 2),
+            ProbePreference::PathFirst,
+            &bin,
+        );
+        write_probe_cache_in(
+            &cache_dir,
+            "/usr/bin/ssh",
+            "alice@cluster",
+            (1, 2),
+            ProbePreference::InstallDirFirst,
+            &bin,
+        );
+        let dir_mode = fs::metadata(&cache_dir).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "write must tighten 0o755 dir to 0o700");
+
+        // Roundtrip succeeds when version >= required.
+        let hit = read_probe_cache_in(
+            &cache_dir,
+            "/usr/bin/ssh",
+            "alice@cluster",
+            (1, 2),
+            ProbePreference::PathFirst,
+            (0, 5, 4),
+        );
+        assert_eq!(hit.as_ref(), Some(&bin));
+
+        // Version < required returns None.
+        assert!(
+            read_probe_cache_in(
+                &cache_dir,
+                "/usr/bin/ssh",
+                "alice@cluster",
+                (1, 2),
+                ProbePreference::PathFirst,
+                (9, 0, 0),
+            )
+            .is_none()
+        );
+
+        let key_path = probe_cache_key_path_in(
+            &cache_dir,
+            "/usr/bin/ssh",
+            "alice@cluster",
+            (1, 2),
+            ProbePreference::PathFirst,
+        );
+
+        // 0o644 file rejected on read and not overwritten on write.
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644)).expect("chmod 644");
+        assert!(
+            read_probe_cache_in(
+                &cache_dir,
+                "/usr/bin/ssh",
+                "alice@cluster",
+                (1, 2),
+                ProbePreference::PathFirst,
+                (0, 5, 0),
+            )
+            .is_none()
+        );
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).expect("chmod 600");
+
+        // Expired TTL (> 600s old) rejected.
+        let now = hpc_compose::time_util::unix_timestamp_now();
+        let expired_entry = ProbeCacheEntry {
+            path: bin.path.clone(),
+            version: bin.version,
+            checked_at_unix: now.saturating_sub(PROBE_CACHE_TTL_SECONDS + 10),
+        };
+        fs::write(&key_path, serde_json::to_vec(&expired_entry).expect("json")).expect("write");
+        assert!(
+            read_probe_cache_in(
+                &cache_dir,
+                "/usr/bin/ssh",
+                "alice@cluster",
+                (1, 2),
+                ProbePreference::PathFirst,
+                (0, 5, 0),
+            )
+            .is_none()
+        );
+
+        // Future clock skew (> now + 60s) rejected.
+        let future_entry = ProbeCacheEntry {
+            path: bin.path.clone(),
+            version: bin.version,
+            checked_at_unix: now.saturating_add(120),
+        };
+        fs::write(&key_path, serde_json::to_vec(&future_entry).expect("json")).expect("write");
+        assert!(
+            read_probe_cache_in(
+                &cache_dir,
+                "/usr/bin/ssh",
+                "alice@cluster",
+                (1, 2),
+                ProbePreference::PathFirst,
+                (0, 5, 0),
+            )
+            .is_none()
+        );
+
+        // Invalidate removes both PathFirst and InstallDirFirst entries.
+        invalidate_probe_cache_for_socket_in(&cache_dir, "/usr/bin/ssh", "alice@cluster", (1, 2));
+        assert!(!key_path.exists());
+        assert!(
+            !probe_cache_key_path_in(
+                &cache_dir,
+                "/usr/bin/ssh",
+                "alice@cluster",
+                (1, 2),
+                ProbePreference::InstallDirFirst,
+            )
+            .exists()
+        );
+
+        // Symlink dir is rejected by both read and write.
+        let sym_dir = tmp.path().join("sym-cache");
+        symlink(&cache_dir, &sym_dir).expect("symlink dir");
+        write_probe_cache_in(
+            &sym_dir,
+            "/usr/bin/ssh",
+            "alice@cluster",
+            (3, 4),
+            ProbePreference::PathFirst,
+            &bin,
+        );
+        assert!(
+            read_probe_cache_in(
+                &sym_dir,
+                "/usr/bin/ssh",
+                "alice@cluster",
+                (3, 4),
+                ProbePreference::PathFirst,
+                (0, 5, 0),
+            )
+            .is_none()
+        );
+
+        // Symlink cache entry file is rejected on read and write.
+        let target_file = tmp.path().join("real.json");
+        fs::write(&target_file, b"{}").expect("real");
+        fs::set_permissions(&target_file, fs::Permissions::from_mode(0o600)).expect("chmod");
+        let sym_entry = probe_cache_key_path_in(
+            &cache_dir,
+            "/usr/bin/ssh",
+            "alice@cluster",
+            (5, 6),
+            ProbePreference::PathFirst,
+        );
+        symlink(&target_file, &sym_entry).expect("symlink entry");
+        write_probe_cache_in(
+            &cache_dir,
+            "/usr/bin/ssh",
+            "alice@cluster",
+            (5, 6),
+            ProbePreference::PathFirst,
+            &bin,
+        );
+        assert!(
+            read_probe_cache_in(
+                &cache_dir,
+                "/usr/bin/ssh",
+                "alice@cluster",
+                (5, 6),
+                ProbePreference::PathFirst,
+                (0, 5, 0),
+            )
+            .is_none()
+        );
+    }
+}

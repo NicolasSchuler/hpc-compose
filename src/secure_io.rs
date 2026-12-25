@@ -948,4 +948,252 @@ mod tests {
             FlockErrorAction::DegradeUnlocked
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn acquire_flock_strict_with_wait_notice_notifies_once_before_timing_out() {
+        use std::os::unix::io::AsRawFd;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lock_path = dir.path().join("contended.lock");
+        let holder = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .expect("open lock holder");
+        let rc = unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(rc, 0, "holder should acquire exclusive flock");
+
+        let notices = AtomicUsize::new(0);
+        let notify = || {
+            notices.fetch_add(1, Ordering::SeqCst);
+        };
+        let err = acquire_flock_strict_with_wait_notice(
+            &lock_path,
+            LockKind::Exclusive,
+            std::time::Duration::from_millis(80),
+            Some(LockWaitNotice {
+                after: std::time::Duration::from_millis(10),
+                notify: &notify,
+            }),
+        )
+        .expect_err("contended strict lock must time out");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            notices.load(Ordering::SeqCst),
+            1,
+            "wait notice must fire exactly once before timeout"
+        );
+        drop(holder);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_flock_degrades_unlocked_on_contention_timeout_and_unopenable_lock() {
+        use std::os::unix::io::AsRawFd;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lock_path = dir.path().join("best-effort.lock");
+        let holder = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .expect("open lock holder");
+        let rc = unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(rc, 0, "holder should acquire exclusive flock");
+
+        let value = with_flock(
+            &lock_path,
+            LockKind::Exclusive,
+            std::time::Duration::from_millis(20),
+            || Ok::<_, io::Error>("degraded-unlocked"),
+        )
+        .expect("with_flock must degrade unlocked on timeout");
+        assert_eq!(value, "degraded-unlocked");
+        drop(holder);
+
+        // Unopenable lock path (missing parent directory) also degrades unlocked.
+        let unopenable = dir.path().join("no-such-dir/x.lock");
+        let degraded = with_flock(
+            &unopenable,
+            LockKind::Exclusive,
+            std::time::Duration::from_millis(20),
+            || Ok::<_, io::Error>(99),
+        )
+        .expect("with_flock degrades when lock file cannot be opened");
+        assert_eq!(degraded, 99);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_preserving_mode_handles_0o640_new_file_and_private_temp_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // Existing 0o640 regular file retains 0o640 after atomic rewrite.
+        let group_file = dir.path().join("group.yaml");
+        fs::write(&group_file, b"v1").expect("seed");
+        fs::set_permissions(&group_file, fs::Permissions::from_mode(0o640)).expect("mode 0640");
+        write_atomic_preserving_mode(&group_file, b"v2", false).expect("rewrite 0640");
+        assert_eq!(fs::read(&group_file).expect("read"), b"v2");
+        assert_eq!(
+            fs::metadata(&group_file)
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o640
+        );
+
+        // Non-existent destination uses restricted_if_new=true -> 0o600.
+        let fresh = dir.path().join("fresh.yaml");
+        write_atomic_preserving_mode(&fresh, b"secret", true).expect("write fresh");
+        assert_eq!(
+            fs::metadata(&fresh).expect("meta").permissions().mode() & 0o777,
+            0o600
+        );
+
+        // create_private_temp_dir produces distinct owner-only 0o700 directories.
+        let d1 = create_private_temp_dir("hpc-compose-sec-test-").expect("private dir 1");
+        let d2 = create_private_temp_dir("hpc-compose-sec-test-").expect("private dir 2");
+        assert_ne!(d1, d2);
+        assert!(d1.is_dir());
+        assert_eq!(
+            fs::metadata(&d1).expect("d1 meta").permissions().mode() & 0o777,
+            0o700
+        );
+        let _ = fs::remove_dir_all(&d1);
+        let _ = fs::remove_dir_all(&d2);
+
+        // Relative filename-only path exercises unique_temp_path fallback parent branch.
+        let tmp_name = unique_temp_path(Path::new("state.json"), 0);
+        assert!(tmp_name.to_string_lossy().starts_with("state.json.tmp."));
+    }
+
+    #[test]
+    fn write_atomic_and_private_temp_dir_report_errors_and_clean_up_temp_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // Renaming a regular temp file over an existing directory fails and removes the temp file.
+        let existing_dir = dir.path().join("existing-dir");
+        fs::create_dir(&existing_dir).expect("create dir");
+        fs::write(existing_dir.join("keep"), b"x").expect("seed dir");
+        assert!(write_atomic(&existing_dir, b"data", false).is_err());
+        let leftover = fs::read_dir(dir.path())
+            .expect("read_dir")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .count();
+        assert_eq!(leftover, 0, "failed rename must clean up temp file");
+
+        // Missing parent directory surfaces NotFound without colliding/retrying.
+        let missing = dir.path().join("no-such-parent/state.json");
+        let err = write_atomic(&missing, b"data", true).expect_err("missing parent must fail");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+
+        // Non-restricted write and write_exclusive succeed cleanly.
+        let plain = dir.path().join("plain.txt");
+        write(&plain, b"plain", false).expect("plain write");
+        assert_eq!(fs::read(&plain).expect("read plain"), b"plain");
+        let excl = dir.path().join("excl.txt");
+        write_exclusive(&excl, b"excl", false).expect("plain exclusive write");
+        assert_eq!(fs::read(&excl).expect("read excl"), b"excl");
+
+        // Prefix containing a nonexistent parent segment surfaces an immediate mkdir error.
+        let dir_err = create_private_temp_dir("hpc-compose-missing-parent-dir/prefix-")
+            .expect_err("missing parent segment must fail");
+        assert_eq!(dir_err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn acquire_flock_strict_with_wait_notice_aborts_when_interrupted() {
+        use std::os::unix::io::AsRawFd;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lock_path = dir.path().join("interrupted.lock");
+        let holder = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .expect("open lock holder");
+        let rc = unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(rc, 0, "holder should acquire exclusive flock");
+
+        let _interrupt = crate::interrupt::test_support::SimulatedInterrupt::start();
+        let err = acquire_flock_strict_with_wait_notice(
+            &lock_path,
+            LockKind::Exclusive,
+            std::time::Duration::from_secs(5),
+            None,
+        )
+        .expect_err("interrupted wait must abort");
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(
+            err.to_string()
+                .contains("interrupted while waiting for lock"),
+            "{err}"
+        );
+        drop(holder);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_flock_emits_debug_note_when_env_is_set() {
+        use std::os::unix::io::AsRawFd;
+
+        struct EnvRestore {
+            previous: Option<std::ffi::OsString>,
+        }
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                // SAFETY: caller holds `crate::test_support::env_lock()`.
+                unsafe {
+                    match self.previous.take() {
+                        Some(val) => std::env::set_var("HPC_COMPOSE_DEBUG_LOCKS", val),
+                        None => std::env::remove_var("HPC_COMPOSE_DEBUG_LOCKS"),
+                    }
+                }
+            }
+        }
+
+        let _env_guard = crate::test_support::env_lock().lock().expect("env lock");
+        let _restore = EnvRestore {
+            previous: std::env::var_os("HPC_COMPOSE_DEBUG_LOCKS"),
+        };
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            std::env::set_var("HPC_COMPOSE_DEBUG_LOCKS", "1");
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lock_path = dir.path().join("debug-note.lock");
+        let holder = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .expect("open lock holder");
+        let rc = unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(rc, 0, "holder should acquire exclusive flock");
+
+        let value = with_flock(
+            &lock_path,
+            LockKind::Exclusive,
+            std::time::Duration::from_millis(15),
+            || Ok::<_, io::Error>(7),
+        )
+        .expect("with_flock degrades unlocked with debug note");
+        assert_eq!(value, 7);
+        drop(holder);
+    }
 }

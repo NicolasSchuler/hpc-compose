@@ -560,3 +560,135 @@ pub(crate) fn remote_logout(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_all_profile_session_targets_inherits_defaults_and_skips_unconfigured_profiles() {
+        let toml = r#"
+version = 1
+[defaults]
+login_host = "default.cluster.edu"
+login_user = "alice"
+ssh_opts = ["-o", "ServerAliveInterval=30"]
+[defaults.binaries]
+ssh = "/opt/ssh"
+
+[profiles.gpu]
+login_host = "gpu.cluster.edu"
+ssh_opts = ["-p", "2222"]
+
+[profiles.inherited]
+remote_dir = "~/work"
+"#;
+        let settings: hpc_compose::context::Settings =
+            toml::from_str(toml).expect("parse settings");
+        let targets = resolve_all_profile_session_targets(&settings, &["-4".to_string()], None)
+            .expect("resolve targets");
+        assert_eq!(targets.len(), 2);
+        let gpu = targets
+            .iter()
+            .find(|t| t.profile.as_deref() == Some("gpu"))
+            .expect("gpu");
+        assert_eq!(gpu.login_host, "alice@gpu.cluster.edu");
+        assert_eq!(gpu.ssh_bin, "/opt/ssh");
+        assert_eq!(gpu.extra_opts, vec!["-4", "-p", "2222"]);
+
+        let inherited = targets
+            .iter()
+            .find(|t| t.profile.as_deref() == Some("inherited"))
+            .expect("inherited");
+        assert_eq!(inherited.login_host, "alice@default.cluster.edu");
+        assert_eq!(
+            inherited.extra_opts,
+            vec!["-4", "-o", "ServerAliveInterval=30"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_stale_login_socket_unlinks_socket_and_invalidates_probe_cache() {
+        use super::super::probe_cache::{
+            ProbePreference, RemoteBinary, read_probe_cache_in, write_probe_cache_in,
+        };
+        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::net::UnixListener;
+
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let sock_path = tmp.path().join("cm.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind unix socket");
+        let meta = fs::symlink_metadata(&sock_path).expect("sock meta");
+        let dev_ino = (meta.dev(), meta.ino());
+        let cache_dir = tmp.path().join("probe-cache");
+
+        let bin = RemoteBinary {
+            path: "/usr/local/bin/hpc-compose".to_string(),
+            version: Some((0, 5, 4)),
+        };
+        write_probe_cache_in(
+            &cache_dir,
+            "/usr/bin/ssh",
+            "alice@cluster",
+            dev_ino,
+            ProbePreference::PathFirst,
+            &bin,
+        );
+        assert!(
+            read_probe_cache_in(
+                &cache_dir,
+                "/usr/bin/ssh",
+                "alice@cluster",
+                dev_ino,
+                ProbePreference::PathFirst,
+                (0, 5, 0),
+            )
+            .is_some()
+        );
+
+        let info = ControlSocketInfo {
+            socket_path: Some(sock_path.clone()),
+            socket_present: true,
+            is_unix_socket: true,
+            socket_dev_ino: Some(dev_ino),
+            socket_path_bytes: sock_path.as_os_str().len(),
+            socket_path_too_long: false,
+            control_persist_seconds: Some(600),
+            socket_age_seconds: Some(5),
+            estimated_expires_in_seconds: Some(595),
+        };
+
+        // Not stale -> untouched.
+        assert!(!remove_stale_login_socket_with_cache_dir(
+            Some(&cache_dir),
+            "/usr/bin/ssh",
+            "alice@cluster",
+            &info,
+            false,
+        ));
+        assert!(sock_path.exists());
+
+        // Stale -> unlinks socket and invalidates probe cache.
+        drop(listener);
+        assert!(remove_stale_login_socket_with_cache_dir(
+            Some(&cache_dir),
+            "/usr/bin/ssh",
+            "alice@cluster",
+            &info,
+            true,
+        ));
+        assert!(!sock_path.exists());
+        assert!(
+            read_probe_cache_in(
+                &cache_dir,
+                "/usr/bin/ssh",
+                "alice@cluster",
+                dev_ino,
+                ProbePreference::PathFirst,
+                (0, 5, 0),
+            )
+            .is_none()
+        );
+    }
+}

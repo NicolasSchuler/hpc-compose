@@ -1350,4 +1350,222 @@ mod tests {
             "json",
         ])));
     }
+
+    #[test]
+    fn relative_parent_display_and_parent_compose_announcement_cover_paths() {
+        assert_eq!(
+            relative_parent_display(
+                Path::new("/work/project/compose.yaml"),
+                Path::new("/work/project/sub/deep"),
+            ),
+            "../../compose.yaml"
+        );
+        assert_eq!(
+            relative_parent_display(Path::new("alpha/compose.yaml"), Path::new("beta/sub")),
+            "alpha/compose.yaml"
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let parent_dir = temp.path();
+        let child_dir = parent_dir.join("nested");
+        std::fs::create_dir_all(&child_dir).unwrap();
+        let compose = parent_dir.join("compose.yaml");
+        std::fs::write(
+            &compose,
+            "services:\n  app:\n    image: alpine:3.20\n    command: [echo, hi]\n",
+        )
+        .unwrap();
+        let ctx = resolve_with_compose_files(
+            &ResolveRequest {
+                cwd: child_dir,
+                ..Default::default()
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(ctx.compose_file.source, ValueSource::Builtin);
+
+        // Text invocation exercises the stderr announcement path.
+        let text_opts = GlobalCommandOptions::default();
+        maybe_announce_parent_compose_file(&text_opts, &ctx);
+
+        // Structured output invocation suppresses the stderr announcement.
+        let json_opts = GlobalCommandOptions {
+            invocation: Invocation::capture(
+                &["hpc-compose", "plan", "--format", "json"].map(OsString::from),
+                &mut Vec::new(),
+            ),
+            ..GlobalCommandOptions::default()
+        };
+        maybe_announce_parent_compose_file(&json_opts, &ctx);
+    }
+
+    #[test]
+    fn effective_format_and_completion_endpoint_stop_at_double_dash() {
+        let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(
+            effective_format_arg(&args(&["hpc-compose", "run", "--", "--format", "json"])),
+            None
+        );
+        assert_eq!(
+            completion_values_command_index(&args(&["hpc-compose", "--", "__complete-values"])),
+            None
+        );
+    }
+
+    #[test]
+    fn run_completion_values_from_raw_args_parses_all_flag_forms_and_env_default() {
+        let _lock = crate::test_support::env_lock().lock().expect("env lock");
+        let prev_file = env::var_os("HPC_COMPOSE_FILE");
+        let temp = tempfile::tempdir().unwrap();
+        let compose = temp.path().join("compose.yaml");
+        let settings = temp.path().join("settings.toml");
+        std::fs::write(
+            &compose,
+            "services:\n  alpha:\n    image: alpine:3.20\n    command: [echo, hi]\n",
+        )
+        .unwrap();
+        std::fs::write(&settings, "").unwrap();
+
+        let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        let compose_str = compose.to_str().unwrap();
+        let settings_str = settings.to_str().unwrap();
+
+        // Separate-token flags
+        let handled = run_completion_values_from_raw_args(&args(&[
+            "hpc-compose",
+            "--profile",
+            "dev",
+            "--settings-file",
+            settings_str,
+            "-f",
+            compose_str,
+            "--quiet",
+            "--offline",
+            "__complete-values",
+            "--kind",
+            "service",
+            "--job-id",
+            "42",
+            "--prefix",
+            "a",
+        ]))
+        .expect("separate-token completion");
+        assert!(handled);
+
+        // Inline `=` and short `-f<path>` forms
+        let handled_inline = run_completion_values_from_raw_args(&args(&[
+            "hpc-compose",
+            "--profile=dev",
+            &format!("--settings-file={settings_str}"),
+            &format!("-f{compose_str}"),
+            "__complete-values",
+            "--kind=service",
+            "--job-id=42",
+            "--prefix=a",
+        ]))
+        .expect("inline completion");
+        assert!(handled_inline);
+
+        // Trailing flags missing their values fall through cleanly and error on missing --kind.
+        let err = run_completion_values_from_raw_args(&args(&[
+            "hpc-compose",
+            "__complete-values",
+            "--prefix",
+        ]))
+        .expect_err("missing kind");
+        assert!(err.to_string().contains("requires --kind"));
+        assert!(
+            run_completion_values_from_raw_args(&args(&[
+                "hpc-compose",
+                "__complete-values",
+                "--file",
+            ]))
+            .is_err()
+        );
+        assert!(
+            run_completion_values_from_raw_args(&args(&[
+                "hpc-compose",
+                "__complete-values",
+                "--kind",
+            ]))
+            .is_err()
+        );
+
+        // Environment fallback HPC_COMPOSE_FILE
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            env::set_var("HPC_COMPOSE_FILE", &compose);
+        }
+        let handled_env = run_completion_values_from_raw_args(&args(&[
+            "hpc-compose",
+            "__complete-values",
+            "--kind",
+            "service",
+        ]));
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            match prev_file {
+                Some(v) => env::set_var("HPC_COMPOSE_FILE", v),
+                None => env::remove_var("HPC_COMPOSE_FILE"),
+            }
+        }
+        assert!(handled_env.expect("env file completion"));
+    }
+
+    #[test]
+    fn offline_rejection_reason_covers_submission_access_lifecycle_and_report_variants() {
+        let parse = |argv: &[&str]| {
+            crate::cli::parse_cli_from(&argv.iter().map(OsString::from).collect::<Vec<_>>()).command
+        };
+
+        let rejected: &[&[&str]] = &[
+            &["hpc-compose", "prepare"],
+            &["hpc-compose", "test"],
+            &["hpc-compose", "dev"],
+            &["hpc-compose", "alloc"],
+            &["hpc-compose", "diff", "1", "2"],
+            &["hpc-compose", "diff", "1", "2", "--remote=login01"],
+            &["hpc-compose", "artifacts", "--remote=login01"],
+            &["hpc-compose", "pull", "--remote=login01"],
+            &["hpc-compose", "watch", "--remote=login01"],
+            &["hpc-compose", "debug", "--remote=login01"],
+            &["hpc-compose", "remote", "login"],
+            &["hpc-compose", "cancel", "--remote=login01"],
+            &["hpc-compose", "restart", "app"],
+            &["hpc-compose", "run", "app", "--", "echo", "hi"],
+            &[
+                "hpc-compose",
+                "shell",
+                "--service",
+                "app",
+                "--remote=login01",
+            ],
+            &["hpc-compose", "shell", "--service", "app"],
+            &["hpc-compose", "reach", "app"],
+            &["hpc-compose", "jobs", "list", "--all-profiles"],
+        ];
+        for argv in rejected {
+            assert!(
+                offline_rejection_reason(&parse(argv)).is_some(),
+                "expected offline rejection for {argv:?}"
+            );
+        }
+
+        let allowed: &[&[&str]] = &[
+            &["hpc-compose", "diff", "1", "2", "--svg", "out.svg"],
+            &["hpc-compose", "diff", "1", "2", "--open"],
+            &["hpc-compose", "artifacts"],
+            &["hpc-compose", "pull"],
+            &["hpc-compose", "remote", "status"],
+            &["hpc-compose", "remote", "logout"],
+        ];
+        for argv in allowed {
+            assert_eq!(
+                offline_rejection_reason(&parse(argv)),
+                None,
+                "expected offline allowance for {argv:?}"
+            );
+        }
+    }
 }

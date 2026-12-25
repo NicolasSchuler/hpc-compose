@@ -69,6 +69,10 @@ pub(crate) fn resolve_progress_mode(
 }
 
 fn detect_progress_mode(enabled: bool) -> ProgressMode {
+    #[cfg(test)]
+    if let Some(mode) = tests::mode_override() {
+        return if enabled { mode } else { ProgressMode::Hidden };
+    }
     let var = |name: &str| std::env::var(name).ok();
     resolve_progress_mode(
         enabled,
@@ -77,6 +81,36 @@ fn detect_progress_mode(enabled: bool) -> ProgressMode {
         var("CI").as_deref(),
         var("NO_COLOR").as_deref(),
     )
+}
+
+#[cfg(not(test))]
+fn make_spinner() -> ProgressBar {
+    ProgressBar::new_spinner()
+}
+
+#[cfg(test)]
+fn make_spinner() -> ProgressBar {
+    tests::make_test_spinner()
+}
+
+#[cfg(not(test))]
+fn make_bar(len: u64) -> ProgressBar {
+    ProgressBar::new(len)
+}
+
+#[cfg(test)]
+fn make_bar(len: u64) -> ProgressBar {
+    tests::make_test_bar(len)
+}
+
+#[cfg(not(test))]
+fn make_multi_progress() -> MultiProgress {
+    MultiProgress::new()
+}
+
+#[cfg(test)]
+fn make_multi_progress() -> MultiProgress {
+    tests::make_test_multi_progress()
 }
 
 /// Position of a step inside a [`PipelineStepper`] (`[index/total]`).
@@ -158,7 +192,7 @@ fn new_step_spinner(
     step: Option<StepIndex>,
     message: &str,
 ) -> Option<ProgressBar> {
-    let pb = ProgressBar::new_spinner();
+    let pb = make_spinner();
     if pb.is_hidden() {
         return None;
     }
@@ -928,7 +962,7 @@ impl PrepareProgress {
     /// Creates the header and one idle row per image. Returns `false` when the
     /// draw target is hidden so the caller can fall back to plain lines.
     fn attach_spinners(&mut self) -> bool {
-        let multi = MultiProgress::new();
+        let multi = make_multi_progress();
         if multi.is_hidden() {
             return false;
         }
@@ -1920,7 +1954,7 @@ impl CountedProgress {
                 (ProgressMode::Plain, None)
             }
             ProgressMode::Spinner => {
-                let pb = ProgressBar::new(total as u64);
+                let pb = make_bar(total as u64);
                 if pb.is_hidden() {
                     write_plain_start(&style, &label);
                     (ProgressMode::Plain, None)
@@ -2616,5 +2650,726 @@ mod tests {
             stepper.overview(&StyleContext::for_test(false, true)),
             "preflight \u{2192} prepare (2 images) \u{2192} render \u{2192} submit"
         );
+    }
+
+    #[derive(Debug, Clone, Default)]
+    struct BufferedTerm {
+        output: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl BufferedTerm {
+        fn snapshot(&self) -> String {
+            self.output.lock().expect("buffered term lock").join("\n")
+        }
+    }
+
+    impl indicatif::TermLike for BufferedTerm {
+        fn width(&self) -> u16 {
+            100
+        }
+
+        fn height(&self) -> u16 {
+            24
+        }
+
+        fn move_cursor_up(&self, _n: usize) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn move_cursor_down(&self, _n: usize) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn move_cursor_right(&self, _n: usize) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn move_cursor_left(&self, _n: usize) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn write_line(&self, s: &str) -> io::Result<()> {
+            self.output
+                .lock()
+                .expect("buffered term lock")
+                .push(s.to_string());
+            Ok(())
+        }
+
+        fn write_str(&self, s: &str) -> io::Result<()> {
+            self.output
+                .lock()
+                .expect("buffered term lock")
+                .push(s.to_string());
+            Ok(())
+        }
+
+        fn clear_line(&self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn flush(&self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    thread_local! {
+        static TEST_MODE_OVERRIDE: Cell<Option<ProgressMode>> = const { Cell::new(None) };
+        static TEST_BUFFERED_TERM: RefCell<Option<BufferedTerm>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn mode_override() -> Option<ProgressMode> {
+        TEST_MODE_OVERRIDE.with(Cell::get)
+    }
+
+    pub(super) fn make_test_spinner() -> ProgressBar {
+        TEST_BUFFERED_TERM.with(|cell| match cell.borrow().as_ref() {
+            Some(term) => ProgressBar::with_draw_target(
+                None,
+                indicatif::ProgressDrawTarget::term_like(Box::new(term.clone())),
+            ),
+            None => ProgressBar::new_spinner(),
+        })
+    }
+
+    pub(super) fn make_test_bar(len: u64) -> ProgressBar {
+        TEST_BUFFERED_TERM.with(|cell| match cell.borrow().as_ref() {
+            Some(term) => ProgressBar::with_draw_target(
+                Some(len),
+                indicatif::ProgressDrawTarget::term_like(Box::new(term.clone())),
+            ),
+            None => ProgressBar::new(len),
+        })
+    }
+
+    pub(super) fn make_test_multi_progress() -> MultiProgress {
+        TEST_BUFFERED_TERM.with(|cell| match cell.borrow().as_ref() {
+            Some(term) => MultiProgress::with_draw_target(
+                indicatif::ProgressDrawTarget::term_like(Box::new(term.clone())),
+            ),
+            None => MultiProgress::new(),
+        })
+    }
+
+    struct TestProgressEnv {
+        prev_mode: Option<ProgressMode>,
+        prev_term: Option<BufferedTerm>,
+        term: Option<BufferedTerm>,
+    }
+
+    impl TestProgressEnv {
+        fn enter(mode: ProgressMode, with_term: bool) -> Self {
+            let term = with_term.then(BufferedTerm::default);
+            let prev_mode = TEST_MODE_OVERRIDE.with(|cell| cell.replace(Some(mode)));
+            let prev_term = TEST_BUFFERED_TERM.with(|cell| cell.replace(term.clone()));
+            Self {
+                prev_mode,
+                prev_term,
+                term,
+            }
+        }
+
+        fn captured(&self) -> String {
+            self.term
+                .as_ref()
+                .map(BufferedTerm::snapshot)
+                .unwrap_or_default()
+        }
+    }
+
+    impl Drop for TestProgressEnv {
+        fn drop(&mut self) {
+            TEST_MODE_OVERRIDE.with(|cell| cell.set(self.prev_mode));
+            TEST_BUFFERED_TERM.with(|cell| cell.replace(self.prev_term.take()));
+        }
+    }
+
+    fn plan_from_yaml(yaml: &str) -> RuntimePlan {
+        let tmpdir = tempfile::tempdir().expect("tempdir");
+        let path = tmpdir.path().join("compose.yaml");
+        std::fs::write(&path, yaml).expect("write compose yaml");
+        let spec = hpc_compose::spec::ComposeSpec::load_with_interpolation_vars_from_str(
+            &path,
+            yaml,
+            &std::collections::BTreeMap::new(),
+        )
+        .expect("parse compose yaml");
+        let plan = hpc_compose::planner::build_plan(&path, spec).expect("build plan");
+        hpc_compose::runtime_plan::build_runtime_plan(&plan)
+    }
+
+    fn remote_services_plan(names: &[&str]) -> RuntimePlan {
+        let mut yaml =
+            String::from("name: progress-test\nslurm:\n  cache_dir: /shared/cache\nservices:\n");
+        for name in names {
+            yaml.push_str(&format!(
+                "  {name}:\n    image: alpine:3.20\n    command: /bin/true\n"
+            ));
+        }
+        plan_from_yaml(&yaml)
+    }
+
+    fn make_service_result(
+        name: &str,
+        action: ArtifactAction,
+    ) -> hpc_compose::prepare::ServicePrepareResult {
+        hpc_compose::prepare::ServicePrepareResult {
+            service_name: name.to_string(),
+            base_image: None,
+            runtime_image: hpc_compose::prepare::ArtifactStatus {
+                path: std::path::PathBuf::from(format!("/shared/cache/{name}.sqsh")),
+                action,
+                note: None,
+                artifact_sha256: None,
+                registry_digest: None,
+                base_artifact_sha256: None,
+                prepare_recipe_sha256: None,
+                verification: None,
+            },
+        }
+    }
+
+    #[test]
+    fn buffered_term_spinner_is_visible_and_drives_prepare_progress_modes() {
+        let host_plan = plan_from_yaml(
+            "name: host-plan\nruntime:\n  backend: host\nslurm:\n  cache_dir: /shared/cache\nservices:\n  app:\n    command: /bin/true\n",
+        );
+        assert_eq!(image_work_count(&host_plan), 0);
+
+        let plan = remote_services_plan(&["api", "worker", "sidecar"]);
+        assert_eq!(image_work_count(&plan), 3);
+
+        // Spinner mode with BufferedTerm: non-hidden MultiProgress + live rows + persistent lines.
+        {
+            let env = TestProgressEnv::enter(ProgressMode::Spinner, true);
+            let step = Some(StepIndex { index: 2, total: 4 });
+            let progress = PrepareProgress::new_with_step(&plan, true, step);
+            assert_eq!(progress.mode, ProgressMode::Spinner);
+            assert!(progress.multi.is_some());
+            assert!(progress.header.is_some());
+
+            let summary = progress
+                .run("Preparing runtime artifacts", || {
+                    progress.step_started("api", "importing docker://api");
+                    progress.step_output("api", &"x".repeat(140));
+                    progress.step_bytes("api", 2 * 1024 * 1024);
+                    progress.step_notice("api", "retrying manifest lookup");
+                    progress.step_notice("api", "retrying manifest lookup"); // deduplicated
+                    progress.tick();
+                    // Switching to `worker` automatically settles `api` as Built.
+                    progress.step_started("worker", "importing docker://worker");
+                    progress.step_output("worker", "Downloading layer 2/5");
+                    progress.step_bytes("worker", 512 * 1024);
+                    progress.step_reused("sidecar");
+                    progress.step_reused("sidecar"); // idempotent
+                    progress.step_started("unknown-svc", "ignored in spinner");
+                    progress.step_output("unknown-svc", "ignored");
+                    progress.step_bytes("unknown-svc", 42);
+                    Ok(PrepareSummary {
+                        services: vec![
+                            make_service_result("api", ArtifactAction::Built),
+                            make_service_result("worker", ArtifactAction::Built),
+                            make_service_result("sidecar", ArtifactAction::Reused),
+                            make_service_result("local", ArtifactAction::Present),
+                            make_service_result("ghost", ArtifactAction::Built),
+                        ],
+                    })
+                })
+                .expect("prepare spinner run");
+            assert_eq!(summary.services.len(), 5);
+            let output = env.captured();
+            assert!(output.contains("api built"), "{output}");
+            assert!(output.contains("worker built"), "{output}");
+            assert!(output.contains("sidecar cached"), "{output}");
+            assert!(
+                output.contains("note: retrying manifest lookup"),
+                "{output}"
+            );
+        }
+
+        // Spinner mode with failure blames active service and clears live rows on drop.
+        {
+            let env = TestProgressEnv::enter(ProgressMode::Spinner, true);
+            let progress = PrepareProgress::new(&plan, true);
+            let err = progress
+                .run("Preparing runtime artifacts", || {
+                    progress.step_started("api", "importing docker://api");
+                    Err(anyhow::anyhow!("import failed"))
+                })
+                .expect_err("expected prepare failure");
+            assert!(err.to_string().contains("import failed"));
+            assert!(env.captured().contains("api failed"));
+        }
+
+        // Spinner mode with > MAX_IDLE_ROWS (7 services) creates bars lazily on step_started,
+        // and 0-image plan uses step_style header.
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Spinner, true);
+            let zero_progress = PrepareProgress::new(&host_plan, true);
+            assert_eq!(zero_progress.mode, ProgressMode::Spinner);
+            zero_progress.clear_live_rows();
+
+            let many_plan = remote_services_plan(&["s1", "s2", "s3", "s4", "s5", "s6", "s7"]);
+            let many_progress = PrepareProgress::new(&many_plan, true);
+            assert_eq!(many_progress.mode, ProgressMode::Spinner);
+            assert!(
+                many_progress
+                    .services
+                    .borrow()
+                    .iter()
+                    .all(|s| s.bar.is_none())
+            );
+            many_progress.step_started("s1", "importing");
+            assert!(many_progress.services.borrow()[0].bar.is_some());
+            many_progress.step_completed("s1");
+        }
+
+        // Spinner requested without a visible draw target demotes to Plain.
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Spinner, false);
+            let demoted = PrepareProgress::new(&plan, true);
+            assert_eq!(demoted.mode, ProgressMode::Plain);
+        }
+
+        // Plain mode with forced-due heartbeats, notices, unknown service, and finish_from_summary.
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Plain, false);
+            let plain = PrepareProgress::new(&plan, true);
+            assert_eq!(plain.mode, ProgressMode::Plain);
+            let _ = plain.run("Preparing runtime artifacts", || {
+                plain.step_started("unknown-svc", "probing");
+                plain.step_started("api", "importing docker://api");
+                plain.services.borrow_mut()[0].heartbeat.started =
+                    Instant::now() - Duration::from_secs(60);
+                plain.step_output("api", "layer 1");
+                plain.services.borrow_mut()[0].heartbeat.started =
+                    Instant::now() - Duration::from_secs(120);
+                plain.services.borrow_mut()[0].heartbeat.last = None;
+                plain.step_bytes("api", 4096);
+                plain.tick();
+                plain.step_notice("api", "plain notice");
+                plain.step_completed("api");
+                plain.step_started("worker", "building");
+                Err(anyhow::anyhow!("plain failure"))
+            });
+        }
+
+        // Hidden mode suppresses notices and heartbeats cleanly.
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Hidden, false);
+            let hidden = PrepareProgress::new(&plan, false);
+            assert_eq!(hidden.mode, ProgressMode::Hidden);
+            hidden.step_started("api", "importing");
+            hidden.step_notice("api", "suppressed");
+            hidden.tick();
+            hidden.step_reused("api");
+        }
+    }
+
+    #[test]
+    fn queue_wait_progress_drives_plain_hidden_and_spinner_transitions() {
+        let pending_status = SchedulerStatus {
+            state: "PENDING".to_string(),
+            source: hpc_compose::job::SchedulerSource::Squeue,
+            terminal: false,
+            failed: false,
+            detail: Some("waiting in partition gpu".to_string()),
+        };
+        let known_diag = hpc_compose::job::QueueDiagnostics {
+            pending_reason: Some("Resources".to_string()),
+            eligible_time: Some("2026-01-01T00:00:00".to_string()),
+            start_time: Some("2026-01-01T00:05:00".to_string()),
+        };
+        let unknown_diag = hpc_compose::job::QueueDiagnostics {
+            pending_reason: Some("CustomSiteHold".to_string()),
+            eligible_time: None,
+            start_time: None,
+        };
+        let running_status = SchedulerStatus {
+            state: "RUNNING".to_string(),
+            source: hpc_compose::job::SchedulerSource::Squeue,
+            terminal: false,
+            failed: false,
+            detail: None,
+        };
+        let failed_status = SchedulerStatus {
+            state: "FAILED".to_string(),
+            source: hpc_compose::job::SchedulerSource::Sacct,
+            terminal: true,
+            failed: true,
+            detail: None,
+        };
+        let completed_status = SchedulerStatus {
+            state: "COMPLETED".to_string(),
+            source: hpc_compose::job::SchedulerSource::Sacct,
+            terminal: true,
+            failed: false,
+            detail: None,
+        };
+
+        // Spinner mode with BufferedTerm.
+        {
+            let env = TestProgressEnv::enter(ProgressMode::Spinner, true);
+            let queue = QueueWaitProgress::new(true, Some(StepIndex { index: 4, total: 5 }));
+            assert_eq!(queue.last_state(), "PENDING");
+            queue.on_waiting("42001");
+            assert!(queue.pb.borrow().is_some());
+
+            let update_known = QueueWaitUpdate {
+                job_id: "42001",
+                status: &pending_status,
+                diagnostics: Some(&known_diag),
+                waited: Duration::from_secs(12),
+            };
+            queue.on_state_change(&update_known);
+            assert_eq!(queue.last_state(), "PENDING");
+            let msg_known = queue.live_message(&update_known);
+            assert!(msg_known.contains("Resources"), "{msg_known}");
+            assert!(
+                msg_known.contains("est. start 2026-01-01T00:05:00"),
+                "{msg_known}"
+            );
+
+            let update_unknown = QueueWaitUpdate {
+                job_id: "42001",
+                status: &pending_status,
+                diagnostics: Some(&unknown_diag),
+                waited: Duration::from_secs(20),
+            };
+            queue.on_reason_change(&update_unknown);
+            let msg_unknown = queue.live_message(&update_unknown);
+            assert!(msg_unknown.contains("CustomSiteHold"), "{msg_unknown}");
+
+            queue.on_tick(&update_unknown);
+            queue.on_pending_warning("job 42001 still queued");
+            queue.on_state_change(&QueueWaitUpdate {
+                job_id: "42001",
+                status: &running_status,
+                diagnostics: None,
+                waited: Duration::from_secs(35),
+            });
+            assert_eq!(queue.last_state(), "RUNNING");
+            queue.on_done(&running_status);
+            assert!(queue.pb.borrow().is_none());
+            // Second on_done is a no-op once spinner is taken.
+            queue.on_done(&running_status);
+
+            // Also cover on_done for terminal Completed, Failed, and Drop cleanup.
+            let q_done = QueueWaitProgress::new(true, None);
+            q_done.on_waiting("42002");
+            q_done.on_done(&completed_status);
+
+            let q_fail = QueueWaitProgress::new(true, None);
+            q_fail.on_waiting("42003");
+            q_fail.on_done(&failed_status);
+
+            let q_drop = QueueWaitProgress::new(true, None);
+            q_drop.on_waiting("42004");
+            drop(q_drop);
+
+            assert!(env.captured().contains("waiting for job 42001 to start..."));
+        }
+
+        // Spinner mode with hidden target falls back to line output.
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Spinner, false);
+            let fallback = QueueWaitProgress::new(true, None);
+            fallback.on_waiting("42005");
+            assert!(fallback.pb.borrow().is_none());
+        }
+
+        // Plain mode with due heartbeats (with and without pending_reason) and warnings.
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Plain, false);
+            let plain = QueueWaitProgress::new(true, None);
+            plain.on_waiting("42006");
+            let update_reason = QueueWaitUpdate {
+                job_id: "42006",
+                status: &pending_status,
+                diagnostics: Some(&known_diag),
+                waited: Duration::from_secs(45),
+            };
+            plain.on_state_change(&update_reason);
+            plain.on_reason_change(&update_reason);
+            let mut hb = plain.heartbeat.get();
+            hb.started = Instant::now() - Duration::from_secs(60);
+            plain.heartbeat.set(hb);
+            plain.on_tick(&update_reason);
+            plain.on_pending_warning("still waiting in queue");
+            plain.on_done(&running_status);
+        }
+
+        // Hidden mode updates last_state but prints nothing.
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Hidden, false);
+            let hidden = QueueWaitProgress::new(false, None);
+            hidden.on_waiting("42007");
+            let update = QueueWaitUpdate {
+                job_id: "42007",
+                status: &running_status,
+                diagnostics: Some(&known_diag),
+                waited: Duration::from_secs(5),
+            };
+            hidden.on_state_change(&update);
+            hidden.on_reason_change(&update);
+            hidden.on_tick(&update);
+            hidden.on_pending_warning("suppressed");
+            hidden.on_done(&running_status);
+            assert_eq!(hidden.last_state(), "RUNNING");
+        }
+    }
+
+    #[test]
+    fn wait_progress_fs_probe_counted_and_reporter_cover_all_modes() {
+        use hpc_compose::preflight::FsProbeReporter;
+
+        // WaitProgress across Spinner, Spinner-fallback, Plain, and Hidden.
+        {
+            let env = TestProgressEnv::enter(ProgressMode::Spinner, true);
+            let wait = WaitProgress::new(true, "smoke test job 99", Some(Duration::from_secs(30)));
+            assert_eq!(wait.mode, ProgressMode::Spinner);
+            assert!(wait.pb.is_some());
+            wait.set_phase("waiting for services");
+            wait.set_phase("waiting for services"); // same phase triggers tick()
+            wait.tick();
+            wait.println("    service ready");
+            wait.finish(true);
+            wait.finish(false); // idempotent after first finish
+
+            let wait_drop = WaitProgress::new(true, "unterminated wait", None);
+            wait_drop.set_phase("polling");
+            drop(wait_drop);
+            assert!(env.captured().contains("service ready"));
+        }
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Spinner, false);
+            let demoted = WaitProgress::new(true, "demoted wait", Some(Duration::from_secs(10)));
+            assert_eq!(demoted.mode, ProgressMode::Plain);
+            demoted.finish(false);
+        }
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Plain, false);
+            let plain = WaitProgress::new(true, "plain wait", Some(Duration::from_secs(60)));
+            // Trigger heartbeat while phase is empty (uses label).
+            let mut hb = plain.heartbeat.get();
+            hb.started = Instant::now() - Duration::from_secs(60);
+            plain.heartbeat.set(hb);
+            plain.tick();
+            plain.set_phase("waiting for job");
+            // Trigger heartbeat with active phase.
+            let mut hb = plain.heartbeat.get();
+            hb.started = Instant::now() - Duration::from_secs(60);
+            plain.heartbeat.set(hb);
+            plain.tick();
+            plain.println("plain detail");
+            plain.finish(true);
+        }
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Hidden, false);
+            let hidden = WaitProgress::new(false, "hidden wait", None);
+            hidden.set_phase("ignored");
+            hidden.tick();
+            hidden.println("ignored");
+            hidden.finish(true);
+        }
+
+        // FsProbeProgress across Spinner, Plain (with heartbeat), and Hidden.
+        {
+            let env = TestProgressEnv::enter(ProgressMode::Spinner, true);
+            let step = ProgressStep::new(
+                ProgressMode::Spinner,
+                Some(StepIndex { index: 1, total: 4 }),
+                "Running preflight checks".into(),
+            );
+            assert_eq!(step.mode, ProgressMode::Spinner);
+            step.note("checking shared filesystems");
+            let probe = FsProbeProgress::new(&step, Duration::from_secs(60));
+            probe.probe_started(1, 2, "cache", std::path::Path::new("/shared/cache"));
+            probe.probe_submitted("55001");
+            probe.probe_waiting();
+            step.checked();
+            assert!(env.captured().contains("submitted probe job 55001"));
+
+            let cleared = ProgressStep::new(ProgressMode::Spinner, None, "clearing".into());
+            cleared.clear();
+            let dropped = ProgressStep::new(ProgressMode::Spinner, None, "dropping".into());
+            drop(dropped);
+        }
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Plain, false);
+            let step = ProgressStep::new(ProgressMode::Plain, None, "Running preflight".into());
+            let probe = FsProbeProgress::new(&step, Duration::from_secs(60));
+            probe.probe_started(1, 1, "work", std::path::Path::new("/shared/work"));
+            let mut hb = probe.heartbeat.get();
+            hb.started = Instant::now() - Duration::from_secs(60);
+            probe.heartbeat.set(hb);
+            probe.probe_waiting();
+            probe.probe_submitted("55002");
+            let mut hb = probe.heartbeat.get();
+            hb.started = Instant::now() - Duration::from_secs(60);
+            probe.heartbeat.set(hb);
+            probe.probe_waiting();
+            step.finish();
+        }
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Hidden, false);
+            let step = ProgressStep::new(ProgressMode::Hidden, None, "Hidden preflight".into());
+            let probe = FsProbeProgress::new(&step, Duration::from_secs(30));
+            probe.probe_started(1, 1, "cache", std::path::Path::new("/shared/cache"));
+            probe.probe_submitted("55003");
+            probe.probe_waiting();
+            step.note("suppressed");
+            step.clear();
+        }
+
+        // CountedProgress across Spinner, Spinner-fallback, Plain, and Hidden.
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Spinner, true);
+            let counted = CountedProgress::new(true, "Doctor checks", 2);
+            assert_eq!(counted.mode, ProgressMode::Spinner);
+            counted.start_item("slurm");
+            counted.start_item("enroot");
+            counted.finish(true);
+            counted.finish(false); // idempotent
+
+            let dropped = CountedProgress::new(true, "Dropped checks", 1);
+            dropped.start_item("check");
+            drop(dropped);
+        }
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Spinner, false);
+            let demoted = CountedProgress::new(true, "Demoted checks", 1);
+            assert_eq!(demoted.mode, ProgressMode::Plain);
+            demoted.finish(false);
+        }
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Plain, false);
+            let plain = CountedProgress::new(true, "Plain checks", 1);
+            plain.start_item("only");
+            plain.finish(true);
+        }
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Hidden, false);
+            let hidden = CountedProgress::new(false, "Hidden checks", 1);
+            hidden.start_item("only");
+            hidden.finish(true);
+        }
+
+        // ProgressReporter + PipelineStepper methods across modes.
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Spinner, true);
+            assert!(ProgressReporter::interactive(true));
+            assert!(!ProgressReporter::interactive(false));
+            let stepper = PipelineStepper::new(
+                true,
+                vec![
+                    ("preflight", "preflight".to_string()),
+                    ("submit", "submit".to_string()),
+                ],
+            );
+            stepper.print_overview();
+            let reporter = ProgressReporter::new(true).with_step(stepper.step("preflight"));
+            assert!(reporter.enabled());
+            let pass = reporter
+                .run_checked_result(
+                    "Checking",
+                    || -> Result<bool, &'static str> { Ok(false) },
+                    |failed| *failed,
+                )
+                .expect("checked pass");
+            assert!(!pass);
+            let fail_val = reporter
+                .run_checked_result(
+                    "Checking fail",
+                    || -> Result<bool, &'static str> { Ok(true) },
+                    |failed| *failed,
+                )
+                .expect("checked fail");
+            assert!(fail_val);
+            let err = reporter
+                .run_checked_result(
+                    "Checking err",
+                    || -> Result<bool, &'static str> { Err("io") },
+                    |failed| *failed,
+                )
+                .expect_err("checked err");
+            assert_eq!(err, "io");
+        }
+        {
+            let _env = TestProgressEnv::enter(ProgressMode::Hidden, false);
+            let hidden_stepper = PipelineStepper::new(false, vec![("only", "only".to_string())]);
+            assert_eq!(hidden_stepper.step("only"), None);
+            hidden_stepper.print_overview();
+        }
+    }
+
+    #[test]
+    fn first_fitting_layout_and_style_helpers_cover_shrinking_fallback_and_empty() {
+        let unicode = StyleContext::for_test(true, true);
+        let ascii = StyleContext::for_test(false, false);
+
+        assert_eq!(tick_interval(&unicode), UTF8_TICK_INTERVAL);
+        assert_eq!(tick_interval(&ascii), ASCII_TICK_INTERVAL);
+        let _colored = spinner_style(&unicode, "{spinner:.cyan} {msg}", "{spinner} {msg}");
+        let _plain = spinner_style(&ascii, "{spinner:.cyan} {msg}", "{spinner} {msg}");
+
+        // Exact fit on first layout without shrinking.
+        let exact = first_fitting_layout(
+            &ascii,
+            vec![vec![
+                LiveField::whole("job 1"),
+                LiveField::shrinkable("running", 4),
+            ]],
+            3,
+            20,
+        );
+        assert_eq!(exact, vec!["job 1", "running"]);
+
+        // Shrinks shrinkable_after while keeping prefix intact.
+        let shrunk = first_fitting_layout(
+            &ascii,
+            vec![vec![LiveField::shrinkable_after(
+                "probe: ",
+                "/cluster/shared/very/long/path",
+                10,
+            )]],
+            3,
+            20,
+        );
+        assert_eq!(shrunk.len(), 1);
+        assert!(shrunk[0].starts_with("probe: "), "{shrunk:?}");
+        assert!(shrunk[0].len() <= 20, "{shrunk:?}");
+
+        // Falls back to second layout when first cannot fit even at min_columns.
+        let fallback = first_fitting_layout(
+            &unicode,
+            vec![
+                vec![
+                    LiveField::whole("long fixed prefix"),
+                    LiveField::shrinkable("abcdefghijklmnop", 12),
+                ],
+                vec![LiveField::whole("short")],
+            ],
+            3,
+            10,
+        );
+        assert_eq!(fallback, vec!["short"]);
+
+        // Returns empty when no layout fits.
+        let none = first_fitting_layout(
+            &unicode,
+            vec![vec![LiveField::whole("too wide for budget")]],
+            3,
+            5,
+        );
+        assert!(none.is_empty());
+
+        // truncate_line leaves <=100 chars intact and truncates longer lines with ellipsis.
+        let exact_100 = "a".repeat(100);
+        assert_eq!(truncate_line(&exact_100), exact_100);
+        let over = "b".repeat(120);
+        let cut = truncate_line(&over);
+        assert_eq!(cut.chars().count(), 100);
+        assert!(cut.ends_with('…'));
     }
 }

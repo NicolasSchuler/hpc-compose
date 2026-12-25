@@ -2419,3 +2419,1325 @@ fn diff_jobs_remote_forwards_matrix_flag_and_returns_json() {
         "expected --jobs 101,102,103 in ssh log:\n{log}"
     );
 }
+
+#[test]
+fn reach_remote_covers_ssh_config_json_missing_compute_node_and_bad_json() {
+    let tmpdir = safe_cache_dir();
+    let root = tmpdir.path().join("proj");
+    let cache_dir = tmpdir.path().join("cache");
+    fs::create_dir_all(&root).expect("proj");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    let compose = root.join("compose.yaml");
+    fs::write(
+        &compose,
+        format!(
+            "version: \"2\"\nname: remote-reach\nslurm:\n  cache_dir: {}\nservices:\n  api:\n    image: alpine:3.20\n    command: [sleep, '60']\n",
+            cache_dir.display()
+        ),
+    )
+    .expect("compose");
+
+    let mode_file = tmpdir.path().join("reach.mode");
+    let fake_ssh = tmpdir.path().join("fake-ssh");
+    write_script(
+        &fake_ssh,
+        &format!(
+            r#"#!/bin/sh
+case "$*" in
+  *"-G"*) exit 1 ;;
+  *"command -v"*)
+    printf '/usr/local/bin/hpc-compose\thpc-compose 9.9.9\n'
+    exit 0 ;;
+esac
+mode="$(cat '{mode}' 2>/dev/null || echo ok)"
+case "$mode" in
+  ok)
+    printf '{{"schema_version":1,"service":"api","job_id":"701","compute_node":"gpu11","login_host":null,"local_port":18080,"remote_port":8080,"url":"http://127.0.0.1:18080","ssh_command":"placeholder","loopback_host":"127.0.0.1"}}\n'
+    ;;
+  pending)
+    printf '{{"schema_version":1,"service":"api","job_id":"701","compute_node":null,"login_host":null,"local_port":8080,"remote_port":8080,"url":"http://127.0.0.1:8080","ssh_command":"placeholder"}}\n'
+    ;;
+  bad_json)
+    printf 'not valid json\n'
+    ;;
+esac
+exit 0
+"#,
+            mode = mode_file.display()
+        ),
+    );
+    let settings = root.join("settings.toml");
+    fs::write(
+        &settings,
+        format!(
+            "version = 1\n[defaults]\nlogin_host = \"alice@login.remote.test\"\n[defaults.cache]\ndir = \"{}\"\n[defaults.binaries]\nssh = \"{}\"\n",
+            cache_dir.display(),
+            fake_ssh.display()
+        ),
+    )
+    .expect("settings");
+    let home = tmpdir.path().join("home");
+    fs::create_dir_all(&home).expect("home");
+    let envs = [("HOME", home.to_str().expect("home"))];
+
+    // 1. `--ssh-config` renders OpenSSH Host block with ProxyJump and LocalForward.
+    fs::write(&mode_file, "ok").expect("mode ok");
+    let ssh_cfg = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "reach",
+            "--remote",
+            "-f",
+            compose.to_str().expect("compose"),
+            "api",
+            "--local-port",
+            "18080",
+            "--ssh-config",
+        ],
+        &envs,
+    );
+    assert_success(&ssh_cfg);
+    let cfg_out = stdout_text(&ssh_cfg);
+    assert!(cfg_out.contains("Host hpc-api-701"), "{cfg_out}");
+    assert!(cfg_out.contains("HostName gpu11"), "{cfg_out}");
+    assert!(
+        cfg_out.contains("ProxyJump alice@login.remote.test"),
+        "{cfg_out}"
+    );
+    assert!(
+        cfg_out.contains("LocalForward 127.0.0.1:18080 127.0.0.1:8080"),
+        "{cfg_out}"
+    );
+
+    // 2. `--format json` rewrites login_host and ssh_command to target host.
+    let json_ok = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "reach",
+            "--remote",
+            "-f",
+            compose.to_str().expect("compose"),
+            "api",
+            "--format",
+            "json",
+        ],
+        &envs,
+    );
+    assert_success(&json_ok);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout_text(&json_ok)).expect("reach json");
+    assert_eq!(parsed["login_host"], "alice@login.remote.test");
+    assert_eq!(parsed["compute_node"], "gpu11");
+    assert!(
+        parsed["ssh_command"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("18080:gpu11:8080"),
+        "{parsed}"
+    );
+
+    // 3. Missing compute node: text mode prints wait message; `--open` errors.
+    fs::write(&mode_file, "pending").expect("mode pending");
+    let pending_text = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "reach",
+            "--remote",
+            "-f",
+            compose.to_str().expect("compose"),
+            "api",
+        ],
+        &envs,
+    );
+    assert_success(&pending_text);
+    assert!(
+        stdout_text(&pending_text).contains("has no compute node reported yet"),
+        "{}",
+        stdout_text(&pending_text)
+    );
+
+    let pending_open = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "reach",
+            "--remote",
+            "-f",
+            compose.to_str().expect("compose"),
+            "api",
+            "--open",
+        ],
+        &envs,
+    );
+    assert_failure(&pending_open);
+    assert!(
+        stderr_text(&pending_open).contains("has no compute node reported yet"),
+        "{}",
+        stderr_text(&pending_open)
+    );
+
+    // 4. Bad JSON from remote fails clearly.
+    fs::write(&mode_file, "bad_json").expect("mode bad_json");
+    let bad = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "reach",
+            "--remote",
+            "-f",
+            compose.to_str().expect("compose"),
+            "api",
+        ],
+        &envs,
+    );
+    assert_failure(&bad);
+    assert!(
+        stderr_text(&bad).contains("failed to parse remote `reach --format json` output"),
+        "{}",
+        stderr_text(&bad)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_login_logout_and_status_cover_cold_warm_stale_offline_failures_and_all_profiles() {
+    use std::os::unix::net::UnixListener;
+
+    let tmpdir = safe_cache_dir();
+    let root = tmpdir.path().join("proj");
+    let cache_dir = tmpdir.path().join("cache");
+    let home = tmpdir.path().join("home");
+    fs::create_dir_all(&root).expect("proj");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    fs::create_dir_all(home.join(".ssh")).expect("ssh dir");
+    let envs = [("HOME", home.to_str().expect("home"))];
+
+    let sock_path = tmpdir.path().join("cm.sock");
+    let mode_file = tmpdir.path().join("ssh.mode");
+    let fake_ssh = tmpdir.path().join("fake-ssh");
+    write_script(
+        &fake_ssh,
+        &format!(
+            r#"#!/bin/sh
+mode="$(cat '{mode}' 2>/dev/null || echo cold)"
+case "$*" in
+  *"-G"*)
+    printf 'controlpath {sock}\ncontrolpersist 600\n'
+    exit 0 ;;
+  *"-O check"*)
+    case "$mode" in
+      live)
+        echo 'Master running (pid=1234)' >&2
+        exit 0 ;;
+      stale)
+        echo 'Control socket connect({sock}): Connection refused' >&2
+        exit 255 ;;
+      offline)
+        echo 'ssh: Could not resolve hostname bad.cluster: nodename nor servname provided' >&2
+        exit 255 ;;
+      *)
+        echo 'Control socket connect({sock}): No such file or directory' >&2
+        exit 255 ;;
+    esac ;;
+  *"-MNf"*)
+    case "$mode" in
+      mnf_fail)
+        echo 'Permission denied (publickey).' >&2
+        exit 255 ;;
+      mnf_noop)
+        exit 0 ;;
+      *)
+        echo 'live' > '{mode}'
+        exit 0 ;;
+    esac ;;
+  *"-O exit"*)
+    echo 'cold' > '{mode}'
+    rm -f '{sock}'
+    exit 0 ;;
+esac
+exit 0
+"#,
+            mode = mode_file.display(),
+            sock = sock_path.display()
+        ),
+    );
+
+    let settings = root.join("settings.toml");
+    fs::write(
+        &settings,
+        format!(
+            r#"version = 1
+[defaults]
+login_host = "alice@cluster-a"
+[defaults.cache]
+dir = "{cache}"
+[defaults.binaries]
+ssh = "{ssh}"
+[profiles.alpha]
+login_host = "alice@cluster-a"
+[profiles.beta]
+login_host = "bob@cluster-b"
+"#,
+            cache = cache_dir.display(),
+            ssh = fake_ssh.display()
+        ),
+    )
+    .expect("settings");
+    let settings_str = settings.to_str().expect("settings");
+
+    // 1. Cold login (creates live session) -> JSON & Text warm reuse.
+    let _listener = UnixListener::bind(&sock_path).expect("bind socket");
+    fs::write(&mode_file, "cold").expect("mode cold");
+    let cold_json = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "remote",
+            "login",
+            "--format",
+            "json",
+        ],
+        &envs,
+    );
+    assert_success(&cold_json);
+    let cold_val: serde_json::Value =
+        serde_json::from_str(&stdout_text(&cold_json)).expect("cold json");
+    assert_eq!(cold_val["authenticated"], true);
+    assert_eq!(cold_val["reused_existing"], false);
+
+    // Warm reuse in Text and JSON modes.
+    let warm_text = run_cli_with_env(
+        &root,
+        &["--settings-file", settings_str, "remote", "login"],
+        &envs,
+    );
+    assert_success(&warm_text);
+    let warm_json = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "remote",
+            "login",
+            "--format",
+            "json",
+        ],
+        &envs,
+    );
+    assert_success(&warm_json);
+    let warm_val: serde_json::Value =
+        serde_json::from_str(&stdout_text(&warm_json)).expect("warm json");
+    assert_eq!(warm_val["reused_existing"], true);
+
+    // 2. `remote status` in live, stale (`auth_required`), and offline states (Text & JSON).
+    let status_live_text = run_cli_with_env(
+        &root,
+        &["--settings-file", settings_str, "remote", "status"],
+        &envs,
+    );
+    assert_success(&status_live_text);
+
+    fs::write(&mode_file, "stale").expect("mode stale");
+    let status_stale_json = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "remote",
+            "status",
+            "--format",
+            "json",
+        ],
+        &envs,
+    );
+    assert_success(&status_stale_json);
+    let stale_val: serde_json::Value =
+        serde_json::from_str(&stdout_text(&status_stale_json)).expect("stale json");
+    assert_eq!(stale_val["sessions"][0]["session_state"], "auth_required");
+
+    fs::write(&mode_file, "offline").expect("mode offline");
+    let status_offline_text = run_cli_with_env(
+        &root,
+        &["--settings-file", settings_str, "remote", "status"],
+        &envs,
+    );
+    assert_success(&status_offline_text);
+    let status_offline_json = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "remote",
+            "status",
+            "--format",
+            "json",
+        ],
+        &envs,
+    );
+    assert_success(&status_offline_json);
+    let off_val: serde_json::Value =
+        serde_json::from_str(&stdout_text(&status_offline_json)).expect("offline json");
+    assert_eq!(off_val["sessions"][0]["freshness"], "offline");
+
+    // 3. `remote login` failure modes: ssh -MNf fails (exit 3) and ssh -MNf exits 0 without socket (exit 3).
+    fs::write(&mode_file, "mnf_fail").expect("mode mnf_fail");
+    let mnf_fail = run_cli_with_env(
+        &root,
+        &["--settings-file", settings_str, "remote", "login"],
+        &envs,
+    );
+    assert_failure(&mnf_fail);
+    assert_eq!(mnf_fail.status.code(), Some(3));
+    assert!(
+        stderr_text(&mnf_fail).contains("remote login for alice@cluster-a failed"),
+        "{}",
+        stderr_text(&mnf_fail)
+    );
+
+    fs::write(&mode_file, "mnf_noop").expect("mode mnf_noop");
+    let mnf_noop = run_cli_with_env(
+        &root,
+        &["--settings-file", settings_str, "remote", "login"],
+        &envs,
+    );
+    assert_failure(&mnf_noop);
+    assert_eq!(mnf_noop.status.code(), Some(3));
+    assert!(
+        stderr_text(&mnf_noop).contains("exited 0, but no live ControlMaster session is active"),
+        "{}",
+        stderr_text(&mnf_noop)
+    );
+
+    // 4. `remote logout`: live (Text), stale -> already_closed + unlinks socket (JSON), offline -> closed: false (fails), `--all-profiles` (JSON & Text).
+    fs::write(&mode_file, "live").expect("mode live");
+    let logout_live_text = run_cli_with_env(
+        &root,
+        &["--settings-file", settings_str, "remote", "logout"],
+        &envs,
+    );
+    assert_success(&logout_live_text);
+
+    drop(_listener);
+    let _stale_sock = UnixListener::bind(&sock_path).expect("bind stale socket");
+    fs::write(&mode_file, "stale").expect("mode stale");
+    let logout_stale_json = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "remote",
+            "logout",
+            "--format",
+            "json",
+        ],
+        &envs,
+    );
+    assert_success(&logout_stale_json);
+    let ls_val: serde_json::Value =
+        serde_json::from_str(&stdout_text(&logout_stale_json)).expect("logout stale json");
+    assert_eq!(ls_val["sessions"][0]["closed"], false);
+    assert_eq!(ls_val["sessions"][0]["already_closed"], true);
+    assert!(
+        !sock_path.exists(),
+        "stale socket must be unlinked on logout"
+    );
+    drop(_stale_sock);
+
+    fs::write(&mode_file, "offline").expect("mode offline");
+    let logout_offline = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "remote",
+            "logout",
+            "--format",
+            "json",
+        ],
+        &envs,
+    );
+    assert_failure(&logout_offline);
+    let lo_val: serde_json::Value =
+        serde_json::from_str(&stdout_text(&logout_offline)).expect("logout offline json");
+    assert_eq!(lo_val["sessions"][0]["closed"], false);
+    assert_eq!(lo_val["sessions"][0]["already_closed"], false);
+
+    // `--all-profiles` closes all profiles in Text and JSON.
+    fs::write(&mode_file, "live").expect("mode live");
+    let logout_all_json = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "remote",
+            "logout",
+            "--all-profiles",
+            "--format",
+            "json",
+        ],
+        &envs,
+    );
+    assert_success(&logout_all_json);
+    let all_val: serde_json::Value =
+        serde_json::from_str(&stdout_text(&logout_all_json)).expect("logout all json");
+    assert_eq!(all_val["sessions"].as_array().map(Vec::len), Some(2));
+
+    fs::write(&mode_file, "live").expect("mode live");
+    let logout_all_text = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "remote",
+            "logout",
+            "--all-profiles",
+        ],
+        &envs,
+    );
+    assert_success(&logout_all_text);
+}
+
+#[test]
+fn remote_followup_diff_and_jobs_export_cover_probe_errors_fail_on_change_cleanup_and_overwrite() {
+    let tmpdir = safe_cache_dir();
+    let root = tmpdir.path().join("proj");
+    let cache_dir = tmpdir.path().join("cache");
+    let home = tmpdir.path().join("home");
+    fs::create_dir_all(&root).expect("proj");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    fs::create_dir_all(&home).expect("home");
+    let envs = [("HOME", home.to_str().expect("home"))];
+
+    let img = root.join("app.sqsh");
+    fs::write(&img, b"sqsh").expect("img");
+    let compose = root.join("compose.yaml");
+    fs::write(
+        &compose,
+        format!(
+            "version: \"2\"\nname: fu-demo\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: [echo, v2]\n",
+            cache_dir.display(),
+            img.display()
+        ),
+    )
+    .expect("compose");
+
+    let mode_file = tmpdir.path().join("fu.mode");
+    let ssh_log = tmpdir.path().join("fu-ssh.log");
+    let fake_ssh = tmpdir.path().join("fake-ssh");
+    write_script(
+        &fake_ssh,
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> '{log}'
+mode="$(cat '{mode}' 2>/dev/null || echo ok)"
+case "$*" in
+  *"-G"*) exit 1 ;;
+  *"rm -rf"*) exit 0 ;;
+  *"command -v"*)
+    case "$mode" in
+      missing) echo MISSING; exit 0 ;;
+      old) printf '/usr/local/bin/hpc-compose\thpc-compose 0.1.0\n'; exit 0 ;;
+      garbage) printf '/usr/local/bin/hpc-compose\tnot-a-version\n'; exit 0 ;;
+      *) printf '/usr/local/bin/hpc-compose\thpc-compose 9.9.9\n'; exit 0 ;;
+    esac ;;
+esac
+case "$mode" in
+  nonzero_stderr)
+    echo "remote boom detail" >&2
+    exit 1 ;;
+  nonzero_silent)
+    exit 7 ;;
+  no_snapshot)
+    printf '{{"record":{{"job_id":"501","submitted_at":1700000000,"comparison_yaml":null}}}}\n'
+    exit 0 ;;
+  drifted_snapshot)
+    printf '{{"record":{{"job_id":"501","submitted_at":1700000000,"comparison_yaml":"name: fu-demo\\nservices:\\n  app:\\n    command:\\n      - echo\\n      - v1\\n"}}}}\n'
+    exit 0 ;;
+  export_fail)
+    echo "disk full on login node" >&2
+    exit 1 ;;
+esac
+exit 0
+"#,
+            log = ssh_log.display(),
+            mode = mode_file.display()
+        ),
+    );
+    let settings = root.join("settings.toml");
+    fs::write(
+        &settings,
+        format!(
+            "version = 1\n[defaults]\nlogin_host = \"alice@fu.cluster\"\n[defaults.cache]\ndir = \"{}\"\n[defaults.binaries]\nssh = \"{}\"\n",
+            cache_dir.display(),
+            fake_ssh.display()
+        ),
+    )
+    .expect("settings");
+    let settings_str = settings.to_str().expect("settings");
+    let compose_str = compose.to_str().expect("compose");
+
+    // 1. Probe returning MISSING, old 0.1.0, garbage version, and non-zero exit (with & without stderr).
+    for (mode, expected) in [
+        (
+            "missing",
+            "remote hpc-compose was not found on alice@fu.cluster",
+        ),
+        ("old", "older than required"),
+        ("garbage", "unrecognized version"),
+        ("nonzero_stderr", "remote boom detail"),
+    ] {
+        fs::write(&mode_file, mode).expect("write mode");
+        let res = run_cli_with_env(
+            &root,
+            &[
+                "--settings-file",
+                settings_str,
+                "diff",
+                "--remote",
+                "--against-spec",
+                "-f",
+                compose_str,
+            ],
+            &envs,
+        );
+        assert_failure(&res);
+        assert!(
+            stderr_text(&res).contains(expected),
+            "mode={mode} expected {expected:?}, got:\n{}",
+            stderr_text(&res)
+        );
+    }
+
+    fs::write(&mode_file, "nonzero_silent").expect("mode silent");
+    let silent = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "diff",
+            "--remote",
+            "--against-spec",
+            "-f",
+            compose_str,
+        ],
+        &envs,
+    );
+    assert_failure(&silent);
+    assert_eq!(silent.status.code(), Some(7));
+
+    // 2. `diff --remote --against-spec` missing snapshot & `--fail-on-change`.
+    fs::write(&mode_file, "no_snapshot").expect("mode no_snapshot");
+    let no_snap = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "diff",
+            "--remote",
+            "--against-spec",
+            "-f",
+            compose_str,
+        ],
+        &envs,
+    );
+    assert_failure(&no_snap);
+    assert!(
+        stderr_text(&no_snap).contains("has no config snapshot to compare against"),
+        "{}",
+        stderr_text(&no_snap)
+    );
+
+    fs::write(&mode_file, "drifted_snapshot").expect("mode drifted");
+    let drifted = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "diff",
+            "--remote",
+            "--against-spec",
+            "--fail-on-change",
+            "-f",
+            compose_str,
+        ],
+        &envs,
+    );
+    assert_failure(&drifted);
+    assert!(
+        stderr_text(&drifted).contains("config changed since remote job 501"),
+        "{}",
+        stderr_text(&drifted)
+    );
+
+    // 3. `jobs export --remote` overwrite refusal (existing dir & existing tarball) before SSH.
+    let existing_out = tmpdir.path().join("already-exists");
+    fs::create_dir_all(&existing_out).expect("existing out");
+    let overwrite_dir = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "jobs",
+            "export",
+            "--remote",
+            "-f",
+            compose_str,
+            "--out",
+            existing_out.to_str().expect("out"),
+        ],
+        &envs,
+    );
+    assert_failure(&overwrite_dir);
+    assert!(
+        stderr_text(&overwrite_dir).contains("already exists; choose a fresh --out directory"),
+        "{}",
+        stderr_text(&overwrite_dir)
+    );
+
+    let fresh_out = tmpdir.path().join("fresh-bundle");
+    fs::write(tmpdir.path().join("fresh-bundle.tar.gz"), b"existing").expect("existing tar");
+    let overwrite_tar = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "jobs",
+            "export",
+            "--remote",
+            "-f",
+            compose_str,
+            "--tarball",
+            "--out",
+            fresh_out.to_str().expect("out"),
+        ],
+        &envs,
+    );
+    assert_failure(&overwrite_tar);
+    assert!(
+        stderr_text(&overwrite_tar).contains("bundle tarball destination")
+            && stderr_text(&overwrite_tar).contains("already exists"),
+        "{}",
+        stderr_text(&overwrite_tar)
+    );
+
+    // 4. `jobs export --remote` failure cleans up local staging dir AND invokes remote `rm -rf`.
+    fs::write(&ssh_log, "").expect("clear log");
+    fs::write(&mode_file, "export_fail").expect("mode export_fail");
+    let fail_out = tmpdir.path().join("clean-me-bundle");
+    let exp_fail = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "jobs",
+            "export",
+            "--remote",
+            "-f",
+            compose_str,
+            "--out",
+            fail_out.to_str().expect("out"),
+        ],
+        &envs,
+    );
+    assert_failure(&exp_fail);
+    assert!(
+        stderr_text(&exp_fail).contains("disk full on login node"),
+        "{}",
+        stderr_text(&exp_fail)
+    );
+    assert!(
+        !fail_out.exists(),
+        "failed export must not create final --out"
+    );
+    let leftover_staging: Vec<_> = fs::read_dir(tmpdir.path())
+        .expect("read tmpdir")
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .contains(".clean-me-bundle.remote-fetch-")
+        })
+        .collect();
+    assert!(
+        leftover_staging.is_empty(),
+        "local staging dir must be cleaned up on failure: {leftover_staging:?}"
+    );
+    let log = fs::read_to_string(&ssh_log).expect("ssh log");
+    assert!(
+        log.contains("rm -rf -- \"$HOME/.hpc-compose-export-"),
+        "remote temp cleanup must run via ssh on failure:\n{log}"
+    );
+}
+
+#[test]
+fn remote_followup_covers_settings_outside_stage_diff_markdown_jobs_export_text_and_watch_notify() {
+    let tmpdir = safe_cache_dir();
+    let root = tmpdir.path().join("proj");
+    let cache_dir = tmpdir.path().join("cache");
+    let home = tmpdir.path().join("home");
+    let prebaked = tmpdir.path().join("prebaked-bundle");
+    fs::create_dir_all(root.join(".hpc-compose")).expect("proj settings dir");
+    fs::create_dir_all(&cache_dir).expect("cache");
+    fs::create_dir_all(&home).expect("home");
+
+    let img = root.join("app.sqsh");
+    fs::write(&img, b"sqsh").expect("img");
+    let compose = root.join("compose.yaml");
+    fs::write(
+        &compose,
+        format!(
+            "version: \"2\"\nname: fu-full\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: [echo, v2]\n",
+            cache_dir.display(),
+            img.display()
+        ),
+    )
+    .expect("compose");
+
+    // Seed a real local job + exported bundle so fake rsync can deliver a replay-valid bundle.
+    let fake_sbatch = tmpdir.path().join("fake-sbatch");
+    write_script(&fake_sbatch, "#!/bin/sh\necho 'Submitted batch job 777'\n");
+    let fake_enroot = tmpdir.path().join("fake-enroot");
+    write_script(&fake_enroot, "#!/bin/sh\nexit 0\n");
+
+    let base_envs = [("HOME", home.to_str().expect("home"))];
+    let up = run_cli_with_env(
+        &root,
+        &[
+            "up",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--detach",
+            "--no-preflight",
+            "--skip-prepare",
+            "--sbatch-bin",
+            fake_sbatch.to_str().expect("sbatch"),
+            "--enroot-bin",
+            fake_enroot.to_str().expect("enroot"),
+        ],
+        &base_envs,
+    );
+    assert_success(&up);
+    let local_export = run_cli_with_env(
+        &root,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose.to_str().expect("compose"),
+            "--out",
+            prebaked.to_str().expect("prebaked"),
+            "--ro-crate",
+            "--report",
+            "--badge",
+        ],
+        &base_envs,
+    );
+    assert_success(&local_export);
+
+    let mode_file = tmpdir.path().join("mode");
+    let rsync_mode_file = tmpdir.path().join("rsync.mode");
+    let ssh_log = tmpdir.path().join("ssh.log");
+    let fake_ssh = tmpdir.path().join("fake-ssh");
+    let fake_rsync = tmpdir.path().join("fake-rsync");
+
+    write_script(
+        &fake_ssh,
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> '{log}'
+mode="$(cat '{mode}' 2>/dev/null || echo ok)"
+case "$*" in
+  *"-G"*) exit 1 ;;
+  *"rm -rf"*) exit 0 ;;
+  *"command -v"*)
+    case "$mode" in
+      missing) echo MISSING; exit 0 ;;
+      old) printf '/usr/local/bin/hpc-compose\thpc-compose 0.1.0\n'; exit 0 ;;
+      garbage) printf '/usr/local/bin/hpc-compose\tnot-a-version\n'; exit 0 ;;
+      *) printf '/usr/local/bin/hpc-compose\thpc-compose 9.9.9\n'; exit 0 ;;
+    esac ;;
+esac
+case "$mode" in
+  bad_json)
+    printf 'not-valid-json\n'
+    exit 0 ;;
+  drifted)
+    printf '{{"record":{{"job_id":"777","submitted_at":1700000000,"comparison_yaml":"name: fu-full\\nservices:\\n  app:\\n    command:\\n      - echo\\n      - v1\\n"}}}}\n'
+    exit 0 ;;
+  export_stdout_fail)
+    printf 'stdout failure reason\n'
+    exit 1 ;;
+  *)
+    exit 0 ;;
+esac
+"#,
+            log = ssh_log.display(),
+            mode = mode_file.display()
+        ),
+    );
+
+    write_script(
+        &fake_rsync,
+        &format!(
+            r#"#!/bin/sh
+rmode="$(cat '{rmode}' 2>/dev/null || echo ok)"
+if [ "$rmode" = "fail" ]; then
+  echo "rsync simulated error" >&2
+  exit 1
+fi
+dst=""
+for arg in "$@"; do
+  dst="$arg"
+done
+cp -R "{prebaked}/." "$dst"
+exit 0
+"#,
+            rmode = rsync_mode_file.display(),
+            prebaked = prebaked.display()
+        ),
+    );
+
+    let settings = root.join(".hpc-compose/settings.toml");
+    fs::write(
+        &settings,
+        format!(
+            "version = 1\n\
+             [defaults]\n\
+             login_host = \"alice@cluster\"\n\
+             [defaults.binaries]\n\
+             ssh = \"{ssh}\"\n\
+             rsync = \"{rsync}\"\n\
+             [profiles.gpu]\n\
+             login_host = \"alice@gpu-cluster\"\n\
+             ssh_opts = []\n",
+            ssh = fake_ssh.display(),
+            rsync = fake_rsync.display()
+        ),
+    )
+    .expect("settings");
+    let settings_str = settings.to_str().expect("settings");
+    let compose_str = compose.to_str().expect("compose");
+
+    // 1. Settings file outside staged project directory is rejected by RemoteFollowupTarget::resolve
+    let outside_dir = tempfile::tempdir().expect("outside dir");
+    let outside_settings = outside_dir.path().join("outside-settings.toml");
+    fs::copy(&settings, &outside_settings).expect("copy outside settings");
+    let outside_err = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            outside_settings.to_str().expect("outside"),
+            "diff",
+            "--remote",
+            "-f",
+            compose_str,
+        ],
+        &base_envs,
+    );
+    assert_failure(&outside_err);
+    assert!(
+        stderr_text(&outside_err).contains("outside the compose project"),
+        "{}",
+        stderr_text(&outside_err)
+    );
+
+    // 2. diff --remote with --profile gpu: JSON parse error and Markdown output
+    fs::write(&mode_file, "bad_json").expect("mode bad_json");
+    let bad_json = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "--profile",
+            "gpu",
+            "diff",
+            "--remote",
+            "--against-spec",
+            "-f",
+            compose_str,
+        ],
+        &base_envs,
+    );
+    assert_failure(&bad_json);
+    assert!(
+        stderr_text(&bad_json).contains("failed to parse comparison input"),
+        "{}",
+        stderr_text(&bad_json)
+    );
+
+    fs::write(&mode_file, "drifted").expect("mode drifted");
+    let diff_md = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "--profile",
+            "gpu",
+            "diff",
+            "--remote",
+            "--against-spec",
+            "-f",
+            compose_str,
+            "--format",
+            "markdown",
+        ],
+        &base_envs,
+    );
+    assert_success(&diff_md);
+    assert!(stdout_text(&diff_md).contains("## ") || stdout_text(&diff_md).contains("v1"));
+
+    // 3. jobs export --remote error paths: missing --out, existing .sha256, old/garbage/missing probe, stdout fail, rsync fail
+    let no_out = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "jobs",
+            "export",
+            "--remote",
+            "-f",
+            compose_str,
+        ],
+        &base_envs,
+    );
+    assert_failure(&no_out);
+    assert!(stderr_text(&no_out).contains("jobs export --remote requires --out"));
+
+    let sha_collision = tmpdir.path().join("sha-collide");
+    fs::write(tmpdir.path().join("sha-collide.tar.gz.sha256"), b"exists").expect("sha");
+    let sha_err = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "jobs",
+            "export",
+            "--remote",
+            "-f",
+            compose_str,
+            "--tarball",
+            "--out",
+            sha_collision.to_str().expect("sha_collision"),
+        ],
+        &base_envs,
+    );
+    assert_failure(&sha_err);
+    assert!(stderr_text(&sha_err).contains("bundle tarball checksum destination"));
+
+    for (mode, expected) in [
+        ("old", "older than required"),
+        ("garbage", "unrecognized version"),
+        ("missing", "was not found on"),
+        ("export_stdout_fail", "stdout failure reason"),
+    ] {
+        fs::write(&mode_file, mode).expect("mode");
+        let out_dir = tmpdir.path().join(format!("exp-err-{mode}"));
+        let res = run_cli_with_env(
+            &root,
+            &[
+                "--settings-file",
+                settings_str,
+                "jobs",
+                "export",
+                "--remote",
+                "-f",
+                compose_str,
+                "--out",
+                out_dir.to_str().expect("out"),
+            ],
+            &base_envs,
+        );
+        assert_failure(&res);
+        assert!(
+            stderr_text(&res).contains(expected),
+            "mode={mode}: {}",
+            stderr_text(&res)
+        );
+    }
+
+    fs::write(&mode_file, "ok").expect("mode ok");
+    fs::write(&rsync_mode_file, "fail").expect("rsync fail");
+    let rsync_fail_out = tmpdir.path().join("exp-rsync-fail");
+    let rsync_err = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "jobs",
+            "export",
+            "--remote",
+            "-f",
+            compose_str,
+            "--out",
+            rsync_fail_out.to_str().expect("out"),
+        ],
+        &base_envs,
+    );
+    assert_failure(&rsync_err);
+    assert!(stderr_text(&rsync_err).contains("failed to fetch exported bundle"));
+
+    // 4. jobs export --remote full success in Text mode with all optional flags + tarball
+    fs::write(&rsync_mode_file, "ok").expect("rsync ok");
+    fs::write(&ssh_log, "").expect("clear log");
+    let full_text_out = tmpdir.path().join("exp-full-text");
+    let exp_text = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "--profile",
+            "gpu",
+            "jobs",
+            "export",
+            "--remote",
+            "-f",
+            compose_str,
+            "--jobs",
+            "777",
+            "--include-logs",
+            "--include-artifacts",
+            "--include-annotations",
+            "--ro-crate",
+            "--report",
+            "--badge",
+            "--tarball",
+            "--out",
+            full_text_out.to_str().expect("out"),
+        ],
+        &base_envs,
+    );
+    assert_success(&exp_text);
+    let text_out = stdout_text(&exp_text);
+    assert!(
+        text_out.contains("Exported publish-safe bundle from"),
+        "{text_out}"
+    );
+    assert!(text_out.contains("ro-crate:"), "{text_out}");
+    assert!(text_out.contains("report:"), "{text_out}");
+    assert!(text_out.contains("badge:"), "{text_out}");
+    assert!(text_out.contains("tarball:"), "{text_out}");
+    assert!(text_out.contains("replay:"), "{text_out}");
+    let log = fs::read_to_string(&ssh_log).expect("log");
+    assert!(log.contains("--profile"), "{log}");
+    assert!(log.contains("--include-logs"), "{log}");
+    assert!(log.contains("--include-artifacts"), "{log}");
+    assert!(log.contains("--include-annotations"), "{log}");
+
+    // 5. jobs export --remote without --tarball (JSON)
+    let no_tar_out = tmpdir.path().join("exp-no-tar");
+    let exp_json = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "jobs",
+            "export",
+            "--remote",
+            "-f",
+            compose_str,
+            "--format",
+            "json",
+            "--out",
+            no_tar_out.to_str().expect("out"),
+        ],
+        &base_envs,
+    );
+    assert_success(&exp_json);
+    let j: serde_json::Value = serde_json::from_str(&stdout_text(&exp_json)).expect("json");
+    assert!(j["tarball_path"].is_null());
+
+    // 6. remote_followup_to: missing binary on status --remote, plus watch --remote with profile + ascii glyphs + notify
+    fs::write(&mode_file, "missing").expect("mode missing");
+    let missing_status = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "status",
+            "--remote",
+            "-f",
+            compose_str,
+        ],
+        &base_envs,
+    );
+    assert_failure(&missing_status);
+    assert!(
+        stderr_text(&missing_status).contains("remote hpc-compose was not found on"),
+        "{}",
+        stderr_text(&missing_status)
+    );
+
+    fs::write(&mode_file, "ok").expect("mode ok");
+    fs::write(&ssh_log, "").expect("clear log");
+    let watch_envs = [
+        ("HOME", home.to_str().expect("home")),
+        ("HPC_COMPOSE_PROFILE", "gpu"),
+        ("HPC_COMPOSE_FORCE_NOTIFY", "1"),
+        ("HPC_COMPOSE_NOTIFY", "bell"),
+        ("LC_ALL", "C"),
+        ("LANG", "C"),
+    ];
+    let watch_remote = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings_str,
+            "watch",
+            "--remote",
+            "-f",
+            compose_str,
+        ],
+        &watch_envs,
+    );
+    assert_success(&watch_remote);
+    let watch_log = fs::read_to_string(&ssh_log).expect("watch log");
+    assert!(watch_log.contains("--hint-profile"), "{watch_log}");
+    assert!(watch_log.contains("--glyphs"), "{watch_log}");
+    assert!(watch_log.contains("ascii"), "{watch_log}");
+    assert!(watch_log.contains("--notify=bell"), "{watch_log}");
+    assert!(
+        watch_log.contains("HPC_COMPOSE_NOTIFY_DIALECT"),
+        "{watch_log}"
+    );
+}
+
+#[test]
+fn jobs_list_all_profiles_text_covers_parse_error_version_skew_empty_jobs_and_flag_forwarding() {
+    let tmpdir = safe_cache_dir();
+    let root = tmpdir.path().join("proj");
+    let home = tmpdir.path().join("home");
+    fs::create_dir_all(root.join(".hpc-compose")).expect("proj settings");
+    fs::create_dir_all(&home).expect("home");
+
+    let ssh_log = tmpdir.path().join("all-prof-ssh.log");
+    let fake_ssh = tmpdir.path().join("fake-ssh");
+    write_script(
+        &fake_ssh,
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> '{log}'
+host=""
+cmd=""
+for arg in "$@"; do
+  cmd="$arg"
+done
+case "$*" in
+  *"badjson-host"*)
+    case "$cmd" in
+      *"--version"*) printf '/usr/local/bin/hpc-compose\thpc-compose {ver}\n' ;;
+      *) printf 'not-valid-json\n' ;;
+    esac ;;
+  *"skew-host"*)
+    printf '/usr/local/bin/hpc-compose\thpc-compose 0.0.1\n' ;;
+  *"empty-host"*)
+    case "$cmd" in
+      *"--version"*) printf '/usr/local/bin/hpc-compose\thpc-compose {ver}\n' ;;
+      *) printf '{{"jobs":[]}}\n' ;;
+    esac ;;
+  *"jobs-host"*)
+    case "$cmd" in
+      *"--version"*) printf '/usr/local/bin/hpc-compose\thpc-compose {ver}\n' ;;
+      *) printf '{{"jobs":[{{"compose_file":"compose.yaml","compose_metadata_root":".hpc-compose","job_id":"88801","kind":"main","is_latest":true,"submitted_at":1700000000,"age_seconds":10,"submit_dir":".","record_path":".hpc-compose/jobs/88801.json","runtime_job_root":".hpc-compose/88801","runtime_job_root_present":false,"legacy_runtime_job_root":".hpc-compose/88801","legacy_runtime_job_root_present":false,"runtime_cache_dir":"cache/runtime/88801","runtime_cache_dir_present":false,"batch_log":"batch.log","batch_log_managed":true}}]}}\n' ;;
+    esac ;;
+  *"down-host"*)
+    echo "Connection refused" >&2
+    exit 255 ;;
+esac
+exit 0
+"#,
+            log = ssh_log.display(),
+            ver = env!("CARGO_PKG_VERSION")
+        ),
+    );
+
+    let settings = root.join(".hpc-compose/settings.toml");
+    fs::write(
+        &settings,
+        format!(
+            "version = 1\n\
+             [defaults.binaries]\n\
+             ssh = \"{ssh}\"\n\
+             [profiles.no_host]\n\
+             ssh_opts = []\n\
+             [profiles.bad_json]\n\
+             login_host = \"u@badjson-host\"\n\
+             [profiles.old_ver]\n\
+             login_host = \"u@skew-host\"\n\
+             [profiles.empty_ok]\n\
+             login_host = \"u@empty-host\"\n\
+             [profiles.with_job]\n\
+             login_host = \"u@jobs-host\"\n\
+             [profiles.down_cluster]\n\
+             login_host = \"u@down-host\"\n",
+            ssh = fake_ssh.display()
+        ),
+    )
+    .expect("settings");
+    let envs = [("HOME", home.to_str().expect("home"))];
+
+    // 1. Text format with --disk-usage --active --limit 1
+    let text_out = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "jobs",
+            "list",
+            "--all-profiles",
+            "--disk-usage",
+            "--active",
+            "--limit",
+            "1",
+        ],
+        &envs,
+    );
+    assert_success(&text_out);
+    let stdout = stdout_text(&text_out);
+    assert!(stdout.contains("Profile 'bad_json'"), "{stdout}");
+    assert!(
+        stdout.contains("failed to parse remote jobs list JSON"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Profile 'old_ver'"), "{stdout}");
+    assert!(stdout.contains("[version_skew]"), "{stdout}");
+    assert!(stdout.contains("Profile 'empty_ok'"), "{stdout}");
+    assert!(stdout.contains("(no tracked jobs)"), "{stdout}");
+    assert!(stdout.contains("Profile 'with_job'"), "{stdout}");
+    assert!(stdout.contains("88801"), "{stdout}");
+    assert!(stdout.contains("Profile 'down_cluster'"), "{stdout}");
+    assert!(!stdout.contains("Profile 'no_host'"), "{stdout}");
+
+    let log = fs::read_to_string(&ssh_log).expect("ssh log");
+    assert!(log.contains("--disk-usage"), "{log}");
+    assert!(log.contains("--active"), "{log}");
+    assert!(log.contains("--limit"), "{log}");
+
+    // 2. JSON format with --all (hits --all forwarding branch)
+    fs::write(&ssh_log, "").expect("clear log");
+    let all_out = run_cli_with_env(
+        &root,
+        &[
+            "--settings-file",
+            settings.to_str().expect("settings"),
+            "jobs",
+            "list",
+            "--all-profiles",
+            "--all",
+            "--format",
+            "json",
+        ],
+        &envs,
+    );
+    assert_success(&all_out);
+    let log2 = fs::read_to_string(&ssh_log).expect("ssh log 2");
+    assert!(log2.contains("--all"), "{log2}");
+}

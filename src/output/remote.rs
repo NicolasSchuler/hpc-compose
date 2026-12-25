@@ -64,24 +64,31 @@ pub(super) fn write_remote_status_output(
 
 pub(crate) fn print_remote_login_output(output: &contract::RemoteLoginOutput) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
+    write_remote_login_output(&mut stdout, output)
+}
+
+pub(super) fn write_remote_login_output(
+    writer: &mut impl Write,
+    output: &contract::RemoteLoginOutput,
+) -> io::Result<()> {
     if output.reused_existing {
         writeln!(
-            stdout,
+            writer,
             "Reused active ControlMaster session for {}",
             output.login_host
         )?;
     } else {
         writeln!(
-            stdout,
+            writer,
             "Opened ControlMaster session for {}",
             output.login_host
         )?;
     }
     if let Some(socket) = output.socket_path.as_deref() {
-        writeln!(stdout, "  socket: {socket}")?;
+        writeln!(writer, "  socket: {socket}")?;
     }
     if let Some(persist) = output.control_persist_seconds {
-        writeln!(stdout, "  control_persist: {persist}s")?;
+        writeln!(writer, "  control_persist: {persist}s")?;
     }
     Ok(())
 }

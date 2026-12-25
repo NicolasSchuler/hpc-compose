@@ -825,4 +825,112 @@ Id : foo
             vec!["101".to_string(), "202".to_string(), "303".to_string()]
         );
     }
+
+    #[test]
+    fn workspace_state_defaults_version_and_surfaces_io_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let omitted_version = dir.path().join("omitted-version.toml");
+        fs::write(&omitted_version, "[profiles]\n").expect("write state without version");
+        let loaded = load_workspace_state(&omitted_version).expect("load omitted version");
+        assert_eq!(loaded.version, WORKSPACE_STATE_SCHEMA_VERSION);
+
+        // Reading a directory as a state file triggers a real I/O error rather than NotFound.
+        let err = load_workspace_state(dir.path()).expect_err("directory read should fail");
+        assert!(err.to_string().contains("failed to read workspace state"));
+
+        // Creating parent directories underneath an existing regular file fails.
+        let blocking_file = dir.path().join("not-a-dir");
+        fs::write(&blocking_file, "file").expect("write blocking file");
+        let bad_parent_path = blocking_file.join("nested").join("workspace-state.toml");
+        let err = save_workspace_state(&bad_parent_path, &WorkspaceState::default())
+            .expect_err("create_dir_all under file should fail");
+        assert!(err.to_string().contains("failed to create"));
+
+        // Writing atomically over an existing directory fails on rename/write.
+        let target_dir = dir.path().join("state-as-dir");
+        fs::create_dir(&target_dir).expect("create target dir");
+        let err = save_workspace_state(&target_dir, &WorkspaceState::default())
+            .expect_err("saving over directory should fail");
+        assert!(err.to_string().contains("failed to write"));
+    }
+
+    #[test]
+    fn workspace_tool_wrappers_cover_errors_empty_output_and_degraded_list() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("does-not-exist").display().to_string();
+        let ws_find_empty = dir.path().join("ws_find_empty");
+        crate::platform::write_test_script(&ws_find_empty, "#!/bin/sh\nprintf '   \\n'\n");
+        let ws_find_ok = dir.path().join("ws_find_ok");
+        crate::platform::write_test_script(&ws_find_ok, "#!/bin/sh\necho /scratch/ws-ok\n");
+        let ws_fail_quiet = dir.path().join("ws_fail_quiet");
+        crate::platform::write_test_script(&ws_fail_quiet, "#!/bin/sh\nexit 2\n");
+        let ws_fail_stderr = dir.path().join("ws_fail_stderr");
+        crate::platform::write_test_script(
+            &ws_fail_stderr,
+            "#!/bin/sh\necho 'quota exceeded' >&2\nexit 1\n",
+        );
+
+        let missing_tools = WorkspaceTools {
+            ws_find: missing.clone(),
+            ws_allocate: missing.clone(),
+            ws_extend: missing.clone(),
+            ws_release: missing.clone(),
+            ws_list: missing,
+        };
+        let err = find_workspace(&missing_tools, "demo").expect_err("missing binary should fail");
+        assert!(err.to_string().contains("failed to run"));
+
+        let empty_tools = WorkspaceTools {
+            ws_find: ws_find_empty.display().to_string(),
+            ws_allocate: ws_fail_quiet.display().to_string(),
+            ws_extend: ws_fail_stderr.display().to_string(),
+            ws_release: ws_fail_quiet.display().to_string(),
+            ws_list: ws_fail_quiet.display().to_string(),
+        };
+        assert_eq!(
+            find_workspace(&empty_tools, "demo").expect("empty stdout"),
+            None
+        );
+
+        let err_quiet = allocate_workspace(&empty_tools, "demo", 7).expect_err("quiet failure");
+        assert!(err_quiet.to_string().contains("exited with"));
+        assert!(!err_quiet.to_string().contains("quota exceeded"));
+
+        let err_stderr = extend_workspace(&empty_tools, "demo", 7).expect_err("stderr failure");
+        assert!(err_stderr.to_string().contains("quota exceeded"));
+
+        // When ws_find succeeds but ws_list fails, observe_workspace degrades metadata to None.
+        let degraded_tools = WorkspaceTools {
+            ws_find: ws_find_ok.display().to_string(),
+            ws_allocate: ws_fail_quiet.display().to_string(),
+            ws_extend: ws_fail_quiet.display().to_string(),
+            ws_release: ws_fail_quiet.display().to_string(),
+            ws_list: ws_fail_quiet.display().to_string(),
+        };
+        let obs = observe_workspace(&degraded_tools, "ws-ok", 1_700_000_000)
+            .expect("observe should degrade")
+            .expect("workspace found");
+        assert_eq!(obs.path, PathBuf::from("/scratch/ws-ok"));
+        assert_eq!(obs.expiry_epoch, None);
+        assert_eq!(obs.remaining_display, None);
+        assert_eq!(obs.expiry_display, None);
+        assert_eq!(obs.extensions_remaining, None);
+    }
+
+    #[test]
+    fn parse_ws_list_and_release_guard_edge_cases() {
+        let raw = "\
+id: empty-vals
+     workspace directory  :
+     remaining time       : 5 fortnights 2 weeks
+";
+        let entries = parse_ws_list(raw);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].directory, None);
+        assert_eq!(entries[0].remaining_seconds, None);
+        assert_eq!(parse_remaining_time_seconds("10 fortnights"), None);
+
+        let records = vec![record_with("111", "/scratch/ws/cache", None)];
+        assert!(job_ids_blocking_release(&records, Path::new("")).is_empty());
+    }
 }

@@ -2354,4 +2354,233 @@ services:
         }
         assert!(checked > 20, "expected shipped examples, checked {checked}");
     }
+
+    #[test]
+    fn analyze_plan_covers_cluster_warnings_script_estimation_memory_ratios_and_multi_servers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("compose.yaml");
+        let yaml = r##"
+version: "2"
+slurm:
+  partition: unknown-part
+  nodes: 1
+  ntasks: 1
+  cpus_per_task: 1
+  mem: 1024G
+  time: "00:30:00"
+  cache_dir: /scratch/cache
+  setup:
+    - "module load cuda"
+  submit_args:
+    - "--exclusive"
+  burst_buffer:
+    directives:
+      - "#BB create_persistent name=demo capacity=10GB access_mode=striped type=scratch"
+  env:
+    GLOBAL_FLAG: "1"
+services:
+  db:
+    image: postgres:16
+    readiness:
+      type: tcp
+      port: 5432
+  cache:
+    image: redis:7
+    readiness:
+      type: tcp
+      port: 6379
+  worker:
+    image: ubuntu:24.04
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+    volumes:
+      - /scratch/shared:/shared
+      - /scratch/ro:/ro:ro
+      - /tmp/local:/local
+    slurm:
+      failure_policy:
+        mode: ignore
+      env:
+        SVC_FLAG: "1"
+      extra_srun_args:
+        - "--unbuffered"
+      prologue:
+        script: "echo prologue"
+      epilogue:
+        script: "echo epilogue"
+      hooks:
+        - on: restart
+          script: "echo hook"
+    command: ["sh", "-c", "echo ok"]
+"##;
+        std::fs::write(&path, yaml).expect("write compose");
+        let raw_spec: ComposeSpec = serde_norway::from_str(yaml).expect("raw spec");
+        let spec =
+            ComposeSpec::load_with_interpolation_vars_from_str(&path, yaml, &Default::default())
+                .expect("validated spec");
+        let plan = crate::planner::build_plan(&path, spec).expect("plan");
+        let runtime_plan = crate::runtime_plan::build_runtime_plan(&plan);
+
+        let profile: ClusterProfile = serde_json::from_value(serde_json::json!({
+            "partitions": [{"name": "gpu"}],
+            "shared_cache_paths": ["/scratch"]
+        }))
+        .expect("cluster profile");
+
+        let analysis =
+            analyze_plan_with_raw_spec(&plan, &runtime_plan, Some(&raw_spec), Some(&profile));
+        assert!(
+            analysis.findings.iter().any(|f| f.code == RULE_HPC900.code),
+            "expected cluster validation warning: {:?}",
+            analysis.findings
+        );
+        assert!(
+            analysis
+                .findings
+                .iter()
+                .any(|f| f.code == RULE_HPC002.code && f.message.contains("more than 512 GiB")),
+            "expected high memory-per-CPU warning: {:?}",
+            analysis.findings
+        );
+        assert!(
+            analysis
+                .findings
+                .iter()
+                .any(|f| f.code == RULE_HPC020.code && f.message.contains("services '")),
+            "expected multi-server HPC020 label: {:?}",
+            analysis.findings
+        );
+        assert!(
+            analysis.findings.iter().any(|f| f.code == RULE_HPC003.code),
+            "expected HPC003 ignore-mode shared write warning: {:?}",
+            analysis.findings
+        );
+
+        // mem=0 (all node memory) skips ratio check.
+        let mut plan_mem0 = plan.clone();
+        plan_mem0.slurm.mem = Some("0".to_string());
+        let mut mem0_findings = Vec::new();
+        lint_memory_cpu_ratio(&plan_mem0, &mut mem0_findings);
+        assert!(mem0_findings.is_empty());
+
+        // detect_missing_complete_on returns None when every service has a readiness probe (no sink).
+        let mut no_sink = runtime_plan.clone();
+        for svc in &mut no_sink.ordered_services {
+            svc.readiness = Some(ReadinessSpec::Tcp {
+                host: None,
+                port: 8000,
+                timeout: None,
+            });
+        }
+        assert!(detect_missing_complete_on(&no_sink).is_none());
+    }
+
+    #[test]
+    fn lint_metrics_step_budget_phase_buffering_and_plaintext_secret_edge_cases() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("compose.yaml");
+        let yaml = r#"
+version: "2"
+environment:
+  - TOP_API_TOKEN=supersecretvalue12345
+  - NUMERIC_TOKEN=3600
+  - PLACEHOLDER_SECRET=<replace_me>
+  - ESCAPED_SECRET=$$literal_value_xyz
+  - INTERP_SECRET=$EXTERNAL_SECRET
+slurm:
+  nodes: 2
+  cache_dir: /scratch/cache
+  env:
+    SLURM_API_KEY: literal_slurm_secret_value
+  metrics:
+    enabled: true
+    collectors: [slurm]
+  phases:
+    - name: train
+      enter:
+        type: log
+        service: trainer
+        pattern: "start"
+      exit:
+        type: log
+        service: trainer
+        pattern: "done"
+services:
+  trainer:
+    image: /scratch/images/custom.sqsh
+    environment:
+      - _STDBUF_O=L
+      - URL_PLACEHOLDER=https://user:<pass>@example.com/api
+    slurm:
+      env:
+        SVC_SECRET_KEY: literal_svc_secret_value
+    prepare:
+      env:
+        - PREPARE_ACCESS_TOKEN=literal_prepare_secret_value
+      commands:
+        - "echo ok"
+    script: "echo running"
+"#;
+        std::fs::write(&path, yaml).expect("write compose");
+        let raw_spec: ComposeSpec = serde_norway::from_str(yaml).expect("raw spec");
+        let mut vars = std::collections::BTreeMap::new();
+        vars.insert("EXTERNAL_SECRET".to_string(), "resolved".to_string());
+        let spec = ComposeSpec::load_with_interpolation_vars_from_str(&path, yaml, &vars)
+            .expect("validated spec");
+        let plan = crate::planner::build_plan(&path, spec).expect("plan");
+        let runtime_plan = crate::runtime_plan::build_runtime_plan(&plan);
+
+        // Plaintext secret detection covers top-level env list, slurm.env, service.slurm.env,
+        // service.prepare.env, numeric/placeholder/escaped/interpolated exemptions, and URL placeholders.
+        let mut secret_findings = Vec::new();
+        lint_plaintext_secrets(&raw_spec, &mut secret_findings);
+        let secret_fields: Vec<&str> = secret_findings
+            .iter()
+            .filter_map(|f| f.field.as_deref())
+            .collect();
+        assert!(secret_fields.contains(&"environment.TOP_API_TOKEN"));
+        assert!(secret_fields.contains(&"environment.ESCAPED_SECRET"));
+        assert!(secret_fields.contains(&"slurm.env.SLURM_API_KEY"));
+        assert!(secret_fields.contains(&"services.trainer.slurm.env.SVC_SECRET_KEY"));
+        assert!(secret_fields.contains(&"services.trainer.prepare.env.PREPARE_ACCESS_TOKEN"));
+        assert!(!secret_fields.contains(&"environment.NUMERIC_TOKEN"));
+        assert!(!secret_fields.contains(&"environment.PLACEHOLDER_SECRET"));
+        assert!(!secret_fields.contains(&"environment.INTERP_SECRET"));
+        assert!(!secret_fields.contains(&"services.trainer.environment.URL_PLACEHOLDER"));
+
+        // Metrics step budget early returns: 0 fanout collectors, missing time, unparseable time, 0s time.
+        let mut step_findings = Vec::new();
+        lint_metrics_step_budget(&runtime_plan, &mut step_findings);
+        assert!(step_findings.is_empty());
+
+        let mut rp = runtime_plan.clone();
+        rp.slurm.metrics = Some(crate::spec::MetricsConfig {
+            enabled: Some(true),
+            interval: None,
+            collectors: vec![MetricsCollector::Gpu],
+        });
+        rp.slurm.time = None;
+        lint_metrics_step_budget(&rp, &mut step_findings);
+        rp.slurm.time = Some("not-a-time".to_string());
+        lint_metrics_step_budget(&rp, &mut step_findings);
+        rp.slurm.time = Some("00:00:00".to_string());
+        lint_metrics_step_budget(&rp, &mut step_findings);
+        assert!(step_findings.is_empty());
+
+        // Phase log buffering: duplicate service in enter+exit, _STDBUF_O hint, LocalSqsh, and Shell execution.
+        let mut phase_findings = Vec::new();
+        lint_phase_log_buffering(&runtime_plan, &mut phase_findings);
+        assert!(phase_findings.is_empty());
+
+        let mut rp_no_stdbuf = runtime_plan.clone();
+        rp_no_stdbuf.ordered_services[0].environment.clear();
+        rp_no_stdbuf.ordered_services[0].execution =
+            ExecutionSpec::Shell("./train_bin".to_string());
+        lint_phase_log_buffering(&rp_no_stdbuf, &mut phase_findings);
+        assert_eq!(phase_findings.len(), 1);
+        assert_eq!(phase_findings[0].code, RULE_HPC016.code);
+    }
 }

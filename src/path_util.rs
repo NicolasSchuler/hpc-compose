@@ -375,4 +375,80 @@ mod tests {
             outside.path().display().to_string()
         );
     }
+
+    #[test]
+    fn comparable_path_and_absolute_path_cwd_handle_empty_relative_and_missing_tails() {
+        assert_eq!(comparable_path(Path::new("")), PathBuf::new());
+
+        let cwd = std::env::current_dir().expect("cwd");
+        assert_eq!(
+            absolute_path_cwd(Path::new("sub/../leaf")).expect("abs cwd"),
+            normalize_path(cwd.join("leaf"))
+        );
+
+        let tmp = tempfile::tempdir().expect("tmp");
+        let existing = tmp.path().join("existing");
+        fs::create_dir_all(&existing).expect("create existing");
+        let canonical_existing = fs::canonicalize(&existing).expect("canonical existing");
+        assert_eq!(comparable_path(&existing), canonical_existing);
+
+        // Non-existent absolute path resolves deepest existing ancestor and keeps lexical tail.
+        let missing = existing.join("missing/nested/file.yaml");
+        assert_eq!(
+            comparable_path(&missing),
+            canonical_existing.join("missing/nested/file.yaml")
+        );
+
+        // Non-existent relative path joins cwd and resolves deepest existing ancestor.
+        let rel_missing = Path::new("nonexistent-hpc-compose-tail/leaf.yaml");
+        let expected_rel = fs::canonicalize(&cwd)
+            .expect("canonical cwd")
+            .join("nonexistent-hpc-compose-tail/leaf.yaml");
+        assert_eq!(comparable_path(rel_missing), expected_rel);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_display_path_falls_back_to_comparable_paths_for_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().expect("tmp");
+        let real_base = tmp.path().join("real");
+        let nested = real_base.join("sub/file.yaml");
+        fs::create_dir_all(nested.parent().expect("parent")).expect("mkdir");
+        fs::write(&nested, "name: demo\n").expect("write");
+
+        let link_base = tmp.path().join("link-base");
+        symlink(&real_base, &link_base).expect("symlink base");
+
+        // Lexical strip_prefix fails across symlink vs real path; comparable_path resolves both.
+        assert_eq!(relative_display_path(&link_base, &real_base), ".");
+        assert_eq!(
+            relative_display_path(&link_base.join("sub/file.yaml"), &real_base),
+            "sub/file.yaml"
+        );
+    }
+
+    #[test]
+    fn default_cache_dir_falls_back_to_dot_when_home_is_unset() {
+        struct HomeRestore(Option<std::ffi::OsString>);
+        impl Drop for HomeRestore {
+            fn drop(&mut self) {
+                // SAFETY: caller holds `crate::test_support::env_lock()`.
+                unsafe {
+                    if let Some(val) = self.0.take() {
+                        std::env::set_var("HOME", val);
+                    }
+                }
+            }
+        }
+
+        let _guard = crate::test_support::env_lock().lock().expect("env lock");
+        let _restore = HomeRestore(std::env::var_os("HOME"));
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            std::env::remove_var("HOME");
+        }
+        assert_eq!(default_cache_dir(), PathBuf::from("./.cache/hpc-compose"));
+    }
 }

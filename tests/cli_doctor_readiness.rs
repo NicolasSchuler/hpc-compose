@@ -385,3 +385,413 @@ services:
     assert_success(&output);
     assert!(stdout_text(&output).contains("result: passed"));
 }
+
+fn write_fake_remote_cluster_report_ssh(
+    dir: &std::path::Path,
+    mode: &str,
+    payload_file: Option<&std::path::Path>,
+) -> std::path::PathBuf {
+    let bin_dir = dir.join("fake-bin");
+    fs::create_dir_all(&bin_dir).expect("mkdir fake-bin");
+    let ssh_path = bin_dir.join("ssh");
+    let version = env!("CARGO_PKG_VERSION");
+    let body = match mode {
+        "ok" => {
+            let payload = payload_file.expect("payload file").display();
+            format!(
+                r#"#!/bin/sh
+cmd="$*"
+case "$cmd" in
+  *"--version"*)
+    printf '/usr/local/bin/hpc-compose\thpc-compose {version}\n'
+    exit 0
+    ;;
+  *"cluster-report"*)
+    cat '{payload}'
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+"#
+            )
+        }
+        "version_skew" => {
+            "#!/bin/sh\nprintf '/usr/local/bin/hpc-compose\\thpc-compose 0.1.0\\n'\n".to_string()
+        }
+        "fail" => "#!/bin/sh\necho 'ssh: connect to host login.example failed' >&2\nexit 255\n"
+            .to_string(),
+        other => panic!("unsupported fake ssh mode: {other}"),
+    };
+    write_script(&ssh_path, &body);
+    bin_dir
+}
+
+fn path_with_prefix(prefix: &std::path::Path) -> String {
+    let existing = std::env::var("PATH").unwrap_or_default();
+    format!("{}:{existing}", prefix.display())
+}
+
+#[test]
+fn doctor_cluster_report_remote_writes_summary_preserves_or_replaces_policy_and_prints_toml() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let payload_file = tmpdir.path().join("remote-payload.json");
+    let payload = serde_json::json!({
+        "schema_version": 1,
+        "path": null,
+        "wrote": false,
+        "profile": {
+            "schema_version": 1,
+            "slurm_version": "23.11.4",
+            "mpi_types": ["pmix", "pmi2"],
+            "mpi_installations": [{
+                "name": "openmpi-5",
+                "implementation": "openmpi",
+                "version": "5.0.2"
+            }],
+            "partitions": [{
+                "name": "gpu",
+                "state": "up"
+            }],
+            "qos": ["normal"],
+            "gpu_models": ["H100"],
+            "runtimes": {
+                "pyxis": true,
+                "apptainer": false,
+                "singularity": false,
+                "host": true
+            }
+        },
+        "diagnostics": {
+            "blockers": [],
+            "actionable_warnings": [{"message": "minor probe warning"}],
+            "contextual_warnings": [],
+            "passed_checks": [{"message": "sinfo ok"}]
+        }
+    });
+    fs::write(&payload_file, payload.to_string()).expect("write payload");
+    let bin_dir = write_fake_remote_cluster_report_ssh(tmpdir.path(), "ok", Some(&payload_file));
+    let env_path = path_with_prefix(&bin_dir);
+    let out_path = tmpdir.path().join("cluster.toml");
+
+    // 1. Seed existing profile with human-maintained [site] policy.
+    fs::write(
+        &out_path,
+        "schema_version = 1\n[site]\nname = \"kept-site\"\n",
+    )
+    .expect("seed cluster profile");
+
+    // 2. Refresh via --remote without --replace-policy -> preserves [site].name and prints MPI summary.
+    let preserved = run_cli_with_env(
+        tmpdir.path(),
+        &[
+            "doctor",
+            "cluster-report",
+            "--remote=login.example",
+            "--out",
+            out_path.to_str().expect("out"),
+        ],
+        &[("PATH", env_path.as_str())],
+    );
+    assert_success(&preserved);
+    let stdout = stdout_text(&preserved);
+    assert!(stdout.contains("partitions: 1"), "{stdout}");
+    assert!(stdout.contains("mpi: pmix, pmi2"), "{stdout}");
+    assert!(stdout.contains("mpi installations: 1"), "{stdout}");
+    assert!(
+        stderr_text(&preserved).contains("minor probe warning"),
+        "{}",
+        stderr_text(&preserved)
+    );
+    let written = fs::read_to_string(&out_path).expect("read cluster.toml");
+    assert!(written.contains("kept-site"), "{written}");
+
+    // 3. Refresh with --replace-policy -> drops human-maintained [site].name.
+    let replaced = run_cli_with_env(
+        tmpdir.path(),
+        &[
+            "doctor",
+            "cluster-report",
+            "--remote=login.example",
+            "--replace-policy",
+            "--out",
+            out_path.to_str().expect("out"),
+        ],
+        &[("PATH", env_path.as_str())],
+    );
+    assert_success(&replaced);
+    let written_replaced = fs::read_to_string(&out_path).expect("read replaced");
+    assert!(
+        !written_replaced.contains("kept-site"),
+        "{written_replaced}"
+    );
+
+    // 4. --out - in text mode prints TOML directly to stdout without writing a file.
+    let toml_out = run_cli_with_env(
+        tmpdir.path(),
+        &[
+            "doctor",
+            "cluster-report",
+            "--remote=login.example",
+            "--out",
+            "-",
+        ],
+        &[("PATH", env_path.as_str())],
+    );
+    assert_success(&toml_out);
+    let toml_text = stdout_text(&toml_out);
+    assert!(
+        toml_text.contains("slurm_version = \"23.11.4\""),
+        "{toml_text}"
+    );
+    assert!(toml_text.contains("name = \"gpu\""), "{toml_text}");
+
+    // 5. Bad JSON from remote fails clearly.
+    fs::write(&payload_file, "{not-valid-json").expect("write bad json");
+    let bad_json = run_cli_with_env(
+        tmpdir.path(),
+        &[
+            "doctor",
+            "cluster-report",
+            "--remote=login.example",
+            "--out",
+            "-",
+        ],
+        &[("PATH", env_path.as_str())],
+    );
+    assert_failure(&bad_json);
+    assert!(
+        stderr_text(&bad_json)
+            .contains("failed to parse remote `doctor cluster-report --format json` output"),
+        "{}",
+        stderr_text(&bad_json)
+    );
+
+    // 6. Remote SSH / version-skew error fails cleanly.
+    let skew_bin = write_fake_remote_cluster_report_ssh(tmpdir.path(), "version_skew", None);
+    let skew_path = path_with_prefix(&skew_bin);
+    let skew = run_cli_with_env(
+        tmpdir.path(),
+        &[
+            "doctor",
+            "cluster-report",
+            "--remote=login.example",
+            "--out",
+            "-",
+        ],
+        &[("PATH", skew_path.as_str())],
+    );
+    assert_failure(&skew);
+    assert!(
+        stderr_text(&skew).contains("remote cluster-report probe on login.example failed"),
+        "{}",
+        stderr_text(&skew)
+    );
+}
+
+#[test]
+fn doctor_cluster_report_diff_and_check_cover_missing_baseline_incomplete_probes_and_drift() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let payload_file = tmpdir.path().join("probed.json");
+    let baseline_path = tmpdir.path().join("baseline.toml");
+    let bin_dir = write_fake_remote_cluster_report_ssh(tmpdir.path(), "ok", Some(&payload_file));
+    let env_path = path_with_prefix(&bin_dir);
+
+    // 1. Missing baseline errors clearly.
+    fs::write(
+        &payload_file,
+        serde_json::json!({"profile": {"schema_version": 1}, "diagnostics": {}}).to_string(),
+    )
+    .expect("write empty probed");
+    let missing = run_cli_with_env(
+        tmpdir.path(),
+        &[
+            "doctor",
+            "cluster-report",
+            "--remote=login.example",
+            "--diff",
+            "--against",
+            baseline_path.to_str().expect("baseline"),
+        ],
+        &[("PATH", env_path.as_str())],
+    );
+    assert_failure(&missing);
+    assert!(
+        stderr_text(&missing).contains("does not exist"),
+        "{}",
+        stderr_text(&missing)
+    );
+
+    // Write baseline with slurm_version, partition, and mpi_types.
+    fs::write(
+        &baseline_path,
+        r#"
+schema_version = 1
+slurm_version = "23.02.1"
+mpi_types = ["pmix"]
+qos = ["normal"]
+gpu_models = ["A100"]
+
+[[partitions]]
+name = "legacy-part"
+state = "up"
+"#,
+    )
+    .expect("write baseline");
+
+    // 2. Incomplete probes (sinfo, --version, --mpi=list all failed) refuse to report reliable drift.
+    fs::write(
+        &payload_file,
+        serde_json::json!({
+            "profile": {
+                "schema_version": 1,
+                "slurm_version": null,
+                "mpi_types": [],
+                "partitions": []
+            },
+            "diagnostics": {
+                "actionable_warnings": [
+                    {"message": "sinfo exited with status 1"},
+                    {"message": "sbatch --version failed to run"},
+                    {"message": "srun --mpi=list timed out"}
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .expect("write incomplete probe");
+    let incomplete = run_cli_with_env(
+        tmpdir.path(),
+        &[
+            "doctor",
+            "cluster-report",
+            "--remote=login.example",
+            "--diff",
+            "--against",
+            baseline_path.to_str().expect("baseline"),
+        ],
+        &[("PATH", env_path.as_str())],
+    );
+    assert_failure(&incomplete);
+    let incomplete_err = stderr_text(&incomplete);
+    assert!(
+        incomplete_err.contains("cluster capability probe was incomplete"),
+        "{incomplete_err}"
+    );
+    assert!(
+        incomplete_err.contains("partition/qos/gpu_models probe failed"),
+        "{incomplete_err}"
+    );
+    assert!(
+        incomplete_err.contains("slurm_version probe failed"),
+        "{incomplete_err}"
+    );
+    assert!(
+        incomplete_err.contains("mpi_types probe failed"),
+        "{incomplete_err}"
+    );
+
+    // 3. Drift with Added (+), Removed (-), and Changed (~) in text and JSON, and --check failing.
+    fs::write(
+        &payload_file,
+        serde_json::json!({
+            "profile": {
+                "schema_version": 1,
+                "slurm_version": "23.11.4",
+                "mpi_types": ["pmix", "pmi2"],
+                "qos": ["normal"],
+                "gpu_models": ["A100"],
+                "partitions": [{"name": "gpu-new", "state": "up"}]
+            },
+            "diagnostics": {}
+        })
+        .to_string(),
+    )
+    .expect("write drifted probe");
+    let diff_text = run_cli_with_env(
+        tmpdir.path(),
+        &[
+            "doctor",
+            "cluster-report",
+            "--remote=login.example",
+            "--diff",
+            "--against",
+            baseline_path.to_str().expect("baseline"),
+        ],
+        &[("PATH", env_path.as_str())],
+    );
+    assert_success(&diff_text);
+    let diff_stdout = stdout_text(&diff_text);
+    assert!(
+        diff_stdout.contains("  + "),
+        "expected Added (+) tag:\n{diff_stdout}"
+    );
+    assert!(
+        diff_stdout.contains("  - "),
+        "expected Removed (-) tag:\n{diff_stdout}"
+    );
+    assert!(
+        diff_stdout.contains("  ~ "),
+        "expected Changed (~) tag:\n{diff_stdout}"
+    );
+
+    let check_json = run_cli_with_env(
+        tmpdir.path(),
+        &[
+            "doctor",
+            "cluster-report",
+            "--remote=login.example",
+            "--check",
+            "--format",
+            "json",
+            "--against",
+            baseline_path.to_str().expect("baseline"),
+        ],
+        &[("PATH", env_path.as_str())],
+    );
+    assert_failure(&check_json);
+    let check_payload: Value = serde_json::from_str(&stdout_text(&check_json)).expect("drift json");
+    assert_eq!(check_payload["drift"]["has_drift"], Value::Bool(true));
+    assert!(
+        stderr_text(&check_json).contains("cluster profile drift detected"),
+        "{}",
+        stderr_text(&check_json)
+    );
+
+    // 4. Matching probe reports no drift and --check succeeds.
+    fs::write(
+        &payload_file,
+        serde_json::json!({
+            "profile": {
+                "schema_version": 1,
+                "slurm_version": "23.02.1",
+                "mpi_types": ["pmix"],
+                "qos": ["normal"],
+                "gpu_models": ["A100"],
+                "partitions": [{"name": "legacy-part", "state": "up"}]
+            },
+            "diagnostics": {}
+        })
+        .to_string(),
+    )
+    .expect("write matching probe");
+    let no_drift = run_cli_with_env(
+        tmpdir.path(),
+        &[
+            "doctor",
+            "cluster-report",
+            "--remote=login.example",
+            "--check",
+            "--against",
+            baseline_path.to_str().expect("baseline"),
+        ],
+        &[("PATH", env_path.as_str())],
+    );
+    assert_success(&no_drift);
+    assert!(
+        stdout_text(&no_drift).contains("drift: none"),
+        "{}",
+        stdout_text(&no_drift)
+    );
+}

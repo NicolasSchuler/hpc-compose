@@ -513,4 +513,293 @@ services:
             "job-id TAB completion must stay scoped to the selected compose file's metadata root"
         );
     }
+
+    #[test]
+    fn partition_and_resources_completion_collect_from_settings_and_cluster_profile() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let settings = tmpdir.path().join("settings.toml");
+        fs::write(
+            &settings,
+            r#"
+version = 1
+[resource_profiles.small-gpu]
+partition = "gpu-short"
+gpus = 1
+[resource_profiles.large-cpu]
+partition = "cpu-batch"
+"#,
+        )
+        .expect("write settings");
+        let profile_path = tmpdir
+            .path()
+            .join(hpc_compose::cluster::CLUSTER_PROFILE_RELATIVE_PATH);
+        fs::create_dir_all(profile_path.parent().expect("parent")).expect("mkdir");
+        fs::write(
+            &profile_path,
+            r#"
+schema_version = 1
+[[partitions]]
+name = "gpu-a100"
+[[partitions]]
+name = "gpu-short"
+"#,
+        )
+        .expect("write cluster profile");
+        let compose = tmpdir.path().join("compose.yaml");
+        fs::write(&compose, "services:\n  app:\n    image: alpine\n").expect("write compose");
+
+        let options = GlobalCommandOptions {
+            settings_file: Some(settings),
+            ..GlobalCommandOptions::default()
+        };
+
+        let partitions = collect_completion_values(
+            &options,
+            CompletionValueKind::Partition,
+            std::slice::from_ref(&compose),
+            None,
+        );
+        assert_eq!(
+            partitions,
+            BTreeSet::from([
+                "cpu-batch".to_string(),
+                "gpu-a100".to_string(),
+                "gpu-short".to_string(),
+            ])
+        );
+
+        let resources = collect_completion_values(
+            &options,
+            CompletionValueKind::Resources,
+            std::slice::from_ref(&compose),
+            None,
+        );
+        assert_eq!(
+            resources,
+            BTreeSet::from(["large-cpu".to_string(), "small-gpu".to_string()])
+        );
+        assert!(resource_profile_candidates(None).is_empty());
+    }
+
+    #[test]
+    fn service_completion_supports_multi_file_reset_and_steps_key() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let base = tmpdir.path().join("base.yaml");
+        let overlay = tmpdir.path().join("overlay.yaml");
+        fs::write(
+            &base,
+            "services:\n  db:\n    image: postgres\n  api:\n    image: alpine\n",
+        )
+        .expect("write base");
+        fs::write(
+            &overlay,
+            "services:\n  db: !reset\n  worker:\n    image: alpine\n",
+        )
+        .expect("write overlay");
+
+        let merged = collect_completion_values(
+            &GlobalCommandOptions::default(),
+            CompletionValueKind::Service,
+            &[base, overlay],
+            None,
+        );
+        assert_eq!(
+            merged,
+            BTreeSet::from(["api".to_string(), "worker".to_string()])
+        );
+
+        // `steps:` alias instead of `services:`
+        let steps_file = tmpdir.path().join("steps.yaml");
+        fs::write(
+            &steps_file,
+            "steps:\n  prep:\n    image: alpine\n  train:\n    image: alpine\n",
+        )
+        .expect("write steps");
+        let steps_candidates = collect_completion_values(
+            &GlobalCommandOptions::default(),
+            CompletionValueKind::Service,
+            std::slice::from_ref(&steps_file),
+            None,
+        );
+        assert_eq!(
+            steps_candidates,
+            BTreeSet::from(["prep".to_string(), "train".to_string()])
+        );
+
+        // Empty / invalid YAML fails quietly
+        let empty = tmpdir.path().join("empty.yaml");
+        fs::write(&empty, "name: only-name\n").expect("write empty");
+        assert!(
+            collect_completion_values(
+                &GlobalCommandOptions::default(),
+                CompletionValueKind::Service,
+                std::slice::from_ref(&empty),
+                None,
+            )
+            .is_empty()
+        );
+        assert!(service_candidates(None, &[tmpdir.path().join("missing.yaml")]).is_empty());
+    }
+
+    #[test]
+    fn job_id_and_bundle_completion_cover_sorting_named_legacy_and_missing_manifests() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let local_image = tmpdir.path().join("local.sqsh");
+        fs::write(&local_image, "sqsh").expect("local image");
+        let compose = tmpdir.path().join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                "name: demo\nservices:\n  app:\n    image: {}\n    command: /bin/true\nslurm:\n  cache_dir: {}\n",
+                local_image.display(),
+                tmpdir.path().join("cache").display()
+            ),
+        )
+        .expect("write compose");
+
+        let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+        let mut rec_old = hpc_compose::job::repository::build_submission_record(
+            &compose,
+            tmpdir.path(),
+            &tmpdir.path().join("10001.sbatch"),
+            &plan,
+            "10001",
+        )
+        .expect("rec old");
+        rec_old.submitted_at = 1_700_000_000;
+        hpc_compose::job::repository::write_submission_record(&rec_old).expect("write old");
+
+        let mut rec_new = hpc_compose::job::repository::build_submission_record(
+            &compose,
+            tmpdir.path(),
+            &tmpdir.path().join("10002.sbatch"),
+            &plan,
+            "10002",
+        )
+        .expect("rec new");
+        rec_new.submitted_at = 1_700_086_400;
+        hpc_compose::job::repository::write_submission_record(&rec_new).expect("write new");
+
+        // Verify scoped_submission_records sorts newest submitted_at first
+        let records = scoped_submission_records(None, Some(&compose));
+        assert_eq!(
+            records
+                .iter()
+                .map(|r| r.job_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["10002", "10001"]
+        );
+
+        // Missing manifest -> empty bundle candidates
+        assert!(
+            collect_completion_values(
+                &GlobalCommandOptions::default(),
+                CompletionValueKind::Bundle,
+                std::slice::from_ref(&compose),
+                Some("10002"),
+            )
+            .is_empty()
+        );
+
+        // Named bundles in manifest
+        let named_manifest_path = artifact_manifest_path_for_record(&rec_new);
+        fs::create_dir_all(named_manifest_path.parent().expect("manifest parent")).expect("mkdir");
+        fs::write(
+            &named_manifest_path,
+            serde_json::json!({
+                "schema_version": 1,
+                "job_id": "10002",
+                "collect_policy": "on_success",
+                "collected_at": "2026-01-01T00:00:00Z",
+                "job_outcome": "completed",
+                "declared_source_patterns": [],
+                "matched_source_paths": [],
+                "copied_relative_paths": [],
+                "files": [],
+                "bundles": {
+                    "checkpoints": {
+                        "declared_source_patterns": [],
+                        "matched_source_paths": [],
+                        "copied_relative_paths": [],
+                        "files": [],
+                        "warnings": []
+                    },
+                    "metrics": {
+                        "declared_source_patterns": [],
+                        "matched_source_paths": [],
+                        "copied_relative_paths": [],
+                        "files": [],
+                        "warnings": []
+                    }
+                },
+                "warnings": []
+            })
+            .to_string(),
+        )
+        .expect("write named manifest");
+        let named = collect_completion_values(
+            &GlobalCommandOptions::default(),
+            CompletionValueKind::Bundle,
+            std::slice::from_ref(&compose),
+            None,
+        );
+        assert_eq!(
+            named,
+            BTreeSet::from(["checkpoints".to_string(), "metrics".to_string()])
+        );
+
+        // Legacy manifest (bundles empty, declared_source_patterns non-empty -> "default")
+        let legacy_manifest_path = artifact_manifest_path_for_record(&rec_old);
+        fs::create_dir_all(legacy_manifest_path.parent().expect("manifest parent")).expect("mkdir");
+        fs::write(
+            &legacy_manifest_path,
+            serde_json::json!({
+                "schema_version": 1,
+                "job_id": "10001",
+                "collect_policy": "on_success",
+                "collected_at": "2026-01-01T00:00:00Z",
+                "job_outcome": "completed",
+                "declared_source_patterns": ["out/**"],
+                "matched_source_paths": [],
+                "copied_relative_paths": [],
+                "files": [],
+                "bundles": {},
+                "warnings": []
+            })
+            .to_string(),
+        )
+        .expect("write legacy manifest");
+        let legacy = collect_completion_values(
+            &GlobalCommandOptions::default(),
+            CompletionValueKind::Bundle,
+            std::slice::from_ref(&compose),
+            Some("10001"),
+        );
+        assert_eq!(legacy, BTreeSet::from(["default".to_string()]));
+
+        // Corrupt manifest fails quietly
+        fs::write(&legacy_manifest_path, "{not-json").expect("corrupt manifest");
+        assert!(
+            collect_completion_values(
+                &GlobalCommandOptions::default(),
+                CompletionValueKind::Bundle,
+                std::slice::from_ref(&compose),
+                Some("10001"),
+            )
+            .is_empty()
+        );
+
+        // write_candidates with empty prefix outputs all sorted candidates
+        let mut all_out = Vec::new();
+        write_candidates(
+            &mut all_out,
+            &BTreeSet::from(["b".to_string(), "a".to_string()]),
+            "",
+        )
+        .expect("write all");
+        assert_eq!(String::from_utf8(all_out).expect("utf8"), "a\nb\n");
+        assert!(!valid_candidate(""));
+        assert!(!valid_candidate("bad\nname"));
+        assert!(!valid_candidate("bad\rname"));
+    }
 }

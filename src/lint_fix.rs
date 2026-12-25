@@ -2428,4 +2428,477 @@ services:
             Some("service_started")
         );
     }
+
+    #[test]
+    fn ast_migration_formats_all_v1_integer_duration_fields_to_human_strings() {
+        let v1 = r#"version: "1"
+x-slurm:
+  time: "01:00:00"
+  after_job: "12345"
+  teardown_grace_seconds: 90
+  signal:
+    name: USR1
+    at_seconds: 120
+  metrics:
+    enabled: true
+    interval_seconds: 30
+  watchdog:
+    enabled: true
+    grace_period_seconds: 3600
+    gpu:
+      window_seconds: 180
+    cpu:
+      window_seconds: 45
+  artifacts:
+    digest_timeout_seconds: 300
+  phases:
+    - name: warmup
+      enter: "app:started"
+      min_seconds: 60
+      expect_seconds: 7200
+      warn_after_seconds: 15
+      watchdog:
+        gpu:
+          window_seconds: 90
+        cpu:
+          window_seconds: 0
+services:
+  app:
+    image: python:3.12
+    readiness:
+      type: sleep
+      timeout_seconds: 45
+      duration: 10
+    assert:
+      max_duration_seconds: 600
+    x-slurm:
+      failure_policy:
+        mode: restart_on_failure
+        backoff_seconds: 15
+        window_seconds: 600
+"#;
+        let outcome = migrate_v1_yaml_text_detailed(v1).expect("migrate v1 durations");
+        assert!(outcome.changed);
+        let parsed: serde_norway::Value =
+            serde_norway::from_str(&outcome.text).expect("migrated yaml parses");
+        assert_eq!(parsed["slurm"]["teardown_grace"].as_str(), Some("90s"));
+        assert_eq!(parsed["slurm"]["signal"]["at"].as_str(), Some("2m"));
+        assert_eq!(parsed["slurm"]["metrics"]["interval"].as_str(), Some("30s"));
+        assert_eq!(
+            parsed["slurm"]["watchdog"]["grace_period"].as_str(),
+            Some("1h")
+        );
+        assert_eq!(
+            parsed["slurm"]["watchdog"]["gpu"]["window"].as_str(),
+            Some("3m")
+        );
+        assert_eq!(
+            parsed["slurm"]["watchdog"]["cpu"]["window"].as_str(),
+            Some("45s")
+        );
+        assert_eq!(
+            parsed["slurm"]["artifacts"]["digest_timeout"].as_str(),
+            Some("5m")
+        );
+        let phase = &parsed["slurm"]["phases"][0];
+        assert_eq!(phase["min"].as_str(), Some("1m"));
+        assert_eq!(phase["expect"].as_str(), Some("2h"));
+        assert_eq!(phase["warn_after"].as_str(), Some("15s"));
+        assert_eq!(phase["watchdog"]["gpu"]["window"].as_str(), Some("90s"));
+        assert_eq!(phase["watchdog"]["cpu"]["window"].as_u64(), Some(0));
+
+        let app = &parsed["services"]["app"];
+        assert_eq!(app["readiness"]["timeout"].as_str(), Some("45s"));
+        assert_eq!(app["readiness"]["duration"].as_str(), Some("10s"));
+        assert_eq!(app["assert"]["max_duration"].as_str(), Some("10m"));
+        assert_eq!(
+            app["slurm"]["failure_policy"]["backoff"].as_str(),
+            Some("15s")
+        );
+        assert_eq!(
+            app["slurm"]["failure_policy"]["window"].as_str(),
+            Some("10m")
+        );
+    }
+
+    #[test]
+    fn restrict_fixes_to_leaf_source_handles_multi_edge_inherited_and_flow_unsupported_sources() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let base_path = tmp.path().join("base.yaml");
+        fs::write(
+            &base_path,
+            r#"runtime:
+  backend: host
+services:
+  dep_a:
+    command: ["true"]
+  dep_b:
+    command: ["true"]
+  inherited_svc:
+    command: ["true"]
+    depends_on:
+      - dep_a
+"#,
+        )
+        .expect("write base");
+
+        let leaf_path = tmp.path().join("compose.yaml");
+        let leaf_yaml = r#"extends: base.yaml
+services:
+  multi:
+    command: ["true"]
+    depends_on:
+      - dep_a
+      - dep_b
+  flow_svc: {command: ["true"], depends_on: [dep_a]}
+"#;
+        fs::write(&leaf_path, leaf_yaml).expect("write leaf");
+
+        let vars = BTreeMap::new();
+        let spec = ComposeSpec::load_with_interpolation_vars_from_str(&leaf_path, leaf_yaml, &vars)
+            .expect("load leaf");
+        let plan = crate::planner::build_plan(&leaf_path, spec).expect("plan");
+        let runtime_plan = crate::runtime_plan::build_runtime_plan(&plan);
+        let mut analysis =
+            crate::lint::analyze_plan_with_raw_spec(&plan, &runtime_plan, None, None);
+
+        restrict_fixes_to_leaf_source(&leaf_path, leaf_yaml, &plan, &vars, &mut analysis.findings)
+            .expect("restrict");
+
+        // Multi-edge service keeps both findings fixable (second edge hits `Ok(None) if service_changed`).
+        let multi_fixable = analysis
+            .findings
+            .iter()
+            .filter(|f| {
+                f.code == RULE_HPC006.code
+                    && f.service.as_deref() == Some("multi")
+                    && f.fix.is_some()
+            })
+            .count();
+        assert_eq!(multi_fixable, 2);
+
+        // Inherited edge is downgraded with Inherited recommendation.
+        let inherited = analysis
+            .findings
+            .iter()
+            .find(|f| f.code == RULE_HPC006.code && f.service.as_deref() == Some("inherited_svc"))
+            .expect("inherited finding");
+        assert!(inherited.fix.is_none());
+        assert!(
+            inherited
+                .recommendation
+                .as_deref()
+                .is_some_and(|r| r.contains("extends source")),
+            "{:?}",
+            inherited.recommendation
+        );
+
+        // Flow-style service cannot be located line-by-line -> downgraded as UnsupportedSource.
+        let flow = analysis
+            .findings
+            .iter()
+            .find(|f| f.code == RULE_HPC006.code && f.service.as_deref() == Some("flow_svc"))
+            .expect("flow finding");
+        assert!(flow.fix.is_none());
+        assert!(
+            flow.recommendation
+                .as_deref()
+                .is_some_and(|r| r.contains("cannot safely rewrite this depends_on source shape")),
+            "{:?}",
+            flow.recommendation
+        );
+    }
+
+    #[test]
+    fn collect_migration_files_resolves_top_service_mapping_absolute_and_cyclic_extends() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let sub = tmp.path().join("sub");
+        fs::create_dir_all(&sub).expect("mkdir sub");
+
+        let abs_shared = sub.join("abs-shared.yaml");
+        let helper = tmp.path().join("helper.yaml");
+        let base = tmp.path().join("base.yaml");
+        let leaf = tmp.path().join("leaf.yaml");
+
+        // Create a cycle: base -> leaf -> base, plus service string file, mapping {file, service}, and absolute path.
+        fs::write(&abs_shared, "services:\n  tpl:\n    image: alpine:3.20\n").expect("write abs");
+        fs::write(
+            &helper,
+            format!(
+                "steps:\n  worker:\n    extends:\n      file: {}\n      service: tpl\n",
+                abs_shared.display()
+            ),
+        )
+        .expect("write helper");
+        fs::write(
+            &base,
+            "extends: leaf.yaml\nservices:\n  svc:\n    extends: helper.yaml\n  local_ref:\n    extends: svc\n",
+        )
+        .expect("write base");
+        fs::write(
+            &leaf,
+            "extends: base.yaml\nservices:\n  app:\n    image: alpine:3.20\n",
+        )
+        .expect("write leaf");
+
+        let collected = collect_migration_files(std::slice::from_ref(&leaf)).expect("collect");
+        assert_eq!(collected.len(), 4, "collected: {collected:?}");
+        // Dependencies come before their dependents; cycle terminates cleanly.
+        assert_eq!(collected.last(), Some(&leaf));
+        assert!(collected.contains(&abs_shared));
+        assert!(collected.contains(&helper));
+        assert!(collected.contains(&base));
+
+        // resolve_relative_extends handles both absolute and relative paths.
+        assert_eq!(
+            resolve_relative_extends(&leaf, abs_shared.to_str().unwrap()),
+            abs_shared
+        );
+        assert_eq!(
+            resolve_relative_extends(&leaf, "helper.yaml"),
+            tmp.path().join("helper.yaml")
+        );
+    }
+
+    #[test]
+    fn rewrite_slurm_complete_on_covers_empty_map_comment_flow_error_eof_and_empty_input() {
+        // Inline `slurm: {}` with trailing comment expands cleanly.
+        let empty_map = "slurm: {}  # placeholder\nservices:\n  driver:\n    image: alpine:3.20\n";
+        let out_empty = rewrite_slurm_complete_on(empty_map, "driver")
+            .expect("ok")
+            .expect("changed")
+            .new_text;
+        assert_eq!(
+            out_empty,
+            "slurm:  # placeholder\n  complete_on: driver\nservices:\n  driver:\n    image: alpine:3.20\n"
+        );
+
+        // Inline flow mapping with entries refuses unsafe insertion.
+        let flow = "slurm: {time: \"00:10:00\"}\nservices:\n  driver:\n    image: alpine:3.20\n";
+        let err_flow = rewrite_slurm_complete_on(flow, "driver").expect_err("flow refused");
+        assert!(err_flow.to_string().contains("inline flow slurm mapping"));
+
+        // Missing `slurm:` without trailing newline appends newline + block.
+        let no_nl = "services:\n  driver:\n    image: alpine:3.20";
+        let out_no_nl = rewrite_slurm_complete_on(no_nl, "driver")
+            .expect("ok")
+            .expect("changed")
+            .new_text;
+        assert_eq!(
+            out_no_nl,
+            "services:\n  driver:\n    image: alpine:3.20\nslurm:\n  complete_on: driver\n"
+        );
+
+        // Existing `slurm:` block at EOF without trailing newline inserts newline before key.
+        let slurm_eof =
+            "services:\n  driver:\n    image: alpine:3.20\nslurm:\n  time: \"00:05:00\"";
+        let out_eof = rewrite_slurm_complete_on(slurm_eof, "driver")
+            .expect("ok")
+            .expect("changed")
+            .new_text;
+        assert_eq!(
+            out_eof,
+            "services:\n  driver:\n    image: alpine:3.20\nslurm:\n  time: \"00:05:00\"\n  complete_on: driver\n"
+        );
+
+        // Empty source errors cleanly.
+        let err_empty = rewrite_slurm_complete_on("", "driver").expect_err("empty source");
+        assert!(err_empty.to_string().contains("compose source is empty"));
+    }
+
+    #[test]
+    fn surgical_v1_migration_handles_notify_email_version_launcher_x_runtime_and_fallbacks() {
+        let surgical_v1 = r#"# keep header
+version: "1"
+x-slurm:
+  teardown_grace_seconds: 30
+  notify:
+    email:
+      # mail comment
+      to: ops@hpc.example
+steps:
+  app:
+    image: python:3.12
+    x-runtime:
+      # prep comment
+      prepare:
+        commands:
+          - pip install torch
+    x-slurm:
+      mpi:
+        type: pmix
+        launcher: srun
+"#;
+        let out = try_surgical_v1_migration(surgical_v1).expect("surgical succeeded");
+        assert!(!out.contains("version:"));
+        assert!(!out.contains("launcher:"));
+        assert!(!out.contains("x-runtime:"));
+        assert!(!out.contains("x-slurm:"));
+        assert!(!out.contains("steps:"));
+        assert!(!out.contains("email:"));
+        assert!(out.contains("services:"));
+        assert!(out.contains("teardown_grace: 30"));
+        assert!(out.contains("    to: ops@hpc.example"));
+        assert!(out.contains("    prepare:"));
+        assert!(out.contains("# mail comment"));
+        assert!(out.contains("# prep comment"));
+
+        // Also drop single-quoted/unquoted version: 1 and quoted launcher: "srun" / 'srun', plus x-enroot: prepare.
+        let variants = "version: 1\nservices:\n  app:\n    x-enroot:\n      prepare:\n        commands: [\"true\"]\n    x-slurm:\n      mpi:\n        type: pmix\n        launcher: 'srun'\n";
+        let out_v = try_surgical_v1_migration(variants).expect("surgical variants");
+        assert!(!out_v.contains("version:"));
+        assert!(!out_v.contains("launcher:"));
+        assert!(!out_v.contains("x-enroot:"));
+        assert!(out_v.contains("    prepare:"));
+
+        // Sibling key under x-runtime: or non-prepare first key falls back to None.
+        let sibling = "services:\n  app:\n    x-runtime:\n      prepare:\n        commands: [\"true\"]\n      other: 1\n";
+        assert!(try_surgical_v1_migration(sibling).is_none());
+        let non_prepare = "services:\n  app:\n    x-enroot:\n      extra: 1\n";
+        assert!(try_surgical_v1_migration(non_prepare).is_none());
+
+        // Structural legacy constructs fall back to AST (None).
+        for fallback_snippet in [
+            "x-env:\n  modules: [cuda]\nservices:\n  app:\n    image: alpine\n",
+            "services:\n  app:\n    image: alpine\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n",
+            "x-slurm:\n  after_job: \"10\"\nservices:\n  app:\n    image: alpine\n",
+            "x-slurm:\n  dependency: singleton\nservices:\n  app:\n    image: alpine\n",
+            "x-slurm:\n  dependency: \"singleton\"\nservices:\n  app:\n    image: alpine\n",
+            "x-slurm:\n  dependency: 'singleton'\nservices:\n  app:\n    image: alpine\n",
+        ] {
+            assert!(
+                try_surgical_v1_migration(fallback_snippet).is_none(),
+                "expected fallback for:\n{fallback_snippet}"
+            );
+        }
+
+        // Clean v2 document reports changed = false.
+        let clean_v2 = "services:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n";
+        let unchanged = migrate_v1_yaml_text_detailed(clean_v2).expect("v2 noop");
+        assert!(!unchanged.changed);
+        assert!(!unchanged.lost_comments_or_anchors);
+    }
+
+    #[test]
+    fn count_non_header_comments_and_anchors_ignores_quotes_and_block_scalars() {
+        let body = r#"
+# full-line comment 1
+services:
+  base: &defaults
+    image: "python:3.12 # not a comment &not_anchor \"escaped\""
+    working_dir: '/tmp/it''s # not a comment &not_anchor'
+    script: |
+      # inside block scalar
+      echo &not_anchor
+  worker:
+    <<: *defaults
+    command: ["true"] # inline comment 2
+    env: &env_anchor {A: "1"}
+"#;
+        assert_eq!(count_non_header_comments_and_anchors(body), (2, 2));
+
+        // Anchors-only and comment-only singular messages during AST fallback.
+        let anchors_only = "x-slurm:\n  after_job: \"42\"\nservices:\n  a: &a\n    image: alpine:3.20\n  b:\n    <<: *a\n";
+        let out_a = migrate_v1_yaml_text_detailed(anchors_only).expect("migrate anchors");
+        assert!(out_a.lost_comments_or_anchors);
+        assert!(
+            out_a
+                .notes
+                .iter()
+                .any(|n| n.contains("1 anchor outside the file header")),
+            "{:?}",
+            out_a.notes
+        );
+
+        let comment_only = "x-slurm:\n  after_job: \"42\"\n  # one note\nservices:\n  a:\n    image: alpine:3.20\n";
+        let out_c = migrate_v1_yaml_text_detailed(comment_only).expect("migrate comment");
+        assert!(out_c.lost_comments_or_anchors);
+        assert!(
+            out_c
+                .notes
+                .iter()
+                .any(|n| n.contains("1 comment outside the file header")),
+            "{:?}",
+            out_c.notes
+        );
+    }
+
+    #[test]
+    fn single_dollar_detection_and_sh_lc_command_to_script_upgrade() {
+        assert!(has_single_dollar_var_reference("echo $FOO"));
+        assert!(has_single_dollar_var_reference("echo ${BAR:-1}"));
+        assert!(has_single_dollar_var_reference("echo $_UNDERSCORE"));
+        assert!(has_single_dollar_var_reference("$$ESCAPED then $REAL"));
+        assert!(!has_single_dollar_var_reference("echo $$FOO $${BAR}"));
+        assert!(!has_single_dollar_var_reference("echo $1 $$ plain"));
+
+        let yaml = r#"services:
+  upgraded:
+    image: alpine:3.20
+    command: ["/bin/sh", "-lc", "echo $$HOME\necho done"]
+  kept_submit_var:
+    image: alpine:3.20
+    command: ["/bin/sh", "-lc", "echo $SUBMIT_VAR\necho done"]
+  kept_single_line:
+    image: alpine:3.20
+    command: ["/bin/sh", "-lc", "echo plain"]
+  kept_with_entrypoint:
+    image: alpine:3.20
+    entrypoint: ["/bin/sh"]
+    command: ["/bin/sh", "-lc", "echo $$HOME\necho done"]
+"#;
+        let mut doc: serde_norway::Value = serde_norway::from_str(yaml).expect("parse");
+        let mut notes = Vec::new();
+        assert!(upgrade_sh_lc_commands_to_script(&mut doc, &mut notes));
+        assert_eq!(
+            doc["services"]["upgraded"]["script"].as_str(),
+            Some("echo $HOME\necho done")
+        );
+        assert!(doc["services"]["upgraded"].get("command").is_none());
+        assert!(doc["services"]["kept_submit_var"].get("script").is_none());
+        assert!(doc["services"]["kept_single_line"].get("script").is_none());
+        assert!(
+            doc["services"]["kept_with_entrypoint"]
+                .get("script")
+                .is_none()
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("kept_submit_var") && n.contains("submit-host")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn quote_sexagesimal_time_lines_quotes_unquoted_times_and_skips_block_scalars() {
+        let input = concat!(
+            "slurm:\n",
+            "  time: 01:30:00  # walltime\r\n",
+            "  already_dq:\n",
+            "    time: \"00:10:00\"\n",
+            "  already_sq:\n",
+            "    time: '00:10:00'\n",
+            "  days:\n",
+            "    time: 1-02:30:00\n",
+            "services:\n",
+            "  app:\n",
+            "    script: |-\n",
+            "      time: 05:00:00\n",
+            "    other:\n",
+            "      time: 12:34",
+        );
+        let out = quote_sexagesimal_time_lines(input);
+        assert!(
+            out.contains("  time: \"01:30:00\"  # walltime\r\n"),
+            "{out}"
+        );
+        assert!(out.contains("    time: \"00:10:00\"\n"), "{out}");
+        assert!(out.contains("    time: '00:10:00'\n"), "{out}");
+        assert!(out.contains("    time: \"1-02:30:00\"\n"), "{out}");
+        // Inside block scalar must remain unquoted.
+        assert!(out.contains("      time: 05:00:00\n"), "{out}");
+        // EOF without trailing newline still quoted cleanly.
+        assert!(out.ends_with("      time: \"12:34\""), "{out}");
+    }
 }

@@ -448,3 +448,269 @@ pub(super) fn ensure_remote_binary(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn install_helpers_parse_versions_select_candidates_and_decide_actions() {
+        assert_eq!(
+            parse_version("hpc-compose 0.5.4-rc1+build"),
+            Some((0, 5, 4))
+        );
+        assert_eq!(parse_version("garbage"), None);
+        assert_eq!(
+            resolve_install_mode(RemoteInstallMode::Auto, Some("never")),
+            RemoteInstallMode::Never
+        );
+        assert_eq!(
+            resolve_install_mode(RemoteInstallMode::Never, Some("force")),
+            RemoteInstallMode::Force
+        );
+        assert_eq!(
+            resolve_install_mode(RemoteInstallMode::Never, Some("invalid")),
+            RemoteInstallMode::Never
+        );
+        assert!(
+            build_install_command_for_version("https://example.org/install.sh", Some("0.5.4"))
+                .contains("HPC_COMPOSE_VERSION=v0.5.4")
+        );
+        assert!(
+            !build_install_command_for_version("https://example.org/install.sh", None)
+                .contains("HPC_COMPOSE_VERSION=")
+        );
+
+        let selected = select_probe_candidate(
+            "/usr/bin/hpc-compose\thpc-compose 0.1.0\n/home/u/.local/bin/hpc-compose\thpc-compose 0.5.4\n",
+            (0, 5, 0),
+        )
+        .expect("selected");
+        assert_eq!(selected.path, "/home/u/.local/bin/hpc-compose");
+        assert_eq!(selected.version, Some((0, 5, 4)));
+
+        // Never mode errors when missing or too old.
+        assert!(remote_binary_action(RemoteInstallMode::Never, None, (0, 5, 0)).is_err());
+        let old = RemoteBinary {
+            path: "/usr/bin/hpc-compose".to_string(),
+            version: Some((0, 1, 0)),
+        };
+        assert!(remote_binary_action(RemoteInstallMode::Never, Some(&old), (0, 5, 0)).is_err());
+        assert_eq!(
+            remote_binary_action(RemoteInstallMode::Force, Some(&selected), (0, 5, 0))
+                .expect("force"),
+            RemoteAction::Install
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_remote_binary_covers_missing_install_ok_install_fail_too_old_and_post_missing() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let root = tmp.path();
+
+        // 1. MISSING -> install -> re-probe returns usable binary.
+        let marker = root.join("installed.flag");
+        let ssh_ok = root.join("ssh-install-ok");
+        crate::platform::write_test_script(
+            &ssh_ok,
+            &format!(
+                r#"#!/bin/sh
+case "$*" in
+  *"-G"*) exit 1 ;;
+  *"curl -fsSL"*) touch '{m}'; exit 0 ;;
+  *"command -v"*)
+    if [ -f '{m}' ]; then
+      printf '/home/u/.local/bin/hpc-compose\thpc-compose 9.9.9\n'
+    else
+      echo MISSING
+    fi
+    exit 0 ;;
+esac
+exit 0
+"#,
+                m = marker.display()
+            ),
+        );
+        let path = ensure_remote_binary(
+            &ssh_ok.display().to_string(),
+            &[],
+            "alice@cluster",
+            RemoteInstallMode::Auto,
+            true,
+        )
+        .expect("MISSING -> install -> ok");
+        assert_eq!(path, "/home/u/.local/bin/hpc-compose");
+        assert!(marker.is_file());
+
+        // 2. Install step fails -> EnvironmentError.
+        let ssh_install_fail = root.join("ssh-install-fail");
+        crate::platform::write_test_script(
+            &ssh_install_fail,
+            r#"#!/bin/sh
+case "$*" in
+  *"-G"*) exit 1 ;;
+  *"curl -fsSL"*) exit 22 ;;
+  *"command -v"*) echo MISSING; exit 0 ;;
+esac
+exit 0
+"#,
+        );
+        let err = ensure_remote_binary(
+            &ssh_install_fail.display().to_string(),
+            &[],
+            "alice@cluster",
+            RemoteInstallMode::Auto,
+            true,
+        )
+        .expect_err("install failure must error");
+        assert!(
+            err.downcast_ref::<crate::exit::EnvironmentError>()
+                .is_some()
+        );
+        assert!(
+            err.to_string()
+                .contains("failed to install hpc-compose on alice@cluster"),
+            "{err:#}"
+        );
+
+        // 3. Post-install returns 0.0.1 (too old) -> error.
+        let ssh_too_old = root.join("ssh-too-old");
+        let marker_old = root.join("old.flag");
+        crate::platform::write_test_script(
+            &ssh_too_old,
+            &format!(
+                r#"#!/bin/sh
+case "$*" in
+  *"-G"*) exit 1 ;;
+  *"curl -fsSL"*) touch '{m}'; exit 0 ;;
+  *"command -v"*)
+    if [ -f '{m}' ]; then
+      printf '/home/u/.local/bin/hpc-compose\thpc-compose 0.0.1\n'
+    else
+      echo MISSING
+    fi
+    exit 0 ;;
+esac
+exit 0
+"#,
+                m = marker_old.display()
+            ),
+        );
+        let old_err = ensure_remote_binary(
+            &ssh_too_old.display().to_string(),
+            &[],
+            "alice@cluster",
+            RemoteInstallMode::Auto,
+            true,
+        )
+        .expect_err("post-install 0.0.1 must fail");
+        assert!(
+            old_err
+                .to_string()
+                .contains("remote install produced hpc-compose 0.0.1"),
+            "{old_err:#}"
+        );
+
+        // 4. Post-install still MISSING -> error.
+        let ssh_still_missing = root.join("ssh-still-missing");
+        crate::platform::write_test_script(
+            &ssh_still_missing,
+            r#"#!/bin/sh
+case "$*" in
+  *"-G"*) exit 1 ;;
+  *"curl -fsSL"*) exit 0 ;;
+  *"command -v"*) echo MISSING; exit 0 ;;
+esac
+exit 0
+"#,
+        );
+        let missing_err = ensure_remote_binary(
+            &ssh_still_missing.display().to_string(),
+            &[],
+            "alice@cluster",
+            RemoteInstallMode::Auto,
+            true,
+        )
+        .expect_err("post-install MISSING must fail");
+        assert!(
+            missing_err
+                .to_string()
+                .contains("remote install did not produce a usable hpc-compose"),
+            "{missing_err:#}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_remote_binary_with_preference_timeout_handles_timeout_and_nonzero_exit() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let root = tmp.path();
+
+        // 50ms timeout against a sleeping fake ssh -> EnvironmentError.
+        let ssh_hang = root.join("ssh-hang");
+        crate::platform::write_test_script(
+            &ssh_hang,
+            r#"#!/bin/sh
+case "$*" in
+  *"-G"*) exit 1 ;;
+esac
+sleep 2
+exit 0
+"#,
+        );
+        let timeout_err = probe_remote_binary_with_preference_timeout(
+            &ssh_hang.display().to_string(),
+            &[],
+            "alice@hang",
+            ProbePreference::PathFirst,
+            (0, 5, 0),
+            Duration::from_millis(50),
+        )
+        .expect_err("hanging probe must time out");
+        assert!(
+            timeout_err
+                .downcast_ref::<crate::exit::EnvironmentError>()
+                .is_some()
+        );
+        assert!(
+            timeout_err
+                .to_string()
+                .contains("timed out probing the remote hpc-compose on alice@hang"),
+            "{timeout_err:#}"
+        );
+
+        // Non-zero exit from fake ssh -> EnvironmentError including stderr.
+        let ssh_fail = root.join("ssh-fail");
+        crate::platform::write_test_script(
+            &ssh_fail,
+            r#"#!/bin/sh
+case "$*" in
+  *"-G"*) exit 1 ;;
+esac
+echo "ssh: connect to host badhost port 22: Connection refused" >&2
+exit 255
+"#,
+        );
+        let fail_err = probe_remote_binary_with_preference_timeout(
+            &ssh_fail.display().to_string(),
+            &[],
+            "alice@badhost",
+            ProbePreference::PathFirst,
+            (0, 5, 0),
+            Duration::from_secs(2),
+        )
+        .expect_err("nonzero ssh probe must fail");
+        assert!(
+            fail_err
+                .downcast_ref::<crate::exit::EnvironmentError>()
+                .is_some()
+        );
+        assert!(
+            fail_err.to_string().contains("Connection refused"),
+            "{fail_err:#}"
+        );
+        let _ = fs::remove_file(&ssh_hang);
+    }
+}

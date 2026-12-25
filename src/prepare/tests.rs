@@ -3631,3 +3631,472 @@ fn runtime_verify_apptainer_sif_invokes_offline_verify() {
     let logged = fs::read_to_string(&log).expect("log");
     assert!(logged.contains("verify --local"), "{logged}");
 }
+
+#[test]
+fn prepare_backend_covers_pyxis_sif_errors_fakeroot_mounts_and_temp_cleanup() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+
+    // 1. Pyxis backend rejects LocalSif image source
+    let sif_path = tmpdir.path().join("legacy.sif");
+    fs::write(&sif_path, b"sif").expect("sif");
+    let mut pyxis_sif_svc = fake_service(tmpdir.path());
+    pyxis_sif_svc.prepare = None;
+    pyxis_sif_svc.runtime_image = sif_path.clone();
+    pyxis_sif_svc.source = ImageSource::LocalSif(sif_path.clone());
+    let fake_enroot = write_fake_enroot(tmpdir.path(), &tmpdir.path().join("noop.log"));
+    let pyxis_sif_plan = RuntimePlan {
+        name: "pyxis-sif".into(),
+        cache_dir: tmpdir.path().join("cache-pyxis-sif"),
+        runtime: RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![pyxis_sif_svc],
+    };
+    let err = prepare_runtime_plan(
+        &pyxis_sif_plan,
+        &PrepareOptions {
+            enroot_bin: fake_enroot.display().to_string(),
+            ..test_prepare_options()
+        },
+    )
+    .expect_err("pyxis must reject LocalSif");
+    assert!(
+        err.to_string()
+            .contains("requires Enroot-compatible images"),
+        "{err:#}"
+    );
+
+    // 2. SifBackend::initialize rejects non-SIF backend and unwritable cache dir
+    let err = super::backend::SifBackend::initialize(&pyxis_sif_plan, &test_prepare_options())
+        .err()
+        .expect("SifBackend must reject Pyxis plan");
+    assert!(err.to_string().contains("is not a SIF runtime"), "{err:#}");
+
+    let blocked_sif_cache = tmpdir.path().join("blocked-sif-cache");
+    fs::create_dir_all(&blocked_sif_cache).expect("blocked sif cache dir");
+    fs::write(blocked_sif_cache.join("apptainer-cache"), b"not-a-dir")
+        .expect("block apptainer dir");
+    let bad_sif_cache_plan = RuntimePlan {
+        name: "bad-sif-cache".into(),
+        cache_dir: blocked_sif_cache,
+        runtime: RuntimeConfig {
+            backend: RuntimeBackend::Apptainer,
+            ..RuntimeConfig::default()
+        },
+        slurm: SlurmConfig::default(),
+        ordered_services: Vec::new(),
+    };
+    let err = super::backend::SifBackend::initialize(
+        &bad_sif_cache_plan,
+        &PrepareOptions {
+            apptainer_bin: fake_enroot.display().to_string(),
+            ..test_prepare_options()
+        },
+    )
+    .err()
+    .expect("file cache_dir must fail Apptainer dir creation");
+    assert!(
+        err.to_string()
+            .contains("failed to create Apptainer cache directory"),
+        "{err:#}"
+    );
+
+    // 3. SifBackend with prepare.root = true passes --fakeroot
+    let fakeroot_dir = tmpdir.path().join("sif-fakeroot");
+    fs::create_dir_all(&fakeroot_dir).expect("fakeroot dir");
+    let fakeroot_log = fakeroot_dir.join("apptainer.log");
+    let fakeroot_fake = write_fake_sif_runtime(&fakeroot_dir, &fakeroot_log);
+    let mut fakeroot_plan = fake_sif_prepared_plan(&fakeroot_dir, false);
+    fakeroot_plan.ordered_services[0]
+        .prepare
+        .as_mut()
+        .expect("prepare")
+        .root = true;
+    prepare_runtime_plan(
+        &fakeroot_plan,
+        &PrepareOptions {
+            apptainer_bin: fakeroot_fake.display().to_string(),
+            ..test_prepare_options()
+        },
+    )
+    .expect("sif prepare with root=true should succeed");
+    let log_text = fs::read_to_string(&fakeroot_log).expect("read apptainer log");
+    assert!(log_text.contains("--fakeroot"), "{log_text}");
+
+    // 4. SifBackend build failure marks backend failed
+    let fail_sif_dir = tmpdir.path().join("sif-fail");
+    fs::create_dir_all(&fail_sif_dir).expect("fail sif dir");
+    let fail_apptainer = fail_sif_dir.join("apptainer-fail");
+    crate::platform::write_test_script(
+        &fail_apptainer,
+        "#!/bin/sh\necho 'build exploded' >&2\nexit 1\n",
+    );
+    let fail_sif_plan = fake_sif_prepared_plan(&fail_sif_dir, false);
+    let err = prepare_runtime_plan(
+        &fail_sif_plan,
+        &PrepareOptions {
+            apptainer_bin: fail_apptainer.display().to_string(),
+            ..test_prepare_options()
+        },
+    )
+    .expect_err("failing apptainer should fail prepare");
+    assert!(format!("{err:#}").contains("build exploded"), "{err:#}");
+
+    // 5. Pyxis stale file handle import error + Drop cleanup of leftover dir and file
+    let stale_dir = tmpdir.path().join("pyxis-stale");
+    fs::create_dir_all(&stale_dir).expect("stale dir");
+    let stale_enroot = stale_dir.join("enroot-stale");
+    crate::platform::write_test_script(
+        &stale_enroot,
+        "#!/bin/sh\nmkdir -p \"$ENROOT_TEMP_PATH/leftover-dir\"\ntouch \"$ENROOT_TEMP_PATH/leftover-file\"\necho 'Read failed because Stale file handle' >&2\nexit 1\n",
+    );
+    let stale_plan = RuntimePlan {
+        name: "stale".into(),
+        cache_dir: stale_dir.join("cache"),
+        runtime: RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![fake_service(&stale_dir)],
+    };
+    let err = prepare_runtime_plan(
+        &stale_plan,
+        &PrepareOptions {
+            enroot_bin: stale_enroot.display().to_string(),
+            ..test_prepare_options()
+        },
+    )
+    .expect_err("stale file handle import must fail");
+    let err_chain = format!("{err:#}");
+    assert!(
+        err_chain.contains("stale file handle") || err_chain.contains("enroot_temp_dir"),
+        "{err_chain}"
+    );
+
+    // 6. Pyxis prepare failure with mounts enriches error with bind-mount guidance
+    let mount_fail_dir = tmpdir.path().join("pyxis-mount-fail");
+    fs::create_dir_all(&mount_fail_dir).expect("mount fail dir");
+    let mount_fail_enroot = mount_fail_dir.join("enroot-mount-fail");
+    crate::platform::write_test_script(
+        &mount_fail_enroot,
+        r#"#!/bin/sh
+sub="$1"; shift
+case "$sub" in
+  import)
+    out=""
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi
+    done
+    mkdir -p "$(dirname "$out")"
+    echo "base" > "$out"
+    ;;
+  create) exit 0 ;;
+  start) echo "mount broke" >&2; exit 1 ;;
+  remove) exit 0 ;;
+esac
+"#,
+    );
+    let mut mount_svc = fake_service(&mount_fail_dir);
+    mount_svc.prepare.as_mut().expect("prepare").mounts = vec!["/host/src:/mnt/src".into()];
+    let mount_fail_plan = RuntimePlan {
+        name: "mount-fail".into(),
+        cache_dir: mount_fail_dir.join("cache"),
+        runtime: RuntimeConfig::default(),
+        slurm: SlurmConfig::default(),
+        ordered_services: vec![mount_svc],
+    };
+    let err = prepare_runtime_plan(
+        &mount_fail_plan,
+        &PrepareOptions {
+            enroot_bin: mount_fail_enroot.display().to_string(),
+            ..test_prepare_options()
+        },
+    )
+    .expect_err("start failure with mounts must fail");
+    assert!(
+        format!("{err:#}").contains("failed with bind mounts active"),
+        "{err:#}"
+    );
+
+    // 7. canonicalize_sif_remote_ref without scheme separator
+    assert_eq!(
+        super::backend::canonicalize_sif_remote_ref("ubuntu:24.04"),
+        "ubuntu:24.04"
+    );
+
+    // 8. options.rs fallback when enroot_temp_dir has an undefined env var
+    let mut opts = test_prepare_options();
+    opts.enroot_temp_dir = Some("${HPC_COMPOSE_DEFINITELY_UNSET_PREPARE_VAR_999}/tmp".into());
+    let resolved = super::options::resolved_enroot_temp_dir(&stale_plan, &opts);
+    assert!(
+        resolved
+            .display()
+            .to_string()
+            .contains("HPC_COMPOSE_DEFINITELY_UNSET_PREPARE_VAR_999"),
+        "{}",
+        resolved.display()
+    );
+}
+
+#[test]
+fn prepare_stream_covers_utf8_chunk_boundaries_read_error_tail_truncation_and_timeout() {
+    use super::stream::{StreamCtx, for_each_line_lossy, run_streamed_command_with_verbose};
+
+    // 1. Chunk-boundary UTF-8 handling: 2-byte, 4-byte, invalid lead (0xFF), 4 continuation bytes
+    let chunk_size = 16 * 1024;
+    for suffix in [
+        &[0xC3, 0xA9][..],             // 2-byte 'é' split across 16 KiB boundary
+        &[0xF0, 0x9F, 0x9A, 0x80][..], // 4-byte '🚀' split after 2 bytes
+        &[0xFF, b'x'][..],             // invalid lead byte 0xFF at boundary
+        &[0x80, 0x80, 0x80, 0x80][..], // 4 continuation bytes at boundary
+    ] {
+        let pad_len = chunk_size - 1;
+        let mut payload = vec![b'a'; pad_len];
+        if suffix.len() == 4 && suffix[0] == 0xF0 {
+            // Split 4-byte sequence after 2 bytes so continuation_count >= 1
+            payload.truncate(chunk_size - 2);
+        } else if suffix[0] == 0x80 {
+            payload.truncate(chunk_size - 4);
+        }
+        payload.extend_from_slice(suffix);
+        payload.push(b'\n');
+
+        let mut lines = Vec::new();
+        for_each_line_lossy(Cursor::new(payload), |line| lines.push(line));
+        assert!(!lines.is_empty());
+        let joined = lines.concat();
+        if suffix == [0xC3, 0xA9] {
+            assert!(joined.ends_with('é'), "2-byte utf8 must not corrupt");
+        } else if suffix == [0xF0, 0x9F, 0x9A, 0x80] {
+            assert!(joined.ends_with('🚀'), "4-byte utf8 must not corrupt");
+        }
+    }
+
+    // 2. Reader error stops cleanly
+    struct FailingReader;
+    impl std::io::Read for FailingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("simulated pipe break"))
+        }
+    }
+    let mut lines = Vec::new();
+    for_each_line_lossy(FailingReader, |line| lines.push(line));
+    assert!(lines.is_empty());
+
+    // 3. Nonexistent binary fails to spawn in verbose mode
+    let reporter = super::options::NoopPrepareReporter;
+    let stream = StreamCtx::quiet(&reporter, "svc");
+    let err = run_streamed_command_with_verbose(
+        Command::new("/nonexistent/hpc-compose-missing-prepare-bin"),
+        "/nonexistent/hpc-compose-missing-prepare-bin",
+        "spawn test",
+        &stream,
+        true,
+    )
+    .expect_err("nonexistent binary must fail to spawn");
+    assert!(err.to_string().contains("failed to execute"), "{err:#}");
+
+    // 4. Single stderr line exceeding 64 KiB hits StderrTailBuffer oversized-line branch
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let big_stderr = tmpdir.path().join("big-stderr.sh");
+    crate::platform::write_test_script(
+        &big_stderr,
+        "#!/bin/sh\npython3 -c 'import sys; sys.stderr.write(\"X\" * 70000 + \"\\n\")'\nexit 1\n",
+    );
+    let err = run_streamed_command_with_verbose(
+        Command::new(&big_stderr),
+        big_stderr.to_str().expect("utf8 path"),
+        "oversized stderr test",
+        &stream,
+        false,
+    )
+    .expect_err("big stderr script should exit 1");
+    assert!(format!("{err:#}").contains("XXXX"), "{err:#}");
+
+    // 5. Slow stdout child hits recv_timeout(50ms) timeout branch and joins stdout handle
+    let slow_stdout = tmpdir.path().join("slow-stdout.sh");
+    crate::platform::write_test_script(
+        &slow_stdout,
+        "#!/bin/sh\nsleep 0.12\necho 'delayed stdout line'\n",
+    );
+    run_streamed_command_with_verbose(
+        Command::new(&slow_stdout),
+        slow_stdout.to_str().expect("utf8 path"),
+        "slow stdout test",
+        &stream,
+        false,
+    )
+    .expect("slow stdout script should succeed");
+}
+
+#[test]
+fn prepare_transaction_covers_digest_cache_guards_staging_failures_and_trust_mismatch() {
+    use super::transaction::{
+        create_private_scratch_dir, run_base_artifact_transaction, write_artifact_digest_cache,
+    };
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+
+    // 1. write_artifact_digest_cache early returns: invalid sha, missing file, directory target
+    let target_file = tmpdir.path().join("valid.sqsh");
+    fs::write(&target_file, b"bytes").expect("target");
+    write_artifact_digest_cache(&target_file, "short");
+    write_artifact_digest_cache(&tmpdir.path().join("missing.sqsh"), &"a".repeat(64));
+    write_artifact_digest_cache(tmpdir.path(), &"a".repeat(64));
+
+    // 2. create_private_scratch_dir fails when parent directory is read-only
+    let ro_dir = tmpdir.path().join("ro-parent");
+    fs::create_dir_all(&ro_dir).expect("ro_dir");
+    fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).expect("chmod 555");
+    let ro_res = create_private_scratch_dir(&ro_dir.join("scratch"));
+    fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).expect("restore 755");
+    if unsafe { libc::geteuid() } != 0 {
+        let err = ro_res.expect_err("read-only parent must fail create_private_scratch_dir");
+        assert!(
+            err.to_string()
+                .contains("failed to create private preparation directory"),
+            "{err:#}"
+        );
+    }
+
+    let reporter = super::options::NoopPrepareReporter;
+    let svc = fake_service(tmpdir.path());
+
+    // 3. Build closure succeeds without writing staging file
+    let missing_stage_target = tmpdir.path().join("cache1/img.sqsh");
+    let mut refreshed = std::collections::HashSet::new();
+    let err = run_base_artifact_transaction(
+        &missing_stage_target,
+        &svc,
+        "k1",
+        false,
+        false,
+        None,
+        &mut refreshed,
+        &reporter,
+        |_staging| Ok(()),
+    )
+    .err()
+    .expect("build without output must fail");
+    assert!(
+        err.to_string().contains("did not produce staging artifact"),
+        "{err:#}"
+    );
+
+    // 4. Build closure creates a directory at staging path -> rejected as not a regular file
+    let dir_stage_target = tmpdir.path().join("cache2/img.sqsh");
+    let err = run_base_artifact_transaction(
+        &dir_stage_target,
+        &svc,
+        "k2",
+        false,
+        false,
+        None,
+        &mut refreshed,
+        &reporter,
+        |staging| {
+            fs::create_dir_all(staging)?;
+            Ok(())
+        },
+    )
+    .err()
+    .expect("directory at staging path must fail");
+    assert!(err.to_string().contains("is not a regular file"), "{err:#}");
+
+    // 5. Atomic rename failure when target is a non-empty directory
+    let rename_fail_target = tmpdir.path().join("cache3/img.sqsh");
+    fs::create_dir_all(rename_fail_target.join("nested")).expect("non-empty dir");
+    let err = run_base_artifact_transaction(
+        &rename_fail_target,
+        &svc,
+        "k3",
+        true,
+        false,
+        None,
+        &mut refreshed,
+        &reporter,
+        |staging| {
+            fs::write(staging, b"payload")?;
+            Ok(())
+        },
+    )
+    .err()
+    .expect("rename over non-empty dir must fail");
+    assert!(
+        err.to_string()
+            .contains("failed to atomically publish image artifact"),
+        "{err:#}"
+    );
+
+    // 6. Verification receipt mismatch and trust root mismatch under verify_cache_integrity
+    let verified_target = tmpdir.path().join("cache4/img.sqsh");
+    run_base_artifact_transaction(
+        &verified_target,
+        &svc,
+        "k4",
+        false,
+        false,
+        None,
+        &mut refreshed,
+        &reporter,
+        |staging| {
+            fs::write(staging, b"good-image-bytes")?;
+            Ok(())
+        },
+    )
+    .expect("seed base artifact");
+    let actual_sha = crate::cache::sha256_artifact_file(&verified_target).expect("sha");
+
+    // Record a receipt whose verified_artifact_sha256 disagrees with disk
+    let mut bad_receipt = crate::trust::ContainerVerificationReceipt {
+        backend: crate::trust::VerificationBackendKind::CosignOffline,
+        verified_artifact_sha256: "0".repeat(64),
+        verified_artifact_size_bytes: 16,
+        verified_at_unix: 1,
+        principal: "ci@example.org".into(),
+        key_fingerprint: "SHA256:test".into(),
+        namespace: "hpc-compose:container:v1".into(),
+        trust_root_sha256: Some("1".repeat(64)),
+        offline: true,
+    };
+    crate::cache::record_manifest_verification(&verified_target, bad_receipt.clone())
+        .expect("record bad receipt");
+    let err = run_base_artifact_transaction(
+        &verified_target,
+        &svc,
+        "k4",
+        false,
+        true,
+        Some(&"1".repeat(64)),
+        &mut refreshed,
+        &reporter,
+        |_| panic!("must not rebuild on reuse"),
+    )
+    .err()
+    .expect("mismatched receipt sha256 must fail");
+    assert!(
+        err.to_string()
+            .contains("does not match its recorded verification receipt"),
+        "{err:#}"
+    );
+
+    // Fix receipt sha256, then mismatch expected_trust_root_sha256
+    bad_receipt.verified_artifact_sha256 = actual_sha;
+    crate::cache::record_manifest_verification(&verified_target, bad_receipt)
+        .expect("record matching sha receipt");
+    let err = run_base_artifact_transaction(
+        &verified_target,
+        &svc,
+        "k4",
+        false,
+        true,
+        Some(&"2".repeat(64)),
+        &mut refreshed,
+        &reporter,
+        |_| panic!("must not rebuild on reuse"),
+    )
+    .err()
+    .expect("mismatched trust root must fail");
+    assert!(
+        err.to_string()
+            .contains("verified against a different trust root"),
+        "{err:#}"
+    );
+}

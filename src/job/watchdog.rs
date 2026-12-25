@@ -2746,4 +2746,768 @@ mod tests {
         );
         assert!(stale.message.contains("stale"), "{}", stale.message);
     }
+
+    #[test]
+    fn watchdog_enum_labels_warning_message_and_overall_status_and_message_cover_all_branches() {
+        assert_eq!(WatchdogStatus::Ok.as_str(), "ok");
+        assert_eq!(WatchdogStatus::Warning.as_str(), "warning");
+        assert_eq!(WatchdogStatus::Pending.as_str(), "pending");
+        assert_eq!(WatchdogStatus::Unavailable.as_str(), "unavailable");
+        assert_eq!(WatchdogResource::Gpu.as_str(), "gpu");
+        assert_eq!(WatchdogResource::Cpu.as_str(), "cpu");
+        assert_eq!(WatchdogClassification::Active.as_str(), "active");
+        assert_eq!(WatchdogClassification::Idle.as_str(), "idle");
+        assert_eq!(
+            WatchdogClassification::ResidentIdle.as_str(),
+            "resident_idle"
+        );
+        assert_eq!(
+            WatchdogClassification::WrapperStuck.as_str(),
+            "wrapper_stuck"
+        );
+        assert_eq!(WatchdogClassification::IoWaitLike.as_str(), "io_wait_like");
+        assert_eq!(
+            WatchdogClassification::InsufficientWindow.as_str(),
+            "insufficient_window"
+        );
+        assert_eq!(WatchdogClassification::NoSamples.as_str(), "no_samples");
+        assert_eq!(
+            WatchdogClassification::MissingComputeSignal.as_str(),
+            "missing_compute_signal"
+        );
+
+        let make_obs = |resource, status, classification, msg: &str| WatchdogObservation {
+            resource,
+            status,
+            classification,
+            window_seconds: 60,
+            observed_seconds: 60,
+            sample_count: 2,
+            mean_compute_pct: None,
+            max_compute_pct: None,
+            memory_resident_pct: None,
+            memory_signal: None,
+            message: msg.to_string(),
+        };
+
+        let warn_gpu = make_obs(
+            WatchdogResource::Gpu,
+            WatchdogStatus::Warning,
+            WatchdogClassification::Idle,
+            "gpu idle",
+        );
+        let warn_cpu = make_obs(
+            WatchdogResource::Cpu,
+            WatchdogStatus::Warning,
+            WatchdogClassification::WrapperStuck,
+            "cpu stuck",
+        );
+        let ok_gpu = make_obs(
+            WatchdogResource::Gpu,
+            WatchdogStatus::Ok,
+            WatchdogClassification::Active,
+            "gpu active",
+        );
+        let unavail_gpu = make_obs(
+            WatchdogResource::Gpu,
+            WatchdogStatus::Unavailable,
+            WatchdogClassification::MissingComputeSignal,
+            "gpu partial",
+        );
+        let pending_gpu = make_obs(
+            WatchdogResource::Gpu,
+            WatchdogStatus::Pending,
+            WatchdogClassification::NoSamples,
+            "gpu pending",
+        );
+
+        // Warning joins all warning messages.
+        let warn_obs = vec![warn_gpu.clone(), warn_cpu.clone()];
+        assert_eq!(overall_status(&warn_obs, &[]), WatchdogStatus::Warning);
+        assert_eq!(
+            overall_message(WatchdogStatus::Warning, &warn_obs, &[]),
+            "gpu idle; cpu stuck"
+        );
+
+        // Ok beats Pending/Unavailable when no Warning.
+        let ok_obs = vec![ok_gpu.clone(), unavail_gpu.clone()];
+        assert_eq!(overall_status(&ok_obs, &[]), WatchdogStatus::Ok);
+        assert_eq!(
+            overall_message(WatchdogStatus::Ok, &ok_obs, &[]),
+            "watchdog sees recent resource activity"
+        );
+
+        // Unavailable from observation vs notes vs fallback.
+        let unavail_obs = vec![unavail_gpu.clone(), pending_gpu.clone()];
+        assert_eq!(
+            overall_status(&unavail_obs, &[]),
+            WatchdogStatus::Unavailable
+        );
+        assert_eq!(
+            overall_message(WatchdogStatus::Unavailable, &unavail_obs, &[]),
+            "gpu partial"
+        );
+        let notes = vec!["skipped 2 malformed sampler rows".to_string()];
+        assert_eq!(
+            overall_status(std::slice::from_ref(&pending_gpu), &notes),
+            WatchdogStatus::Unavailable
+        );
+        assert_eq!(
+            overall_message(
+                WatchdogStatus::Unavailable,
+                std::slice::from_ref(&pending_gpu),
+                &notes
+            ),
+            "skipped 2 malformed sampler rows"
+        );
+        assert_eq!(
+            overall_message(WatchdogStatus::Unavailable, &[], &[]),
+            "watchdog sampler history unavailable"
+        );
+
+        // Pending from observation vs empty fallback.
+        assert_eq!(
+            overall_status(std::slice::from_ref(&pending_gpu), &[]),
+            WatchdogStatus::Pending
+        );
+        assert_eq!(
+            overall_message(WatchdogStatus::Pending, &[pending_gpu], &[]),
+            "gpu pending"
+        );
+        assert_eq!(overall_status(&[], &[]), WatchdogStatus::Pending);
+        assert_eq!(
+            overall_message(WatchdogStatus::Pending, &[], &[]),
+            "watchdog is collecting sampler history"
+        );
+
+        // WatchdogSnapshot::warning_message
+        let mut snap = WatchdogSnapshot {
+            enabled: true,
+            action: WatchdogAction::Warn,
+            status: WatchdogStatus::Ok,
+            message: "ok".to_string(),
+            grace_period_seconds: 60,
+            observations: Vec::new(),
+            telemetry_coverage: Vec::new(),
+            confidence_notes: Vec::new(),
+        };
+        assert_eq!(snap.warning_message(), None);
+        snap.status = WatchdogStatus::Warning;
+        snap.message = "idle gpu".to_string();
+        assert_eq!(snap.warning_message(), Some("idle gpu"));
+    }
+
+    #[test]
+    fn classify_resource_window_at_covers_no_samples_missing_compute_and_missing_memory_signals() {
+        // Empty -> NoSamples / Pending
+        let empty = BTreeMap::new();
+        let no_samples =
+            classify_resource_window_at(WatchdogResource::Gpu, &policy(), &empty, Some(60), None);
+        assert_eq!(no_samples.status, WatchdogStatus::Pending);
+        assert_eq!(no_samples.classification, WatchdogClassification::NoSamples);
+        assert!(no_samples.message.contains("no sampler samples yet"));
+
+        // Samples with memory only (no compute values) -> MissingComputeSignal / Pending
+        let no_compute_sample = ResourceWindowSample {
+            compute_values_pct: Vec::new(),
+            memory_resident_pct: Some(50.0),
+            memory_signal: Some("slurm_rss_alloc_tres"),
+        };
+        let missing_compute_samples = BTreeMap::from([
+            (
+                "2026-04-10T10:00:00Z".to_string(),
+                no_compute_sample.clone(),
+            ),
+            ("2026-04-10T10:01:00Z".to_string(), no_compute_sample),
+        ]);
+        let missing_compute = classify_resource_window_at(
+            WatchdogResource::Cpu,
+            &policy(),
+            &missing_compute_samples,
+            Some(60),
+            None,
+        );
+        assert_eq!(missing_compute.status, WatchdogStatus::Pending);
+        assert_eq!(
+            missing_compute.classification,
+            WatchdogClassification::MissingComputeSignal
+        );
+        assert!(
+            missing_compute
+                .message
+                .contains("no compute-utilization signal")
+        );
+
+        // GPU low compute with memory_resident_pct = None -> Idle
+        let low_no_mem = BTreeMap::from([
+            ("2026-04-10T10:00:00Z".to_string(), sample(0.5, None)),
+            ("2026-04-10T10:01:00Z".to_string(), sample(0.2, None)),
+        ]);
+        let gpu_idle_no_mem = classify_resource_window_at(
+            WatchdogResource::Gpu,
+            &policy(),
+            &low_no_mem,
+            Some(60),
+            None,
+        );
+        assert_eq!(gpu_idle_no_mem.status, WatchdogStatus::Warning);
+        assert_eq!(gpu_idle_no_mem.classification, WatchdogClassification::Idle);
+        assert!(
+            gpu_idle_no_mem
+                .message
+                .contains("VRAM residency signal is unavailable")
+        );
+
+        // CPU low compute with memory_resident_pct = None -> WrapperStuck
+        let cpu_stuck_no_mem = classify_resource_window_at(
+            WatchdogResource::Cpu,
+            &policy(),
+            &low_no_mem,
+            Some(60),
+            None,
+        );
+        assert_eq!(cpu_stuck_no_mem.status, WatchdogStatus::Warning);
+        assert_eq!(
+            cpu_stuck_no_mem.classification,
+            WatchdogClassification::WrapperStuck
+        );
+        assert!(
+            cpu_stuck_no_mem
+                .message
+                .contains("CPU memory residency signal is unavailable")
+        );
+
+        // Active GPU / CPU above threshold -> Ok / Active
+        let active_samples = BTreeMap::from([
+            ("2026-04-10T10:00:00Z".to_string(), sample(42.0, Some(30.0))),
+            ("2026-04-10T10:01:00Z".to_string(), sample(55.0, Some(35.0))),
+        ]);
+        let active_gpu = classify_resource_window_at(
+            WatchdogResource::Gpu,
+            &policy(),
+            &active_samples,
+            Some(60),
+            None,
+        );
+        assert_eq!(active_gpu.status, WatchdogStatus::Ok);
+        assert_eq!(active_gpu.classification, WatchdogClassification::Active);
+        assert!(active_gpu.message.contains("gpu compute reached 55.0%"));
+    }
+
+    #[test]
+    fn classify_watchdog_for_record_with_end_handles_pending_grace_active_and_expect_idle_phases() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let record = two_node_record(tmp.path());
+        let config = EffectiveWatchdogConfig {
+            enabled: true,
+            action: WatchdogAction::Warn,
+            grace_period: 120,
+            gpu: policy(),
+            cpu: policy(),
+        };
+        let start = parse_scheduler_timestamp("2026-04-10T10:00:00Z").unwrap();
+
+        // Non-running (PENDING) scheduler state -> Pending
+        let pending_sched = SchedulerStatus {
+            state: "PENDING".into(),
+            source: crate::job::model::SchedulerSource::Squeue,
+            terminal: false,
+            failed: false,
+            detail: None,
+        };
+        let pending_snap = classify_watchdog_for_record_with_end(
+            &record,
+            &pending_sched,
+            Some(start),
+            None,
+            start + 300,
+            config.clone(),
+            1,
+            &PhaseWatchdogContext::default(),
+            None,
+            HistorySource::Recorded(&RecordedTelemetry::default()),
+        );
+        assert_eq!(pending_snap.status, WatchdogStatus::Pending);
+        assert!(
+            pending_snap
+                .message
+                .contains("watchdog waits for RUNNING jobs; scheduler state is PENDING")
+        );
+
+        // RUNNING within grace period -> Pending
+        let running_sched = SchedulerStatus {
+            state: "RUNNING".into(),
+            source: crate::job::model::SchedulerSource::Squeue,
+            terminal: false,
+            failed: false,
+            detail: None,
+        };
+        let grace_snap = classify_watchdog_for_record_with_end(
+            &record,
+            &running_sched,
+            Some(start),
+            None,
+            start + 45,
+            config.clone(),
+            1,
+            &PhaseWatchdogContext::default(),
+            None,
+            HistorySource::Recorded(&RecordedTelemetry::default()),
+        );
+        assert_eq!(grace_snap.status, WatchdogStatus::Pending);
+        assert!(
+            grace_snap
+                .message
+                .contains("watchdog grace period active (45/120s)")
+        );
+
+        // RUNNING past grace with active GPU and CPU telemetry -> Ok / Active
+        let mut telemetry = RecordedTelemetry {
+            gpu_rows: vec![
+                serde_json::from_str(
+                    r#"{"sampled_at":"2026-04-10T10:02:00Z","node":"n0","uuid":"GPU-1","utilization_gpu":60.0,"memory_used_mib":4000,"memory_total_mib":16000}"#,
+                )
+                .unwrap(),
+                serde_json::from_str(
+                    r#"{"sampled_at":"2026-04-10T10:03:00Z","node":"n0","uuid":"GPU-1","utilization_gpu":70.0,"memory_used_mib":4000,"memory_total_mib":16000}"#,
+                )
+                .unwrap(),
+            ],
+            cpu_rows: vec![
+                CpuSampleRow::from_json_line(
+                    r#"{"sampled_at":"2026-04-10T10:02:00Z","node":"n0","cpu_util_pct":50.0}"#,
+                )
+                .unwrap(),
+                CpuSampleRow::from_json_line(
+                    r#"{"sampled_at":"2026-04-10T10:03:00Z","node":"n0","cpu_util_pct":55.0}"#,
+                )
+                .unwrap(),
+            ],
+            ..RecordedTelemetry::default()
+        };
+        telemetry.meta =
+            Some(serde_json::from_str(r#"{"interval_seconds":60,"collectors":[]}"#).unwrap());
+        let active_snap = classify_watchdog_for_record_with_end(
+            &record,
+            &running_sched,
+            Some(start),
+            None,
+            start + 200,
+            config.clone(),
+            1,
+            &PhaseWatchdogContext::default(),
+            None,
+            HistorySource::Recorded(&telemetry),
+        );
+        assert_eq!(active_snap.status, WatchdogStatus::Ok);
+        assert_eq!(active_snap.observations.len(), 2);
+        assert_eq!(
+            active_snap.observations[0].classification,
+            WatchdogClassification::Active
+        );
+        assert_eq!(
+            active_snap.observations[1].classification,
+            WatchdogClassification::Active
+        );
+
+        // Declared expect_idle phase suppresses both GPU and CPU idle warnings
+        let phase_ctx = PhaseWatchdogContext {
+            active_expect_idle_gpu_phase: Some("checkpoint".into()),
+            active_expect_idle_cpu_phase: Some("checkpoint".into()),
+            ..PhaseWatchdogContext::default()
+        };
+        let suppressed_snap = classify_watchdog_for_record_with_end(
+            &record,
+            &running_sched,
+            Some(start),
+            None,
+            start + 200,
+            config,
+            1,
+            &phase_ctx,
+            None,
+            HistorySource::Recorded(&RecordedTelemetry::default()),
+        );
+        assert_eq!(suppressed_snap.status, WatchdogStatus::Ok);
+        assert!(suppressed_snap.observations[0].message.contains(
+            "gpu idle warning suppressed during declared expect_idle phase 'checkpoint'"
+        ));
+        assert!(suppressed_snap.observations[1].message.contains(
+            "cpu idle warning suppressed during declared expect_idle phase 'checkpoint'"
+        ));
+    }
+
+    #[test]
+    fn classify_terminal_watchdog_covers_no_warning_grace_and_gpu_cpu_tie_breaks() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let record = two_node_record(tmp.path());
+        let config = EffectiveWatchdogConfig {
+            enabled: true,
+            action: WatchdogAction::Warn,
+            grace_period: 60,
+            gpu: EffectiveWatchdogResourceConfig {
+                window: 60,
+                compute_below_pct: 5,
+                memory_resident_above_pct: 20,
+            },
+            cpu: EffectiveWatchdogResourceConfig {
+                window: 60,
+                compute_below_pct: 5,
+                memory_resident_above_pct: 20,
+            },
+        };
+        let start = parse_scheduler_timestamp("2026-04-10T10:00:00Z").unwrap();
+
+        // 1. No timestamps & no samples -> Ok ("no warning during the run")
+        let empty_snap = classify_terminal_watchdog_for_record(
+            &record,
+            None,
+            None,
+            config.clone(),
+            1,
+            &PhaseWatchdogContext::default(),
+            None,
+            HistorySource::Recorded(&RecordedTelemetry::default()),
+        );
+        assert_eq!(empty_snap.status, WatchdogStatus::Ok);
+        assert_eq!(empty_snap.message, "no warning during the run");
+
+        // 2. Telemetry-derived bounds shorter than grace period -> Ok ("did not run...")
+        let short_telemetry = RecordedTelemetry {
+            cpu_rows: vec![
+                CpuSampleRow::from_json_line(
+                    r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n0","cpu_util_pct":0.0}"#,
+                )
+                .unwrap(),
+                CpuSampleRow::from_json_line(
+                    r#"{"sampled_at":"2026-04-10T10:00:30Z","node":"n0","cpu_util_pct":0.0}"#,
+                )
+                .unwrap(),
+            ],
+            ..RecordedTelemetry::default()
+        };
+        let short_snap = classify_terminal_watchdog_for_record(
+            &record,
+            None,
+            None,
+            config.clone(),
+            1,
+            &PhaseWatchdogContext::default(),
+            None,
+            HistorySource::Recorded(&short_telemetry),
+        );
+        assert_eq!(short_snap.status, WatchdogStatus::Ok);
+        assert!(short_snap.message.contains("did not run: job ended before"));
+
+        // 3. Both GPU and CPU warn with t_g == t_c (t_g <= t_c picks GPU as primary message)
+        let meta = serde_json::from_str(r#"{"interval_seconds":30,"collectors":[]}"#).unwrap();
+        let tie_telemetry = RecordedTelemetry {
+            meta: Some(meta),
+            gpu_rows: vec![
+                serde_json::from_str(
+                    r#"{"sampled_at":"2026-04-10T10:01:00Z","node":"n0","uuid":"GPU-1","utilization_gpu":0.0,"memory_used_mib":100,"memory_total_mib":16000}"#,
+                )
+                .unwrap(),
+                serde_json::from_str(
+                    r#"{"sampled_at":"2026-04-10T10:01:30Z","node":"n0","uuid":"GPU-1","utilization_gpu":0.0,"memory_used_mib":100,"memory_total_mib":16000}"#,
+                )
+                .unwrap(),
+            ],
+            cpu_rows: vec![
+                CpuSampleRow::from_json_line(
+                    r#"{"sampled_at":"2026-04-10T10:01:00Z","node":"n0","cpu_util_pct":0.0}"#,
+                )
+                .unwrap(),
+                CpuSampleRow::from_json_line(
+                    r#"{"sampled_at":"2026-04-10T10:01:30Z","node":"n0","cpu_util_pct":0.0}"#,
+                )
+                .unwrap(),
+            ],
+            ..RecordedTelemetry::default()
+        };
+        let gpu_tie = classify_terminal_watchdog_for_record(
+            &record,
+            Some(start),
+            Some(start + 180),
+            config.clone(),
+            1,
+            &PhaseWatchdogContext::default(),
+            None,
+            HistorySource::Recorded(&tie_telemetry),
+        );
+        assert_eq!(gpu_tie.status, WatchdogStatus::Warning);
+        assert_eq!(gpu_tie.observations.len(), 2);
+        assert!(
+            gpu_tie.message.contains("low GPU compute"),
+            "t_g <= t_c must select GPU observation as primary: {}",
+            gpu_tie.message
+        );
+
+        // 4. Both GPU and CPU warn with t_c < t_g -> CPU selected as primary message
+        let meta2 = serde_json::from_str(r#"{"interval_seconds":30,"collectors":[]}"#).unwrap();
+        let cpu_earlier_telemetry = RecordedTelemetry {
+            meta: Some(meta2),
+            gpu_rows: vec![
+                serde_json::from_str(
+                    r#"{"sampled_at":"2026-04-10T10:01:30Z","node":"n0","uuid":"GPU-1","utilization_gpu":0.0,"memory_used_mib":100,"memory_total_mib":16000}"#,
+                )
+                .unwrap(),
+                serde_json::from_str(
+                    r#"{"sampled_at":"2026-04-10T10:02:00Z","node":"n0","uuid":"GPU-1","utilization_gpu":0.0,"memory_used_mib":100,"memory_total_mib":16000}"#,
+                )
+                .unwrap(),
+            ],
+            cpu_rows: vec![
+                CpuSampleRow::from_json_line(
+                    r#"{"sampled_at":"2026-04-10T10:00:30Z","node":"n0","cpu_util_pct":0.0}"#,
+                )
+                .unwrap(),
+                CpuSampleRow::from_json_line(
+                    r#"{"sampled_at":"2026-04-10T10:01:00Z","node":"n0","cpu_util_pct":0.0}"#,
+                )
+                .unwrap(),
+            ],
+            ..RecordedTelemetry::default()
+        };
+        let cpu_first = classify_terminal_watchdog_for_record(
+            &record,
+            Some(start),
+            Some(start + 180),
+            config.clone(),
+            1,
+            &PhaseWatchdogContext::default(),
+            None,
+            HistorySource::Recorded(&cpu_earlier_telemetry),
+        );
+        assert_eq!(cpu_first.status, WatchdogStatus::Warning);
+        assert_eq!(cpu_first.observations.len(), 2);
+        assert!(
+            cpu_first.message.contains("low CPU compute"),
+            "t_c < t_g must select CPU observation as primary: {}",
+            cpu_first.message
+        );
+
+        // 5. Active run with no warning -> Ok ("no warning during the run")
+        let meta3 = serde_json::from_str(r#"{"interval_seconds":30,"collectors":[]}"#).unwrap();
+        let active_telemetry = RecordedTelemetry {
+            meta: Some(meta3),
+            gpu_rows: vec![
+                serde_json::from_str(
+                    r#"{"sampled_at":"2026-04-10T10:01:00Z","node":"n0","uuid":"GPU-1","utilization_gpu":80.0,"memory_used_mib":4000,"memory_total_mib":16000}"#,
+                )
+                .unwrap(),
+            ],
+            cpu_rows: vec![
+                CpuSampleRow::from_json_line(
+                    r#"{"sampled_at":"2026-04-10T10:01:00Z","node":"n0","cpu_util_pct":50.0}"#,
+                )
+                .unwrap(),
+            ],
+            ..RecordedTelemetry::default()
+        };
+        let no_warn = classify_terminal_watchdog_for_record(
+            &record,
+            Some(start),
+            Some(start + 180),
+            config,
+            1,
+            &PhaseWatchdogContext::default(),
+            None,
+            HistorySource::Recorded(&active_telemetry),
+        );
+        assert_eq!(no_warn.status, WatchdogStatus::Ok);
+        assert_eq!(no_warn.message, "no warning during the run");
+    }
+
+    #[test]
+    fn filter_samples_for_phase_and_gpu_sample_history_and_watchdog_history_edge_cases() {
+        // filter_samples_for_phase: min_ts, expect_idle_intervals, bad ts preserved, and no-op
+        let samples = BTreeMap::from([
+            ("2026-04-10T10:00:00Z".to_string(), sample(1.0, None)),
+            ("2026-04-10T10:01:00Z".to_string(), sample(2.0, None)),
+            ("2026-04-10T10:02:00Z".to_string(), sample(3.0, None)),
+            ("2026-04-10T10:03:00Z".to_string(), sample(4.0, None)),
+            ("not-a-timestamp".to_string(), sample(5.0, None)),
+        ]);
+        assert_eq!(filter_samples_for_phase(&samples, None, &[]).len(), 5);
+        let t1 = parse_scheduler_timestamp("2026-04-10T10:01:00Z").unwrap();
+        let t2 = parse_scheduler_timestamp("2026-04-10T10:02:00Z").unwrap();
+        let t3 = parse_scheduler_timestamp("2026-04-10T10:03:00Z").unwrap();
+        let filtered = filter_samples_for_phase(&samples, Some(t1), &[(t2, t3)]);
+        assert!(!filtered.contains_key("2026-04-10T10:00:00Z"));
+        assert!(filtered.contains_key("2026-04-10T10:01:00Z"));
+        assert!(!filtered.contains_key("2026-04-10T10:02:00Z"));
+        assert!(filtered.contains_key("2026-04-10T10:03:00Z"));
+        assert!(filtered.contains_key("not-a-timestamp"));
+
+        // gpu_sample_history: coalesces :00Z and :00.000Z at the same unix second + preserves raw unparseable ts
+        let gpu_rows: Vec<GpuDeviceSampleRow> = vec![
+            serde_json::from_str(
+                r#"{"sampled_at":"2026-04-10T10:00:00Z","node":"n0","uuid":"GPU-1","utilization_gpu":20.0,"memory_used_mib":1000,"memory_total_mib":10000}"#,
+            )
+            .unwrap(),
+            serde_json::from_str(
+                r#"{"sampled_at":"2026-04-10T10:00:00.000Z","node":"n0","uuid":"GPU-2","utilization_gpu":40.0,"memory_used_mib":2000,"memory_total_mib":10000}"#,
+            )
+            .unwrap(),
+            serde_json::from_str(
+                r#"{"sampled_at":"bad-ts","node":"n0","uuid":"GPU-1","utilization_gpu":10.0,"memory_used_mib":500,"memory_total_mib":10000}"#,
+            )
+            .unwrap(),
+        ];
+        let gpu_hist = gpu_sample_history(&gpu_rows);
+        assert_eq!(gpu_hist.len(), 2);
+        let coalesced = gpu_hist
+            .get("2026-04-10T10:00:00Z")
+            .expect("coalesced tick");
+        assert_eq!(coalesced.compute_values_pct.len(), 2);
+        assert!(gpu_hist.contains_key("bad-ts"));
+
+        // watchdog_history: records meta_error, protocol_version_warning, skipped sampler rows, and skipped Slurm rows
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let record = two_node_record(tmp.path());
+        let telemetry = RecordedTelemetry {
+            meta: Some(
+                serde_json::from_str(
+                    r#"{"interval_seconds":10,"sampler_protocol":999,"collectors":[]}"#,
+                )
+                .unwrap(),
+            ),
+            meta_error: Some("meta warning".into()),
+            skipped_gpu: 2,
+            slurm: Some(RecordedSlurm::from_lines(&[
+                "{malformed-slurm-json".to_string()
+            ])),
+            ..RecordedTelemetry::default()
+        };
+        let hist = watchdog_history(tmp.path(), &record, &telemetry, None);
+        assert!(hist.notes.iter().any(|n| n.contains("meta warning")));
+        assert!(
+            hist.notes
+                .iter()
+                .any(|n| n.contains("protocol version 999"))
+        );
+        assert!(
+            hist.notes
+                .iter()
+                .any(|n| n.contains("skipped 2 malformed sampler rows"))
+        );
+        assert!(
+            hist.notes
+                .iter()
+                .any(|n| n.contains("skipped 1 malformed Slurm memory sampler rows"))
+        );
+    }
+
+    #[test]
+    fn find_earliest_terminal_warning_and_build_watchdog_disabled_cover_edge_cases() {
+        // Empty samples -> None
+        let full_cov = CollectorCoverage {
+            scope: super::super::telemetry::CollectorCoverageScope::Allocation,
+            expected_nodes: 1,
+            observed_nodes: 1,
+            degraded: false,
+            currently_degraded: Some(false),
+            degraded_ticks: Some(0),
+            reason: None,
+        };
+        let empty = BTreeMap::new();
+        assert!(
+            find_earliest_terminal_warning(
+                WatchdogResource::Gpu,
+                &policy(),
+                &empty,
+                Some(60),
+                0,
+                &full_cov,
+                1,
+                &[],
+                &[],
+                true,
+            )
+            .is_none()
+        );
+
+        // Active spike resets low streak; unparseable timestamp is skipped; phase boundary resets streak
+        let samples = BTreeMap::from([
+            ("2026-04-10T10:00:00Z".to_string(), sample(0.5, Some(1.0))),
+            ("2026-04-10T10:01:00Z".to_string(), sample(50.0, Some(1.0))),
+            ("2026-04-10T10:02:00Z".to_string(), sample(0.5, Some(1.0))),
+            ("not-a-date".to_string(), sample(0.5, Some(1.0))),
+            ("2026-04-10T10:03:00Z".to_string(), sample(0.5, Some(1.0))),
+        ]);
+        let hit = find_earliest_terminal_warning(
+            WatchdogResource::Gpu,
+            &policy(),
+            &samples,
+            Some(60),
+            parse_scheduler_timestamp("2026-04-10T10:00:00Z").unwrap(),
+            &full_cov,
+            1,
+            &[],
+            &[],
+            true,
+        );
+        let (warn_ts, obs) = hit.expect("should warn at 10:03 after reset at 10:01");
+        assert_eq!(
+            warn_ts,
+            parse_scheduler_timestamp("2026-04-10T10:03:00Z").unwrap()
+        );
+        assert_eq!(obs.status, WatchdogStatus::Warning);
+
+        // build_watchdog when watchdog is explicitly disabled returns snapshot: None with no notes
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let mut record = two_node_record(tmp.path());
+        record.config_snapshot_yaml = Some(
+            "name: disabled-wd\nslurm:\n  watchdog:\n    enabled: false\n    action: warn\n    grace_period: 60\n    gpu:\n      window: 120\n      compute_below_pct: 2\n      memory_resident_above_pct: 20\n    cpu:\n      window: 120\n      compute_below_pct: 2\n      memory_resident_above_pct: 20\nservices:\n  app:\n    image: alpine:3.21\n    command: sleep 10\n"
+                .to_string(),
+        );
+        let sched = SchedulerStatus {
+            state: "RUNNING".into(),
+            source: crate::job::model::SchedulerSource::Squeue,
+            terminal: false,
+            failed: false,
+            detail: None,
+        };
+        let outcome = build_watchdog(
+            &record.compose_file,
+            &record,
+            &sched,
+            Some(1_700_000_000),
+            WatchdogInputs {
+                now: 1_700_000_500,
+                finished_at: None,
+                archive_boundary: None,
+                archive_mode: false,
+                events: Some(&[]),
+                history: HistorySource::Recorded(&RecordedTelemetry::default()),
+            },
+        );
+        assert!(outcome.snapshot.is_none());
+        assert!(outcome.notes.is_empty());
+
+        // Corrupt snapshot in archive_mode records note and returns None without reading external spec
+        record.config_snapshot_yaml = Some(":::invalid-yaml:::".to_string());
+        let archive_outcome = build_watchdog(
+            &record.compose_file,
+            &record,
+            &sched,
+            Some(1_700_000_000),
+            WatchdogInputs {
+                now: 1_700_000_500,
+                finished_at: None,
+                archive_boundary: Some(tmp.path()),
+                archive_mode: true,
+                events: Some(&[]),
+                history: HistorySource::Recorded(&RecordedTelemetry::default()),
+            },
+        );
+        assert!(archive_outcome.snapshot.is_none());
+        assert!(
+            archive_outcome
+                .notes
+                .iter()
+                .any(|n| n.contains("watchdog config snapshot unavailable"))
+        );
+    }
 }

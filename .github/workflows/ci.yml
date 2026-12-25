@@ -944,9 +944,9 @@ jobs:
           # CLI/UI surfaces. Complemented by the strict whole-crate floor below.
           cargo llvm-cov report --json --summary-only --locked \
             --ignore-filename-regex 'commands/runtime/|output/mod\.rs|term\.rs|progress\.rs|manpages\.rs|main\.rs|cli/' \
-            --fail-under-lines 92 \
-            --fail-under-regions 91 \
-            --fail-under-functions 88
+            --fail-under-lines 95 \
+            --fail-under-regions 94 \
+            --fail-under-functions 93
 
       - name: Enforce strict coverage gate (whole crate minus thin declarative shells)
         run: |
@@ -957,15 +957,15 @@ jobs:
           # upward as coverage waves land so gains are locked in.
           cargo llvm-cov report --json --summary-only --locked \
             --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' \
-            --fail-under-lines 87 \
-            --fail-under-regions 87 \
-            --fail-under-functions 85
+            --fail-under-lines 94 \
+            --fail-under-regions 93 \
+            --fail-under-functions 92
 
       - name: Generate LCOV coverage report
         run: cargo llvm-cov report --lcov --locked --output-path lcov.info
 
-      - name: Report production-only coverage (excluding inline tests)
-        run: python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --by-module
+      - name: Enforce production-only coverage gate (excluding inline tests)
+        run: python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --fail-under-lines 94 --by-module
 
       - name: Upload LCOV coverage artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

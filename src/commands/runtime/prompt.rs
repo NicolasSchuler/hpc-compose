@@ -1899,4 +1899,621 @@ mod tests {
         assert!(local_out.failed);
         assert!(bar_out.failed);
     }
+
+    #[test]
+    fn load_bar_prompt_covers_all_state_kinds_auth_fallback_staleness_cpu_and_extra_jobs() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let cwd = tmp.path().join("proj");
+        fs::create_dir_all(&cwd).expect("proj");
+        let now = 1_700_000_500u64;
+
+        let write_bar = |dir: &Path, value: serde_json::Value| {
+            fs::create_dir_all(dir).expect("bar dir");
+            fs::write(dir.join("prompt.json"), value.to_string()).expect("write prompt.json");
+        };
+        let opts_for = |dir: PathBuf, show_completed: bool, max_age_seconds: u64| PromptOptions {
+            compose_file: None,
+            format: PromptFormat::Text,
+            source: PromptSource::Bar,
+            bar_state_dir: Some(dir),
+            show_completed,
+            ascii: false,
+            max_age_seconds,
+        };
+
+        // 1. Expired snapshot returns None when exceeding max_age_seconds.
+        let expired_dir = tmp.path().join("bar-expired");
+        write_bar(
+            &expired_dir,
+            serde_json::json!({
+                "schema_version": 1,
+                "generated_at_unix": now - 500,
+                "poll_interval_seconds": 30,
+                "fleet_freshness": "live",
+                "jobs": [{ "job_id": "1", "scheduler_state": "RUNNING", "terminal": false }]
+            }),
+        );
+        assert!(load_bar_prompt(&cwd, now, &opts_for(expired_dir, false, 120)).is_none());
+
+        // 2. NeedsAction, Degraded, Queued, Running (with CPU fallback & extra_jobs), Completed (show_completed), Failed.
+        let cases: &[(&str, serde_json::Value, PromptStateKind, bool)] = &[
+            (
+                "failed",
+                serde_json::json!({
+                    "job_id": "101", "scheduler_state": "FAILED", "terminal": true,
+                    "ended_in_failure": true, "attention": "action_required", "seen": false
+                }),
+                PromptStateKind::Failed,
+                false,
+            ),
+            (
+                "needs_action",
+                serde_json::json!({
+                    "job_id": "102", "scheduler_state": "RUNNING", "terminal": false,
+                    "attention": "action_required", "freshness": "live"
+                }),
+                PromptStateKind::NeedsAction,
+                false,
+            ),
+            (
+                "degraded",
+                serde_json::json!({
+                    "job_id": "103", "scheduler_state": "RUNNING", "terminal": false,
+                    "attention": "degraded", "freshness": "offline"
+                }),
+                PromptStateKind::Degraded,
+                false,
+            ),
+            (
+                "queued",
+                serde_json::json!({
+                    "job_id": "104", "scheduler_state": "PENDING", "terminal": false,
+                    "attention": "healthy", "freshness": "live"
+                }),
+                PromptStateKind::Queued,
+                false,
+            ),
+            (
+                "running_cpu",
+                serde_json::json!({
+                    "job_id": "105", "scheduler_state": "RUNNING", "terminal": false,
+                    "attention": "healthy", "freshness": "live",
+                    "telemetry": { "cpu_util_pct": 64.5 },
+                    "remote": "alice@gpu-cluster.edu",
+                    "observed_at_unix": now - 250
+                }),
+                PromptStateKind::Running,
+                false,
+            ),
+            (
+                "completed",
+                serde_json::json!({
+                    "job_id": "106", "scheduler_state": "COMPLETED", "terminal": true,
+                    "attention": "completed", "freshness": "live", "seen": true
+                }),
+                PromptStateKind::Completed,
+                true,
+            ),
+        ];
+
+        for (label, job_json, expected_kind, show_completed) in cases {
+            let dir = tmp.path().join(format!("bar-{label}"));
+            write_bar(
+                &dir,
+                serde_json::json!({
+                    "schema_version": 1,
+                    "generated_at_unix": now - 10,
+                    "poll_interval_seconds": 30,
+                    "fleet_freshness": "live",
+                    "active_jobs": 3,
+                    "failed_unseen_jobs": 1,
+                    "total_jobs": 5,
+                    "jobs": [job_json],
+                    "sessions": []
+                }),
+            );
+            let out = load_bar_prompt(&cwd, now, &opts_for(dir.clone(), *show_completed, 1800))
+                .unwrap_or_else(|| panic!("expected Some for {label}"));
+            assert_eq!(out.state, *expected_kind, "case {label}");
+            if *label == "running_cpu" {
+                assert_eq!(out.cpu_util_pct, Some(64.5));
+                assert_eq!(out.gpu_util_pct, None);
+                assert_eq!(out.cluster.as_deref(), Some("gpu-cluster.edu"));
+                assert!(
+                    out.stale,
+                    "observed_at_unix older than stale floor should mark stale"
+                );
+                assert_eq!(out.freshness.as_deref(), Some("stale"));
+                assert_eq!(out.extra_jobs, 3);
+            }
+            if *label == "completed" {
+                assert_eq!(out.extra_jobs, 4);
+                // With show_completed=false, completed job is hidden.
+                assert!(load_bar_prompt(&cwd, now, &opts_for(dir, false, 1800)).is_none());
+            }
+            if *label == "degraded" {
+                assert!(out.stale);
+                assert_eq!(out.freshness.as_deref(), Some("offline"));
+            }
+        }
+
+        // 3. AuthRequired fallback when no relevant jobs exist and a session requires 2FA.
+        let auth_dir = tmp.path().join("bar-auth");
+        write_bar(
+            &auth_dir,
+            serde_json::json!({
+                "schema_version": 1,
+                "generated_at_unix": now - 20,
+                "poll_interval_seconds": 30,
+                "fleet_freshness": "auth_required",
+                "jobs": [],
+                "sessions": [{
+                    "profile": "",
+                    "login_host": "bob@login.hpc.org",
+                    "freshness": "auth_required"
+                }]
+            }),
+        );
+        let auth_out = load_bar_prompt(&cwd, now, &opts_for(auth_dir, false, 1800))
+            .expect("auth_required session should surface");
+        assert_eq!(auth_out.state, PromptStateKind::AuthRequired);
+        assert_eq!(auth_out.cluster.as_deref(), Some("login.hpc.org"));
+        assert!(auth_out.stale);
+        assert_eq!(auth_out.freshness.as_deref(), Some("auth_required"));
+    }
+
+    #[test]
+    fn read_tail_string_parse_tail_f64_and_load_local_prompt_edge_cases() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let root = tmp.path();
+
+        // read_tail_string: missing -> None, short -> full, long -> drops partial first line.
+        assert!(read_tail_string(&root.join("missing"), 64).is_none());
+        let short = root.join("short.txt");
+        fs::write(&short, "line1\nline2\n").expect("short");
+        assert_eq!(
+            read_tail_string(&short, 64).as_deref(),
+            Some("line1\nline2\n")
+        );
+        let long = root.join("long.txt");
+        fs::write(&long, "aaaaaaaaaa\nbbbbbbbbbb\ncccc\n").expect("long");
+        assert_eq!(read_tail_string(&long, 15).as_deref(), Some("cccc\n"));
+
+        // parse_tail_f64: numbers, trimmed strings, negatives, NaN, invalid types.
+        assert_eq!(parse_tail_f64(Some(&serde_json::json!(42.5))), Some(42.5));
+        assert_eq!(parse_tail_f64(Some(&serde_json::json!(-1.0))), None);
+        assert_eq!(
+            parse_tail_f64(Some(&serde_json::json!(" 88.2 "))),
+            Some(88.2)
+        );
+        assert_eq!(parse_tail_f64(Some(&serde_json::json!("-0.5"))), None);
+        assert_eq!(parse_tail_f64(Some(&serde_json::json!("NaN"))), None);
+        assert_eq!(parse_tail_f64(Some(&serde_json::json!("not-a-num"))), None);
+        assert_eq!(parse_tail_f64(Some(&serde_json::json!(true))), None);
+        assert_eq!(parse_tail_f64(None), None);
+
+        // load_local_prompt: degraded running job + cpu.jsonl fallback + phase tracking.
+        let proj = root.join("local-degraded");
+        let job_dir = proj.join(".hpc-compose/71234");
+        fs::create_dir_all(job_dir.join("metrics")).expect("metrics dir");
+        let compose = proj.join("compose.yaml");
+        fs::write(
+            &compose,
+            "name: local-deg\nservices:\n  app:\n    image: alpine\n",
+        )
+        .expect("compose");
+        fs::write(
+            proj.join(".hpc-compose/latest.json"),
+            serde_json::json!({
+                "schema_version": 3,
+                "backend": "slurm",
+                "kind": "main",
+                "job_id": "71234",
+                "submitted_at": 1_700_000_000u64,
+                "compose_file": compose,
+                "submit_dir": proj,
+                "script_path": proj.join("hpc-compose.sbatch"),
+                "cache_dir": root.join("cache"),
+                "batch_log": job_dir.join("batch.out"),
+                "service_logs": {}
+            })
+            .to_string(),
+        )
+        .expect("latest.json");
+        fs::write(
+            job_dir.join("state.json"),
+            serde_json::json!({
+                "job_status": "RUNNING",
+                "job_started_at": 1_700_000_010u64,
+                "services": [{ "service_name": "worker", "last_exit_code": 1 }]
+            })
+            .to_string(),
+        )
+        .expect("state.json");
+        fs::write(
+            job_dir.join("metrics/cpu.jsonl"),
+            "{\"ts\":1700000050,\"cpu_util_pct\":\"55.0\"}\n",
+        )
+        .expect("cpu.jsonl");
+        fs::write(
+            job_dir.join("events.jsonl"),
+            "{\"kind\":\"phase.entered\",\"phase\":\"eval\"}\n",
+        )
+        .expect("events.jsonl");
+
+        let opts = PromptOptions {
+            compose_file: Some(compose),
+            format: PromptFormat::Text,
+            source: PromptSource::Local,
+            bar_state_dir: None,
+            show_completed: false,
+            ascii: false,
+            max_age_seconds: 1800,
+        };
+        let out = load_local_prompt(&proj, 1_700_000_100, &opts).expect("local prompt");
+        assert_eq!(out.state, PromptStateKind::Degraded);
+        assert_eq!(out.cpu_util_pct, Some(55.0));
+        assert_eq!(out.active_phase.as_deref(), Some("eval"));
+        assert!(out.failed);
+    }
+
+    #[test]
+    fn render_prompt_segment_covers_all_formats_ascii_modes_states_and_stale_tags() {
+        assert_eq!(
+            render_prompt_segment(&PromptOutput::idle(), PromptFormat::Text, false),
+            None
+        );
+        assert_eq!(format_short_prompt_age(45), "45s");
+        assert_eq!(format_short_prompt_age(125), "2m");
+        assert_eq!(format_short_prompt_age(7200), "2h");
+        assert_eq!(format_short_prompt_age(200_000), "2d");
+
+        let states = [
+            PromptStateKind::Failed,
+            PromptStateKind::NeedsAction,
+            PromptStateKind::Degraded,
+            PromptStateKind::Running,
+            PromptStateKind::Queued,
+            PromptStateKind::Completed,
+            PromptStateKind::AuthRequired,
+        ];
+        let formats = [
+            PromptFormat::Text,
+            PromptFormat::Starship,
+            PromptFormat::Tmux,
+            PromptFormat::Json,
+        ];
+
+        for state in states {
+            for ascii in [false, true] {
+                for stale in [false, true] {
+                    let mut out = PromptOutput::idle();
+                    out.active = true;
+                    out.state = state;
+                    out.stale = stale;
+                    out.job_id = Some("42".to_string());
+                    out.cluster = Some("cluster-a".to_string());
+                    out.elapsed_seconds = Some(90);
+                    out.extra_jobs = 2;
+                    if state == PromptStateKind::Running {
+                        out.cpu_util_pct = Some(50.0);
+                        out.active_phase = Some("train".to_string());
+                    }
+                    if stale {
+                        out.freshness = Some(match state {
+                            PromptStateKind::AuthRequired => "auth_required".to_string(),
+                            PromptStateKind::Degraded => "offline".to_string(),
+                            _ => "stale".to_string(),
+                        });
+                        out.age_seconds = if state == PromptStateKind::Running {
+                            Some(300)
+                        } else {
+                            None
+                        };
+                    }
+                    for format in formats {
+                        let rendered = render_prompt_segment(&out, format, ascii)
+                            .expect("active state must render");
+                        assert!(!rendered.is_empty());
+                        if format == PromptFormat::Tmux {
+                            assert!(
+                                rendered.starts_with("#[fg=") && rendered.ends_with("#[default]")
+                            );
+                            if state != PromptStateKind::AuthRequired {
+                                assert!(rendered.contains("##42"), "tmux escapes #: {rendered}");
+                            }
+                        }
+                        if ascii && state == PromptStateKind::AuthRequired {
+                            assert!(rendered.contains("K 2FA cluster-a"), "{rendered}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn prompt_helpers_and_local_bar_edge_cases_cover_fallbacks_and_caps() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+
+        // 1. read_bounded_regular_file rejects directories, oversized files, and symlinks;
+        //    read_tail_string rejects directories.
+        assert!(read_bounded_regular_file(tmp.path(), 64).is_none());
+        let big = tmp.path().join("big.txt");
+        fs::write(&big, "1234567890").expect("write big");
+        assert!(read_bounded_regular_file(&big, 5).is_none());
+        assert!(read_tail_string(tmp.path(), 64).is_none());
+
+        // 2. sanitize_prompt_token collapses control whitespace and repeated spaces.
+        assert_eq!(
+            sanitize_prompt_token("  foo\tbar\nbaz   qux\r\n"),
+            "foo bar baz qux"
+        );
+
+        // 3. parse_tail_timestamp accepts numeric unix strings.
+        assert_eq!(
+            parse_tail_timestamp(Some("1700000123"), None),
+            Some(1_700_000_123)
+        );
+
+        // 4. GPU/CPU/events tail readers tolerate blank lines, malformed JSON, phase exit,
+        //    job.finished, and unknown event kinds.
+        let gpu_file = tmp.path().join("gpu.jsonl");
+        fs::write(&gpu_file, "\n  \n{\"ts\":100,\"utilization_gpu\":50}\n\n").expect("write gpu");
+        assert_eq!(read_latest_gpu_util_pct(&gpu_file), Some((100, 50.0)));
+
+        let cpu_file = tmp.path().join("cpu.jsonl");
+        fs::write(&cpu_file, "\n  \n{\"ts\":200,\"cpu_util_pct\":42.5}\n\n").expect("write cpu");
+        assert_eq!(read_latest_cpu_util_pct(&cpu_file), Some((200, 42.5)));
+
+        let events_file = tmp.path().join("events.jsonl");
+        fs::write(
+            &events_file,
+            concat!(
+                "\n",
+                "not-json\n",
+                "{\"kind\":\"phase.entered\",\"phase\":\"prep\"}\n",
+                "{\"kind\":\"phase.exited\",\"phase\":\"prep\"}\n",
+                "{\"kind\":\"phase.entered\",\"phase\":\"train\"}\n",
+                "{\"kind\":\"custom.note\",\"phase\":\"ignored\"}\n",
+                "{\"kind\":\"job.finished\"}\n",
+            ),
+        )
+        .expect("write events");
+        assert_eq!(read_active_phase(&events_file), None);
+
+        // 5. bar_job_rank fallback arms for unknown attention values + bar_job_relevant blank job_id.
+        assert!(!bar_job_relevant(&CachedBarJob::default(), true));
+        let running_unknown = CachedBarJob {
+            job_id: "1".into(),
+            attention: "mystery".into(),
+            terminal: false,
+            ..Default::default()
+        };
+        let failed_unknown = CachedBarJob {
+            job_id: "2".into(),
+            attention: "mystery".into(),
+            terminal: true,
+            ended_in_failure: Some(true),
+            seen: true,
+            ..Default::default()
+        };
+        let done_unknown = CachedBarJob {
+            job_id: "3".into(),
+            attention: "mystery".into(),
+            terminal: true,
+            ended_in_failure: Some(false),
+            seen: true,
+            ..Default::default()
+        };
+        assert_eq!(bar_job_rank(&running_unknown), 2);
+        assert_eq!(bar_job_rank(&failed_unknown), 1);
+        assert_eq!(bar_job_rank(&done_unknown), 0);
+
+        // 6. Oversized snapshot.json (>8 MiB) warns and returns None (sparse file, zero blocks).
+        let oversized_bar = tmp.path().join("oversized-bar");
+        fs::create_dir_all(&oversized_bar).expect("mkdir bar");
+        let sparse = File::create(oversized_bar.join(BAR_SNAPSHOT_FILE)).expect("create sparse");
+        sparse
+            .set_len(MAX_BAR_SNAPSHOT_FALLBACK_BYTES + 1)
+            .expect("set_len");
+        assert!(read_bar_cached_state(&oversized_bar).is_none());
+
+        // 7. Local state.json default status labels (FAILED/COMPLETED/RUNNING), mtime freshness,
+        //    and stale queued job without state.json.
+        let local_root = tmp.path().join("local-job");
+        write_local_job(&local_root, "7001", true, false);
+        let state_path = local_root.join(".hpc-compose/7001/state.json");
+        let base_opts = PromptOptions {
+            compose_file: None,
+            format: PromptFormat::Text,
+            source: PromptSource::Local,
+            bar_state_dir: None,
+            show_completed: true,
+            ascii: false,
+            max_age_seconds: 1800,
+        };
+
+        // Running without job_status -> defaults to "RUNNING", mtime updates activity timestamp.
+        let now = unix_timestamp_now() + 10;
+        fs::write(
+            &state_path,
+            r#"{"job_started_at":1700000010,"services":[]}"#,
+        )
+        .expect("write running state");
+        let running_out = build_prompt_output(&local_root, now, &base_opts);
+        assert!(running_out.active);
+        assert_eq!(running_out.scheduler_state.as_deref(), Some("RUNNING"));
+
+        // Failed terminal without job_status -> defaults to "FAILED".
+        fs::write(
+            &state_path,
+            format!(
+                r#"{{"job_started_at":1700000010,"job_finished_at":{now},"job_exit_code":1,"services":[]}}"#
+            ),
+        )
+        .expect("write failed state");
+        let failed_out = build_prompt_output(&local_root, now, &base_opts);
+        assert_eq!(failed_out.state, PromptStateKind::Failed);
+        assert_eq!(failed_out.scheduler_state.as_deref(), Some("FAILED"));
+
+        // Completed terminal without job_status -> defaults to "COMPLETED".
+        fs::write(
+            &state_path,
+            format!(
+                r#"{{"job_started_at":1700000010,"job_finished_at":{now},"job_exit_code":0,"services":[]}}"#
+            ),
+        )
+        .expect("write completed state");
+        let done_out = build_prompt_output(&local_root, now, &base_opts);
+        assert_eq!(done_out.state, PromptStateKind::Completed);
+        assert_eq!(done_out.scheduler_state.as_deref(), Some("COMPLETED"));
+
+        // Missing state.json + submitted_at older than max_age_seconds -> idle.
+        fs::remove_file(&state_path).expect("rm state");
+        let stale_queued = build_prompt_output(&local_root, 1_700_010_000, &base_opts);
+        assert!(!stale_queued.active);
+
+        // 8. render_prompt_segment edge branches: active Idle -> None, AuthRequired without cluster,
+        //    Running without job_id, and Starship with ColorPolicy::Never / Always.
+        let mut active_idle = PromptOutput::idle();
+        active_idle.active = true;
+        assert_eq!(
+            render_prompt_segment(&active_idle, PromptFormat::Text, false),
+            None
+        );
+
+        let mut auth_no_cluster = PromptOutput::idle();
+        auth_no_cluster.active = true;
+        auth_no_cluster.state = PromptStateKind::AuthRequired;
+        assert_eq!(
+            render_prompt_segment(&auth_no_cluster, PromptFormat::Text, true).as_deref(),
+            Some("K 2FA login")
+        );
+
+        let mut no_job_id = PromptOutput::idle();
+        no_job_id.active = true;
+        no_job_id.state = PromptStateKind::Running;
+        assert_eq!(
+            render_prompt_segment(&no_job_id, PromptFormat::Text, true).as_deref(),
+            Some("* RUNNING")
+        );
+
+        let plain_starship = crate::term::with_test_color_policy(ColorPolicy::Never, || {
+            render_prompt_segment(&no_job_id, PromptFormat::Starship, true)
+        });
+        assert_eq!(plain_starship.as_deref(), Some("* RUNNING"));
+        let colored_starship = crate::term::with_test_color_policy(ColorPolicy::Always, || {
+            render_prompt_segment(&no_job_id, PromptFormat::Starship, true)
+        });
+        assert_eq!(
+            colored_starship.as_deref(),
+            Some("\x1b[32m* RUNNING\x1b[0m")
+        );
+
+        // 9. prompt() entrypoint in Json and Text formats using isolated bar_state_dir.
+        let bar_dir = tmp.path().join("bar-entry");
+        fs::create_dir_all(&bar_dir).expect("mkdir bar entry");
+        let bar_now = unix_timestamp_now();
+        fs::write(
+            bar_dir.join(BAR_PROMPT_DIGEST_FILE),
+            serde_json::json!({
+                "schema_version": 1,
+                "generated_at_unix": bar_now,
+                "poll_interval_seconds": 30,
+                "jobs": [{
+                    "job_id": "8801",
+                    "scheduler_state": "RUNNING",
+                    "terminal": false,
+                    "attention": "healthy"
+                }]
+            })
+            .to_string(),
+        )
+        .expect("write digest");
+        prompt(PromptOptions {
+            compose_file: None,
+            format: PromptFormat::Json,
+            source: PromptSource::Bar,
+            bar_state_dir: Some(bar_dir.clone()),
+            show_completed: false,
+            ascii: true,
+            max_age_seconds: 1800,
+        })
+        .expect("prompt json");
+        prompt(PromptOptions {
+            compose_file: None,
+            format: PromptFormat::Text,
+            source: PromptSource::Bar,
+            bar_state_dir: Some(bar_dir),
+            show_completed: false,
+            ascii: true,
+            max_age_seconds: 1800,
+        })
+        .expect("prompt text");
+    }
+
+    #[test]
+    fn resolve_bar_state_dir_respects_env_xdg_and_home_precedence() {
+        struct EnvRestore {
+            bar: Option<std::ffi::OsString>,
+            xdg: Option<std::ffi::OsString>,
+            home: Option<std::ffi::OsString>,
+        }
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                // SAFETY: caller holds `crate::test_support::env_lock()`.
+                unsafe {
+                    match self.bar.take() {
+                        Some(v) => env::set_var(BAR_STATE_DIR_ENV, v),
+                        None => env::remove_var(BAR_STATE_DIR_ENV),
+                    }
+                    match self.xdg.take() {
+                        Some(v) => env::set_var("XDG_STATE_HOME", v),
+                        None => env::remove_var("XDG_STATE_HOME"),
+                    }
+                    match self.home.take() {
+                        Some(v) => env::set_var("HOME", v),
+                        None => env::remove_var("HOME"),
+                    }
+                }
+            }
+        }
+
+        let _env_guard = crate::test_support::env_lock().lock().expect("env lock");
+        let _restore = EnvRestore {
+            bar: env::var_os(BAR_STATE_DIR_ENV),
+            xdg: env::var_os("XDG_STATE_HOME"),
+            home: env::var_os("HOME"),
+        };
+
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            env::set_var(BAR_STATE_DIR_ENV, "/custom/bar-state");
+            env::set_var("XDG_STATE_HOME", "/custom/xdg");
+            env::set_var("HOME", "/custom/home");
+        }
+        assert_eq!(
+            resolve_bar_state_dir(None),
+            Some(PathBuf::from("/custom/bar-state"))
+        );
+
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            env::remove_var(BAR_STATE_DIR_ENV);
+        }
+        assert_eq!(
+            resolve_bar_state_dir(None),
+            Some(PathBuf::from("/custom/xdg/hpc-compose-bar"))
+        );
+
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            env::remove_var("XDG_STATE_HOME");
+        }
+        assert_eq!(
+            resolve_bar_state_dir(None),
+            Some(PathBuf::from("/custom/home/.local/state/hpc-compose-bar"))
+        );
+    }
 }

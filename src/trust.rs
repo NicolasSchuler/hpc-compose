@@ -853,4 +853,326 @@ mod tests {
             "docker://nvcr.io/nvidia/pytorch:24.08"
         );
     }
+
+    #[test]
+    fn verify_sshsig_prehash_covers_all_policy_and_crypto_failure_modes() {
+        let alice = test_keypair([11u8; 32], "alice@inst.edu");
+        let bob = test_keypair([22u8; 32], "bob@inst.edu");
+        let alice_pub = alice.public_key().to_openssh().expect("alice pub");
+        let bob_pub = bob.public_key().to_openssh().expect("bob pub");
+
+        let payload = b"container-payload-bytes";
+        let digest = Sha512::digest(payload);
+        let sig = alice
+            .sign(
+                SignatureNamespace::ContainerV1.as_str(),
+                HashAlg::Sha512,
+                payload,
+            )
+            .expect("sign sha512");
+        let pem = sig.to_pem(LineEnding::LF).expect("pem");
+
+        // inspect_sshsig_envelope valid & malformed
+        let (fp, ns) = inspect_sshsig_envelope(&pem).expect("inspect valid pem");
+        assert_eq!(fp, public_key_fingerprint(alice.public_key()));
+        assert_eq!(ns, SignatureNamespace::ContainerV1.as_str());
+        assert_eq!(short_key_id(alice.public_key()).len(), 16);
+        assert_eq!(sha256_hex(b"abc").len(), 64);
+        let bad_inspect = inspect_sshsig_envelope("not-a-pem").expect_err("malformed pem");
+        assert!(bad_inspect.to_string().contains("malformed SSHSIG"));
+
+        // Malformed PEM in verify_sshsig_prehash returns Err.
+        let malformed = verify_sshsig_prehash(
+            "bad.sshsig",
+            "-----BEGIN SSH SIGNATURE-----\nnot-base64\n-----END SSH SIGNATURE-----\n",
+            SignatureNamespace::ContainerV1,
+            digest.as_slice(),
+            &[],
+            None,
+        )
+        .expect_err("malformed pem must error");
+        assert!(malformed.to_string().contains("malformed SSHSIG signature"));
+
+        // Wrong namespace returns invalid record with namespace mismatch detail.
+        let alice_unrestricted =
+            allowed_signer_from_pubkey("alice@inst.edu", &alice_pub, &[]).expect("alice signer");
+        let wrong_ns = verify_sshsig_prehash(
+            "c.sshsig",
+            &pem,
+            SignatureNamespace::WitnessV1,
+            digest.as_slice(),
+            std::slice::from_ref(&alice_unrestricted),
+            None,
+        )
+        .expect("wrong ns");
+        assert!(!wrong_ns.valid);
+        assert_eq!(wrong_ns.principal, "<unmatched>");
+        assert!(
+            wrong_ns
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("namespace mismatch")
+        );
+
+        // Unsupported hash algorithm (SHA-256 instead of SHA-512).
+        let sha256_sig = alice
+            .sign(
+                SignatureNamespace::ContainerV1.as_str(),
+                HashAlg::Sha256,
+                payload,
+            )
+            .expect("sign sha256");
+        let sha256_pem = sha256_sig.to_pem(LineEnding::LF).expect("sha256 pem");
+        let wrong_hash = verify_sshsig_prehash(
+            "sha256.sshsig",
+            &sha256_pem,
+            SignatureNamespace::ContainerV1,
+            digest.as_slice(),
+            std::slice::from_ref(&alice_unrestricted),
+            None,
+        )
+        .expect("wrong hash alg");
+        assert!(!wrong_hash.valid);
+        assert!(
+            wrong_hash
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("unsupported SSHSIG hash algorithm")
+        );
+
+        // Untrusted key (only Bob is allowed).
+        let bob_signer = allowed_signer_from_pubkey("bob@inst.edu", &bob_pub, &[]).expect("bob");
+        let untrusted = verify_sshsig_prehash(
+            "c.sshsig",
+            &pem,
+            SignatureNamespace::ContainerV1,
+            digest.as_slice(),
+            &[bob_signer],
+            None,
+        )
+        .expect("untrusted");
+        assert!(!untrusted.valid);
+        assert_eq!(untrusted.principal, "<untrusted>");
+        assert!(
+            untrusted
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("not authorized")
+        );
+
+        // Namespace-restricted signer (Alice allowed only for BundleV1, not ContainerV1).
+        let ns_restricted = allowed_signer_from_pubkey(
+            "alice@inst.edu",
+            &alice_pub,
+            &[SignatureNamespace::BundleV1],
+        )
+        .expect("ns restricted");
+        let ns_denied = verify_sshsig_prehash(
+            "c.sshsig",
+            &pem,
+            SignatureNamespace::ContainerV1,
+            digest.as_slice(),
+            &[ns_restricted],
+            None,
+        )
+        .expect("ns denied");
+        assert!(!ns_denied.valid);
+        assert_eq!(ns_denied.principal, "<unauthorized>");
+        assert!(
+            ns_denied
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("not permitted for namespace")
+        );
+
+        // Time-windowed signer: future valid-after and expired valid-before.
+        let mut windowed = alice_unrestricted.clone();
+        windowed.valid_after = Some(parse_openssh_timestamp("20260101000000Z").unwrap());
+        windowed.valid_before = Some(parse_openssh_timestamp("20261231235959Z").unwrap());
+
+        let too_early = verify_sshsig_prehash(
+            "c.sshsig",
+            &pem,
+            SignatureNamespace::ContainerV1,
+            digest.as_slice(),
+            std::slice::from_ref(&windowed),
+            Some(parse_openssh_timestamp("20250601").unwrap()),
+        )
+        .expect("future valid-after");
+        assert!(!too_early.valid);
+        assert!(
+            too_early
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("outside its valid-after/valid-before window")
+        );
+
+        let expired = verify_sshsig_prehash(
+            "c.sshsig",
+            &pem,
+            SignatureNamespace::ContainerV1,
+            digest.as_slice(),
+            std::slice::from_ref(&windowed),
+            Some(parse_openssh_timestamp("20270601").unwrap()),
+        )
+        .expect("expired valid-before");
+        assert!(!expired.valid);
+        assert!(
+            expired
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("outside its valid-after/valid-before window")
+        );
+
+        // Tampered digest fails cryptographic verification.
+        let mut bad_digest = digest.to_vec();
+        bad_digest[0] ^= 0xff;
+        let tampered = verify_sshsig_prehash(
+            "c.sshsig",
+            &pem,
+            SignatureNamespace::ContainerV1,
+            &bad_digest,
+            std::slice::from_ref(&windowed),
+            Some(parse_openssh_timestamp("20260601").unwrap()),
+        )
+        .expect("tampered digest");
+        assert!(!tampered.valid);
+        assert!(
+            tampered
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("cryptographic signature verification failed")
+        );
+
+        // Valid digest inside time window succeeds.
+        let ok = verify_sshsig_prehash(
+            "c.sshsig",
+            &pem,
+            SignatureNamespace::ContainerV1,
+            digest.as_slice(),
+            &[windowed],
+            Some(parse_openssh_timestamp("20260601").unwrap()),
+        )
+        .expect("valid prehash");
+        assert!(ok.valid);
+        assert!(ok.detail.is_none());
+    }
+
+    #[test]
+    fn parse_allowed_signers_pubkey_policy_and_filename_edge_cases() {
+        // Policy and namespace helper coverage.
+        assert_eq!(
+            SignatureNamespace::ContainerV1.as_str(),
+            "hpc-compose:container:v1"
+        );
+        assert_eq!(
+            SignatureNamespace::TarballV1.as_str(),
+            "hpc-compose:tarball:v1"
+        );
+        assert_eq!(
+            SignatureNamespace::WitnessV1.as_str(),
+            "hpc-compose:witness:v1"
+        );
+        assert!(!ContainerTrustPolicy::Off.is_active());
+        assert!(!ContainerTrustPolicy::Off.is_enforcing());
+        assert!(ContainerTrustPolicy::Warn.is_active());
+        assert!(!ContainerTrustPolicy::Warn.is_enforcing());
+        assert!(ContainerTrustPolicy::BlessedBase.is_enforcing());
+        assert!(ContainerTrustPolicy::BlessedOnly.is_enforcing());
+        assert_eq!(ContainerTrustPolicy::Off.as_str(), "off");
+        assert_eq!(ContainerTrustPolicy::Warn.as_str(), "warn");
+        assert_eq!(ContainerTrustPolicy::BlessedBase.as_str(), "blessed_base");
+        assert_eq!(ContainerTrustPolicy::BlessedOnly.as_str(), "blessed_only");
+
+        // allowed_signer_from_pubkey: invalid key errors; empty comment falls back to default principal.
+        let err = allowed_signer_from_pubkey("fallback", "not-an-ssh-key", &[])
+            .expect_err("invalid pubkey must error");
+        assert!(err.to_string().contains("invalid OpenSSH public key"));
+
+        let no_comment_key = test_keypair([33u8; 32], "");
+        let no_comment_pub = no_comment_key.public_key().to_openssh().expect("pub");
+        let signer = allowed_signer_from_pubkey("cli-default", &no_comment_pub, &[])
+            .expect("signer with default principal");
+        assert_eq!(signer.principal, "cli-default");
+        assert!(signer.permits_namespace("anything"));
+        assert!(signer.is_valid_at(None));
+
+        // parse_allowed_signers: comments, blank lines, plain key without options, multi-principal,
+        // and trailing comma in options.
+        let valid_file = format!(
+            "\n# header comment\n\nalice@inst.edu,carol@inst.edu {no_comment_pub}\nbob@inst.edu namespaces=\"hpc-compose:container:v1\",,valid-after=\"20260101010203Z\" {no_comment_pub}\n"
+        );
+        let parsed = parse_allowed_signers(&valid_file).expect("valid allowed_signers");
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].principal, "alice@inst.edu");
+        assert_eq!(parsed[1].principal, "carol@inst.edu");
+        assert_eq!(parsed[2].principal, "bob@inst.edu");
+
+        // Failure modes in parse_allowed_signers & parse_openssh_timestamp.
+        for (line, expected_substr) in [
+            ("only-principal".to_string(), "missing public key"),
+            (format!(", {no_comment_pub}"), "empty principal list"),
+            (
+                format!("a@b namespaces=\"unterminated {no_comment_pub}"),
+                "unclosed quote",
+            ),
+            ("a@b namespaces=\"x\"".to_string(), "missing SSH public key"),
+            (
+                format!("a@b cert-authority {no_comment_pub}"),
+                "unsupported directive",
+            ),
+            (
+                format!("a@b foo=\"bar\" {no_comment_pub}"),
+                "unsupported option",
+            ),
+            (
+                format!("a@b valid-after=\"2026\" {no_comment_pub}"),
+                "invalid valid-after",
+            ),
+            (
+                format!("a@b valid-before=\"20261301\" {no_comment_pub}"),
+                "invalid valid-before",
+            ),
+            (
+                format!("a@b valid-after=\"19690101\" {no_comment_pub}"),
+                "invalid valid-after",
+            ),
+            (
+                "a@b ssh-ed25519 AAAA-not-valid-key".to_string(),
+                "invalid SSH public key",
+            ),
+        ] {
+            let err = parse_allowed_signers(&line).expect_err(&format!("must fail: {line}"));
+            assert!(
+                err.to_string().contains(expected_substr),
+                "expected '{expected_substr}' in '{err}' for line '{line}'"
+            );
+        }
+
+        // validate_signature_filename edge cases & OCI helpers.
+        assert!(!validate_signature_filename(".sshsig"));
+        assert!(!validate_signature_filename(&format!(
+            "{}.sshsig",
+            "a".repeat(122)
+        )));
+        assert!(!validate_signature_filename("-leading.sshsig"));
+        assert!(!validate_signature_filename("bad/slash.sshsig"));
+        assert!(!validate_signature_filename("bad\\backslash.sshsig"));
+        assert!(!validate_signature_filename("bad$char.sshsig"));
+        assert_eq!(
+            canonicalize_oci_ref_for_cosign("ghcr.io/org/app@sha256:abc").unwrap(),
+            "ghcr.io/org/app@sha256:abc"
+        );
+        assert_eq!(
+            canonicalize_oci_ref_for_apptainer("/local/image.sif"),
+            "/local/image.sif"
+        );
+    }
 }
